@@ -120,7 +120,21 @@ There are no configuration examples.
 
 ## Alerts
 
-There are no alerts configured by default for this integration.
+
+The following alerts are available:
+
+| Alert name  | On metric | Description |
+|:------------|:----------|:------------|
+| [ fortigate_hw_sensor_alarm ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_fortigate.conf) | snmp.device_prof_fgHwSensorEntAlarmStatus | Hardware sensor ${label:sensor_name} on FortiGate device has triggered an alarm |
+| [ fortigate_ha_node_out_of_sync ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_fortigate.conf) | snmp.device_prof_fgHaStatsSyncStatus | FortiGate HA cluster member ${label:ha_node_hostname} (${label:ha_node_serial}) is out of sync |
+| [ fortigate_ha_node_cpu_high ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_fortigate.conf) | snmp.device_prof_fgHaStatsCpuUsage | CPU utilization on FortiGate HA cluster member ${label:ha_node_hostname} is high |
+| [ fortigate_ha_node_memory_high ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_fortigate.conf) | snmp.device_prof_fgHaStatsMemUsage | Memory utilization on FortiGate HA cluster member ${label:ha_node_hostname} is high |
+| [ fortigate_sdwan_link_dead ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_fortigate.conf) | snmp.device_prof_fgVWLHealthCheckLinkState | SD-WAN health-check ${label:sdwan_healthcheck} on interface ${label:sdwan_interface} reports link is dead |
+| [ fortigate_sdwan_link_latency_high ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_fortigate.conf) | snmp.device_prof_fgVWLHealthCheckLinkLatency | SD-WAN health-check ${label:sdwan_healthcheck} on interface ${label:sdwan_interface} has high latency |
+| [ fortigate_sdwan_link_packet_loss ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_fortigate.conf) | snmp.device_prof_fgVWLHealthCheckLinkPacketLoss | SD-WAN health-check ${label:sdwan_healthcheck} on interface ${label:sdwan_interface} has high packet loss |
+| [ fortigate_ips_critical_events ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_fortigate.conf) | snmp.device_prof_fgIpsSeverity | Critical severity intrusions detected on FortiGate VDOM ${label:vdom_name} |
+| [ fortigate_link_monitor_dead ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_fortigate.conf) | snmp.device_prof_fgLinkMonitorState | Link monitor ${label:link_monitor} reports gateway probe is dead |
+| [ fortigate_wireless_ap_offline ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_fortigate.conf) | snmp.device_prof_fgWcWtpSessionConnectionState | Wireless access point ${label:wtp_id} (model ${label:wtp_model}) is not online |
 
 
 
@@ -169,23 +183,23 @@ On top of the **generic SNMP baseline** (the *Generic SNMP Device* integration â
 
 | Metric (chart context) | Unit | Scope | Description |
 |---|---|---|---|
-| `snmp.device_prof_fgLinkMonitorJitter` | `ms` | per link_monitor | Average jitter of link monitor probe |
-| `snmp.device_prof_fgLinkMonitorLatency` | `ms` | per link_monitor | Average latency of link monitor probe |
-| `snmp.device_prof_fgLinkMonitorPacketLoss` | `%` | per link_monitor | Packet loss percentage of link monitor probe |
-| `snmp.device_prof_fgLinkMonitorPacketRecv` | `{packet}/s` | per link_monitor | Packets received by link monitor probe |
-| `snmp.device_prof_fgLinkMonitorPacketSend` | `{packet}/s` | per link_monitor | Packets sent by link monitor probe |
-| `snmp.device_prof_fgLinkMonitorState` | `{status}` | per link_monitor | Link monitor gateway probe state |
+| `snmp.device_prof_fgLinkMonitorJitter` | `ms` | per link_monitor, link_monitor_vdom | Average jitter of link monitor probe |
+| `snmp.device_prof_fgLinkMonitorLatency` | `ms` | per link_monitor, link_monitor_vdom | Average latency of link monitor probe |
+| `snmp.device_prof_fgLinkMonitorPacketLoss` | `%` | per link_monitor, link_monitor_vdom | Packet loss percentage of link monitor probe |
+| `snmp.device_prof_fgLinkMonitorPacketRecv` | `{packet}/s` | per link_monitor, link_monitor_vdom | Packets received by link monitor probe |
+| `snmp.device_prof_fgLinkMonitorPacketSend` | `{packet}/s` | per link_monitor, link_monitor_vdom | Packets sent by link monitor probe |
+| `snmp.device_prof_fgLinkMonitorState` | `{status}` | per link_monitor, link_monitor_vdom | Link monitor gateway probe state |
 
 ### Network / SD-WAN
 
 | Metric (chart context) | Unit | Scope | Description |
 |---|---|---|---|
-| `snmp.device_prof_fgVWLHealthCheckLinkJitter` | `ms` | per sdwan_healthcheck | Average jitter of SD-WAN health-check link within last 30 probes |
-| `snmp.device_prof_fgVWLHealthCheckLinkLatency` | `ms` | per sdwan_healthcheck | Average latency of SD-WAN health-check link within last 30 probes |
-| `snmp.device_prof_fgVWLHealthCheckLinkPacketLoss` | `%` | per sdwan_healthcheck | Packet loss percentage of SD-WAN health-check link within last 30 probes |
-| `snmp.device_prof_fgVWLHealthCheckLinkPacketRecv` | `{packet}/s` | per sdwan_healthcheck | Packets received per second by SD-WAN health-check on this link |
-| `snmp.device_prof_fgVWLHealthCheckLinkPacketSend` | `{packet}/s` | per sdwan_healthcheck | Packets sent per second by SD-WAN health-check on this link |
-| `snmp.device_prof_fgVWLHealthCheckLinkState` | `{status}` | per sdwan_healthcheck | SD-WAN health-check link state |
+| `snmp.device_prof_fgVWLHealthCheckLinkJitter` | `ms` | per sdwan_healthcheck, sdwan_member, sdwan_vdom | Average jitter of SD-WAN health-check link within last 30 probes |
+| `snmp.device_prof_fgVWLHealthCheckLinkLatency` | `ms` | per sdwan_healthcheck, sdwan_member, sdwan_vdom | Average latency of SD-WAN health-check link within last 30 probes |
+| `snmp.device_prof_fgVWLHealthCheckLinkPacketLoss` | `%` | per sdwan_healthcheck, sdwan_member, sdwan_vdom | Packet loss percentage of SD-WAN health-check link within last 30 probes |
+| `snmp.device_prof_fgVWLHealthCheckLinkPacketRecv` | `{packet}/s` | per sdwan_healthcheck, sdwan_member, sdwan_vdom | Packets received per second by SD-WAN health-check on this link |
+| `snmp.device_prof_fgVWLHealthCheckLinkPacketSend` | `{packet}/s` | per sdwan_healthcheck, sdwan_member, sdwan_vdom | Packets sent per second by SD-WAN health-check on this link |
+| `snmp.device_prof_fgVWLHealthCheckLinkState` | `{status}` | per sdwan_healthcheck, sdwan_member, sdwan_vdom | SD-WAN health-check link state |
 
 ### Network / VPN
 

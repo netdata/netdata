@@ -188,12 +188,12 @@ int rrdcontext_find_dimension_uuid(RRDSET *st, const char *id, nd_uuid_t *store_
 
     RRDMETRIC *rm = rrdmetric_acquired_value(rma);
 
-    uuidmap_uuid(rm->uuid, *store_uuid);
+    int ret = rrdmetric_uuid_copy(rm, *store_uuid) ? 0 : 6;
 
     rrdmetric_release(rma);
     rrdinstance_release(ria);
     rrdcontext_release(rca);
-    return 0;
+    return ret;
 }
 
 int rrdcontext_find_chart_uuid(RRDSET *st, nd_uuid_t *store_uuid) {
@@ -232,8 +232,10 @@ int rrdcontext_foreach_instance_with_rrdset_in_context(RRDHOST *host, const char
     int ret = 0;
     RRDINSTANCE *ri;
     dfe_start_read(rc->rrdinstances, ri) {
-        if(ri->rrdset) {
-            int r = callback(ri->rrdset, data);
+        RRDSET_ACQUIRED *rsa = rrdinstance_rrdset_acquire((RRDINSTANCE_ACQUIRED *)ri_dfe.item);
+        if(rsa) {
+            int r = callback(rrdset_acquired_to_rrdset(rsa), data);
+            rrdset_acquired_release(rsa);
             if(r >= 0) ret += r;
             else {
                 ret = r;

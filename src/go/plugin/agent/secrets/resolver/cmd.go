@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
 const defaultCommandTimeout = 10 * time.Second
@@ -47,21 +49,23 @@ func resolveCmd(ctx context.Context, cmdLine, original string, timeout time.Dura
 	return value, nil
 }
 
-// Keep secret output bounded and stderr out of errors, including failures in nd-run.
+// Keep secret output bounded and stderr out of errors, including failures in nd-run. Cancellation ends the command's
+// whole process tree.
 func runSecretCommand(cmd *exec.Cmd) ([]byte, error) {
 	cmd.Stderr = io.Discard
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	wait, err := ndexec.StartCommand(cmd)
+	if err != nil {
 		return nil, err
 	}
 	out, readErr := readBoundedSecret(stdout, MaximumAtomicResolvedBytes)
-	if readErr != nil && cmd.Cancel != nil {
+	if readErr != nil {
 		_ = cmd.Cancel()
 	}
-	waitErr := cmd.Wait()
+	waitErr := wait()
 	if readErr != nil || waitErr != nil {
 		return nil, errors.Join(readErr, waitErr)
 	}

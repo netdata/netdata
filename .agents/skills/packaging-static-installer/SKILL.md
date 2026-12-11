@@ -1,19 +1,23 @@
 ---
 name: packaging-static-installer
-description: Build, test, review or troubleshoot Netdata static makeself installers and packaging/makeself changes. Covers x86_64, aarch64, armv6l and armv7l builds, cache/image issues, artifact inspection and explicitly requested target deployment.
+description: Build, test, review or troubleshoot Netdata static makeself installers, static builder images, and packaging/makeself changes. Covers x86_64, aarch64, armv6l and armv7l builds, cache issues, artifact inspection and explicitly requested target deployment.
 ---
 
 # Building a static Netdata binary
 
 The static build produces a self-extracting installer (`netdata-<arch>-latest.gz.run`) for a compatible Linux system
 matching the selected architecture, including supported 32-bit ARM targets. It installs under `/opt/netdata` without
-requiring a native build toolchain on the target.
+requiring a native build toolchain on the target. Native DEB/RPM dependency and account-creation changes use
+`.agents/skills/packaging-native-packages/SKILL.md`.
 
 | Task | Read |
 |---|---|
 | Build an artifact | Pre-flight, orchestration, output and cache sections; cross-architecture/debug sections when applicable |
 | Review or explain packaging | Affected source owners and matching sections; assess existing build evidence without executing operational examples |
 | Diagnose a build failure | Common failures plus the failing job and its current dependencies |
+| Change the static builder image or revision | `./SKILL.md#static-builder-image` |
+| Change kickstart/updater callers or shared install lifecycle | `.agents/skills/packaging-installers/SKILL.md`; makeself build and artifact contracts stay here |
+| Change static artifact checks or add a shipped executable | `./SKILL.md#artifact-validation-ownership` |
 | Inspect or extract an archive | Output artifacts and extraction guidance; extraction writes files and requires root |
 | Deploy to a target | Deployment section, matching architecture and the actual installation/update policy requested |
 
@@ -23,6 +27,22 @@ requirements and apply existing authorization. Preserve unrelated submodule work
 operation that would replace them. Building an artifact alone does not authorize deploying it.
 
 Timing, size and slowdown figures below are historical observations, not build or compatibility guarantees.
+
+## Static Builder Image
+
+For the Dockerfile, image platforms, and publication, use the
+[helper-images maintainer instructions](https://github.com/netdata/helper-images/blob/master/AGENTS.md) and its
+[`static-builder/` recipes](https://github.com/netdata/helper-images/tree/master/static-builder). Check
+`packaging/makeself/build-static.sh` and `.github/scripts/get-static-cache-key.sh` together when the image revision
+or package inventory changes.
+
+To validate an unpublished candidate, load it under a distinct local tag for the platform reported by
+`packaging/makeself/uname2platform.sh <arch>`. In a disposable Agent checkout, set `DOCKER_IMAGE_NAME` in
+`packaging/makeself/build-static.sh` to that tag. Verify the image ID and platform with the container engine
+used by the launcher, then build and check the makeself archive. For toolchain or package inventory changes,
+start with an empty [local build cache](./SKILL.md#build-cache) so bundled dependencies rebuild.
+The CI cache-key script pulls its configured tag. Record the image ID or digest, Agent revision, checkout
+override, and cache state for the candidate run.
 
 ## TL;DR — x86_64 native
 
@@ -71,20 +91,47 @@ The container then runs `packaging/makeself/run-all-jobs.sh`, which executes `pa
 | 20 | `libunwind.install` | Builds libunwind statically |
 | 30 | `curl.install` | Builds curl + libcurl statically |
 | 40 | `bash.install` | Builds bash statically |
-| 50 | `ioping.install` | Builds ioping statically |
 | 70 | `netdata-git.install` | Builds Netdata itself (Rust crates + C/CMake + Go plugins) and installs into `/opt/netdata` |
 | 71 | `install-type` | Stamps `.install-type` so the post-installer knows it's a static install |
 | 72 | `conf-fixup` | Strips machine-specific configuration and sample files |
-| 80 | `netdata-static-check` | Verifies key binaries are statically linked |
-| 81 | `netdata-runtime-check` | Boots `/opt/netdata/bin/netdata`, waits for `localhost:19999`, checks `/api/v1/info` |
+| 80 | `netdata-static-check` | Checks installed regular executable ELF files for a dynamic interpreter |
+| 81 | `netdata-runtime-check` | Boots `/opt/netdata/bin/netdata`; shared checks verify required executables/privileges, wait for `localhost:19999` and check `/api/v1/info` |
 | 82 | `cpu-arch-check` | Checks ELF class/machine for Netdata and go.d; does not prove the instruction-set baseline |
 | 89 | `buildinfo.install` | Writes `/opt/netdata/share/netdata/buildinfo.txt` |
 | 90 | `prepare-archive-source` | Copies post-installer scripts into the install tree |
 | 91 | `copy-ca-certificates` | Bundles a CA bundle |
-| 98 | `create-archive` | Runs `makeself.sh --gzip --complevel 9 --notemp --needroot` to build the `.gz.run` |
+| 97 | `create-package-manifest` | Inventories shipped paths before archive creation |
+| 98 | `create-archive` | Runs `makeself.sh --gzip --complevel 9 --needroot` to build the temporarily staged `.gz.run` |
 | 99 | `copy-archives` | Renames the archive to `netdata-<arch>-<version>.gz.run` and copies aliases |
 
 Source files: `packaging/makeself/build-static.sh`, `packaging/makeself/build.sh`, `packaging/makeself/run-all-jobs.sh`, `packaging/makeself/functions.sh`, `packaging/makeself/jobs/`.
+
+## Artifact Validation Ownership
+
+- **Linkage:** `packaging/makeself/jobs/80-netdata-static-check.sh` scans the installed tree for regular files with
+  any execute bit, selects ELF files by magic bytes and rejects `INTERP` in `readelf -l` output. It fails on inspection
+  errors, skips scripts/non-executable data and inspects real files rather than duplicate symlink paths. This check
+  MUST cover newly installed executables without another binary allowlist or CMake-cache feature parser.
+- **Required files:** `packaging/runtime-check.sh` owns `NETDATA_LIBEXEC_PARTS`, executable-presence failures and
+  selected privilege checks. `packaging/makeself/jobs/81-netdata-runtime-check.sh` supplies the install prefix and
+  architecture-specific `NETDATA_SKIP_LIBEXEC_PARTS`. New required plugins MUST be checked against these owners;
+  presence checks MUST NOT be duplicated in job80.
+- When adding or renaming a plugin executable shipped in a static archive, check its intended owner, group and mode.
+  For `root:netdata`, the installed filename MUST appear in the plugin ownership list in
+  `packaging/makeself/install-or-update.sh`. That loop assigns the target's local group after account creation.
+  Apply any required setuid mode or file capabilities after the ownership change.
+- `artifact-verification-static` in `.github/workflows/build.yml` checks execute access as the installed `netdata` user.
+  For a `root:netdata` plugin with a fixed mode, add a `check_plugin_permissions` call with that mode. The helper checks
+  optional plugins when present. Validate ownership on a fresh install whose local group ID differs from the archive's.
+  A world-executable plugin can pass the access check with the wrong group.
+  See `packaging/makeself/README.md#state-permissions-during-updates`.
+- **Feature opt-outs:** a source installer flag does not prove the official static pipeline permits that binary to
+  be absent. Trace the actual build flags and runtime skip policy before changing validation. A linkage scan can
+  pass with a missing plugin while the following runtime job correctly fails.
+- **Validation:** use `packaging/installer/tests/test_ipmi_delivery.py` as the existing regression owner for whole-tree
+  scanning and required-IPMI checks. Scanner changes SHOULD exercise real static and dynamic ELF executables in
+  Linux, including an extra path outside familiar plugin names, whitespace, non-ELF executables and readelf failures.
+  Stubbed tool output checks control flow; it does not establish ELF compatibility or validate a complete artifact.
 
 ## Pre-flight (DO NOT SKIP)
 
@@ -171,20 +218,22 @@ Each `.gz.run` is a `makeself` archive: a shell prefix that extracts the gzipped
 
 ## Build cache
 
-`artifacts/cache/<arch>/` holds the compiled third-party deps (openssl, curl, bash, libunwind, libnetfilter_acct,
-ioping) keyed by their pinned source versions in `packaging/makeself/bundled-packages.version`. The fetch logic is in
-`packaging/makeself/functions.sh` (`cache_path()`, `fetch()`, `fetch_git()`, `store_cache()`).
+`artifacts/cache/<arch>/<tuning-flags-hash>/<job-key>/` holds compiled third-party build trees. Jobs use the
+versions pinned in `packaging/makeself/bundled-packages.version` for their build directory names.
+`packaging/makeself/functions.sh` owns the path and reuse logic in `cache_path()`, `fetch()`, `fetch_git()`,
+and `store_cache()`.
 
 Implications:
 
 - First build: ~22-25 min on a 24-core host (most time = third-party compile + Rust crate compile + LTO link of the C plugins).
 - Cache hit: ~10-15 min (skips the third-party deps; only the netdata sources rebuild).
 - The cache survives `git checkout` and `git clean -fd` (it's under the gitignored `artifacts/`).
-- Bumping a version in `bundled-packages.version` invalidates that one entry — the rest still reuse.
-- Cache entries are version-derived directories under `<arch>/<package>/`; image contents and compiler flags are not
-  part of that key. For a cold rebuild, preserve the exact cache being invalidated outside the active cache path, or
-  build in an isolated checkout. Do not delete all of `artifacts/`: it also holds installers and other architectures.
-  Any deletion still needs the existing task authorization.
+- A version bump changes that dependency's build directory. Other dependencies can reuse their cached trees.
+- A builder image with different packages or compiler versions can reuse the same entry when the architecture,
+  tuning flags, job key, and versioned build directory match. For a cold rebuild, build in an isolated checkout
+  with no restored cache, or preserve the exact cache entry outside the active cache path. Keep the rest of
+  `artifacts/` to preserve installers and caches for other architectures. Any deletion still needs the existing
+  task authorization.
 
 ## Cross-architecture builds (aarch64, armv7l, armv6l)
 
@@ -217,12 +266,21 @@ slower runtime useful for valgrind/gdb. The `README.md` in `packaging/makeself/`
 | Symptom | Job | Cause | Fix |
 |---------|-----|-------|-----|
 | `Cannot find source file: vendored/lib/access.c` | 70 (CMake configure) | Submodules not initialized | Initialize only the missing required path under Gotcha #1 |
-| `sha256sum: unrecognized option: c` then `expected: X, got X` | 11 / 20 / 30 / 40 / 50 | Image checksum utility lacks the required option; stale image is one observed cause | For a normal build, refresh the intended platform image under Gotcha #2; retain pinned reproduction inputs |
+| `sha256sum: unrecognized option: c` then `expected: X, got X` | 11 / 20 / 30 / 40 | Image checksum utility lacks the required option; stale image is one observed cause | For a normal build, refresh the intended platform image under Gotcha #2; retain pinned reproduction inputs |
 | `No cached copy of build directory for X found, fetching sources instead.` (every run) | any third-party | `artifacts/cache/` removed or arch dir missing | Normal on first build; persists for the next run |
 | `Could not find a usable OCI runtime` | n/a | Neither docker nor podman in `$PATH` | Install one |
 | Runtime check times out waiting for localhost:19999 | 81 | Agent did not become reachable within the bounded wait; cause is not yet established | Inspect the job log and `netdata.log`, then diagnose startup |
-| `not statically linked` warning | 80 (static check) | A new dep introduced a dynamic link | Audit `ldd` of the built binary; `git grep target_link_libraries -- '*.cmake' '*CMakeLists.txt'` for a new shared lib -- links live in the root file, the modules, and the subdirectory CMakeLists (libnetdata, debugfs's vendored libsensors) |
+| `Ooops. <path> is not a statically linked binary!` | 80 (static check) | An installed executable ELF has a `PT_INTERP` header (dynamically linked) | See "Dynamic binary in job 80" below |
 | OOM kill mid-Rust compile under QEMU | 70 | QEMU + Rust LTO is memory-hungry | Use a suitably provisioned native builder or investigate actual job parallelism; the launcher exposes no `PROCESSORS` knob |
+
+### Dynamic binary in job 80
+
+- **Likely cause:** CMake targets get `-static` from `CMAKE_EXE_LINKER_FLAGS`. A binary linked by a custom command,
+  such as `go build` with `CGO_ENABLED=1`, does not.
+- **Find it:** read the `ldd` output the job prints, then the command that linked that binary.
+- **cgo fix:** under `STATIC_BUILD`, add `-linkmode=external -extldflags=-static` to `-ldflags` and every
+  dependency's static link flags to `CGO_LDFLAGS`. Example: `packaging/cmake/Modules/NetdataPluginEBPF.cmake` uses
+  libelf's `pkg-config --static` flags plus `-lbpf` and `-lz`.
 
 The build script exits with `Build failed.` on any job failure (`packaging/makeself/build.sh:44-52`). For an
 interactive TTY launch, `DEBUG_BUILD_INFRA=1` is forwarded and opens a `bash` shell on failure; the non-TTY
@@ -265,12 +323,24 @@ scp artifacts/netdata-x86_64-latest.gz.run target-host:/tmp/
 
 # Install (on the target, as root)
 ssh target-host
-sudo sh /tmp/netdata-x86_64-latest.gz.run -- --auto-update
+sudo sh /tmp/netdata-x86_64-latest.gz.run
 # installer flags after the bare `--`; common: --dont-start-it, --disable-telemetry,
-# --claim-token <T> --claim-rooms <R>, --no-updates
+# --stable-channel, --nightly-channel, --certificates <mode>
 ```
 
-The installer always installs into `/opt/netdata` (hard-coded; `--target` would change it but the in-archive paths assume `/opt/netdata`, do not override).
+`packaging/makeself/install-or-update.sh` installs the updater without enabling it; `--auto-update` is ignored,
+and `--no-updates` is an unknown option. Check existing updater scheduling separately when testing updates.
+For state preservation and its regression suite, see `packaging/makeself/README.md#state-permissions-during-updates`.
+For changes to staging or archive headers, trace kickstart, updater and `packaging/makeself/prepare-fleet.py`
+consumers. Exercise the real makeself producer/caller boundary with a harmless archive; the existing examples are
+`packaging/installer/tests/test_static_install_callers.py` and `packaging/installer/tests/test_prepare_fleet.py`.
+Include the chosen executable temporary directory across privilege elevation and relocated state directories.
+
+The installer always installs into `/opt/netdata`. It extracts to temporary staging before the installation owner
+changes live files. Executing with `--target` or `--keep` is refused; those options are for `--noexec` inspection only.
+For enrolled DEM installations, `packaging/installer/DEM-RUNTIME.md#paired-agent-updates` owns companion verification
+and activation. Both routes use the same static payload overlay; a failed Agent installation needs normal repair,
+not a DEM executable snapshot. Verify this separately from extraction and retain the runtime ownership checks.
 
 Read-only archive metadata/listing:
 
@@ -286,6 +356,10 @@ bypass the archive's root requirement. `--target` here controls extraction, not 
 EXTRACT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/netdata-extract.XXXXXX")" || exit $?
 sudo sh artifacts/netdata-x86_64-latest.gz.run --target "$EXTRACT_DIR" --noexec --keep
 ```
+
+For authorized unattended extraction, add `--accept` to accept the embedded license. `--noexec` alone does not
+suppress the license prompt: `packaging/makeself/makeself-header.sh::MS_PrintLicense` handles it independently.
+Without an answer, an invocation with closed stdin can repeatedly prompt instead of extracting.
 
 Keep the extracted files for inspection; do not reuse an existing destination or remove unrelated files.
 
@@ -303,7 +377,6 @@ Keep `SKILL.md` focused on the workflow and route detailed recipes through the c
 - `packaging/makeself/run-all-jobs.sh` — job runner.
 - `packaging/makeself/functions.sh` — `cache_path()`, `fetch()`, `fetch_git()`, `store_cache()`, `progress()`, `run()` helpers.
 - `packaging/makeself/jobs/*.sh` — the ordered build steps.
-- `packaging/makeself/bundled-packages.version` — pinned versions of openssl, curl, bash, libunwind, libnetfilter_acct, ioping.
-- `packaging/makeself/install-alpine-packages.sh` — the package list the static-builder docker image is built from (used when refreshing the image, not on every build).
+- `packaging/makeself/bundled-packages.version` — pinned versions of openssl, curl, bash, libunwind, libnetfilter_acct.
 - `packaging/makeself/uname2platform.sh` — arch → docker `--platform` translation.
 - `packaging/makeself/makeself.sh`, `makeself-header.sh` — vendored makeself archive builder.

@@ -41,17 +41,24 @@ func Test_testDataIsValid(t *testing.T) {
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
 		config   Config
+		prepare  func(t *testing.T)
 		wantFail bool
 	}{
 		"success with default config": {
 			wantFail: false,
 			config:   New().Config,
+			// Init on Windows resolves the ssacli binary; elsewhere ssacli runs through ndsudo.
+			prepare: func(t *testing.T) { collecttest.InstallFakeExecutable(t, "ssacli") },
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
+			if test.prepare != nil {
+				test.prepare(t)
+			}
 			collr := New()
+			collr.Config = test.config
 
 			if test.wantFail {
 				assert.Error(t, collr.Init(context.Background()))

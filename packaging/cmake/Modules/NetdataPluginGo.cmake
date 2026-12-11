@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# go.d.plugin, the snmp trap profile generator, and the nd-mcp bridge: every Go binary gated on ENABLE_PLUGIN_GO.
+# go.d.plugin, the snmp trap profile generator, and the nd-mcp bridge, gated on ENABLE_PLUGIN_GO.
+# NetdataPluginOtelcol.cmake builds otelcol.plugin under the same gate.
 #
 # include()d from the root file, so paths resolve against the repository and
 # build roots; nothing here may use CMAKE_CURRENT_LIST_DIR.

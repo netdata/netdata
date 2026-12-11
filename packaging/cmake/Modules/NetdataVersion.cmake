@@ -1,14 +1,53 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Derives the Netdata version: git-describe when the checkout allows it,
-# packaging/version otherwise. Feeds project() in the root file,
-# CPACK_PACKAGE_VERSION in Packaging.cmake, and the NETDATA_VERSION defines
-# in config.h.
+# Derives the Netdata version: git-describe when the source directory is a
+# git checkout and the checkout allows it, packaging/version otherwise. Feeds
+# project() in the root file, CPACK_PACKAGE_VERSION in Packaging.cmake, and
+# the NETDATA_VERSION defines in config.h.
 
 include_guard()
 function(netdata_version)
+  # Official builds carry this generated identity through archives and images.
+  # It is separate from the existing display and native package versions.
+  foreach(field VERSION CHANNEL REF)
+    if(DEFINED NETDATA_RELEASE_${field} AND NOT "${NETDATA_RELEASE_${field}}" STREQUAL "")
+      message(FATAL_ERROR "Release identity must come from packaging/release-info, not NETDATA_RELEASE_${field}")
+    endif()
+    set(NETDATA_RELEASE_${field} "" PARENT_SCOPE)
+  endforeach()
+  set(release_info "${CMAKE_SOURCE_DIR}/packaging/release-info")
+  if(EXISTS "${release_info}")
+    file(SIZE "${release_info}" release_size)
+    if(release_size GREATER 256)
+      message(FATAL_ERROR "packaging/release-info exceeds its size limit")
+    endif()
+    file(READ "${release_info}" release_body)
+    # Match the stamper's fixed three-line format; never evaluate file contents.
+    file(READ "${release_info}" release_hex HEX)
+    if(release_hex MATCHES "^(..)*(00|0d)" OR NOT release_body MATCHES
+       "^version=([A-Za-z0-9][A-Za-z0-9._-]*)\nchannel=(stable|nightly|devel)\nsource=([0-9a-f]+)\n$")
+      message(FATAL_ERROR "Invalid packaging/release-info: expected version, channel and source lines")
+    endif()
+    set(release_version "${CMAKE_MATCH_1}")
+    set(release_channel "${CMAKE_MATCH_2}")
+    set(release_source "${CMAKE_MATCH_3}")
+    string(LENGTH "${release_version}" release_version_length)
+    string(LENGTH "${release_source}" release_source_length)
+    if(release_version_length GREATER 128 OR NOT release_source_length EQUAL 40)
+      message(FATAL_ERROR "Invalid packaging/release-info version, channel or source")
+    endif()
+    set(NETDATA_RELEASE_VERSION "${release_version}" PARENT_SCOPE)
+    set(NETDATA_RELEASE_CHANNEL "${release_channel}" PARENT_SCOPE)
+    set(NETDATA_RELEASE_REF "${release_source}" PARENT_SCOPE)
+  endif()
+
   find_package(Git)
 
-  if(GIT_EXECUTABLE)
+  # Ask git only when the source directory is a checkout of its own. git
+  # searches the parent directories too, so a release tarball unpacked inside
+  # another repository, such as a distribution build tree, would otherwise be
+  # given the version of that repository. .git is a file in a worktree or a
+  # submodule, hence EXISTS and not IS_DIRECTORY.
+  if(GIT_EXECUTABLE AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
     execute_process(COMMAND ${GIT_EXECUTABLE} describe
                     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
                     RESULT_VARIABLE GIT_DESCRIBE_RESULT

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	"github.com/stretchr/testify/require"
 )
@@ -18,21 +19,16 @@ func TestFunctionPublicationFrame(t *testing.T) {
 	require.NoError(t, err)
 	port, err := NewFramePublicationPort(owner)
 	require.NoError(t, err)
-	record := PublicationRecord{
-		Name:       "module:method",
-		Generation: 3,
-		Timeout:    60,
-		Help:       "method help",
-		Tags:       "top",
-		Access:     "0x0013",
-		Priority:   100,
-		Version:    3,
-	}
+	record := methodPublicationRecord("module:method", "module", funcapi.FunctionConfig{
+		ID:               "method",
+		Help:             "method help",
+		RequireSameSpace: true,
+	}, 3)
 	require.NoError(t, port.Publish(record))
 	require.NoError(t, port.Withdraw(record.Name))
 
 	want := "" +
-		"FUNCTION GLOBAL \"module:method\" 60 \"method help\" \"top\" 0x0013 100 3\n\n" +
+		"FUNCTION GLOBAL \"module:method\" 60 \"method help\" \"top\" 0x0003 100 3\n\n" +
 		"FUNCTION_DEL GLOBAL \"module:method\"\n\n"
 	require.EqualValues(t, want, output.String())
 }

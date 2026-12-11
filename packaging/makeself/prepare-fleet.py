@@ -25,6 +25,7 @@ from pathlib import Path, PurePosixPath
 PLUGIN = 'usr/libexec/netdata/plugins.d/'
 CONF = 'usr/lib/netdata/conf.d/'
 # Only dedicated stock paths belong here. Shared helpers and unknown files survive.
+# Keep topology-ip-intel data for DEM/RUM even when NetFlow is removed.
 CAPS = {
     'apps': ([PLUGIN + 'apps.plugin', CONF + 'apps_groups.conf'], []),
     'debugfs': ([PLUGIN + 'debugfs.plugin'], []),
@@ -32,13 +33,15 @@ CAPS = {
     'containers': ([PLUGIN + 'cgroup-name', PLUGIN + 'cgroup-network',
                     PLUGIN + 'cgroup-network-helper.sh', PLUGIN + 'get-kubernetes-labels.sh'], []),
     'go': ([PLUGIN + 'go.d.plugin', PLUGIN + 'snmp-trap-profile-gen',
+            PLUGIN + 'otelcol.plugin', PLUGIN + 'netdata-otelcol',
+            CONF + 'otelcol.conf', CONF + 'otelcol',
             PLUGIN + 'local-listeners', CONF + 'go.d.conf', CONF + 'go.d'], []),
     'mcp': (['bin/nd-mcp'], []),
     'journal': ([PLUGIN + 'systemd-journal.plugin',
                  CONF + 'schema.d/systemd-journal%3Amonitored-directories.json'], []),
     'otel': ([PLUGIN + 'otel-plugin', CONF + 'otel.yaml', CONF + 'otel.d'], []),
     'netflow': ([PLUGIN + 'netflow-plugin', CONF + 'netflow.yaml',
-                 CONF + 'topology-ip-intel.yaml', 'usr/share/netdata/topology-ip-intel',
+                 CONF + 'topology-ip-intel.yaml',
                  'usr/sbin/topology-ip-intel-downloader'], []),
     'dashboard': (['usr/share/netdata/web'], []),
     'python': ([PLUGIN + 'python.d.plugin', 'usr/libexec/netdata/python.d',
@@ -49,12 +52,15 @@ CAPS = {
     'perf': ([PLUGIN + 'perf.plugin'], []),
     'slabinfo': ([PLUGIN + 'slabinfo.plugin'], []),
     'nfacct': ([PLUGIN + 'nfacct.plugin'], []),
-    'ipmi': ([PLUGIN + 'freeipmi.plugin'], []),
+    'ipmi': ([PLUGIN + 'freeipmi.plugin', PLUGIN + 'ipmi.plugin',
+              CONF + 'ipmi.conf', CONF + 'ipmi'], []),
+    'wmi': ([PLUGIN + 'wmi.plugin', CONF + 'wmi.conf', CONF + 'wmi'], []),
     'xen': ([PLUGIN + 'xenstat.plugin'], []),
     'cups': ([PLUGIN + 'cups.plugin'], []),
     'ebpf': ([PLUGIN + 'ebpf.plugin', PLUGIN + 'ebpf-go.plugin', PLUGIN + 'ebpf.d',
               CONF + 'ebpf.d.conf', CONF + 'ebpf.d'], []),
     'systemd-units': ([PLUGIN + 'systemd-units.plugin'], []),
+    # Retain this capability for static packages that still ship the standalone collector.
     'ioping': ([PLUGIN + 'ioping', PLUGIN + 'ioping.plugin', CONF + 'ioping.conf'], []),
     'log2journal': (['bin/log2journal', CONF + 'log2journal.d'], []),
 }
@@ -204,7 +210,8 @@ def header_info(path, expected):
         if len(found) != 1:
             fail(f'unsupported Makeself assignment: {key}')
         values[key] = found[0]
-    if (values['SIGNATURE'] or values['decrypt_cmd'] or values['targetdir'] != '/opt/netdata'
+    # Official archives formerly extracted directly; current archives stage first.
+    if (values['SIGNATURE'] or values['decrypt_cmd'] or values['targetdir'] not in ('/opt/netdata', 'netdata')
             or values['script'] != './system/post-installer.sh'
             or 'eval "gzip -cd"' not in text):
         fail('only unsigned, unencrypted, single-gzip static Netdata installers are supported')
@@ -398,13 +405,19 @@ def validate_capability_bundle(name, available, records):
             fail(f'incomplete capability {name}: missing {companion}')
 
 
+def capability_present(name, records):
+    # IPMI can be delivered by either dedicated implementation, or by both.
+    paths = CAPS[name][0][:2] if name == 'ipmi' else CAPS[name][0][:1]
+    return any(present(records, path) for path in paths)
+
+
 def available_capabilities(keep, selected, records):
     if keep != 'all':
         for name in selected:
             primary = CAPS[name][0][0]
-            if not present(records, primary):
+            if not capability_present(name, records):
                 fail(f'requested capability {name} is absent ({primary})')
-    available = {name for name in selected if present(records, CAPS[name][0][0])}
+    available = {name for name in selected if capability_present(name, records)}
     for name in available:
         validate_capability_bundle(name, available, records)
     return available
@@ -422,7 +435,7 @@ def plan_package(args, input_path, records, requested, selected):
               'strip_mode': args.strip_mode, 'source_sha256': digest(input_path) if args.input else None,
               'original_regular_bytes': original_bytes, 'removed_regular_bytes': removed_bytes,
               'removed_paths': removed, 'stripped_files': []}
-    omitted_capabilities = sorted(name for name in CAPS if name not in selected and present(records, CAPS[name][0][0]))
+    omitted_capabilities = sorted(name for name in CAPS if name not in selected and capability_present(name, records))
     return report, omitted_capabilities
 
 
@@ -474,6 +487,24 @@ def copy_package_files(args, input_path, archive, work, stage, kept, report):
             os.utime(target, (m.mtime, m.mtime))
 
 
+def filter_package_paths(stage, kept):
+    # Older source packages have no path inventory. Retain exact archive members
+    # and their implicit parents, without adding paths absent from the inventory.
+    name = 'system/package-manifest'
+    if name not in kept:
+        return
+    if not kept[name].isfile():
+        fail('package path inventory must be a regular file')
+    paths = {'.'}
+    for path in kept:
+        paths.add('./' + path)
+        paths.update('./' + str(p) for p in PurePosixPath(path).parents if str(p) != '.')
+    inventory = stage / name
+    inventory.write_text(''.join(line + '\n' for line in inventory.read_text().splitlines()
+                                 if line in paths))
+    kept[name].size = inventory.stat().st_size
+
+
 def write_manifest(stage, kept, report):
     report['output_regular_bytes_without_manifest'] = sum(m.size for m in kept.values() if m.isfile())
     manifest = stage / MANIFEST
@@ -500,6 +531,7 @@ def stage_package(args, input_path, archive, work, records, report):
             target = stage / name
             target.parent.mkdir(parents=True, exist_ok=True)
             os.symlink(m.linkname, target)
+    filter_package_paths(stage, kept)
     write_manifest(stage, kept, report)
     return stage, kept
 

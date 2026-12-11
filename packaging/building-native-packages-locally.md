@@ -8,27 +8,39 @@ To build native packages locally, you will need the following:
 
 * A working Docker or Podman host.
 * A local copy of the source tree you want to build from.
+* A Go toolchain that meets the version in `src/go/go.mod`.
 
 ## Building the packages
 
-In the root of the source tree from which you want to build, clean up any existing files left over from a previous build
-and then run:
+Start from the root of a clean Agent source tree. Generate the synthetic topology IP intelligence stock data
+required by the default native package build.
 
 ```bash
-docker run -it --rm -e VERSION=0.1 -v $PWD:/netdata netdata/package-builders:<tag>
+.github/scripts/prepare-topology-ip-intel-stock.sh --mode synthetic --output-dir build-topology-ip-intel-stock
+```
+
+The Ubuntu 24.04 example passes the staged directory's path inside the container.
+
+```bash
+docker run -it --rm -e VERSION=0.1 \
+  -e NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR=/netdata/build-topology-ip-intel-stock \
+  -v "$PWD:/netdata" netdata/package-builders:ubuntu24.04-v2
 ```
 
 or
 
 ```bash
-podman run -it --rm -e VERSION=0.1 -v $PWD:/netdata netdata/package-builders:<tag>
+podman run -it --rm -e VERSION=0.1 \
+  -e NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR=/netdata/build-topology-ip-intel-stock \
+  -v "$PWD:/netdata" netdata/package-builders:ubuntu24.04-v2
 ```
 
-The `<tag>` should be the lowercase distribution name with no spaces, followed by the
-release of that distribution and then the builder revision, which is `-v2` for every distribution we build
-packages for. For example, `centos7-v2` to build on CentOS 7, or `ubuntu20.04-v2`
-to build on Ubuntu 20.04. Note that we use Rocky Linux for builds on CentOS/RHEL 8 or newer. See
-[netdata/package-builders](https://hub.docker.com/r/netdata/package-builders/tags) for all available tags.
+To choose another builder, combine its distro, version, and builder revision as `<distro><version>-<builder_rev>`.
+For example, use `rockylinux9-v2` for the EL 9 packages. Check the
+[Agent distro matrix](https://github.com/netdata/netdata/blob/master/.github/data/distros.yml)
+for the active package targets and [Docker Hub](https://hub.docker.com/r/netdata/package-builders/tags)
+for published tags and platforms. Pass `--platform` to Docker or Podman when targeting a different architecture
+and use a builder that supports it.
 
 The value passed in the `VERSION` environment variable can be any version number accepted by the type of package
 being built. As a general rule, it needs to start with a digit, and must include a `.` somewhere.
@@ -40,10 +52,9 @@ inspect the state of the container and look at build logs.
 
 ### Detailed explanation
 
-The environments used for building our packages are fully self-contained Docker images built from [Dockerfiles](https://github.com/netdata/helper-images/tree/master/package-builders)
-These are published on Docker
-Hub with the image name `netdata/package-builders`, and tagged using the name and version of the distribution
-(with the tag corresponding to the suffix on the associated Dockerfile).
+The [helper-images repository](https://github.com/netdata/helper-images) owns the build environments,
+including the [Dockerfiles](https://github.com/netdata/helper-images/tree/master/package-builders),
+image matrix, and publication workflow.
 
 The build code expects the following requirements to be met:
 

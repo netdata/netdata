@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0016
+# Next unused error code: I0019
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -200,9 +200,12 @@ USAGE: ${PROGRAM} [options]
   --dont-wait                Run installation in non-interactive mode.
   --stable-channel           Use packages from GitHub release pages instead of nightly updates.
                              This results in less frequent updates.
+  --preview-channel          Use preview releases for updates.
   --nightly-channel          Use most recent nightly updates instead of GitHub releases.
                              This results in more frequent updates.
   --disable-ebpf             Disable eBPF Kernel plugin. Default: enabled.
+  --enable-plugin-ebpf-dev   Install the experimental eBPF plugin (64-bit Linux). Default: disabled.
+                             Root installs grant the plugin CAP_SYS_ADMIN and CAP_NET_RAW.
   --force-legacy-cxx         Force usage of an older C++ standard to allow building on older systems. This will usually be autodetected.
   --enable-plugin-freeipmi   Enable the FreeIPMI plugin. Default: enable it when libipmimonitoring is available.
   --disable-plugin-freeipmi  Explicitly disable the FreeIPMI plugin.
@@ -226,11 +229,15 @@ USAGE: ${PROGRAM} [options]
   --disable-plugin-ibm       Explicitly disable the IBM ecosystem monitoring plugin.
   --enable-plugin-scripts    Enable the scripts.d plugin. Default: Enabled when possible.
   --disable-plugin-scripts   Explicitly disable the scripts.d plugin.
-  --enable-plugin-dem        Enable the experimental DEM plugin. Default: disabled.
+  --enable-plugin-dem        Enable the DEM plugin. Default: enabled on Linux.
   --disable-plugin-dem       Explicitly disable the DEM plugin.
   --enable-plugin-statsd     Enable the experimental Go StatsD plugin. Default: disabled.
   --disable-plugin-statsd    Explicitly disable the Go StatsD plugin.
-  --enable-plugin-ipmi       Enable the experimental Go IPMI plugin (Linux). Default: disabled.
+  --enable-plugin-ha         Enable the experimental high availability coordinator plugin. Default: disabled.
+  --disable-plugin-ha        Explicitly disable the high availability coordinator plugin.
+  --enable-plugin-wmi        Enable the remote Windows WMI plugin. Default: enabled on Linux.
+  --disable-plugin-wmi       Explicitly disable the remote Windows WMI plugin.
+  --enable-plugin-ipmi       Enable the Go IPMI plugin (Linux). Default: enabled on Linux.
   --disable-plugin-ipmi      Explicitly disable the Go IPMI plugin.
   --enable-exporting-kinesis Enable AWS Kinesis exporting connector. Default: enable it when libaws_cpp_sdk_kinesis
                              and its dependencies are available.
@@ -273,6 +280,7 @@ NETDATA_ENABLE_ML=""
 ENABLE_DBENGINE=1
 ENABLE_PROMQL=1
 ENABLE_GO=1
+ENABLE_EBPF_DEV=0
 ENABLE_PYTHON=1
 ENABLE_CHARTS=1
 ENABLE_NETFLOW=0
@@ -280,13 +288,18 @@ ENABLE_OTEL=""
 ENABLE_IBM=0
 ENABLE_SCRIPTS=1
 ENABLE_STATSD=0
+ENABLE_HA=0
+ENABLE_WMI=0
+[ "$(uname -s)" = "Linux" ] && ENABLE_WMI=1
 ENABLE_IPMI=0
+[ "$(uname -s)" = "Linux" ] && ENABLE_IPMI=1
 ENABLE_DEM=0
+[ "$(uname -s)" = Linux ] && ENABLE_DEM=1
 FORCE_LEGACY_CXX=0
 NETDATA_CMAKE_OPTIONS="${NETDATA_CMAKE_OPTIONS-}"
 REMOVE_BUILD=1
 
-RELEASE_CHANNEL="nightly" # valid values are 'nightly' and 'stable'
+RELEASE_CHANNEL="nightly" # valid values are 'nightly', 'stable' and 'preview'
 IS_NETDATA_STATIC_BINARY="${IS_NETDATA_STATIC_BINARY:-"no"}"
 # The parser keeps legacy no-op flags for command-line compatibility.
 # shellcheck disable=SC2034
@@ -301,6 +314,7 @@ while [ -n "${1}" ]; do
     "--auto-update" | "-u") ;;
     "--auto-update-type") ;;
     "--stable-channel") RELEASE_CHANNEL="stable" ;;
+    "--preview-channel") RELEASE_CHANNEL="preview" ;;
     "--nightly-channel") RELEASE_CHANNEL="nightly" ;;
     "--force-legacy-cxx") FORCE_LEGACY_CXX=1 ;;
     "--enable-plugin-freeipmi") ENABLE_FREEIPMI=1 ;;
@@ -312,7 +326,17 @@ while [ -n "${1}" ]; do
     "--disable-promql") ENABLE_PROMQL=0 ;;
     "--enable-plugin-go") ENABLE_GO=1 ;;
     "--disable-plugin-go") ENABLE_GO=0 ;;
-    "--disable-go") ENABLE_GO=0 ;;
+    "--disable-go")
+      ENABLE_GO=0
+      ENABLE_EBPF_DEV=0
+      ENABLE_IBM=0
+      ENABLE_SCRIPTS=0
+      ENABLE_STATSD=0
+      ENABLE_HA=0
+      ENABLE_WMI=0
+      ENABLE_IPMI=0
+      ENABLE_DEM=0
+      ;;
     "--enable-plugin-python") ENABLE_PYTHON=1 ;;
     "--disable-plugin-python") ENABLE_PYTHON=0 ;;
     "--enable-plugin-charts") ENABLE_CHARTS=1 ;;
@@ -336,6 +360,10 @@ while [ -n "${1}" ]; do
     "--disable-plugin-dem") ENABLE_DEM=0 ;;
     "--enable-plugin-statsd") ENABLE_STATSD=1 ;;
     "--disable-plugin-statsd") ENABLE_STATSD=0 ;;
+    "--enable-plugin-ha") ENABLE_HA=1 ;;
+    "--disable-plugin-ha") ENABLE_HA=0 ;;
+    "--enable-plugin-wmi") ENABLE_WMI=1 ;;
+    "--disable-plugin-wmi") ENABLE_WMI=0 ;;
     "--enable-plugin-ipmi") ENABLE_IPMI=1 ;;
     "--disable-plugin-ipmi") ENABLE_IPMI=0 ;;
     "--enable-exporting-kinesis" | "--enable-backend-kinesis")
@@ -363,6 +391,7 @@ while [ -n "${1}" ]; do
       ;;
     "--disable-telemetry") NETDATA_DISABLE_TELEMETRY=1 ;;
     "--enable-ebpf") ENABLE_EBPF=1 ;;
+    "--enable-plugin-ebpf-dev") ENABLE_EBPF_DEV=1 ;;
     "--disable-ebpf") ENABLE_EBPF=0 ;;
     "--skip-available-ram-check") SKIP_RAM_CHECK=1 ;;
     "--one-time-build")
@@ -473,7 +502,7 @@ if [ "$(id -u)" -ne 0 ] && [ -z "${NETDATA_PREPARE_ONLY}" ]; then
 fi
 
 netdata_banner
-progress "Netdata, X-Ray Vision for your infrastructure!"
+progress "Netdata, full-stack observability: the AI SRE that learns your stack!"
 cat << BANNER1
 
   You are about to build and install netdata to your system.
@@ -557,14 +586,23 @@ if [ ${DONOTWAIT} -eq 0 ]; then
 fi
 
 cmake_install() {
+    cmake_install_umask="$(umask)"
+    # New root-owned executable ancestors must not inherit the build's group-write
+    # mask. Existing shared directories and nonroot installations keep their policy.
+    if [ "$(id -u)" -eq 0 ]; then
+        umask 022
+    fi
     # run cmake --install ${1}
     # The above command should be used to replace the logic below once we no longer support
     # versions of CMake less than 3.15.
+    cmake_install_status=0
     if [ -n "${ninja}" ]; then
-        run ${ninja} -C "${1}" install
+        run ${ninja} -C "${1}" install || cmake_install_status=$?
     else
-        run ${make} -C "${1}" install
+        run ${make} -C "${1}" install || cmake_install_status=$?
     fi
+    umask "${cmake_install_umask}"
+    return "${cmake_install_status}"
 }
 
 # shellcheck disable=SC2329
@@ -588,21 +626,32 @@ trap build_error EXIT
 # -----------------------------------------------------------------------------
 # If we’re building any Go-based component, ensure a working Go toolchain exists.
 NEED_GO_TOOLCHAIN=0
-if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ]; then
+if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_HA}" -eq 1 ] || [ "${ENABLE_WMI}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ] || [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
   NEED_GO_TOOLCHAIN=1
 fi
 
 if [ "${NEED_GO_TOOLCHAIN}" -eq 1 ]; then
-  progress "Checking for a usable Go toolchain and attempting to install one to /usr/local/go if needed."
   # shellcheck source=/dev/null
   . "${NETDATA_SOURCE_DIR}/packaging/check-for-go-toolchain.sh"
 
+  if [ "${ENABLE_EBPF_DEV}" -eq 1 ] && { [ "$(uname -s)" != Linux ] || [ "$(linux_userland_bits)" != 64 ]; }; then
+    trap - EXIT
+    fatal "--enable-plugin-ebpf-dev requires a 64-bit Linux userland." I0017
+  fi
+
+  progress "Checking for a usable Go toolchain and attempting to install one to /usr/local/go if needed."
   if ! ensure_go_toolchain; then
-    warning "Go ${GOLANG_MIN_VERSION} needed to build Go-based plugins (go.d, scripts.d, Go StatsD, Go IPMI, DEM, IBM), but could not find or install a usable toolchain: ${GOLANG_FAILURE_REASON}. Disabling those components."
+    if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+      trap - EXIT
+      fatal "The explicitly enabled ebpf-dev.plugin requires Go ${GOLANG_MIN_VERSION}: ${GOLANG_FAILURE_REASON}." I0016
+    fi
+    warning "Go ${GOLANG_MIN_VERSION} needed to build Go-based plugins (go.d, scripts.d, Go StatsD, HA, Go IPMI, WMI, DEM, IBM), but could not find or install a usable toolchain: ${GOLANG_FAILURE_REASON}. Disabling those components."
     ENABLE_GO=0
     ENABLE_IBM=0
     ENABLE_SCRIPTS=0
     ENABLE_STATSD=0
+    ENABLE_HA=0
+    ENABLE_WMI=0
     ENABLE_IPMI=0
     ENABLE_DEM=0
   fi
@@ -828,6 +877,30 @@ fi
 # -----------------------------------------------------------------------------
 progress "Install netdata"
 
+# Enrolled installations verify the companion before the first live write.
+# The ordinary no-runtime installation keeps the existing CMake install path.
+. "${NETDATA_SOURCE_DIR}/packaging/installer/netdata-dem-pair.sh"
+DP_ENABLED=0
+DP_DONT_START=$DONOTSTART
+if [ -x "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/dem.plugin" ] || [ -d "${NETDATA_PREFIX}/etc/netdata" ]; then
+  dem_pair_plan "${NETDATA_BUILD_DIR}/dem.plugin" "${NETDATA_PREFIX}/usr/sbin/netdata" \
+    "${NETDATA_PREFIX:-/}" source "${NETDATA_BUILD_DIR}/netdata" "${NETDATA_BUILD_DIR}/netdatacli" || exit $?
+fi
+if [ "${DP_ENABLED}" = 1 ]; then
+  trap 'dem_pair_exit "$?"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  dem_pair_begin || exit $?
+  DONOTSTART=1
+fi
+# CMake owns installation for both enrolled and ordinary Agents. The dashboard
+# component removes stale v3 files only when it replaces an existing Agent.
+NETDATA_INSTALLER_DASHBOARD_UPGRADE=0
+if [ -x "${DESTDIR:-}${NETDATA_PREFIX}/usr/sbin/netdata" ]; then
+  NETDATA_INSTALLER_DASHBOARD_UPGRADE=1
+fi
+# Export it: POSIX leaves exporting `VAR=value function` assignments unspecified.
+export NETDATA_INSTALLER_DASHBOARD_UPGRADE
 if ! cmake_install "${NETDATA_BUILD_DIR}"; then
   fatal "Failed to install Netdata." I000C
 fi
@@ -1027,6 +1100,11 @@ if [ "$(id -u)" -eq 0 ]; then
     fi
   fi
 
+  if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ipmi.plugin" ]; then
+    run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ipmi.plugin"
+    run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ipmi.plugin"
+  fi
+
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/freeipmi.plugin" ]; then
     run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/freeipmi.plugin"
     run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/freeipmi.plugin"
@@ -1042,11 +1120,6 @@ if [ "$(id -u)" -eq 0 ]; then
     run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/xenstat.plugin"
   fi
 
-  if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ioping" ]; then
-    run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ioping"
-    run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ioping"
-  fi
-
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf.plugin" ]; then
     run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf.plugin"
     run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf.plugin"
@@ -1055,6 +1128,16 @@ if [ "$(id -u)" -eq 0 ]; then
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-go.plugin" ]; then
     run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-go.plugin"
     run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-go.plugin"
+  fi
+
+  if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+    # Debian's default perf policy requires CAP_SYS_ADMIN for kprobes. DNS opens a packet socket.
+    ebpf_dev_plugin="${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-dev.plugin"
+    if ! run chown "root:${NETDATA_GROUP}" "${ebpf_dev_plugin}" ||
+       ! run chmod 0750 "${ebpf_dev_plugin}" ||
+       ! run setcap cap_net_raw,cap_sys_admin=ep "${ebpf_dev_plugin}"; then
+      fatal "Cannot install ebpf-dev.plugin as root:${NETDATA_GROUP} mode 0750 with CAP_NET_RAW and CAP_SYS_ADMIN." I0018
+    fi
   fi
 
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-network" ]; then
@@ -1103,9 +1186,30 @@ if [ "$(id -u)" -eq 0 ]; then
     fi
   fi
 
+  if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin" ]; then
+    # Pinging the monitored hosts needs raw ICMP sockets, which on Linux take
+    # CAP_NET_RAW. There is deliberately no setuid-root fallback: without the
+    # capability the plugin skips ping. The generic *plugin step above already
+    # made it root:netdata 0750.
+    if [ "$(uname -s)" = "Linux" ]; then
+      if iscontainer || ! command -v setcap 1> /dev/null 2>&1 ||
+        ! run setcap cap_net_raw+ep "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin"; then
+        warning "wmi.plugin did not get the CAP_NET_RAW capability, so it cannot ping the Windows hosts it monitors. See the 'ICMP ping disabled' error in the Windows (WMI) integration's troubleshooting to grant it."
+      fi
+    fi
+  fi
+
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/snmp-trap-profile-gen" ]; then
     run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/snmp-trap-profile-gen"
     run chmod 0750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/snmp-trap-profile-gen"
+  fi
+
+  if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/netdata-otelcol" ]; then
+    run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/netdata-otelcol" || exit 1
+    run chmod 0750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/netdata-otelcol" || exit 1
+    if [ "$(uname -s)" = "Linux" ] && ! run setcap cap_net_bind_service=p "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/netdata-otelcol"; then
+      warning "Could not grant netdata-otelcol permission to bind privileged ports."
+    fi
   fi
 
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/otel-plugin" ]; then
@@ -1122,6 +1226,9 @@ if [ "$(id -u)" -eq 0 ]; then
 
 else
   # non-privileged user installation
+  if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+    warning "A non-root install cannot grant CAP_NET_RAW and CAP_SYS_ADMIN to ebpf-dev.plugin. Run the developer installer as root to use the eBPF jobs."
+  fi
   run chown "${NETDATA_USER}:${NETDATA_GROUP}" "${NETDATA_LOG_DIR}"
   run chown -R "${NETDATA_USER}:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata"
   run find "${NETDATA_PREFIX}/usr/libexec/netdata" -type f -exec chmod 0755 {} \;
@@ -1132,6 +1239,9 @@ fi
 
 # -----------------------------------------------------------------------------
 progress "Telemetry configuration"
+
+# The analytics script is no longer shipped; an install over an old one would keep it.
+run rm -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/anonymous-statistics.sh"
 
 # Opt-out from telemetry program
 if [ -n "${NETDATA_DISABLE_TELEMETRY+x}" ]; then
@@ -1330,6 +1440,13 @@ cat << EOF > "${NETDATA_LIB_DIR}/netdata.tarball.checksum"
 new_installation
 EOF
 
+if [ "${DP_ENABLED:-0}" = 1 ]; then
+  dem_pair_finish || exit $?
+  [ "$DP_WAS_RUNNING" = 1 ] && [ "$DP_DONT_START" != 1 ] && started=1
+fi
+dem_pair_cleanup_stage || exit $?
+trap - EXIT HUP INT TERM
+
 print_deferred_errors
 
 # -----------------------------------------------------------------------------
@@ -1344,6 +1461,6 @@ else
   progress "is installed now!"
 fi
 
-echo >&2 "  Enjoy X-Ray Vision for your infrastructure..."
+echo >&2 "  Netdata, full-stack observability: the AI SRE that learns your stack!"
 echo >&2
 exit 0

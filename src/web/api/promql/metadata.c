@@ -376,7 +376,7 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ
     for(;;) {
         if(!promql_read_poll(frame)) { *status = frame->interrupted; return NULL; }
         RRDCONTEXT_PROMQL_METRIC_VIEW metric;
-        if(!rrdcontext_promql_metric_lock(catalogue, &metric)) {
+        if(!rrdcontext_promql_metric_acquire(catalogue, &metric)) {
             *status = promql_provider_error(query->context, "metric metadata changed during selection", error);
             return NULL;
         }
@@ -384,16 +384,16 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ
             PROMQL_PHYSICAL *known = query->physical[physical_slot(query, host, metric.uuid)];
             if(known && known != PHYSICAL_REMOVED) {
                 known->references++;
-                rrdcontext_promql_metric_unlock(catalogue);
+                rrdcontext_promql_metric_release(&metric);
                 return known;
             }
         }
         if(!dimension_prefilter(selection, &metric)) {
-            rrdcontext_promql_metric_unlock(catalogue);
+            rrdcontext_promql_metric_release(&metric);
             return NULL;
         }
         if(!selection->names_only && metric.needs_labels) {
-            rrdcontext_promql_metric_unlock(catalogue);
+            rrdcontext_promql_metric_release(&metric);
             if(!rrdcontext_promql_load_labels(catalogue, promql_read_poll, frame)) {
                 *status = frame->interrupted != NETDATA_PROMQL_OK ? frame->interrupted :
                     promql_provider_error(query->context, "cannot load archived chart labels into contexts", error);
@@ -406,7 +406,7 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ
         size_t bytes = sizeof(PROMQL_PHYSICAL) + tiers * sizeof(RRDENG_READ_PROMISE);
         PROMQL_PHYSICAL *physical = promql_malloc(frame->account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, bytes);
         if(!physical) {
-            rrdcontext_promql_metric_unlock(catalogue);
+            rrdcontext_promql_metric_release(&metric);
             *status = promql_provider_error(query->context, "cannot account metric metadata", error);
             return NULL;
         }
@@ -436,7 +436,12 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ
                 physical->dimension_name = string_dup(metric.dimension_name);
             }
         }
-        rrdcontext_promql_metric_unlock(catalogue);
+        bool current = selection->names_only || rrdcontext_promql_metric_current(catalogue, &metric);
+        rrdcontext_promql_metric_release(&metric);
+        if(!current && frame->interrupted == NETDATA_PROMQL_OK) {
+            physical_destroy(physical);
+            continue;
+        }
         if(!copied) {
             physical_destroy(physical);
             *status = frame->interrupted != NETDATA_PROMQL_OK ? frame->interrupted :

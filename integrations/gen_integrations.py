@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 
-import html
 import json
 import re
 import sys
@@ -22,7 +21,10 @@ from _common import (
     make_validator,
     warn,
 )
+from context_owners import context_owners, context_subject
 from descriptions import build_description_index
+from markdoc_dialect import escape_attribute, html_to_markers, markdown_table_cell, table_code_cell
+from health_alerts import alert_owners, alert_ownership, alert_subject, build_alert_index, load_stock_rules
 from prometheus_profile_docs import project_prometheus_profile_coverage
 
 TEMPLATE_PATH = INTEGRATIONS_PATH / 'templates'
@@ -181,6 +183,8 @@ def get_jinja_env():
 
         _jinja_env.globals.update(strfy=strfy, anchorfy=anchorfy)
         _jinja_env.filters['markdown_table_cell'] = markdown_table_cell
+        _jinja_env.filters['table_code_cell'] = table_code_cell
+        _jinja_env.filters['markdoc_attribute'] = escape_attribute
 
     return _jinja_env
 
@@ -191,15 +195,6 @@ def strfy(value):
     if isinstance(value, str):
         return ' '.join([v.strip() for v in value.strip().split("\n") if v]).replace('|', '/')
     return value
-
-
-def markdown_table_cell(value):
-    escaped = html.escape(str(value), quote=False)
-    return (escaped
-            .replace('\\', '&#92;')
-            .replace('|', '\\|')
-            .replace('{', '&#123;')
-            .replace('}', '&#125;'))
 
 
 def anchorfy(value):
@@ -750,9 +745,36 @@ def dedupe_integrations(integrations, ids):
     return tmp_integrations, ids
 
 
-def render_collectors(categories, collectors, ids):
-    project_prometheus_profile_coverage(collectors)
+def render_sections(item, clean_item, keys, variables_owner, **context):
+    """Render each section key twice through its template: the rich variant (integrations.js, read by the dashboard's
+    Markdoc renderer and by the page generator) into item, the clean variant (integrations.json) into clean_item.
 
+    Section text is rendered once more as a template with `variables` when variables_owner has them. In the rich
+    variant, raw <details> blocks from metadata field text become Markdoc details markers.
+    """
+    for key in keys:
+        if key not in item:
+            item[key] = clean_item[key] = ''
+            continue
+
+        template = get_jinja_env().get_template(get_section_template_name(item, key))
+        data = template.render(entry=item, clean=False, **context)
+        clean_data = template.render(entry=item, clean=True, **context)
+
+        if 'variables' in variables_owner:
+            variables = variables_owner['variables']
+            data = get_jinja_env().from_string(data).render(variables=variables, clean=False)
+            clean_data = get_jinja_env().from_string(clean_data).render(variables=variables, clean=True)
+
+        data, problems = html_to_markers(data)
+        for problem in problems:
+            warn(f'{key} section: {problem}', item['_src_path'])
+
+        item[key] = data
+        clean_item[key] = clean_data
+
+
+def render_collectors(categories, collectors, ids):
     debug('Computing default categories.')
 
     default_cats, valid_cats = get_category_sets(categories)
@@ -871,23 +893,8 @@ def render_collectors(categories, collectors, ids):
                     'enabled': item['setup']['configuration']['examples']['folding']['enabled']
                 }
 
-        for key in COLLECTOR_RENDER_KEYS:
-            if key in item.keys():
-                template = get_jinja_env().get_template(get_section_template_name(item, key))
-                data = template.render(entry=item, related=related, clean=False)
-                clean_data = template.render(entry=item, related=related, clean=True)
-
-                if 'variables' in item['meta']['monitored_instance']:
-                    template = get_jinja_env().from_string(data)
-                    data = template.render(variables=item['meta']['monitored_instance']['variables'])
-                    template = get_jinja_env().from_string(clean_data)
-                    clean_data = template.render(variables=item['meta']['monitored_instance']['variables'])
-            else:
-                data = ''
-                clean_data = ''
-
-            item[key] = data
-            clean_item[key] = clean_data
+        render_sections(item, clean_item, COLLECTOR_RENDER_KEYS, item['meta']['monitored_instance'],
+                        related=related)
 
         for k in ['_src_path', '_repo', '_index']:
             del item[k], clean_item[k]
@@ -965,23 +972,7 @@ def render_exporters(categories, exporters, ids):
 
         clean_item = deepcopy(item)
 
-        for key in EXPORTER_RENDER_KEYS:
-            if key in item.keys():
-                template = get_jinja_env().get_template(get_section_template_name(item, key))
-                data = template.render(entry=item, clean=False)
-                clean_data = template.render(entry=item, clean=True)
-
-                if 'variables' in item['meta']:
-                    template = get_jinja_env().from_string(data)
-                    data = template.render(variables=item['meta']['variables'], clean=False)
-                    template = get_jinja_env().from_string(clean_data)
-                    clean_data = template.render(variables=item['meta']['variables'], clean=True)
-            else:
-                data = ''
-                clean_data = ''
-
-            item[key] = data
-            clean_item[key] = clean_data
+        render_sections(item, clean_item, EXPORTER_RENDER_KEYS, item['meta'])
 
         for k in ['_src_path', '_repo', '_index']:
             del item[k], clean_item[k]
@@ -1007,24 +998,7 @@ def render_agent_notifications(categories, notifications, ids):
 
         clean_item = deepcopy(item)
 
-        for key in AGENT_NOTIFICATION_RENDER_KEYS:
-            if key in item.keys():
-                template = get_jinja_env().get_template(get_section_template_name(item, key))
-                data = template.render(entry=item, clean=False)
-
-                clean_data = template.render(entry=item, clean=True)
-
-                if 'variables' in item['meta']:
-                    template = get_jinja_env().from_string(data)
-                    data = template.render(variables=item['meta']['variables'], clean=False)
-                    template = get_jinja_env().from_string(clean_data)
-                    clean_data = template.render(variables=item['meta']['variables'], clean=True)
-            else:
-                data = ''
-                clean_data = ''
-
-            item[key] = data
-            clean_item[key] = clean_data
+        render_sections(item, clean_item, AGENT_NOTIFICATION_RENDER_KEYS, item['meta'])
 
         for k in ['_src_path', '_repo', '_index']:
             del item[k], clean_item[k]
@@ -1050,23 +1024,7 @@ def render_cloud_notifications(categories, notifications, ids):
 
         clean_item = deepcopy(item)
 
-        for key in CLOUD_NOTIFICATION_RENDER_KEYS:
-            if key in item.keys():
-                template = get_jinja_env().get_template(get_section_template_name(item, key))
-                data = template.render(entry=item, clean=False)
-                clean_data = template.render(entry=item, clean=True)
-
-                if 'variables' in item['meta']:
-                    template = get_jinja_env().from_string(data)
-                    data = template.render(variables=item['meta']['variables'], clean=False)
-                    template = get_jinja_env().from_string(clean_data)
-                    clean_data = template.render(variables=item['meta']['variables'], clean=True)
-            else:
-                data = ''
-                clean_data = ''
-
-            item[key] = data
-            clean_item[key] = clean_data
+        render_sections(item, clean_item, CLOUD_NOTIFICATION_RENDER_KEYS, item['meta'])
 
         for k in ['_src_path', '_repo', '_index']:
             del item[k], clean_item[k]
@@ -1097,23 +1055,7 @@ def render_flows(categories, flows, ids):
 
         clean_item = deepcopy(item)
 
-        for key in FLOWS_RENDER_KEYS:
-            if key in item.keys():
-                template = get_jinja_env().get_template(get_section_template_name(item, key))
-                data = template.render(entry=item, clean=False)
-                clean_data = template.render(entry=item, clean=True)
-
-                if 'variables' in item['meta']:
-                    template = get_jinja_env().from_string(data)
-                    data = template.render(variables=item['meta']['variables'], clean=False)
-                    template = get_jinja_env().from_string(clean_data)
-                    clean_data = template.render(variables=item['meta']['variables'], clean=True)
-            else:
-                data = ''
-                clean_data = ''
-
-            item[key] = data
-            clean_item[key] = clean_data
+        render_sections(item, clean_item, FLOWS_RENDER_KEYS, item['meta'])
 
         for k in ['_src_path', '_repo', '_index']:
             del item[k], clean_item[k]
@@ -1144,23 +1086,7 @@ def render_device(categories, devices, ids):
 
         clean_item = deepcopy(item)
 
-        for key in DEVICE_RENDER_KEYS:
-            if key in item.keys():
-                template = get_jinja_env().get_template(get_section_template_name(item, key))
-                data = template.render(entry=item, clean=False)
-                clean_data = template.render(entry=item, clean=True)
-
-                if 'variables' in item['meta']:
-                    template = get_jinja_env().from_string(data)
-                    data = template.render(variables=item['meta']['variables'], clean=False)
-                    template = get_jinja_env().from_string(clean_data)
-                    clean_data = template.render(variables=item['meta']['variables'], clean=True)
-            else:
-                data = ''
-                clean_data = ''
-
-            item[key] = data
-            clean_item[key] = clean_data
+        render_sections(item, clean_item, DEVICE_RENDER_KEYS, item['meta'])
 
         for k in ['_src_path', '_repo', '_index']:
             del item[k], clean_item[k]
@@ -1186,23 +1112,7 @@ def render_logs(categories, logs, ids):
 
         clean_item = deepcopy(item)
 
-        for key in LOGS_RENDER_KEYS:
-            if key in item.keys():
-                template = get_jinja_env().get_template(get_section_template_name(item, key))
-                data = template.render(entry=item, clean=False)
-                clean_data = template.render(entry=item, clean=True)
-
-                if 'variables' in item['meta']:
-                    template = get_jinja_env().from_string(data)
-                    data = template.render(variables=item['meta']['variables'], clean=False)
-                    template = get_jinja_env().from_string(clean_data)
-                    clean_data = template.render(variables=item['meta']['variables'], clean=True)
-            else:
-                data = ''
-                clean_data = ''
-
-            item[key] = data
-            clean_item[key] = clean_data
+        render_sections(item, clean_item, LOGS_RENDER_KEYS, item['meta'])
 
         for k in ['_src_path', '_repo', '_index']:
             del item[k], clean_item[k]
@@ -1228,24 +1138,7 @@ def render_authentications(categories, authentications, ids):
 
         clean_item = deepcopy(item)
 
-        for key in AUTHENTICATION_RENDER_KEYS:
-
-            if key in item.keys():
-                template = get_jinja_env().get_template(get_section_template_name(item, key))
-                data = template.render(entry=item, clean=False)
-                clean_data = template.render(entry=item, clean=True)
-
-                if 'variables' in item['meta']:
-                    template = get_jinja_env().from_string(data)
-                    data = template.render(variables=item['meta']['variables'], clean=False)
-                    template = get_jinja_env().from_string(clean_data)
-                    clean_data = template.render(variables=item['meta']['variables'], clean=True)
-            else:
-                data = ''
-                clean_data = ''
-
-            item[key] = data
-            clean_item[key] = clean_data
+        render_sections(item, clean_item, AUTHENTICATION_RENDER_KEYS, item['meta'])
 
         for k in ['_src_path', '_repo', '_index']:
             del item[k], clean_item[k]
@@ -1280,23 +1173,7 @@ def render_secretstores(categories, secretstores, ids):
         item['collector_configs_summary'] = deepcopy(collector_configs_summary)
         clean_item['collector_configs_summary'] = deepcopy(collector_configs_summary)
 
-        for key in SECRETSTORE_RENDER_KEYS:
-            if key in item.keys():
-                template = get_jinja_env().get_template(get_section_template_name(item, key))
-                data = template.render(entry=item, clean=False)
-                clean_data = template.render(entry=item, clean=True)
-
-                if 'variables' in item['meta']:
-                    template = get_jinja_env().from_string(data)
-                    data = template.render(variables=item['meta']['variables'], clean=False)
-                    template = get_jinja_env().from_string(clean_data)
-                    clean_data = template.render(variables=item['meta']['variables'], clean=True)
-            else:
-                data = ''
-                clean_data = ''
-
-            item[key] = data
-            clean_item[key] = clean_data
+        render_sections(item, clean_item, SECRETSTORE_RENDER_KEYS, item['meta'])
 
         for k in ['_src_path', '_repo', '_index']:
             del item[k], clean_item[k]
@@ -1322,23 +1199,7 @@ def render_service_discoveries(categories, service_discoveries, ids):
 
         clean_item = deepcopy(item)
 
-        for key in SERVICE_DISCOVERY_RENDER_KEYS:
-            if key in item.keys():
-                template = get_jinja_env().get_template(get_section_template_name(item, key))
-                data = template.render(entry=item, clean=False)
-                clean_data = template.render(entry=item, clean=True)
-
-                if 'variables' in item['meta']:
-                    template = get_jinja_env().from_string(data)
-                    data = template.render(variables=item['meta']['variables'], clean=False)
-                    template = get_jinja_env().from_string(clean_data)
-                    clean_data = template.render(variables=item['meta']['variables'], clean=True)
-            else:
-                data = ''
-                clean_data = ''
-
-            item[key] = data
-            clean_item[key] = clean_data
+        render_sections(item, clean_item, SERVICE_DISCOVERY_RENDER_KEYS, item['meta'])
 
         for k in ['_src_path', '_repo', '_index']:
             del item[k], clean_item[k]
@@ -1360,20 +1221,71 @@ def attach_descriptions(integrations, clean_integrations):
             item['description'] = descriptions[item['id']]
 
 
-def render_integrations(categories, integrations):
+def declared_contexts(item):
+    """Metric contexts the item declares, including those of its Prometheus profiles (after the coverage projection)."""
+    metrics = item.get('metrics') or {}
+    contexts = [metric['name'] for scope in metrics.get('scopes') or [] for metric in scope.get('metrics') or []]
+    return contexts + (metrics.get('profile_coverage') or {}).get('contexts', [])
+
+
+def alert_subjects(items):
+    return [
+        alert_subject(make_id(item['meta']), item['meta']['plugin_name'], item['meta']['module_name'],
+                      declared_contexts(item), item.get('alerts') or [], item.get('excluded_alerts') or [])
+        for item in items
+    ]
+
+
+def declared_context_prefixes(item):
+    return [entry['prefix'] for entry in (item.get('metrics') or {}).get('dynamic_context_prefixes') or []]
+
+
+def context_subjects(items):
+    return [
+        context_subject(make_id(item['meta']), item['meta']['plugin_name'], item['meta']['module_name'],
+                        declared_contexts(item), declared_context_prefixes(item))
+        for item in items
+    ]
+
+
+def build_context_index(collectors, flows):
+    """The `contexts` export over the collector and flow records (NPM device records document no contexts; the SNMP
+    collector owns theirs through its prefix)."""
+    return context_owners(context_subjects(collectors + flows))
+
+
+def attach_alerts(rules, *groups):
+    """Replace each item's listed alert names with its page rows and drop its excluded names; return the owners of each
+    alert name."""
+    items = [item for group in groups for item in group]
+    subjects = alert_subjects(items)
+    ownership = alert_ownership(rules, subjects)
+
+    for item, subject in zip(items, subjects):
+        item['alerts'] = ownership[subject['id']]
+        item.pop('excluded_alerts', None)
+
+    return alert_owners(ownership)
+
+
+def render_integrations(categories, integrations, alerts, contexts, output_path=OUTPUT_PATH):
     template = get_jinja_env().get_template('integrations.js')
     data = template.render(
         categories=json.dumps(categories, indent=4),
         integrations=json.dumps(integrations, indent=4),
+        alerts=json.dumps(alerts, indent=4),
+        contexts=json.dumps(contexts, indent=4),
     )
     data = convert_local_links(data, "https://github.com/netdata/netdata/blob/master")
-    OUTPUT_PATH.write_text(data)
+    output_path.write_text(data)
 
 
-def render_json(categories, integrations):
-    JSON_PATH.write_text(json.dumps({
+def render_json(categories, integrations, alerts, contexts, output_path=JSON_PATH):
+    output_path.write_text(json.dumps({
         'categories': categories,
         'integrations': integrations,
+        'alerts': alerts,
+        'contexts': contexts,
     }, indent=4))
 
 
@@ -1391,6 +1303,11 @@ def main():
     authentications = load_authentications()
     secretstores = load_secretstores()
     service_discoveries = load_service_discoveries()
+
+    project_prometheus_profile_coverage(collectors)
+    rules = load_stock_rules()
+    alerts = build_alert_index(rules, attach_alerts(rules, collectors, flows, devices))
+    contexts = build_context_index(collectors, flows)
 
     collectors, clean_collectors, ids = render_collectors(categories, collectors, dict())
     deploy, clean_deploy, ids = render_deploy(distros, categories, deploy, ids)
@@ -1419,8 +1336,8 @@ def main():
         print(f'Error: {error}', file=sys.stderr)
         return 1
 
-    render_integrations(categories, integrations)
-    render_json(categories, clean_integrations)
+    render_integrations(categories, integrations, alerts, contexts)
+    render_json(categories, clean_integrations, alerts, contexts)
 
     return fail_on_warnings()
 

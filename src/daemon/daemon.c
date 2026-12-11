@@ -42,22 +42,6 @@ static void change_dir_ownership(const char *dir, uid_t uid, gid_t gid, bool rec
     fix_directory_file_permissions(dir, uid, gid, recursive);
 }
 
-static inline void clean_directory(const char *dirname)
-{
-    DIR *dir = opendir(dirname);
-    if(!dir) return;
-
-    int dir_fd = dirfd(dir);
-    struct dirent *de = NULL;
-
-    while((de = readdir(dir)))
-        if(de->d_type == DT_REG)
-            if (unlinkat(dir_fd, de->d_name, 0))
-                netdata_log_error("Cannot delete %s/%s", dirname, de->d_name);
-
-    closedir(dir);
-}
-
 static void prepare_required_directories(uid_t uid, gid_t gid) {
     change_dir_ownership(os_run_dir(true), uid, gid, false);
     change_dir_ownership(netdata_configured_cache_dir, uid, gid, true);
@@ -101,8 +85,8 @@ static int become_user(const char *username, int pid_fd) {
         }
     }
 
+    // no unconditional chown of stdout: an inherited stdout file keeps its owner (we keep writing through the open fd)
     nd_log_chown_log_files(uid, gid);
-    chown_open_file(STDOUT_FILENO, uid, gid);
     chown_open_file(STDERR_FILENO, uid, gid);
     chown_open_file(pid_fd, uid, gid);
 
@@ -170,10 +154,8 @@ static void oom_score_adj(void) {
         return;
     }
 
-    if (old_score != 0) {
+    if (old_score != 0)
         wanted_score = old_score;
-        analytics_report_oom_score(old_score);
-    }
 
     // check the environment
     const char *s = getenv("OOMScoreAdjust");
@@ -225,7 +207,6 @@ static void oom_score_adj(void) {
                 netdata_log_info("Adjusted my Out-Of-Memory (OOM) score from %d to %d.", (int)old_score, (int)final_score);
             else
                 netdata_log_error("Adjusted my Out-Of-Memory (OOM) score from %d to %d, but it has been set to %d.", (int)old_score, (int)wanted_score, (int)final_score);
-            analytics_report_oom_score(final_score);
         }
         else
             netdata_log_error("Failed to adjust my Out-Of-Memory (OOM) score to %d. Running with %d. (systemd systems may change it via netdata.service)", (int)wanted_score, (int)old_score);
@@ -239,8 +220,6 @@ static void process_nice_level(void) {
     int nice_level = (int)inicfg_get_number(&netdata_config, CONFIG_SECTION_GLOBAL, "process nice level", 0);
     if(nice(nice_level) == -1)
         netdata_log_error("Cannot set netdata CPU nice level to %d.", nice_level);
-    else
-        netdata_log_debug(D_SYSTEM, "Set netdata nice level to %d.", nice_level);
 #endif // HAVE_NICE
 }
 
@@ -428,7 +407,7 @@ int become_daemon(int dont_fork, const char *user) {
         // the child
         gettid_uncached();
         nd_initialize_signals(false);
-#ifdef HAVE_LIBBACKTRACE
+#ifdef HAVE_STACKTRACE
         stacktrace_flush();
 #endif
 
@@ -453,7 +432,7 @@ int become_daemon(int dont_fork, const char *user) {
         // the child
         gettid_uncached();
         nd_initialize_signals(false);
-#ifdef HAVE_LIBBACKTRACE
+#ifdef HAVE_STACKTRACE
         stacktrace_flush();
 #endif
     }

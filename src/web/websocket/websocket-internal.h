@@ -53,7 +53,6 @@ struct websocket_thread;
 // high ratio) still decompress regardless of the ratio cap.
 #define WS_MAX_DECOMPRESSION_RATIO  100ULL                 // max decompressed:compressed size ratio
 #define WS_MIN_DECOMPRESSED_SIZE    (1ULL * 1024 * 1024)   // 1MB floor for the ratio guard
-#define WS_DEBUG_DUMP_BYTES         32                     // max payload bytes captured in debug hex dumps
 
 // WebSocket timeout constants (in seconds)
 #define WS_PERIODIC_PING_INTERVAL   60   // Send periodic ping every 60 seconds
@@ -93,7 +92,12 @@ struct websocket_server_client;
 // Message and payload processing functions
 void websocket_client_message_reset(struct websocket_server_client *wsc);
 bool websocket_client_process_message(struct websocket_server_client *wsc);
-bool websocket_client_decompress_message(struct websocket_server_client *wsc);
+typedef enum {
+    WS_DECOMPRESS_OK = 0,
+    WS_DECOMPRESS_FAILED,               // not compressed, or corrupt compressed data
+    WS_DECOMPRESS_TOO_LARGE,            // expands beyond the allowed message size
+} WS_DECOMPRESS_RESULT;
+WS_DECOMPRESS_RESULT websocket_client_decompress_message(struct websocket_server_client *wsc);
 
 // Additional helper functions
 bool websocket_frame_is_control_opcode(WEBSOCKET_OPCODE opcode);
@@ -107,6 +111,7 @@ struct websocket_server_client {
     ND_SOCK sock;        // Socket with SSL abstraction
     uint32_t id;         // Unique client ID
     size_t max_outbound_frame_size;     // Maximum size of outgoing frames for this client
+    size_t max_inbound_message_size;    // Maximum size of an incoming message (all its frames, decompressed)
     time_t connected_t;  // Connection timestamp
     time_t last_activity_t; // Last activity timestamp
 
@@ -231,10 +236,8 @@ struct websocket_server_client *websocket_client_find_by_id(size_t id);
 // Utility functions
 // Validates a WebSocket close code according to RFC 6455
 bool websocket_validate_close_code(uint16_t code);
-void websocket_debug(WS_CLIENT *wsc, const char *format, ...);
 void websocket_info(WS_CLIENT *wsc, const char *format, ...);
 void websocket_error(WS_CLIENT *wsc, const char *format, ...);
-void websocket_dump_debug(WS_CLIENT *wsc, const char *payload, size_t payload_length, const char *format, ...);
 
 // Frame processing result codes
 typedef enum {

@@ -3,144 +3,174 @@
 package journal
 
 import (
-	"context"
 	"errors"
-	"os/exec"
+	"os"
+	"path/filepath"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/journaltest"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/model"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
+	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/model"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal/journaltest"
 )
 
-type discardJournalSink struct{}
+const testRotationSize = 200 * 1024 * 1024
 
-func (discardJournalSink) writeRaw([][]byte, int, int64, int64) error { return nil }
-func (discardJournalSink) sync() error                                { return nil }
-func (discardJournalSink) sweepRetention() error                      { return nil }
-func (discardJournalSink) close() error                               { return nil }
-func (discardJournalSink) binaryFieldCount() uint64                   { return 0 }
+type staticHostProvider struct {
+	machineID sdkjournal.UUID
+	bootID    sdkjournal.UUID
+	nextMono  atomic.Uint64
+}
 
-func TestWriterConcurrentWriteCloseDoesNotPanic(t *testing.T) {
-	for range 50 {
-		writer := newWriter(discardJournalSink{}, Config{}, 2, nil)
-		require.NoError(t, writer.Start())
-		start := make(chan struct{})
-		done := make(chan struct{})
-
-		var wg sync.WaitGroup
-		for range 8 {
-			wg.Go(func() {
-				<-start
-				for {
-					err := writer.Write(testTrapEntry())
-					if errors.Is(err, output.ErrClosed) {
-						return
-					}
-					if err != nil && !errors.Is(err, output.ErrQueueFull) {
-						return
-					}
-				}
-			})
-		}
-
-		close(start)
-		time.Sleep(time.Millisecond)
-		require.NoError(t, writer.Close())
-
-		go func() {
-			wg.Wait()
-			close(done)
-		}()
-
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("writer goroutines did not stop after Close")
-		}
+func newTestHostProvider() *staticHostProvider {
+	machineID, err := sdkjournal.ParseUUID("00112233445566778899aabbccddeeff")
+	if err != nil {
+		panic(err)
 	}
+	bootID, err := sdkjournal.ParseUUID("ffeeddccbbaa99887766554433221100")
+	if err != nil {
+		panic(err)
+	}
+	p := &staticHostProvider{
+		machineID: machineID,
+		bootID:    bootID,
+	}
+	p.nextMono.Store(999)
+	return p
+}
+
+func (p *staticHostProvider) MachineID() sdkjournal.UUID { return p.machineID }
+func (p *staticHostProvider) BootID() sdkjournal.UUID    { return p.bootID }
+func (p *staticHostProvider) MonotonicUsec() uint64      { return p.nextMono.Add(1) }
+
+func prepareTestWriter(t testing.TB, dir string, report output.OutcomeReporter) *Writer {
+	t.Helper()
+	writer, err := Prepare(
+		t.Context(),
+		dir,
+		eventjournal.Policy{
+			RotationSize: testRotationSize,
+		},
+		newTestHostProvider(),
+		Options{
+			Report: report,
+		},
+	)
+	require.NoError(t, err)
+	return writer
+}
+
+func TestJournalLayout(t *testing.T) {
+	logDir := filepath.Join(t.TempDir(), "log")
+	t.Setenv("NETDATA_LOG_DIR", logDir)
+
+	assert.Equal(t, filepath.Join(logDir, "traps"), BaseRoot())
+	assert.Equal(t, filepath.Join(logDir, "traps", "local"), Root("local"))
+}
+
+func TestValidateLogRoot(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	t.Setenv("NETDATA_LOG_DIR", missing)
+	assert.EqualError(t, ValidateLogRoot(), "Netdata log directory "+missing+
+		" does not exist; direct SNMP trap journals require a usable Netdata log directory")
+
+	file := filepath.Join(t.TempDir(), "log")
+	require.NoError(t, os.WriteFile(file, nil, 0o640))
+	t.Setenv("NETDATA_LOG_DIR", file)
+	assert.EqualError(t, ValidateLogRoot(), "Netdata log path "+file+" is not a directory")
+
+	t.Setenv("NETDATA_LOG_DIR", t.TempDir())
+	assert.NoError(t, ValidateLogRoot())
+}
+
+func TestPrepareCreatesTrapJournal(t *testing.T) {
+	dir := t.TempDir()
+	writer := prepareTestWriter(t, dir, nil)
+	require.NoError(t, writer.Close())
+
+	files, err := filepath.Glob(filepath.Join(dir, "*", "*.journal"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	assert.True(t, strings.HasPrefix(filepath.Base(files[0]), "snmp-traps@"), "journal file = %s", files[0])
+}
+
+func TestPrepareRequiresHost(t *testing.T) {
+	_, err := Prepare(t.Context(), t.TempDir(), eventjournal.Policy{}, nil, Options{})
+	assert.EqualError(t, err, "missing journal host provider")
 }
 
 func TestWriterPreparedLifecycle(t *testing.T) {
-	writer := newWriter(discardJournalSink{}, Config{}, 1, nil)
+	writer := prepareTestWriter(t, t.TempDir(), nil)
 	require.ErrorIs(t, writer.Write(&model.TrapEntry{}), output.ErrNotStarted)
-	require.ErrorIs(t, writer.Flush(), output.ErrNotStarted)
 	require.NoError(t, writer.Close())
 	require.ErrorIs(t, writer.Start(), output.ErrClosed)
+	require.ErrorIs(t, writer.Write(&model.TrapEntry{}), output.ErrClosed)
 }
 
-func TestRetentionSweepInterval(t *testing.T) {
-	tests := map[string]struct {
-		cfg  Config
-		want time.Duration
-	}{
-		"no retention": {
-			cfg:  Config{},
-			want: 0,
-		},
-		"size only": {
-			cfg:  Config{MaxSize: DefaultMaxSize},
-			want: maxRetentionSweepInterval,
-		},
-		"duration below minimum": {
-			cfg:  Config{MaxDuration: time.Second},
-			want: minRetentionSweepInterval,
-		},
-		"duration capped": {
-			cfg:  Config{MaxDuration: 4 * maxRetentionSweepInterval},
-			want: maxRetentionSweepInterval,
-		},
-		"rotation duration caps size only": {
-			cfg:  Config{MaxSize: DefaultMaxSize, RotateDur: 5 * time.Minute},
-			want: 5 * time.Minute,
-		},
-	}
+func TestWriterCloseReturnsWorkerFailure(t *testing.T) {
+	var outcomes []output.Outcome
+	writer := prepareTestWriter(t, t.TempDir(), func(o output.Outcome) { outcomes = append(outcomes, o) })
+	require.NoError(t, writer.Start())
+	require.NoError(t, writer.Write(nil))
 
-	assert.Zero(t, journalRetentionSweepInterval(Config{}))
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, journalRetentionSweepInterval(tc.cfg))
-		})
-	}
+	require.ErrorIs(t, writer.Close(), errNilEntry)
+	require.ErrorIs(t, writer.Close(), errNilEntry)
+	assert.Equal(t, []output.Outcome{{
+		Backend:       output.BackendJournal,
+		Stage:         output.StageWorker,
+		Err:           errNilEntry,
+		Authoritative: true,
+	}}, outcomes)
 }
 
-func TestWriterTickerFlushesWithoutCountTrigger(t *testing.T) {
+func TestWriterWritesTrapEntries(t *testing.T) {
 	journaltest.RequireJournalctl(t)
 
 	dir := t.TempDir()
-	cfg := Config{RotateSize: 200 * bytesPerMB}
-	sdk, err := newTestSDKWriter(dir, cfg)
-	require.NoError(t, err)
-	writer := newWriter(sdk, cfg, 1<<10, nil)
-	writer.flushInterval = 100 * time.Millisecond
+	writer := prepareTestWriter(t, dir, nil)
 	require.NoError(t, writer.Start())
-
-	const want = 5
-	for range want {
-		require.NoError(t, writer.Write(testTrapEntry()))
+	entry := testTrapEntry()
+	entry.Varbinds = []model.VarbindValue{
+		{Name: "ifDescr", OID: "1.3.6.1.2.1.2.2.1.2.1", Type: "OctetString", Value: "a\nb"},
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	var count int
-	for ctx.Err() == nil {
-		count = journalctlRowCount(ctx, dir, "TRAP_CATEGORY=security", "TRAP_OID")
-		if count >= want {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	require.GreaterOrEqualf(t, count, want, "ticker did not flush %d entries without an explicit Flush", want)
+	require.NoError(t, writer.Write(entry))
 	require.NoError(t, writer.Close())
 
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel2()
-	require.GreaterOrEqual(t, journalctlRowCount(ctx2, dir, "TRAP_CATEGORY=security", "TRAP_OID"), want)
+	out := journaltest.RunJournalctl(t, dir, "TRAP_CATEGORY=security")
+	assert.Contains(t, out, `"TRAP_OID":"1.3.6.1.6.3.1.1.5.1"`)
+	assert.Positive(t, writer.BinaryEncodedFields())
+}
+
+func TestWriterError(t *testing.T) {
+	other := errors.New("other")
+
+	tests := map[string]struct {
+		err  error
+		want error
+	}{
+		"nil":         {err: nil, want: nil},
+		"queue full":  {err: eventjournal.ErrQueueFull, want: output.ErrQueueFull},
+		"closed":      {err: eventjournal.ErrClosed, want: output.ErrClosed},
+		"not started": {err: eventjournal.ErrNotStarted, want: output.ErrNotStarted},
+		"other":       {err: other, want: other},
+		"joined": {
+			err:  errors.Join(eventjournal.ErrClosed, other),
+			want: errors.Join(output.ErrClosed, other),
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, writerError(tc.err))
+		})
+	}
 }
 
 func testTrapEntry() *model.TrapEntry {
@@ -158,9 +188,4 @@ func testTrapEntry() *model.TrapEntry {
 		PduType:               model.PduTypeTrap,
 		SnmpVersion:           model.SnmpVersionV2c,
 	}
-}
-
-func journalctlRowCount(ctx context.Context, dir, match, field string) int {
-	out, _ := exec.CommandContext(ctx, "journalctl", "--directory="+dir, match, "-o", "json", "--no-pager").CombinedOutput()
-	return strings.Count(string(out), field)
 }

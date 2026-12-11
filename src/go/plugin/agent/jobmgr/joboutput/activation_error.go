@@ -7,6 +7,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	secretresolver "github.com/netdata/netdata/go/plugins/plugin/agent/secrets/resolver"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
 type activationFailureKind uint8
@@ -16,7 +17,10 @@ const (
 	activationFailureProposal
 	activationFailureTransient
 	activationFailureBusy
-	activationFailureStaleStore
+	// activationFailureStale: the candidate was prepared against state that
+	// changed since, a Store generation, a configured vnode or the node index
+	// its ownership decision read. A fresh build reads the current state.
+	activationFailureStale
 	activationFailureSuperseded
 	activationFailureDeadline
 	activationFailureQuarantined
@@ -29,6 +33,17 @@ type activationFailure struct {
 	kind activationFailureKind
 }
 
+// rebuilds reports whether the activation builds again once its wait ends:
+// it was busy, stale or superseded, and nothing it pursues failed.
+func (f activationFailure) rebuilds() bool {
+	switch f.kind {
+	case activationFailureBusy, activationFailureStale, activationFailureSuperseded:
+		return true
+	default:
+		return false
+	}
+}
+
 func classifyActivationError(err error) activationFailure {
 	if err == nil {
 		return activationFailure{}
@@ -39,19 +54,22 @@ func classifyActivationError(err error) activationFailure {
 	var transient *transientJobConstructionError
 	var resolveErr *secretresolver.AtomicResolveError
 	var invalid *invalidJobConfigurationError
+	var dependency *collectorapi.ActivationDependencyUnavailableError
 	switch {
 	case errors.Is(err, jobmgr.ErrProcessAttemptQuarantined):
 		failure.kind = activationFailureQuarantined
 	case errors.Is(err, jobmgr.ErrProcessAttemptBusy):
 		failure.kind = activationFailureBusy
-	case errors.Is(err, ErrStaleStoreGeneration):
-		failure.kind = activationFailureStaleStore
+	case errors.Is(err, ErrStaleStoreGeneration), errors.Is(err, errStaleVnode), errors.Is(err, errStaleOwnership):
+		failure.kind = activationFailureStale
 	case errors.Is(err, jobmgr.ErrProcessAttemptSuperseded):
 		failure.kind = activationFailureSuperseded
 	case errors.Is(err, jobmgr.ErrProcessAttemptDeadline):
 		// The containment fuse has its own recovery policy. Callers handle context
 		// expiry; provider/scope deadlines keep their transient classification below.
 		failure.kind = activationFailureDeadline
+	case errors.As(err, &dependency):
+		failure.kind = activationFailureTransient
 	case errors.As(err, &transient):
 		failure.kind = activationFailureTransient
 	case errors.As(err, &resolveErr):
@@ -61,7 +79,7 @@ func classifyActivationError(err error) activationFailure {
 		default:
 			failure.kind = activationFailureProposal
 		}
-	case errors.As(err, &invalid):
+	case errors.As(err, &invalid), jobmgr.IsProposalRejection(err):
 		failure.kind = activationFailureProposal
 	}
 	return failure

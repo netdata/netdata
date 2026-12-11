@@ -68,15 +68,18 @@ type Collector struct {
 
 	store metrix.CollectorStore
 
+	management    *managementClient
 	resourceGraph resourceGraphClient
 	queryExecutor *queryExecutor
 	observations  *observationState
+	fileShares    *fileShareCollection
 
 	runtime                *collectorRuntime
 	profileCatalog         azureprofiles.Catalog
 	supportedResourceTypes map[string]struct{}
 
 	discovery discoveryState
+	recovery  recoveryState
 
 	tagsColumnMissingWarned   bool
 	tagsColumnMissingWarnedAt uint64
@@ -102,10 +105,13 @@ func (c *Collector) Init(ctx context.Context) error {
 	c.profileCatalog = result.profileCatalog
 	c.resourceGraph = result.resourceGraph
 	c.queryExecutor = result.queryExecutor
+	c.management = result.management
+	c.fileShares = nil
 	c.supportedResourceTypes = result.supportedResourceTypes
 	c.runtime = nil
 	c.observations = nil
 	c.discovery = discoveryState{}
+	c.recovery = recoveryState{}
 	c.tagsColumnMissingWarned = false
 	c.tagsColumnMissingWarnedAt = 0
 	c.tagsWrongShapeWarned = false
@@ -123,6 +129,13 @@ func (c *Collector) Check(ctx context.Context) error {
 func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
 
 func (c *Collector) Cleanup(context.Context) {
+	c.recovery = recoveryState{}
+	if c.management != nil {
+		c.management.resetReadHolds()
+	}
+	if c.fileShares != nil {
+		*c.fileShares = fileShareCollection{profiles: c.fileShares.profiles}
+	}
 	if c.queryExecutor != nil {
 		c.queryExecutor.reset()
 	}

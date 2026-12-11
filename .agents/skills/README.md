@@ -48,7 +48,7 @@ published contract and are exempt from the naming rule below.
 | `tests` | repository test suites under `tests/` |
 | `packaging` | installers, packages, and images under `packaging/` |
 | `docs` | `learn.netdata.cloud` and the docs pipeline |
-| `triage` | classifying defects reported by external systems or the fleet (Coverity, SonarCloud, Codacy, CodeQL, agent events) |
+| `triage` | assessing security reports and classifying defects from analyzers, support bundles or the fleet |
 | `repo` | repo-wide process and workstation setup that belongs to no component (PR review iteration, source mirrors) |
 
 - An area MUST name a product component or a repo-wide process. A language (`go`, `rust`, `c`) or a vendor or protocol

@@ -8,36 +8,37 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/model"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
-func BenchmarkTrapWriterSerializeAndWrite(b *testing.B) {
-	writer := newWriter(discardJournalSink{}, Config{}, 1<<20, nil)
-	if err := writer.Start(); err != nil {
-		b.Fatal(err)
-	}
+// BenchmarkTrapEncode measures the TRAP_* encoder alone, with fields reused as the writer worker reuses them.
+func BenchmarkTrapEncode(b *testing.B) {
+	var serializer hotSerializer
+	var fields eventjournal.Fields
 	entry := benchmarkEntry()
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		writeWithBackpressure(b, writer, entry)
-	}
-	if err := writer.Flush(); err != nil {
-		b.Fatalf("flush: %v", err)
-	}
-	b.StopTimer()
-	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "entries/s")
-	if err := writer.Close(); err != nil {
-		b.Fatalf("close: %v", err)
+	for b.Loop() {
+		fields.Reset()
+		if err := serializer.Encode(entry, &fields); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkJournalTrapWriterDrain(b *testing.B) {
-	cfg := Config{RotateSize: 200 * bytesPerMB}
-	sdk, err := newTestSDKWriter(b.TempDir(), cfg)
+	writer, err := prepare(
+		b.Context(),
+		b.TempDir(),
+		eventjournal.Policy{
+			RotationSize: testRotationSize,
+		},
+		newTestHostProvider(),
+		Options{},
+		1<<20,
+	)
 	if err != nil {
 		b.Fatalf("open SDK journal: %v", err)
 	}
-	writer := newWriter(sdk, cfg, 1<<20, nil)
 	if err := writer.Start(); err != nil {
 		b.Fatal(err)
 	}
@@ -47,14 +48,11 @@ func BenchmarkJournalTrapWriterDrain(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		writeWithBackpressure(b, writer, entry)
 	}
-	if err := writer.Flush(); err != nil {
-		b.Fatalf("flush: %v", err)
-	}
-	b.StopTimer()
-	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "entries/s")
 	if err := writer.Close(); err != nil {
 		b.Fatalf("close: %v", err)
 	}
+	b.StopTimer()
+	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "entries/s")
 }
 
 func writeWithBackpressure(b *testing.B, writer *Writer, entry *model.TrapEntry) {

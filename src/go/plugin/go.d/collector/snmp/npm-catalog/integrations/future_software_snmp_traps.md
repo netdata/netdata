@@ -158,8 +158,7 @@ Netdata decodes **209 trap definitions** from Future Software across **42 MIBs**
 
 ### Coverage by MIB
 
-<details>
-<summary>42 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>42 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

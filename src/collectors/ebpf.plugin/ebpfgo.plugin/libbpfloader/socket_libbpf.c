@@ -17,20 +17,6 @@
 #include "nd_ebpf_runtime_common.h"
 
 
-/* Passive connection value stored in tbl_lports.
- * Key: {protocol:u16, port:u16}  Value: this struct. */
-typedef struct {
-    uint32_t tgid;
-    uint32_t pid;
-    uint64_t counter;
-} netdata_passive_conn_t;
-
-/* IPPROTO_TCP / IPPROTO_UDP as known by the socket BPF programs. */
-#define SOCKET_IPPROTO_TCP 6
-#define SOCKET_IPPROTO_UDP 17
-
-/* 18 indexed per-CPU counters in the socket BPF program's tbl_global_sock map. */
-#define SOCKET_GLOBAL_MAP_ENTRIES 18
 #define SOCKET_PID_LIVENESS_CACHE 256
 
 /* Run the dead-PID eviction pass every this many collection cycles to amortise
@@ -97,6 +83,30 @@ typedef struct {
     netdata_socket_bpf_value_t data; /* per-event delta counters */
 } netdata_socket_rb_event_t;
 
+#define SOCKET_ARENA_EVENT_SLOTS 1024u
+/* The Linux UAPI value is stable; older build headers omit its enum name. */
+#define SOCKET_BPF_MAP_TYPE_ARENA 33
+
+#if defined(LIBBPF_MAJOR_VERSION) && (LIBBPF_MAJOR_VERSION >= 1)
+struct netdata_socket_arena_slot {
+    uint32_t ready;
+    uint32_t _pad;
+    netdata_socket_rb_event_t event;
+};
+
+struct netdata_socket_arena_state {
+    uint32_t head;
+    uint32_t tail;
+    uint32_t version;
+    uint32_t reserved;
+    uint64_t dropped;
+    struct netdata_socket_arena_slot slots[SOCKET_ARENA_EVENT_SLOTS];
+};
+
+_Static_assert(sizeof(netdata_socket_rb_event_t) == 152, "socket event layout differs from BPF");
+_Static_assert(sizeof(struct netdata_socket_arena_state) == 163864, "socket arena layout differs from BPF");
+#endif
+
 /* Per-PID aggregated socket metrics — output type for per-PID snapshot.
  * Field order mirrors struct ebpf_socket_publish_apps in
  * apps_ebpf_shared_pid_row.h so the Go layer can copy directly into
@@ -147,17 +157,6 @@ struct netdata_ebpf_socket_runtime {
     struct bpf_link **links;
     int nlinks;
 
-    /* Per-CPU buffer for tbl_global_sock lookups (uint64 per CPU per key).
-     * Size = percpu_u64_cap × sizeof(uint64_t); allocated in prepare(). */
-    uint64_t *percpu_u64;
-    int       percpu_u64_cap;
-
-    /* Per-CPU buffer for tbl_lports lookups.  Always sized for
-     * libbpf_num_possible_cpus() entries so both HASH and PERCPU_HASH
-     * variants of the map can be read without overflow. */
-    netdata_passive_conn_t *percpu_passive;
-    int                     percpu_passive_cap;
-
     /* Per-CPU buffer for tbl_nd_socket value reads (sizeof value × ncpus). */
     netdata_socket_bpf_value_t *percpu_nd_socket;
     int                         percpu_nd_socket_cap;
@@ -195,32 +194,10 @@ struct netdata_ebpf_socket_runtime {
      * NULL on base/arena flavor objects or builds without modern libbpf. */
     struct ring_buffer *rb;
 #endif
-};
-
-/* Snapshot output: raw counters from tbl_global_sock and tbl_lports. */
-struct netdata_ebpf_socket_snapshot {
-    /* tbl_global_sock keys 0-17 (enum ebpf_socket_idx order) */
-    uint64_t calls_tcp_sendmsg;        /* key  0 */
-    uint64_t error_tcp_sendmsg;        /* key  1 */
-    uint64_t bytes_tcp_sendmsg;        /* key  2 */
-    uint64_t calls_tcp_cleanup_rbuf;   /* key  3 */
-    uint64_t error_tcp_cleanup_rbuf;   /* key  4 */
-    uint64_t bytes_tcp_cleanup_rbuf;   /* key  5 */
-    uint64_t calls_tcp_close;          /* key  6 */
-    uint64_t calls_udp_recvmsg;        /* key  7 */
-    uint64_t error_udp_recvmsg;        /* key  8 */
-    uint64_t bytes_udp_recvmsg;        /* key  9 */
-    uint64_t calls_udp_sendmsg;        /* key 10 */
-    uint64_t error_udp_sendmsg;        /* key 11 */
-    uint64_t bytes_udp_sendmsg;        /* key 12 */
-    uint64_t tcp_retransmit;           /* key 13 */
-    uint64_t calls_tcp_connect_ipv4;   /* key 14 */
-    uint64_t error_tcp_connect_ipv4;   /* key 15 */
-    uint64_t calls_tcp_connect_ipv6;   /* key 16 */
-    uint64_t error_tcp_connect_ipv6;   /* key 17 */
-    /* tbl_lports aggregated by protocol */
-    uint64_t inbound_conn_tcp;
-    uint64_t inbound_conn_udp;
+#if defined(LIBBPF_MAJOR_VERSION) && (LIBBPF_MAJOR_VERSION >= 1)
+    struct nd_ebpf_raw_arena *raw_arena;
+    struct netdata_socket_arena_state *arena_state;
+#endif
 };
 
 /* -------------------------------------------------------------------------
@@ -361,26 +338,6 @@ static int socket_attach_kprobes(struct netdata_ebpf_socket_runtime *rt)
 
     /* All programs absent from the BPF object is a hard failure. */
     return rt->nlinks == 0 ? -1 : 0;
-}
-
-/* -------------------------------------------------------------------------
- * Per-CPU sum helpers
- * ---------------------------------------------------------------------- */
-
-static uint64_t socket_sum_percpu_u64(const uint64_t *values, int count)
-{
-    uint64_t sum = 0;
-    for (int i = 0; i < count; i++)
-        sum += values[i];
-    return sum;
-}
-
-static uint64_t socket_sum_percpu_passive_counter(const netdata_passive_conn_t *values, int count)
-{
-    uint64_t sum = 0;
-    for (int i = 0; i < count; i++)
-        sum += values[i].counter;
-    return sum;
 }
 
 static uint32_t next_pow2_u32(uint32_t n)
@@ -551,24 +508,54 @@ static int socket_rb_callback(void *ctx, void *data, size_t data_sz)
     return 0;
 }
 
-static void socket_setup_ring_buffer(struct netdata_ebpf_socket_runtime *rt)
+static int socket_setup_ring_buffer(struct netdata_ebpf_socket_runtime *rt)
 {
     struct bpf_map *map = bpf_object__find_map_by_name(rt->obj, "socket_events");
-    if (!map) {
-        fprintf(stderr, "ebpf-go.plugin: socket: ring buffer map 'socket_events' not found\n");
-        return;
-    }
+    if (!map)
+        return -1;
 
     int fd = bpf_map__fd(map);
     if (fd < 0) {
         fprintf(stderr, "ebpf-go.plugin: socket: ring buffer map fd invalid (%d)\n", fd);
-        return;
+        return -1;
     }
 
     rt->rb = ring_buffer__new(fd, socket_rb_callback, rt, NULL);
-    if (!rt->rb)
+    if (!rt->rb) {
         fprintf(stderr, "ebpf-go.plugin: socket: ring_buffer__new failed (errno %d)\n", errno);
+        return -1;
+    }
+    return 0;
 }
+
+#if LIBBPF_MAJOR_VERSION >= 1
+static int socket_setup_arena(struct netdata_ebpf_socket_runtime *rt)
+{
+    if (!rt->raw_arena || !rt->raw_arena->state)
+        return -1;
+
+    rt->arena_state = rt->raw_arena->state;
+    return nd_ebpf_arena_state_valid(
+        rt->raw_arena->map, rt->arena_state, sizeof(struct netdata_socket_arena_state));
+}
+
+static void socket_drain_arena(struct netdata_ebpf_socket_runtime *rt)
+{
+    struct netdata_socket_arena_state *state = rt->arena_state;
+    uint32_t head = __atomic_load_n(&state->head, __ATOMIC_ACQUIRE);
+    uint32_t tail = __atomic_load_n(&state->tail, __ATOMIC_RELAXED);
+
+    while (tail != head) {
+        struct netdata_socket_arena_slot *slot = &state->slots[tail % SOCKET_ARENA_EVENT_SLOTS];
+        if (!__atomic_load_n(&slot->ready, __ATOMIC_ACQUIRE))
+            break;
+        socket_rb_callback(rt, &slot->event, sizeof(slot->event));
+        __atomic_store_n(&slot->ready, 0, __ATOMIC_RELEASE);
+        tail++;
+        __atomic_store_n(&state->tail, tail, __ATOMIC_RELEASE);
+    }
+}
+#endif
 
 static void socket_destroy_ring_buffer(struct netdata_ebpf_socket_runtime *rt)
 {
@@ -598,6 +585,17 @@ struct netdata_ebpf_socket_runtime *netdata_socket_runtime_open_mode(const char 
 
     rt->obj  = obj;
     rt->kind = use_core ? NETDATA_SOCKET_RUNTIME_CORE : NETDATA_SOCKET_RUNTIME_LEGACY;
+#if defined(LIBBPF_MAJOR_VERSION) && (LIBBPF_MAJOR_VERSION >= 1)
+    struct bpf_map *events = bpf_object__find_map_by_name(obj, "socket_events");
+    if (events && bpf_map__type(events) == SOCKET_BPF_MAP_TYPE_ARENA) {
+        rt->raw_arena = nd_ebpf_raw_arena_create(obj, "socket_events");
+        if (!rt->raw_arena) {
+            bpf_object__close(obj);
+            freez(rt);
+            return NULL;
+        }
+    }
+#endif
     return rt;
 }
 
@@ -626,23 +624,6 @@ int netdata_socket_runtime_prepare(struct netdata_ebpf_socket_runtime *rt, int m
         if (m && bpf_map__set_max_entries(m, nv_udp_size) != 0)
             fprintf(stderr, "ebpf-go.plugin: socket: failed to resize tbl_nv_udp to %u\n", nv_udp_size);
     }
-
-    /* Allocate per-CPU buffer for tbl_global_sock snapshot reads.  Always size
-     * for libbpf_num_possible_cpus() so the post-load type query in the
-     * snapshot path can safely use either ARRAY (count=1) or PERCPU_ARRAY
-     * (count=percpu_u64_cap) without a buffer overflow. */
-    rt->percpu_u64 = callocz((size_t)ncpu, sizeof(*rt->percpu_u64));
-    if (!rt->percpu_u64)
-        return -1;
-    rt->percpu_u64_cap = ncpu;
-
-    /* tbl_lports may be HASH or PERCPU_HASH depending on the binary and libbpf
-     * version.  Always allocate for the maximum possible CPU count so both
-     * variants are handled without a buffer overflow on lookup. */
-    rt->percpu_passive = callocz((size_t)ncpu, sizeof(*rt->percpu_passive));
-    if (!rt->percpu_passive)
-        return -1;
-    rt->percpu_passive_cap = ncpu;
 
     /* tbl_nd_socket may also be PERCPU_HASH — allocate per-CPU value buffer. */
     rt->percpu_nd_socket = callocz((size_t)ncpu, sizeof(*rt->percpu_nd_socket));
@@ -693,15 +674,30 @@ int netdata_socket_runtime_load(struct netdata_ebpf_socket_runtime *rt)
 {
     if (!rt || !rt->obj)
         return -1;
-    int rc = bpf_object__load(rt->obj);
+    int rc;
+#if defined(LIBBPF_MAJOR_VERSION) && (LIBBPF_MAJOR_VERSION >= 1)
+    rc = rt->raw_arena ? nd_ebpf_raw_arena_load(rt->raw_arena) : bpf_object__load(rt->obj);
+#else
+    rc = bpf_object__load(rt->obj);
+#endif
     if (rc != 0)
         return rc;
 #if defined(LIBBPF_MAJOR_VERSION)
-    /* Detect buffer flavor by the presence of the socket_events ring buffer map. */
-    if (bpf_object__find_map_by_name(rt->obj, "socket_events"))
-        socket_setup_ring_buffer(rt);
+    struct bpf_map *events = bpf_object__find_map_by_name(rt->obj, "socket_events");
+    if (events) {
+        if (bpf_map__type(events) == BPF_MAP_TYPE_RINGBUF)
+            return socket_setup_ring_buffer(rt);
+#if LIBBPF_MAJOR_VERSION >= 1
+        if (bpf_map__type(events) == SOCKET_BPF_MAP_TYPE_ARENA)
+            return socket_setup_arena(rt);
 #endif
-    return 0;
+        return -1;
+    }
+#else
+    if (bpf_object__find_map_by_name(rt->obj, "socket_events"))
+        return -1;
+#endif
+    return bpf_object__find_map_by_name(rt->obj, "tbl_nd_socket") ? 0 : -1;
 }
 
 int netdata_socket_runtime_attach(struct netdata_ebpf_socket_runtime *rt)
@@ -717,109 +713,12 @@ int netdata_socket_runtime_attach(struct netdata_ebpf_socket_runtime *rt)
     return socket_attach_kprobes(rt);
 }
 
-int netdata_socket_runtime_snapshot(
-    struct netdata_ebpf_socket_runtime *rt,
-    int maps_per_core,
-    struct netdata_ebpf_socket_snapshot *out)
-{
-    if (!rt || !rt->obj || !out)
-        return -1;
-
-    /* ---- tbl_global_sock: 18-entry ARRAY or PERCPU_ARRAY of uint64 ---- */
-    struct bpf_map *gmap = bpf_object__find_map_by_name(rt->obj, "tbl_global_sock");
-    if (!gmap)
-        return -1;
-
-    int gfd = bpf_map__fd(gmap);
-    if (gfd < 0)
-        return -1;
-
-    /* Query the actual post-load map type so the read count is correct even
-     * when bpf_map__set_type silently failed during prepare(). */
-    enum bpf_map_type gtype = bpf_map__type(gmap);
-    int count = (gtype == BPF_MAP_TYPE_PERCPU_ARRAY && rt->percpu_u64_cap > 0)
-                ? rt->percpu_u64_cap : 1;
-    (void)maps_per_core;
-    uint64_t *ubuf = rt->percpu_u64;
-    if (!ubuf)
-        return -1;
-
-    /* Map key order matches the 18 indexed counters in the socket BPF program's tbl_global_sock. */
-    uint64_t *dst[] = {
-        &out->calls_tcp_sendmsg,       /* 0  */
-        &out->error_tcp_sendmsg,       /* 1  */
-        &out->bytes_tcp_sendmsg,       /* 2  */
-        &out->calls_tcp_cleanup_rbuf,  /* 3  */
-        &out->error_tcp_cleanup_rbuf,  /* 4  */
-        &out->bytes_tcp_cleanup_rbuf,  /* 5  */
-        &out->calls_tcp_close,         /* 6  */
-        &out->calls_udp_recvmsg,       /* 7  */
-        &out->error_udp_recvmsg,       /* 8  */
-        &out->bytes_udp_recvmsg,       /* 9  */
-        &out->calls_udp_sendmsg,       /* 10 */
-        &out->error_udp_sendmsg,       /* 11 */
-        &out->bytes_udp_sendmsg,       /* 12 */
-        &out->tcp_retransmit,          /* 13 */
-        &out->calls_tcp_connect_ipv4,  /* 14 */
-        &out->error_tcp_connect_ipv4,  /* 15 */
-        &out->calls_tcp_connect_ipv6,  /* 16 */
-        &out->error_tcp_connect_ipv6,  /* 17 */
-    };
-
-    for (uint32_t key = 0; key < SOCKET_GLOBAL_MAP_ENTRIES; key++) {
-        *dst[key] = 0;
-        if (bpf_map_lookup_elem(gfd, &key, ubuf) == 0)
-            *dst[key] = socket_sum_percpu_u64(ubuf, count);
-    }
-
-    /* ---- tbl_lports: HASH or PERCPU_HASH of passive connections ---- */
-    out->inbound_conn_tcp = 0;
-    out->inbound_conn_udp = 0;
-
-    struct bpf_map *lmap = bpf_object__find_map_by_name(rt->obj, "tbl_lports");
-    if (!lmap)
-        return 0; /* tbl_global_sock read succeeded; lports absence is non-fatal */
-
-    int lfd = bpf_map__fd(lmap);
-    if (lfd < 0 || !rt->percpu_passive)
-        return 0;
-
-    /* Determine how many per-CPU values to sum from each lookup. */
-    enum bpf_map_type ltype = bpf_map__type(lmap);
-    int lcount = (ltype == BPF_MAP_TYPE_PERCPU_HASH) ? rt->percpu_passive_cap : 1;
-
-    typedef struct { uint16_t protocol; uint16_t port; } lkey_t;
-    lkey_t lkey = {}, lnext = {};
-    netdata_passive_conn_t *pbuf = rt->percpu_passive;
-    bool first_liter = true;
-
-    while (bpf_map_get_next_key(lfd, first_liter ? NULL : &lkey, &lnext) == 0) {
-        first_liter = false;
-        if (bpf_map_lookup_elem(lfd, &lnext, pbuf) == 0) {
-            uint64_t conn = socket_sum_percpu_passive_counter(pbuf, lcount);
-            if (lnext.protocol == SOCKET_IPPROTO_TCP)
-                out->inbound_conn_tcp += conn;
-            else
-                out->inbound_conn_udp += conn;
-        }
-        lkey = lnext;
-    }
-
-    return 0;
-}
-
 void netdata_socket_runtime_close(struct netdata_ebpf_socket_runtime *rt)
 {
     if (!rt)
         return;
 
     socket_destroy_links(rt);
-
-    freez(rt->percpu_u64);
-    rt->percpu_u64 = NULL;
-
-    freez(rt->percpu_passive);
-    rt->percpu_passive = NULL;
 
     freez(rt->percpu_nd_socket);
     rt->percpu_nd_socket = NULL;
@@ -849,6 +748,11 @@ void netdata_socket_runtime_close(struct netdata_ebpf_socket_runtime *rt)
     socket_destroy_ring_buffer(rt);
 #endif
 
+#if defined(LIBBPF_MAJOR_VERSION) && (LIBBPF_MAJOR_VERSION >= 1)
+    if (rt->raw_arena)
+        nd_ebpf_raw_arena_destroy(rt->raw_arena);
+    else
+#endif
     if (rt->obj)
         bpf_object__close(rt->obj);
 
@@ -881,8 +785,17 @@ netdata_socket_per_pid_snapshot(struct netdata_ebpf_socket_runtime *rt, int *out
      * One ring_buffer__consume() drains all events queued since the last call.
      * The accumulator is NOT reset: it holds monotonically increasing per-PID
      * totals; Go's UpdateSocketApps computes per-cycle deltas by subtraction. */
-    if (rt->rb) {
-        ring_buffer__consume(rt->rb);
+    if (rt->rb
+#if LIBBPF_MAJOR_VERSION >= 1
+        || rt->arena_state
+#endif
+    ) {
+        if (rt->rb)
+            ring_buffer__consume(rt->rb);
+#if LIBBPF_MAJOR_VERSION >= 1
+        else
+            socket_drain_arena(rt);
+#endif
 
         /* Sort by PID to match the tbl_nd_socket base-flavor output contract. */
         if (rt->acc_count > 1u)
@@ -1125,4 +1038,13 @@ netdata_socket_per_pid_snapshot(struct netdata_ebpf_socket_runtime *rt, int *out
     /* Rebuild htable after qsort + eviction reordered rt->acc. */
     socket_acc_htable_rebuild(rt);
     return rt->per_pid_entries;
+}
+uint64_t netdata_socket_runtime_arena_drops(struct netdata_ebpf_socket_runtime *rt)
+{
+#if defined(LIBBPF_MAJOR_VERSION) && (LIBBPF_MAJOR_VERSION >= 1)
+    return rt && rt->arena_state ? __atomic_load_n(&rt->arena_state->dropped, __ATOMIC_ACQUIRE) : 0;
+#else
+    (void)rt;
+    return 0;
+#endif
 }

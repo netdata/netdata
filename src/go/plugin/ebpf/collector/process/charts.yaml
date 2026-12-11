@@ -1,0 +1,192 @@
+version: v1
+groups:
+  - family: processes
+    context_namespace: system
+    metrics:
+      - process_starts
+      - thread_starts
+      - task_exits
+      - task_releases
+      - failed_task_creations
+    charts:
+      - title: Process and thread starts
+        context: process_thread
+        units: calls/s
+        priority: 21002
+        dimensions:
+          - selector: process_starts
+            name: process
+          - selector: thread_starts
+            name: thread
+      - title: Task exits and releases
+        context: exit
+        units: calls/s
+        priority: 21003
+        dimensions:
+          - selector: task_exits
+            name: exited
+          - selector: task_releases
+            name: released
+      - title: Failed task creation calls
+        context: task_error
+        units: calls/s
+        priority: 21005
+        dimensions:
+          - selector: failed_task_creations
+            name: failed
+  - family: capture quality
+    context_namespace: ebpf
+    metrics:
+      - scope_activity_capture_failures
+      - scope_app_identity_capture_failures
+    charts:
+      - title: Workload scope capture failures
+        context: scope_capture_failures
+        units: events/s
+        priority: 21203
+        dimensions:
+          - selector: scope_activity_capture_failures
+            name: activity
+          - selector: scope_app_identity_capture_failures
+            name: app_identity
+  - family: processes
+    context_namespace: app
+    chart_defaults:
+      instances:
+        by_labels: [app_id, app_group]
+    metrics:
+      - app_process_starts
+      - app_thread_starts
+      - app_task_exits
+      - app_task_releases
+      - app_failed_task_creations
+    charts:
+      - title: Process starts
+        context: ebpf_process_start
+        units: calls/s
+        priority: 20161
+        dimensions:
+          - selector: app_process_starts
+            name: calls
+      - title: Additional thread starts
+        context: ebpf_thread_start
+        units: calls/s
+        priority: 20162
+        dimensions:
+          - selector: app_thread_starts
+            name: calls
+      - title: Task exits
+        context: ebpf_task_exit
+        units: calls/s
+        priority: 20163
+        dimensions:
+          - selector: app_task_exits
+            name: calls
+      - title: Task releases
+        context: ebpf_task_released
+        units: calls/s
+        priority: 20164
+        dimensions:
+          - selector: app_task_releases
+            name: calls
+      - title: Failed task creation calls
+        context: ebpf_task_error
+        units: calls/s
+        priority: 20165
+        dimensions:
+          - selector: app_failed_task_creations
+            name: calls
+  - family: processes
+    context_namespace: systemd.service
+    chart_defaults:
+      instances:
+        by_labels: [scope_target, cgroup_id]
+    metrics:
+      - service_process_starts
+      - service_thread_starts
+      - service_task_exits
+      - service_task_releases
+      - service_failed_task_creations
+    charts:
+      - title: Process starts
+        context: process_create
+        units: calls/s
+        priority: 20161
+        dimensions:
+          - selector: service_process_starts
+            name: calls
+      - title: Additional thread starts
+        context: thread_create
+        units: calls/s
+        priority: 20162
+        dimensions:
+          - selector: service_thread_starts
+            name: calls
+      - title: Task exits
+        context: task_exit
+        units: calls/s
+        priority: 20163
+        dimensions:
+          - selector: service_task_exits
+            name: calls
+      - title: Task releases
+        context: task_close
+        units: calls/s
+        priority: 20164
+        dimensions:
+          - selector: service_task_releases
+            name: calls
+      - title: Failed task creation calls
+        context: task_error
+        units: calls/s
+        priority: 20165
+        dimensions:
+          - selector: service_failed_task_creations
+            name: calls
+  - family: processes
+    context_namespace: cgroup
+    chart_defaults:
+      instances:
+        by_labels: [scope_target, cgroup_id]
+    metrics:
+      - cgroup_process_starts
+      - cgroup_thread_starts
+      - cgroup_task_exits
+      - cgroup_task_releases
+      - cgroup_failed_task_creations
+    charts:
+      - title: Process starts
+        context: process_create
+        units: calls/s
+        priority: 20161
+        dimensions:
+          - selector: cgroup_process_starts
+            name: calls
+      - title: Additional thread starts
+        context: thread_create
+        units: calls/s
+        priority: 20162
+        dimensions:
+          - selector: cgroup_thread_starts
+            name: calls
+      - title: Task exits
+        context: task_exit
+        units: calls/s
+        priority: 20163
+        dimensions:
+          - selector: cgroup_task_exits
+            name: calls
+      - title: Task releases
+        context: task_close
+        units: calls/s
+        priority: 20164
+        dimensions:
+          - selector: cgroup_task_releases
+            name: calls
+      - title: Failed task creation calls
+        context: task_error
+        units: calls/s
+        priority: 20165
+        dimensions:
+          - selector: cgroup_failed_task_creations
+            name: calls

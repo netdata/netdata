@@ -5,8 +5,10 @@
 #include <stdbool.h>
 #include <errno.h>
 #include "exec-signals.h"
+#include "ndsudo-supervisor.h"
 
 #define MAX_SEARCH 3
+#define MAX_DASH_OK 2
 #define MAX_PARAMETERS 128
 #define ERROR_BUFFER_SIZE 1024
 #define FAIL2BAN_SOCKET_PATH_IN_DOCKER "/host/var/run/fail2ban/fail2ban.sock"
@@ -21,10 +23,18 @@ struct command {
     const char *name;
     const char *params;
     const char *search[MAX_SEARCH];
+
+    // Variables whose value may start with '-'. Every other variable is rejected when its value
+    // starts with '-', so that it cannot be parsed as an option by the command. List a variable here
+    // only when BOTH hold: the command never parses that slot as one of its options (e.g. it is the
+    // argument of a preceding option, or option parsing stops before it), AND a value starting with
+    // '-' is legitimate there (an interface or jail name, a relative path, an lvs column removal).
+    const char *dash_ok[MAX_DASH_OK];
 } allowed_commands[] = {
     {
         .name = "ethtool-module-info",
         .params = "-m {{devname}}",
+        .dash_ok = { "devname", NULL },
         .search =
             {
                 [0] = "ethtool",
@@ -52,6 +62,7 @@ struct command {
     {
         .name = "varnishstat-stats",
         .params = "-1 -t off -n {{instanceName}}",
+        .dash_ok = { "instanceName", NULL },
         .search =
             {
                 [0] = "varnishstat",
@@ -143,6 +154,7 @@ struct command {
     {
         .name = "fail2ban-client-status-jail",
         .params = "status {{jail}}",
+        .dash_ok = { "jail", NULL },
         .search = {
             [0] = "fail2ban-client",
             [1] = NULL,
@@ -151,6 +163,7 @@ struct command {
     {
         .name = "fail2ban-client-status-jail-socket",
         .params = "-s " FAIL2BAN_SOCKET_PATH_IN_DOCKER " status {{jail}}",
+        .dash_ok = { "jail", NULL },
         .search = {
             [0] = "fail2ban-client",
             [1] = NULL,
@@ -175,6 +188,7 @@ struct command {
     {
         .name = "lvs-report-json",
         .params = "--reportformat json --units b --nosuffix -o {{options}}",
+        .dash_ok = { "options", NULL },
         .search = {
             [0] = "lvs",
             [1] = NULL,
@@ -529,6 +543,20 @@ char *find_variable_in_argv(const char *variable, int argc, char **argv, char *e
     return NULL;
 }
 
+// variable is the name without the leading "--"
+static bool check_variable_value(const struct command *cmd, const char *variable, const char *value, char *err, size_t err_size) {
+    if (value[0] != '-')
+        return true;
+
+    for (size_t i = 0; i < MAX_DASH_OK && cmd->dash_ok[i]; i++) {
+        if (strcmp(cmd->dash_ok[i], variable) == 0)
+            return true;
+    }
+
+    snprintf(err, err_size, "the value of variable '--%s' must not start with '-'", variable);
+    return false;
+}
+
 bool search_and_replace_params(struct command *cmd, char **params, size_t max_params, const char *filename, int argc, char **argv, char *err, size_t err_size) {
     if (!cmd || !params || !max_params) {
         snprintf(err, err_size, "search_and_replace_params() internal error");
@@ -544,7 +572,10 @@ bool search_and_replace_params(struct command *cmd, char **params, size_t max_pa
     }
 
     size_t param_count = 0;
-    params[param_count++] = strdup(filename);
+    params[param_count] = strdup(filename);
+    if (!params[param_count])
+        goto cleanup;
+    param_count++;
 
     token = strtok(temp_params, delim);
     while (token && param_count < max_params - 1) {
@@ -558,6 +589,10 @@ bool search_and_replace_params(struct command *cmd, char **params, size_t max_pa
             token[len - 2] = '\0';
 
             value = find_variable_in_argv(token, argc, argv, err, err_size);
+            if (value && !check_variable_value(cmd, token + 2, value, err, err_size)) {
+                free(value);
+                value = NULL;
+            }
         }
         else
             value = strdup(token);
@@ -610,15 +645,26 @@ void show_help() {
             fprintf(stdout, "%s ", allowed_commands[i].search[j]);
         }
         fprintf(stdout, "\n");
-        fprintf(stdout, "  Parameters : %s\n\n", allowed_commands[i].params);
+        fprintf(stdout, "  Parameters : %s\n", allowed_commands[i].params);
+        if (allowed_commands[i].dash_ok[0]) {
+            fprintf(stdout, "  May start with '-': ");
+            for(size_t j = 0; j < MAX_DASH_OK && allowed_commands[i].dash_ok[j] ;j++)
+                fprintf(stdout, "{{%s}} ", allowed_commands[i].dash_ok[j]);
+            fprintf(stdout, "\n");
+        }
+        fprintf(stdout, "\n");
     }
 
-    fprintf(stdout, "The program searches for executables in the system path.\n");
+#ifdef __linux__
+    fprintf(stdout, "Linux private supervised command: tegrastats (fixed /usr/bin/tegrastats --interval 1000; requires control/status pipes).\n\n");
+#endif
+    fprintf(stdout, "The commands listed above use the system path except private supervised commands.\n");
     fprintf(stdout, "\n");
     fprintf(stdout, "Variables given as {{variable}} are expected on the command line as:\n");
     fprintf(stdout, "  --variable VALUE\n");
     fprintf(stdout, "\n");
     fprintf(stdout, "VALUE can include letters, digits, spaces, underscores, hyphens, slashes, periods, commas, colons, and equals signs.\n");
+    fprintf(stdout, "VALUE must not start with '-', unless the command lists the variable under \"May start with '-'\".\n");
 #ifdef __APPLE__
     fprintf(stdout, "For smartctl-json-device-info, --deviceName also accepts @, (, and ) in IOService:/ paths up to 511 bytes.\n");
 #endif
@@ -626,6 +672,12 @@ void show_help() {
 }
 
 int main(int argc, char *argv[]) {
+#ifdef __linux__
+    // This command never enters the legacy exec/PATH path, including --test.
+    if (argc >= 2 && strcmp(argv[1], "tegrastats") == 0)
+        return ndsudo_supervise_tegrastats(argc);
+#endif
+
     char error_buffer[ERROR_BUFFER_SIZE] = "";
 
     if (argc < 2) {

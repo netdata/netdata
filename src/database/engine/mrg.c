@@ -238,9 +238,21 @@ bool mrg_metric_release(MRG *mrg, METRIC *metric) {
     return metric_release(mrg, metric);
 }
 
+// The PGC main/open cache key for a metric.
+//
+// This is the metric's UUIDMAP_ID, NOT its address. A bare METRIC pointer is not a
+// reference (see mrg-internals.h): the metric can be freed while cache pages still carry
+// the key, and ARAL then writes its free-list header over uuid and refcount, so any
+// consumer that dereferenced such a key read freed memory. An id cannot be dereferenced,
+// and it is never reused while the uuidmap lives.
+//
+// The id is the same for every tier - the tier is the cache SECTION ((Word_t)ctx) - so
+// (section, metric_id) is what identifies a metric's pages. Callers must always pass the
+// correct section; the pointer used to provide accidental tier discrimination, the id does
+// not.
 ALWAYS_INLINE
 Word_t mrg_metric_id(MRG *mrg __maybe_unused, METRIC *metric) {
-    return (Word_t)metric;
+    return (Word_t)metric->uuid;
 }
 
 ALWAYS_INLINE
@@ -723,26 +735,60 @@ bool mrg_metric_has_zero_disk_retention(MRG *mrg __maybe_unused, METRIC *metric)
     size_t countdown = 5;
 
     do {
+        // the collector may flush while the caches are scanned (it sets the clean time, then makes the page dirty,
+        // then clears the hot time): the fields are replaced below only if nobody changed them meanwhile
+        time_t first_time_s_before = __atomic_load_n(&metric->first_time_s, __ATOMIC_RELAXED);
+        time_t clean_time_s_before = __atomic_load_n(&metric->latest_time_s_clean, __ATOMIC_RELAXED);
+
         time_t min_first_time_s = LONG_MAX;
         time_t max_end_time_s = 0;
         PGC_PAGE *page;
         PGC_SEARCH method = PGC_SEARCH_FIRST;
         time_t page_first_time_s = 0;
-        while ((page = pgc_page_get_and_acquire(main_cache, section, (Word_t)metric, page_first_time_s, method))) {
+        while ((page = pgc_page_get_and_acquire(main_cache, section, mrg_metric_id(mrg, metric), page_first_time_s, method))) {
             method = PGC_SEARCH_NEXT;
 
             bool is_hot = pgc_is_page_hot(page);
-            bool is_dirty = pgc_is_page_dirty(page);
+            // dirty, or with no status: the flusher takes a page off the dirty list before its save callback reads
+            // the page's metric, so a page being saved still needs it (a page also has no status briefly while it
+            // is added to the cache or changes queue; counting those too only keeps the metric for another rotation)
+            bool is_unsaved = !is_hot && !pgc_is_page_clean(page);
+            // a hot page with gaps only is discarded by the flush, so it is no retention; if it gets a real value
+            // after this scan, its flush sets the clean time and the conditional updates below keep it
+            bool has_data = !pgd_is_empty(pgc_page_data(page));
+            bool counts = (is_hot || is_unsaved) && has_data;
             page_first_time_s = pgc_page_start_time_s(page);
             time_t page_end_time_s = pgc_page_end_time_s(page);
 
-            if ((is_hot || is_dirty) && page_first_time_s > 0 && page_first_time_s < min_first_time_s)
+            if (counts && page_first_time_s > 0 && page_first_time_s < min_first_time_s)
                 min_first_time_s = page_first_time_s;
 
-            if (is_dirty && page_end_time_s > max_end_time_s)
+            // a hot page counts too: if the collector flushes it after this scan, a clean time of 0 would leave the
+            // metric without retention while its page is dirty, and its last release would free it under the page
+            if (counts && page_end_time_s > max_end_time_s)
                 max_end_time_s = page_end_time_s;
 
             pgc_page_release(main_cache, page);
+        }
+
+        // pages already written to a datafile whose journal is not indexed yet: they are on disk. Scanned after
+        // the main cache, because a saved page enters the open cache before it turns clean in the main cache, so
+        // one of the two scans sees it
+        method = PGC_SEARCH_FIRST;
+        page_first_time_s = 0;
+        while ((page = pgc_page_get_and_acquire(open_cache, section, mrg_metric_id(mrg, metric), page_first_time_s, method))) {
+            method = PGC_SEARCH_NEXT;
+
+            page_first_time_s = pgc_page_start_time_s(page);
+            time_t page_end_time_s = pgc_page_end_time_s(page);
+
+            if (page_first_time_s > 0 && page_first_time_s < min_first_time_s)
+                min_first_time_s = page_first_time_s;
+
+            if (page_end_time_s > max_end_time_s)
+                max_end_time_s = page_end_time_s;
+
+            pgc_page_release(open_cache, page);
         }
 
         if (min_first_time_s == LONG_MAX)
@@ -755,17 +801,16 @@ bool mrg_metric_has_zero_disk_retention(MRG *mrg __maybe_unused, METRIC *metric)
 
             do_again = false;
             SPINLOCK *lock = metric_promise_lock(mrg, metric);
-            if(lock) {
-                spinlock_lock(lock);
-                time_t old_first = __atomic_load_n(&metric->first_time_s, __ATOMIC_RELAXED);
-                time_t old_last = __atomic_load_n(&metric->latest_time_s_clean, __ATOMIC_RELAXED);
-                if(!min_first_time_s || min_first_time_s > old_first)
-                    rrdeng_read_expire_metric_unsafe(metric, 0, min_first_time_s ? min_first_time_s - 1 : LONG_MAX);
-                if(max_end_time_s < old_last)
-                    rrdeng_read_expire_metric_unsafe(metric, max_end_time_s + 1, old_last);
+            if(lock) spinlock_lock(lock);
+            if(set_metric_field_with_condition(metric->first_time_s, min_first_time_s, _current == first_time_s_before) &&
+               lock && (!min_first_time_s || min_first_time_s > first_time_s_before))
+                rrdeng_read_expire_metric_unsafe(metric, 0, min_first_time_s ? min_first_time_s - 1 : LONG_MAX);
+            if(set_metric_field_with_condition(metric->latest_time_s_clean, max_end_time_s, _current == clean_time_s_before) && lock) {
+                time_t hot = __atomic_load_n(&metric->latest_time_s_hot, __ATOMIC_RELAXED);
+                time_t last = MAX(hot, max_end_time_s);
+                if(last < clean_time_s_before)
+                    rrdeng_read_expire_metric_unsafe(metric, last + 1, clean_time_s_before);
             }
-            set_metric_field_with_condition(metric->first_time_s, min_first_time_s, true);
-            set_metric_field_with_condition(metric->latest_time_s_clean, max_end_time_s, true);
             if(lock) spinlock_unlock(lock);
         }
     } while(do_again);
@@ -795,6 +840,21 @@ bool mrg_metric_set_hot_latest_time_s(MRG *mrg __maybe_unused, METRIC *metric, t
     }
 
     return false;
+}
+
+// the collector that stored latest_time_s has no hot page any more: nothing it collected is waiting to be stored.
+// Cleared only if it is still that collector's time - a duplicate writer of the metric may have stored another one
+// (two writers storing the same second cannot be told apart: the other one's next store sets it again)
+ALWAYS_INLINE
+void mrg_metric_clear_hot_latest_time_s(MRG *mrg, METRIC *metric, time_t latest_time_s) {
+    SPINLOCK *lock = metric_promise_lock(mrg, metric);
+    if(lock) spinlock_lock(lock);
+    if(__atomic_compare_exchange_n(&metric->latest_time_s_hot, &latest_time_s, 0, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && lock) {
+        time_t clean = __atomic_load_n(&metric->latest_time_s_clean, __ATOMIC_RELAXED);
+        if(clean < latest_time_s)
+            rrdeng_read_expire_metric_unsafe(metric, clean + 1, latest_time_s);
+    }
+    if(lock) spinlock_unlock(lock);
 }
 
 ALWAYS_INLINE

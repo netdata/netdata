@@ -8,6 +8,11 @@ type snapshotGaugeInstrument struct {
 	desc    *instrumentDescriptor
 	scope   HostScope
 	base    []LabelSet
+	bound   boundSeries[stagedGauge]
+}
+
+func (i *snapshotGaugeInstrument) hostScope() HostScope {
+	return i.scope
 }
 
 // statefulGaugeInstrument writes maintained gauge values.
@@ -16,6 +21,11 @@ type statefulGaugeInstrument struct {
 	desc    *instrumentDescriptor
 	scope   HostScope
 	base    []LabelSet
+	bound   boundSeries[stagedGauge]
+}
+
+func (i *statefulGaugeInstrument) hostScope() HostScope {
+	return i.scope
 }
 
 // stagedGauge holds one in-cycle gauge sample for a single series identity.
@@ -60,11 +70,19 @@ func (m *statefulMeter) Gauge(name string, opts ...InstrumentOption) StatefulGau
 
 // Observe writes one absolute gauge value for this collect cycle.
 func (g *snapshotGaugeInstrument) Observe(v SampleValue, labels ...LabelSet) {
+	if core, ok := g.backend.(*storeCore); ok && len(labels) == 0 {
+		core.recordBoundGaugeSet(g.desc, g.scope, v, g.base, &g.bound)
+		return
+	}
 	g.backend.recordGaugeSet(g.desc, g.scope, v, appendLabelSets(g.base, labels))
 }
 
 // Set overwrites the staged gauge value for this collect cycle.
 func (g *statefulGaugeInstrument) Set(v SampleValue, labels ...LabelSet) {
+	if core, ok := g.backend.(*storeCore); ok && len(labels) == 0 {
+		core.recordBoundGaugeSet(g.desc, g.scope, v, g.base, &g.bound)
+		return
+	}
 	g.backend.recordGaugeSet(g.desc, g.scope, v, appendLabelSets(g.base, labels))
 }
 
@@ -94,16 +112,64 @@ func (c *storeCore) recordGaugeSet(desc *instrumentDescriptor, scope HostScope, 
 	}
 
 	key := makeSeriesKey(scope.ScopeKey, desc.name, labelsKey)
+	if entry := c.stageGaugeLocked(desc, scope, labels, labelsKey, key); entry != nil {
+		entry.value = value
+	}
+}
+
+// recordBoundGaugeSet is recordGaugeSet for a handle written without call-site labels. A
+// repeated write in the same cycle stores into the entry the handle staged (see boundSeries).
+func (c *storeCore) recordBoundGaugeSet(
+	desc *instrumentDescriptor,
+	scope HostScope,
+	value SampleValue,
+	sets []LabelSet,
+	bound *boundSeries[stagedGauge],
+) {
+	mustFiniteSample(value)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.active == nil {
+		panic(errCycleInactive)
+	}
+	if bound.seq == c.active.seq && bound.entry.desc == desc {
+		bound.entry.value = value
+		return
+	}
+
+	scope, ok := bound.prepare(c, desc, scope, sets)
+	if !ok {
+		return
+	}
+	entry := c.stageGaugeLocked(desc, scope, bound.labels, bound.labelsKey, bound.key)
+	if entry == nil {
+		return
+	}
+	entry.value = value
+	bound.seq, bound.entry = c.active.seq, entry
+}
+
+// stageGaugeLocked returns the active frame's gauge entry for key, staging it on the key's
+// first write. It returns nil when an incompatible same-key write is dropped.
+func (c *storeCore) stageGaugeLocked(
+	desc *instrumentDescriptor,
+	scope HostScope,
+	labels []Label,
+	labelsKey, key string,
+) *stagedGauge {
 	entry, ok := c.active.gauges[key]
 	if ok && entry.desc != desc {
 		canonical, proceed := c.reconcileSameKeyDesc(key, entry.desc, desc)
 		if !proceed {
-			return
+			return nil
 		}
 		entry.desc = canonical
 	}
 	if !ok {
-		entry = &stagedGauge{
+		entry = c.active.gaugeSlab.next()
+		*entry = stagedGauge{
 			key:          key,
 			name:         desc.name,
 			hostScopeKey: scope.ScopeKey,
@@ -114,7 +180,7 @@ func (c *storeCore) recordGaugeSet(desc *instrumentDescriptor, scope HostScope, 
 		}
 		stageEntry(&c.active.gauges, key, entry)
 	}
-	entry.value = value
+	return entry
 }
 
 // recordGaugeAdd accumulates delta into the active frame using committed baseline on first write.
@@ -151,7 +217,8 @@ func (c *storeCore) recordGaugeAdd(desc *instrumentDescriptor, scope HostScope, 
 		if existing := c.baselineSeriesForWrite(key, desc); existing != nil {
 			baseline = existing.value
 		}
-		entry = &stagedGauge{
+		entry = c.active.gaugeSlab.next()
+		*entry = stagedGauge{
 			key:          key,
 			name:         desc.name,
 			hostScopeKey: scope.ScopeKey,

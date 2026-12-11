@@ -127,7 +127,7 @@ Errors use `status: error`, `errorType` and `error`. Typical HTTP statuses are:
 - `413`: an ACLK result exceeds the MQTT packet or broker ceiling.
 
 A response is completed before publication. An execution failure does not publish a partial successful result.
-Large responses support bounded local HTTP sending and gzip, ACLK delivery and paced WebRTC PLAIN frames.
+Large responses support bounded local HTTP sending and gzip, and ACLK delivery.
 An already disconnected caller may receive no error body.
 
 ## Retained-data behavior

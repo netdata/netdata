@@ -8,19 +8,25 @@ on:
       - '.github/workflows/topology-container-tests.yml'
       - 'src/collectors/cgroups.plugin/**'
       - 'src/collectors/apps.plugin/**'
+      - 'packaging/cmake/Modules/NetdataTests.cmake'
+      - 'packaging/cmake/Modules/NetdataPluginNetworkViewer.cmake'
       - 'src/collectors/network-viewer.plugin/**'
       - 'src/collectors/common-cgroups/**'
       - 'src/libnetdata/local-sockets/**'
       - 'src/libnetdata/netipc/**'
+      - 'src/plugins.d/FUNCTION_UI_SCHEMA.json'
   pull_request:
     paths:
       - '.github/workflows/topology-container-tests.yml'
       - 'src/collectors/cgroups.plugin/**'
       - 'src/collectors/apps.plugin/**'
+      - 'packaging/cmake/Modules/NetdataTests.cmake'
+      - 'packaging/cmake/Modules/NetdataPluginNetworkViewer.cmake'
       - 'src/collectors/network-viewer.plugin/**'
       - 'src/collectors/common-cgroups/**'
       - 'src/libnetdata/local-sockets/**'
       - 'src/libnetdata/netipc/**'
+      - 'src/plugins.d/FUNCTION_UI_SCHEMA.json'
 
 concurrency:
   group: topology-container-tests-${{ github.ref }}
@@ -31,19 +37,29 @@ permissions:
 
 env:
   TEST_TARGETS: >-
+    apps-stat-test
+    apps-cachestat-test
+    apps-identity-test
     apps-cgroups-path-test
     apps-cgroups-enrichment-test
     apps-lookup-protocol-test
     apps-lookup-netipc-lock-test
     apps-cgroups-lookup-client-abort-test
+    apps-target-lifecycle-test
+    apps-ebpfgo-fd-test
     cgroup-lookup-netipc-test
     cgroup-orchestrator-test
     cgroup-name-config-test
+    cgroup-ebpfgo-cachestat-test
+    cgroup-ebpfgo-dcstat-test
+    cgroup-ebpfgo-fd-rate-test
+    cgroup-ebpfgo-socket-bandwidth-test
     cgroups-plugin-labels-test
     local-sockets-mnl-test
     local-sockets-namespaces-test
     network-viewer-apps-lookup-client-test
     network-viewer-topology-containers-test
+    network-viewer-topology-actors-test
 
 jobs:
   unit-tests:
@@ -56,7 +72,7 @@ jobs:
           submodules: recursive
 
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/go/go.mod
 
@@ -67,7 +83,7 @@ jobs:
             cmake ninja-build pkg-config flex bison g++ \
             libatomic1 libsystemd-dev libpcre2-dev libcurl4-openssl-dev \
             liblz4-dev libzstd-dev libuv1-dev libssl-dev libelf-dev \
-            libjson-c-dev libyaml-dev libmnl-dev zlib1g-dev uuid-dev python3-jsonschema \
+            libjson-c-dev libyaml-dev libmnl-dev zlib1g-dev uuid-dev python3-jsonschema libcap-dev \
             libprotobuf-dev protobuf-compiler
 
       - name: Configure
@@ -102,8 +118,18 @@ jobs:
             echo "--- $t OK"
           done
 
+      - name: Validate live TCP queues
+        run: python3 src/collectors/network-viewer.plugin/tests/validate_tcp_queues.py build/network-viewer.plugin
+
       - name: Validate topology fixtures
         run: python3 src/collectors/network-viewer.plugin/tests/validate_topology_container_fixtures.py
+
+      - name: Validate topology selector metadata
+        run: |
+          set -euo pipefail
+          selector_runtime_dir="$(mktemp -d "${RUNNER_TEMP:?}/topology-selector.XXXXXX")"
+          python3 src/collectors/network-viewer.plugin/tests/validate_topology_selector_metadata.py \
+            build/network-viewer.plugin --run-dir "$selector_runtime_dir"
 
       - name: Validate network-viewer topology payload (live)
         run: |
@@ -162,7 +188,7 @@ jobs:
           submodules: recursive
 
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/go/go.mod
 
@@ -173,7 +199,7 @@ jobs:
             cmake ninja-build pkg-config flex bison g++ \
             libatomic1 libsystemd-dev libpcre2-dev libcurl4-openssl-dev \
             liblz4-dev libzstd-dev libuv1-dev libssl-dev libelf-dev \
-            libjson-c-dev libyaml-dev libmnl-dev zlib1g-dev uuid-dev \
+            libjson-c-dev libyaml-dev libmnl-dev zlib1g-dev uuid-dev libcap-dev \
             libprotobuf-dev protobuf-compiler
 
       - name: Configure

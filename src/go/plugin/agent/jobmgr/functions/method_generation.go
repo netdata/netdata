@@ -16,7 +16,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
-const functionJobParameter = "__job"
+const functionJobParameter = funcapi.JobParamID
 
 type methodGenerationKind uint8
 
@@ -34,7 +34,8 @@ type methodGeneration struct {
 	methods map[string]funcapi.FunctionConfig // method configs by method ID
 	bundles map[string]*functionBundle        // stable handler bundles by job name; agent uses ""
 
-	cleanupOnce sync.Once // releases this generation's bundle references once
+	selectorMu  *sync.RWMutex // shared with module poll commits for multi-job gated methods
+	cleanupOnce sync.Once     // releases this generation's bundle references once
 }
 
 func newMethodGeneration(
@@ -141,6 +142,9 @@ func (mg *methodGeneration) handle(ctx context.Context, input HandlerInput) (lif
 	if slices.Contains(input.Args, "info") {
 		selectableJob := mg.sharedJobSelectable()
 		boundInfo := !method.RawRequest && !selectableJob
+		if boundInfo && method.DynamicInfo {
+			boundInfo = mg.kind != methodGenerationAgent && len(mg.availableJobNames(method.ID)) == 0
+		}
 		bootstrapInfo := selectableJob && (!method.RawRequest || method.ManagedInfo) &&
 			len(functionJobValues(input)) == 0
 		if boundInfo || bootstrapInfo {
@@ -167,6 +171,8 @@ func (mg *methodGeneration) invokeResolved(
 	if job != nil && !job.IsRunning() {
 		return functionErrorResult(503, "job %q is not running", jobName)
 	}
+	ctx, cancel := funcapi.WithMethodTimeout(ctx, handler, method.ID)
+	defer cancel()
 	if method.RawRequest {
 		raw, ok := handler.(funcapi.RawMethodHandler)
 		if !ok {
@@ -199,6 +205,14 @@ func (mg *methodGeneration) invokeResolved(
 	}
 
 	params, err := handler.MethodParams(ctx, method.ID)
+	// Only the method's timeout ends a context with DeadlineExceeded here: the request reaches the handler as a
+	// cancellation. Declared parameters, or validation against them, would hide that timeout.
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if err != nil {
+			return functionErrorResult(504, "method %q timed out while providing parameters: %v", method.ID, err)
+		}
+		return functionErrorResult(504, "method %q timed out while providing parameters", method.ID)
+	}
 	if err != nil {
 		return functionErrorResult(503, "method %q cannot provide parameters: %v", method.ID, err)
 	}
@@ -285,10 +299,16 @@ func (mg *methodGeneration) resolveTarget(
 
 func (mg *methodGeneration) availableJobNames(methodID string) []string {
 	names := make([]string, 0, len(mg.bundles))
+	if mg.selectorMu != nil {
+		mg.selectorMu.RLock()
+	}
 	for name, bundle := range mg.bundles {
-		if bundle.job != nil && bundle.job.IsRunning() && bundle.available(methodID) {
+		if bundle.job != nil && bundle.available(methodID) && bundle.job.IsRunning() {
 			names = append(names, name)
 		}
+	}
+	if mg.selectorMu != nil {
+		mg.selectorMu.RUnlock()
 	}
 	slices.Sort(names)
 	return names
@@ -361,6 +381,17 @@ func (mg *methodGeneration) responseResult(
 		params = funcapi.MergeParamConfigs(params, response.RequiredParams)
 	}
 	params = mg.withJobParam(method.ID, params)
+	if err := funcapi.ValidateFocusParams(params); err != nil {
+		return functionErrorResult(500, "module returned invalid focus metadata: %v", err)
+	}
+	if err := funcapi.ValidateParamDependencies(params); err != nil {
+		return functionErrorResult(500, "module returned invalid selector dependencies: %v", err)
+	}
+	if !method.RawRequest {
+		if err := rejectRawOnlySelectorFlags(params); err != nil {
+			return functionErrorResult(500, "module returned invalid selector flags: %v", err)
+		}
+	}
 	help := response.Help
 	if info && help == "" {
 		help = method.Help
@@ -398,6 +429,12 @@ func (mg *methodGeneration) responseResult(
 	}
 	if len(response.GroupBy) != 0 {
 		payload["group_by"] = response.GroupBy
+	}
+	if len(response.RowLinks) != 0 {
+		if err := funcapi.ValidateRowLinks(response.RowLinks, response.Columns, params); err != nil {
+			return functionErrorResult(500, "module returned invalid row links: %v", err)
+		}
+		payload["row_links"] = response.RowLinks
 	}
 	return functionJSONResult(status, payload)
 }
@@ -511,6 +548,21 @@ func methodValueStrings(value any) []string {
 		return slices.DeleteFunc(slices.Clone(typed), func(value string) bool {
 			return value == ""
 		})
+	}
+	return nil
+}
+
+// rejectRawOnlySelectorFlags rejects the selector flags only raw request handlers can honor. A structured request is
+// validated against the selector options before Handle runs: an unlisted or no longer listed value is answered with
+// 400, never reaching Handle to be accepted or answered with 404.
+func rejectRawOnlySelectorFlags(params []funcapi.ParamConfig) error {
+	for _, param := range params {
+		switch {
+		case param.UnsetOnNotFound:
+			return fmt.Errorf("selector %q UnsetOnNotFound requires RawRequest", param.ID)
+		case param.AcceptsUnlisted:
+			return fmt.Errorf("selector %q AcceptsUnlisted requires RawRequest", param.ID)
+		}
 	}
 	return nil
 }

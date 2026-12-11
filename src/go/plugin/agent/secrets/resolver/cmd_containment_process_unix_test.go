@@ -8,10 +8,6 @@ import (
 	"syscall"
 )
 
-func resolverContainmentSupported() bool {
-	return true
-}
-
 func resolverProcessGone(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return errors.Is(err, syscall.ESRCH) ||

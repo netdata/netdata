@@ -116,8 +116,10 @@ func (r *runtimeStoreBackend) runtimeEnsureHistogramSeriesMutable(
 		rememberHistogramPreviousFrom(state.series, state.previous, desc)
 	case state.owned:
 		// The previous state an immediate write would see is the series' own. The write
-		// updates its buckets in place, so previous keeps a copy.
+		// updates its aggregates and buckets in place, so previous keeps a copy of both.
 		previous := *state.series
+		previousAggregates := *state.series.seriesAggregates
+		previous.seriesAggregates = &previousAggregates
 		previous.histogramCumulative = slices.Clone(previous.histogramCumulative)
 		rememberHistogramPreviousFrom(state.series, &previous, desc)
 	}

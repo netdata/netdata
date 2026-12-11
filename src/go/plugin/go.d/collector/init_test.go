@@ -13,6 +13,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/pipeline"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/redfish"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp"
 	snmptopology "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_topology"
@@ -22,7 +23,9 @@ import (
 	"gopkg.in/yaml.v2"
 )
 
-var serviceModulePattern = regexp.MustCompile(`(?m)^\s*(?:-\s*)?module:\s*([A-Za-z0-9_.-]+)\s*$`)
+// Stock rules name modules in legacy YAML or as literal job/dict/set arguments.
+var serviceModulePattern = regexp.MustCompile(`(?m)^\s*(?:-\s*)?module:\s*([A-Za-z0-9_.-]+)\s*$|"module"\s+"([A-Za-z0-9_.-]+)"`)
+var servicePassThroughPattern = regexp.MustCompile(`^\s*{{-?\s*(?:job\s+\.Item|\.Item\s*\|\s*toYaml)\s*-?}}\s*$`)
 
 func TestStockServiceDiscoveryRulesTargetRegisteredCollectors(t *testing.T) {
 	registry, _ := NewRegistry(t.TempDir())
@@ -41,7 +44,7 @@ func TestStockServiceDiscoveryRulesTargetRegisteredCollectors(t *testing.T) {
 			if strings.TrimSpace(rule.ConfigTemplate) == "" {
 				continue
 			}
-			if strings.Contains(rule.ConfigTemplate, "toYaml") {
+			if servicePassThroughPattern.MatchString(rule.ConfigTemplate) {
 				// Pass-through templates provide the complete job, including module,
 				// from the discovered item.
 				continue
@@ -49,11 +52,15 @@ func TestStockServiceDiscoveryRulesTargetRegisteredCollectors(t *testing.T) {
 
 			modules := serviceModulePattern.FindAllStringSubmatch(rule.ConfigTemplate, -1)
 			if len(modules) == 0 {
-				modules = [][]string{{"", rule.ID}}
+				modules = [][]string{{"", rule.ID, ""}}
 			}
 			for _, match := range modules {
-				_, ok := registry.Lookup(match[1])
-				assert.Truef(t, ok, "%s service rule %q targets unregistered collector %q", filepath.Base(file), rule.ID, match[1])
+				module := match[1]
+				if module == "" {
+					module = match[2]
+				}
+				_, ok := registry.Lookup(module)
+				assert.Truef(t, ok, "%s service rule %q targets unregistered collector %q", filepath.Base(file), rule.ID, module)
 			}
 		}
 	}
@@ -79,7 +86,8 @@ func TestRedfishRegistration(t *testing.T) {
 }
 
 func TestSNMPFamilyRegistrationUsesSharedDependencies(t *testing.T) {
-	registry, publisher := NewRegistry(t.TempDir())
+	registry, services := NewRegistry(t.TempDir())
+	publisher := services.SNMPPublisher
 	require.NotNil(t, publisher)
 	snmpCreator := requireCreator(t, registry, "snmp")
 	topologyCreator := requireCreator(t, registry, "snmp_topology")
@@ -200,4 +208,33 @@ func fieldPath(t *testing.T, obj any, names ...string) reflect.Value {
 		require.True(t, value.IsValid(), "field path %q not found", strings.Join(names, "."))
 	}
 	return value
+}
+
+func TestPostgresRegistrationUsesTheRegistryPlanHistory(t *testing.T) {
+	_, registered := collectorapi.DefaultRegistry["postgres"]
+	assert.False(t, registered, "postgres needs the plan history of a registry")
+
+	first, firstServices := NewRegistry(t.TempDir())
+	second, secondServices := NewRegistry(t.TempDir())
+	require.NotNil(t, firstServices.PlanHistory)
+	require.NotNil(t, secondServices.PlanHistory)
+	assert.NotSame(t, firstServices.PlanHistory, secondServices.PlanHistory)
+
+	for _, tc := range []struct {
+		registry collectorapi.Registry
+		history  *postgres.PlanHistory
+	}{
+		{registry: first, history: firstServices.PlanHistory},
+		{registry: second, history: secondServices.PlanHistory},
+	} {
+		creator := requireCreator(t, tc.registry, "postgres")
+		assert.NotNil(t, creator.SharedFunctions)
+		require.NotNil(t, creator.AgentFunctions)
+		require.Len(t, creator.AgentFunctions(), 1)
+		assert.Equal(t, "postgres:plan-history", creator.AgentFunctions()[0].FunctionName)
+
+		collr, ok := creator.CreateV2().(*postgres.Collector)
+		require.True(t, ok)
+		assert.Equal(t, reflect.ValueOf(tc.history).Pointer(), pointerField(t, collr, "planHistory"))
+	}
 }

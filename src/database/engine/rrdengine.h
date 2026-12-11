@@ -52,7 +52,6 @@ extern unsigned rrdeng_pages_per_extent;
 
 /* Forward declarations */
 struct rrdengine_instance;
-struct rrdeng_cmd;
 
 #define MAX_PAGES_PER_EXTENT (109) /* TODO: can go higher only when journal supports bigger than 4KiB transactions */
 #define DEFAULT_PAGES_PER_EXTENT (109)
@@ -250,7 +249,6 @@ struct rrdeng_collect_handle {
 
     RRDENG_COLLECT_PAGE_FLAGS page_flags;
     RRDENG_COLLECT_HANDLE_OPTIONS options;
-    uint8_t type;
 
     struct rrdengine_instance *ctx;
     struct metric *metric;
@@ -263,7 +261,9 @@ struct rrdeng_collect_handle {
     usec_t page_end_time_ut;
     usec_t update_every_ut;
     double counter_value;
+    uint8_t type;                             // selected base or counter encoding for the next append
     bool counter_initialized;
+    time_t hot_time_s;                        // the hot time this handle stored in the MRG and has not cleared yet
 };
 
 struct rrdeng_query_handle {
@@ -305,16 +305,13 @@ enum rrdeng_opcode {
     RRDENG_OPCODE_DATABASE_ROTATE,
     RRDENG_OPCODE_JOURNAL_INDEX,
     RRDENG_OPCODE_FLUSH_MAIN,
-    RRDENG_OPCODE_EVICT_MAIN,
-    RRDENG_OPCODE_EVICT_OPEN,
-    RRDENG_OPCODE_EVICT_EXTENT,
-    RRDENG_OPCODE_CTX_SHUTDOWN,
+    // 7-9 were retired; the ids are worker job ids recorded in crash reports (status file, Sentry)
+    RRDENG_OPCODE_CTX_SHUTDOWN = 10,
     RRDENG_OPCODE_CTX_FLUSH_DIRTY,
     RRDENG_OPCODE_CTX_FLUSH_HOT_DIRTY,
     RRDENG_OPCODE_CTX_QUIESCE,
     RRDENG_OPCODE_CTX_POPULATE_MRG,
     RRDENG_OPCODE_SHUTDOWN_EVLOOP,
-    RRDENG_OPCODE_PARALLEL_WEIGHT,
     RRDENG_OPCODE_MRG_LOAD,
     RRDENG_OPCODE_CLEANUP,
 
@@ -322,9 +319,9 @@ enum rrdeng_opcode {
 };
 
 // WORKERS IDS:
-// RRDENG_MAX_OPCODE                     : reserved for the cleanup
-// RRDENG_MAX_OPCODE + opcode            : reserved for the callbacks of each opcode
-// RRDENG_MAX_OPCODE + RRDENG_MAX_OPCODE : reserved for the timer
+// RRDENG_OPCODE_MAX                     : "get opcode" (dequeuing a command); so NOOP can have no callback job
+// RRDENG_OPCODE_MAX + opcode            : the completion callback of each opcode that dispatches work
+// RRDENG_OPCODE_MAX + RRDENG_OPCODE_MAX : the timer
 #define RRDENG_TIMER_CB (RRDENG_OPCODE_MAX + RRDENG_OPCODE_MAX)
 #define RRDENG_OPCODES_WAITING             (RRDENG_TIMER_CB + 1)
 #define RRDENG_WORKS_DISPATCHED            (RRDENG_TIMER_CB + 2)
@@ -338,11 +335,14 @@ struct extent_io_data {
 
     // The metric this page belongs to, as a uuidmap id.
     //
-    // This exists so journal-v2 indexing never has to dereference the page's
-    // metric_id, which is a bare METRIC pointer with no reference behind it and
-    // can therefore be stale. Resolving the id through the MRG index is an
-    // indexed lookup that cannot touch freed memory; a dead metric simply
-    // misses. NOT a uuidmap reference - see mrg_metric_uuidmap_id().
+    // It originally existed so journal-v2 indexing never had to dereference the
+    // page's metric_id, which used to be a bare METRIC pointer. That reason is
+    // gone: page->metric_id is now the same uuidmap id (mrg_metric_id()). This
+    // field is therefore currently a duplicate of it, kept because journal-v2
+    // reads it here and the extent descriptor already carries it.
+    //
+    // NOT a uuidmap reference - see mrg_metric_uuidmap_id(). Resolve it with an
+    // indexed lookup that is allowed to miss; a deleted metric's id goes dead.
     UUIDMAP_ID uuid_id;
 };
 
@@ -407,10 +407,6 @@ struct rrdeng_global_stats {
 
     /* number of File-Descriptors that have been reserved by dbengine */
     PAD64(rrdeng_stats_t) rrdeng_reserved_file_descriptors;
-
-    /* inability to flush global counters */
-    PAD64(rrdeng_stats_t) global_pg_cache_over_half_dirty_events;
-    PAD64(rrdeng_stats_t) global_flushing_pressure_page_deletions; /* number of deleted pages */
 };
 
 extern struct rrdeng_global_stats global_stats;
@@ -589,21 +585,11 @@ void finalize_rrd_files(struct rrdengine_instance *ctx);
 bool rrdeng_dbengine_spawn(struct rrdengine_instance *ctx);
 void dbengine_event_loop(void *arg);
 
-typedef void (*enqueue_callback_t)(struct rrdeng_cmd *cmd);
-typedef void (*dequeue_callback_t)(struct rrdeng_cmd *cmd);
-
-void rrdeng_enqueue_epdl_cmd(struct rrdeng_cmd *cmd);
-void rrdeng_dequeue_epdl_cmd(struct rrdeng_cmd *cmd);
-
-typedef struct rrdeng_cmd *(*requeue_callback_t)(void *data);
-void rrdeng_req_cmd(requeue_callback_t get_cmd_cb, void *data, STORAGE_PRIORITY priority);
-
 void rrdeng_enq_cmd(struct rrdengine_instance *ctx, enum rrdeng_opcode opcode, void *data,
-                struct completion *completion, enum storage_priority priority,
-                enqueue_callback_t enqueue_cb, dequeue_callback_t dequeue_cb);
+                struct completion *completion, enum storage_priority priority);
 bool rrdeng_enq_cmd_allocated(struct rrdengine_instance *ctx, enum rrdeng_opcode opcode, void *data,
                 struct completion *completion, enum storage_priority priority,
-                enqueue_callback_t enqueue_cb, dequeue_callback_t dequeue_cb, RRDENG_READ_LEASE *allocation);
+                RRDENG_READ_LEASE *allocation);
 
 void pdc_route_asynchronously(struct rrdengine_instance *ctx, struct page_details_control *pdc);
 void pdc_route_synchronously(struct rrdengine_instance *ctx, struct page_details_control *pdc);
@@ -691,7 +677,11 @@ static inline int journal_metric_uuid_compare(const void *key, const void *metri
 uint64_t rrdeng_get_used_disk_space(struct rrdengine_instance *ctx, bool having_lock);
 void rrdeng_calculate_tier_disk_space_percentage(void);
 uint64_t rrdeng_get_directory_free_bytes_space(struct rrdengine_instance *ctx);
-void dbengine_shutdown();
+// the event loop waits this long at shutdown for the work it gave to the libuv pool
+#define DBENGINE_SHUTDOWN_DRAIN_TIMEOUT_UT (10 * USEC_PER_SEC)
+
+// false when the event loop exited with pool work still running
+bool dbengine_shutdown(void);
 size_t datafile_count(struct rrdengine_instance *ctx, bool with_lock);
 struct rrdengine_datafile *get_first_ctx_datafile(struct rrdengine_instance *ctx, bool with_lock);
 struct rrdengine_datafile *get_last_ctx_datafile(struct rrdengine_instance *ctx, bool with_lock);

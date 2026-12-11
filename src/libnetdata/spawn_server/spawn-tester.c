@@ -1,142 +1,10 @@
 #include "libnetdata/libnetdata.h"
 #include "spawn_server_internals.h"
 
-#if defined(OS_FREEBSD) || defined(OS_MACOS)
-#include <sys/sysctl.h>
-#endif
-
 #define ENV_VAR_KEY "SPAWN_TESTER"
 #define ENV_VAR_VALUE "1234567890"
 
 size_t warnings = 0;
-
-#if defined(SPAWN_SERVER_VERSION_NOFORK)
-#define SPAWN_SERVER_BACKLOG_TEST_CONNECTIONS 64
-
-static size_t test_listener_backlog_cap(void) {
-    size_t cap = SOMAXCONN;
-
-#if defined(OS_LINUX)
-    char buffer[32];
-    if(read_txt_file("/proc/sys/net/core/somaxconn", buffer, sizeof(buffer)) == 0) {
-        size_t kernel_cap = str2ull(buffer, NULL);
-        if(kernel_cap && kernel_cap < cap)
-            cap = kernel_cap;
-    }
-#elif defined(OS_FREEBSD) || defined(OS_MACOS)
-    int kernel_cap;
-    size_t kernel_cap_size = sizeof(kernel_cap);
-    if(sysctlbyname("kern.ipc.somaxconn", &kernel_cap, &kernel_cap_size, NULL, 0) == 0 && kernel_cap > 0 &&
-       (size_t)kernel_cap < cap)
-        cap = (size_t)kernel_cap;
-#endif
-
-    return cap;
-}
-
-static void test_listener_backlog_cleanup(SPAWN_SERVER *server, int *clients, size_t clients_count) {
-    // SIGTERM restarts the server's blocked recvmsg() (SA_RESTART), while
-    // spawn_server_destroy() waits for it without a timeout. SIGKILL the
-    // dedicated test server before destruction so cleanup cannot hang.
-    if(server && spawn_server_pid(server) > 0)
-        (void)kill(spawn_server_pid(server), SIGKILL);
-
-    for(size_t i = 0; i < clients_count; i++)
-        if(clients[i] != -1)
-            close(clients[i]);
-
-    if(server)
-        spawn_server_destroy(server);
-}
-
-static void test_listener_backlog(SPAWN_SERVER *server) {
-    const size_t configured_cap =
-        SOMAXCONN < SPAWN_SERVER_BACKLOG_TEST_CONNECTIONS ? (size_t)SOMAXCONN : SPAWN_SERVER_BACKLOG_TEST_CONNECTIONS;
-    const size_t kernel_cap = test_listener_backlog_cap();
-    const size_t connections = kernel_cap < configured_cap ? kernel_cap : configured_cap;
-    size_t historical_backlog_admission = 5;
-#if defined(OS_MACOS)
-    historical_backlog_admission = 3 * historical_backlog_admission / 2;
-#endif
-    int clients[SPAWN_SERVER_BACKLOG_TEST_CONNECTIONS];
-    struct sockaddr_un server_addr = {
-        .sun_family = AF_UNIX,
-    };
-
-    for(size_t i = 0; i < connections; i++)
-        clients[i] = -1;
-
-    if(connections <= historical_backlog_admission) {
-        test_listener_backlog_cleanup(server, clients, connections);
-        nd_log(NDLS_COLLECTORS, NDLP_WARNING,
-               "Skipping spawn-server backlog test: runtime listener cap %zu cannot distinguish the historical admission capacity of %zu.",
-               kernel_cap, historical_backlog_admission);
-        return;
-    }
-
-    if(strlen(server->path) >= sizeof(server_addr.sun_path)) {
-        nd_log(NDLS_COLLECTORS, NDLP_ERR,
-               "Cannot test spawn-server backlog: socket path '%s' is too long.", server->path);
-        test_listener_backlog_cleanup(server, clients, connections);
-        exit(1);
-    }
-
-    strncpyz(server_addr.sun_path, server->path, sizeof(server_addr.sun_path) - 1);
-
-    // Keep every client idle. The server blocks in its untimed first recvmsg(),
-    // so the remaining connections exercise the listener's pending queue. If
-    // request reception becomes timed or asynchronous, replace this mechanism:
-    // otherwise listen(..., 5) can drain and make this regression test pass.
-    for(size_t i = 0; i < connections; i++) {
-        clients[i] = socket(AF_UNIX, SOCK_STREAM, 0);
-        if(clients[i] == -1) {
-            int error = errno;
-            test_listener_backlog_cleanup(server, clients, connections);
-
-            nd_log(NDLS_COLLECTORS, NDLP_ERR,
-                   "Cannot create spawn-server backlog test client %zu/%zu: %s (%d).",
-                   i + 1, connections, strerror(error), error);
-            exit(1);
-        }
-
-        if(sock_setnonblock(clients[i], true) != 1) {
-            int error = errno;
-            test_listener_backlog_cleanup(server, clients, connections);
-
-            nd_log(NDLS_COLLECTORS, NDLP_ERR,
-                   "Cannot make spawn-server backlog test client %zu/%zu nonblocking: %s (%d).",
-                   i + 1, connections, strerror(error), error);
-            exit(1);
-        }
-
-        if(connect(clients[i], (struct sockaddr *)&server_addr, sizeof(server_addr)) == -1) {
-            int error = errno;
-
-            // AF_UNIX stream connect() completes synchronously on every supported platform, so an
-            // in-progress result is unreachable today. Accept it anyway: it means the listener queued
-            // the connection, which is what this test asserts - never a backlog rejection.
-            if(error == EINPROGRESS || error == EALREADY)
-                continue;
-
-            test_listener_backlog_cleanup(server, clients, connections);
-
-            if(error != EAGAIN && error != EWOULDBLOCK && error != ECONNREFUSED) {
-                nd_log(NDLS_COLLECTORS, NDLP_ERR,
-                       "Cannot connect spawn-server backlog test client %zu/%zu: %s (%d).",
-                       i + 1, connections, strerror(error), error);
-                exit(1);
-            }
-
-            nd_log(NDLS_COLLECTORS, NDLP_ERR,
-                   "Spawn-server listener rejected backlog test connection %zu/%zu: %s (%d).",
-                   i + 1, connections, strerror(error), error);
-            exit(1);
-        }
-    }
-
-    test_listener_backlog_cleanup(server, clients, connections);
-}
-#endif
 
 void child_check_environment(void) {
     const char *s = getenv(ENV_VAR_KEY);
@@ -175,6 +43,299 @@ void child_check_fds(void) {
 
     errno_clear();
 }
+
+#if defined(SPAWN_SERVER_VERSION_NOFORK)
+#define SPAWN_CONTROL_CONCURRENT_CALLERS 24
+
+typedef struct {
+    SPAWN_SERVER *server;
+    const char *argv0;
+    size_t index;
+    int result;
+    bool done;
+} SPAWN_CONTROL_TEST_CALL;
+
+static int plugin_echo_argument(int argc, const char **argv) {
+    child_check_fds();
+    child_check_environment();
+    if(argc != 3)
+        return 1;
+    return fputs(argv[2], stdout) == EOF ? 1 : 0;
+}
+
+static void *test_control_concurrent_call(void *arg) {
+    SPAWN_CONTROL_TEST_CALL *call = arg;
+    char token[32], output[sizeof(token)] = { 0 };
+    snprintfz(token, sizeof(token), "request-%zu", call->index);
+    const char *argv[] = { call->argv0, "plugin-echo-argument", token, NULL };
+
+    SPAWN_INSTANCE *si = spawn_server_exec(call->server, STDERR_FILENO, 0, argv, NULL, 0,
+                                           SPAWN_INSTANCE_TYPE_EXEC);
+    if(!si) {
+        __atomic_store_n(&call->done, true, __ATOMIC_RELEASE);
+        return NULL;
+    }
+
+    close(spawn_server_instance_write_fd(si));
+    spawn_server_instance_write_fd_unset(si);
+    size_t used = 0;
+    ssize_t bytes;
+    while(used < sizeof(output) &&
+          (bytes = read(spawn_server_instance_read_fd(si), output + used, sizeof(output) - used)) > 0)
+        used += (size_t)bytes;
+
+    int status = spawn_server_exec_wait(call->server, si);
+    call->result = used == strlen(token) && memcmp(output, token, used) == 0 &&
+                   WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    __atomic_store_n(&call->done, true, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+// Stop the server and fill its control queue. A caller must wait for room
+// instead of failing, and complete once the server runs again.
+static void test_control_queue_full(SPAWN_SERVER *server, const char *argv0) {
+    pid_t pid = spawn_server_pid(server);
+
+#if defined(OS_LINUX)
+    // A small send buffer bounds the queue. BSD and macOS bound it by the receive
+    // buffer, and a tiny send buffer there would also cap the size of the
+    // request's own datagram.
+    int sndbuf = 0;
+    socklen_t sndbuf_len = sizeof(sndbuf);
+    int small_sndbuf = 1;
+    if(getsockopt(server->control_fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, &sndbuf_len) != 0 ||
+       setsockopt(server->control_fd, SOL_SOCKET, SO_SNDBUF, &small_sndbuf, sizeof(small_sndbuf)) != 0) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot shrink the control send buffer");
+        exit(1);
+    }
+#endif
+
+    if(kill(pid, SIGSTOP) != 0) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot stop the spawn server");
+        exit(1);
+    }
+
+    // The server logs and discards each filler, as they carry no descriptor, so
+    // fill with 1 KiB datagrams (under the 2 KiB macOS limit) and top off with
+    // smaller ones until not even 1 byte fits: the request must find no room.
+    char filler[1024];
+    memset(filler, 'F', sizeof(filler));
+    size_t queued = 0;
+    for(size_t size = sizeof(filler); size > 0; ) {
+        if(queued > 100000) {
+            nd_log(NDLS_COLLECTORS, NDLP_ERR, "Control queue did not fill");
+            exit(1);
+        }
+        if(send(server->control_fd, filler, size, 0) == (ssize_t)size) {
+            queued++;
+            continue;
+        }
+        if(errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) {
+            size /= 2;
+            continue;
+        }
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot fill the control queue");
+        exit(1);
+    }
+
+    pthread_t thread;
+    SPAWN_CONTROL_TEST_CALL call = { .server = server, .argv0 = argv0, .index = 1000 };
+    if(pthread_create(&thread, NULL, test_control_concurrent_call, &call) != 0) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot start the control queue test thread");
+        exit(1);
+    }
+
+    sleep_usec(300 * USEC_PER_MS);
+    bool waited = !__atomic_load_n(&call.done, __ATOMIC_ACQUIRE);
+
+    if(kill(pid, SIGCONT) != 0) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot resume the spawn server");
+        exit(1);
+    }
+    pthread_join(thread, NULL);
+#if defined(OS_LINUX)
+    // Linux reports twice the value that was set, and doubles what it is given.
+    sndbuf /= 2;
+    if(setsockopt(server->control_fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) != 0) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot restore the control send buffer");
+        exit(1);
+    }
+#endif
+
+    if(!waited || !call.result) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR,
+               "Request with a full control queue (%zu queued) %s", queued,
+               waited ? "failed after the server resumed" : "did not wait for room");
+        exit(1);
+    }
+}
+
+typedef struct {
+    SPAWN_SERVER *server;
+    size_t request_id;
+    pid_t pid;
+    bool killed;
+} SPAWN_CONTROL_TEST_KILLER;
+
+// Kill the server shortly after the next request has been issued, so the
+// request is already queued and waiting for the server to take its socket.
+static void *test_control_kill_server(void *arg) {
+    SPAWN_CONTROL_TEST_KILLER *killer = arg;
+    while(__atomic_load_n(&killer->server->request_id, __ATOMIC_RELAXED) == killer->request_id)
+        sleep_usec(USEC_PER_MS);
+    sleep_usec(200 * USEC_PER_MS);
+
+    int status;
+    killer->killed = kill(killer->pid, SIGKILL) == 0 && waitpid(killer->pid, &status, 0) == killer->pid;
+    return NULL;
+}
+
+// Stop the server so it cannot take the request socket. The request must give
+// up at its deadline, and the server must ignore the abandoned socket and keep
+// serving once it runs again.
+static void test_request_ack_timeout(SPAWN_SERVER *server, const char *argv0) {
+    pid_t pid = spawn_server_pid(server);
+    usec_t timeout_ut = server->request_ack_timeout_ut;
+    server->request_ack_timeout_ut = 200 * USEC_PER_MS;
+
+    if(kill(pid, SIGSTOP) != 0) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot stop the spawn server");
+        exit(1);
+    }
+
+    SPAWN_CONTROL_TEST_CALL call = { .server = server, .argv0 = argv0, .index = 2000 };
+    test_control_concurrent_call(&call);
+
+    if(kill(pid, SIGCONT) != 0) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot resume the spawn server");
+        exit(1);
+    }
+    server->request_ack_timeout_ut = timeout_ut;
+
+    if(call.result) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Request to a stopped server succeeded");
+        exit(1);
+    }
+
+    SPAWN_CONTROL_TEST_CALL next = { .server = server, .argv0 = argv0, .index = 2001 };
+    test_control_concurrent_call(&next);
+    if(!next.result) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Request after an abandoned request socket failed");
+        exit(1);
+    }
+}
+
+static void test_private_control_channel(int argc, const char **argv) {
+    SPAWN_SERVER *server = spawn_server_create(SPAWN_SERVER_OPTION_EXEC, "test-control", NULL, argc, argv);
+    if(!server) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot create private-channel test server");
+        exit(1);
+    }
+
+    // A forked descendant has a copy of the descriptor, but the public API
+    // must reject it as a caller of this server.
+    pid_t child = fork();
+    if(child == 0) {
+        const char *args[] = { argv[0], "plugin-echo-and-exit", NULL };
+        SPAWN_INSTANCE *si = spawn_server_exec(server, STDERR_FILENO, 0, args, NULL, 0,
+                                               SPAWN_INSTANCE_TYPE_EXEC);
+        _exit(!si && errno == EPERM ? 0 : 1);
+    }
+    int status;
+    if(child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Forked child was allowed to submit a spawn request");
+        spawn_server_destroy(server);
+        exit(1);
+    }
+
+    // An extra transferred FD is invalid. The server must discard the entire
+    // datagram, close its received copies, and remain able to process requests.
+    char marker = 'R';
+    int bad_fds[2] = { STDIN_FILENO, STDIN_FILENO };
+    char control[CMSG_SPACE(sizeof(bad_fds))] __attribute__((aligned(sizeof(size_t))));
+    struct iovec iov = { .iov_base = &marker, .iov_len = sizeof(marker) };
+    struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1,
+                          .msg_control = control, .msg_controllen = sizeof(control) };
+    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+    cmsg->cmsg_level = SOL_SOCKET;
+    cmsg->cmsg_type = SCM_RIGHTS;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(bad_fds));
+    memcpy(CMSG_DATA(cmsg), bad_fds, sizeof(bad_fds));
+    if(sendmsg(server->control_fd, &msg, 0) != sizeof(marker)) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot send malformed control test message");
+        spawn_server_destroy(server);
+        exit(1);
+    }
+
+    test_control_queue_full(server, argv[0]);
+    test_request_ack_timeout(server, argv[0]);
+
+    pthread_t threads[SPAWN_CONTROL_CONCURRENT_CALLERS];
+    SPAWN_CONTROL_TEST_CALL calls[SPAWN_CONTROL_CONCURRENT_CALLERS] = { 0 };
+    for(size_t i = 0; i < SPAWN_CONTROL_CONCURRENT_CALLERS; i++) {
+        calls[i] = (SPAWN_CONTROL_TEST_CALL){ .server = server, .argv0 = argv[0], .index = i };
+        if(pthread_create(&threads[i], NULL, test_control_concurrent_call, &calls[i]) != 0) {
+            nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot start private-channel test thread %zu", i);
+            exit(1);
+        }
+    }
+    for(size_t i = 0; i < SPAWN_CONTROL_CONCURRENT_CALLERS; i++) {
+        pthread_join(threads[i], NULL);
+        if(!calls[i].result) {
+            nd_log(NDLS_COLLECTORS, NDLP_ERR, "Private-channel request %zu failed or received another result", i);
+            exit(1);
+        }
+    }
+
+    // A request waiting for the server to take its socket must fail promptly
+    // when the server exits, well before its deadline.
+    pid_t server_pid = spawn_server_pid(server);
+    if(kill(server_pid, SIGSTOP) != 0) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot stop the spawn server");
+        exit(1);
+    }
+    pthread_t thread;
+    SPAWN_CONTROL_TEST_KILLER killer = {
+        .server = server,
+        .request_id = __atomic_load_n(&server->request_id, __ATOMIC_RELAXED),
+        .pid = server_pid,
+    };
+    if(pthread_create(&thread, NULL, test_control_kill_server, &killer) != 0) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot start the server exit test thread");
+        exit(1);
+    }
+    usec_t started_ut = now_monotonic_usec();
+    SPAWN_CONTROL_TEST_CALL waiting = { .server = server, .argv0 = argv[0], .index = 3000 };
+    test_control_concurrent_call(&waiting);
+    usec_t elapsed_ut = now_monotonic_usec() - started_ut;
+    pthread_join(thread, NULL);
+    server->server_pid = 0; // already reaped; destroy must not signal a recycled PID
+
+    if(!killer.killed) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot stop private-channel test server");
+        exit(1);
+    }
+    // it must have waited for the server (killed after 200 ms), and not for its deadline
+    if(waiting.result || elapsed_ut < 150 * USEC_PER_MS || elapsed_ut > 3 * USEC_PER_SEC) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR,
+               "Request did not fail promptly when the server exited (%llu ms)",
+               (unsigned long long)(elapsed_ut / USEC_PER_MS));
+        exit(1);
+    }
+
+    // Requests must fail promptly when the forked server is already gone.
+    const char *args[] = { argv[0], "plugin-echo-and-exit", NULL };
+    SPAWN_INSTANCE *si = spawn_server_exec(server, STDERR_FILENO, 0, args, NULL, 0,
+                                           SPAWN_INSTANCE_TYPE_EXEC);
+    if(si) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Spawn request succeeded after server death");
+        spawn_server_exec_wait(server, si);
+        exit(1);
+    }
+
+    spawn_server_destroy(server);
+}
+#endif
 
 // --------------------------------------------------------------------------------------------------------------------
 
@@ -587,7 +748,7 @@ static int plugin_stream_until_pipe_breaks(void) {
 }
 
 // spawn_server_destroy() SIGTERMs the server then waits for it with an unbounded waitpid(), and
-// SA_RESTART can restart the server's blocked recvmsg() - see test_listener_backlog_cleanup().
+// A broken server can leave a request read blocked; kill the dedicated test server first.
 // Dedicated test servers are therefore SIGKILLed first so cleanup cannot hang.
 static void test_server_destroy(SPAWN_SERVER *server) {
     if(server && spawn_server_pid(server) > 0)
@@ -870,7 +1031,328 @@ static void ignore_sigpipe_like_the_daemon(void) {
 }
 #endif
 
+#if defined(SPAWN_SERVER_VERSION_NOFORK)
+static volatile sig_atomic_t shutdown_term_received;
+
+static void shutdown_test_sigterm(int signo __maybe_unused) {
+    shutdown_term_received = 1;
+}
+
+static int plugin_shutdown_drain(const char *mode) {
+    struct sigaction action = { .sa_handler = shutdown_test_sigterm };
+    sigemptyset(&action.sa_mask);
+    if(strcmp(mode, "eof") != 0 && sigaction(SIGTERM, &action, NULL) != 0)
+        return 80;
+    if(write(STDOUT_FILENO, "R", 1) != 1)
+        return 81;
+
+    if(strcmp(mode, "eof") == 0) {
+        char byte;
+        if(read(STDIN_FILENO, &byte, 1) != 0)
+            return 82;
+    }
+    else {
+        usec_t deadline = now_monotonic_usec() + 10 * USEC_PER_SEC;
+        while(!shutdown_term_received || strcmp(mode, "ignore") == 0 || strcmp(mode, "server-gone") == 0) {
+            // Bound the orphan fixture even when the cleanup under test fails.
+            if(strcmp(mode, "server-gone") == 0 && now_monotonic_usec() >= deadline)
+                return 82;
+            sleep_usec(10 * USEC_PER_MS);
+        }
+    }
+
+    // Model a child flushing buffered work after EOF or SIGTERM.
+    sleep_usec(200 * USEC_PER_MS);
+    return 23;
+}
+
+static int plugin_shutdown_output(const char *mode) {
+    if(strcmp(mode, "noisy") == 0 && signal(SIGTERM, SIG_IGN) == SIG_ERR)
+        return 80;
+    if(write(STDOUT_FILENO, "R", 1) != 1)
+        return 81;
+    char command[5];
+    size_t used = 0;
+    ssize_t bytes;
+    while(used < sizeof(command) && (bytes = read(STDIN_FILENO, command + used, sizeof(command) - used)) > 0)
+        used += bytes;
+    char byte;
+    if(used != sizeof(command) || memcmp(command, "QUIT\n", sizeof(command)) || read(STDIN_FILENO, &byte, 1) != 0)
+        return 82;
+    if(strcmp(mode, "close-output") == 0) {
+        close(STDOUT_FILENO);
+        sleep_usec(200 * USEC_PER_MS);
+        return 23;
+    }
+    // More than a pipe can hold: keeping stdout open without draining it must fail.
+    char buffer[16384] = { 0 };
+    for(size_t total = 0; total < 2 * 1024 * 1024 || strcmp(mode, "noisy") == 0; ) {
+        bytes = write(STDOUT_FILENO, buffer, sizeof(buffer));
+        if(bytes > 0)
+            total += bytes;
+        else if(bytes < 0 && errno == EINTR)
+            continue;
+        else
+            return 83;
+    }
+    return 23;
+}
+
+typedef struct {
+    SPAWN_SERVER *server;
+    SPAWN_INSTANCE *instance;
+    POPEN_INSTANCE *popen;
+    bool drain_output;
+    int grace_ms;
+    int status;
+    usec_t elapsed;
+    bool normal_wait_cancelled;
+    bool cancellation_preserved;
+} SHUTDOWN_TEST;
+
+static void test_cancelled_shutdown_worker(void *arg) {
+    SHUTDOWN_TEST *test = arg;
+    nd_thread_signal_cancel(nd_thread_self());
+    usec_t start = now_monotonic_usec();
+    if(test->popen)
+        test->status = spawn_popen_shutdown(test->popen, test->grace_ms);
+    else if(test->drain_output)
+        test->status = spawn_server_exec_shutdown(test->server, test->instance, test->grace_ms);
+    else {
+        SPAWN_TIMEDWAIT_RESULT result = spawn_server_exec_timedwait(test->server, test->instance, 5000, &test->status);
+        test->normal_wait_cancelled = result == SPAWN_TIMEDWAIT_RUNNING && now_monotonic_usec() - start < USEC_PER_SEC;
+        if(result != SPAWN_TIMEDWAIT_EXITED)
+            test->status = spawn_server_exec_kill(test->server, test->instance, test->grace_ms);
+    }
+    test->elapsed = now_monotonic_usec() - start;
+    test->cancellation_preserved = nd_thread_signaled_to_cancel();
+}
+
+static void test_cancelled_shutdown(SPAWN_SERVER *server, const char *argv0) {
+    const char *modes[] = { "eof", "term", "ignore" };
+    for(size_t group = 0; group < 2; group++) {
+        for(size_t mode = 0; mode < _countof(modes); mode++) {
+            const char *args[] = { argv0, "plugin-shutdown-drain", modes[mode], NULL };
+            SPAWN_INSTANCE *si = spawn_server_exec(server, STDERR_FILENO, 0, args, NULL, 0,
+                                                  group ? SPAWN_INSTANCE_TYPE_EXEC_GROUP : SPAWN_INSTANCE_TYPE_EXEC);
+            if(!si) exit(1);
+            struct pollfd output = { .fd = spawn_server_instance_read_fd(si), .events = POLLIN };
+            char ready;
+            if(poll(&output, 1, 5000) <= 0 || read(output.fd, &ready, 1) != 1 || ready != 'R') {
+                spawn_server_exec_kill(server, si, 0);
+                exit(1);
+            }
+            SHUTDOWN_TEST test = { .server = server, .instance = si, .grace_ms = mode == 0 ? 2000 : 0, .status = -1 };
+            ND_THREAD *worker = nd_thread_create("SHUTDOWN_TEST", NETDATA_THREAD_OPTIONS_ALL,
+                                                 test_cancelled_shutdown_worker, &test);
+            if(!worker || nd_thread_join(worker) != 0) exit(1);
+            bool status_ok = mode == 2 ? WIFSIGNALED(test.status) && WTERMSIG(test.status) == SIGKILL
+                                       : WIFEXITED(test.status) && WEXITSTATUS(test.status) == 23;
+            if(!test.normal_wait_cancelled || !test.cancellation_preserved || !status_ok || test.elapsed > 6 * USEC_PER_SEC) {
+                nd_log(NDLS_COLLECTORS, NDLP_ERR,
+                       "Cancelled shutdown failed: group=%zu mode=%s status=%d elapsed=%llu normal_wait_cancelled=%d cancellation_preserved=%d",
+                       group, modes[mode], test.status, (unsigned long long)test.elapsed,
+                       test.normal_wait_cancelled, test.cancellation_preserved);
+                exit(1);
+            }
+        }
+    }
+}
+
+static void test_shutdown_output(SPAWN_SERVER *server, const char *argv0) {
+    struct {
+        const char *mode;
+        bool group;
+        bool popen;
+    } cases[] = {
+        { "final-output", false, false },
+        { "final-output", true, false },
+        { "final-output", false, true },
+        { "close-output", false, false },
+        { "noisy", false, false },
+    };
+    for(size_t i = 0; i < _countof(cases); i++) {
+        const char *args[] = { argv0, "plugin-shutdown-output", cases[i].mode, NULL };
+        bool noisy = strcmp(cases[i].mode, "noisy") == 0;
+        SHUTDOWN_TEST test = { .server = server, .drain_output = true,
+                               .grace_ms = noisy ? 100 : 2000, .status = -1 };
+        if(cases[i].popen)
+            test.popen = spawn_popen_run_argv(args);
+        else
+            test.instance = spawn_server_exec(server, STDERR_FILENO, 0, args, NULL, 0,
+                                             cases[i].group ? SPAWN_INSTANCE_TYPE_EXEC_GROUP : SPAWN_INSTANCE_TYPE_EXEC);
+        if(!test.popen && !test.instance) exit(1);
+        int output = test.popen ? spawn_popen_read_fd(test.popen) : spawn_server_instance_read_fd(test.instance);
+        int input = test.popen ? spawn_popen_write_fd(test.popen) : spawn_server_instance_write_fd(test.instance);
+        struct pollfd pfd = { .fd = output, .events = POLLIN };
+        char ready;
+        if(poll(&pfd, 1, 5000) <= 0 || read(output, &ready, 1) != 1 || ready != 'R' || write(input, "QUIT\n", 5) != 5)
+            exit(1);
+        ND_THREAD *worker = nd_thread_create("OUTPUT_DRAIN", NETDATA_THREAD_OPTIONS_ALL,
+                                             test_cancelled_shutdown_worker, &test);
+        if(!worker || nd_thread_join(worker) != 0) exit(1);
+        bool exited = cases[i].popen ? test.status == 23 : WIFEXITED(test.status) && WEXITSTATUS(test.status) == 23;
+        bool status_ok = noisy ? WIFSIGNALED(test.status) && WTERMSIG(test.status) == SIGKILL : exited;
+        if(!test.cancellation_preserved || !status_ok || test.elapsed > 6 * USEC_PER_SEC) {
+            nd_log(NDLS_COLLECTORS, NDLP_ERR,
+                   "Shutdown output failed: case=%zu status=%d elapsed=%llu cancellation_preserved=%d",
+                   i, test.status, (unsigned long long)test.elapsed, test.cancellation_preserved);
+            exit(1);
+        }
+    }
+}
+
+static void test_cancelled_shutdown_without_server(int argc, const char **argv) {
+    for(size_t grace = 0; grace < 2; grace++) {
+        SPAWN_SERVER *server = spawn_server_create(SPAWN_SERVER_OPTION_EXEC, "shutdown", NULL, argc, argv);
+        int witness[2];
+        if(!server || pipe(witness) != 0) exit(1);
+        const char *args[] = { argv[0], "plugin-shutdown-drain", "server-gone", NULL };
+        SPAWN_INSTANCE *si = spawn_server_exec(server, witness[1], 0, args, NULL, 0, SPAWN_INSTANCE_TYPE_EXEC);
+        close(witness[1]);
+        if(!si) exit(1);
+        struct pollfd output = { .fd = spawn_server_instance_read_fd(si), .events = POLLIN };
+        char ready;
+        if(poll(&output, 1, 5000) <= 0 || read(output.fd, &ready, 1) != 1 || ready != 'R') exit(1);
+
+        pid_t server_pid = spawn_server_pid(server);
+        if(kill(server_pid, SIGKILL) != 0 || waitpid(server_pid, NULL, 0) != server_pid) exit(1);
+        server->server_pid = 0; // Already reaped; destruction must not signal this PID again.
+        SHUTDOWN_TEST test = { .server = server, .instance = si, .grace_ms = grace ? 100 : 0, .status = -1 };
+        ND_THREAD *worker = nd_thread_create("SHUTDOWN_TEST", NETDATA_THREAD_OPTIONS_ALL,
+                                             test_cancelled_shutdown_worker, &test);
+        if(!worker || nd_thread_join(worker) != 0) exit(1);
+
+        // Only the exact child owns the remaining stderr writer. EOF proves it stopped,
+        // without relying on an orphan's PID still identifying the same process.
+        struct pollfd exited = { .fd = witness[0], .events = POLLIN };
+        bool stopped = poll(&exited, 1, 1000) > 0 && read(witness[0], &ready, 1) == 0;
+        close(witness[0]);
+        spawn_server_destroy(server);
+        if(!stopped || !test.normal_wait_cancelled || !test.cancellation_preserved || test.elapsed > 6 * USEC_PER_SEC) {
+            nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cancelled shutdown left a child after server exit (grace=%zu)", grace);
+            exit(1);
+        }
+    }
+}
+
+// The descendant deliberately ignores TERM and retains stdout. A readiness pipe ensures
+// the leader-exits-first case cannot pass merely because fork() had not happened yet.
+static int plugin_group_descendant(bool leader_exits) {
+    int ready[2];
+    if(pipe(ready) != 0) return 80;
+    if(signal(SIGTERM, SIG_IGN) == SIG_ERR) return 81;
+    pid_t child = fork();
+    if(child == -1) return 82;
+    if(child == 0) {
+        close(ready[0]);
+        if(write(ready[1], "R", 1) != 1) _exit(83);
+        close(ready[1]);
+        for(;;) pause();
+    }
+    close(ready[1]);
+    char byte;
+    if(read(ready[0], &byte, 1) != 1) return 84;
+    close(ready[0]);
+    if(write(STDOUT_FILENO, "R", 1) != 1) return 85;
+    if(leader_exits) return 0;
+    for(;;) pause();
+}
+
+static void group_test_require(bool ok, const char *what) {
+    if(ok) return;
+    nd_log(NDLS_COLLECTORS, NDLP_ERR, "Process-group test failed: %s", what);
+    // The test owns this server. Normal destruction cancels its remaining owned groups.
+    netdata_main_spawn_server_cleanup();
+    exit(1);
+}
+
+static void test_popen_groups(const char *argv0) {
+    struct {
+        const char *script;
+        int code;
+    } cases[] = {
+        { "exit 0", 0 },
+        { "exit 7", 7 },
+        { "kill -TERM $$", -1 },
+        { "kill -PIPE $$", -1 },
+    };
+    for(size_t i = 0; i < _countof(cases); i++) {
+        const char *args[] = { "/bin/sh", "-c", cases[i].script, NULL };
+        POPEN_INSTANCE *pi = spawn_popen_run_argv_group(args);
+        group_test_require(pi != NULL, "spawn status fixture");
+        int code;
+        SPAWN_TIMEDWAIT_RESULT result = spawn_popen_timedwait(pi, 5000, &code);
+        if(result != SPAWN_TIMEDWAIT_EXITED) spawn_popen_kill(pi, 0);
+        group_test_require(result == SPAWN_TIMEDWAIT_EXITED && code == cases[i].code,
+                           "preserve normal, nonzero, and signal exit status");
+    }
+
+    // An unrelated request must remain alive throughout both kinds of group cleanup.
+    const char *sentinel_args[] = { "/bin/sh", "-c", "echo R; read value; test \"$value\" = done", NULL };
+    POPEN_INSTANCE *sentinel = spawn_popen_run_argv_group(sentinel_args);
+    group_test_require(sentinel != NULL, "spawn unrelated request");
+    struct pollfd sentinel_fd = { .fd = spawn_popen_read_fd(sentinel), .events = POLLIN };
+    group_test_require(poll(&sentinel_fd, 1, 5000) > 0, "unrelated request readiness");
+    char sentinel_ready[2];
+    group_test_require(read(sentinel_fd.fd, sentinel_ready, 2) == 2, "read unrelated readiness");
+
+    for(size_t exits_first = 0; exits_first < 2; exits_first++) {
+        const char *args[] = { argv0, exits_first ? "plugin-group-leader-exits" : "plugin-group-hangs", NULL };
+        POPEN_INSTANCE *pi = spawn_popen_run_argv_group(args);
+        group_test_require(pi != NULL, "spawn descendant fixture");
+        // timedwait/kill close their own pipes. Keep another reader to observe real EOF,
+        // proving the descendant has stopped, rather than merely that the leader was reaped.
+        int output = dup(spawn_popen_read_fd(pi));
+        group_test_require(output != -1, "duplicate descendant stdout");
+        struct pollfd output_fd = { .fd = output, .events = POLLIN };
+        group_test_require(poll(&output_fd, 1, 5000) > 0, "descendant readiness");
+        char byte;
+        group_test_require(read(output, &byte, 1) == 1 && byte == 'R', "descendant started");
+        usec_t start = now_monotonic_usec();
+        int code;
+        if(exits_first) {
+            // Detection reads to EOF before it waits for status. Cleanup must happen even
+            // when no client wait/kill has been called and a descendant keeps stdout open.
+            group_test_require(poll(&output_fd, 1, 5000) > 0 && read(output, &byte, 1) == 0,
+                               "leader exit proactively closes descendant output");
+            SPAWN_TIMEDWAIT_RESULT result = spawn_popen_timedwait(pi, 5000, &code);
+            if(result != SPAWN_TIMEDWAIT_EXITED) spawn_popen_kill(pi, 0);
+            group_test_require(result == SPAWN_TIMEDWAIT_EXITED && code == 0, "leader exits first");
+        }
+        else {
+            group_test_require(getpgid(spawn_popen_pid(pi)) == spawn_popen_pid(pi), "private process group");
+            SPAWN_TIMEDWAIT_RESULT result = spawn_popen_timedwait(pi, 20, &code);
+            group_test_require(result == SPAWN_TIMEDWAIT_RUNNING, "hanging leader reaches deadline");
+            code = spawn_popen_kill(pi, 0);
+            group_test_require(code == -1, "forced termination is failure");
+        }
+        group_test_require(now_monotonic_usec() - start < 6 * USEC_PER_SEC, "bounded cleanup");
+        group_test_require(poll(&output_fd, 1, 5000) > 0 && read(output, &byte, 1) == 0,
+                           "descendant releases stdout after leader exit or timeout");
+        close(output);
+    }
+    group_test_require(write(spawn_popen_write_fd(sentinel), "done\n", 5) == 5,
+                       "unrelated request survives group cleanup");
+    int code;
+    SPAWN_TIMEDWAIT_RESULT result = spawn_popen_timedwait(sentinel, 5000, &code);
+    if(result != SPAWN_TIMEDWAIT_EXITED) spawn_popen_kill(sentinel, 0);
+    group_test_require(result == SPAWN_TIMEDWAIT_EXITED && code == 0,
+                       "unrelated request exits normally");
+}
+#endif
+
 int main(int argc, const char **argv) {
+#if defined(SPAWN_SERVER_VERSION_NOFORK)
+    if(argc == 3 && strcmp(argv[1], "plugin-shutdown-drain") == 0)
+        return plugin_shutdown_drain(argv[2]);
+    if(argc == 3 && strcmp(argv[1], "plugin-shutdown-output") == 0)
+        return plugin_shutdown_output(argv[2]);
+    if(argc > 1 && strcmp(argv[1], "plugin-group-hangs") == 0)
+        return plugin_group_descendant(false);
+    if(argc > 1 && strcmp(argv[1], "plugin-group-leader-exits") == 0)
+        return plugin_group_descendant(true);
+#endif
     if(argc > 1 && strcmp(argv[1], "plugin-kill-to-stop") == 0)
         return plugin_kill_to_stop();
 
@@ -879,6 +1361,11 @@ int main(int argc, const char **argv) {
 
     if(argc > 1 && strcmp(argv[1], "plugin-echo-and-exit") == 0)
         return plugin_echo_and_exit();
+
+#if defined(SPAWN_SERVER_VERSION_NOFORK)
+    if(argc > 1 && strcmp(argv[1], "plugin-echo-argument") == 0)
+        return plugin_echo_argument(argc, (const char **)argv);
+#endif
 
     if(argc > 1 && strcmp(argv[1], "plugin-close-to-stop") == 0)
         return plugin_close_to_stop();
@@ -903,13 +1390,8 @@ int main(int argc, const char **argv) {
 #endif
 
 #if defined(SPAWN_SERVER_VERSION_NOFORK)
-    fprintf(stderr, "\n\nTESTING spawn-server listener backlog\n\n");
-    SPAWN_SERVER *backlog_server = spawn_server_create(SPAWN_SERVER_OPTION_EXEC, NULL, NULL, argc, argv);
-    if(!backlog_server) {
-        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot create spawn server for backlog test");
-        exit(1);
-    }
-    test_listener_backlog(backlog_server);
+    fprintf(stderr, "\n\nTESTING private control channel\n\n");
+    test_private_control_channel(argc, argv);
 #endif
 
     fprintf(stderr, "\n\nTESTING fds\n\n");
@@ -930,7 +1412,19 @@ int main(int argc, const char **argv) {
         fprintf(stderr, "\n\nTESTING fds No %zu (close to stop)\n\n", i + 1);
         test_int_fds_plugin_close_to_stop(server, argv[0]);
     }
+#if defined(SPAWN_SERVER_VERSION_NOFORK)
+    fprintf(stderr, "\n\nTESTING shutdown from cancelled callers\n\n");
+    test_cancelled_shutdown(server, argv[0]);
+
+    fprintf(stderr, "\n\nTESTING final protocol output during shutdown\n\n");
+    test_shutdown_output(server, argv[0]);
+#endif
     spawn_server_destroy(server);
+
+#if defined(SPAWN_SERVER_VERSION_NOFORK)
+    fprintf(stderr, "\n\nTESTING cancelled shutdown after spawn server exit\n\n");
+    test_cancelled_shutdown_without_server(argc, argv);
+#endif
 
 #if !defined(OS_WINDOWS)
     fprintf(stderr, "\n\nTESTING callback signal lifecycle\n\n");
@@ -962,6 +1456,10 @@ int main(int argc, const char **argv) {
         fprintf(stderr, "\n\nTESTING popen No %zu (timedwait kill)\n\n", i + 1);
         test_popen_plugin_timedwait_kill(argv[0]);
     }
+#if defined(SPAWN_SERVER_VERSION_NOFORK)
+    fprintf(stderr, "\n\nTESTING owned process groups\n\n");
+    test_popen_groups(argv[0]);
+#endif
     netdata_main_spawn_server_cleanup();
 
     fprintf(stderr, "\n\nTests passed! (%zu warnings)\n\n", warnings);

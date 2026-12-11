@@ -16,6 +16,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 	"github.com/netdata/netdata/go/plugins/pkg/snmpauth"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartemit"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 )
 
 // Config is authored input. Credentials must never enter VirtualNode snapshots.
@@ -23,6 +24,10 @@ type Config struct {
 	VirtualNode `yaml:",inline"`
 	Mode        string      `yaml:"mode,omitempty" json:"mode,omitempty"`
 	ModeSNMP    *SNMPConfig `yaml:"mode_snmp,omitempty" json:"mode_snmp,omitempty"`
+	// HA shares every job that reports into the vnode between the Agents of
+	// a high availability group; a job-level option on such a job is
+	// rejected. It is authored configuration, not host metadata.
+	HA *ownershipunit.Option `yaml:"ha,omitempty" json:"ha,omitempty"`
 }
 type SNMPConfig struct {
 	snmpauth.Config `yaml:",inline"`
@@ -61,6 +66,7 @@ func (c *Config) Copy() *Config {
 		s := c.ModeSNMP.Copy()
 		v.ModeSNMP = &s
 	}
+	v.HA = c.HA.Copy()
 	return &v
 }
 func (c SNMPConfig) Copy() SNMPConfig {
@@ -106,6 +112,18 @@ func (c *Config) IdentityGUID() string {
 func (c *Config) Validate() error {
 	if c == nil {
 		return fmt.Errorf("configured vnode is nil")
+	}
+	if err := c.HA.Validate(); err != nil {
+		return err
+	}
+	// The stale setting takes a shared node offline on a member that stopped
+	// collecting it; without it the old member keeps the node online with no
+	// data and can take it back on the Parent whenever the collecting
+	// member is quiet.
+	if c.HA.Shared() && (c.StaleAfter == nil || *c.StaleAfter == 0) {
+		return fmt.Errorf(
+			"stale_after is required when ha is enabled: set it longer than the slowest update_every of the jobs on this vnode",
+		)
 	}
 	switch c.Mode {
 	case "", "static":

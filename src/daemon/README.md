@@ -1,6 +1,6 @@
 # Daemon
 
-The Netdata Daemon, often referred to as the Netdata Agent, controls the entire operation of the monitoring system. This document provides an overview of command-line options, debugging, and troubleshooting.
+The Netdata Daemon, often referred to as the Netdata Agent, controls the entire operation of the Netdata Agent. This document provides an overview of command-line options, debugging, and troubleshooting.
 
 ## Command-Line Options
 
@@ -25,6 +25,32 @@ netdata -h
 | `-u username` | Set running user                  | `netdata`                   |
 | `-v`, `-V`    | Display version and exit          | -                           |
 | `-W options`  | Advanced options (see below)      | -                           |
+
+## System Information Refresh
+
+The Agent detects full system information at startup. A background thread refreshes CPU count, total RAM, disk capacity,
+and the OS default interface name, IP address, and detection method. The first refresh runs five minutes after startup;
+subsequent refreshes run thirty minutes after the previous check finishes.
+Checks do not overlap. Changed values update the cached host information and automatic host labels and propagate through
+streaming to Parents. CPU model and frequency, OS/kernel details, and cloud/container/virtualization identity remain
+startup-only on every platform.
+
+Startup and refresh use the same CPU-count sources. On Linux, the count prefers present logical CPUs, excluding empty
+hot-plug slots and independent of the Agent's CPU affinity. In lxcfs containers it uses the virtualized `/proc/cpuinfo`
+count. If the kernel's present-CPU list is unavailable, detection falls back to CPU directories in sysfs, `/proc/cpuinfo`,
+then the CPUs available to the process from `nproc`.
+
+On Unix, `system-info.sh` has a 30-second execution deadline after spawning. Failed executions and invalid or incomplete
+runtime responses are discarded and logged with a reason. Startup keeps recognized non-empty values and warns when records
+are malformed or unknown, or no usable values were returned. Failed individual runtime probes retain their previous values; successful absence clears the
+corresponding optional values. Cancellation asks the spawn server to terminate the probe's process group; abrupt spawn-server
+failure can prevent process cleanup. Remaining descendants are terminated when the script leader exits. Runtime refresh does not rewrite the
+process environment exported during startup.
+
+On Windows, runtime refresh uses native probes for the same fields. Native Windows calls do not use the Unix subprocess deadline.
+
+See [automatic host labels](/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts.md#use-automatic-labels)
+for label semantics and compatibility during gradual upgrades.
 
 ## Logging
 
@@ -151,17 +177,15 @@ This option has no effect on Linux, macOS, or FreeBSD; those operating systems u
 
 ## Debugging
 
-When Netdata is compiled with debugging enabled:
-
-- **Performance Impact**: Compiler optimizations are disabled, which may result in slightly reduced performance.
-- **Debug Logging**: Disabled by default. To enable logging for specific components:
-    - Open `netdata.conf`.
-    - Set the `debug flags` option to a hex value that corresponds to the components you want to trace.
-    - Debug flag options are defined in [nd_log.h](https://raw.githubusercontent.com/netdata/netdata/master/src/libnetdata/log/nd_log.h) as `D_*` values. Use `0xffffffffffffffff` to enable all debug flags.
+To see debug messages, set `level = debug` in the `[logs]` section of `netdata.conf` and restart Netdata. The global level sets the default threshold for every log. In standard builds, a per-log `level=` option (see [logging configuration](/src/libnetdata/log/README.md)) overrides it for that log. Debug messages go to the same destinations as the other messages of each log.
 
 > **Important**
 >
-> Remember to disable debug logging (`debug flags = 0`) after you finish troubleshooting. Debug logs can grow rapidly and consume significant disk space.
+> Set `level` back to `info` after you finish troubleshooting. Debug logging is verbose.
+>
+> Builds compiled with debugging (below) or in developer mode always log at debug level.
+
+Netdata does not change core dump limits. Core dumps follow the limits of the service manager or the shell that started Netdata. On Linux, when Netdata starts as root and switches to the `netdata` user, the system dump policy (`fs.suid_dumpable`) also decides whether a crash produces a core dump.
 
 ### Compiling Netdata with debugging
 
@@ -174,8 +198,6 @@ cd /usr/src/netdata.git
 # Install with debugging enabled
 CFLAGS="-O1 -ggdb -DNETDATA_INTERNAL_CHECKS=1" ./netdata-installer.sh
 ```
-
-After installation, use the `debug flags` setting in your configuration to specify which components to trace.
 
 This compilation method includes debugging information in the binary and enables internal checks. **This is recommended only for development or troubleshooting purposes**.
 

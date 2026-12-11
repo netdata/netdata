@@ -147,6 +147,8 @@ func componentAvailability(value string) string {
 		return "Available"
 	case "unreadable":
 		return "Unreadable"
+	case "license_required":
+		return "License required"
 	default:
 		return "Unknown"
 	}

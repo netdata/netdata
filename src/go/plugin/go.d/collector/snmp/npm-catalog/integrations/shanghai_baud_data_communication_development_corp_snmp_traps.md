@@ -158,8 +158,7 @@ Netdata decodes **65 trap definitions** from Shanghai Baud Data Communication De
 
 ### Coverage by MIB
 
-<details>
-<summary>34 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>34 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

@@ -6,9 +6,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -130,6 +131,18 @@ func (c Catalog) ResolveBaseNames(profileBaseNames []string) ([]Profile, error) 
 	return profiles, nil
 }
 
+// AutoProfileNames lists profiles that may be selected by resource type.
+func (c Catalog) AutoProfileNames() []string {
+	var names []string
+	for _, n := range c.Sorted() {
+		if n.Profile.Selection != SelectionExplicit {
+			names = append(names, n.Name)
+		}
+	}
+	return names
+}
+
+// ProfilesForResourceTypes finds automatically selectable profiles for the discovered types.
 func (c Catalog) ProfilesForResourceTypes(types map[string]struct{}) []string {
 	if len(types) == 0 {
 		return nil
@@ -137,64 +150,53 @@ func (c Catalog) ProfilesForResourceTypes(types map[string]struct{}) []string {
 
 	var names []string
 	for _, n := range c.Sorted() {
-		rt := normalizeKey(n.Profile.ResourceType)
-		if rt == "" {
+		if n.Profile.Selection == SelectionExplicit {
 			continue
 		}
-		if _, ok := types[rt]; ok {
+		if _, ok := types[normalizeKey(n.Profile.ResourceType)]; ok {
 			names = append(names, n.Name)
 		}
 	}
 	return names
 }
 
-func (c Catalog) ResourceTypesForProfileBaseNames(profileBaseNames []string) ([]string, error) {
-	resolved, err := c.Resolve(profileBaseNames)
-	if err != nil {
-		return nil, err
+// ResourceTypes lists all resource types supported by the catalog.
+func (c Catalog) ResourceTypes() []string {
+	types := make(map[string]string, c.Len())
+	for _, n := range c.Sorted() {
+		addResourceType(types, n.Profile.ResourceType)
 	}
-
-	seen := make(map[string]struct{}, len(resolved))
-	types := make([]string, 0, len(resolved))
-	for _, resolvedProfile := range resolved {
-		rt := strings.TrimSpace(resolvedProfile.Config.ResourceType)
-		key := normalizeKey(rt)
-		if key == "" {
-			continue
-		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		types = append(types, rt)
-	}
-
-	sort.Strings(types)
-	return types, nil
+	return slices.Sorted(maps.Values(types))
 }
 
-func (c Catalog) ResourceTypes() []string {
-	if c.Empty() {
-		return nil
-	}
+// DiscoveryScope holds the resource types and properties required by selected profiles.
+type DiscoveryScope struct {
+	ResourceTypes []string
+	Properties    []string
+}
 
-	seen := make(map[string]struct{}, c.Len())
-	types := make([]string, 0, c.Len())
-	for _, n := range c.Sorted() {
-		rt := strings.TrimSpace(n.Profile.ResourceType)
-		key := normalizeKey(rt)
-		if key == "" {
-			continue
+// DiscoveryScopeFor builds a sorted, deduplicated scope from the supplied profiles.
+func DiscoveryScopeFor(profiles []ResolvedProfile) DiscoveryScope {
+	types := make(map[string]string, len(profiles))
+	properties := make(map[string]struct{})
+	for _, p := range profiles {
+		addResourceType(types, p.Config.ResourceType)
+		for _, property := range p.Config.ResourceProperties() {
+			properties[property] = struct{}{}
 		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		types = append(types, rt)
 	}
+	return DiscoveryScope{
+		ResourceTypes: slices.Sorted(maps.Values(types)),
+		Properties:    slices.Sorted(maps.Keys(properties)),
+	}
+}
 
-	sort.Strings(types)
-	return types
+func addResourceType(types map[string]string, resourceType string) {
+	resourceType = strings.TrimSpace(resourceType)
+	key := strings.ToLower(resourceType)
+	if _, seen := types[key]; key != "" && !seen {
+		types[key] = resourceType
+	}
 }
 
 func defaultDirSpecs() []DirSpec {

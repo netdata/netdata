@@ -141,6 +141,11 @@ and across the topology / logs / flows Functions.
 | `multiselect` | bool | optional | Multi-value semantics |
 | `pattern` | string | optional | Regex/glob input for `text`/`pattern` widgets |
 | `default_value` | scalar | optional | Pre-filled value |
+| `depends_on` | string[] | optional | Other parameter ids (`__job` included) whose values this parameter's choices belong to: after changing one of them, omit this parameter and every parameter that depends on it, directly or through others, and the Function applies its defaults |
+| `accepts_unlisted` | bool | optional | The Function also accepts values `options[]` does not list |
+
+Other optional fields, such as `unset_on_not_found` and `focus`, are described in
+`<repo>/src/plugins.d/FUNCTION_UI_REFERENCE.md`.
 
 Widget `type` values seen in source:
 
@@ -258,6 +263,13 @@ when active: `<collector>:top-queries`, `<collector>:running-queries`,
 `<collector>:deadlock-info`, `<collector>:error-info` -- e.g.
 `postgres:top-queries`, `mysql:top-queries`, `mssql:deadlock-info`.
 The listing endpoint reports them when the collector is enabled.
+`postgres:query-plan` returns a plan of one statement: one the server
+recorded, or the estimated generic plan. Its `info` response lists
+candidates for the `statement` parameter, leaves out statements that can
+never show a plan, and disables the ones Netdata does not plan unless the
+server recorded plans for them. The `rowId` of a `postgres:top-queries`
+row is also accepted as `statement`, listed or not. If a selected
+statement returns HTTP 400, read the response message for the reason.
 
 ---
 
@@ -332,6 +344,10 @@ agents_query_cloud POST \
 - **Permission:** historical guidance names `PermissionFunctionExec` and distinguishes `scope:all` from
   `scope:grafana-plugin`. Exact Cloud gates and status mappings are not verified against a current server owner;
   check target-space role, token scope and endpoint restrictions before changing access.
+- **Plan:** a Function whose `access[]` includes `commercial` (for example `flows:netflow`, `otel-traces`, `otel-logs`,
+  `snmp:traps`, the `topology:*` maps except `topology:streaming`, `rum-*` and `synthetics-*`) returns 403 for a Space
+  without a paid plan or trial. The Agent sets `errorMsgKey: "ErrCommercialRequired"`; a Cloud proxy that does not
+  forward Agent keys reports `AgentError` with the same `errorMessage`, so check the message too.
 - **Function names are case-sensitive.** Wrong casing can cause a request failure.
 - **`info=true` does NOT bypass auth.** ACL is enforced on every
   call regardless of body.

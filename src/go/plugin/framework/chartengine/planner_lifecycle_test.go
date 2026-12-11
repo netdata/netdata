@@ -13,6 +13,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestExpiryAcrossUnplannedCollections(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fail   bool
+		expire bool
+	}{
+		"failed collections preserve age": {fail: true},
+		"unplanned presence ages chart":   {expire: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, err := New(WithRuntimeStore(nil))
+			require.NoError(t, err)
+			store := metrix.NewCollectorStore()
+			set := testTemplateSet(t, nativeEntry("profile", "requests", "requests"))
+			observed := map[string]float64{"requests": 1}
+			first := templateAttempt(t, e, store, set, observed)
+			require.NotNil(t, findCreateChartAction(first.Plan()))
+			require.NoError(t, first.Commit())
+			cycle := mustCycleController(t, store)
+			for range 4 {
+				if tc.fail {
+					cycle.BeginCycle()
+					cycle.AbortCycle()
+				} else {
+					templateCycle(t, store, observed)
+				}
+			}
+			next := templateAttempt(t, e, store, set, nil)
+			assert.Equal(t, tc.expire, findRemoveChartAction(next.Plan()) != nil)
+			require.NoError(t, next.Commit())
+		})
+	}
+}
+
 func TestPlannerLifecycleScenarios(t *testing.T) {
 	tests := map[string]struct {
 		run func(t *testing.T)
@@ -467,6 +500,10 @@ groups:
 	}
 	require.Len(t, wantCharts, 3)
 	require.Len(t, wantDims, 6)
+	for range 8 {
+		cc.BeginCycle()
+		cc.AbortCycle()
+	}
 	sort.Slice(wantCharts, func(i, j int) bool { return wantCharts[i].ChartID < wantCharts[j].ChartID })
 	sort.Slice(wantDims, func(i, j int) bool {
 		if wantDims[i].ChartID != wantDims[j].ChartID {
@@ -477,7 +514,14 @@ groups:
 	for seq := 2; seq <= 4; seq++ {
 		cc.BeginCycle()
 		require.NoError(t, cc.CommitCycleSuccess())
-		plan, err := buildPlan(e, store.Read(metrix.ReadRaw()))
+		reader := store.Read(metrix.ReadRaw())
+		if seq == 3 {
+			rejected, err := e.PreparePlan(reader)
+			require.NoError(t, err)
+			require.NotEmpty(t, rejected.Plan().Actions)
+			rejected.Abort()
+		}
+		plan, err := buildPlan(e, reader)
 		require.NoError(t, err)
 		var dims []RemoveDimensionAction
 		var charts []RemoveChartAction

@@ -29,6 +29,7 @@ typedef struct ctx_dimension {
 
     char *context;
     char *chart_id;
+    int64_t rowid;          // the dimension's rowid: its creation order
 } SQL_DIMENSION_DATA;
 
 typedef struct ctx_label {
@@ -62,13 +63,20 @@ bool ctx_get_chart_list(nd_uuid_t *host_uuid, void (*dict_cb)(SQL_CHART_DATA *, 
 bool ctx_get_label_list(nd_uuid_t *chart_uuid, void (*dict_cb)(SQL_CLABEL_DATA *, void *), void *data);
 bool ctx_get_label_list_checked(nd_uuid_t *chart_uuid, bool (*row_cb)(SQL_CLABEL_DATA *, void *), void *data);
 bool ctx_get_dimension_list(nd_uuid_t *host_uuid, void (*dict_cb)(SQL_DIMENSION_DATA *, void *), void *data);
+int ctx_get_dimension_rowid(nd_uuid_t *dim_uuid, int64_t *rowid);
 
 int ctx_store_context(nd_uuid_t *host_uuid, VERSIONED_CONTEXT_DATA *context_data);
 #define ctx_update_context(host_uuid, context_data)    ctx_store_context(host_uuid, context_data)
 
 int ctx_delete_context(nd_uuid_t *host_id, VERSIONED_CONTEXT_DATA *context_data);
 
+// queued context writes, executed by ctx_sql_flush(); safe to call while holding locks, never runs SQLite
+void ctx_sql_queue_store(nd_uuid_t *host_uuid, VERSIONED_CONTEXT_DATA *context_data);
+void ctx_sql_queue_delete(nd_uuid_t *host_uuid, VERSIONED_CONTEXT_DATA *context_data);
+void ctx_sql_flush(bool final);
+
 int sql_init_context_database(int memory);
 uint64_t sqlite_get_context_space(void);
 int ctx_unittest(void);
+int ctx_dimension_list_dqs_unittest(void);
 #endif //NETDATA_SQLITE_CONTEXT_H

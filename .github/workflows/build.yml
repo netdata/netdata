@@ -16,17 +16,49 @@ on:
         description: Version Tag
         default: nightly
         required: true
+      source_sha:
+        description: Frozen Agent commit (defaults to the dispatch commit)
+        required: false
+        type: string
+      companion_run_id:
+        description: Published companion run (omit to build and publish the paired companion)
+        required: false
+        type: string
 concurrency: # This keeps multiple instances of the job from running concurrently for the same ref and event type.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 env:
   DISABLE_TELEMETRY: 1 # Disable telemetry reporting from the agent in our CI.
 jobs:
+  runtime-companion:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata' && !inputs.companion_run_id
+    uses: ./.github/workflows/dem-runtime-release.yml
+    with:
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      channel: ${{ (inputs.type == 'release' || inputs.type == 'release-candidate') && 'stable' || inputs.type == 'nightly' && 'nightly' || 'devel' }}
+      publish: true
+    secrets: inherit
+
+  release-companion:
+    needs: runtime-companion
+    if: always() && !cancelled() && (needs.runtime-companion.result == 'success' || needs.runtime-companion.result == 'skipped')
+    uses: ./.github/workflows/dem-runtime-companion-check.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      companion_run_id: ${{ inputs.companion_run_id || needs.runtime-companion.outputs.run_id }}
+      channel: ${{ (inputs.type == 'release' || inputs.type == 'release-candidate') && 'stable' || inputs.type == 'nightly' && 'nightly' || 'devel' }}
+      version: ${{ inputs.version }}
+
   file-check: # Check what files changed if we’re being run in a PR or on a push.
     name: Check Modified Files
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.check-run.outputs.run }}
+      skip-pr-build: ${{ github.event_name == 'pull_request' && steps.check-run.outputs.run == 'false' }}
+      early-source: ${{ github.event_name == 'pull_request' && steps.check-source-files.outputs.any_modified == 'true' && steps.check-build-files.outputs.any_modified != 'true' }}
       skip-go: ${{ steps.check-go.outputs.skip-go }}
       static-native: ${{ steps.check-static.outputs.static-native }}
     steps:
@@ -34,6 +66,7 @@ jobs:
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
           submodules: recursive
       - name: Check source files
@@ -41,6 +74,7 @@ jobs:
         uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
+          output_renamed_files_as_deleted_and_added: true
           files: |
             **/*.c
             **/*.cc
@@ -50,15 +84,16 @@ jobs:
             **/*.patch
             src/crates/
             src/aclk/aclk-schemas/
-            src/ml/dlib/
           files_ignore: |
             src/go/otel-collector/release-config.yaml.in
+            src/go/plugin/ebpf/**/*.{c,cc,h,hh}
             **/*.md
       - name: Check build files
         id: check-build-files
         uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
+          output_renamed_files_as_deleted_and_added: true
           files: |
             **/*.cmake
             CMakeLists.txt
@@ -66,6 +101,11 @@ jobs:
             netdata-installer.sh
             .github/data/distros.yml
             .github/workflows/build.yml
+            .github/scripts/modules/release_versions.py
+            .github/scripts/pr-source-install.py
+            .github/scripts/prepare-artifacts.sh
+            .github/scripts/prepare-release-base.sh
+            packaging/release_info.py
             .github/scripts/build-static.sh
             .github/scripts/get-static-cache-key.sh
             .github/scripts/gen-matrix-static.py
@@ -82,14 +122,17 @@ jobs:
             packaging/*.checksums
             tests/*.sh
           files_ignore: |
+            packaging/installer/tests/**
             packaging/**/*.md
             packaging/repoconfig/
             src/go/tools/topology-ip-intel-downloader/README.md
+            src/go/tools/topology-ip-intel-downloader/stock/README.md
       - name: Check static build files
         id: check-static-build-files
         uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
+          output_renamed_files_as_deleted_and_added: true
           files: |
             .github/data/distros.yml
             .github/workflows/build.yml
@@ -105,6 +148,7 @@ jobs:
             packaging/**/*.md
             packaging/repoconfig/
             src/go/tools/topology-ip-intel-downloader/README.md
+            src/go/tools/topology-ip-intel-downloader/stock/README.md
       - name: List all changed files in pattern
         continue-on-error: true
         if: github.event_name != 'workflow_dispatch'
@@ -153,6 +197,9 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - file-check
+    outputs:
+      source-install-result: ${{ steps.install-source.outcome }}
+      tested-source: ${{ steps.install-source.outputs.identity }}
     steps:
       - name: Skip Check
         id: skip
@@ -163,8 +210,16 @@ jobs:
         if: needs.file-check.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
           submodules: recursive
+      - name: Stamp the exact Agent release identity
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          CHANNEL: ${{ (inputs.type == 'release' || inputs.type == 'release-candidate') && 'stable' || inputs.type == 'nightly' && 'nightly' || 'devel' }}
+        run: python3 packaging/release_info.py --channel "$CHANNEL" --source "$SOURCE_SHA"
       - name: Fix tags
         id: fix-tags
         if: github.event_name != 'push' && needs.file-check.outputs.run == 'true'
@@ -188,8 +243,24 @@ jobs:
           path: artifacts/*.tar.*
           compression-level: 0
           retention-days: 30
+      - name: Install and record the tested source
+        id: install-source
+        if: needs.file-check.outputs.early-source == 'true'
+        # Keep the uploaded tarball available for consolidation. The required Source check enforces this outcome.
+        continue-on-error: true
+        env:
+          NETDATA_ARTIFACT_URL_PREFIX: http://127.0.0.1:8080/latest
+        run: |
+          set -euo pipefail
+          .github/scripts/prepare-artifacts.sh --pr-source-only artifacts
+          apache=$(docker run --detach --rm --publish 127.0.0.1:8080:80 \
+            --volume "$PWD/latest:/usr/local/apache2/htdocs/latest:ro" httpd:2.4)
+          trap 'docker stop "$apache" >/dev/null' EXIT
+          curl --fail --silent --show-error --head --output /dev/null \
+            --retry 10 --retry-all-errors --retry-delay 1 --max-time 3 "$NETDATA_ARTIFACT_URL_PREFIX/Manifest"
+          python3 .github/scripts/pr-source-install.py install "$apache"
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -216,6 +287,7 @@ jobs:
   static-matrix: # Generate the static build matrix.
     name: Prepare Build Matrix
     runs-on: ubuntu-latest
+    if: needs.file-check.outputs.skip-pr-build != 'true'
     needs:
       - file-check
     outputs:
@@ -224,6 +296,8 @@ jobs:
       - name: Checkout
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Prepare tools
         id: prepare
         run: |
@@ -236,7 +310,7 @@ jobs:
           echo "Generated matrix: ${matrix}"
           echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -260,6 +334,7 @@ jobs:
   prepare-static-topology-ip-intel-stock:
     name: Prepare static topology-ip-intel stock payload
     runs-on: ubuntu-latest
+    if: needs.file-check.outputs.skip-pr-build != 'true'
     needs:
       - file-check
     steps:
@@ -272,12 +347,13 @@ jobs:
         if: needs.file-check.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
           submodules: recursive
       - name: Setup Go
         id: setup-go
         if: needs.file-check.outputs.run == 'true'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/go/go.mod
       - name: Prepare synthetic stock payload
@@ -308,7 +384,7 @@ jobs:
           path: ${{ github.workspace }}/.topology-ip-intel-stock/
           include-hidden-files: true
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -352,8 +428,16 @@ jobs:
         if: needs.file-check.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
           submodules: recursive
+      - name: Stamp the exact Agent release identity
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          CHANNEL: ${{ (inputs.type == 'release' || inputs.type == 'release-candidate') && 'stable' || inputs.type == 'nightly' && 'nightly' || 'devel' }}
+        run: python3 packaging/release_info.py --channel "$CHANNEL" --source "$SOURCE_SHA"
       - name: Fix tags
         id: fix-tags
         if: github.event_name != 'push' && needs.file-check.outputs.run == 'true'
@@ -384,7 +468,7 @@ jobs:
           sudo apt-get install -y qemu-user-static
       - name: Download topology-ip-intel stock payload
         id: fetch-topology-stock
-        if: needs.file-check.outputs.run == 'true' && matrix.arch != 'armv6l'
+        if: needs.file-check.outputs.run == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: static-topology-ip-intel-stock
@@ -394,13 +478,11 @@ jobs:
         if: needs.file-check.outputs.run == 'true'
         run: |
           [ "${{ matrix.qemu }}" == "true" ] || export SKIP_EMULATION=1
-          if [ "${{ matrix.arch }}" != "armv6l" ]; then
-            export NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR="${GITHUB_WORKSPACE}/.topology-ip-intel-stock"
-          fi
+          export NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR="${GITHUB_WORKSPACE}/.topology-ip-intel-stock"
           .github/scripts/build-static.sh ${{ matrix.arch }}
       - name: Verify topology-ip-intel stock payload
         id: verify-topology-stock
-        if: needs.file-check.outputs.run == 'true' && matrix.arch != 'armv6l'
+        if: needs.file-check.outputs.run == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -448,8 +530,38 @@ jobs:
           path: artifacts/*.gz.run
           compression-level: 0
           retention-days: 30
+      - name: Check Cortex-A53 erratum workarounds
+        id: check-a53-errata
+        if: needs.file-check.outputs.run == 'true' && matrix.arch == 'aarch64'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # The build machines do not exhibit Cortex-A53 erratum 843419, so the runtime checks cannot see a sequence
+          # the link left unpatched; scan the shipped executables instead.
+          archive="$(find "${GITHUB_WORKSPACE}/artifacts" \
+            -maxdepth 1 \
+            -type f \
+            -name 'netdata-aarch64-*.gz.run' \
+            ! -name '*-latest.gz.run' \
+            -print \
+            -quit)"
+          if [ -z "${archive}" ]; then
+            printf >&2 'ERROR: static archive for aarch64 was not produced\n'
+            exit 1
+          fi
+
+          extract_dir="$(mktemp -d)"
+          trap 'rm -rf -- "${extract_dir}"' EXIT
+          (
+            cd "${extract_dir}"
+            sh "${archive}" --tar xf
+          )
+
+          python3 .github/scripts/test-check-a53-erratum-843419.py
+          python3 .github/scripts/check-a53-erratum-843419.py "${extract_dir}"
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -466,6 +578,7 @@ jobs:
               Build: ${{ steps.build.outcome }}
               Verify topology stock payload: ${{ steps.verify-topology-stock.outcome }}
               Store: ${{ steps.store.outcome }}
+              Check Cortex-A53 erratum workarounds: ${{ steps.check-a53-errata.outcome }}
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
         if: >-
           ${{
@@ -479,6 +592,7 @@ jobs:
   windows-build: # Build on Windows
     name: Build Windows
     runs-on: windows-latest
+    if: needs.file-check.outputs.skip-pr-build != 'true'
     needs:
       - file-check
     steps:
@@ -491,12 +605,20 @@ jobs:
         id: checkout
         if: needs.file-check.outputs.run == 'true'
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           submodules: recursive
           lfs: true
+      - name: Stamp the exact Agent release identity
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          CHANNEL: ${{ (inputs.type == 'release' || inputs.type == 'release-candidate') && 'stable' || inputs.type == 'nightly' && 'nightly' || 'devel' }}
+        run: python3 packaging/release_info.py --channel "$CHANNEL" --source "$SOURCE_SHA"
       - name: Set Up Go
         id: golang
         if: needs.file-check.outputs.run == 'true'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "^1.27"
       - name: Set Up Dependencies
@@ -526,14 +648,6 @@ jobs:
           file-digest: SHA256
           timestamp-rfc3161: "http://timestamp.acs.microsoft.com"
           timestamp-digest: SHA256
-      - name: Cache Patched MSYS2 Runtime
-        id: msys2-runtime-cache
-        # Not on dispatch: published installers always rebuild the runtime from the pinned sources.
-        if: needs.file-check.outputs.run == 'true' && github.event_name != 'workflow_dispatch'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: C:\msys64\msys2-runtime
-          key: msys2-runtime-${{ hashFiles('packaging/windows/msys2-runtime/**') }}
       - name: Package Netdata
         id: package
         if: needs.file-check.outputs.run == 'true'
@@ -564,17 +678,8 @@ jobs:
           path: packaging\windows\netdata*.msi
           compression-level: 0
           retention-days: 30
-      - name: Upload MSYS2 Runtime Debug Symbols
-        id: upload-msys2-runtime-debug
-        if: needs.file-check.outputs.run == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-msys2-runtime-debug
-          path: C:\msys64\msys2-runtime\*\msys-2.0.dbg
-          if-no-files-found: error
-          retention-days: 90
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -616,6 +721,7 @@ jobs:
         id: checkout
         if: needs.file-check.outputs.run == 'true'
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           submodules: false
           lfs: false
       - name: Retrieve Windows Artifacts
@@ -642,7 +748,7 @@ jobs:
         if: needs.file-check.outputs.run == 'true'
         run: ./.github/scripts/windows-linker-check.ps1
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -666,9 +772,17 @@ jobs:
           }}
 
   prepare-upload: # Consolidate the artifacts for uploading or releasing.
+    if: >-
+      ${{ !failure() && !cancelled()
+          && needs.release-companion.result == 'success'
+          && needs.build-dist.result == 'success'
+          && needs.build-static.result == 'success'
+          && needs.windows-build.result == 'success'
+          && needs.file-check.result == 'success' }}
     name: Prepare Artifacts
     runs-on: ubuntu-latest
     needs:
+      - release-companion
       - build-dist
       - build-static
       - windows-build
@@ -682,6 +796,15 @@ jobs:
         id: checkout
         if: needs.file-check.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+      - name: Stamp the exact Agent release identity
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          CHANNEL: ${{ (inputs.type == 'release' || inputs.type == 'release-candidate') && 'stable' || inputs.type == 'nightly' && 'nightly' || 'devel' }}
+        run: python3 packaging/release_info.py --channel "$CHANNEL" --source "$SOURCE_SHA"
       - name: Prepare Environment
         id: prepare
         if: needs.file-check.outputs.run == 'true'
@@ -705,13 +828,13 @@ jobs:
       - name: Import GPG Keys
         id: import-keys
         if: needs.file-check.outputs.run == 'true' && github.event_name != 'pull_request'
-        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7.0.0
+        uses: crazy-max/ghaction-import-gpg@a5df6135843fedd691afbe38f541d68ee155b7fb # v7.1.0
         with:
           gpg_private_key: ${{ secrets.NETDATABOT_PACKAGE_SIGNING_KEY }}
       - name: Prepare Artifacts
         id: consolidate
         if: needs.file-check.outputs.run == 'true'
-        run: .github/scripts/prepare-artifacts.sh dist-artifacts ${{ steps.import-keys.outputs.fingerprint }}
+        run: .github/scripts/prepare-artifacts.sh dist-artifacts "${{ steps.import-keys.outputs.fingerprint }}" "${{ github.event_name }}" "${{ github.event.inputs.type }}"
       - name: Store GitHub Artifacts
         id: store-github
         if: needs.file-check.outputs.run == 'true'
@@ -730,8 +853,17 @@ jobs:
           path: artifacts/r2/*
           compression-level: 0
           retention-days: 30
+      - name: Store Preview R2 Artifacts
+        id: store-r2-preview
+        if: needs.file-check.outputs.run == 'true' && github.event_name != 'pull_request' && github.event.inputs.type == 'release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: r2-preview-artifacts
+          path: artifacts/r2-preview/*
+          compression-level: 0
+          retention-days: 30
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -747,6 +879,7 @@ jobs:
               Consolidate artifacts: ${{ steps.consolidate.outcome }}
               Store Github: ${{ steps.store-github.outcome }}
               Store R2: ${{ steps.store-r2.outcome }}
+              Store preview R2: ${{ steps.store-r2-preview.outcome }}
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
         if: >-
           ${{
@@ -758,9 +891,14 @@ jobs:
           }}
 
   artifact-verification-dist: # Verify the regular installer works with the consolidated artifacts.
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'pull_request' ||
+          (needs.prepare-upload.result == 'success' && needs.file-check.result == 'success')) }}
     name: Test Consolidated Artifacts (Source)
     runs-on: ubuntu-latest
     needs:
+      - release-companion
+      - build-dist
       - prepare-upload
       - file-check
     services:
@@ -771,6 +909,17 @@ jobs:
         volumes:
           - ${{ github.workspace }}:/usr/local/apache2/htdocs/
     steps:
+      - name: Require successful source inputs
+        if: >-
+          always() && (needs.file-check.result != 'success' || needs.build-dist.result != 'success' ||
+          needs.release-companion.result != 'success' ||
+          (needs.prepare-upload.result != 'success' &&
+          !(needs.file-check.outputs.skip-pr-build == 'true' && needs.prepare-upload.result == 'skipped')) ||
+          (needs.file-check.outputs.early-source == 'true' &&
+          (needs.build-dist.outputs.source-install-result != 'success' || needs.build-dist.outputs.tested-source == '')))
+        run: |
+          echo "::error::Check file selection, artifact preparation, and the source installation outcome and archive identity."
+          exit 1
       - name: Skip Check
         id: skip
         if: needs.file-check.outputs.run != 'true'
@@ -779,30 +928,36 @@ jobs:
         id: checkout
         if: needs.file-check.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Fetch artifacts
         id: fetch
         if: needs.file-check.outputs.run == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: github-artifacts
+          name: r2-artifacts
           path: artifacts
       - name: Prepare artifacts directory
         id: prepare
         if: needs.file-check.outputs.run == 'true'
         run: |
-          mkdir -p download/latest latest "download/$(cat packaging/version)"
-          mv artifacts/* download/latest
-          cp -a download/latest/* latest
-          cp -a download/latest/* "download/$(cat packaging/version)"
-          ls -al download/latest
+          ls -al artifacts
+          mv artifacts/* .
       - name: Verify that artifacts work with installer
         id: verify
-        if: needs.file-check.outputs.run == 'true'
+        if: needs.file-check.outputs.run == 'true' && needs.file-check.outputs.early-source != 'true'
         env:
-          NETDATA_TARBALL_BASEURL: http://localhost:8080/
+          NETDATA_ARTIFACT_URL_PREFIX: http://localhost:8080/latest
         run: sh -x packaging/installer/kickstart.sh --build-only --dont-start-it --disable-telemetry --dont-wait
+      - name: Compare consolidated source with the installed archive
+        if: needs.file-check.outputs.early-source == 'true'
+        env:
+          NETDATA_ARTIFACT_URL_PREFIX: http://localhost:8080/latest
+          APACHE: ${{ job.services.apache.id }}
+          TESTED_SOURCE: ${{ needs.build-dist.outputs.tested-source }}
+        run: python3 .github/scripts/pr-source-install.py verify "$APACHE"
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -825,6 +980,10 @@ jobs:
           }}
 
   artifact-verification-static: # Verify the static installer works with the consolidated artifacts.
+    if: >-
+      ${{ !failure() && !cancelled() && needs.file-check.result == 'success'
+          && (needs.prepare-upload.result == 'success' ||
+              (needs.file-check.outputs.skip-pr-build == 'true' && needs.prepare-upload.result == 'skipped')) }}
     name: Test Consolidated Artifacts (Static)
     runs-on: ubuntu-latest
     needs:
@@ -846,30 +1005,62 @@ jobs:
         id: checkout
         if: needs.file-check.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Fetch artifacts
-        id: fetch-artifacts
+        id: fetch
         if: needs.file-check.outputs.run == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: github-artifacts
+          name: r2-artifacts
           path: artifacts
       - name: Prepare artifacts directory
         id: prepare
         if: needs.file-check.outputs.run == 'true'
         run: |
-          mkdir -p download/latest latest "download/$(cat packaging/version)"
-          mv artifacts/* download/latest
-          cp -a download/latest/* latest
-          cp -a download/latest/* "download/$(cat packaging/version)"
-          ls -al download/latest
+          ls -al artifacts
+          mv artifacts/* .
       - name: Verify that artifacts work with installer
         id: verify
         if: needs.file-check.outputs.run == 'true'
         env:
-          NETDATA_TARBALL_BASEURL: http://localhost:8080/
+          NETDATA_ARTIFACT_URL_PREFIX: http://localhost:8080/latest
         run: sh -x packaging/installer/kickstart.sh --static-only --dont-start-it --disable-telemetry
+      - name: Check installed plugin access as netdata
+        id: plugin-access
+        if: needs.file-check.outputs.run == 'true'
+        run: |
+          sudo -u netdata bash -e <<'CHECK'
+          cd /opt/netdata/usr/libexec/netdata/plugins.d
+          shopt -s nullglob
+          plugins=(*.plugin *-plugin *_plugin)
+          if (( ${#plugins[@]} == 0 )); then
+            echo "No installed plugins found in $PWD" >&2
+            exit 1
+          fi
+          for plugin in "${plugins[@]}"; do
+            if [[ ! -f "$plugin" || ! -x "$plugin" ]]; then
+              stat -Lc 'netdata cannot execute %n (mode %a, UID:GID %u:%g)' -- "$plugin" >&2
+              exit 1
+            fi
+          done
+          check_plugin_permissions() {
+            local plugin=$1 expected="root:netdata $2" actual
+            [[ -f "$plugin" ]] || return 0
+            actual=$(stat -Lc '%U:%G %a' -- "$plugin")
+            if [[ "$actual" != "$expected" ]]; then
+              echo "Expected $expected on $plugin, found $actual" >&2
+              return 1
+            fi
+          }
+          check_plugin_permissions scripts.d.plugin 750
+          check_plugin_permissions dem.plugin 755
+          check_plugin_permissions wmi.plugin 750
+          check_plugin_permissions otelcol.plugin 750
+          check_plugin_permissions netdata-otelcol 750
+          CHECK
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -879,8 +1070,9 @@ jobs:
           SLACK_MESSAGE: |-
               ${{ github.repository }}: Artifact verification for static build failed.
               Checkout:  ${{ steps.checkout.outcome }}
-              Fetch artifacts: ${{ steps.fetch-artifacts.outcome }}
+              Fetch artifacts: ${{ steps.fetch.outcome }}
               Verify artifacts: ${{ steps.verify.outcome }}
+              Installed plugin access: ${{ steps.plugin-access.outcome }}
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
         if: >-
           ${{
@@ -892,6 +1084,10 @@ jobs:
           }}
 
   artifact-verification-updater: # Test the generated dist archive using the updater code.
+    if: >-
+      ${{ !failure() && !cancelled()
+          && needs.prepare-upload.result == 'success'
+          && needs.file-check.result == 'success' }}
     name: Test Consolidated Artifacts (Updater)
     runs-on: ubuntu-latest
     needs:
@@ -913,6 +1109,8 @@ jobs:
         id: checkout
         if: needs.file-check.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Fetch artifacts
         id: fetch-artifacts
         if: needs.file-check.outputs.run == 'true'
@@ -937,7 +1135,7 @@ jobs:
                  -v "$PWD":/netdata -w /netdata \
                  ubuntu:latest /bin/sh -x /netdata/.github/scripts/run-updater-check.sh
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -963,7 +1161,15 @@ jobs:
   create-nightly: # Create a nightly build release in netdata/netdata-nightlies
     name: Create Nightly Release
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.type == 'nightly' && github.repository == 'netdata/netdata'
+    if: >-
+      ${{ !failure() && !cancelled()
+          && needs.prepare-upload.result == 'success'
+          && needs.windows-test.result == 'success'
+          && needs.artifact-verification-dist.result == 'success'
+          && needs.artifact-verification-static.result == 'success'
+          && github.event_name == 'workflow_dispatch'
+          && github.event.inputs.type == 'nightly'
+          && github.repository == 'netdata/netdata' }}
     needs:
       - prepare-upload
       - windows-test
@@ -974,6 +1180,7 @@ jobs:
         id: checkout-main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           path: main
       - name: Checkout Nightly Repo
         id: checkout-nightly
@@ -1009,45 +1216,8 @@ jobs:
           makeLatest: true
           tag: ${{ steps.version.outputs.version }}
           token: ${{ secrets.NETDATABOT_GITHUB_TOKEN }}
-      - name: Checkout netdata main Repo # Checkout back to netdata/netdata repo to the update latest packaged versions
-        id: checkout-netdata
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          token: ${{ secrets.NETDATABOT_GITHUB_TOKEN }}
-      - name: Init python environment for publish release metadata
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        id: init-python
-        with:
-          python-version: "3.12"
-      - name: Setup python environment
-        id: setup-python
-        run: |
-          pip install -r .github/scripts/modules/requirements.txt
-      - name: Check if the version is latest and published
-        id: check-latest-version
-        run: |
-          python .github/scripts/check_latest_versions.py  ${{ steps.version.outputs.version }}
-      - name: SSH setup
-        id: ssh-setup
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata' && steps.check-latest-version.outputs.versions_needs_update == 'true'
-        uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3 # v2.8.1
-        with:
-          key: ${{ secrets.NETDATABOT_PACKAGES_SSH_KEY }}
-          name: id_ecdsa
-          known_hosts: ${{ secrets.PACKAGES_KNOWN_HOSTS }}
-      - name: Sync release info to packages.netdata.cloud
-        id: sync-releases
-        continue-on-error: true
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata' && steps.check-latest-version.outputs.versions_needs_update == 'true'
-        run: |
-          .github/scripts/upload-new-version-tags.sh packages.netdata.cloud
-      - name: Sync release info to packages2.netdata.cloud
-        id: sync-releases2
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata' && steps.check-latest-version.outputs.versions_needs_update == 'true'
-        run: |
-          .github/scripts/upload-new-version-tags.sh packages.netdata.cloud
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -1061,13 +1231,6 @@ jobs:
               Fetch artifacts: ${{ steps.fetch.outcome }}
               Prepare version info: ${{ steps.version.outcome }}
               Create release: ${{ steps.create-release.outcome }}
-              Checkout back netdata/netdata: ${{ steps.checkout-netdata.outcome }}
-              Init python environment: ${{ steps.init-python.outcome }}
-              Setup python environment: ${{ steps.setup-python.outcome }}
-              Check the nearly published release against the advertised: ${{ steps.check-latest-version.outcome }}
-              Setup ssh: ${{ steps.ssh-setup.outcome }}
-              Sync release info to packages.netdata.cloud: ${{ steps.sync-releases.outcome }}
-              Sync release info to packages2.netdata.cloud: ${{ steps.sync-releases2.outcome }}
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
         if: >-
           ${{
@@ -1078,7 +1241,15 @@ jobs:
   publish-nightly-artifacts:
     name: Publish Nightly Release Artifacts
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.type == 'nightly' && github.repository == 'netdata/netdata'
+    if: >-
+      ${{ !failure() && !cancelled()
+          && needs.prepare-upload.result == 'success'
+          && needs.windows-test.result == 'success'
+          && needs.artifact-verification-dist.result == 'success'
+          && needs.artifact-verification-static.result == 'success'
+          && github.event_name == 'workflow_dispatch'
+          && github.event.inputs.type == 'nightly'
+          && github.repository == 'netdata/netdata' }}
     needs:
       - prepare-upload
       - windows-test
@@ -1107,10 +1278,11 @@ jobs:
           RCLONE_CONFIG_S3_REGION: "auto"
         working-directory: artifacts
         run: |
-          rclone copy --verbose --fast-list --use-server-modtime --header-upload "Cache-Control: no-transform" ./ s3:netdata-agent-artifacts/nightly/ || exit 1
-          rclone sync --verbose --fast-list --use-server-modtime --header-upload "Cache-Control: no-transform" ./latest/ s3:netdata-agent-artifacts/nightly/latest/ || exit 1
+          for dir in */ ; do
+            rclone sync --verbose --fast-list --use-server-modtime --header-upload "Cache-Control: no-transform" "${dir}" "s3:netdata-agent-artifacts/nightly/${dir}" || exit 1
+          done
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -1148,7 +1320,15 @@ jobs:
   upload-release: # Create the draft release and upload the build artifacts.
     name: Create Release Draft
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.type == 'release' && github.repository == 'netdata/netdata'
+    if: >-
+      ${{ !failure() && !cancelled()
+          && needs.artifact-verification-dist.result == 'success'
+          && needs.artifact-verification-static.result == 'success'
+          && needs.windows-test.result == 'success'
+          && needs.normalize-tag.result == 'success'
+          && github.event_name == 'workflow_dispatch'
+          && github.event.inputs.type == 'release'
+          && github.repository == 'netdata/netdata' }}
     needs:
       - artifact-verification-dist
       - artifact-verification-static
@@ -1158,6 +1338,8 @@ jobs:
       - name: Checkout
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Retrieve Artifacts
         id: fetch
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1175,7 +1357,7 @@ jobs:
           tag: ${{ needs.normalize-tag.outputs.tag }}
           token: ${{ secrets.NETDATABOT_GITHUB_TOKEN }}
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -1194,7 +1376,7 @@ jobs:
             && github.event_name == 'workflow_dispatch'
           }}
       - name: Success Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'good'
           SLACK_FOOTER: ''
@@ -1212,13 +1394,37 @@ jobs:
   publish-stable-artifacts:
     name: Publish Stable Release Artifacts
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.type == 'release' && github.repository == 'netdata/netdata'
+    if: >-
+      ${{ !failure() && !cancelled()
+          && needs.prepare-upload.result == 'success'
+          && needs.windows-test.result == 'success'
+          && needs.artifact-verification-dist.result == 'success'
+          && needs.artifact-verification-static.result == 'success'
+          && github.event_name == 'workflow_dispatch'
+          && github.event.inputs.type == 'release'
+          && github.repository == 'netdata/netdata' }}
     needs:
       - prepare-upload
       - windows-test
       - artifact-verification-dist
       - artifact-verification-static
     steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+      - name: Select Artifact Prefixes
+        id: prefixes
+        env:
+          RELEASE_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          preview="$(python3 .github/scripts/modules/release_versions.py "${RELEASE_VERSION}")"
+          prefixes=stable
+          if [ "${preview}" = true ]; then
+            prefixes="${prefixes} preview"
+          fi
+          echo "prefixes=${prefixes}" >> "${GITHUB_OUTPUT}"
       - name: Install Rclone
         id: install-rclone
         run: |
@@ -1230,9 +1436,17 @@ jobs:
         with:
           name: r2-artifacts
           path: artifacts
+      - name: Retrieve Preview Artifacts
+        id: fetch-preview
+        if: contains(steps.prefixes.outputs.prefixes, 'preview')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: r2-preview-artifacts
+          path: preview-artifacts
       - name: Upload Artifacts
         id: upload
         env:
+          ARTIFACT_PREFIXES: ${{ steps.prefixes.outputs.prefixes }}
           RCLONE_CONFIG_S3_TYPE: "s3"
           RCLONE_CONFIG_S3_PROVIDER: "Cloudflare"
           RCLONE_CONFIG_S3_ACCESS_KEY_ID: "${{ secrets.CLOUDFLARE_R2_ACCESS_KEY }}"
@@ -1241,10 +1455,18 @@ jobs:
           RCLONE_CONFIG_S3_REGION: "auto"
         working-directory: artifacts
         run: |
-          rclone copy --verbose --fast-list --use-server-modtime --header-upload "Cache-Control: no-transform" ./ s3:netdata-agent-artifacts/stable/ || exit 1
-          rclone sync --verbose --fast-list --use-server-modtime --header-upload "Cache-Control: no-transform" ./latest/ s3:netdata-agent-artifacts/stable/latest/ || exit 1
+          for prefix in ${ARTIFACT_PREFIXES}; do
+            source_dir=.
+            if [ "${prefix}" = preview ]; then
+              source_dir=../preview-artifacts
+            fi
+            for dir in "${source_dir}"/*/ ; do
+              name="$(basename "${dir}")"
+              rclone sync --verbose --fast-list --use-server-modtime --header-upload "Cache-Control: no-transform" "${dir}" "s3:netdata-agent-artifacts/${prefix}/${name}/" || exit 1
+            done
+          done
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -1253,6 +1475,9 @@ jobs:
           SLACK_USERNAME: 'GitHub Actions'
           SLACK_MESSAGE: |-
               ${{ github.repository }}: Failed to upload stable build artifacts.
+              Checkout: ${{ steps.checkout.outcome }}
+              Select artifact prefixes: ${{ steps.prefixes.outcome }}
+              Fetch preview artifacts: ${{ steps.fetch-preview.outcome }}
               Install Rclone: ${{ steps.install-rclone.outcome }}
               Fetch artifacts: ${{ steps.fetch.outcome }}
               Upload artifacts: ${{ steps.upload.outcome }}
@@ -1275,6 +1500,8 @@ jobs:
       - name: Checkout
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
       - name: Prepare tools
         id: prepare
         run: |
@@ -1287,7 +1514,7 @@ jobs:
           echo "Generated matrix: ${matrix}"
           echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -1311,7 +1538,7 @@ jobs:
   source-build: # Test various source build arrangements.
     name: Test Source Build
     runs-on: ubuntu-latest
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' && needs.file-check.outputs.skip-pr-build != 'true'
     needs:
       - src-matrix
       - file-check
@@ -1329,12 +1556,15 @@ jobs:
         if: needs.file-check.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           submodules: recursive
       - name: Setup Buildx
         id: buildx
+        if: needs.file-check.outputs.run == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build test environment
         id: build
+        if: needs.file-check.outputs.run == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           push: false
@@ -1352,7 +1582,7 @@ jobs:
           docker run --security-opt seccomp=unconfined -w /netdata test:${{ matrix.artifact_key }} \
               /bin/sh -c './netdata-installer.sh --dont-wait --dont-start-it --one-time-build ${{ needs.file-check.outputs.skip-go }}'
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''
@@ -1378,15 +1608,13 @@ jobs:
   macos-build: # Test building on macOS
     name: Test building on macOS
     runs-on: ${{ matrix.runner }}
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' && needs.file-check.outputs.skip-pr-build != 'true'
     needs:
       - file-check
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: macos-14-M1
-            runner: macos-14
           - name: macos-15-M1
             runner: macos-15
           - name: macos-26-M1
@@ -1400,6 +1628,7 @@ jobs:
         id: checkout
         if: needs.file-check.outputs.run == 'true'
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           submodules: recursive
       - name: Install latest bash
         id: install-bash
@@ -1447,7 +1676,7 @@ jobs:
           /usr/local/netdata/usr/sbin/netdata -D > ./netdata.log 2>&1 &
           ./packaging/runtime-check.sh
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
           SLACK_COLOR: 'danger'
           SLACK_FOOTER: ''

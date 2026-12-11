@@ -1,0 +1,81 @@
+## extension
+ nspname | max  | block_size | extversion | server_version | started
+---------+------+------------+------------+---------------+-------------------
+ public  | 5000 | 8192 | 1.10 | 160010 | 2026-12-03T10:56:26.459814Z
+
+## columns
+      column_name       
+------------------------
+ userid
+ dbid
+ toplevel
+ queryid
+ query
+ plans
+ total_plan_time
+ min_plan_time
+ max_plan_time
+ mean_plan_time
+ stddev_plan_time
+ calls
+ total_exec_time
+ min_exec_time
+ max_exec_time
+ mean_exec_time
+ stddev_exec_time
+ rows
+ shared_blks_hit
+ shared_blks_read
+ shared_blks_dirtied
+ shared_blks_written
+ local_blks_hit
+ local_blks_read
+ local_blks_dirtied
+ local_blks_written
+ temp_blks_read
+ temp_blks_written
+ blk_read_time
+ blk_write_time
+ temp_blk_read_time
+ temp_blk_write_time
+ wal_records
+ wal_fpi
+ wal_bytes
+ jit_functions
+ jit_generation_time
+ jit_inlining_count
+ jit_inlining_time
+ jit_optimization_count
+ jit_optimization_time
+ jit_emission_count
+ jit_emission_time
+
+## info_columns
+ column_name 
+-------------
+ dealloc
+ stats_reset
+
+## facts
+ track | track_planning | now               | read_all_stats | dealloc | dealloc_reset     | role_oid | extversion | server_version | started
+-------+----------------+-------------------+----------------+---------+-------------------+----------+------------+----------------+-----------------------------
+ top   | on             | 1796298746.061048 | t              | 0       | 1796298686.061048 | 10       | 1.10       | 160010         | 2026-12-03T10:56:26.459814Z
+
+## statements
+ userid | dbid |       queryid        | toplevel | calls |      exec_time       | plans |      plan_time      | rows | shared_blks_hit | shared_blks_read | temp_blks_read | temp_blks_written | since 
+--------+------+----------------------+----------+-------+----------------------+-------+---------------------+------+-----------------+------------------+----------------+-------------------+-------
+     10 |    5 |  3802961118394072875 | t        |     2 |             1.394861 |     2 |            7.937339 |   45 |            2482 |               33 |              0 |                 0 |     0
+     10 |    5 |  6456813279669841861 | t        |     1 |              0.00221 |     0 |                   0 |    0 |               0 |                0 |              0 |                 0 |     0
+     10 |    5 | -6690986513436935257 | t        |     1 |             7.715391 |     1 |             0.11413 | 2000 |            5649 |                1 |              0 |                 0 |     0
+     10 |    5 |  8160776128109684765 | t        |     1 | 0.031810000000000005 |     1 |            0.816031 |    1 |             190 |                1 |              0 |                 0 |     0
+     10 |    5 |  8448126719786925627 | t        |     1 |              0.27314 |     0 |                   0 |    1 |               0 |                0 |              0 |                 0 |     0
+     10 |    5 | -4913052895481109542 | t        |     3 | 0.024310000000000002 |     3 |            0.197981 |    3 |              15 |                0 |              0 |                 0 |     0
+     10 |    5 |  1631781786170001819 | t        |     1 |              0.25653 |     1 |              0.1183 |    1 |              11 |                0 |              0 |                 0 |     0
+     10 |    5 | -7904657086081162438 | t        |     1 |             2.500105 |     1 |             0.10039 |    5 |              36 |                0 |              8 |                14 |     0
+     10 |    5 |  7936536836149127365 | t        |     3 |             1.037371 |     3 | 0.33027000000000006 |    3 |              62 |                0 |              0 |                 0 |     0
+     10 |    5 |  2201366293297870544 | t        |     1 |              0.19849 |     1 |             0.04488 |    9 |              77 |                0 |              0 |                 0 |     0
+     10 |    5 | -3150718890299090150 | t        |     1 |             0.326672 |     0 |                   0 |    0 |               6 |                0 |              0 |                 0 |     0
+     10 |    5 |  3465598351066272058 | t        |     0 |                    0 |     1 |             0.10495 |    0 |               0 |                0 |              0 |                 0 |     0
+     10 |    5 |  -852511526007550115 | t        |     1 |              0.01879 |     0 |                   0 |    0 |               0 |                0 |              0 |                 0 |     0
+     10 |    5 |  4198405443247867439 | t        |     1 |           692.532699 |     0 |                   0 |    0 |             564 |               21 |              0 |                 0 |     0
+

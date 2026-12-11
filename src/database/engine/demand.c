@@ -776,7 +776,7 @@ static RRDENG_DEMAND_STATUS acquire_page(RRDENG_READER *reader, time_t minimum,
         }
         pdc_acquire(reader->request);
         if(!rrdeng_enq_cmd_allocated(reader->request->ctx, RRDENG_OPCODE_QUERY, reader->request, NULL,
-                       STORAGE_PRIORITY_NORMAL, NULL, NULL, &pd->router_allocation)) {
+                       STORAGE_PRIORITY_NORMAL, &pd->router_allocation)) {
             pd->error.code = RRDENG_READ_ACCOUNTING;
             pdc_page_status_set(pd, PDC_PAGE_FAILED);
             pdc_release_and_destroy_if_unreferenced(reader->request, true, true);

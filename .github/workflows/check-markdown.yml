@@ -8,6 +8,7 @@ on:
       - 'docs/**'
       - '**/metadata.yaml'
       - 'integrations/**'
+      - 'src/health/health.d/**'
       - 'src/go/plugin/go.d/config/go.d/snmp.profiles/default/**'
       - 'src/go/plugin/go.d/config/go.d/snmp.trap-profiles/**'
       - 'src/go/plugin/go.d/config/go.d/prometheus.profiles/default/**'
@@ -42,12 +43,12 @@ jobs:
           path: learn
 
       - name: Init python env
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: netdata/src/go/go.mod
           cache-dependency-path: netdata/src/go/go.sum
@@ -106,6 +107,21 @@ jobs:
         run: |
           source ./venv/bin/activate
           cd netdata && python3 -m unittest integrations.tests.test_collector_metadata
+
+      - name: Test Stock Health Alert Metadata
+        run: |
+          source ./venv/bin/activate
+          cd netdata && python3 -m unittest integrations.tests.test_health_alerts
+
+      - name: Test Catalogue Context Owners
+        run: |
+          source ./venv/bin/activate
+          cd netdata && python3 -m unittest integrations.tests.test_context_owners
+
+      - name: Test Markdoc Dialect Conversion
+        run: |
+          source ./venv/bin/activate
+          cd netdata && python3 -m unittest integrations.tests.test_markdoc_dialect
 
       - name: Generate Integrations Documentation
         run: |

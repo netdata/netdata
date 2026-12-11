@@ -297,6 +297,16 @@ The `device` value contains characters that `ndsudo` rejects. It accepts letters
 
 Correct the `device` value. Filters such as `pci:vendor=8086,card=0` or `drm:/dev/dri/card0` are accepted.
 
+#### intel_gpu_top exited: exit status 5
+
+**Cause**
+
+The `device` value starts with `-`, which `ndsudo` rejects.
+
+**Fix**
+
+Correct the `device` value. Filters such as `pci:vendor=8086,card=0` or `drm:/dev/dri/card0` are accepted.
+
 #### intel_gpu_top exited: exit status 7
 
 **Cause**

@@ -158,8 +158,7 @@ Netdata decodes **765 trap definitions** from Zhongxing Telecom Co Ltd Abbr Zte 
 
 ### Coverage by MIB
 
-<details>
-<summary>68 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>68 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

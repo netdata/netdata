@@ -1,0 +1,29 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Filesystem latency collector configuration.",
+    "type": "object",
+    "properties": {
+      "update_every": {
+        "title": "Update every",
+        "description": "Time in seconds between samples of filesystem latency histograms. The default is 10 seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "filesystems": {
+        "title": "Filesystem types",
+        "description": "Collect method latency for the selected filesystem types when mounted. All five are selected by default. The nfs selection includes NFSv4.",
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "enum": ["ext4", "xfs", "btrfs", "nfs", "zfs"]
+        },
+        "default": ["ext4", "xfs", "btrfs", "nfs", "zfs"]
+      }
+    }
+  },
+  "uiSchema": {}
+}

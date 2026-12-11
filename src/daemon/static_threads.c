@@ -8,7 +8,6 @@
 #endif
 
 void aclk_main(void *ptr);
-void analytics_main(void *ptr);
 void cpuidlejitter_main(void *ptr);
 void health_main(void *ptr);
 void pluginsd_main(void *ptr);
@@ -16,8 +15,14 @@ void service_main(void *ptr);
 void statsd_main(void *ptr);
 void profile_main(void *ptr);
 void replication_thread_main(void *ptr);
+void system_info_main(void *ptr);
 
 const struct netdata_static_thread static_threads_common[] = {
+    {
+        .name = "SYSTEM_INFO",
+        .enabled = 1,
+        .start_routine = system_info_main
+    },
     {
         .name = "P[idlejitter]",
         .config_section = CONFIG_SECTION_PLUGINS,
@@ -37,13 +42,13 @@ const struct netdata_static_thread static_threads_common[] = {
         .start_routine = health_main
     },
     {
-        .name = "ANALYTICS",
+        .name = "NOTIFY-METHODS",
         .config_section = NULL,
         .config_name = NULL,
         .enabled = 0,
         .thread = NULL,
         .init_routine = NULL,
-        .start_routine = analytics_main
+        .start_routine = info_fields_notification_methods_main
     },
     {
         .name = "PULSE",

@@ -237,8 +237,8 @@ struct mqtt_ng_client {
     mqtt_ng_send_fnc_t send_fnc_ptr;
     void *user_ctx;
 
-    // time when last fragment of MQTT message was sent
-    time_t time_of_last_send;
+    // monotonic time when last fragment of MQTT message was sent
+    usec_t last_send_ut;
 
     struct mqtt_ng_parser parser;
 
@@ -249,6 +249,10 @@ struct mqtt_ng_client {
     void (*msg_callback)(const char *topic, const void *msg, size_t msglen, int qos);
 
     unsigned int ping_pending:1;
+    // monotonic time the outstanding PINGREQ was requested, 0 when no PINGRESP is awaited
+    usec_t ping_requested_ut;
+    // ... and completely handed to the WebSocket layer, 0 while it is still queued
+    usec_t ping_submitted_ut;
     struct buffer_fragment ping_frag;
 
     struct mqtt_ng_stats stats;
@@ -875,12 +879,17 @@ static void remove_packet_from_timeout_monitor_list_unsafe(struct mqtt_ng_client
         __atomic_fetch_sub(&client->stats.packets_waiting_puback, 1, __ATOMIC_RELAXED);
 }
 
-#define PACKET_TIMEOUT_EPOCH (1704067200L)  // Jan 1, 2024 00:00:00 UTC
+// PUBACK deadlines are stored in the monitor list as monotonic seconds, so a wall-clock step can
+// neither expire them early nor postpone them. uint32_t wraps after ~136 years of uptime. A
+// deadline of 0 is always due.
+static uint32_t packet_timeout_deadline(time_t seconds)
+{
+    return (uint32_t)(now_monotonic_sec() + seconds);
+}
 
 static void add_packet_to_timeout_monitor_list(struct mqtt_ng_client *client, uint16_t packet_id)
 {
     spinlock_lock(&client->pending_packets.spinlock);
-    time_t now = now_realtime_sec();
     // Add it to the JudyL array
     uint32_t *Pvalue = (uint32_t *) JudyLIns(&client->pending_packets.JudyL, (Word_t) packet_id, PJE0);
     if (Pvalue == PJERR) {
@@ -888,7 +897,7 @@ static void add_packet_to_timeout_monitor_list(struct mqtt_ng_client *client, ui
         spinlock_unlock(&client->pending_packets.spinlock);
         return;
     }
-    *Pvalue = (uint32_t) ((now - PACKET_TIMEOUT_EPOCH) + PACKET_ACK_TIMEOUT_SECS);
+    *Pvalue = packet_timeout_deadline(PACKET_ACK_TIMEOUT_SECS);
     spinlock_unlock(&client->pending_packets.spinlock);
 
     __atomic_fetch_add(&client->stats.packets_waiting_puback, 1, __ATOMIC_RELAXED);
@@ -1106,6 +1115,9 @@ int mqtt_ng_connect(
 
     destroy_timeout_monitor_list(client);
 
+    // a ping of the previous connection must neither be sent nor time out this one
+    mqtt_ng_ping_reset(client);
+
     spinlock_lock(&client->tx_topic_aliases.spinlock);
     // according to MQTT spec topic aliases should not be persisted
     // even if clean session is true
@@ -1130,10 +1142,20 @@ int mqtt_ng_connect(
     return 0;
 }
 
+static uint16_t mqtt_ng_packet_id = 0;
+
+// 0 is not a valid packet id: skip it when the counter wraps.
+// Advancing again (instead of returning 1 for it) keeps the next call from handing out 1 a second time.
+static uint16_t next_packet_id(uint16_t *counter) {
+    uint16_t id;
+    do {
+        id = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);
+    } while (!id);
+    return id;
+}
+
 uint16_t get_unused_packet_id() {
-    static uint16_t packet_id = 0;
-    uint16_t id = __atomic_fetch_add(&packet_id, 1, __ATOMIC_RELAXED) + 1;
-    return id ? id : 1;
+    return next_packet_id(&mqtt_ng_packet_id);
 }
 
 static size_t mqtt_ng_publish_size(
@@ -1325,7 +1347,7 @@ static void rearm_packet_timeout_unsafe(struct mqtt_ng_client *client, uint16_t 
 {
     uint32_t *deadline = (uint32_t *)JudyLGet(client->pending_packets.JudyL, (Word_t)packet_id, PJE0);
     if (deadline)
-        *deadline = (uint32_t)((now_realtime_sec() - PACKET_TIMEOUT_EPOCH) + seconds);
+        *deadline = packet_timeout_deadline(seconds);
 }
 
 // Resolves a packet that is waiting for its acknowledgement, either because the
@@ -1472,11 +1494,10 @@ static bool check_packet_monitor_list_for_timeouts(struct mqtt_ng_client *client
     bool first_then_next = true;
     uint32_t *Pvalue;
     Word_t packet_id = 0;
-    time_t now = now_realtime_sec();
+    time_t now = now_monotonic_sec();
 
     while ((Pvalue = (uint32_t *) JudyLFirstThenNext(client->pending_packets.JudyL, &packet_id, &first_then_next))) {
-        uint32_t expire_time_delta = *Pvalue;
-        if (now >= (PACKET_TIMEOUT_EPOCH + expire_time_delta)) {
+        if (now >= (time_t)*Pvalue) {
             if (timed_out_count < MAX_TIMED_OUT_PACKETS) {
                 timed_out_packets[timed_out_count++] = (uint16_t)packet_id;
             } else
@@ -1744,7 +1765,26 @@ static int mqtt_ng_puback(struct mqtt_ng_client *client, uint16_t packet_id, uin
 int mqtt_ng_ping(struct mqtt_ng_client *client)
 {
     client->ping_pending = 1;
+    client->ping_requested_ut = now_monotonic_usec();
+    client->ping_submitted_ut = 0;
     return MQTT_NG_MSGGEN_OK;
+}
+
+usec_t mqtt_ng_ping_requested_ut(struct mqtt_ng_client *client)
+{
+    return client->ping_requested_ut;
+}
+
+usec_t mqtt_ng_ping_submitted_ut(struct mqtt_ng_client *client)
+{
+    return client->ping_submitted_ut;
+}
+
+void mqtt_ng_ping_reset(struct mqtt_ng_client *client)
+{
+    client->ping_pending = 0;
+    client->ping_requested_ut = 0;
+    client->ping_submitted_ut = 0;
 }
 
 #define MQTT_NG_CLIENT_NEED_MORE_BYTES         0x10
@@ -2374,7 +2414,8 @@ static int parse_data(struct mqtt_ng_client *client)
                         return MQTT_NG_CLIENT_PROTOCOL_ERROR;
                     }
                     parser->state = MQTT_PARSE_MQTT_PACKET_DONE;
-                    ping_timeout = 0;
+                    client->ping_requested_ut = 0;
+                    client->ping_submitted_ut = 0;
                     break;
                 case MQTT_CPT_DISCONNECT:
                     rc = parse_disconnect_varhdr(client);
@@ -2482,7 +2523,9 @@ static int send_fragment(struct mqtt_ng_client *client) {
     if (frag->sent != frag->len) return source_backed && (size_t)processed == bytes && bytes ? 0 : -1;
 
     if (frag->flags & BUFFER_FRAG_MQTT_PACKET_TAIL) {
-        client->time_of_last_send = time(NULL);
+        client->last_send_ut = now_monotonic_usec();
+        if (frag == &client->ping_frag && client->ping_requested_ut)
+            client->ping_submitted_ut = client->last_send_ut;
         if (frag != &client->ping_frag)
             __atomic_fetch_sub(&client->stats.tx_messages_queued, 1, __ATOMIC_RELAXED);
         __atomic_fetch_add(&client->stats.tx_messages_sent, 1, __ATOMIC_RELAXED);
@@ -2589,52 +2632,80 @@ int handle_incoming_traffic(struct mqtt_ng_client *client)
                 return MQTT_NG_CLIENT_PROTOCOL_ERROR;
             break;
 
-        case MQTT_CPT_PUBLISH:
+        case MQTT_CPT_PUBLISH: {
             worker_is_busy(WORKER_ACLK_CPT_PUBLISH);
             pub = &client->parser.mqtt_packet.publish;
 
+            // pub->topic and pub->data belong to this packet and are released below,
+            // unless a new Topic Alias takes over pub->topic
+            const char *topic = pub->topic;
+            uint16_t new_alias = 0;
+
             if (pub->qos > 1) {
-                freez(pub->topic);
-                freez(pub->data);
-                return MQTT_NG_CLIENT_NOT_IMPL_YET;
+                rc = MQTT_NG_CLIENT_NOT_IMPL_YET;
+                goto publish_done;
             }
 
-            if ( pub->qos == 1 && ((rc = mqtt_ng_puback(client, pub->packet_id, 0))) ) {
-                client->client_state = MQTT_STATE_ERROR;
-                nd_log(NDLS_DAEMON, NDLP_ERR, "Error generating PUBACK reply for PUBLISH");
-                return rc;
-            }
-
+            // resolve the topic before acknowledging the message
             if ( (prop = get_property_by_id(client->parser.properties_parser.head, MQTT_PROP_TOPIC_ALIAS)) != NULL ) {
                 // Topic Alias property was sent from server
                 void *topic_ptr;
                 uint16_t topic_alias = prop->data.uint16;
+                if (!topic_alias) {
+                    nd_log(NDLS_DAEMON, NDLP_ERR, "Topic alias 0 is not permitted");
+                    rc = MQTT_NG_CLIENT_PROTOCOL_ERROR;
+                    goto publish_done;
+                }
                 if (!c_rhash_get_ptr_by_uint64(client->rx_aliases, topic_alias, &topic_ptr)) {
                     if (pub->topic != NULL) {
                         nd_log(NDLS_DAEMON, NDLP_ERR, "We do not yet support topic alias reassignment");
-                        return MQTT_NG_CLIENT_NOT_IMPL_YET;
+                        rc = MQTT_NG_CLIENT_NOT_IMPL_YET;
+                        goto publish_done;
                     }
-                    pub->topic = topic_ptr;
+                    topic = topic_ptr;
                 } else {
                     if (pub->topic == NULL) {
                         nd_log(NDLS_DAEMON, NDLP_ERR, "Topic alias with id %" PRIu16 " unknown and topic not set by server!", topic_alias);
-                        return MQTT_NG_CLIENT_PROTOCOL_ERROR;
+                        rc = MQTT_NG_CLIENT_PROTOCOL_ERROR;
+                        goto publish_done;
                     }
-                    c_rhash_insert_uint64_ptr(client->rx_aliases, topic_alias, pub->topic);
+                    new_alias = topic_alias;
                 }
+            }
+
+            // a zero-length topic name is valid only with a Topic Alias (MQTT 5, 3.3.2.1)
+            if (topic == NULL) {
+                nd_log(NDLS_DAEMON, NDLP_ERR, "PUBLISH without a topic name or a topic alias");
+                rc = MQTT_NG_CLIENT_PROTOCOL_ERROR;
+                goto publish_done;
+            }
+
+            if ( pub->qos == 1 && mqtt_ng_puback(client, pub->packet_id, 0) ) {
+                client->client_state = MQTT_STATE_ERROR;
+                nd_log(NDLS_DAEMON, NDLP_ERR, "Error generating PUBACK reply for PUBLISH");
+                rc = MQTT_NG_CLIENT_INTERNAL_ERROR;
+                goto publish_done;
+            }
+
+            if (new_alias) {
+                // the alias list takes over the topic string
+                c_rhash_insert_uint64_ptr(client->rx_aliases, new_alias, pub->topic);
+                pub->topic = NULL;
             }
 
             if (client->msg_callback) {
                 worker_is_busy(WORKER_ACLK_MSG_CALLBACK);
-                client->msg_callback(pub->topic, pub->data, pub->data_len, pub->qos);
+                client->msg_callback(topic, pub->data, pub->data_len, pub->qos);
             }
+            rc = MQTT_NG_CLIENT_WANT_WRITE;
 
-            // in case we have property topic alias and we have topic we take over the string
-            // and add pointer to it into topic alias list
-            if (prop == NULL)
-                freez(pub->topic);
+publish_done:
+            freez(pub->topic);
+            pub->topic = NULL;
             freez(pub->data);
-            return MQTT_NG_CLIENT_WANT_WRITE;
+            pub->data = NULL;
+            return rc;
+        }
 
         case MQTT_CPT_DISCONNECT:
             worker_is_busy(WORKER_ACLK_CPT_DISCONNECT);
@@ -2663,11 +2734,11 @@ int mqtt_ng_sync(struct mqtt_ng_client *client)
 
     // Check for packet timeouts and cleanup
     static time_t last_maintenance = 0;
-    if (now_realtime_sec() - last_maintenance >= PACKET_TIMEOUT_REPEAT_CHECK) {
+    if (now_monotonic_sec() - last_maintenance >= PACKET_TIMEOUT_REPEAT_CHECK) {
         // if check packet returns true then we did max cleanup, possibly there are more packets to cleanup
         // so do not update last_maintenance thus forcing check again
         if (likely(!check_packet_monitor_list_for_timeouts(client)))
-            last_maintenance = now_realtime_sec();
+            last_maintenance = now_monotonic_sec();
     }
 
     worker_is_busy(WORKER_ACLK_TRY_SEND_ALL);
@@ -2945,6 +3016,133 @@ static int mqtt_ng_unittest_topic_alias_uint16(void)
     MQTT_NG_TEST(mqtt_ng_unittest_msg.payload_len == 3 && !strcmp(mqtt_ng_unittest_msg.payload, "two"),
                  "alias-only PUBLISH with alias 300 callback payload");
     MQTT_NG_TEST(mqtt_ng_unittest_msg.qos == 0, "alias-only PUBLISH with alias 300 callback qos");
+
+    mqtt_ng_destroy(client);
+    rbuf_free(input);
+    return errors;
+}
+
+// feeds one PUBLISH to a fresh client and expects it rejected before the callback and before any PUBACK
+static int mqtt_ng_unittest_reject_publish(const char *name, const char *packet, size_t packet_len, int expected_rc)
+{
+    int errors = 0;
+    rbuf_t input = rbuf_create(128, 128);
+    struct mqtt_ng_init settings = {
+        .data_in = input,
+        .data_out_fnc = NULL,
+        .user_ctx = NULL,
+        .connack_callback = NULL,
+        .puback_callback = NULL,
+        .msg_callback = mqtt_ng_unittest_msg_callback,
+    };
+    struct mqtt_ng_client *client = mqtt_ng_init(&settings);
+
+    memset(&mqtt_ng_unittest_msg, 0, sizeof(mqtt_ng_unittest_msg));
+
+    MQTT_NG_TEST(client != NULL, name);
+    if (!client) {
+        rbuf_free(input);
+        return errors;
+    }
+
+    MQTT_NG_TEST(!mqtt_ng_unittest_push_bytes(input, packet, packet_len), name);
+
+    int rc = handle_incoming_traffic(client);
+    MQTT_NG_TEST(rc == expected_rc, name);
+    MQTT_NG_TEST(mqtt_ng_unittest_msg.calls == 0, name);
+    MQTT_NG_TEST(BUFFER_BYTES_USED(&client->main_buffer.hdr_buffer) == 0, name);
+    MQTT_NG_TEST(client->parser.mqtt_packet.publish.topic == NULL, name);
+    MQTT_NG_TEST(client->parser.mqtt_packet.publish.data == NULL, name);
+
+    mqtt_ng_destroy(client);
+    rbuf_free(input);
+    return errors;
+}
+
+static int mqtt_ng_unittest_publish_topic_validation(void)
+{
+    int errors = 0;
+
+    // QoS 0, zero-length topic, no properties, no payload
+    const char qos0_no_topic[] = {
+        (char)(MQTT_CPT_PUBLISH << 4), 3,
+        0, 0,
+        0,
+    };
+    // QoS 1, zero-length topic, packet id 1, no properties, payload "x"
+    const char qos1_no_topic[] = {
+        (char)((MQTT_CPT_PUBLISH << 4) | 0x02), 6,
+        0, 0,
+        0, 1,
+        0,
+        'x',
+    };
+    // QoS 1, topic "t", packet id 1, Topic Alias 0
+    const char qos1_alias_zero[] = {
+        (char)((MQTT_CPT_PUBLISH << 4) | 0x02), 9,
+        0, 1, 't',
+        0, 1,
+        3, MQTT_PROP_TOPIC_ALIAS, 0x00, 0x00,
+    };
+
+    errors += mqtt_ng_unittest_reject_publish(
+        "QoS 0 PUBLISH without topic or alias is rejected",
+        qos0_no_topic, sizeof(qos0_no_topic), MQTT_NG_CLIENT_PROTOCOL_ERROR);
+    errors += mqtt_ng_unittest_reject_publish(
+        "QoS 1 PUBLISH without topic or alias is rejected",
+        qos1_no_topic, sizeof(qos1_no_topic), MQTT_NG_CLIENT_PROTOCOL_ERROR);
+    errors += mqtt_ng_unittest_reject_publish(
+        "PUBLISH with topic alias 0 is rejected",
+        qos1_alias_zero, sizeof(qos1_alias_zero), MQTT_NG_CLIENT_PROTOCOL_ERROR);
+
+    // alias reassignment is not supported: rejected without leaking the packet
+    rbuf_t input = rbuf_create(128, 128);
+    struct mqtt_ng_init settings = {
+        .data_in = input,
+        .data_out_fnc = NULL,
+        .user_ctx = NULL,
+        .connack_callback = NULL,
+        .puback_callback = NULL,
+        .msg_callback = mqtt_ng_unittest_msg_callback,
+    };
+    struct mqtt_ng_client *client = mqtt_ng_init(&settings);
+    memset(&mqtt_ng_unittest_msg, 0, sizeof(mqtt_ng_unittest_msg));
+
+    MQTT_NG_TEST(client != NULL, "mqtt_ng_init succeeds for alias reassignment test");
+    if (!client) {
+        rbuf_free(input);
+        return errors;
+    }
+
+    const char publish_alias_5_a[] = {
+        (char)(MQTT_CPT_PUBLISH << 4), 9,
+        0, 1, 'a',
+        3, MQTT_PROP_TOPIC_ALIAS, 0x00, 0x05,
+        'h', 'i',
+    };
+    const char publish_alias_5_b[] = {
+        (char)(MQTT_CPT_PUBLISH << 4), 9,
+        0, 1, 'b',
+        3, MQTT_PROP_TOPIC_ALIAS, 0x00, 0x05,
+        'h', 'i',
+    };
+
+    MQTT_NG_TEST(!mqtt_ng_unittest_push_bytes(input, publish_alias_5_a, sizeof(publish_alias_5_a)),
+                 "push PUBLISH defining alias 5");
+    int rc = handle_incoming_traffic(client);
+    MQTT_NG_TEST(rc == MQTT_NG_CLIENT_WANT_WRITE, "PUBLISH defining alias 5 parses");
+    MQTT_NG_TEST(mqtt_ng_unittest_msg.calls == 1 && mqtt_ng_unittest_msg.topic &&
+                     !strcmp(mqtt_ng_unittest_msg.topic, "a"),
+                 "PUBLISH defining alias 5 invokes callback with its topic");
+
+    MQTT_NG_TEST(!mqtt_ng_unittest_push_bytes(input, publish_alias_5_b, sizeof(publish_alias_5_b)),
+                 "push PUBLISH reassigning alias 5");
+    rc = handle_incoming_traffic(client);
+    MQTT_NG_TEST(rc == MQTT_NG_CLIENT_NOT_IMPL_YET, "PUBLISH reassigning alias 5 is rejected");
+    MQTT_NG_TEST(mqtt_ng_unittest_msg.calls == 1, "PUBLISH reassigning alias 5 does not invoke callback");
+    MQTT_NG_TEST(client->parser.mqtt_packet.publish.topic == NULL &&
+                     client->parser.mqtt_packet.publish.data == NULL,
+                 "PUBLISH reassigning alias 5 releases its topic and payload");
 
     mqtt_ng_destroy(client);
     rbuf_free(input);
@@ -3250,8 +3448,8 @@ static uint32_t *mqtt_ng_unittest_deadline_of(struct mqtt_ng_unittest_puback_ctx
     return (uint32_t *)JudyLGet(ctx->client->pending_packets.JudyL, (Word_t)ctx->packet_id, PJE0);
 }
 
-// expire the deadline instead of waiting PACKET_ACK_TIMEOUT_SECS for it: a delta of 0 puts the
-// deadline at PACKET_TIMEOUT_EPOCH, which is always in the past
+// expire the deadline instead of waiting PACKET_ACK_TIMEOUT_SECS for it: a deadline of 0 is
+// always in the past
 static bool mqtt_ng_unittest_expire_deadline(struct mqtt_ng_unittest_puback_ctx *ctx)
 {
     uint32_t *deadline = mqtt_ng_unittest_deadline_of(ctx);
@@ -3270,8 +3468,8 @@ static bool mqtt_ng_unittest_deadline_is_within_the_ack_window(struct mqtt_ng_un
     if (!deadline)
         return false;
 
-    time_t now = now_realtime_sec();
-    time_t expires_at = PACKET_TIMEOUT_EPOCH + (time_t)*deadline;
+    time_t now = now_monotonic_sec();
+    time_t expires_at = (time_t)*deadline;
     return expires_at > now && expires_at <= now + PACKET_ACK_TIMEOUT_SECS;
 }
 
@@ -3696,6 +3894,22 @@ int mqtt_ng_source_unittest(void) {
     return errors;
 }
 
+static int mqtt_ng_unittest_packet_id_wrap(void)
+{
+    int errors = 0;
+
+    uint16_t counter = UINT16_MAX - 2;
+    uint16_t ids[4];
+    for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++)
+        ids[i] = next_packet_id(&counter);
+
+    MQTT_NG_TEST(ids[0] == UINT16_MAX - 1 && ids[1] == UINT16_MAX, "packet ids before the wrap are sequential");
+    MQTT_NG_TEST(ids[2] == 1, "packet id 0 is skipped at the wrap");
+    MQTT_NG_TEST(ids[3] == 2, "packet id 1 is not handed out twice after the wrap");
+
+    return errors;
+}
+
 int mqtt_ng_unittest(void)
 {
     int errors = 0;
@@ -3705,6 +3919,7 @@ int mqtt_ng_unittest(void)
     errors += mqtt_ng_unittest_2byte_field_lengths();
     errors += mqtt_ng_unittest_reset_after_partial_publish();
     errors += mqtt_ng_unittest_topic_alias_uint16();
+    errors += mqtt_ng_unittest_publish_topic_validation();
     errors += mqtt_ng_unittest_partial_suback_reason_codes();
     errors += mqtt_ng_unittest_malformed_suback_properties_length();
     errors += mqtt_ng_unittest_malformed_ack_properties_length();
@@ -3714,6 +3929,7 @@ int mqtt_ng_unittest(void)
     errors += mqtt_ng_unittest_timeout_starts_when_the_message_is_fully_sent();
     errors += mqtt_ng_unittest_packet_on_the_wire_is_never_dropped();
     errors += mqtt_ng_source_unittest();
+    errors += mqtt_ng_unittest_packet_id_wrap();
 
     if (errors)
         fprintf(stderr, "mqtt_ng unittest: %d ERROR(S)\n", errors);
@@ -3723,9 +3939,9 @@ int mqtt_ng_unittest(void)
     return errors;
 }
 
-time_t mqtt_ng_last_send_time(struct mqtt_ng_client *client)
+usec_t mqtt_ng_last_send_ut(struct mqtt_ng_client *client)
 {
-    return client->time_of_last_send;
+    return client->last_send_ut;
 }
 
 void mqtt_ng_set_max_mem(struct mqtt_ng_client *client, size_t bytes)

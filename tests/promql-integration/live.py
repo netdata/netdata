@@ -36,7 +36,7 @@ def configuration(root, codec):
         text += f"    allow {feature} from = localhost 127.0.0.1\n    allow {feature} by dns = no\n"
     text += "[logs]\n    daemon = stderr\n    collector = stderr\n    access = stderr\n    health = stderr\n    debug = stderr\n"
     text += "[health]\n    enabled = no\n[ml]\n    enabled = no\n[registry]\n    enabled = no\n"
-    text += "[webrtc]\n    enabled = no\n[stream]\n    enabled = no\n[plugins]\n    enable running new plugins = no\n"
+    text += "[stream]\n    enabled = no\n[plugins]\n    enable running new plugins = no\n"
     for plugin in ["proc", "diskspace", "cgroups", "tc", "idlejitter", "statsd", "apps", "go.d", "charts.d",
                    "python.d", "debugfs", "perf", "slabinfo", "ioping", "ebpf", "systemd-journal", "network-viewer",
                    "timex", "profile"]:

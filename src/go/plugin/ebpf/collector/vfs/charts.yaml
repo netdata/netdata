@@ -1,0 +1,251 @@
+version: v1
+groups:
+  - family: vfs
+    context_namespace: filesystem
+    metrics:
+      - vfs_read_calls
+      - vfs_write_calls
+      - vfs_open_calls
+      - vfs_create_calls
+      - vfs_unlink_calls
+      - vfs_fsync_calls
+      - vfs_read_errors
+      - vfs_write_errors
+      - vfs_open_errors
+      - vfs_create_errors
+      - vfs_unlink_errors
+      - vfs_fsync_errors
+      - vfs_read_bytes
+      - vfs_write_bytes
+    charts:
+      - title: Completed VFS calls
+        context: vfs_calls
+        units: calls/s
+        dimensions:
+          - selector: vfs_read_calls
+            name: read
+          - selector: vfs_write_calls
+            name: write
+          - selector: vfs_open_calls
+            name: open
+          - selector: vfs_create_calls
+            name: create
+          - selector: vfs_unlink_calls
+            name: unlink
+          - selector: vfs_fsync_calls
+            name: fsync
+      - title: Failed VFS calls
+        context: vfs_errors
+        units: errors/s
+        dimensions:
+          - selector: vfs_read_errors
+            name: read
+          - selector: vfs_write_errors
+            name: write
+          - selector: vfs_open_errors
+            name: open
+          - selector: vfs_create_errors
+            name: create
+          - selector: vfs_unlink_errors
+            name: unlink
+          - selector: vfs_fsync_errors
+            name: fsync
+      - title: Bytes written and read
+        context: vfs_io_bytes
+        units: bytes/s
+        dimensions:
+          - selector: vfs_read_bytes
+            name: read
+          - selector: vfs_write_bytes
+            name: write
+            options:
+              multiplier: -1
+  - family: vfs
+    context_namespace: app
+    chart_defaults:
+      instances:
+        by_labels: [app_id, app_group]
+    metrics:
+      - app_vfs_read_calls
+      - app_vfs_write_calls
+      - app_vfs_open_calls
+      - app_vfs_create_calls
+      - app_vfs_unlink_calls
+      - app_vfs_fsync_calls
+      - app_vfs_read_errors
+      - app_vfs_write_errors
+      - app_vfs_open_errors
+      - app_vfs_create_errors
+      - app_vfs_unlink_errors
+      - app_vfs_fsync_errors
+      - app_vfs_read_bytes
+      - app_vfs_write_bytes
+    charts:
+      - title: Completed VFS calls
+        context: ebpf_vfs_calls
+        units: calls/s
+        dimensions:
+          - selector: app_vfs_read_calls
+            name: read
+          - selector: app_vfs_write_calls
+            name: write
+          - selector: app_vfs_open_calls
+            name: open
+          - selector: app_vfs_create_calls
+            name: create
+          - selector: app_vfs_unlink_calls
+            name: unlink
+          - selector: app_vfs_fsync_calls
+            name: fsync
+      - title: Failed VFS calls
+        context: ebpf_vfs_errors
+        units: errors/s
+        dimensions:
+          - selector: app_vfs_read_errors
+            name: read
+          - selector: app_vfs_write_errors
+            name: write
+          - selector: app_vfs_open_errors
+            name: open
+          - selector: app_vfs_create_errors
+            name: create
+          - selector: app_vfs_unlink_errors
+            name: unlink
+          - selector: app_vfs_fsync_errors
+            name: fsync
+      - title: Bytes written and read
+        context: ebpf_vfs_io_bytes
+        units: bytes/s
+        dimensions:
+          - selector: app_vfs_read_bytes
+            name: read
+          - selector: app_vfs_write_bytes
+            name: write
+            options:
+              multiplier: -1
+  - family: vfs
+    context_namespace: cgroup
+    chart_defaults:
+      instances:
+        by_labels: [scope_target, cgroup_id]
+    metrics:
+      - cgroup_vfs_read_calls
+      - cgroup_vfs_write_calls
+      - cgroup_vfs_open_calls
+      - cgroup_vfs_create_calls
+      - cgroup_vfs_unlink_calls
+      - cgroup_vfs_fsync_calls
+      - cgroup_vfs_read_errors
+      - cgroup_vfs_write_errors
+      - cgroup_vfs_open_errors
+      - cgroup_vfs_create_errors
+      - cgroup_vfs_unlink_errors
+      - cgroup_vfs_fsync_errors
+      - cgroup_vfs_read_bytes
+      - cgroup_vfs_write_bytes
+    charts:
+      - title: Completed VFS calls
+        context: vfs_calls
+        units: calls/s
+        dimensions:
+          - selector: cgroup_vfs_read_calls
+            name: read
+          - selector: cgroup_vfs_write_calls
+            name: write
+          - selector: cgroup_vfs_open_calls
+            name: open
+          - selector: cgroup_vfs_create_calls
+            name: create
+          - selector: cgroup_vfs_unlink_calls
+            name: unlink
+          - selector: cgroup_vfs_fsync_calls
+            name: fsync
+      - title: Failed VFS calls
+        context: vfs_errors
+        units: errors/s
+        dimensions:
+          - selector: cgroup_vfs_read_errors
+            name: read
+          - selector: cgroup_vfs_write_errors
+            name: write
+          - selector: cgroup_vfs_open_errors
+            name: open
+          - selector: cgroup_vfs_create_errors
+            name: create
+          - selector: cgroup_vfs_unlink_errors
+            name: unlink
+          - selector: cgroup_vfs_fsync_errors
+            name: fsync
+      - title: Bytes written and read
+        context: vfs_io_bytes
+        units: bytes/s
+        dimensions:
+          - selector: cgroup_vfs_read_bytes
+            name: read
+          - selector: cgroup_vfs_write_bytes
+            name: write
+            options:
+              multiplier: -1
+  - family: vfs
+    context_namespace: systemd.service
+    chart_defaults:
+      instances:
+        by_labels: [scope_target, cgroup_id]
+    metrics:
+      - service_vfs_read_calls
+      - service_vfs_write_calls
+      - service_vfs_open_calls
+      - service_vfs_create_calls
+      - service_vfs_unlink_calls
+      - service_vfs_fsync_calls
+      - service_vfs_read_errors
+      - service_vfs_write_errors
+      - service_vfs_open_errors
+      - service_vfs_create_errors
+      - service_vfs_unlink_errors
+      - service_vfs_fsync_errors
+      - service_vfs_read_bytes
+      - service_vfs_write_bytes
+    charts:
+      - title: Completed VFS calls
+        context: vfs_calls
+        units: calls/s
+        dimensions:
+          - selector: service_vfs_read_calls
+            name: read
+          - selector: service_vfs_write_calls
+            name: write
+          - selector: service_vfs_open_calls
+            name: open
+          - selector: service_vfs_create_calls
+            name: create
+          - selector: service_vfs_unlink_calls
+            name: unlink
+          - selector: service_vfs_fsync_calls
+            name: fsync
+      - title: Failed VFS calls
+        context: vfs_errors
+        units: errors/s
+        dimensions:
+          - selector: service_vfs_read_errors
+            name: read
+          - selector: service_vfs_write_errors
+            name: write
+          - selector: service_vfs_open_errors
+            name: open
+          - selector: service_vfs_create_errors
+            name: create
+          - selector: service_vfs_unlink_errors
+            name: unlink
+          - selector: service_vfs_fsync_errors
+            name: fsync
+      - title: Bytes written and read
+        context: vfs_io_bytes
+        units: bytes/s
+        dimensions:
+          - selector: service_vfs_read_bytes
+            name: read
+          - selector: service_vfs_write_bytes
+            name: write
+            options:
+              multiplier: -1

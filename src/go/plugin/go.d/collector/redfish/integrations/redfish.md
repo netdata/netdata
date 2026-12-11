@@ -369,6 +369,7 @@ Metrics grouped by *scope*.
 The scope defines the instance that the metric belongs to. An instance is uniquely identified by a set of labels.
 
 Charts appear when the endpoint exposes their source properties. Resource health includes BMC-provided HealthRollup.
+A collection can succeed when the BMC explicitly requires a license to read an advertised hardware member. The resource and request failure charts count these refusals under `license_required`. Other read failures still affect collection status.
 
 
 
@@ -387,10 +388,10 @@ Metrics:
 | Metric | Description | Dimensions | Unit |
 |:------|:------------|:----------|:----|
 | redfish.collection.duration | Redfish Collection Duration | duration | seconds |
-| redfish.collection.failures | Redfish Collection Failures | auth, tls, transport, timeout, protocol, limit, internal | failures |
+| redfish.collection.failures | Redfish Collection Failures | auth, tls, transport, timeout, protocol, limit, internal, license_required | failures |
 | redfish.collection.http_requests | Redfish Collection HTTP Requests | started, redirected | requests/cycle |
 | redfish.collection.operations | Redfish Collection Operations | successful, failed | operations/cycle |
-| redfish.collection.resources | Redfish Collection Resources | discovered, readable, unreadable, unknown | resources |
+| redfish.collection.resources | Redfish Collection Resources | discovered, readable, unreadable, unknown, license_required | resources |
 | redfish.collection.status | Redfish Collection Status | success, partial, unavailable | state |
 | redfish.collection.traffic | Redfish Collection Traffic | received | bytes/cycle |
 
@@ -416,14 +417,14 @@ Metrics:
 
 | Metric | Description | Dimensions | Unit |
 |:------|:------------|:----------|:----|
-| redfish.chassis.acquisition_state | Chassis Acquisition State | readable, unreadable, unknown | state |
+| redfish.chassis.acquisition_state | Chassis Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.chassis.conditions | Chassis Conditions | ok, warning, critical, unknown | conditions |
 | redfish.chassis.health | Chassis Health | ok, warning, critical, unknown | state |
 | redfish.chassis.health_rollup | Chassis Health Rollup | ok, warning, critical, unknown | state |
 | redfish.chassis.intrusion_state | Chassis Intrusion State | normal, hardware_intrusion, tampering_detected, unknown | state |
 | redfish.chassis.power_state | Chassis Power State | on, off, powering_on, powering_off, paused, unknown | state |
 | redfish.chassis.state | Chassis State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.redundancy.acquisition_state | Redundancy Acquisition State | readable, unreadable, unknown | state |
+| redfish.redundancy.acquisition_state | Redundancy Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.redundancy.conditions | Redundancy Conditions | ok, warning, critical, unknown | conditions |
 | redfish.redundancy.enabled | Redundancy Enabled | disabled, enabled, unknown | state |
 | redfish.redundancy.health | Redundancy Health | ok, warning, critical, unknown | state |
@@ -431,12 +432,12 @@ Metrics:
 | redfish.redundancy.members | Redundancy Members | active, total | members |
 | redfish.redundancy.mode | Redundancy Mode | failover, n_plus_m, sharing, sparing, not_redundant, unknown | state |
 | redfish.redundancy.state | Redundancy State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.sensor.acquisition_state | Sensor Acquisition State | readable, unreadable, unknown | state |
+| redfish.sensor.acquisition_state | Sensor Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.sensor.conditions | Sensor Conditions | ok, warning, critical, unknown | conditions |
 | redfish.sensor.health | Sensor Health | ok, warning, critical, unknown | state |
 | redfish.sensor.health_rollup | Sensor Health Rollup | ok, warning, critical, unknown | state |
 | redfish.sensor.state | Sensor State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.service.acquisition_state | Redfish Service Acquisition State | readable, unreadable, unknown | state |
+| redfish.service.acquisition_state | Redfish Service Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.system.memory_bandwidth | System Memory Bandwidth | bandwidth | percentage |
 | redfish.system.memory_summary_health | System Memory Summary Health | ok, warning, critical, unknown | state |
 | redfish.system.memory_summary_health_rollup | System Memory Summary Health Rollup | ok, warning, critical, unknown | state |
@@ -447,14 +448,14 @@ Metrics:
 | redfish.system.processor_summary_health_rollup | System Processor Summary Health Rollup | ok, warning, critical, unknown | state |
 | redfish.system.processor_summary_state | System Processor Summary State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
 | redfish.system.processor_utilization | System Processor Utilization | kernel, user | percentage |
-| redfish.system.acquisition_state | System Acquisition State | readable, unreadable, unknown | state |
+| redfish.system.acquisition_state | System Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.system.conditions | System Conditions | ok, warning, critical, unknown | conditions |
 | redfish.system.health | System Health | ok, warning, critical, unknown | state |
 | redfish.system.health_rollup | System Health Rollup | ok, warning, critical, unknown | state |
 | redfish.system.power_state | System Power State | on, off, powering_on, powering_off, paused, unknown | state |
 | redfish.system.state | System State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
 | redfish.processor.pcie_error_rate | Processor PCIe Error Rate | bad_dllp, bad_tlp, correctable, fatal, flow_control_timeout, l0_to_recovery, nak_received, nak_sent, non_fatal, replay, replay_rollover, unsupported_request | errors/s |
-| redfish.processor.acquisition_state | Processor Acquisition State | readable, unreadable, unknown | state |
+| redfish.processor.acquisition_state | Processor Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.processor.bandwidth_utilization | Processor Bandwidth Utilization | bandwidth | percentage |
 | redfish.processor.clock_speed | Processor Clock Speed | operating | MHz |
 | redfish.processor.conditions | Processor Conditions | ok, warning, critical, unknown | conditions |
@@ -468,11 +469,11 @@ Metrics:
 | redfish.processor.throttle_time | Processor Throttle Time | power_limit, thermal_limit | percentage |
 | redfish.processor.throttling_state | Processor Throttling State | clear, throttled, unknown | state |
 | redfish.processor.utilization | Processor Utilization | user, kernel | percentage |
-| redfish.processor_core.acquisition_state | Processor Core Acquisition State | readable, unreadable, unknown | state |
+| redfish.processor_core.acquisition_state | Processor Core Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.processor_core.cycle_rate | Processor Core Cycle Rate | io_stall, memory_stall, unhalted | cycles/s |
 | redfish.processor_core.error_rate | Processor Core Error Rate | correctable_core, correctable_other, uncorrectable_core, uncorrectable_other | errors/s |
 | redfish.processor_core.instructions_per_cycle | Processor Core Instructions per Cycle | instructions | instructions/cycle |
-| redfish.memory.acquisition_state | Memory Module Acquisition State | readable, unreadable, unknown | state |
+| redfish.memory.acquisition_state | Memory Module Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.memory.bandwidth_utilization | Memory Module Bandwidth Utilization | utilization | percentage |
 | redfish.memory.capacity_utilization | Memory Module Capacity Utilization | utilization | percentage |
 | redfish.memory.conditions | Memory Module Conditions | ok, warning, critical, unknown | conditions |
@@ -484,7 +485,7 @@ Metrics:
 | redfish.memory.io | Memory Module I/O | read, written | bytes/s |
 | redfish.memory.media_health | Memory Module Media Health | life_left, spare_remaining | percentage |
 | redfish.memory.state | Memory Module State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.control.acquisition_state | Control Acquisition State | readable, unreadable, unknown | state |
+| redfish.control.acquisition_state | Control Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.control.conditions | Control Conditions | ok, warning, critical, unknown | conditions |
 | redfish.control.frequency | Control Frequency | sensor, setpoint, setpoint_error | hertz |
 | redfish.control.health | Control Health | ok, warning, critical, unknown | state |
@@ -502,54 +503,54 @@ Metrics:
 | redfish.control.state | Control State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
 | redfish.control.temperature | Control Temperature | sensor, setpoint, setpoint_error | Celsius |
 | redfish.control.valve_position | Control Valve Position | sensor, setpoint, setpoint_error | percentage |
-| redfish.coolant_connector.acquisition_state | Coolant Connector Acquisition State | readable, unreadable, unknown | state |
+| redfish.coolant_connector.acquisition_state | Coolant Connector Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.coolant_connector.conditions | Coolant Connector Conditions | ok, warning, critical, unknown | conditions |
 | redfish.coolant_connector.health | Coolant Connector Health | ok, warning, critical, unknown | state |
 | redfish.coolant_connector.health_rollup | Coolant Connector Health Rollup | ok, warning, critical, unknown | state |
 | redfish.coolant_connector.state | Coolant Connector State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.fan.acquisition_state | Fan Acquisition State | readable, unreadable, unknown | state |
+| redfish.fan.acquisition_state | Fan Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.fan.conditions | Fan Conditions | ok, warning, critical, unknown | conditions |
 | redfish.fan.health | Fan Health | ok, warning, critical, unknown | state |
 | redfish.fan.health_rollup | Fan Health Rollup | ok, warning, critical, unknown | state |
 | redfish.fan.state | Fan State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.filter.acquisition_state | Filter Acquisition State | readable, unreadable, unknown | state |
+| redfish.filter.acquisition_state | Filter Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.filter.conditions | Filter Conditions | ok, warning, critical, unknown | conditions |
 | redfish.filter.health | Filter Health | ok, warning, critical, unknown | state |
 | redfish.filter.health_rollup | Filter Health Rollup | ok, warning, critical, unknown | state |
 | redfish.filter.state | Filter State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.heater.acquisition_state | Heater Acquisition State | readable, unreadable, unknown | state |
+| redfish.heater.acquisition_state | Heater Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.heater.conditions | Heater Conditions | ok, warning, critical, unknown | conditions |
 | redfish.heater.health | Heater Health | ok, warning, critical, unknown | state |
 | redfish.heater.health_rollup | Heater Health Rollup | ok, warning, critical, unknown | state |
 | redfish.heater.heating_time | Heater Heating Time | pre_power_on, runtime | percentage |
 | redfish.heater.state | Heater State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.leak_detection.acquisition_state | Leak Detection Acquisition State | readable, unreadable, unknown | state |
+| redfish.leak_detection.acquisition_state | Leak Detection Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.leak_detection.conditions | Leak Detection Conditions | ok, warning, critical, unknown | conditions |
 | redfish.leak_detection.health | Leak Detection Health | ok, warning, critical, unknown | state |
 | redfish.leak_detection.health_rollup | Leak Detection Health Rollup | ok, warning, critical, unknown | state |
 | redfish.leak_detection.state | Leak Detection State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.leak_detector.acquisition_state | Leak Detector Acquisition State | readable, unreadable, unknown | state |
+| redfish.leak_detector.acquisition_state | Leak Detector Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.leak_detector.conditions | Leak Detector Conditions | ok, warning, critical, unknown | conditions |
 | redfish.leak_detector.detector_state | Leak Detector State | ok, warning, critical, unavailable, absent, unknown | state |
 | redfish.leak_detector.health | Leak Detector Health | ok, warning, critical, unknown | state |
 | redfish.leak_detector.health_rollup | Leak Detector Health Rollup | ok, warning, critical, unknown | state |
 | redfish.leak_detector.state | Leak Detector State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.leak_detector_group.acquisition_state | Leak Detector Group Acquisition State | readable, unreadable, unknown | state |
+| redfish.leak_detector_group.acquisition_state | Leak Detector Group Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.leak_detector_group.conditions | Leak Detector Group Conditions | ok, warning, critical, unknown | conditions |
 | redfish.leak_detector_group.health | Leak Detector Group Health | ok, warning, critical, unknown | state |
 | redfish.leak_detector_group.health_rollup | Leak Detector Group Health Rollup | ok, warning, critical, unknown | state |
 | redfish.leak_detector_group.state | Leak Detector Group State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.pump.acquisition_state | Pump Acquisition State | readable, unreadable, unknown | state |
+| redfish.pump.acquisition_state | Pump Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.pump.conditions | Pump Conditions | ok, warning, critical, unknown | conditions |
 | redfish.pump.health | Pump Health | ok, warning, critical, unknown | state |
 | redfish.pump.health_rollup | Pump Health Rollup | ok, warning, critical, unknown | state |
 | redfish.pump.state | Pump State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.thermal_subsystem.acquisition_state | Thermal Subsystem Acquisition State | readable, unreadable, unknown | state |
+| redfish.thermal_subsystem.acquisition_state | Thermal Subsystem Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.thermal_subsystem.conditions | Thermal Subsystem Conditions | ok, warning, critical, unknown | conditions |
 | redfish.thermal_subsystem.health | Thermal Subsystem Health | ok, warning, critical, unknown | state |
 | redfish.thermal_subsystem.health_rollup | Thermal Subsystem Health Rollup | ok, warning, critical, unknown | state |
 | redfish.thermal_subsystem.state | Thermal Subsystem State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.battery.acquisition_state | Battery Acquisition State | readable, unreadable, unknown | state |
+| redfish.battery.acquisition_state | Battery Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.battery.c_rate | Battery C-rate | rate | ratio |
 | redfish.battery.charge_capacity | Battery Charge Capacity | actual | ampere-hours |
 | redfish.battery.charge_state | Battery Charge State | idle, charging, discharging, unknown | state |
@@ -562,13 +563,13 @@ Metrics:
 | redfish.battery.metrics_health_rollup | Battery Metrics Health Rollup | ok, warning, critical, unknown | state |
 | redfish.battery.metrics_state | Battery Metrics State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
 | redfish.battery.state | Battery State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.power_subsystem.acquisition_state | Power Subsystem Acquisition State | readable, unreadable, unknown | state |
+| redfish.power_subsystem.acquisition_state | Power Subsystem Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.power_subsystem.capacity | Power Subsystem Capacity | allocated, requested | watts |
 | redfish.power_subsystem.conditions | Power Subsystem Conditions | ok, warning, critical, unknown | conditions |
 | redfish.power_subsystem.health | Power Subsystem Health | ok, warning, critical, unknown | state |
 | redfish.power_subsystem.health_rollup | Power Subsystem Health Rollup | ok, warning, critical, unknown | state |
 | redfish.power_subsystem.state | Power Subsystem State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.power_supply.acquisition_state | Power Supply Acquisition State | readable, unreadable, unknown | state |
+| redfish.power_supply.acquisition_state | Power Supply Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.power_supply.conditions | Power Supply Conditions | ok, warning, critical, unknown | conditions |
 | redfish.power_supply.health | Power Supply Health | ok, warning, critical, unknown | state |
 | redfish.power_supply.health_rollup | Power Supply Health Rollup | ok, warning, critical, unknown | state |
@@ -577,7 +578,7 @@ Metrics:
 | redfish.power_supply.metrics_health_rollup | Power Supply Metrics Health Rollup | ok, warning, critical, unknown | state |
 | redfish.power_supply.metrics_state | Power Supply Metrics State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
 | redfish.power_supply.state | Power Supply State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.drive.acquisition_state | Drive Acquisition State | readable, unreadable, unknown | state |
+| redfish.drive.acquisition_state | Drive Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.drive.conditions | Drive Conditions | ok, warning, critical, unknown | conditions |
 | redfish.drive.error_rate | Drive Error Rate | correctable_read, correctable_write, uncorrectable_read, uncorrectable_write, bad_blocks | errors/s |
 | redfish.drive.failure_predicted | Drive Failure Prediction | clear, predicted, unknown | state |
@@ -600,7 +601,7 @@ Metrics:
 | redfish.drive.queue_depth | Drive Queue Depth | commands | commands |
 | redfish.drive.state | Drive State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
 | redfish.drive.status_indicator | Drive Status Indicator | ok, fail, rebuild, predictive_failure_analysis, hotspare, in_a_critical_array, in_a_failed_array, unknown | state |
-| redfish.storage.acquisition_state | Storage Acquisition State | readable, unreadable, unknown | state |
+| redfish.storage.acquisition_state | Storage Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.storage.conditions | Storage Conditions | ok, warning, critical, unknown | conditions |
 | redfish.storage.health | Storage Health | ok, warning, critical, unknown | state |
 | redfish.storage.health_rollup | Storage Health Rollup | ok, warning, critical, unknown | state |
@@ -608,7 +609,7 @@ Metrics:
 | redfish.storage.iops | Storage IOPS | read, written, read_hit, write_hit, non_io | requests/s |
 | redfish.storage.state | Storage State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
 | redfish.storage.state_change_rate | Storage State Change Rate | changes | changes/s |
-| redfish.storage_controller.acquisition_state | Storage Controller Acquisition State | readable, unreadable, unknown | state |
+| redfish.storage_controller.acquisition_state | Storage Controller Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.storage_controller.cache_health | Storage Controller Cache Health | ok, warning, critical, unknown | state |
 | redfish.storage_controller.cache_health_rollup | Storage Controller Cache Health Rollup | ok, warning, critical, unknown | state |
 | redfish.storage_controller.cache_state | Storage Controller Cache State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
@@ -630,7 +631,7 @@ Metrics:
 | redfish.storage_controller.pcie_lanes | Storage Controller PCIe Lanes | active | lanes |
 | redfish.storage_controller.state | Storage Controller State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
 | redfish.storage_controller.state_change_rate | Storage Controller State Change Rate | changes | changes/s |
-| redfish.volume.acquisition_state | Volume Acquisition State | readable, unreadable, unknown | state |
+| redfish.volume.acquisition_state | Volume Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.volume.conditions | Volume Conditions | ok, warning, critical, unknown | conditions |
 | redfish.volume.error_rate | Volume Error Rate | correctable_read, correctable_write, uncorrectable_read, uncorrectable_write, consistency_check, rebuild | errors/s |
 | redfish.volume.event_rate | Volume Event Rate | consistency_checks, state_changes | events/s |
@@ -643,14 +644,14 @@ Metrics:
 | redfish.volume.space_savings | Volume Space Savings | compression, deduplication, thin_provisioning | bytes |
 | redfish.volume.state | Volume State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
 | redfish.volume.write_cache_state | Volume Write Cache State | unprotected, protected, degraded, unknown | state |
-| redfish.ethernet_interface.acquisition_state | Ethernet Interface Acquisition State | readable, unreadable, unknown | state |
+| redfish.ethernet_interface.acquisition_state | Ethernet Interface Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.ethernet_interface.conditions | Ethernet Interface Conditions | ok, warning, critical, unknown | conditions |
 | redfish.ethernet_interface.health | Ethernet Interface Health | ok, warning, critical, unknown | state |
 | redfish.ethernet_interface.health_rollup | Ethernet Interface Health Rollup | ok, warning, critical, unknown | state |
 | redfish.ethernet_interface.link_speed | Ethernet Interface Link Speed | speed | bit/s |
 | redfish.ethernet_interface.link_status | Ethernet Interface Link Status | link_up, no_link, link_down, unknown | state |
 | redfish.ethernet_interface.state | Ethernet Interface State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.network_adapter.acquisition_state | Network Adapter Acquisition State | readable, unreadable, unknown | state |
+| redfish.network_adapter.acquisition_state | Network Adapter Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.network_adapter.conditions | Network Adapter Conditions | ok, warning, critical, unknown | conditions |
 | redfish.network_adapter.cpu_utilization | Network Adapter CPU Utilization | cpu | percentage |
 | redfish.network_adapter.frames | Network Adapter Frame Rate | received_unicast, received_multicast, sent_unicast, sent_multicast | frames/s |
@@ -661,7 +662,7 @@ Metrics:
 | redfish.network_adapter.ncsi_traffic | Network Adapter NCSI Traffic | received, sent | bytes/s |
 | redfish.network_adapter.state | Network Adapter State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
 | redfish.network_adapter.traffic | Network Adapter Traffic | received, sent | bytes/s |
-| redfish.network_device_function.acquisition_state | Network Device Function Acquisition State | readable, unreadable, unknown | state |
+| redfish.network_device_function.acquisition_state | Network Device Function Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.network_device_function.conditions | Network Device Function Conditions | ok, warning, critical, unknown | conditions |
 | redfish.network_device_function.frames | Network Device Function Frame Rate | received, sent, received_unicast, sent_unicast, received_multicast, sent_multicast | frames/s |
 | redfish.network_device_function.health | Network Device Function Health | ok, warning, critical, unknown | state |
@@ -671,12 +672,12 @@ Metrics:
 | redfish.network_device_function.queue_full | Network Device Function Full Queues | received, sent | queues |
 | redfish.network_device_function.state | Network Device Function State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
 | redfish.network_device_function.traffic | Network Device Function Traffic | received, sent | bytes/s |
-| redfish.network_interface.acquisition_state | Network Interface Acquisition State | readable, unreadable, unknown | state |
+| redfish.network_interface.acquisition_state | Network Interface Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.network_interface.conditions | Network Interface Conditions | ok, warning, critical, unknown | conditions |
 | redfish.network_interface.health | Network Interface Health | ok, warning, critical, unknown | state |
 | redfish.network_interface.health_rollup | Network Interface Health Rollup | ok, warning, critical, unknown | state |
 | redfish.network_interface.state | Network Interface State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.network_port.acquisition_state | Network Port Acquisition State | readable, unreadable, unknown | state |
+| redfish.network_port.acquisition_state | Network Port Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.network_port.conditions | Network Port Conditions | ok, warning, critical, unknown | conditions |
 | redfish.network_port.health | Network Port Health | ok, warning, critical, unknown | state |
 | redfish.network_port.health_rollup | Network Port Health Rollup | ok, warning, critical, unknown | state |
@@ -684,18 +685,18 @@ Metrics:
 | redfish.network_port.link_status | Network Port Link Status | down, up, starting, training, unknown | state |
 | redfish.network_port.signal_detected | Network Port Signal Detected | clear, detected, unknown | state |
 | redfish.network_port.state | Network Port State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.pcie_device.acquisition_state | PCIe Device Acquisition State | readable, unreadable, unknown | state |
+| redfish.pcie_device.acquisition_state | PCIe Device Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.pcie_device.conditions | PCIe Device Conditions | ok, warning, critical, unknown | conditions |
 | redfish.pcie_device.health | PCIe Device Health | ok, warning, critical, unknown | state |
 | redfish.pcie_device.health_rollup | PCIe Device Health Rollup | ok, warning, critical, unknown | state |
 | redfish.pcie_device.link_width | PCIe Device Link Width | active | lanes |
 | redfish.pcie_device.state | PCIe Device State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.pcie_function.acquisition_state | PCIe Function Acquisition State | readable, unreadable, unknown | state |
+| redfish.pcie_function.acquisition_state | PCIe Function Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.pcie_function.conditions | PCIe Function Conditions | ok, warning, critical, unknown | conditions |
 | redfish.pcie_function.health | PCIe Function Health | ok, warning, critical, unknown | state |
 | redfish.pcie_function.health_rollup | PCIe Function Health Rollup | ok, warning, critical, unknown | state |
 | redfish.pcie_function.state | PCIe Function State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.port.acquisition_state | Port Acquisition State | readable, unreadable, unknown | state |
+| redfish.port.acquisition_state | Port Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.port.conditions | Port Conditions | ok, warning, critical, unknown | conditions |
 | redfish.port.error_rate | Port Error Rate | received, sent | errors/s |
 | redfish.port.frames | Port Frame Rate | received, sent, received_unicast, sent_unicast, received_multicast, sent_multicast, received_broadcast, sent_broadcast | frames/s |
@@ -715,24 +716,24 @@ Metrics:
 | redfish.port.signal_detected | Port Signal Detected | clear, detected, unknown | state |
 | redfish.port.state | Port State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
 | redfish.port.traffic | Port Traffic | received, sent | bytes/s |
-| redfish.assembly.acquisition_state | Assembly Acquisition State | readable, unreadable, unknown | state |
+| redfish.assembly.acquisition_state | Assembly Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.assembly.conditions | Assembly Conditions | ok, warning, critical, unknown | conditions |
 | redfish.assembly.health | Assembly Health | ok, warning, critical, unknown | state |
 | redfish.assembly.health_rollup | Assembly Health Rollup | ok, warning, critical, unknown | state |
 | redfish.assembly.state | Assembly State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.firmware.acquisition_state | Firmware Acquisition State | readable, unreadable, unknown | state |
+| redfish.firmware.acquisition_state | Firmware Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.firmware.conditions | Firmware Conditions | ok, warning, critical, unknown | conditions |
 | redfish.firmware.health | Firmware Health | ok, warning, critical, unknown | state |
 | redfish.firmware.health_rollup | Firmware Health Rollup | ok, warning, critical, unknown | state |
 | redfish.firmware.state | Firmware State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.manager.acquisition_state | Manager Acquisition State | readable, unreadable, unknown | state |
+| redfish.manager.acquisition_state | Manager Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.manager.clock_offset | Manager Clock Offset | offset | seconds |
 | redfish.manager.conditions | Manager Conditions | ok, warning, critical, unknown | conditions |
 | redfish.manager.health | Manager Health | ok, warning, critical, unknown | state |
 | redfish.manager.health_rollup | Manager Health Rollup | ok, warning, critical, unknown | state |
 | redfish.manager.power_state | Manager Power State | on, off, powering_on, powering_off, paused, unknown | state |
 | redfish.manager.state | Manager State | enabled, disabled, standby_offline, standby_spare, in_test, starting, absent, unavailable_offline, deferring, quiesced, updating, qualified, degraded, unknown | state |
-| redfish.software.acquisition_state | Software Acquisition State | readable, unreadable, unknown | state |
+| redfish.software.acquisition_state | Software Acquisition State | readable, unreadable, unknown, license_required | state |
 | redfish.software.conditions | Software Conditions | ok, warning, critical, unknown | conditions |
 | redfish.software.health | Software Health | ok, warning, critical, unknown | state |
 | redfish.software.health_rollup | Software Health Rollup | ok, warning, critical, unknown | state |
@@ -905,7 +906,7 @@ One row per monitored component or logical resource, including known resources t
 | State | string |  |  | BMC-reported operational state. |
 | Location | string |  |  | BMC-reported location or slot. |
 | Reported issue | string |  |  | BMC conditions, rollup warnings or predicted failure. |
-| Data availability | string |  |  | Whether this component was read in this collection. |
+| Data availability | string |  |  | Whether this component was read in this collection. License required means the BMC refused access because a license is missing. |
 | Observed | timestamp |  |  | Collection observation time; not the BMC's internal sampling time. |
 | Manufacturer | string |  | hidden | Component manufacturer. |
 | Model | string |  | hidden | Component model. |
@@ -938,7 +939,7 @@ Browse events currently retained by one BMC log service in the Logs view. Select
 | Aspect | Description |
 |:-------|:------------|
 | Name | `Redfish:logs` |
-| Require Cloud | no |
+| Require Cloud | yes |
 | Performance | Each query discovers linked services and reads every page and entry of the selected log before filtering. There is no event cap; cost grows with BMC retention and pagination. Reads share the job's `max_concurrent_requests` budget with metrics. The default UI refresh is 60 seconds. Slow full scans can fail at the Function deadline; narrow time or text filters do not reduce BMC reads. |
 | Security | Uses the job's existing credentials, TLS and proxy settings. Reading logs requires BMC permissions for the linked services and entries. Queries are read-only apart from creating and deleting their authentication sessions. Event messages may contain sensitive operational information; credentials and session tokens are not returned. |
 | Availability | Available for running jobs without waiting for a successful metric poll. An empty service selector means no supported linked services were advertised. Missing Entries support and inaccessible services return an error; an empty readable log returns an empty table. The view has no histogram, live tail or historical archive, and a multi-page read is not an atomic snapshot. |

@@ -86,6 +86,13 @@ static void rrdset_insert_callback(const DICTIONARY_ITEM *item __maybe_unused, v
 
     st->db.entries = (ctr->memory_mode != RRD_DB_MODE_DBENGINE) ? align_entries_to_pagesize(ctr->memory_mode, ctr->history_entries) : 5;
     st->update_every = ctr->update_every;
+    if(unlikely(!rrdset_update_every_is_valid(st->update_every))) {
+        nd_log_limit_static_global_var(erl, 1, 0);
+        nd_log_limit(&erl, NDLS_DAEMON, NDLP_WARNING,
+               "RRDSET: chart '%s' of host '%s' has invalid update every %d; using %d",
+               chart_full_id, rrdhost_hostname(host), ctr->update_every, (int)nd_profile.update_every);
+        st->update_every = nd_profile.update_every;
+    }
     st->rrd_memory_mode = ctr->memory_mode;
 
     st->chart_type = ctr->chart_type;
@@ -108,11 +115,14 @@ static void rrdset_insert_callback(const DICTIONARY_ITEM *item __maybe_unused, v
 
     // initialize the db tiers
     {
+        // not st->chart_uuid: it is assigned in the react callback, after the chart is already published
+        uint64_t seed = rrdset_storage_phase_seed(&host->host_id, chart_full_id);
+
         for(size_t tier = 0; tier < nd_profile.storage_tiers; tier++) {
             STORAGE_ENGINE *eng = st->rrdhost->db[tier].eng;
             if(!eng) continue;
 
-            st->smg[tier] = storage_engine_metrics_group_get(eng->seb, host->db[tier].si, &st->chart_uuid);
+            st->smg[tier] = storage_engine_metrics_group_get(eng->seb, host->db[tier].si, seed);
         }
     }
 
@@ -135,8 +145,10 @@ static void rrdset_insert_callback(const DICTIONARY_ITEM *item __maybe_unused, v
     ml_chart_new(st);
 }
 
-// the destructor - runs under the dictionary write lock when garbage collection frees the chart,
-// and with no dictionary lock held when dictionary_del() frees an unreferenced one
+// the destructor - runs when the last link to the chart goes, which is either its id index item or
+// its name index item (a view sharing it): under that dictionary's write lock when its garbage
+// collection frees the item (not under the name index's index lock: lookups by name proceed), or with no
+// dictionary lock held when dictionary_del() frees an unreferenced one
 static void rrdset_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, void *rrdset, void *rrdhost __maybe_unused) {
     RRDSET *st = rrdset;
 
@@ -367,13 +379,6 @@ static RRDSET *rrdset_index_find(RRDHOST *host, const char *id) {
 }
 
 RRDSET *rrdset_find(RRDHOST *host, const char *id, bool include_obsolete) {
-#ifdef NETDATA_INTERNAL_CHECKS
-    if(unlikely(debug_flags & D_RRD_CALLS)) {
-        RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
-        netdata_log_debug(D_RRD_CALLS, "rrdset_find() for chart '%s' in host '%s'", id, string2str(identity.hostname));
-        rrdhost_identity_release(&identity);
-    }
-#endif
     RRDSET *st = rrdset_index_find(host, id);
 
     if(st) {
@@ -387,13 +392,6 @@ RRDSET *rrdset_find(RRDHOST *host, const char *id, bool include_obsolete) {
 }
 
 RRDSET *rrdset_find_bytype(RRDHOST *host, const char *type, const char *id, bool include_obsolete) {
-#ifdef NETDATA_INTERNAL_CHECKS
-    if(unlikely(debug_flags & D_RRD_CALLS)) {
-        RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
-        netdata_log_debug(D_RRD_CALLS, "rrdset_find_bytype() for chart '%s.%s' in host '%s'", type, id, string2str(identity.hostname));
-        rrdhost_identity_release(&identity);
-    }
-#endif
 
     char buf[RRD_ID_LENGTH_MAX + 1];
     strncpyz(buf, type, RRD_ID_LENGTH_MAX - 1);
@@ -404,22 +402,21 @@ RRDSET *rrdset_find_bytype(RRDHOST *host, const char *type, const char *id, bool
     return rrdset_find(host, buf, include_obsolete);
 }
 
-RRDSET_ACQUIRED *rrdset_find_and_acquire(RRDHOST *host, const char *id, bool include_obsolete) {
-#ifdef NETDATA_INTERNAL_CHECKS
-    if(unlikely(debug_flags & D_RRD_CALLS)) {
-        RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
-        netdata_log_debug(D_RRD_CALLS, "rrdset_find_and_acquire() for host %s, chart %s", string2str(identity.hostname), id);
-        rrdhost_identity_release(&identity);
-    }
-#endif
-
+// acquire without side effects: obsolete charts are included and last_accessed is not touched,
+// for internal users (health) that must not keep an obsolete chart from being freed
+RRDSET_ACQUIRED *rrdset_acquire(RRDHOST *host, const char *id) {
     // the index stays allocated for the whole life of the host (archiving only
     // flushes it); this guard is defense-in-depth for callers racing with
     // rrdhost_free_unlinked()
     if (unlikely(!host->rrdset_root_index))
         return NULL;
 
-    RRDSET_ACQUIRED *sta = (RRDSET_ACQUIRED *)dictionary_get_and_acquire_item(host->rrdset_root_index, id);
+    return (RRDSET_ACQUIRED *)dictionary_get_and_acquire_item(host->rrdset_root_index, id);
+}
+
+RRDSET_ACQUIRED *rrdset_find_and_acquire(RRDHOST *host, const char *id, bool include_obsolete) {
+
+    RRDSET_ACQUIRED *sta = rrdset_acquire(host, id);
     if(sta) {
         RRDSET *st = dictionary_acquired_item_value((const DICTIONARY_ITEM *)sta);
         if(st) {
@@ -501,7 +498,6 @@ RRDSET *rrdset_create_custom(
     // ------------------------------------------------------------------------
     // allocate it
 
-    netdata_log_debug(D_RRD_CALLS, "Creating RRD_STATS for '%s.%s'.", type, id);
 
     struct rrdset_constructor ctr;
 

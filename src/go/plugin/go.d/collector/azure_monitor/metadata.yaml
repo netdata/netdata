@@ -23,28 +23,32 @@ modules:
     overview: &overview
       data_collection:
         metrics_description: |
-          This collector provides real-time visibility into your Azure infrastructure by collecting platform metrics from the Azure Monitor Metrics API.
+          This collector provides real-time visibility into your Azure resources by collecting platform metrics from the Azure Monitor Metrics API.
 
           **Key capabilities:**
 
           - **Multi-subscription** -- monitor resources across one or more Azure subscriptions in a single job
           - **Automatic service detection** -- discovers resources and enables matching metric profiles without manual configuration
-          - **[38 built-in service profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default)** -- covers databases, compute, networking, storage, AI, analytics, and more
+          - **[Built-in service profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default)** -- cover databases, compute, networking, storage, AI, analytics, and more
           - **Flexible discovery** -- use structured filters (resource groups, regions, tags) or a custom Azure Resource Graph KQL query
+          - **Optional [Azure File Shares](/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_file_shares.md) profile** -- see used bytes, quota, and free capacity per active file share
         method_description: &method_description |
-          It uses the [Azure Monitor Metrics batch API](https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/migrate-to-batch-api) to collect metrics, grouping requests by subscription, region, and time grain. Resources are discovered via [Azure Resource Graph](https://learn.microsoft.com/en-us/azure/governance/resource-graph/overview) queries at startup and refreshed periodically. Authentication is handled through [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) (service principal, managed identity, or default credentials).
+          It uses the [Azure Monitor Metrics batch API](https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/migrate-to-batch-api) to collect metrics, grouping metrics by subscription, region, time grain, and aggregation. Resources are discovered via [Azure Resource Graph](https://learn.microsoft.com/en-us/azure/governance/resource-graph/overview) queries at startup and refreshed periodically. Authentication is handled through [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) (service principal, managed identity, or default credentials).
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
         description: |
-          The service principal or managed identity requires these Azure RBAC roles:
+          The service principal or managed identity requires the following Azure RBAC access.
 
-          | Role | Purpose | Scope |
+          | Role or action | Purpose | Scope |
           |:-----|:--------|:------|
-          | **Monitoring Reader** | Read Azure Monitor metrics | Subscription or resource group |
+          | **Monitoring Reader** | Read Azure Monitor metrics through the batch API | Each queried subscription |
           | **Reader** | Query Azure Resource Graph for resource discovery | Subscription or resource group |
+          | `Microsoft.Storage/storageAccounts/fileServices/shares/read` | List file shares and read their statistics when a file share profile is selected | Each selected storage account or a parent scope |
+
+          The built-in Reader role includes the share read permission when its scope covers the selected storage accounts. See [Azure permissions for Storage](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/storage#microsoftstorage).
       default_behavior:
         auto_detection:
           description: |
@@ -53,7 +57,7 @@ modules:
             **Bootstrap (first run)**
 
             - With the default `profiles.mode: auto`, the collector queries Azure Resource Graph within the configured `subscription_ids` to find candidate resources.
-            - It matches discovered resource types against [built-in profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) and automatically enables the relevant ones.
+            - It matches discovered resource types against [built-in profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) and enables those eligible for automatic selection. Profiles such as `storage_file_shares` require an explicit entry in `combined` or `exact` mode.
             - Discovery scope can be narrowed using `discovery.mode: filters` (resource groups, regions, tags) or replaced entirely with `discovery.mode: query` for a custom KQL query.
             - A single job can monitor multiple subscriptions.
 
@@ -67,30 +71,38 @@ modules:
           description: |
             - **Minimum collection interval:** 60 seconds (enforced). Azure Monitor metrics granularity is typically 1 minute.
             - **Metrics reporting delay:** Azure Monitor metrics have a 1-3 minute reporting delay. The collector uses `query_offset` (default: 180s) as a minimum offset and automatically uses a larger effective offset for slower time-grain batches when needed.
-            - **API throttling:** Azure Monitor applies per-subscription rate limits. The collector uses bounded concurrency and batching to stay within limits, but monitoring many resources in a single subscription may require tuning `limits.*` options.
+            - For time grains longer than the collection interval, Netdata carries a value forward only when the last scheduled query returned a sample.
+            - A 429 or 529 response from the regional Metrics API pauses requests for the affected resources and metrics. The collector honors the server’s retry interval and backs off when the response omits it. A scheduled query paused this way is sent again in the same poll when the pause ends early enough, at most once. That repeat is a metered query and is not one of the eight additional queries described under the cost notes.
+            - Azure Resource Manager (ARM) reads for metric definitions and file shares share the job's subscription and tenant quota pauses. A Storage collection quota can pause share lists while individual share statistics remain eligible. When discovery omits an account's region, a matching Storage quota pause in any region of that subscription can delay the read. When a 429 response gives no quota scope, the job pauses only the affected operation and target. It uses a local backoff when the response gives no future retry time.
         performance_impact:
           description: |
-            The collector batches resources and metrics to minimize Azure API calls and uses bounded concurrency to avoid overwhelming the API.
+            :::caution
+            Azure meters platform metric queries through the Metrics data plane. The first 1 million API calls per subscription per month are free. Additional usage is billed per 1,000 API calls, and the number of metrics requested can affect the cost. Other jobs and applications share the allowance. See [Azure Monitor pricing](https://azure.microsoft.com/en-us/pricing/details/monitor/).
+            :::
 
-            **Default concurrency and batching limits:**
+            **What drives usage.** Each profile queries each subscription and region separately. For each due time grain and aggregation, one request can cover up to 50 resources and 20 metric names by default. These scheduled queries account for normal Metrics API usage. Different resource capabilities can require more batches.
 
-            | Setting | Default | Description |
-            |:--------|:--------|:------------|
-            | `limits.max_concurrency` | 4 | Maximum concurrent batch queries |
-            | `limits.max_batch_resources` | 50 | Maximum resources per batch request |
-            | `limits.max_metrics_per_query` | 20 | Maximum metrics per batch request |
+            After a metric incompatibility, the collector can read resource-specific metric definitions from Azure Resource Manager (ARM) and send additional metered requests to the Metrics API. Each job can send up to eight additional Metrics queries per poll, including retries with compatible names, smaller batches, checks of names ARM omits, and later rechecks. The limit counts the requests the collector starts; the Azure SDK can repeat one after an authentication challenge or a redirect. These queries share the job's remaining time and concurrency limits. ARM reads use the management API. Outside that limit, the Azure SDK may retry a scheduled query after a transient failure, and the collector repeats a throttled scheduled query once per poll; each attempt is a metered query.
 
-            For large deployments, consider splitting resources across multiple jobs. If you hit Azure API rate limits, reduce `max_concurrency`.
+            When more batches need recovery than a poll can handle, work that had fewer chances to run gets priority in later eligible polls. If the Metrics API keeps rejecting a name and its definition stays unchanged, the default wait between rechecks increases from 5 to 10, 20, 40, and then 60 minutes. Resources whose definitions all omit the rejected name are rechecked together in one query. Resource batches that recovery split are combined again after the discovery refresh interval when Azure accepts them together; a rejected attempt counts as one of the eight additional queries and is retried with the same increasing wait. If refreshed definitions start listing the metric as supported, the collector can recheck it sooner within the same eight-query limit. A recheck can be later if Azure requests a longer wait, the time grain is slower, or the job reaches a collection limit.
+
+            **Estimate before enabling.** Multiply the expected requests per poll by the number of polls in a month. Count each slower time grain only when it is due. For example, the stock Stream Analytics profile uses four aggregations every minute. Six regions in one subscription, each fitting in one resource batch, use 24 requests per minute. At continuous collection that is 1,036,800 scheduled requests in 30 days, before recovery or SDK retries.
+
+            When `storage_file_shares` is selected, the collector reads share inventory and statistics from Azure Resource Manager. This profile adds no Azure Monitor Metrics queries. See [Azure File Shares](/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_file_shares.md) for the refresh cadence and read limits.
+
+            **Check actual usage.** To see billed usage, select the subscription in Azure Cost Management cost analysis and group Azure Monitor costs by meter. The collector's debug logs show Metrics batches, requested names and aggregations when you need to explain the volume. See [Azure Cost Management cost analysis](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/quick-acm-cost-analysis).
+
+            **Reduce calls.** Narrow the selected profiles and discovered resources to remove batches. Increasing `update_every` also reduces calls. Each query covers one Azure time-grain bucket, so polling every two minutes skips alternate one-minute buckets and undercounts totals for those metrics. Keep `limits.max_batch_resources` and `limits.max_metrics_per_query` at their defaults for the largest batches. Lowering `limits.max_concurrency` spreads requests over time and can help with throttling.
     setup: &setup
       prerequisites:
         list:
           - title: Create an Azure monitoring principal
             description: |
-              The collector requires a service principal or managed identity with two Azure RBAC roles:
+              Give the service principal or managed identity **Reader** access for discovery. Jobs that collect Azure Monitor platform metrics also need **Monitoring Reader** access.
 
               | Role | Purpose |
               |:-----|:--------|
-              | **Monitoring Reader** | Access Azure Monitor metrics for target resources |
+              | **Monitoring Reader** | Read metrics through the batch API in each target subscription |
               | **Reader** | Query Azure Resource Graph for resource discovery |
 
               **Option A: Service principal**
@@ -117,7 +129,7 @@ modules:
               az role assignment create --assignee <managed-identity-principal-id> \
                 --role "Reader" --scope /subscriptions/<subscription-id>
               ```
-      configuration:
+      configuration: &configuration
         file:
           name: go.d/azure_monitor.conf
         options:
@@ -133,6 +145,23 @@ modules:
 
             User profile files with the same basename as a [stock profile](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) override it.
             Custom profiles extend the collector's catalog -- they do not replace the discovery mechanism.
+
+            **Explicit selection**
+
+            Set `selection: explicit` in a profile file to require an entry in `combined` or `exact` job mode. With `selection: auto` or the key omitted, the profile is eligible for automatic selection by resource type.
+
+            **Resource properties in profiles:**
+
+            Besides Azure Monitor metrics, a profile can read [Azure Resource Graph](https://learn.microsoft.com/en-us/azure/governance/resource-graph/overview) properties of each resource during discovery:
+
+            | Profile key | Purpose |
+            |:------------|:--------|
+            | `resource_labels` | Adds a label to every series of the resource. Each entry has `name`, `property` (a dot-separated path under `properties` whose segments contain only letters and digits, for example `properties.hardwareProfile.vmSize`), and optional `value: arm_name` to keep only the last segment of an ARM resource ID. |
+            | `resource_states` | Exports one enum metric named `<profile>.<id>` from a property such as `properties.extended.instanceView.powerState.code`. Each `states` entry maps a `name` to an Azure `value`, matched case-insensitively. A chart dimension with `selector: <id>` and neither `name` nor `name_from_label` expands into one 0/1 dimension per state; the collector supplies the state label for any valid ID, including `phase` or `power`. Missing or unrecognized values produce no state observation. |
+
+            In `discovery.mode: query`, the custom KQL must return each property as a column named `nd_` followed by the property path with dots replaced by underscores (for example `nd_properties_hardwareProfile_vmSize`). Missing columns leave the label empty and the state unreported.
+
+            Resource-state charts refresh with discovery (every 300 seconds by default). They remain available when Azure Monitor metrics fail, provided the discovery snapshot is still valid. If a scheduled discovery refresh fails, state charts show gaps until discovery succeeds again; ordinary metrics continue using the last known resource inventory. Setting `discovery.refresh_every: 0` disables resource-state output as well as rediscovery.
           folding:
             title: Config options
             enabled: true
@@ -172,7 +201,7 @@ modules:
                 - **Increase to 240-300s** if you still see gaps or missing data points.
                 - **Do not set below 60s** -- metrics will likely be incomplete.
             - name: timeout
-              description: "Timeout for Azure Resource Graph and Azure Monitor API requests, in seconds."
+              description: "Request timeout for Azure Resource Graph, Azure Monitor and Resource Manager, in seconds. File share reads also share a per-poll budget of one quarter of the collection interval."
               default_value: 30
               required: false
               group: Collection
@@ -210,7 +239,7 @@ modules:
               required: false
               group: Authentication
             - name: discovery.refresh_every
-              description: "How often to refresh the discovered resources, in seconds. Zero disables rediscovery after startup."
+              description: "How often to refresh resources and their states, in seconds. Zero disables rediscovery after startup and disables resource-state charts."
               default_value: 300
               required: false
               group: Discovery
@@ -287,11 +316,13 @@ modules:
 
                 | Mode | Behavior |
                 |:-----|:---------|
-                | `auto` | Discovers resource types in your subscriptions and enables matching [built-in profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) automatically. This is the default. |
-                | `exact` | Uses only the profile entries listed under `profiles.mode_exact.entries`. No auto-discovery. |
+                | `auto` | Discovers resource types in your subscriptions and enables matching profiles eligible for automatic selection. This is the default. |
+                | `exact` | Discovers resources for the profiles listed under `profiles.mode_exact.entries`. |
                 | `combined` | Merges auto-discovered profiles with the explicit entries listed under `profiles.mode_combined.entries`. |
 
                 Each profile entry uses `name` as the canonical profile basename. The basename is the profile filename without the `.yaml` / `.yml` suffix and must be lowercase.
+
+                Add `storage_file_shares` in `combined` mode to collect file share capacity alongside automatic profiles. List it alone in `exact` mode for share monitoring only.
 
                 Filter layering:
 
@@ -523,6 +554,24 @@ modules:
                     #    because per-profile filters only narrow the globally discovered set.
                     auth:
                       mode: managed_identity
+            - &file_shares_combined
+              name: Azure file shares with automatic profiles
+              description: Add the `storage_file_shares` profile to monitor file shares in storage accounts in `files-rg`. Automatically selected profiles continue to use the job's discovery scope.
+              config: |
+                jobs:
+                  - name: azure-files
+                    subscription_ids:
+                      - "<subscription-id>"
+                    profiles:
+                      mode: combined
+                      mode_combined:
+                        entries:
+                          - name: storage_file_shares
+                            filters:
+                              resource_groups:
+                                - files-rg
+                    auth:
+                      mode: managed_identity
             - name: Custom Azure Resource Graph KQL
               description: Replace the built-in discovery filters with your own KQL query. Useful when you need joins, computed columns, or filtering logic that structured filters cannot express.
               config: |
@@ -556,6 +605,26 @@ modules:
                         client_id: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
                         client_secret: "your-client-secret"
     troubleshooting: &troubleshooting
+      errors:
+        list:
+          - error: Some Azure resources or charts are missing
+            cause: |
+              Discovery may exclude a resource before it reaches an active profile. A matched resource may also have no usable metric values in the requested time window.
+            fix: |
+              1. Find the `resource discovery` entry for the expected profile. It appears at startup and when its counts change. Debug mode also shows unchanged refreshes.
+                 If the profile is absent, check the resource's Azure type against the [stock profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) and the installed files in `/usr/lib/netdata/conf.d/go.d/azure_monitor.profiles/default/`. With `profiles.mode: exact`, include the profile in `profiles.mode_exact.entries`. Restart the job if the type first appeared after automatic profile selection at startup.
+              2. Compare `candidates` with `matched`. Candidates are resources of that type returned in the job's discovery scope. If candidates are missing, check the subscriptions, the collector identity's Resource Graph visibility, and the global filters or custom KQL. If fewer resources matched, check that profile's filters. Debug output gives sample resource names and UIDs and the first filter that excluded each example.
+              3. For matched resources, look for `metrics batch` in debug output. Each batch reports resources with usable samples, returned resources with no usable values (`empty`), and requested resources with no matching response row (`missing`). A positive `unmatched_rows` count means Azure returned rows the collector could not associate with a requested resource. `metric_errors` counts errors on individual metrics, including errors in otherwise successful batches. Use the logged metric names, aggregation, and UTC time window to check the same request in Azure Monitor for a named example.
+          - error: "`collection batch failed`"
+            cause: |
+              The request failed before the collector could read its metrics. The warning identifies the profile, subscription, region, time grain, resource count, and failure class. For an HTTP failure from the Metrics API, `class` includes the HTTP status and `azure_code` shows the service code when Azure provides one.
+            fix: |
+              For an authorization error, verify the collector identity has Monitoring Reader access at subscription scope for the Azure Monitor batch API. For DNS or network errors, check access to the regional Metrics endpoint from the Agent host. Warnings repeat at most once per hour per profile and failure class. Debug mode shows each failed request. Jobs using secret references may show a redacted message.
+          - error: "`metric definitions lookup failed`"
+            cause: |
+              Azure rejected a metric request and the collector could not read the affected resource's metric definitions. The collector can keep querying combinations that previously worked and test smaller batches for the affected resource within its recovery allowance. Some metrics may remain missing until the Metrics API accepts a later query.
+            fix: |
+              For an authorization error, verify the collector identity has `Microsoft.Insights/metricDefinitions/read` on the resource. For network errors, check the Agent's connection to the Azure Resource Manager endpoint for the configured cloud.
       problems:
         list:
           - name: No metrics are collected
@@ -572,17 +641,6 @@ modules:
                 # non-systemd
                 grep azure_monitor /var/log/netdata/collector.log
                 ```
-          - name: Missing metrics for some resource types
-            description: |
-              Profiles are matched by Azure resource type. If a resource type exists but metrics are missing:
-
-              - **Check profile mode** -- Ensure `profiles.mode: auto` (default), or explicitly list the profile basename under `profiles.mode_exact.entries` or `profiles.mode_combined.entries`.
-              - **Verify a [built-in profile](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) exists** -- List available profiles:
-                ```bash
-                ls /usr/lib/netdata/conf.d/go.d/azure_monitor.profiles/default/
-                ```
-              - **Check resource activity** -- Some metrics only appear when the resource is actively processing data (e.g., IoT Hub telemetry metrics require devices to be sending messages).
-              - **New resource types after startup** -- Runtime discovery does not activate new profiles. Restart the collector if new resource types were added after bootstrap.
           - name: Charts have gaps or incomplete data
             description: |
               Azure Monitor metrics have a built-in reporting delay of **1-3 minutes**.
@@ -610,7 +668,6 @@ modules:
               - Azure China (21Vianet): `cloud: china`
 
               Ensure the service principal is registered in the correct cloud tenant.
-    alerts: &alerts []
     metrics: &metrics
       folding:
         title: Metrics
@@ -618,10 +675,15 @@ modules:
       description: |
         The metrics collected depend on which Azure Monitor profiles are active. Each profile corresponds to an Azure service (e.g., SQL Database, Virtual Machines) and defines the specific charts and metrics for that service.
 
-        With the default `profiles.mode: auto`, profiles are activated automatically based on the resource types found in your subscriptions.
+        With the default `profiles.mode: auto`, eligible profiles are activated based on the resource types found in your subscriptions. Profiles that require explicit selection use `combined` or `exact` mode.
 
         **See the service-specific integrations below for detailed metric lists per Azure service.**
       availability: []
+      dynamic_context_prefixes:
+        - prefix: azure_monitor.
+          reason: >-
+            Profile charts, including those of user-supplied profiles, are generated at runtime under the
+            azure_monitor namespace.
       scopes: []
   - <<: *module
     meta:
@@ -657,19 +719,6 @@ modules:
           - **Storage** -- reserved and used storage
           - **I/O** -- read/write throughput, I/O request rate
         method_description: *method_description
-    alerts:
-      - name: am_sql_managed_instance_cpu
-        metric: azure_monitor.sql_managed_instance.cpu
-        info: "SQL MI CPU utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_managed_instance.conf
-      - name: am_sql_managed_instance_storage_utilization
-        metric: azure_monitor.sql_managed_instance.storage
-        info: "SQL MI storage utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_managed_instance.conf
-      - name: am_sql_managed_instance_io_requests
-        metric: azure_monitor.sql_managed_instance.io_requests
-        info: "SQL MI I/O requests on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_managed_instance.conf
     metrics:
       folding:
         title: Metrics
@@ -765,83 +814,6 @@ modules:
           - **Availability** -- database availability percentage
           - **Advanced** -- deadlocks, replication lag, serverless CPU/memory/billing, ledger digest, free tier usage
         method_description: *method_description
-    alerts:
-      - name: am_sql_database_availability
-        metric: azure_monitor.sql_database.availability
-        info: "SQL Database availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_cpu
-        metric: azure_monitor.sql_database.cpu
-        info: "SQL Database CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_instance_cpu
-        metric: azure_monitor.sql_database.instance_cpu
-        info: "SQL Database instance CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_instance_memory
-        metric: azure_monitor.sql_database.instance_memory
-        info: "SQL Database instance memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_dtu_consumption
-        metric: azure_monitor.sql_database.dtu_consumption
-        info: "SQL Database DTU consumption on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_data_io
-        metric: azure_monitor.sql_database.io_utilization
-        info: "SQL Database data I/O on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_log_write
-        metric: azure_monitor.sql_database.io_utilization
-        info: "SQL Database log write I/O on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_workers
-        metric: azure_monitor.sql_database.resource_utilization
-        info: "SQL Database worker utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_sessions
-        metric: azure_monitor.sql_database.resource_utilization
-        info: "SQL Database session utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_connection_failures
-        metric: azure_monitor.sql_database.connections
-        info: "SQL Database system connection failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_firewall_blocks
-        metric: azure_monitor.sql_database.connections
-        info: "SQL Database firewall blocks on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_deadlocks
-        metric: azure_monitor.sql_database.deadlocks
-        info: "SQL Database deadlocks on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_storage_utilization
-        metric: azure_monitor.sql_database.storage_utilization
-        info: "SQL Database storage utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_xtp_storage
-        metric: azure_monitor.sql_database.xtp_storage
-        info: "SQL Database In-Memory OLTP storage on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_tempdb_log_utilization
-        metric: azure_monitor.sql_database.tempdb_log_utilization
-        info: "SQL Database tempdb log utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_replication_lag
-        metric: azure_monitor.sql_database.replication_lag
-        info: "SQL Database replication lag on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_serverless_cpu
-        metric: azure_monitor.sql_database.serverless_utilization
-        info: "SQL Database serverless CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_serverless_memory
-        metric: azure_monitor.sql_database.serverless_utilization
-        info: "SQL Database serverless memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
-      - name: am_sql_database_ledger_digest_failures
-        metric: azure_monitor.sql_database.ledger_digest
-        info: "SQL Database ledger digest failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_database.conf
     metrics:
       folding:
         title: Metrics
@@ -1052,83 +1024,6 @@ modules:
           - **Sessions** -- sessions by state and wait event type, backend count
           - **Availability** -- database alive state
         method_description: *method_description
-    alerts:
-      - name: am_postgres_flexible_availability
-        metric: azure_monitor.postgres_flexible.availability
-        info: "PostgreSQL Flexible Server down on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_cpu
-        metric: azure_monitor.postgres_flexible.cpu
-        info: "PostgreSQL Flexible CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_memory
-        metric: azure_monitor.postgres_flexible.memory
-        info: "PostgreSQL Flexible memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_storage_utilization
-        metric: azure_monitor.postgres_flexible.storage_utilization
-        info: "PostgreSQL Flexible storage on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_disk_bandwidth_saturation
-        metric: azure_monitor.postgres_flexible.disk_saturation
-        info: "PostgreSQL Flexible disk bandwidth saturation on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_disk_iops_saturation
-        metric: azure_monitor.postgres_flexible.disk_saturation
-        info: "PostgreSQL Flexible disk IOPS saturation on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_disk_queue_depth
-        metric: azure_monitor.postgres_flexible.disk_queue_depth
-        info: "PostgreSQL Flexible disk queue depth on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_failed_connections
-        metric: azure_monitor.postgres_flexible.connection_rate
-        info: "PostgreSQL Flexible failed connections on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_tcp_connection_backlog
-        metric: azure_monitor.postgres_flexible.tcp_connection_backlog
-        info: "PostgreSQL Flexible TCP connection backlog on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_deadlocks
-        metric: azure_monitor.postgres_flexible.deadlocks
-        info: "PostgreSQL Flexible deadlocks on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_rollback_ratio
-        metric: azure_monitor.postgres_flexible.transactions
-        info: "PostgreSQL Flexible rollback ratio on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_longest_query
-        metric: azure_monitor.postgres_flexible.long_running
-        info: "PostgreSQL Flexible long running query on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_longest_transaction
-        metric: azure_monitor.postgres_flexible.long_running
-        info: "PostgreSQL Flexible long running transaction on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_xid_usage
-        metric: azure_monitor.postgres_flexible.xid_usage
-        info: "PostgreSQL Flexible transaction ID usage on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_xmin_age
-        metric: azure_monitor.postgres_flexible.xmin_age
-        info: "PostgreSQL Flexible backend xmin age on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_bloat
-        metric: azure_monitor.postgres_flexible.bloat
-        info: "PostgreSQL Flexible table bloat on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_replication_lag
-        metric: azure_monitor.postgres_flexible.replication_lag_time
-        info: "PostgreSQL Flexible replication lag on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_cpu_credits_remaining
-        metric: azure_monitor.postgres_flexible.cpu_credits
-        info: "PostgreSQL Flexible CPU credits low on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
-      - name: am_postgres_flexible_temp_bytes
-        metric: azure_monitor.postgres_flexible.temp_bytes
-        info: "PostgreSQL Flexible temp file I/O on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_postgres_flexible.conf
     metrics:
       folding:
         title: Metrics
@@ -1477,47 +1372,6 @@ modules:
           - **Availability** -- service availability percentage
           - **Advanced** -- document count, partition count, dedicated gateway CPU/memory, integrated cache hit rate
         method_description: *method_description
-    alerts:
-      - name: am_cosmos_db_availability
-        metric: azure_monitor.cosmos_db.availability
-        info: "Cosmos DB availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cosmos_db.conf
-      - name: am_cosmos_db_normalized_ru_consumption
-        metric: azure_monitor.cosmos_db.normalized_ru_consumption
-        info: "Cosmos DB RU consumption on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cosmos_db.conf
-      - name: am_cosmos_db_storage_utilization
-        metric: azure_monitor.cosmos_db.storage
-        info: "Cosmos DB storage utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cosmos_db.conf
-      - name: am_cosmos_db_server_side_latency_direct
-        metric: azure_monitor.cosmos_db.server_side_latency
-        info: "Cosmos DB direct latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cosmos_db.conf
-      - name: am_cosmos_db_server_side_latency_gateway
-        metric: azure_monitor.cosmos_db.server_side_latency
-        info: "Cosmos DB gateway latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cosmos_db.conf
-      - name: am_cosmos_db_replication_latency
-        metric: azure_monitor.cosmos_db.replication_latency
-        info: "Cosmos DB replication latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cosmos_db.conf
-      - name: am_cosmos_db_dedicated_gateway_cpu
-        metric: azure_monitor.cosmos_db.dedicated_gateway_cpu
-        info: "Cosmos DB dedicated gateway CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cosmos_db.conf
-      - name: am_cosmos_db_integrated_cache_item_hit_rate
-        metric: azure_monitor.cosmos_db.integrated_cache_hit_rate
-        info: "Cosmos DB cache item hit rate on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cosmos_db.conf
-      - name: am_cosmos_db_integrated_cache_query_hit_rate
-        metric: azure_monitor.cosmos_db.integrated_cache_hit_rate
-        info: "Cosmos DB cache query hit rate on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cosmos_db.conf
-      - name: am_cosmos_db_cassandra_connection_closures
-        metric: azure_monitor.cosmos_db.cassandra_connections
-        info: "Cosmos DB Cassandra connection closures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cosmos_db.conf
     metrics:
       folding:
         title: Metrics
@@ -1710,55 +1564,6 @@ modules:
           - **Billing** -- billable executions (total/actions/triggers), billing by type (native/connector/storage)
           - **Throttling** -- run, action, and trigger throttling events
         method_description: *method_description
-    alerts:
-      - name: am_logic_apps_run_failure_rate
-        metric: azure_monitor.logic_apps.run_failure_rate
-        info: "Logic Apps run failure rate on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_logic_apps.conf
-      - name: am_logic_apps_runs_failed
-        metric: azure_monitor.logic_apps.run_lifecycle
-        info: "Logic Apps failed runs on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_logic_apps.conf
-      - name: am_logic_apps_run_latency
-        metric: azure_monitor.logic_apps.run_latency
-        info: "Logic Apps run latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_logic_apps.conf
-      - name: am_logic_apps_run_throttled
-        metric: azure_monitor.logic_apps.run_throttling
-        info: "Logic Apps run throttling on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_logic_apps.conf
-      - name: am_logic_apps_actions_failed
-        metric: azure_monitor.logic_apps.action_lifecycle
-        info: "Logic Apps failed actions on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_logic_apps.conf
-      - name: am_logic_apps_action_latency
-        metric: azure_monitor.logic_apps.action_latency
-        info: "Logic Apps action latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_logic_apps.conf
-      - name: am_logic_apps_action_throttled
-        metric: azure_monitor.logic_apps.action_throttling
-        info: "Logic Apps action throttling on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_logic_apps.conf
-      - name: am_logic_apps_triggers_failed
-        metric: azure_monitor.logic_apps.trigger_lifecycle
-        info: "Logic Apps failed triggers on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_logic_apps.conf
-      - name: am_logic_apps_trigger_latency
-        metric: azure_monitor.logic_apps.trigger_latency
-        info: "Logic Apps trigger latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_logic_apps.conf
-      - name: am_logic_apps_trigger_throttled
-        metric: azure_monitor.logic_apps.trigger_throttling
-        info: "Logic Apps trigger throttling on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_logic_apps.conf
-      - name: am_logic_apps_completion_token_overflow
-        metric: azure_monitor.logic_apps.agent
-        info: "Logic Apps completion token overflow on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_logic_apps.conf
-      - name: am_logic_apps_prompt_token_overflow
-        metric: azure_monitor.logic_apps.agent
-        info: "Logic Apps prompt token overflow on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_logic_apps.conf
     metrics:
       folding:
         title: Metrics
@@ -1892,7 +1697,7 @@ modules:
       id: collector-go.d.plugin-azure_monitor-virtual_machines
       monitored_instance:
         name: Azure Virtual Machine
-        description: Monitor compute, memory, disk, network, throttling, and availability metrics for Azure Virtual Machine resources.
+        description: Monitor compute, memory, disk, network, throttling, and availability metrics and power state for Azure Virtual Machine resources.
         link: https://learn.microsoft.com/azure/virtual-machines/
         icon_filename: azure.svg
         categories:
@@ -1923,105 +1728,9 @@ modules:
           - **Disk cache** -- premium OS and data disk cache hit/miss rates
           - **Network** -- traffic in/out, network flows, flow creation rate
           - **Availability** -- VM availability state
+          - **Power state** -- running, stopped, deallocated, and transitional states, refreshed through Azure Resource Graph at `discovery.refresh_every`. State charts are disabled when this interval is zero and show gaps when a scheduled refresh fails.
           - **Throttling** -- cached and uncached I/O bandwidth/IOPS throttling
         method_description: *method_description
-    alerts:
-      - name: am_vm_cpu
-        metric: azure_monitor.virtual_machines.cpu
-        info: "VM CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_cpu_credits_remaining
-        metric: azure_monitor.virtual_machines.cpu_credits
-        info: "VM CPU credits low on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_memory_available
-        metric: azure_monitor.virtual_machines.memory_percentage
-        info: "VM available memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_availability
-        metric: azure_monitor.virtual_machines.availability
-        info: "VM unavailable ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_os_disk_latency
-        metric: azure_monitor.virtual_machines.os_disk_latency
-        info: "VM OS disk latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_os_disk_queue_depth
-        metric: azure_monitor.virtual_machines.os_disk_queue_depth
-        info: "VM OS disk queue depth on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_os_disk_bandwidth_throttling
-        metric: azure_monitor.virtual_machines.os_disk_throttling
-        info: "VM OS disk bandwidth throttling on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_os_disk_iops_throttling
-        metric: azure_monitor.virtual_machines.os_disk_throttling
-        info: "VM OS disk IOPS throttling on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_os_disk_burst_bps_credits
-        metric: azure_monitor.virtual_machines.os_disk_burst_credits
-        info: "VM OS disk burst bandwidth credits on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_os_disk_burst_io_credits
-        metric: azure_monitor.virtual_machines.os_disk_burst_credits
-        info: "VM OS disk burst IO credits on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_data_disk_latency
-        metric: azure_monitor.virtual_machines.data_disk_latency
-        info: "VM data disk latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_data_disk_queue_depth
-        metric: azure_monitor.virtual_machines.data_disk_queue_depth
-        info: "VM data disk queue depth on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_data_disk_bandwidth_throttling
-        metric: azure_monitor.virtual_machines.data_disk_throttling
-        info: "VM data disk bandwidth throttling on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_data_disk_iops_throttling
-        metric: azure_monitor.virtual_machines.data_disk_throttling
-        info: "VM data disk IOPS throttling on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_data_disk_burst_bps_credits
-        metric: azure_monitor.virtual_machines.data_disk_burst_credits
-        info: "VM data disk burst bandwidth credits on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_data_disk_burst_io_credits
-        metric: azure_monitor.virtual_machines.data_disk_burst_credits
-        info: "VM data disk burst IO credits on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_cached_bandwidth_throttling
-        metric: azure_monitor.virtual_machines.vm_cached_throttling
-        info: "VM cached bandwidth throttling on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_cached_iops_throttling
-        metric: azure_monitor.virtual_machines.vm_cached_throttling
-        info: "VM cached IOPS throttling on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_uncached_bandwidth_throttling
-        metric: azure_monitor.virtual_machines.vm_uncached_throttling
-        info: "VM uncached bandwidth throttling on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_uncached_iops_throttling
-        metric: azure_monitor.virtual_machines.vm_uncached_throttling
-        info: "VM uncached IOPS throttling on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_cached_burst_bps_credits
-        metric: azure_monitor.virtual_machines.vm_cached_burst_credits
-        info: "VM cached burst bandwidth credits on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_cached_burst_io_credits
-        metric: azure_monitor.virtual_machines.vm_cached_burst_credits
-        info: "VM cached burst IO credits on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_uncached_burst_bps_credits
-        metric: azure_monitor.virtual_machines.vm_uncached_burst_credits
-        info: "VM uncached burst bandwidth credits on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
-      - name: am_vm_uncached_burst_io_credits
-        metric: azure_monitor.virtual_machines.vm_uncached_burst_credits
-        info: "VM uncached burst IO credits on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_virtual_machines.conf
     metrics:
       folding:
         title: Metrics
@@ -2046,6 +1755,10 @@ modules:
               description: "The Azure subscription identifier."
             - name: resource_uid
               description: "The unique Azure resource identifier."
+            - name: vm_size
+              description: "The virtual machine size (SKU), from Azure Resource Graph."
+            - name: os_type
+              description: "The operating system type of the OS disk (Linux or Windows), from Azure Resource Graph."
           metrics:
             - name: azure_monitor.virtual_machines.cpu
               description: Azure Virtual Machine CPU Utilization
@@ -2078,6 +1791,18 @@ modules:
               chart_type: line
               dimensions:
                 - name: average
+            - name: azure_monitor.virtual_machines.power_state
+              description: Azure Virtual Machine Power State
+              unit: state
+              chart_type: line
+              dimensions:
+                - name: running
+                - name: stopped
+                - name: deallocated
+                - name: starting
+                - name: stopping
+                - name: deallocating
+                - name: unknown
             - name: azure_monitor.virtual_machines.network_traffic
               description: Azure Virtual Machine Network Traffic
               unit: bytes/s
@@ -2324,55 +2049,6 @@ modules:
           - **Pods** -- pods by phase, pods in ready state, node conditions
           - **Autoscaler** -- autoscaler health, unneeded nodes, unschedulable pods
         method_description: *method_description
-    alerts:
-      - name: am_aks_apiserver_cpu
-        metric: azure_monitor.aks.apiserver_cpu
-        info: "AKS API server CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_aks.conf
-      - name: am_aks_apiserver_memory
-        metric: azure_monitor.aks.apiserver_memory
-        info: "AKS API server memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_aks.conf
-      - name: am_aks_apiserver_inflight_requests
-        metric: azure_monitor.aks.apiserver_inflight_requests
-        info: "AKS API server inflight requests on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_aks.conf
-      - name: am_aks_etcd_cpu
-        metric: azure_monitor.aks.etcd_cpu
-        info: "AKS etcd CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_aks.conf
-      - name: am_aks_etcd_memory
-        metric: azure_monitor.aks.etcd_memory
-        info: "AKS etcd memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_aks.conf
-      - name: am_aks_etcd_database
-        metric: azure_monitor.aks.etcd_database
-        info: "AKS etcd database usage on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_aks.conf
-      - name: am_aks_autoscaler_safe_to_autoscale
-        metric: azure_monitor.aks.autoscaler_health
-        info: "AKS autoscaler unsafe on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_aks.conf
-      - name: am_aks_autoscaler_unschedulable_pods
-        metric: azure_monitor.aks.autoscaler_unschedulable_pods
-        info: "AKS unschedulable pods on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_aks.conf
-      - name: am_aks_node_cpu
-        metric: azure_monitor.aks.node_cpu_percentage
-        info: "AKS node CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_aks.conf
-      - name: am_aks_node_memory_working_set
-        metric: azure_monitor.aks.node_memory_working_set_percentage
-        info: "AKS node memory working set on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_aks.conf
-      - name: am_aks_node_memory_rss
-        metric: azure_monitor.aks.node_memory_rss_percentage
-        info: "AKS node memory RSS on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_aks.conf
-      - name: am_aks_node_disk
-        metric: azure_monitor.aks.node_disk_percentage
-        info: "AKS node disk usage on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_aks.conf
     metrics:
       folding:
         title: Metrics
@@ -2588,27 +2264,6 @@ modules:
           - **Availability** -- service availability percentage
           - **Capacity** -- used storage capacity
         method_description: *method_description
-    alerts:
-      - name: am_storage_accounts_availability
-        metric: azure_monitor.storage_accounts.availability
-        info: "Storage availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_storage_accounts.conf
-      - name: am_storage_accounts_e2e_latency
-        metric: azure_monitor.storage_accounts.e2e_latency
-        info: "Storage E2E latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_storage_accounts.conf
-      - name: am_storage_accounts_e2e_latency_peak
-        metric: azure_monitor.storage_accounts.e2e_latency
-        info: "Storage E2E latency peak on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_storage_accounts.conf
-      - name: am_storage_accounts_server_latency
-        metric: azure_monitor.storage_accounts.server_latency
-        info: "Storage server latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_storage_accounts.conf
-      - name: am_storage_accounts_server_latency_peak
-        metric: azure_monitor.storage_accounts.server_latency
-        info: "Storage server latency peak on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_storage_accounts.conf
     metrics:
       folding:
         title: Metrics
@@ -2676,6 +2331,124 @@ modules:
   - <<: *module
     meta:
       <<: *meta
+      id: collector-go.d.plugin-azure_monitor-storage_file_shares
+      monitored_instance:
+        name: Azure File Shares
+        description: Monitor used capacity, quota, and free space in bytes for each active Azure file share in selected storage accounts.
+        link: https://learn.microsoft.com/en-us/azure/storage/files/storage-files-introduction
+        icon_filename: azure.svg
+        categories:
+          - data-collection.cloud-and-devops
+      keywords:
+        - azure
+        - storage
+        - file shares
+        - quota
+    overview:
+      <<: *overview
+      data_collection:
+        metrics_description: |
+          Compare used bytes with the configured quota and track free capacity for each active Azure file share in selected storage accounts.
+
+          In your [Azure Monitor](/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_monitor.md) job, add `storage_file_shares` under `profiles.mode_combined.entries` to monitor shares alongside automatic profiles. To monitor shares alone, use `profiles.mode: exact` and list only `storage_file_shares` under `profiles.mode_exact.entries`.
+        method_description: |
+          Netdata discovers storage accounts through Azure Resource Graph and reads their share inventory and statistics through Azure Resource Manager in the configured Azure cloud. The `storage_file_shares` entry can narrow which accounts it uses from the job's discovery results. Each share chart follows its parent account's virtual node routing.
+      additional_permissions:
+        description: |
+          The Azure identity needs **Reader** access for Resource Graph discovery and `Microsoft.Storage/storageAccounts/fileServices/shares/read` on the selected accounts. The built-in **Reader** role includes this action when its scope covers the accounts. See [Azure permissions for Storage](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/storage#microsoftstorage).
+      default_behavior:
+        auto_detection:
+          description: |
+            This profile activates only when a `combined` or `exact` job lists `storage_file_shares`. Netdata discovers storage accounts within the configured subscriptions and discovery scope, then applies the profile entry's own filters.
+        limits:
+          description: |
+            Netdata refreshes share statistics hourly and publishes the last successful measurement each `update_every` for up to an hour. Unavailable statistics leave a gap. A known share retains its chart until a complete list confirms its removal or its account leaves discovery. An Azure Monitor outage alone does not prevent a confirmed share removal from reaching the dashboard.
+
+            Check the collector logs when one source fails. The job keeps its normal cadence while another source supplies usable data. A complete empty share list counts as a valid result for up to an hour. When Azure Monitor is the failing source, its charts receive no samples and leave the dashboard after five such collections. They return when it recovers. When share reads fail, known shares keep their charts and show gaps. An exact job containing only the share profile keeps share charts independent of Azure Monitor.
+
+            When no source has usable results and a read failed or the last share results expired, the job reports collection failure and applies its normal retry delay. No chart receives samples or is removed until a collection succeeds.
+        performance_impact:
+          description: |
+            Each successful refresh uses one Azure Resource Manager read per inventory page in each selected storage account and one statistics read per active share. An account with 100 shares on one page takes 101 reads before retries. Overlapping profiles share these reads. The stock share profile adds no Azure Monitor Metrics queries.
+
+            Metrics queries run first. Across all accounts, the job starts up to 32 serial share reads per poll and gives them up to one quarter of the interval (15 seconds at the default interval). A read starts only while at least a third of that budget is left (5 seconds at the default interval), or the request timeout if that is shorter. A request already in progress can still time out before the configured request timeout. Netdata logs the timeout and normally retries that read after five minutes. Work that has not started stays queued. Large inventories, throttling or heavy Metrics traffic can extend the refresh beyond an hour. At the default interval one job starts at most 1,920 share reads per hour, inventory pages included. Slow responses and time spent on Metrics lower that. For a larger inventory, split the storage accounts across jobs with subscription or profile filters. An exact job containing only the share profile has its own polling budget.
+    setup:
+      prerequisites:
+        list:
+          - title: Grant discovery and file share access
+            description: |
+              Grant the Azure identity **Reader** access at a scope that covers the storage accounts you want to monitor. If the same job collects Azure Monitor platform metrics, also grant **Monitoring Reader** on each queried subscription. See [Azure Monitor setup](/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_monitor.md#prerequisites) for service principal and managed identity setup.
+      configuration:
+        <<: *configuration
+        examples:
+          folding:
+            title: Config
+            enabled: true
+          list:
+            - name: Azure file shares only
+              description: Use a managed identity and select only the `storage_file_shares` profile.
+              config: |
+                jobs:
+                  - name: azure-files
+                    subscription_ids:
+                      - "<subscription-id>"
+                    profiles:
+                      mode: exact
+                      mode_exact:
+                        entries:
+                          - name: storage_file_shares
+                    auth:
+                      mode: managed_identity
+            - *file_shares_combined
+    troubleshooting:
+      errors:
+        list:
+          - error: An Azure file share chart is missing or has gaps
+            cause: |
+              The profile may be inactive, the parent account may be outside its discovery scope, or the latest share statistics may be unavailable.
+            fix: |
+              Check that `storage_file_shares` is listed in `combined` or `exact` mode and that the subscription, discovery, and profile filters include the parent storage account. Verify that the Azure identity can list and read file shares in the account. Check the virtual node where the parent account is routed if virtual nodes are configured.
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        The capacity chart shows reported usage (`used`), remaining space (`free`), and the configured share size (`quota`), all in bytes. Free space is quota minus reported usage, with a minimum of zero. For a free-space alert, select the `free` dimension. Azure's usage estimate can lag behind recent file changes. See [Azure file share statistics](https://learn.microsoft.com/en-us/rest/api/storagerp/file-shares/get?view=rest-storagerp-2025-08-01).
+
+        The stock `azure_file_share_quota_usage` alert warns above 90% used and becomes critical above 98% used when less than 5 GiB is free. A quota change takes effect on the next successful statistics refresh.
+      availability: []
+      scopes:
+        - name: file share
+          description: "Each active Azure file share in the selected storage accounts has its own capacity chart."
+          labels:
+            - name: file_share
+              description: "The Azure file share name."
+            - name: resource_name
+              description: "The parent storage account name."
+            - name: resource_group
+              description: "The parent storage account's resource group."
+            - name: region
+              description: "The Azure region of the parent storage account."
+            - name: resource_type
+              description: "The parent storage account's Azure resource type."
+            - name: profile
+              description: "The Azure Monitor profile basename."
+            - name: subscription_id
+              description: "The Azure subscription identifier."
+            - name: resource_uid
+              description: "The unique Azure resource identifier of the parent storage account."
+          metrics:
+            - name: azure_monitor.storage_file_shares.capacity
+              description: Azure File Share Capacity
+              unit: bytes
+              chart_type: line
+              dimensions:
+                - name: used
+                - name: free
+                - name: quota
+  - <<: *module
+    meta:
+      <<: *meta
       id: collector-go.d.plugin-azure_monitor-load_balancers
       monitored_instance:
         name: Azure Load Balancer
@@ -2707,23 +2480,6 @@ modules:
           - **Connections** -- SNAT connections, SYN packet count
           - **SNAT ports** -- allocated and used SNAT ports
         method_description: *method_description
-    alerts:
-      - name: am_load_balancers_vip_availability
-        metric: azure_monitor.load_balancers.vip_availability
-        info: "LB data path availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_load_balancers.conf
-      - name: am_load_balancers_dip_availability
-        metric: azure_monitor.load_balancers.dip_availability
-        info: "LB health probe status on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_load_balancers.conf
-      - name: am_load_balancers_global_backend_availability
-        metric: azure_monitor.load_balancers.global_backend_availability
-        info: "LB global backend availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_load_balancers.conf
-      - name: am_load_balancers_snat_port_utilization
-        metric: azure_monitor.load_balancers.snat_ports
-        info: "LB SNAT port utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_load_balancers.conf
     metrics:
       folding:
         title: Metrics
@@ -2838,39 +2594,6 @@ modules:
           - **Functions** -- function executions and execution units (MB-ms), always-ready and on-demand units
           - **Health** -- health check status
         method_description: *method_description
-    alerts:
-      - name: am_app_service_health_check
-        metric: azure_monitor.app_service.health
-        info: "App Service health on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_app_service.conf
-      - name: am_app_service_http_5xx_rate
-        metric: azure_monitor.app_service.http_status
-        info: "App Service 5xx errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_app_service.conf
-      - name: am_app_service_response_time
-        metric: azure_monitor.app_service.response_time
-        info: "App Service response time on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_app_service.conf
-      - name: am_app_service_cpu_utilization
-        metric: azure_monitor.app_service.cpu
-        info: "App Service CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_app_service.conf
-      - name: am_app_service_request_queue
-        metric: azure_monitor.app_service.request_queue
-        info: "App Service request queue on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_app_service.conf
-      - name: am_app_service_http_4xx_rate
-        metric: azure_monitor.app_service.http_status
-        info: "App Service 4xx errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_app_service.conf
-      - name: am_app_service_http_403_rate
-        metric: azure_monitor.app_service.http_error_detail
-        info: "App Service 403 forbidden on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_app_service.conf
-      - name: am_app_service_http_401_rate
-        metric: azure_monitor.app_service.http_error_detail
-        info: "App Service 401 unauthorized on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_app_service.conf
     metrics:
       folding:
         title: Metrics
@@ -2895,6 +2618,8 @@ modules:
               description: "The Azure subscription identifier."
             - name: resource_uid
               description: "The unique Azure resource identifier."
+            - name: app_service_plan
+              description: "The name of the App Service plan hosting the app, from Azure Resource Graph."
           metrics:
             - name: azure_monitor.app_service.requests
               description: Azure App Service Requests
@@ -3072,6 +2797,115 @@ modules:
   - <<: *module
     meta:
       <<: *meta
+      id: collector-go.d.plugin-azure_monitor-app_service_plan
+      monitored_instance:
+        name: Azure App Service Plan
+        description: Monitor CPU, memory, queue, network, and socket metrics for Azure App Service plans through Azure Monitor.
+        link: https://learn.microsoft.com/azure/app-service/overview-hosting-plans
+        icon_filename: azure.svg
+        categories:
+          - data-collection.cloud-and-devops
+      keywords:
+        - azure
+        - app
+        - service
+        - plan
+        - serverfarm
+        - paas
+    overview:
+      <<: *overview
+      data_collection:
+        metrics_description: |
+          :::info
+
+          This is part of the [Azure Monitor](/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_monitor.md) collector. No separate setup is needed -- a single Azure Monitor job discovers and monitors all supported resource types automatically.
+
+          :::
+
+          Monitor Azure App Service plans (`Microsoft.Web/serverfarms`) with metrics covering:
+
+          - **Compute** -- CPU utilization across the plan's instances (average and busiest instance)
+          - **Memory** -- memory utilization across the plan's instances (average and busiest instance)
+          - **Queues** -- HTTP queue length and disk queue length
+          - **Network** -- data received and sent, inbound and outbound sockets, outbound socket states
+
+          Apps running on a plan carry the plan name in the `app_service_plan` label of the [Azure App Service](/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_app_service.md) metrics.
+        method_description: *method_description
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: ""
+      availability: []
+      scopes:
+        - name: resource
+          description: "These metrics refer to each monitored Azure resource."
+          labels:
+            - name: resource_name
+              description: "The Azure resource name."
+            - name: resource_group
+              description: "The Azure resource group."
+            - name: region
+              description: "The Azure region where the resource is deployed."
+            - name: resource_type
+              description: "The Azure resource type identifier."
+            - name: profile
+              description: "The Azure Monitor profile basename."
+            - name: subscription_id
+              description: "The Azure subscription identifier."
+            - name: resource_uid
+              description: "The unique Azure resource identifier."
+          metrics:
+            - name: azure_monitor.app_service_plan.cpu
+              description: Azure App Service Plan CPU Utilization
+              unit: percentage
+              chart_type: line
+              dimensions:
+                - name: average
+                - name: maximum
+            - name: azure_monitor.app_service_plan.memory
+              description: Azure App Service Plan Memory Utilization
+              unit: percentage
+              chart_type: line
+              dimensions:
+                - name: average
+                - name: maximum
+            - name: azure_monitor.app_service_plan.http_queue
+              description: Azure App Service Plan HTTP Queue Length
+              unit: requests
+              chart_type: line
+              dimensions:
+                - name: queued
+            - name: azure_monitor.app_service_plan.disk_queue
+              description: Azure App Service Plan Disk Queue Length
+              unit: requests
+              chart_type: line
+              dimensions:
+                - name: queued
+            - name: azure_monitor.app_service_plan.network_traffic
+              description: Azure App Service Plan Network Traffic
+              unit: bytes/s
+              chart_type: line
+              dimensions:
+                - name: received
+                - name: sent
+            - name: azure_monitor.app_service_plan.sockets
+              description: Azure App Service Plan Sockets
+              unit: sockets
+              chart_type: line
+              dimensions:
+                - name: inbound
+                - name: outbound
+            - name: azure_monitor.app_service_plan.outbound_socket_states
+              description: Azure App Service Plan Outbound Socket States
+              unit: sockets
+              chart_type: line
+              dimensions:
+                - name: established
+                - name: time_wait
+  - <<: *module
+    meta:
+      <<: *meta
       id: collector-go.d.plugin-azure_monitor-azure_functions
       monitored_instance:
         name: Azure Functions
@@ -3130,6 +2964,8 @@ modules:
               description: "The Azure subscription identifier."
             - name: resource_uid
               description: "The unique Azure resource identifier."
+            - name: app_service_plan
+              description: "The name of the App Service plan hosting the app, from Azure Resource Graph."
           metrics:
             - name: azure_monitor.app_service.requests
               description: Azure App Service Requests
@@ -3343,51 +3179,6 @@ modules:
           - **Geo-replication** -- replication health, connectivity lag, sync events, data sync offset
           - **Per-shard** -- instance-level breakdowns for hit rate, clients, commands, server load, keys, operations, throughput
         method_description: *method_description
-    alerts:
-      - name: am_redis_cache_server_load
-        metric: azure_monitor.redis_cache.server_load
-        info: "Redis server load on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_redis_cache.conf
-      - name: am_redis_cache_cpu
-        metric: azure_monitor.redis_cache.cpu
-        info: "Redis CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_redis_cache.conf
-      - name: am_redis_cache_memory_utilization
-        metric: azure_monitor.redis_cache.memory_utilization
-        info: "Redis memory utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_redis_cache.conf
-      - name: am_redis_cache_miss_rate
-        metric: azure_monitor.redis_cache.miss_rate
-        info: "Redis cache miss rate on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_redis_cache.conf
-      - name: am_redis_cache_errors
-        metric: azure_monitor.redis_cache.errors
-        info: "Redis errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_redis_cache.conf
-      - name: am_redis_cache_latency
-        metric: azure_monitor.redis_cache.latency
-        info: "Redis average latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_redis_cache.conf
-      - name: am_redis_cache_latency_p99
-        metric: azure_monitor.redis_cache.latency_p99
-        info: "Redis P99 latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_redis_cache.conf
-      - name: am_redis_cache_evicted_keys
-        metric: azure_monitor.redis_cache.key_events
-        info: "Redis key evictions on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_redis_cache.conf
-      - name: am_redis_cache_geo_replication_health
-        metric: azure_monitor.redis_cache.geo_replication_health
-        info: "Redis geo-replication health on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_redis_cache.conf
-      - name: am_redis_cache_geo_replication_lag
-        metric: azure_monitor.redis_cache.geo_replication_lag
-        info: "Redis geo-replication lag on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_redis_cache.conf
-      - name: am_redis_cache_geo_replication_sync_offset
-        metric: azure_monitor.redis_cache.geo_replication_sync_offset
-        info: "Redis geo-replication sync offset on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_redis_cache.conf
     metrics:
       folding:
         title: Metrics
@@ -3657,47 +3448,6 @@ modules:
           - **Replication** -- replication lag (messages and duration)
           - **Resources** -- namespace size, CPU and memory utilization
         method_description: *method_description
-    alerts:
-      - name: am_event_hubs_server_errors
-        metric: azure_monitor.event_hubs.errors
-        info: "Event Hubs server errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_hubs.conf
-      - name: am_event_hubs_throttled_requests
-        metric: azure_monitor.event_hubs.errors
-        info: "Event Hubs throttled requests on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_hubs.conf
-      - name: am_event_hubs_quota_exceeded
-        metric: azure_monitor.event_hubs.errors
-        info: "Event Hubs quota exceeded on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_hubs.conf
-      - name: am_event_hubs_user_errors
-        metric: azure_monitor.event_hubs.errors
-        info: "Event Hubs user errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_hubs.conf
-      - name: am_event_hubs_success_rate
-        metric: azure_monitor.event_hubs.requests
-        info: "Event Hubs request success rate on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_hubs.conf
-      - name: am_event_hubs_namespace_cpu
-        metric: azure_monitor.event_hubs.namespace_resources
-        info: "Event Hubs namespace CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_hubs.conf
-      - name: am_event_hubs_namespace_memory
-        metric: azure_monitor.event_hubs.namespace_resources
-        info: "Event Hubs namespace memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_hubs.conf
-      - name: am_event_hubs_capture_backlog
-        metric: azure_monitor.event_hubs.capture_backlog
-        info: "Event Hubs capture backlog on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_hubs.conf
-      - name: am_event_hubs_replication_lag
-        metric: azure_monitor.event_hubs.replication_lag
-        info: "Event Hubs replication lag on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_hubs.conf
-      - name: am_event_hubs_replication_lag_duration
-        metric: azure_monitor.event_hubs.replication_lag_duration
-        info: "Event Hubs replication lag duration on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_hubs.conf
     metrics:
       folding:
         title: Metrics
@@ -3848,55 +3598,6 @@ modules:
           - **Replication** -- replication lag (messages and duration)
           - **Resources** -- namespace size, CPU and memory utilization, pending checkpoint operations
         method_description: *method_description
-    alerts:
-      - name: am_service_bus_server_errors
-        metric: azure_monitor.service_bus.errors
-        info: "Service Bus server errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_service_bus.conf
-      - name: am_service_bus_throttled_requests
-        metric: azure_monitor.service_bus.errors
-        info: "Service Bus throttled requests on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_service_bus.conf
-      - name: am_service_bus_user_errors
-        metric: azure_monitor.service_bus.errors
-        info: "Service Bus user errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_service_bus.conf
-      - name: am_service_bus_namespace_cpu
-        metric: azure_monitor.service_bus.namespace_resources
-        info: "Service Bus namespace CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_service_bus.conf
-      - name: am_service_bus_namespace_memory
-        metric: azure_monitor.service_bus.namespace_resources
-        info: "Service Bus namespace memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_service_bus.conf
-      - name: am_service_bus_send_latency
-        metric: azure_monitor.service_bus.send_latency
-        info: "Service Bus send latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_service_bus.conf
-      - name: am_service_bus_dead_lettered_messages
-        metric: azure_monitor.service_bus.problem_messages
-        info: "Service Bus dead-lettered messages on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_service_bus.conf
-      - name: am_service_bus_active_messages
-        metric: azure_monitor.service_bus.queue_depth
-        info: "Service Bus queue depth on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_service_bus.conf
-      - name: am_service_bus_request_success_rate
-        metric: azure_monitor.service_bus.requests
-        info: "Service Bus request success rate on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_service_bus.conf
-      - name: am_service_bus_abandoned_messages
-        metric: azure_monitor.service_bus.message_operations
-        info: "Service Bus abandoned messages on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_service_bus.conf
-      - name: am_service_bus_replication_lag
-        metric: azure_monitor.service_bus.replication_lag
-        info: "Service Bus replication lag on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_service_bus.conf
-      - name: am_service_bus_replication_lag_duration
-        metric: azure_monitor.service_bus.replication_lag_duration
-        info: "Service Bus replication lag duration on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_service_bus.conf
     metrics:
       folding:
         title: Metrics
@@ -4065,35 +3766,6 @@ modules:
           - **Capacity** -- capacity units, compute units, billed/fixed billed, CPU utilization
           - **WAF** -- WAF requests (total/blocked/matched), rule matches (managed/custom/bot), challenges, penalty box
         method_description: *method_description
-    alerts:
-      - name: am_appgw_failed_requests
-        metric: azure_monitor.application_gateway.requests
-        info: "App Gateway failed requests on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_gateway.conf
-      - name: am_appgw_unhealthy_hosts
-        metric: azure_monitor.application_gateway.backend_health
-        info: "App Gateway unhealthy backends on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_gateway.conf
-      - name: am_appgw_backend_connect_time
-        metric: azure_monitor.application_gateway.backend_latency
-        info: "App Gateway backend connect time on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_gateway.conf
-      - name: am_appgw_backend_first_byte
-        metric: azure_monitor.application_gateway.backend_latency
-        info: "App Gateway backend TTFB on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_gateway.conf
-      - name: am_appgw_total_time
-        metric: azure_monitor.application_gateway.client_latency
-        info: "App Gateway total request time on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_gateway.conf
-      - name: am_appgw_cpu_utilization
-        metric: azure_monitor.application_gateway.cpu
-        info: "App Gateway CPU utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_gateway.conf
-      - name: am_appgw_waf_blocked_ratio
-        metric: azure_monitor.application_gateway.waf_requests
-        info: "App Gateway WAF block ratio on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_gateway.conf
     metrics:
       folding:
         title: Metrics
@@ -4288,19 +3960,6 @@ modules:
           - **API** -- API activity (hits/results), API latency
           - **Saturation** -- API saturation approaching service limits
         method_description: *method_description
-    alerts:
-      - name: am_key_vault_availability
-        metric: azure_monitor.key_vault.availability
-        info: "Key Vault availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_key_vault.conf
-      - name: am_key_vault_api_latency
-        metric: azure_monitor.key_vault.api_latency
-        info: "Key Vault API latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_key_vault.conf
-      - name: am_key_vault_saturation
-        metric: azure_monitor.key_vault.saturation
-        info: "Key Vault saturation on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_key_vault.conf
     metrics:
       folding:
         title: Metrics
@@ -4388,51 +4047,6 @@ modules:
           - **WebSockets** -- WebSocket connection attempts, WebSocket messages
           - **Network** -- network connectivity status
         method_description: *method_description
-    alerts:
-      - name: am_api_management_capacity
-        metric: azure_monitor.api_management.capacity
-        info: "APIM capacity on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_api_management.conf
-      - name: am_api_management_gateway_cpu
-        metric: azure_monitor.api_management.gateway_cpu
-        info: "APIM gateway CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_api_management.conf
-      - name: am_api_management_gateway_memory
-        metric: azure_monitor.api_management.gateway_memory
-        info: "APIM gateway memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_api_management.conf
-      - name: am_api_management_request_duration
-        metric: azure_monitor.api_management.request_duration
-        info: "APIM request duration on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_api_management.conf
-      - name: am_api_management_backend_duration
-        metric: azure_monitor.api_management.request_duration
-        info: "APIM backend duration on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_api_management.conf
-      - name: am_api_management_network_connectivity
-        metric: azure_monitor.api_management.network_connectivity
-        info: "APIM network connectivity on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_api_management.conf
-      - name: am_api_management_eventhub_failed_events
-        metric: azure_monitor.api_management.eventhub_events
-        info: "APIM EventHub failed events on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_api_management.conf
-      - name: am_api_management_eventhub_dropped_events
-        metric: azure_monitor.api_management.eventhub_events
-        info: "APIM EventHub dropped events on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_api_management.conf
-      - name: am_api_management_eventhub_rejected_events
-        metric: azure_monitor.api_management.eventhub_events
-        info: "APIM EventHub rejected events on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_api_management.conf
-      - name: am_api_management_eventhub_throttled_events
-        metric: azure_monitor.api_management.eventhub_events
-        info: "APIM EventHub throttled events on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_api_management.conf
-      - name: am_api_management_eventhub_timedout_events
-        metric: azure_monitor.api_management.eventhub_events
-        info: "APIM EventHub timed out events on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_api_management.conf
     metrics:
       folding:
         title: Metrics
@@ -4563,35 +4177,6 @@ modules:
           - **WAF** -- WAF requests, challenges (CAPTCHA/JS challenge)
           - **WebSocket** -- WebSocket connections (requested/active), connection duration
         method_description: *method_description
-    alerts:
-      - name: am_front_door_origin_health
-        metric: azure_monitor.front_door.origin_health
-        info: "Front Door origin health on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_front_door.conf
-      - name: am_front_door_total_latency
-        metric: azure_monitor.front_door.latency
-        info: "Front Door total latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_front_door.conf
-      - name: am_front_door_origin_latency
-        metric: azure_monitor.front_door.latency
-        info: "Front Door origin latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_front_door.conf
-      - name: am_front_door_5xx_error_rate
-        metric: azure_monitor.front_door.error_rate
-        info: "Front Door 5xx error rate on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_front_door.conf
-      - name: am_front_door_4xx_error_rate
-        metric: azure_monitor.front_door.error_rate
-        info: "Front Door 4xx error rate on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_front_door.conf
-      - name: am_front_door_byte_hit_ratio
-        metric: azure_monitor.front_door.byte_hit_ratio
-        info: "Front Door cache hit ratio on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_front_door.conf
-      - name: am_front_door_waf_rate_limited
-        metric: azure_monitor.front_door.origin_shield_requests
-        info: "Front Door origin shield rate limiting on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_front_door.conf
     metrics:
       folding:
         title: Metrics
@@ -4739,111 +4324,6 @@ modules:
 
           Metrics are aggregated across all instances in the scale set.
         method_description: *method_description
-    alerts:
-      - name: am_vmss_cpu
-        metric: azure_monitor.vmss.cpu
-        info: "VMSS CPU utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_cpu_credits_remaining
-        metric: azure_monitor.vmss.cpu_credits
-        info: "VMSS CPU credits low on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_memory_available
-        metric: azure_monitor.vmss.memory_percentage
-        info: "VMSS available memory low on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_availability
-        metric: azure_monitor.vmss.availability
-        info: "VMSS availability degraded on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_os_disk_latency
-        metric: azure_monitor.vmss.os_disk_latency
-        info: "VMSS OS disk latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_os_disk_queue_depth
-        metric: azure_monitor.vmss.os_disk_queue_depth
-        info: "VMSS OS disk queue depth on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_os_disk_bandwidth_throttling
-        metric: azure_monitor.vmss.os_disk_throttling
-        info: "VMSS OS disk bandwidth consumed on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_os_disk_iops_throttling
-        metric: azure_monitor.vmss.os_disk_throttling
-        info: "VMSS OS disk IOPS consumed on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_os_disk_burst_bps_credits
-        metric: azure_monitor.vmss.os_disk_burst_credits
-        info: "VMSS OS disk burst BPS credits depleting on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_os_disk_burst_io_credits
-        metric: azure_monitor.vmss.os_disk_burst_credits
-        info: "VMSS OS disk burst IO credits depleting on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_data_disk_latency
-        metric: azure_monitor.vmss.data_disk_latency
-        info: "VMSS data disk latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_data_disk_queue_depth
-        metric: azure_monitor.vmss.data_disk_queue_depth
-        info: "VMSS data disk queue depth on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_data_disk_bandwidth_throttling
-        metric: azure_monitor.vmss.data_disk_throttling
-        info: "VMSS data disk bandwidth consumed on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_data_disk_iops_throttling
-        metric: azure_monitor.vmss.data_disk_throttling
-        info: "VMSS data disk IOPS consumed on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_data_disk_burst_bps_credits
-        metric: azure_monitor.vmss.data_disk_burst_credits
-        info: "VMSS data disk burst BPS credits depleting on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_data_disk_burst_io_credits
-        metric: azure_monitor.vmss.data_disk_burst_credits
-        info: "VMSS data disk burst IO credits depleting on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_temp_disk_latency
-        metric: azure_monitor.vmss.temp_disk_latency
-        info: "VMSS temp disk latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_temp_disk_queue_depth
-        metric: azure_monitor.vmss.temp_disk_queue_depth
-        info: "VMSS temp disk queue depth on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_vm_cached_bandwidth_throttling
-        metric: azure_monitor.vmss.vm_cached_throttling
-        info: "VMSS cached bandwidth consumed on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_vm_cached_iops_throttling
-        metric: azure_monitor.vmss.vm_cached_throttling
-        info: "VMSS cached IOPS consumed on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_vm_uncached_bandwidth_throttling
-        metric: azure_monitor.vmss.vm_uncached_throttling
-        info: "VMSS uncached bandwidth consumed on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_vm_uncached_iops_throttling
-        metric: azure_monitor.vmss.vm_uncached_throttling
-        info: "VMSS uncached IOPS consumed on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_vm_cached_burst_bps_credits
-        metric: azure_monitor.vmss.vm_cached_burst_credits
-        info: "VMSS cached burst BPS credits depleting on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_vm_cached_burst_io_credits
-        metric: azure_monitor.vmss.vm_cached_burst_credits
-        info: "VMSS cached burst IO credits depleting on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_vm_uncached_burst_bps_credits
-        metric: azure_monitor.vmss.vm_uncached_burst_credits
-        info: "VMSS uncached burst BPS credits depleting on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
-      - name: am_vmss_vm_uncached_burst_io_credits
-        metric: azure_monitor.vmss.vm_uncached_burst_credits
-        info: "VMSS uncached burst IO credits depleting on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vmss.conf
     metrics:
       folding:
         title: Metrics
@@ -5150,63 +4630,6 @@ modules:
 
           Metrics are aggregated across all databases in the pool.
         method_description: *method_description
-    alerts:
-      - name: am_sql_elastic_pool_cpu
-        metric: azure_monitor.sql_elastic_pool.cpu
-        info: "SQL Elastic Pool CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
-      - name: am_sql_elastic_pool_instance_cpu
-        metric: azure_monitor.sql_elastic_pool.instance_cpu
-        info: "SQL Elastic Pool instance CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
-      - name: am_sql_elastic_pool_instance_memory
-        metric: azure_monitor.sql_elastic_pool.instance_memory
-        info: "SQL Elastic Pool instance memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
-      - name: am_sql_elastic_pool_dtu_consumption
-        metric: azure_monitor.sql_elastic_pool.dtu_consumption
-        info: "SQL Elastic Pool DTU consumption on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
-      - name: am_sql_elastic_pool_data_io
-        metric: azure_monitor.sql_elastic_pool.io_utilization
-        info: "SQL Elastic Pool data I/O on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
-      - name: am_sql_elastic_pool_log_write
-        metric: azure_monitor.sql_elastic_pool.io_utilization
-        info: "SQL Elastic Pool log write on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
-      - name: am_sql_elastic_pool_workers
-        metric: azure_monitor.sql_elastic_pool.resource_utilization
-        info: "SQL Elastic Pool workers on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
-      - name: am_sql_elastic_pool_sessions
-        metric: azure_monitor.sql_elastic_pool.resource_utilization
-        info: "SQL Elastic Pool sessions on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
-      - name: am_sql_elastic_pool_storage_used
-        metric: azure_monitor.sql_elastic_pool.storage_utilization
-        info: "SQL Elastic Pool storage used on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
-      - name: am_sql_elastic_pool_storage_allocated
-        metric: azure_monitor.sql_elastic_pool.storage_utilization
-        info: "SQL Elastic Pool storage allocated on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
-      - name: am_sql_elastic_pool_xtp_storage
-        metric: azure_monitor.sql_elastic_pool.xtp_storage
-        info: "SQL Elastic Pool In-Memory OLTP storage on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
-      - name: am_sql_elastic_pool_tempdb_log
-        metric: azure_monitor.sql_elastic_pool.tempdb_log_utilization
-        info: "SQL Elastic Pool tempdb log on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
-      - name: am_sql_elastic_pool_serverless_cpu
-        metric: azure_monitor.sql_elastic_pool.serverless_utilization
-        info: "SQL Elastic Pool serverless CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
-      - name: am_sql_elastic_pool_serverless_memory
-        metric: azure_monitor.sql_elastic_pool.serverless_utilization
-        info: "SQL Elastic Pool serverless memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_sql_elastic_pool.conf
     metrics:
       folding:
         title: Metrics
@@ -5376,83 +4799,6 @@ modules:
           - **Network** -- network traffic (in/out)
           - **Health** -- uptime, deadlocks, lock timeouts
         method_description: *method_description
-    alerts:
-      - name: am_mysql_flexible_cpu
-        metric: azure_monitor.mysql_flexible.cpu
-        info: "MySQL Flexible CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_memory
-        metric: azure_monitor.mysql_flexible.memory
-        info: "MySQL Flexible memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_io_utilization
-        metric: azure_monitor.mysql_flexible.io_utilization
-        info: "MySQL Flexible I/O utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_storage_utilization
-        metric: azure_monitor.mysql_flexible.storage_utilization
-        info: "MySQL Flexible storage on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_serverlog_storage_utilization
-        metric: azure_monitor.mysql_flexible.serverlog_storage_utilization
-        info: "MySQL Flexible server log storage on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_cpu_credits_remaining
-        metric: azure_monitor.mysql_flexible.cpu_credits
-        info: "MySQL Flexible CPU credits low on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_ha_io_status
-        metric: azure_monitor.mysql_flexible.ha_status
-        info: "MySQL Flexible HA IO thread down on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_ha_sql_status
-        metric: azure_monitor.mysql_flexible.ha_status
-        info: "MySQL Flexible HA SQL thread down on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_replica_io_status
-        metric: azure_monitor.mysql_flexible.replica_status
-        info: "MySQL Flexible replica IO thread down on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_replica_sql_status
-        metric: azure_monitor.mysql_flexible.replica_status
-        info: "MySQL Flexible replica SQL thread down on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_replication_lag
-        metric: azure_monitor.mysql_flexible.replication_lag
-        info: "MySQL Flexible replica lag on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_ha_replication_lag
-        metric: azure_monitor.mysql_flexible.replication_lag
-        info: "MySQL Flexible HA replication lag on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_innodb_row_lock_time
-        metric: azure_monitor.mysql_flexible.innodb_row_lock_time
-        info: "MySQL Flexible row lock wait time on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_lock_deadlocks
-        metric: azure_monitor.mysql_flexible.lock_deadlocks
-        info: "MySQL Flexible deadlocks on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_lock_timeouts
-        metric: azure_monitor.mysql_flexible.lock_timeouts
-        info: "MySQL Flexible lock timeouts on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_aborted_connections
-        metric: azure_monitor.mysql_flexible.aborted_connections
-        info: "MySQL Flexible aborted connections on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_slow_queries
-        metric: azure_monitor.mysql_flexible.queries
-        info: "MySQL Flexible slow queries on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_innodb_row_lock_waits
-        metric: azure_monitor.mysql_flexible.innodb_row_lock_waits
-        info: "MySQL Flexible row lock waits on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
-      - name: am_mysql_flexible_history_list_length
-        metric: azure_monitor.mysql_flexible.history_list_length
-        info: "MySQL Flexible history list length on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_mysql_flexible.conf
     metrics:
       folding:
         title: Metrics
@@ -5735,51 +5081,6 @@ modules:
           - **JVM** -- thread count, GC collections and duration, buffer count
           - **Resiliency** -- host ejections, request retries
         method_description: *method_description
-    alerts:
-      - name: am_container_apps_cpu_utilization
-        metric: azure_monitor.container_apps.cpu_percentage
-        info: "Container Apps CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_apps.conf
-      - name: am_container_apps_memory_utilization
-        metric: azure_monitor.container_apps.memory_percentage
-        info: "Container Apps memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_apps.conf
-      - name: am_container_apps_restarts
-        metric: azure_monitor.container_apps.restart_count
-        info: "Container Apps restarts on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_apps.conf
-      - name: am_container_apps_response_time
-        metric: azure_monitor.container_apps.response_time
-        info: "Container Apps response time on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_apps.conf
-      - name: am_container_apps_resiliency_timeouts
-        metric: azure_monitor.container_apps.resiliency_timeouts
-        info: "Container Apps resiliency timeouts on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_apps.conf
-      - name: am_container_apps_resiliency_retries
-        metric: azure_monitor.container_apps.resiliency_retries
-        info: "Container Apps resiliency retries on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_apps.conf
-      - name: am_container_apps_pending_connections
-        metric: azure_monitor.container_apps.resiliency_pending_connections
-        info: "Container Apps pending connections on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_apps.conf
-      - name: am_container_apps_host_ejections
-        metric: azure_monitor.container_apps.resiliency_ejections
-        info: "Container Apps host ejections on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_apps.conf
-      - name: am_container_apps_replica_count
-        metric: azure_monitor.container_apps.replicas
-        info: "Container Apps replicas on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_apps.conf
-      - name: am_container_apps_gpu_utilization
-        metric: azure_monitor.container_apps.gpu_utilization
-        info: "Container Apps GPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_apps.conf
-      - name: am_container_apps_jvm_gc_duration
-        metric: azure_monitor.container_apps.jvm_gc_duration
-        info: "Container Apps JVM GC duration on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_apps.conf
     metrics:
       folding:
         title: Metrics
@@ -5987,19 +5288,6 @@ modules:
           - **Latency** -- latency probe
           - **Capacity** -- observed capacity units
         method_description: *method_description
-    alerts:
-      - name: am_firewall_health
-        metric: azure_monitor.firewall.health
-        info: "Firewall health on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_firewall.conf
-      - name: am_firewall_latency
-        metric: azure_monitor.firewall.latency
-        info: "Firewall latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_firewall.conf
-      - name: am_firewall_snat_port_utilization
-        metric: azure_monitor.firewall.snat_port_utilization
-        info: "Firewall SNAT port utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_firewall.conf
     metrics:
       folding:
         title: Metrics
@@ -6111,75 +5399,6 @@ modules:
           - **Fine-tuning** -- training hours
           - **Personalizer** -- events, rewards, actions, feature cardinality
         method_description: *method_description
-    alerts:
-      - name: am_cognitive_services_availability
-        metric: azure_monitor.cognitive_services.availability
-        info: "Cognitive Services availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_server_errors
-        metric: azure_monitor.cognitive_services.errors
-        info: "Cognitive Services server errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_client_errors
-        metric: azure_monitor.cognitive_services.errors
-        info: "Cognitive Services client errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_latency
-        metric: azure_monitor.cognitive_services.latency
-        info: "Cognitive Services latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_rate_limit
-        metric: azure_monitor.cognitive_services.rate_limit
-        info: "Cognitive Services rate limiting on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_blocked_calls
-        metric: azure_monitor.cognitive_services.calls
-        info: "Cognitive Services blocked calls on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_openai_availability
-        metric: azure_monitor.cognitive_services.openai_availability
-        info: "Azure OpenAI availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_openai_time_to_response
-        metric: azure_monitor.cognitive_services.openai_latency
-        info: "Azure OpenAI time to response on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_openai_time_to_first_token
-        metric: azure_monitor.cognitive_services.openai_latency
-        info: "Azure OpenAI time to first token on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_openai_provisioned_utilization
-        metric: azure_monitor.cognitive_services.openai_provisioned_utilization
-        info: "Azure OpenAI provisioned utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_model_availability
-        metric: azure_monitor.cognitive_services.model_availability
-        info: "Model availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_model_time_to_response
-        metric: azure_monitor.cognitive_services.model_latency
-        info: "Model time to response on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_model_time_to_first_token
-        metric: azure_monitor.cognitive_services.model_latency
-        info: "Model time to first token on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_model_provisioned_utilization
-        metric: azure_monitor.cognitive_services.model_provisioned_utilization
-        info: "Model provisioned utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_harmful_requests
-        metric: azure_monitor.cognitive_services.content_safety_requests
-        info: "Harmful content requests on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_blocked_content_requests
-        metric: azure_monitor.cognitive_services.content_safety_requests
-        info: "Blocked content requests on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
-      - name: am_cognitive_services_abusive_users
-        metric: azure_monitor.cognitive_services.content_safety_abusive_users
-        info: "Abusive users detected on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_cognitive_services.conf
     metrics:
       folding:
         title: Metrics
@@ -6745,63 +5964,6 @@ modules:
           - **Routes** -- user VPN and VNet prefix route counts
           - **Flows** -- gateway inbound/outbound flows, tunnel total flows, peak PPS, TS mismatch drops
         method_description: *method_description
-    alerts:
-      - name: am_vpn_gateway_tunnel_packet_drops
-        metric: azure_monitor.vpn_gateway.tunnel_packet_drops
-        info: "VPN Gateway tunnel packet drops on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
-      - name: am_vpn_gateway_tunnel_ts_mismatch_drops
-        metric: azure_monitor.vpn_gateway.tunnel_ts_mismatch_drops
-        info: "VPN Gateway TS mismatch drops on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
-      - name: am_vpn_gateway_tunnel_nat_packet_drops
-        metric: azure_monitor.vpn_gateway.tunnel_nat_packet_drops
-        info: "VPN Gateway NAT packet drops on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
-      - name: am_vpn_gateway_bgp_peer_status
-        metric: azure_monitor.vpn_gateway.bgp_peer_status
-        info: "VPN Gateway BGP peer down on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
-      - name: am_vpn_gateway_er_gateway_cpu
-        metric: azure_monitor.vpn_gateway.er_gateway_cpu
-        info: "VPN GW ExpressRoute CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
-      - name: am_vpn_gateway_er_gateway_active_flows
-        metric: azure_monitor.vpn_gateway.er_gateway_active_flows
-        info: "VPN GW ExpressRoute active flows on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
-      - name: am_vpn_gateway_er_gateway_route_changes
-        metric: azure_monitor.vpn_gateway.er_gateway_route_changes
-        info: "VPN GW ExpressRoute route churn on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
-      - name: am_vpn_gateway_er_gateway_routes_advertised
-        metric: azure_monitor.vpn_gateway.er_gateway_routes_advertised
-        info: "VPN GW ExpressRoute routes advertised on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
-      - name: am_vpn_gateway_er_gateway_routes_learned
-        metric: azure_monitor.vpn_gateway.er_gateway_routes_learned
-        info: "VPN GW ExpressRoute routes learned on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
-      - name: am_vpn_gateway_scalable_er_cpu
-        metric: azure_monitor.vpn_gateway.scalable_er_cpu
-        info: "VPN GW Scalable ER CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
-      - name: am_vpn_gateway_scalable_er_active_flows
-        metric: azure_monitor.vpn_gateway.scalable_er_active_flows
-        info: "VPN GW Scalable ER active flows on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
-      - name: am_vpn_gateway_scalable_er_route_changes
-        metric: azure_monitor.vpn_gateway.scalable_er_route_changes
-        info: "VPN GW Scalable ER route churn on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
-      - name: am_vpn_gateway_scalable_er_routes_advertised
-        metric: azure_monitor.vpn_gateway.scalable_er_routes_advertised
-        info: "VPN GW Scalable ER routes advertised on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
-      - name: am_vpn_gateway_scalable_er_routes_learned
-        metric: azure_monitor.vpn_gateway.scalable_er_routes_learned
-        info: "VPN GW Scalable ER routes learned on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_vpn_gateway.conf
     metrics:
       folding:
         title: Metrics
@@ -7074,6 +6236,96 @@ modules:
   - <<: *module
     meta:
       <<: *meta
+      id: collector-go.d.plugin-azure_monitor-virtual_wan_vpn_gateway
+      monitored_instance:
+        name: Azure Virtual WAN Site-to-Site VPN Gateway
+        description: Monitor bandwidth, tunnel traffic, packet drops, gateway flows, and BGP peer status on Azure Virtual WAN site-to-site VPN gateways.
+        link: https://learn.microsoft.com/azure/virtual-wan/
+        icon_filename: azure.svg
+        categories:
+          - data-collection.cloud-and-devops
+      keywords:
+        - azure
+        - virtual wan
+        - site-to-site
+        - vpn
+        - ipsec
+        - bgp
+    overview:
+      <<: *overview
+      data_collection:
+        metrics_description: |
+          Monitor gateway bandwidth, peak inbound and outbound flows, tunnel traffic, packet drops, and BGP peer status for each Azure Virtual WAN site-to-site VPN gateway.
+
+          In auto mode, the collector selects the `virtual_wan_vpn_gateway` profile for `Microsoft.Network/vpnGateways`. It queries eight metrics every five minutes. Tunnel traffic and drop rates are averages over the five-minute Azure interval. With the default limits, up to 50 gateways in the same subscription and region share three scheduled Metrics API requests every five minutes.
+
+          BGP peer status averages Azure's connectivity values (1 for connected, 0 for disconnected). Azure includes each gateway instance paired with itself at 0, so the average can fall below 1 even when all remote peers are connected. See [Microsoft's guidance on site-to-site VPN gateway metrics](https://learn.microsoft.com/en-us/azure/virtual-wan/monitor-virtual-wan#site-to-site-vpn-gateway).
+
+          The full profile adds tunnel packet rates, NAT, IPsec association changes, and BGP route counts. It queries 22 metrics every minute and five every five minutes. With the same limits, that is three scheduled requests each minute plus two every five minutes.
+
+          To enable all 27 metrics, download the [full profile from GitHub](https://raw.githubusercontent.com/netdata/netdata/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/examples/virtual_wan_vpn_gateway.yaml). Save it as `go.d/azure_monitor.profiles/virtual_wan_vpn_gateway.yaml` in the user configuration directory and restart the Agent. The user file replaces the entire stock profile for jobs that use it. To collect only selected extras, copy the default profile to the same user path and add the desired entries from the example under `metrics` and `template.charts`. See [Netdata configuration directories](/docs/netdata-agent/configuration/README.md).
+        method_description: *method_description
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: ""
+      availability: []
+      scopes:
+        - name: resource
+          description: "These metrics refer to each monitored Azure resource."
+          labels:
+            - name: resource_name
+              description: "The Azure resource name."
+            - name: resource_group
+              description: "The Azure resource group."
+            - name: region
+              description: "The Azure region where the resource is deployed."
+            - name: resource_type
+              description: "The Azure resource type identifier."
+            - name: profile
+              description: "The Azure Monitor profile basename."
+            - name: subscription_id
+              description: "The Azure subscription identifier."
+            - name: resource_uid
+              description: "The unique Azure resource identifier."
+          metrics:
+            - name: azure_monitor.virtual_wan_vpn_gateway.gateway_bandwidth
+              description: Azure Virtual WAN Gateway Bandwidth
+              unit: bytes/s
+              chart_type: line
+              dimensions:
+                - name: average
+            - name: azure_monitor.virtual_wan_vpn_gateway.gateway_flows
+              description: Azure Virtual WAN Peak Gateway Flows
+              unit: flows
+              chart_type: line
+              dimensions:
+                - name: inbound
+                - name: outbound
+            - name: azure_monitor.virtual_wan_vpn_gateway.tunnel_traffic
+              description: Azure Virtual WAN Tunnel Traffic
+              unit: bytes/s
+              chart_type: line
+              dimensions:
+                - name: ingress
+                - name: egress
+            - name: azure_monitor.virtual_wan_vpn_gateway.tunnel_packet_drops
+              description: Azure Virtual WAN Tunnel Packet Drops
+              unit: packets/s
+              chart_type: line
+              dimensions:
+                - name: ingress
+                - name: egress
+            - name: azure_monitor.virtual_wan_vpn_gateway.bgp_peer_status
+              description: Azure Virtual WAN Average BGP Peer Status
+              unit: ratio
+              chart_type: line
+              dimensions:
+                - name: average
+  - <<: *module
+    meta:
+      <<: *meta
       id: collector-go.d.plugin-azure_monitor-event_grid
       monitored_instance:
         name: Azure Event Grid Topic
@@ -7106,31 +6358,6 @@ modules:
           - **Routing** -- matched and unmatched event routing, destination processing duration
           - **Filters** -- advanced filter evaluations
         method_description: *method_description
-    alerts:
-      - name: am_event_grid_publish_failures
-        metric: azure_monitor.event_grid.publish_rate
-        info: "Event Grid publish failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_grid.conf
-      - name: am_event_grid_delivery_failures
-        metric: azure_monitor.event_grid.delivery
-        info: "Event Grid delivery failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_grid.conf
-      - name: am_event_grid_dropped_events
-        metric: azure_monitor.event_grid.delivery
-        info: "Event Grid dropped events on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_grid.conf
-      - name: am_event_grid_dead_lettered_events
-        metric: azure_monitor.event_grid.delivery
-        info: "Event Grid dead-lettered events on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_grid.conf
-      - name: am_event_grid_unmatched_events
-        metric: azure_monitor.event_grid.routing
-        info: "Event Grid unmatched events on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_grid.conf
-      - name: am_event_grid_destination_processing_duration
-        metric: azure_monitor.event_grid.destination_processing_duration
-        info: "Event Grid destination processing duration on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_event_grid.conf
     metrics:
       folding:
         title: Metrics
@@ -7237,75 +6464,6 @@ modules:
           - **Event Grid** -- Event Grid deliveries, Event Grid latency
           - **Data** -- device data usage
         method_description: *method_description
-    alerts:
-      - name: am_iot_hub_d2c_telemetry_throttle
-        metric: azure_monitor.iot_hub.d2c_telemetry_throttle
-        info: "IoT Hub telemetry throttling on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_c2d_messages_expired
-        metric: azure_monitor.iot_hub.c2d_messages_expired
-        info: "IoT Hub C2D messages expiring on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_c2d_methods_failed
-        metric: azure_monitor.iot_hub.c2d_methods
-        info: "IoT Hub direct method failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_c2d_twin_read_failures
-        metric: azure_monitor.iot_hub.c2d_twin_reads
-        info: "IoT Hub backend twin read failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_c2d_twin_update_failures
-        metric: azure_monitor.iot_hub.c2d_twin_updates
-        info: "IoT Hub backend twin update failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_d2c_twin_read_failures
-        metric: azure_monitor.iot_hub.d2c_twin_reads
-        info: "IoT Hub device twin read failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_d2c_twin_update_failures
-        metric: azure_monitor.iot_hub.d2c_twin_updates
-        info: "IoT Hub device twin update failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_routing_dropped
-        metric: azure_monitor.iot_hub.routing_deliveries
-        info: "IoT Hub routing dropped messages on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_routing_orphaned
-        metric: azure_monitor.iot_hub.routing_deliveries
-        info: "IoT Hub routing orphaned messages on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_routing_invalid
-        metric: azure_monitor.iot_hub.routing_deliveries
-        info: "IoT Hub routing invalid messages on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_routing_latency
-        metric: azure_monitor.iot_hub.routing_latency
-        info: "IoT Hub routing latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_event_grid_latency
-        metric: azure_monitor.iot_hub.event_grid_latency
-        info: "IoT Hub Event Grid latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_jobs_failed
-        metric: azure_monitor.iot_hub.jobs_status
-        info: "IoT Hub job failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_twin_query_failures
-        metric: azure_monitor.iot_hub.twin_queries
-        info: "IoT Hub twin query failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_c2d_commands_abandoned
-        metric: azure_monitor.iot_hub.c2d_commands
-        info: "IoT Hub C2D commands abandoned on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_c2d_commands_rejected
-        metric: azure_monitor.iot_hub.c2d_commands
-        info: "IoT Hub C2D commands rejected on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
-      - name: am_iot_hub_routing_delivery_latency_preview
-        metric: azure_monitor.iot_hub.routing_delivery_latency_preview
-        info: "IoT Hub routing delivery latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf
     metrics:
       folding:
         title: Metrics
@@ -7632,111 +6790,6 @@ modules:
           - **Airflow IR** -- CPU and memory, DAG processing, task instances, scheduler activity, triggers, pool slots
           - **Factory** -- entity count, factory size (current/max allowed)
         method_description: *method_description
-    alerts:
-      - name: am_data_factory_pipeline_failed_runs
-        metric: azure_monitor.data_factory.pipeline_runs
-        info: "Data Factory pipeline failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_pipeline_cancelled_runs
-        metric: azure_monitor.data_factory.pipeline_runs
-        info: "Data Factory pipeline cancellations on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_activity_failed_runs
-        metric: azure_monitor.data_factory.activity_runs
-        info: "Data Factory activity failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_trigger_failed_runs
-        metric: azure_monitor.data_factory.trigger_runs
-        info: "Data Factory trigger failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_ssis_ir_start_failures
-        metric: azure_monitor.data_factory.ssis_ir_starts
-        info: "Data Factory SSIS IR start failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_ssis_ir_stop_stuck
-        metric: azure_monitor.data_factory.ssis_ir_stops
-        info: "Data Factory SSIS IR stuck stops on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_ssis_package_failures
-        metric: azure_monitor.data_factory.ssis_package_executions
-        info: "Data Factory SSIS package failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_ir_cpu
-        metric: azure_monitor.data_factory.ir_cpu
-        info: "Data Factory IR CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_ir_queue_length
-        metric: azure_monitor.data_factory.ir_queue
-        info: "Data Factory IR queue depth on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_ir_task_pickup_delay
-        metric: azure_monitor.data_factory.ir_task_pickup_delay
-        info: "Data Factory IR task pickup delay on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_size_utilization
-        metric: azure_monitor.data_factory.factory_size
-        info: "Data Factory size utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_entity_utilization
-        metric: azure_monitor.data_factory.entity_count
-        info: "Data Factory entity count on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_mvnet_ir_copy_utilization
-        metric: azure_monitor.data_factory.mvnet_ir_copy_capacity
-        info: "Data Factory MVNet IR copy utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_mvnet_ir_external_utilization
-        metric: azure_monitor.data_factory.mvnet_ir_external_capacity
-        info: "Data Factory MVNet IR external utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_mvnet_ir_pipeline_utilization
-        metric: azure_monitor.data_factory.mvnet_ir_pipeline_capacity
-        info: "Data Factory MVNet IR pipeline utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_airflow_ir_cpu
-        metric: azure_monitor.data_factory.airflow_ir_cpu
-        info: "Data Factory Airflow IR CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_airflow_ir_memory
-        metric: azure_monitor.data_factory.airflow_ir_memory
-        info: "Data Factory Airflow IR memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_airflow_ir_dag_errors
-        metric: azure_monitor.data_factory.airflow_ir_dag_errors
-        info: "Data Factory Airflow DAG errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_airflow_ir_operator_failures
-        metric: azure_monitor.data_factory.airflow_ir_operators
-        info: "Data Factory Airflow operator failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_airflow_ir_job_heartbeat_failures
-        metric: azure_monitor.data_factory.airflow_ir_jobs
-        info: "Data Factory Airflow job heartbeat failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_airflow_ir_pool_starving
-        metric: azure_monitor.data_factory.airflow_ir_pool_starving
-        info: "Data Factory Airflow pool starvation on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_airflow_ir_tasks_killed_externally
-        metric: azure_monitor.data_factory.airflow_ir_scheduler_tasks
-        info: "Data Factory Airflow tasks killed externally on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_airflow_ir_tasks_starving
-        metric: azure_monitor.data_factory.airflow_ir_scheduler_tasks
-        info: "Data Factory Airflow scheduler starving tasks on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_airflow_ir_task_instance_failures
-        metric: azure_monitor.data_factory.airflow_ir_task_instances
-        info: "Data Factory Airflow task failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_airflow_ir_trigger_issues
-        metric: azure_monitor.data_factory.airflow_ir_trigger_issues
-        info: "Data Factory Airflow trigger issues on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
-      - name: am_data_factory_airflow_ir_zombies
-        metric: azure_monitor.data_factory.airflow_ir_zombies
-        info: "Data Factory Airflow zombie tasks on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_factory.conf
     metrics:
       folding:
         title: Metrics
@@ -8129,23 +7182,6 @@ modules:
           - **Drops** -- dropped packets
           - **Availability** -- datapath availability percentage
         method_description: *method_description
-    alerts:
-      - name: am_nat_gateway_datapath_availability
-        metric: azure_monitor.nat_gateway.datapath_availability
-        info: "NAT Gateway availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_nat_gateway.conf
-      - name: am_nat_gateway_dropped_packets
-        metric: azure_monitor.nat_gateway.dropped_packets
-        info: "NAT Gateway packet drops on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_nat_gateway.conf
-      - name: am_nat_gateway_snat_connections
-        metric: azure_monitor.nat_gateway.snat_connections
-        info: "NAT Gateway SNAT connections on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_nat_gateway.conf
-      - name: am_nat_gateway_total_connections
-        metric: azure_monitor.nat_gateway.total_connections
-        info: "NAT Gateway total connections on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_nat_gateway.conf
     metrics:
       folding:
         title: Metrics
@@ -8240,23 +7276,6 @@ modules:
           - **Memory** -- memory usage (average/max)
           - **Network** -- network traffic (received/sent)
         method_description: *method_description
-    alerts:
-      - name: am_container_instances_cpu_usage
-        metric: azure_monitor.container_instances.cpu_usage
-        info: "Container CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_instances.conf
-      - name: am_container_instances_memory_usage
-        metric: azure_monitor.container_instances.memory_usage
-        info: "Container memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_instances.conf
-      - name: am_container_instances_network_rx
-        metric: azure_monitor.container_instances.network
-        info: "Container inbound traffic on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_instances.conf
-      - name: am_container_instances_network_tx
-        metric: azure_monitor.container_instances.network
-        info: "Container outbound traffic on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_instances.conf
     metrics:
       folding:
         title: Metrics
@@ -8337,15 +7356,6 @@ modules:
           - **Storage** -- storage used
           - **Tasks** -- task run duration, agent pool CPU time
         method_description: *method_description
-    alerts:
-      - name: am_container_registry_pull_failures
-        metric: azure_monitor.container_registry.pull_count
-        info: "ACR pull failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_registry.conf
-      - name: am_container_registry_push_failures
-        metric: azure_monitor.container_registry.push_count
-        info: "ACR push failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_container_registry.conf
     metrics:
       folding:
         title: Metrics
@@ -8442,63 +7452,6 @@ modules:
           - **Process** -- CPU utilization (process/processor), memory (available/private), I/O rate
           - **Traces** -- trace volume
         method_description: *method_description
-    alerts:
-      - name: am_appinsights_availability
-        metric: azure_monitor.application_insights.availability_percentage
-        info: "App Insights availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
-      - name: am_appinsights_availability_duration
-        metric: azure_monitor.application_insights.availability_duration
-        info: "App Insights availability test duration on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
-      - name: am_appinsights_failed_requests
-        metric: azure_monitor.application_insights.server_requests
-        info: "App Insights failed requests on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
-      - name: am_appinsights_response_time
-        metric: azure_monitor.application_insights.server_response_time
-        info: "App Insights server response time on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
-      - name: am_appinsights_failed_dependencies
-        metric: azure_monitor.application_insights.dependency_calls
-        info: "App Insights failed dependencies on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
-      - name: am_appinsights_dependency_duration
-        metric: azure_monitor.application_insights.dependency_duration
-        info: "App Insights dependency duration on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
-      - name: am_appinsights_exception_rate
-        metric: azure_monitor.application_insights.exception_rate
-        info: "App Insights exception rate on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
-      - name: am_appinsights_server_exceptions
-        metric: azure_monitor.application_insights.exceptions
-        info: "App Insights server exceptions on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
-      - name: am_appinsights_browser_page_load_time
-        metric: azure_monitor.application_insights.browser_page_load_time
-        info: "App Insights browser page load time on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
-      - name: am_appinsights_process_cpu
-        metric: azure_monitor.application_insights.cpu_utilization
-        info: "App Insights process CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
-      - name: am_appinsights_processor_cpu
-        metric: azure_monitor.application_insights.cpu_utilization
-        info: "App Insights processor CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
-      - name: am_appinsights_http_execution_time
-        metric: azure_monitor.application_insights.http_request_execution_time
-        info: "App Insights HTTP execution time on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
-      - name: am_appinsights_http_queue_length
-        metric: azure_monitor.application_insights.http_request_queue
-        info: "App Insights HTTP request queue on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
-      - name: am_appinsights_page_view_load_time
-        metric: azure_monitor.application_insights.page_view_load_time
-        info: "App Insights page view load time on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_application_insights.conf
     metrics:
       folding:
         title: Metrics
@@ -8694,31 +7647,6 @@ modules:
           - **QoS** -- QoS dropped bits (in/out)
           - **Routes** -- FastPath routes count
         method_description: *method_description
-    alerts:
-      - name: am_express_route_circuit_arp_availability
-        metric: azure_monitor.express_route_circuit.arp_availability
-        info: "ExpressRoute ARP availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_express_route_circuit.conf
-      - name: am_express_route_circuit_bgp_availability
-        metric: azure_monitor.express_route_circuit.bgp_availability
-        info: "ExpressRoute BGP availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_express_route_circuit.conf
-      - name: am_express_route_circuit_ingress_bandwidth_utilization
-        metric: azure_monitor.express_route_circuit.bandwidth_utilization
-        info: "ExpressRoute ingress bandwidth on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_express_route_circuit.conf
-      - name: am_express_route_circuit_egress_bandwidth_utilization
-        metric: azure_monitor.express_route_circuit.bandwidth_utilization
-        info: "ExpressRoute egress bandwidth on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_express_route_circuit.conf
-      - name: am_express_route_circuit_qos_drop_in
-        metric: azure_monitor.express_route_circuit.qos_dropped_bits
-        info: "ExpressRoute QoS ingress drops on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_express_route_circuit.conf
-      - name: am_express_route_circuit_qos_drop_out
-        metric: azure_monitor.express_route_circuit.qos_dropped_bits
-        info: "ExpressRoute QoS egress drops on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_express_route_circuit.conf
     metrics:
       folding:
         title: Metrics
@@ -8830,67 +7758,6 @@ modules:
           - **Network** -- network traffic (in/out), InfiniBand traffic
           - **AI agents** -- agent runs, messages, tokens, tool calls, events, indexed files
         method_description: *method_description
-    alerts:
-      - name: am_ml_quota_utilization
-        metric: azure_monitor.machine_learning.quota_utilization
-        info: "ML quota utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_unusable_cores
-        metric: azure_monitor.machine_learning.cluster_cores
-        info: "ML unusable cores on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_preempted_cores
-        metric: azure_monitor.machine_learning.cluster_cores
-        info: "ML preempted cores on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_unusable_nodes
-        metric: azure_monitor.machine_learning.cluster_nodes
-        info: "ML unusable nodes on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_cpu_utilization
-        metric: azure_monitor.machine_learning.cpu_utilization
-        info: "ML CPU utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_cpu_memory_utilization
-        metric: azure_monitor.machine_learning.cpu_memory_utilization
-        info: "ML CPU memory utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_gpu_utilization
-        metric: azure_monitor.machine_learning.gpu_utilization
-        info: "ML GPU utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_gpu_memory_utilization
-        metric: azure_monitor.machine_learning.gpu_memory_utilization
-        info: "ML GPU memory utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_disk_utilization
-        metric: azure_monitor.machine_learning.disk_usage
-        info: "ML disk utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_model_deploy_failures
-        metric: azure_monitor.machine_learning.model_deployments
-        info: "ML model deployment failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_model_register_failures
-        metric: azure_monitor.machine_learning.model_registrations
-        info: "ML model registration failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_failed_runs
-        metric: azure_monitor.machine_learning.run_completion
-        info: "ML failed runs on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_not_responding_runs
-        metric: azure_monitor.machine_learning.run_completion
-        info: "ML not-responding runs on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_run_errors
-        metric: azure_monitor.machine_learning.run_issues
-        info: "ML run errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
-      - name: am_ml_storage_api_failures
-        metric: azure_monitor.machine_learning.storage_api_calls
-        info: "ML storage API failure rate on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_machine_learning.conf
     metrics:
       folding:
         title: Metrics
@@ -9172,91 +8039,6 @@ modules:
           - **Events** -- events received/processed/dropped, blobs received/processed/dropped
           - **Advanced** -- follower latency, discovery latency, weak consistency latency, partitioning percentage
         method_description: *method_description
-    alerts:
-      - name: am_data_explorer_keep_alive
-        metric: azure_monitor.data_explorer.keep_alive
-        info: "Data Explorer keep alive on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_cpu
-        metric: azure_monitor.data_explorer.cpu_utilization
-        info: "Data Explorer CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_ingestion_utilization
-        metric: azure_monitor.data_explorer.utilization
-        info: "Data Explorer ingestion utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_cache_utilization
-        metric: azure_monitor.data_explorer.utilization
-        info: "Data Explorer cache utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_throttled_commands
-        metric: azure_monitor.data_explorer.throttled_commands
-        info: "Data Explorer throttled commands on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_query_duration
-        metric: azure_monitor.data_explorer.query_duration
-        info: "Data Explorer query duration on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_throttled_queries
-        metric: azure_monitor.data_explorer.throttled_queries
-        info: "Data Explorer throttled queries on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_ingestion_latency
-        metric: azure_monitor.data_explorer.ingestion_latency
-        info: "Data Explorer ingestion latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_events_dropped
-        metric: azure_monitor.data_explorer.events
-        info: "Data Explorer events dropped on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_blobs_dropped
-        metric: azure_monitor.data_explorer.blobs
-        info: "Data Explorer blobs dropped on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_ingestion_queue_length
-        metric: azure_monitor.data_explorer.ingestion_queue
-        info: "Data Explorer ingestion queue on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_queue_oldest_message
-        metric: azure_monitor.data_explorer.queue_oldest_message
-        info: "Data Explorer queue oldest message age on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_export_utilization
-        metric: azure_monitor.data_explorer.export_utilization
-        info: "Data Explorer export utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_continuous_export_pending
-        metric: azure_monitor.data_explorer.continuous_export_pending
-        info: "Data Explorer continuous export pending on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_continuous_export_lateness
-        metric: azure_monitor.data_explorer.continuous_export_lateness
-        info: "Data Explorer continuous export lateness on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_streaming_ingest_utilization
-        metric: azure_monitor.data_explorer.streaming_ingest_utilization
-        info: "Data Explorer streaming ingest utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_streaming_ingest_duration
-        metric: azure_monitor.data_explorer.streaming_ingest_duration
-        info: "Data Explorer streaming ingest duration on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_materialized_view_health
-        metric: azure_monitor.data_explorer.materialized_view_health
-        info: "Data Explorer materialized view health on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_materialized_view_age
-        metric: azure_monitor.data_explorer.materialized_view_age
-        info: "Data Explorer materialized view age on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_materialized_view_data_loss
-        metric: azure_monitor.data_explorer.materialized_view_data_loss
-        info: "Data Explorer materialized view data loss on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
-      - name: am_data_explorer_follower_latency
-        metric: azure_monitor.data_explorer.follower_latency
-        info: "Data Explorer follower latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_data_explorer.conf
     metrics:
       folding:
         title: Metrics
@@ -9591,47 +8373,6 @@ modules:
           - **Input** -- input data throughput, input sources received
           - **Functions** -- function events and requests (total/failed)
         method_description: *method_description
-    alerts:
-      - name: am_stream_analytics_su_utilization
-        metric: azure_monitor.stream_analytics.resource_utilization
-        info: "Stream Analytics SU utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_stream_analytics.conf
-      - name: am_stream_analytics_cpu_utilization
-        metric: azure_monitor.stream_analytics.resource_utilization
-        info: "Stream Analytics CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_stream_analytics.conf
-      - name: am_stream_analytics_watermark_delay
-        metric: azure_monitor.stream_analytics.watermark_delay
-        info: "Stream Analytics watermark delay on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_stream_analytics.conf
-      - name: am_stream_analytics_runtime_errors
-        metric: azure_monitor.stream_analytics.errors
-        info: "Stream Analytics runtime errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_stream_analytics.conf
-      - name: am_stream_analytics_data_conversion_errors
-        metric: azure_monitor.stream_analytics.errors
-        info: "Stream Analytics conversion errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_stream_analytics.conf
-      - name: am_stream_analytics_deserialization_errors
-        metric: azure_monitor.stream_analytics.errors
-        info: "Stream Analytics deserialization errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_stream_analytics.conf
-      - name: am_stream_analytics_out_of_order_events
-        metric: azure_monitor.stream_analytics.event_timing
-        info: "Stream Analytics out-of-order events on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_stream_analytics.conf
-      - name: am_stream_analytics_late_events
-        metric: azure_monitor.stream_analytics.event_timing
-        info: "Stream Analytics late events on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_stream_analytics.conf
-      - name: am_stream_analytics_backlogged_events
-        metric: azure_monitor.stream_analytics.backlogged_events
-        info: "Stream Analytics backlog on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_stream_analytics.conf
-      - name: am_stream_analytics_function_failures
-        metric: azure_monitor.stream_analytics.function_requests
-        info: "Stream Analytics ML function failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_stream_analytics.conf
     metrics:
       folding:
         title: Metrics
@@ -9760,39 +8501,6 @@ modules:
           - **Streaming I/O** -- input data throughput, input sources received
           - **Link** -- connection events, processed data volume, changed rows, processing latency, table events
         method_description: *method_description
-    alerts:
-      - name: am_synapse_streaming_resource_utilization
-        metric: azure_monitor.synapse.streaming_resource_utilization
-        info: "Synapse streaming SU utilization on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_synapse.conf
-      - name: am_synapse_streaming_runtime_errors
-        metric: azure_monitor.synapse.streaming_errors
-        info: "Synapse streaming runtime errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_synapse.conf
-      - name: am_synapse_streaming_data_errors
-        metric: azure_monitor.synapse.streaming_errors
-        info: "Synapse streaming data errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_synapse.conf
-      - name: am_synapse_streaming_watermark_delay
-        metric: azure_monitor.synapse.streaming_watermark_delay
-        info: "Synapse streaming watermark delay on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_synapse.conf
-      - name: am_synapse_streaming_late_events
-        metric: azure_monitor.synapse.streaming_event_timing
-        info: "Synapse streaming late events on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_synapse.conf
-      - name: am_synapse_streaming_out_of_order_events
-        metric: azure_monitor.synapse.streaming_event_timing
-        info: "Synapse streaming out-of-order events on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_synapse.conf
-      - name: am_synapse_streaming_backlogged_events
-        metric: azure_monitor.synapse.streaming_event_timing
-        info: "Synapse streaming backlogged events on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_synapse.conf
-      - name: am_synapse_link_processing_latency
-        metric: azure_monitor.synapse.link_processing_latency
-        info: "Synapse Link processing latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_synapse.conf
     metrics:
       folding:
         title: Metrics
@@ -9967,63 +8675,6 @@ modules:
           - **Export** -- exported data (bytes/s), exported records
           - **Legacy agent** -- CPU utilization (processor/privileged/user/idle), memory (available/used/free), disk (free space/utilization/I/O/queue/latency), network (traffic/packets/errors/throughput), swap, paging, system processes, uptime, events, heartbeats, users
         method_description: *method_description
-    alerts:
-      - name: am_log_analytics_query_availability
-        metric: azure_monitor.log_analytics.query_availability
-        info: "Log Analytics query availability on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
-      - name: am_log_analytics_ingestion_latency
-        metric: azure_monitor.log_analytics.ingestion_latency
-        info: "Log Analytics ingestion latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
-      - name: am_log_analytics_query_failure_rate
-        metric: azure_monitor.log_analytics.queries
-        info: "Log Analytics query failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
-      - name: am_log_analytics_export_failures
-        metric: azure_monitor.log_analytics.export_failures
-        info: "Log Analytics export failures on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
-      - name: am_log_analytics_legacy_cpu
-        metric: azure_monitor.log_analytics.legacy_cpu_utilization
-        info: "Legacy agent CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
-      - name: am_log_analytics_legacy_memory
-        metric: azure_monitor.log_analytics.legacy_memory_utilization
-        info: "Legacy agent memory on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
-      - name: am_log_analytics_legacy_swap
-        metric: azure_monitor.log_analytics.legacy_swap_utilization
-        info: "Legacy agent swap usage on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
-      - name: am_log_analytics_legacy_disk_space
-        metric: azure_monitor.log_analytics.legacy_disk_space_utilization
-        info: "Legacy agent disk space on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
-      - name: am_log_analytics_legacy_disk_inodes
-        metric: azure_monitor.log_analytics.legacy_disk_inodes
-        info: "Legacy agent inode usage on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
-      - name: am_log_analytics_legacy_disk_read_latency
-        metric: azure_monitor.log_analytics.legacy_disk_io_latency
-        info: "Legacy agent disk read latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
-      - name: am_log_analytics_legacy_disk_write_latency
-        metric: azure_monitor.log_analytics.legacy_disk_io_latency
-        info: "Legacy agent disk write latency on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
-      - name: am_log_analytics_legacy_disk_queue
-        metric: azure_monitor.log_analytics.legacy_disk_queue
-        info: "Legacy agent disk queue on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
-      - name: am_log_analytics_legacy_network_rx_errors
-        metric: azure_monitor.log_analytics.legacy_network_errors
-        info: "Legacy agent network RX errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
-      - name: am_log_analytics_legacy_network_tx_errors
-        metric: azure_monitor.log_analytics.legacy_network_errors
-        info: "Legacy agent network TX errors on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_log_analytics.conf
     metrics:
       folding:
         title: Metrics
@@ -10342,27 +8993,6 @@ modules:
           - **Routes** -- routes advertised to peer, routes learned from peer, route changes
           - **Scale** -- VMs in VNet
         method_description: *method_description
-    alerts:
-      - name: am_express_route_gateway_cpu
-        metric: azure_monitor.express_route_gateway.cpu_utilization
-        info: "ExpressRoute GW CPU on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_express_route_gateway.conf
-      - name: am_express_route_gateway_active_flows
-        metric: azure_monitor.express_route_gateway.active_flows
-        info: "ExpressRoute GW active flows on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_express_route_gateway.conf
-      - name: am_express_route_gateway_route_changes
-        metric: azure_monitor.express_route_gateway.route_changes
-        info: "ExpressRoute GW route churn on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_express_route_gateway.conf
-      - name: am_express_route_gateway_routes_advertised
-        metric: azure_monitor.express_route_gateway.routes_advertised
-        info: "ExpressRoute GW routes advertised on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_express_route_gateway.conf
-      - name: am_express_route_gateway_routes_learned
-        metric: azure_monitor.express_route_gateway.routes_learned
-        info: "ExpressRoute GW routes learned on ${label:resource_name}"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_express_route_gateway.conf
     metrics:
       folding:
         title: Metrics

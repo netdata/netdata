@@ -158,8 +158,7 @@ Netdata decodes **726 trap definitions** from Ekinops Sas across **62 MIBs** int
 
 ### Coverage by MIB
 
-<details>
-<summary>62 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>62 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

@@ -11,7 +11,7 @@ extern "C" {
 /********************************************************************
  *
  * File:          KolmogorovSmirnovDist.h
- * Environment:   ISO C99 or ANSI C89
+ * Environment:   ISO C99
  * Author:        Richard Simard
  * Organization:  DIRO, Université de Montréal
  * Date:          1 February 2012
@@ -73,16 +73,6 @@ double KScdf (int n, double x);
  */
 
 double KSfbar (int n, double x);
-
-
-/*
- * NOTE:
- * The ISO C99 function log1p of the standard math library does not exist in
- * ANSI C89. Here, it is programmed explicitly in KolmogorovSmirnovDist.c.
-
- * For ANSI C89 compilers, change the preprocessor condition to make it
- * available.
- */
 
 #ifdef __cplusplus
 }

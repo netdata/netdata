@@ -20,6 +20,10 @@
 
 #define STATUS_FILENAME "status-netdata.json"
 
+// Shutdown progress records (the step netdata is in), saved without fsync so a slow disk does not delay the shutdown.
+// They live in their own file, so a power loss that empties it cannot touch the synced record in STATUS_FILENAME.
+#define STATUS_PROGRESS_FILENAME "status-netdata-progress.json"
+
 ENUM_STR_MAP_DEFINE(DAEMON_STATUS) = {
     { DAEMON_STATUS_NONE, "none"},
     { DAEMON_STATUS_INITIALIZING, "initializing"},
@@ -347,8 +351,20 @@ static void dsf_json_agent(BUFFER *wb, DAEMON_STATUS_FILE *ds) {
         {
             buffer_json_member_add_time_t(wb, "init", ds->timings.init);
             buffer_json_member_add_time_t(wb, "exit", ds->timings.exit);
+
+            if(ds->v >= 30)
+                buffer_json_member_add_uint64(wb, "exit_ut", ds->timings.exit_ut);
         }
         buffer_json_object_close(wb);
+
+        if(ds->v >= 30) {
+            buffer_json_member_add_object(wb, "shutdown");
+            {
+                buffer_json_member_add_string(wb, "abandoned", ds->shutdown.abandoned);
+                buffer_json_member_add_string(wb, "sqlite_unsafe", ds->shutdown.sqlite_unsafe);
+            }
+            buffer_json_object_close(wb);
+        }
     }
     buffer_json_object_close(wb);
 }
@@ -618,6 +634,7 @@ static bool daemon_status_file_from_json(json_object *jobj, void *data, BUFFER *
     unsigned required_v26 = version >= 26 ? strict : JSONC_OPTIONAL;
     unsigned required_v27 = version >= 27 ? strict : JSONC_OPTIONAL;
     unsigned required_v29 = version >= 29 ? strict : JSONC_OPTIONAL;
+    unsigned required_v30 = version >= 30 ? strict : JSONC_OPTIONAL;
 
     // Parse timestamp
     JSONC_PARSE_TXT2RFC3339_USEC_OR_ERROR_AND_RETURN(jobj, path, "@timestamp", ds->timestamp_ut, error, required_v1);
@@ -656,6 +673,12 @@ static bool daemon_status_file_from_json(json_object *jobj, void *data, BUFFER *
         JSONC_PARSE_SUBOBJECT(jobj, path, timings_key, error, required_v1, {
             JSONC_PARSE_UINT64_OR_ERROR_AND_RETURN(jobj, path, "init", ds->timings.init, error, required_v1);
             JSONC_PARSE_UINT64_OR_ERROR_AND_RETURN(jobj, path, "exit", ds->timings.exit, error, required_v1);
+            JSONC_PARSE_UINT64_OR_ERROR_AND_RETURN(jobj, path, "exit_ut", ds->timings.exit_ut, error, required_v30);
+        });
+
+        JSONC_PARSE_SUBOBJECT(jobj, path, "shutdown", error, required_v30, {
+            JSONC_PARSE_TXT2CHAR_OR_ERROR_AND_RETURN(jobj, path, "abandoned", ds->shutdown.abandoned, error, required_v30);
+            JSONC_PARSE_TXT2CHAR_OR_ERROR_AND_RETURN(jobj, path, "sqlite_unsafe", ds->shutdown.sqlite_unsafe, error, required_v30);
         });
 
         if(version >= 4)
@@ -935,7 +958,7 @@ static void daemon_status_file_migrate_once(void) {
         session_status.reliability++;
     }
 
-#ifdef HAVE_LIBBACKTRACE
+#ifdef HAVE_STACKTRACE
     safecpy(session_status.stack_traces, stacktrace_backend());
 #endif
 
@@ -946,8 +969,17 @@ static void daemon_status_file_migrate_once(void) {
     daemon_status_file_session_status_writer_leave();
 }
 
-static void daemon_status_file_refresh(DAEMON_STATUS status) {
+// call with the session status writer held
+static void dsf_capture_sqlite_unsafe_reason(void) {
+    const char *reason = sqlite_teardown_unsafe_reason();
+    if(reason && !session_status.shutdown.sqlite_unsafe[0])
+        safecpy(session_status.shutdown.sqlite_unsafe, reason);
+}
+
+// returns true when this call starts the shutdown (the first EXITING refresh)
+static bool daemon_status_file_refresh(DAEMON_STATUS status) {
     usec_t now_ut = now_realtime_usec();
+    bool exit_started = false;
 
     daemon_status_file_session_status_writer_enter();
     dsf_acquire(session_status);
@@ -965,8 +997,10 @@ static void daemon_status_file_refresh(DAEMON_STATUS status) {
     if(!session_status.timings.init_started_ut)
         session_status.timings.init_started_ut = now_ut;
 
-    if(status == DAEMON_STATUS_EXITING && !session_status.timings.exit_started_ut)
+    if(status == DAEMON_STATUS_EXITING && !session_status.timings.exit_started_ut) {
         session_status.timings.exit_started_ut = now_ut;
+        exit_started = true;
+    }
 
     if(session_status.status == DAEMON_STATUS_INITIALIZING)
         session_status.timings.init = (time_t)((now_ut - session_status.timings.init_started_ut + USEC_PER_SEC/2) / USEC_PER_SEC);
@@ -1031,7 +1065,7 @@ static void daemon_status_file_refresh(DAEMON_STATUS status) {
     if(status != DAEMON_STATUS_NONE)
         session_status.status = status;
 
-    session_status.memory = os_system_memory(true);
+    session_status.memory = os_system_memory();
     session_status.var_cache = os_disk_space(netdata_configured_cache_dir);
     session_status.system_cpus = os_get_system_cpus();
     
@@ -1076,8 +1110,13 @@ static void daemon_status_file_refresh(DAEMON_STATUS status) {
         simple_pattern_free(sqlite_pattern);
     }
 
+    if(status == DAEMON_STATUS_EXITING || status == DAEMON_STATUS_EXITED)
+        dsf_capture_sqlite_unsafe_reason();
+
     dsf_release(session_status);
     daemon_status_file_session_status_writer_leave();
+
+    return exit_started;
 }
 
 // --------------------------------------------------------------------------------------------------------------------
@@ -1147,7 +1186,7 @@ static bool daemon_status_file_close_startup_save_gate(void) {
                                __ATOMIC_RELAXED) == DAEMON_STATUS_FILE_STARTUP_SAVE_SUCCEEDED;
 }
 
-static void daemon_status_file_save(BUFFER *wb, DAEMON_STATUS_FILE *ds, bool log) {
+static void daemon_status_file_save(BUFFER *wb, DAEMON_STATUS_FILE *ds, bool log, bool progress) {
     // IMPORTANT: NO LOCKS OR ALLOCATIONS HERE, THIS FUNCTION IS CALLED FROM SIGNAL HANDLERS
     // THIS FUNCTION MUST USE ONLY ASYNC-SIGNAL-SAFE OPERATIONS
 
@@ -1162,7 +1201,9 @@ static void daemon_status_file_save(BUFFER *wb, DAEMON_STATUS_FILE *ds, bool log
     daemon_status_file_to_json(wb, ds);
     buffer_json_finalize(wb);
 
-    if(status_file_io_save(STATUS_FILENAME, buffer_tostring(wb), buffer_strlen(wb), log))
+    if(progress)
+        status_file_io_save(STATUS_PROGRESS_FILENAME, buffer_tostring(wb), buffer_strlen(wb), log, false);
+    else if(status_file_io_save(STATUS_FILENAME, buffer_tostring(wb), buffer_strlen(wb), log, true))
         daemon_status_file_mark_startup_save_succeeded();
 }
 
@@ -1264,7 +1305,7 @@ static void post_status_file(struct post_status_file_thread_data *d) {
         nd_log(NDLS_DAEMON, NDLP_INFO, "Posted last status to agent-events successfully.");
         uint64_t hash = daemon_status_file_hash(d->status, d->msg, d->cause);
         dedup_keep_hash(&session_status, hash, false, DEDUP_RELOAD_FROM_DISK);
-        daemon_status_file_save(wb, &session_status, true);
+        daemon_status_file_save(wb, &session_status, true, false);
     }
     else
         nd_log(NDLS_DAEMON, NDLP_INFO, "Failed to post last status to agent-events.");
@@ -1296,7 +1337,7 @@ enum crash_report_t {
 };
 
 static enum crash_report_t check_crash_reports_config(void) {
-    bool default_enabled = analytics_check_enabled() ||
+    bool default_enabled = telemetry_enabled() ||
                            !UUIDiszero(session_status.node_id) || !UUIDiszero(last_session_status.node_id) ||
                            !UUIDiszero(session_status.claim_id) || !UUIDiszero(last_session_status.claim_id);
 
@@ -1315,11 +1356,34 @@ static enum crash_report_t check_crash_reports_config(void) {
     return rc;
 }
 
+// Does the shutdown progress record carry newer information than the status file?
+static bool status_file_progress_supersedes(const DAEMON_STATUS_FILE *status, const DAEMON_STATUS_FILE *progress) {
+    // Only a record of the same session refines the status file; anything else is stale or not ours.
+    if(UUIDiszero(progress->invocation) || !UUIDeq(status->invocation, progress->invocation))
+        return false;
+
+    // The status file got the first EXITING save before any progress save. It keeps precedence when it holds a
+    // terminal record: the final EXITED save, or a crash/fatal/timeout record (no progress save follows a fatal,
+    // and a deadly signal or a timeout may have reached a progress save too, without the crash details).
+    return status->status != DAEMON_STATUS_EXITED && !(status->exit_reason & EXIT_REASON_ABNORMAL);
+}
+
 void daemon_status_file_init(void) {
     static_save_buffer_init();
     mallocz_register_out_of_memory_cb(daemon_status_file_out_of_memory);
 
-    status_file_io_load(STATUS_FILENAME, status_file_load_and_parse, &last_session_status, true);
+    bool loaded = status_file_io_load(STATUS_FILENAME, status_file_load_and_parse, &last_session_status, true);
+
+    // The progress record only refines a loaded status file of the same session: deleting the status file (e.g. to
+    // reset the identity of a VM template) must not bring the previous session back. An unreadable one (empty after
+    // a power loss) is ignored.
+    DAEMON_STATUS_FILE *progress = callocz(1, sizeof(*progress));
+    if(loaded && status_file_io_load(STATUS_PROGRESS_FILENAME, status_file_load_and_parse, progress, false) &&
+        status_file_progress_supersedes(&last_session_status, progress))
+        last_session_status = *progress;
+    freez(progress);
+    status_file_io_remove(STATUS_PROGRESS_FILENAME);
+
     daemon_status_dedup_load(false);
 
     // fill missing information on older versions of the status file
@@ -1578,7 +1642,7 @@ void daemon_status_file_check_crash(void) {
         ) {
         daemon_status_file_startup_step("startup(crash reports prep)");
 
-        netdata_conf_ssl();
+        netdata_ssl_initialize_openssl();
 
         if(no_previous_status) {
             last_session_status = session_status;
@@ -1610,7 +1674,7 @@ static void daemon_status_file_save_twice_if_we_can_get_stack_trace(BUFFER *wb, 
     if(live_session_status)
         daemon_status_file_session_status_writer_enter();
 
-#ifdef HAVE_LIBBACKTRACE
+#ifdef HAVE_STACKTRACE
     if(stacktrace_available())
         set_stack_trace_message_if_empty(ds, STACK_TRACE_INFO_PREFIX "will now attempt to get stack trace - if you see this message, we couldn't get it.");
     else
@@ -1622,14 +1686,14 @@ static void daemon_status_file_save_twice_if_we_can_get_stack_trace(BUFFER *wb, 
         daemon_status_file_session_status_writer_leave();
 
     // save it without a stack trace to be sure we will have the event
-    daemon_status_file_save(wb, ds, false);
+    daemon_status_file_save(wb, ds, false, false);
 
     if(!stack_trace_is_empty(ds) && !force)
         return;
 
     buffer_flush(wb);
 
-#ifdef HAVE_LIBBACKTRACE
+#ifdef HAVE_STACKTRACE
     stacktrace_capture(wb);
 
     // Store the first netdata function from the stack trace if available
@@ -1654,7 +1718,7 @@ static void daemon_status_file_save_twice_if_we_can_get_stack_trace(BUFFER *wb, 
         if(live_session_status)
             daemon_status_file_session_status_writer_leave();
 
-        daemon_status_file_save(wb, ds, false);
+        daemon_status_file_save(wb, ds, false, false);
     }
     else if(live_session_status)
         daemon_status_file_session_status_writer_leave();
@@ -1666,7 +1730,7 @@ static void daemon_status_file_save_twice_if_we_can_get_stack_trace(BUFFER *wb, 
 // ng_log() hook for receiving fatal message information
 
 NEVER_INLINE
-void daemon_status_file_register_fatal(const char *filename, const char *function, const char *message, const char *errno_str, const char *stack_trace, long line) {
+void daemon_status_file_register_fatal(const char *filename, const char *function, const char *message, const char *errno_str, long line) {
     FUNCTION_RUN_ONCE();
 
     daemon_status_file_session_status_writer_enter();
@@ -1693,9 +1757,6 @@ void daemon_status_file_register_fatal(const char *filename, const char *functio
     if(errno_str && *errno_str)
         safecpy(session_status.fatal.errno_str, errno_str);
 
-    if(stack_trace && *stack_trace && stack_trace_is_empty(&session_status))
-        safecpy(session_status.fatal.stack_trace, stack_trace);
-
     if(!session_status.fatal.worker_job_id)
         session_status.fatal.worker_job_id = workers_get_last_job_id();
 
@@ -1715,7 +1776,6 @@ void daemon_status_file_register_fatal(const char *filename, const char *functio
     freez((void *)function);
     freez((void *)message);
     freez((void *)errno_str);
-    freez((void *)stack_trace);
 
 #ifdef ENABLE_SENTRY
     nd_sentry_add_fatal_message_as_breadcrumb();
@@ -1727,8 +1787,15 @@ void daemon_status_file_register_fatal(const char *filename, const char *functio
 void daemon_status_file_update_status(DAEMON_STATUS status) {
     int saved_errno = errno;
     CLEAN_BUFFER *wb = buffer_create(0, NULL);
-    daemon_status_file_refresh(status);
-    daemon_status_file_save(wb, &session_status, true);
+    bool exit_started = daemon_status_file_refresh(status);
+
+    // The first EXITING save records why we exit and goes to the status file, synced. The ones after it are progress
+    // saves, one before every shutdown step: they only need to survive a process kill (docker stop gives 10 s, then
+    // SIGKILL), which keeps what was written in the page cache. An fsync per step costs 150-400 ms on a slow disk,
+    // enough to push a shutdown past the kill, so they go unsynced to the progress file. The final EXITED save and
+    // the crash/timeout saves go to the status file, synced.
+    bool progress = status == DAEMON_STATUS_EXITING && !exit_started;
+    daemon_status_file_save(wb, &session_status, true, progress);
     errno = saved_errno;
 }
 
@@ -1820,7 +1887,7 @@ bool daemon_status_file_deadly_signal_received(EXIT_REASON reason, SIGNAL_CODE c
         }
     }
 
-#ifdef HAVE_LIBBACKTRACE
+#ifdef HAVE_STACKTRACE
 #if defined(OS_WINDOWS)
     // THE FOLLOWING CODE IS NOT ASYNC-SIGNAL-SAFE on MSYS2 due to internal locking in the runtime.
     // This can cause a deadlock when a signal is received while the lock is held.
@@ -1840,10 +1907,10 @@ bool daemon_status_file_deadly_signal_received(EXIT_REASON reason, SIGNAL_CODE c
         else
             set_stack_trace_message_if_empty(ds, STACK_TRACE_INFO_PREFIX "not safe to get a stack trace for this signal using this backend");
 
-        daemon_status_file_save(static_save_buffer, ds, false);
+        daemon_status_file_save(static_save_buffer, ds, false, false);
     }
 #endif // defined(OS_WINDOWS)
-#endif // HAVE_LIBBACKTRACE
+#endif // HAVE_STACKTRACE
 
     return duplicate;
 }
@@ -1882,12 +1949,13 @@ void daemon_status_file_shutdown_timeout(const char *step, BUFFER *trace) {
                   "shutdown timed out at step: %s", step);
 
     safecpy(session_status.fatal.function, "shutdown_timeout");
+    dsf_capture_sqlite_unsafe_reason();
     dsf_release(session_status);
     daemon_status_file_publish_fatal_snapshot(&session_status);
     daemon_status_file_session_status_writer_leave();
 
     static_save_buffer_init();
-    daemon_status_file_save(static_save_buffer, &session_status, false);
+    daemon_status_file_save(static_save_buffer, &session_status, false, false);
 
     // keep the spinlock locked, to prevent further steps updating the status
 }
@@ -1926,6 +1994,52 @@ bool daemon_status_file_has_last_crashed(DAEMON_STATUS_FILE *ds) {
 
 bool daemon_status_file_was_incomplete_shutdown(void) {
     return last_session_status.status == DAEMON_STATUS_EXITING;
+}
+
+// The shutdown watcher records how long a completed shutdown took, right before it saves DAEMON_STATUS_EXITED.
+// The next start imports it into the agent event log (see daemon_status_file_last_shutdown_duration_ut()).
+// Shutdown itself must not write it to SQLite: by then threads that shutdown gave up on may still hold db_meta,
+// and a write would wait for them until the shutdown watchdog aborts the agent.
+void daemon_status_file_set_shutdown_duration_ut(usec_t duration_ut) {
+    daemon_status_file_session_status_writer_enter();
+    session_status.timings.exit_ut = duration_ut;
+    daemon_status_file_session_status_writer_leave();
+}
+
+// A bounded shutdown wait gave up on still-running services (service_wait_exit()). Appended in step order, so the
+// status file says which threads were left behind when a later step stalls or the watchdog fires.
+void daemon_status_file_shutdown_gave_up(const char *services, const char *threads) {
+    daemon_status_file_session_status_writer_enter();
+    dsf_acquire(session_status);
+
+    // cap each give-up, so a long early one cannot crowd out the later ones; mark any cut with "..."
+    char entry[160];
+    if(!services) services = "";
+    if(!threads) threads = "";
+    snprintfz(entry, sizeof(entry), "[ %s] %s", services, threads);
+    if(strlen(services) + strlen(threads) + 4 >= sizeof(entry))
+        memcpy(&entry[sizeof(entry) - 4], "...", 4);
+
+    char *dst = session_status.shutdown.abandoned;
+    size_t size = sizeof(session_status.shutdown.abandoned);
+    size_t used = strlen(dst);
+    // appends keep the last 3 bytes free (used <= size - 4), so the "..." for a dropped give-up always fits
+    if(used + 2 + strlen(entry) < size - 3)
+        snprintfz(&dst[used], size - used, "%s%s", used ? "; " : "", entry);
+    else if(used < 3 || strcmp(&dst[used - 3], "...") != 0)
+        memcpy(&dst[used], "...", 4);
+
+    dsf_release(session_status);
+    daemon_status_file_session_status_writer_leave();
+}
+
+// Zero for a crash, a fatal, a watchdog abort (it never reaches the watcher's final save), or a file
+// written by an agent that did not record it.
+usec_t daemon_status_file_last_shutdown_duration_ut(void) {
+    if(last_session_status.status != DAEMON_STATUS_EXITED || daemon_status_file_has_last_crashed(&last_session_status))
+        return 0;
+
+    return last_session_status.timings.exit_ut;
 }
 
 // --------------------------------------------------------------------------------------------------------------------

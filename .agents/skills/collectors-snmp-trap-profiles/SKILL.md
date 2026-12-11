@@ -193,8 +193,9 @@ This skill holds only what the documents below lack. Point at them; do not resta
    written, comments and final newline included (format pinned by `TestStockProfileCatalogueRequiresValidSHA256`);
    lazy hydration verifies it (`TestStockProfileEpochBindsLazyHydrationToManifestContent`). Catalog tests load all
    shipped profiles and require the manifest and the files to agree in both directions
-   (`TestStockProfileCatalogueMatchesDefaultFiles`, `TestStockCatalogueReconcilesPhysicalInventory`,
-   `TestStockProfileDefaultFilesParse`): regenerating profiles without the catalogue fails tests.
+   (`TestStockProfileCatalogueMatchesDefaultFiles`, `TestStockCatalogueReconcilesPhysicalInventory`): regenerating
+   profiles without the catalogue fails tests. The catalogue test parses each physical file once and shares that
+   bundle across the parse and manifest checks; it MUST retain the independent line scanner and byte-digest checks.
 
 8. **PEN registry.** The default is the bundled snapshot (`defaultPENFilePath`; installed at
    `usr/lib/netdata/conf.d/go.d/snmp.profiles/metadata/iana-enterprise-numbers.txt`). With `--refresh-pen`, or when
@@ -259,9 +260,9 @@ per-severity counters); nothing pins the generator's or the loader's sets. A cha
    `internal/output/otlp`), and the `PRIORITY` mapping in `internal/output/journal` (`grep -rn` the slug across
    `snmp_traps/`).
 4. Health: `src/health/health.d/snmp_traps.conf` has severity-rate alert templates for `emerg`, `alert`, `crit`,
-   `err`, and `warning` (`notice`, `info`, `debug` deliberately do not alert), mirrored in the `alerts:` list of
-   `metadata.yaml`; a renamed or removed slug silently breaks them. `grep -rn` the slug across
-   `src/health/health.d/` too.
+   `err`, and `warning` (`notice`, `info`, `debug` deliberately do not alert); the integration page lists them through
+   the `snmp.trap.*` contexts `metadata.yaml` declares. A renamed or removed slug silently breaks them. `grep -rn` the
+   slug across `src/health/health.d/` too.
 5. Docs: `profile-format.md` category and severity tables, and every operator page that enumerates the sets
    (`grep -rln` the slug across `docs/npm/snmp-traps/`: today `README.md`, `trap-profiles.md`, `configuration.md`,
    `field-reference.md`, `metrics.md`, `alerts.md`, `usage-and-output.md`, `journal-and-querying.md`,

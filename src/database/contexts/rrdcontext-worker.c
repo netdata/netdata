@@ -146,6 +146,10 @@ static void rrdcontext_recalculate_retention_all_hosts(void) {
     // dropping the request.
     RRDHOST *host;
     dfe_start_reentrant(rrdhost_root_index, host) {
+        // a host still loading its contexts has a partial graph: processing it would delete what is not loaded yet
+        if(rrdhost_flag_check(host, RRDHOST_FLAG_PENDING_CONTEXT_LOAD))
+            continue;
+
         worker_is_busy(WORKER_JOB_RETENTION);
         rrdcontext_recalculate_host_retention(host, RRD_FLAG_UPDATE_REASON_DB_ROTATION, true);
     }
@@ -188,7 +192,8 @@ bool rrdmetric_update_retention(RRDMETRIC *rm) {
     }
     else {
         bool tier0_retention;
-        get_metric_retention_by_id(rm->ri->rc->rrdhost, rm->uuid, &min_first_time_t, &max_last_time_t, &tier0_retention);
+        get_metric_retention_by_id(rm->ri->rc->rrdhost, rrdmetric_uuid_id(rm),
+                                   &min_first_time_t, &max_last_time_t, &tier0_retention);
 
         if(tier0_retention)
             rrd_flag_clear(rm, RRD_FLAG_NO_TIER0_RETENTION);
@@ -248,7 +253,7 @@ static inline bool rrdinstance_should_be_deleted(RRDINSTANCE *ri) {
     if(likely(rrd_flag_check(ri, RRD_FLAGS_PREVENTING_DELETIONS)))
         return false;
 
-    if(likely(ri->rrdset))
+    if(likely(rrdinstance_rrdset_atomic_load(ri)))
         return false;
 
     if(unlikely(dictionary_referenced_items(ri->rrdmetrics) != 0))
@@ -285,18 +290,13 @@ bool rrdcontext_should_be_deleted(RRDCONTEXT *rc) {
 void rrdcontext_delete_from_sql_unsafe(RRDCONTEXT *rc) {
     // we need to refresh the string pointers in rc->hub
     // in case the context changed values
-    rc->hub.id = string2str(rc->id);
-    rc->hub.title = string2str(rc->title);
-    rc->hub.units = string2str(rc->units);
-    rc->hub.family = string2str(rc->family);
+    rrdcontext_hub_strings_update_unsafe(rc);
 
     if (rc->rrdhost->rrd_memory_mode != RRD_DB_MODE_DBENGINE)
         return;
 
-    // delete it from SQL
-    if(ctx_delete_context(&rc->rrdhost->host_id.uuid, &rc->hub) != 0)
-        netdata_log_error("RRDCONTEXT: failed to delete context '%s' version %"PRIu64" from SQL.",
-                          rc->hub.id, rc->hub.version);
+    // delete it from SQL (queued: the caller holds the context lock)
+    ctx_sql_queue_delete(&rc->rrdhost->host_id.uuid, &rc->hub);
 }
 
 void rrdcontext_garbage_collect_single_host(RRDHOST *host, bool worker_jobs) {
@@ -360,7 +360,7 @@ void rrdcontext_garbage_collect_single_host(RRDHOST *host, bool worker_jobs) {
 
                 if(unlikely(rrdcontext_should_be_deleted(rc))) {
                     if(worker_jobs) worker_is_busy(WORKER_JOB_CLEANUP_DELETE);
-                    rrdcontext_dequeue_from_post_processing(rc);
+                    rrdcontext_del_from_pp_queue(rc, false);
                     rrdcontext_delete_from_sql_unsafe(rc);
 
                     if(!dictionary_del(host->rrdctx.contexts, string2str(rc->id)))
@@ -387,6 +387,9 @@ void rrdcontext_garbage_collect_single_host(RRDHOST *host, bool worker_jobs) {
 static void rrdcontext_garbage_collect_for_all_hosts(void) {
     RRDHOST *host;
     dfe_start_reentrant(rrdhost_root_index, host) {
+        if(rrdhost_flag_check(host, RRDHOST_FLAG_PENDING_CONTEXT_LOAD))
+            continue;
+
         rrdcontext_garbage_collect_single_host(host, true);
     }
     dfe_done(host);
@@ -545,7 +548,7 @@ static bool rrdinstance_forcefully_clear_retention(RRDCONTEXT *rc, size_t count,
     size_t metrics_deleted = 0;
     RRDINSTANCE *ri;
     dfe_start_read(rc->rrdinstances, ri) {
-        if(!rrd_flag_check(ri, RRD_FLAG_NO_TIER0_RETENTION) || rrd_flag_is_collected(ri) || ri->rrdset)
+        if(!rrd_flag_check(ri, RRD_FLAG_NO_TIER0_RETENTION) || rrd_flag_is_collected(ri) || rrdinstance_rrdset_atomic_load(ri))
             continue;
 
         size_t metrics_cleared = 0;
@@ -562,20 +565,21 @@ static bool rrdinstance_forcefully_clear_retention(RRDCONTEXT *rc, size_t count,
             if(rm->last_time_s > to_s)
                 to_s = rm->last_time_s;
 
+            UUIDMAP_ID uuid_id = rrdmetric_uuid_id(rm);
             for (size_t tier = 0; tier < nd_profile.storage_tiers; tier++) {
                 STORAGE_ENGINE *eng = host->db[tier].eng;
-                eng->api.metric_retention_delete_by_id(host->db[tier].si, rm->uuid);
+                eng->api.metric_retention_delete_by_id(host->db[tier].si, uuid_id);
             }
 
             metrics_cleared++;
             metrics_deleted++;
             rrdmetric_update_retention(rm);
-            rrdmetric_trigger_updates(rm, __FUNCTION__ );
+            rrdmetric_trigger_updates(rm);
         }
         dfe_done(rm);
 
         if(metrics_cleared) {
-            rrdinstance_trigger_updates(ri, __FUNCTION__ );
+            rrdinstance_trigger_updates(ri);
             instances_deleted++;
 
             if(--count == 0)
@@ -671,10 +675,23 @@ bool rrdcontext_post_process_updates(RRDCONTEXT *rc, bool force, RRD_FLAGS reaso
                     if(unlikely(!currently_collected && rrd_flag_is_collected(ri) && ri->first_time_s))
                         currently_collected = true;
 
-                    internal_error(rc->units != ri->units,
-                                   "RRDCONTEXT: '%s' rrdinstance '%s' has different units, context '%s', instance '%s'",
-                                   string2str(rc->id), string2str(ri->id),
-                                   string2str(rc->units), string2str(ri->units));
+#ifdef NETDATA_INTERNAL_CHECKS
+                    {
+                        // both are replaced while we use them: compare our own references
+                        STRING *ri_units = rrdinstance_acquired_units_dup((RRDINSTANCE_ACQUIRED *)ri_dfe.item);
+                        rrdcontext_lock(rc);
+                        STRING *rc_units = string_dup(rc->units);
+                        rrdcontext_unlock(rc);
+
+                        internal_error(rc_units != ri_units,
+                                       "RRDCONTEXT: '%s' rrdinstance '%s' has different units, context '%s', instance '%s'",
+                                       string2str(rc->id), string2str(ri->id),
+                                       string2str(rc_units), string2str(ri_units));
+
+                        string_freez(rc_units);
+                        string_freez(ri_units);
+                    }
+#endif
 
                     instances_active++;
 
@@ -818,34 +835,14 @@ bool rrdcontext_post_process_updates(RRDCONTEXT *rc, bool force, RRD_FLAGS reaso
     return ret;
 }
 
-void rrdcontext_queue_for_post_processing(RRDCONTEXT *rc, const char *function __maybe_unused, RRD_FLAGS flags __maybe_unused) {
-#if 0
-    if(string_strcmp(rc->id, "system.cpu") == 0) {
-        CLEAN_BUFFER *wb = buffer_create(0, NULL);
-        buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
-        buffer_json_member_add_array(wb, "flags");
-        rrd_flags_to_buffer_json_array_items(rc->flags, wb);
-        buffer_json_array_close(wb);
-        buffer_json_member_add_array(wb, "reasons");
-        rrd_reasons_to_buffer_json_array_items(rc->flags, wb);
-        buffer_json_array_close(wb);
-        buffer_json_finalize(wb);
-        nd_log(NDLS_DAEMON, NDLP_EMERG, "%s() context '%s', triggered: %s",
-               function, string2str(rc->id), buffer_tostring(wb));
-    }
-#endif
-
-    rrdcontext_add_to_pp_queue(rc);
-}
-
 void rrdcontext_initial_processing_after_loading(RRDCONTEXT *rc) {
-    rrdcontext_dequeue_from_post_processing(rc);
+    rrdcontext_del_from_pp_queue(rc, false);
     rrdcontext_post_process_updates(rc, false, RRD_FLAG_NONE, false);
 }
 
 void rrdcontext_delete_after_loading(RRDHOST *host, RRDCONTEXT *rc) {
     rrdcontext_del_from_hub_queue(rc, false);
-    rrdcontext_dequeue_from_post_processing(rc);
+    rrdcontext_del_from_pp_queue(rc, false);
     dictionary_del(host->rrdctx.contexts, string2str(rc->id));
 }
 
@@ -864,10 +861,7 @@ void rrdcontext_message_send_unsafe(RRDCONTEXT *rc, bool snapshot __maybe_unused
 
     // save it, so that we know the last version we sent to hub
     rc->version = rc->hub.version = rrdcontext_get_next_version(rc);
-    rc->hub.id = string2str(rc->id);
-    rc->hub.title = string2str(rc->title);
-    rc->hub.units = string2str(rc->units);
-    rc->hub.family = string2str(rc->family);
+    rrdcontext_hub_strings_update_unsafe(rc);
     rc->hub.chart_type = rrdset_type_name(rc->chart_type);
     rc->hub.priority = rc->priority;
     rc->hub.first_time_s = rc->first_time_s;
@@ -904,9 +898,8 @@ void rrdcontext_message_send_unsafe(RRDCONTEXT *rc, bool snapshot __maybe_unused
     else {
         if (rc->rrdhost->rrd_memory_mode != RRD_DB_MODE_DBENGINE)
             return;
-        if (ctx_store_context(&rc->rrdhost->host_id.uuid, &rc->hub) != 0)
-            netdata_log_error(
-                "RRDCONTEXT: failed to save context '%s' version %" PRIu64 " to SQL.", rc->hub.id, rc->hub.version);
+        // queued: the caller holds the context lock
+        ctx_sql_queue_store(&rc->rrdhost->host_id.uuid, &rc->hub);
     }
 }
 

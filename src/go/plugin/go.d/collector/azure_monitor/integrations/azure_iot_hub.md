@@ -41,19 +41,22 @@ Monitor Azure IoT Hub with metrics covering:
 - **Data** -- device data usage
 
 
-It uses the [Azure Monitor Metrics batch API](https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/migrate-to-batch-api) to collect metrics, grouping requests by subscription, region, and time grain. Resources are discovered via [Azure Resource Graph](https://learn.microsoft.com/en-us/azure/governance/resource-graph/overview) queries at startup and refreshed periodically. Authentication is handled through [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) (service principal, managed identity, or default credentials).
+It uses the [Azure Monitor Metrics batch API](https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/migrate-to-batch-api) to collect metrics, grouping metrics by subscription, region, time grain, and aggregation. Resources are discovered via [Azure Resource Graph](https://learn.microsoft.com/en-us/azure/governance/resource-graph/overview) queries at startup and refreshed periodically. Authentication is handled through [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) (service principal, managed identity, or default credentials).
 
 
 This collector is supported on all platforms.
 
 This collector supports collecting metrics from multiple instances of this integration.
 
-The service principal or managed identity requires these Azure RBAC roles:
+The service principal or managed identity requires the following Azure RBAC access.
 
-| Role | Purpose | Scope |
+| Role or action | Purpose | Scope |
 |:-----|:--------|:------|
-| **Monitoring Reader** | Read Azure Monitor metrics | Subscription or resource group |
+| **Monitoring Reader** | Read Azure Monitor metrics through the batch API | Each queried subscription |
 | **Reader** | Query Azure Resource Graph for resource discovery | Subscription or resource group |
+| `Microsoft.Storage/storageAccounts/fileServices/shares/read` | List file shares and read their statistics when a file share profile is selected | Each selected storage account or a parent scope |
+
+The built-in Reader role includes the share read permission when its scope covers the selected storage accounts. See [Azure permissions for Storage](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/storage#microsoftstorage).
 
 
 ### Default Behavior
@@ -65,7 +68,7 @@ The collector has two discovery phases:
 **Bootstrap (first run)**
 
 - With the default `profiles.mode: auto`, the collector queries Azure Resource Graph within the configured `subscription_ids` to find candidate resources.
-- It matches discovered resource types against [built-in profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) and automatically enables the relevant ones.
+- It matches discovered resource types against [built-in profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) and enables those eligible for automatic selection. Profiles such as `storage_file_shares` require an explicit entry in `combined` or `exact` mode.
 - Discovery scope can be narrowed using `discovery.mode: filters` (resource groups, regions, tags) or replaced entirely with `discovery.mode: query` for a custom KQL query.
 - A single job can monitor multiple subscriptions.
 
@@ -81,22 +84,30 @@ The collector has two discovery phases:
 
 - **Minimum collection interval:** 60 seconds (enforced). Azure Monitor metrics granularity is typically 1 minute.
 - **Metrics reporting delay:** Azure Monitor metrics have a 1-3 minute reporting delay. The collector uses `query_offset` (default: 180s) as a minimum offset and automatically uses a larger effective offset for slower time-grain batches when needed.
-- **API throttling:** Azure Monitor applies per-subscription rate limits. The collector uses bounded concurrency and batching to stay within limits, but monitoring many resources in a single subscription may require tuning `limits.*` options.
+- For time grains longer than the collection interval, Netdata carries a value forward only when the last scheduled query returned a sample.
+- A 429 or 529 response from the regional Metrics API pauses requests for the affected resources and metrics. The collector honors the server’s retry interval and backs off when the response omits it. A scheduled query paused this way is sent again in the same poll when the pause ends early enough, at most once. That repeat is a metered query and is not one of the eight additional queries described under the cost notes.
+- Azure Resource Manager (ARM) reads for metric definitions and file shares share the job's subscription and tenant quota pauses. A Storage collection quota can pause share lists while individual share statistics remain eligible. When discovery omits an account's region, a matching Storage quota pause in any region of that subscription can delay the read. When a 429 response gives no quota scope, the job pauses only the affected operation and target. It uses a local backoff when the response gives no future retry time.
 
 
 #### Performance Impact
 
-The collector batches resources and metrics to minimize Azure API calls and uses bounded concurrency to avoid overwhelming the API.
+:::caution
+Azure meters platform metric queries through the Metrics data plane. The first 1 million API calls per subscription per month are free. Additional usage is billed per 1,000 API calls, and the number of metrics requested can affect the cost. Other jobs and applications share the allowance. See [Azure Monitor pricing](https://azure.microsoft.com/en-us/pricing/details/monitor/).
+:::
 
-**Default concurrency and batching limits:**
+**What drives usage.** Each profile queries each subscription and region separately. For each due time grain and aggregation, one request can cover up to 50 resources and 20 metric names by default. These scheduled queries account for normal Metrics API usage. Different resource capabilities can require more batches.
 
-| Setting | Default | Description |
-|:--------|:--------|:------------|
-| `limits.max_concurrency` | 4 | Maximum concurrent batch queries |
-| `limits.max_batch_resources` | 50 | Maximum resources per batch request |
-| `limits.max_metrics_per_query` | 20 | Maximum metrics per batch request |
+After a metric incompatibility, the collector can read resource-specific metric definitions from Azure Resource Manager (ARM) and send additional metered requests to the Metrics API. Each job can send up to eight additional Metrics queries per poll, including retries with compatible names, smaller batches, checks of names ARM omits, and later rechecks. The limit counts the requests the collector starts; the Azure SDK can repeat one after an authentication challenge or a redirect. These queries share the job's remaining time and concurrency limits. ARM reads use the management API. Outside that limit, the Azure SDK may retry a scheduled query after a transient failure, and the collector repeats a throttled scheduled query once per poll; each attempt is a metered query.
 
-For large deployments, consider splitting resources across multiple jobs. If you hit Azure API rate limits, reduce `max_concurrency`.
+When more batches need recovery than a poll can handle, work that had fewer chances to run gets priority in later eligible polls. If the Metrics API keeps rejecting a name and its definition stays unchanged, the default wait between rechecks increases from 5 to 10, 20, 40, and then 60 minutes. Resources whose definitions all omit the rejected name are rechecked together in one query. Resource batches that recovery split are combined again after the discovery refresh interval when Azure accepts them together; a rejected attempt counts as one of the eight additional queries and is retried with the same increasing wait. If refreshed definitions start listing the metric as supported, the collector can recheck it sooner within the same eight-query limit. A recheck can be later if Azure requests a longer wait, the time grain is slower, or the job reaches a collection limit.
+
+**Estimate before enabling.** Multiply the expected requests per poll by the number of polls in a month. Count each slower time grain only when it is due. For example, the stock Stream Analytics profile uses four aggregations every minute. Six regions in one subscription, each fitting in one resource batch, use 24 requests per minute. At continuous collection that is 1,036,800 scheduled requests in 30 days, before recovery or SDK retries.
+
+When `storage_file_shares` is selected, the collector reads share inventory and statistics from Azure Resource Manager. This profile adds no Azure Monitor Metrics queries. See [Azure File Shares](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_file_shares.md) for the refresh cadence and read limits.
+
+**Check actual usage.** To see billed usage, select the subscription in Azure Cost Management cost analysis and group Azure Monitor costs by meter. The collector's debug logs show Metrics batches, requested names and aggregations when you need to explain the volume. See [Azure Cost Management cost analysis](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/quick-acm-cost-analysis).
+
+**Reduce calls.** Narrow the selected profiles and discovered resources to remove batches. Increasing `update_every` also reduces calls. Each query covers one Azure time-grain bucket, so polling every two minutes skips alternate one-minute buckets and undercounts totals for those metrics. Keep `limits.max_batch_resources` and `limits.max_metrics_per_query` at their defaults for the largest batches. Lowering `limits.max_concurrency` spreads requests over time and can help with throttling.
 
 
 ## Setup
@@ -120,11 +131,11 @@ UI configuration requires paid Netdata Cloud plan.
 
 #### Create an Azure monitoring principal
 
-The collector requires a service principal or managed identity with two Azure RBAC roles:
+Give the service principal or managed identity **Reader** access for discovery. Jobs that collect Azure Monitor platform metrics also need **Monitoring Reader** access.
 
 | Role | Purpose |
 |:-----|:--------|
-| **Monitoring Reader** | Access Azure Monitor metrics for target resources |
+| **Monitoring Reader** | Read metrics through the batch API in each target subscription |
 | **Reader** | Query Azure Resource Graph for resource discovery |
 
 **Option A: Service principal**
@@ -170,6 +181,23 @@ The following options can be defined globally: `update_every`, `autodetection_re
 User profile files with the same basename as a [stock profile](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) override it.
 Custom profiles extend the collector's catalog -- they do not replace the discovery mechanism.
 
+**Explicit selection**
+
+Set `selection: explicit` in a profile file to require an entry in `combined` or `exact` job mode. With `selection: auto` or the key omitted, the profile is eligible for automatic selection by resource type.
+
+**Resource properties in profiles:**
+
+Besides Azure Monitor metrics, a profile can read [Azure Resource Graph](https://learn.microsoft.com/en-us/azure/governance/resource-graph/overview) properties of each resource during discovery:
+
+| Profile key | Purpose |
+|:------------|:--------|
+| `resource_labels` | Adds a label to every series of the resource. Each entry has `name`, `property` (a dot-separated path under `properties` whose segments contain only letters and digits, for example `properties.hardwareProfile.vmSize`), and optional `value: arm_name` to keep only the last segment of an ARM resource ID. |
+| `resource_states` | Exports one enum metric named `<profile>.<id>` from a property such as `properties.extended.instanceView.powerState.code`. Each `states` entry maps a `name` to an Azure `value`, matched case-insensitively. A chart dimension with `selector: <id>` and neither `name` nor `name_from_label` expands into one 0/1 dimension per state; the collector supplies the state label for any valid ID, including `phase` or `power`. Missing or unrecognized values produce no state observation. |
+
+In `discovery.mode: query`, the custom KQL must return each property as a column named `nd_` followed by the property path with dots replaced by underscores (for example `nd_properties_hardwareProfile_vmSize`). Missing columns leave the label empty and the state unreported.
+
+Resource-state charts refresh with discovery (every 300 seconds by default). They remain available when Azure Monitor metrics fail, provided the discovery snapshot is still valid. If a scheduled discovery refresh fails, state charts show gaps until discovery succeeds again; ordinary metrics continue using the last known resource inventory. Setting `discovery.refresh_every: 0` disables resource-state output as well as rediscovery.
+
 
 <details open><summary>Config options</summary>
 
@@ -182,13 +210,13 @@ Custom profiles extend the collector's catalog -- they do not replace the discov
 |  | subscription_ids | Azure subscription IDs to monitor. They scope resource discovery. |  | yes |
 |  | cloud | Azure cloud environment: `public`, `government`, or `china`. | public | no |
 |  | [query_offset](#option-collection-query-offset) | Minimum offset subtracted from metric query windows, in seconds. Increase it if metrics appear incomplete. | 180 | no |
-|  | timeout | Timeout for Azure Resource Graph and Azure Monitor API requests, in seconds. | 30 | no |
+|  | timeout | Request timeout for Azure Resource Graph, Azure Monitor and Resource Manager, in seconds. File share reads also share a per-poll budget of one quarter of the collection interval. | 30 | no |
 | **Authentication** | [auth.mode](#option-authentication-auth-mode) | How Netdata authenticates to Azure: `service_principal`, `managed_identity`, or `default`. |  | yes |
 |  | auth.mode_service_principal.tenant_id | Entra ID tenant ID. Required for `service_principal` mode. |  | no |
 |  | auth.mode_service_principal.client_id | Entra ID application (client) ID. Required for `service_principal` mode. |  | no |
 |  | auth.mode_service_principal.client_secret | Entra ID client secret. Required for `service_principal` mode. |  | no |
 |  | auth.mode_managed_identity.client_id | Client ID of a user-assigned managed identity. Leave empty for a system-assigned identity. |  | no |
-| **Discovery** | discovery.refresh_every | How often to refresh the discovered resources, in seconds. Zero disables rediscovery after startup. | 300 | no |
+| **Discovery** | discovery.refresh_every | How often to refresh resources and their states, in seconds. Zero disables rediscovery after startup and disables resource-state charts. | 300 | no |
 |  | [discovery.mode](#option-discovery-discovery-mode) | How resources are selected: `filters` (structured filters) or `query` (custom KQL). | filters | no |
 |  | discovery.mode_filters.resource_groups | Azure resource groups to include. Leave empty for all. | [] | no |
 |  | discovery.mode_filters.regions | Azure regions to include. Leave empty for all. | [] | no |
@@ -282,11 +310,13 @@ Controls how the collector decides which metric profiles to activate.
 
 | Mode | Behavior |
 |:-----|:---------|
-| `auto` | Discovers resource types in your subscriptions and enables matching [built-in profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) automatically. This is the default. |
-| `exact` | Uses only the profile entries listed under `profiles.mode_exact.entries`. No auto-discovery. |
+| `auto` | Discovers resource types in your subscriptions and enables matching profiles eligible for automatic selection. This is the default. |
+| `exact` | Discovers resources for the profiles listed under `profiles.mode_exact.entries`. |
 | `combined` | Merges auto-discovered profiles with the explicit entries listed under `profiles.mode_combined.entries`. |
 
 Each profile entry uses `name` as the canonical profile basename. The basename is the profile filename without the `.yaml` / `.yml` suffix and must be lowercase.
+
+Add `storage_file_shares` in `combined` mode to collect file share capacity alongside automatic profiles. List it alone in `exact` mode for share monitoring only.
 
 Filter layering:
 
@@ -578,6 +608,31 @@ jobs:
 ```
 </details>
 
+###### Azure file shares with automatic profiles
+
+Add the `storage_file_shares` profile to monitor file shares in storage accounts in `files-rg`. Automatically selected profiles continue to use the job's discovery scope.
+
+<details open><summary>Config</summary>
+
+```yaml
+jobs:
+  - name: azure-files
+    subscription_ids:
+      - "<subscription-id>"
+    profiles:
+      mode: combined
+      mode_combined:
+        entries:
+          - name: storage_file_shares
+            filters:
+              resource_groups:
+                - files-rg
+    auth:
+      mode: managed_identity
+
+```
+</details>
+
 ###### Custom Azure Resource Graph KQL
 
 Replace the built-in discovery filters with your own KQL query. Useful when you need joins, computed columns, or filtering logic that structured filters cannot express.
@@ -635,23 +690,23 @@ The following alerts are available:
 
 | Alert name  | On metric | Description |
 |:------------|:----------|:------------|
-| [ am_iot_hub_d2c_telemetry_throttle ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.d2c_telemetry_throttle | IoT Hub telemetry throttling on ${label:resource_name} |
-| [ am_iot_hub_c2d_messages_expired ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.c2d_messages_expired | IoT Hub C2D messages expiring on ${label:resource_name} |
-| [ am_iot_hub_c2d_methods_failed ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.c2d_methods | IoT Hub direct method failures on ${label:resource_name} |
-| [ am_iot_hub_c2d_twin_read_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.c2d_twin_reads | IoT Hub backend twin read failures on ${label:resource_name} |
-| [ am_iot_hub_c2d_twin_update_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.c2d_twin_updates | IoT Hub backend twin update failures on ${label:resource_name} |
-| [ am_iot_hub_d2c_twin_read_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.d2c_twin_reads | IoT Hub device twin read failures on ${label:resource_name} |
-| [ am_iot_hub_d2c_twin_update_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.d2c_twin_updates | IoT Hub device twin update failures on ${label:resource_name} |
-| [ am_iot_hub_routing_dropped ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.routing_deliveries | IoT Hub routing dropped messages on ${label:resource_name} |
-| [ am_iot_hub_routing_orphaned ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.routing_deliveries | IoT Hub routing orphaned messages on ${label:resource_name} |
-| [ am_iot_hub_routing_invalid ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.routing_deliveries | IoT Hub routing invalid messages on ${label:resource_name} |
-| [ am_iot_hub_routing_latency ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.routing_latency | IoT Hub routing latency on ${label:resource_name} |
-| [ am_iot_hub_event_grid_latency ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.event_grid_latency | IoT Hub Event Grid latency on ${label:resource_name} |
-| [ am_iot_hub_jobs_failed ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.jobs_status | IoT Hub job failures on ${label:resource_name} |
-| [ am_iot_hub_twin_query_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.twin_queries | IoT Hub twin query failures on ${label:resource_name} |
-| [ am_iot_hub_c2d_commands_abandoned ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.c2d_commands | IoT Hub C2D commands abandoned on ${label:resource_name} |
-| [ am_iot_hub_c2d_commands_rejected ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.c2d_commands | IoT Hub C2D commands rejected on ${label:resource_name} |
-| [ am_iot_hub_routing_delivery_latency_preview ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.routing_delivery_latency_preview | IoT Hub routing delivery latency on ${label:resource_name} |
+| [ am_iot_hub_d2c_telemetry_throttle ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.d2c_telemetry_throttle | Device-to-cloud telemetry throttling errors on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}). Throttling indicates the hub is exceeding its message rate limits |
+| [ am_iot_hub_c2d_messages_expired ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.c2d_messages_expired | Cloud-to-device messages expiring before delivery on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}). Expired messages indicate devices are not receiving commands in time |
+| [ am_iot_hub_c2d_methods_failed ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.c2d_methods | Failed cloud-to-device direct method invocations on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}) |
+| [ am_iot_hub_c2d_twin_read_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.c2d_twin_reads | Failed backend twin read operations on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}) |
+| [ am_iot_hub_c2d_twin_update_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.c2d_twin_updates | Failed backend twin update operations on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}) |
+| [ am_iot_hub_d2c_twin_read_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.d2c_twin_reads | Failed device-initiated twin read operations on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}) |
+| [ am_iot_hub_d2c_twin_update_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.d2c_twin_updates | Failed device-initiated twin update operations on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}) |
+| [ am_iot_hub_routing_dropped ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.routing_deliveries | Messages dropped by the routing engine on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}). Dropped messages indicate dead endpoints or misconfigured routes |
+| [ am_iot_hub_routing_orphaned ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.routing_deliveries | Orphaned messages with no matching routing rule on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}). Orphaned messages indicate missing or incomplete routing configuration |
+| [ am_iot_hub_routing_invalid ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.routing_deliveries | Invalid messages rejected by the routing engine on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}) |
+| [ am_iot_hub_routing_latency ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.routing_latency | Maximum message routing latency across all endpoints on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}) |
+| [ am_iot_hub_event_grid_latency ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.event_grid_latency | Average Event Grid delivery latency on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}) |
+| [ am_iot_hub_jobs_failed ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.jobs_status | Failed jobs on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}) |
+| [ am_iot_hub_twin_query_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.twin_queries | Failed twin queries on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}) |
+| [ am_iot_hub_c2d_commands_abandoned ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.c2d_commands | Cloud-to-device commands abandoned by devices on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}). Abandoned commands indicate devices are not properly handling received messages |
+| [ am_iot_hub_c2d_commands_rejected ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.c2d_commands | Cloud-to-device commands rejected by devices on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}). Rejected commands indicate devices are explicitly refusing messages |
+| [ am_iot_hub_routing_delivery_latency_preview ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_iot_hub.conf) | azure_monitor.iot_hub.routing_delivery_latency_preview | Average routing delivery latency (preview metric) on IoT Hub ${label:resource_name} in ${label:resource_group} (${label:region}) |
 
 
 
@@ -795,6 +850,47 @@ If your Netdata runs in a Docker container named "netdata" (replace if different
 docker logs netdata 2>&1 | grep azure_monitor
 ```
 
+### Known Errors
+
+#### Some Azure resources or charts are missing
+
+**Cause**
+
+Discovery may exclude a resource before it reaches an active profile. A matched resource may also have no usable metric values in the requested time window.
+
+
+**Fix**
+
+1. Find the `resource discovery` entry for the expected profile. It appears at startup and when its counts change. Debug mode also shows unchanged refreshes.
+   If the profile is absent, check the resource's Azure type against the [stock profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) and the installed files in `/usr/lib/netdata/conf.d/go.d/azure_monitor.profiles/default/`. With `profiles.mode: exact`, include the profile in `profiles.mode_exact.entries`. Restart the job if the type first appeared after automatic profile selection at startup.
+2. Compare `candidates` with `matched`. Candidates are resources of that type returned in the job's discovery scope. If candidates are missing, check the subscriptions, the collector identity's Resource Graph visibility, and the global filters or custom KQL. If fewer resources matched, check that profile's filters. Debug output gives sample resource names and UIDs and the first filter that excluded each example.
+3. For matched resources, look for `metrics batch` in debug output. Each batch reports resources with usable samples, returned resources with no usable values (`empty`), and requested resources with no matching response row (`missing`). A positive `unmatched_rows` count means Azure returned rows the collector could not associate with a requested resource. `metric_errors` counts errors on individual metrics, including errors in otherwise successful batches. Use the logged metric names, aggregation, and UTC time window to check the same request in Azure Monitor for a named example.
+
+
+#### `collection batch failed`
+
+**Cause**
+
+The request failed before the collector could read its metrics. The warning identifies the profile, subscription, region, time grain, resource count, and failure class. For an HTTP failure from the Metrics API, `class` includes the HTTP status and `azure_code` shows the service code when Azure provides one.
+
+
+**Fix**
+
+For an authorization error, verify the collector identity has Monitoring Reader access at subscription scope for the Azure Monitor batch API. For DNS or network errors, check access to the regional Metrics endpoint from the Agent host. Warnings repeat at most once per hour per profile and failure class. Debug mode shows each failed request. Jobs using secret references may show a redacted message.
+
+
+#### `metric definitions lookup failed`
+
+**Cause**
+
+Azure rejected a metric request and the collector could not read the affected resource's metric definitions. The collector can keep querying combinations that previously worked and test smaller batches for the affected resource within its recovery allowance. Some metrics may remain missing until the Metrics API accepts a later query.
+
+
+**Fix**
+
+For an authorization error, verify the collector identity has `Microsoft.Insights/metricDefinitions/read` on the resource. For network errors, check the Agent's connection to the Azure Resource Manager endpoint for the configured cloud.
+
+
 ### Other Problems
 
 #### No metrics are collected
@@ -811,19 +907,6 @@ Check the following:
   # non-systemd
   grep azure_monitor /var/log/netdata/collector.log
   ```
-
-
-#### Missing metrics for some resource types
-
-Profiles are matched by Azure resource type. If a resource type exists but metrics are missing:
-
-- **Check profile mode** -- Ensure `profiles.mode: auto` (default), or explicitly list the profile basename under `profiles.mode_exact.entries` or `profiles.mode_combined.entries`.
-- **Verify a [built-in profile](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) exists** -- List available profiles:
-  ```bash
-  ls /usr/lib/netdata/conf.d/go.d/azure_monitor.profiles/default/
-  ```
-- **Check resource activity** -- Some metrics only appear when the resource is actively processing data (e.g., IoT Hub telemetry metrics require devices to be sending messages).
-- **New resource types after startup** -- Runtime discovery does not activate new profiles. Restart the collector if new resource types were added after bootstrap.
 
 
 #### Charts have gaps or incomplete data

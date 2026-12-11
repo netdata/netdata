@@ -190,7 +190,7 @@ void nd_initialize_signals(bool chain_existing) {
     signals_block_all_except_deadly();
     
     // Set the signal handler name for stack trace filtering
-#ifdef HAVE_LIBBACKTRACE
+#ifdef HAVE_STACKTRACE
     stacktrace_set_signal_handler_function("nd_signal_handler");
 #endif
 
@@ -312,7 +312,7 @@ void nd_process_signals(void) {
 
     while (true) {
         bool save_again = false;
-        double free_mem = os_system_memory_available_percent(os_system_memory(false));
+        double free_mem = os_system_memory_available_percent(os_system_memory_cached(OS_SYSTEM_MEMORY_MAX_AGE_UT));
 
         save_again =
             threshold_trigger_smaller(&triggered1, 1.0, 1.0, free_mem) ||

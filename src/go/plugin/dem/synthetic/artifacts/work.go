@@ -9,18 +9,21 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/netdata/netdata/go/plugins/plugin/dem/internal/vnodeguid"
+	"github.com/netdata/netdata/go/plugins/plugin/dem/synthetic"
 )
 
-func (s *Store) Begin(runID string) (_ string, retErr error) {
+func (s *Store) Begin(runID, jobID, vnodeGUID string) (_ string, retErr error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return "", ErrClosed
 	}
-	if !runIDPattern.MatchString(runID) {
+	if !runIDPattern.MatchString(runID) || !synthetic.ValidJobID(jobID) || vnodeguid.Validate(vnodeGUID) != nil {
 		return "", ErrInvalidID
 	}
-	for _, prefix := range []string{"work", "staging", "runs", "drained"} {
+	for _, prefix := range []string{"work", "staging", "runs", "drained", "deleting"} {
 		_, err := s.root.Lstat(prefix + "/" + runID)
 		if err == nil {
 			return "", ErrExists
@@ -56,7 +59,10 @@ func (s *Store) Begin(runID string) (_ string, retErr error) {
 	if err := syncExternalDir("/tmp"); err != nil {
 		return "", err
 	}
-	s.active[runID] = true
+	s.active[runID] = captureOwner{
+		JobID:     jobID,
+		VnodeGUID: vnodeGUID,
+	}
 	return workAlias(runID), nil
 }
 

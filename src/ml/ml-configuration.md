@@ -1,6 +1,6 @@
 # ML Configuration
 
-You can use Netdata's [Machine Learning](/src/ml/README.md) capabilities to detect anomalies in your infrastructure metrics. This feature is enabled by default if your [Database mode](/src/database/README.md) is set to `db = dbengine`.
+You can use Netdata's [Machine Learning](/src/ml/README.md) capabilities to detect anomalies in every metric. This feature is enabled by default if your [Database mode](/src/database/README.md) is set to `db = dbengine`.
 
 ## Enabling or Disabling Machine Learning
 
@@ -15,19 +15,19 @@ To enable or disable Machine Learning capabilities on your node:
 
 ## Technical Implementation
 
-Netdata implements machine learning using the lightweight [dlib](https://github.com/davisking/dlib) C++ library. This implementation choice allows Netdata to:
+Netdata implements machine learning with a small k-means implementation built into the Agent, with no external ML library. This implementation choice allows Netdata to:
 
 ```mermaid
 flowchart TD
-    Dlib("dlib C++ Library<br/>Implementation")
+    KMeans("Built-in k-means<br/>Implementation")
     
     Efficiency("Run efficiently on<br/>any system without<br/>heavy dependencies")
     Resources("Minimize resource usage<br/>while maintaining<br/>high accuracy")
     Codebase("Operate within the<br/>constraints of agent's<br/>C/C++ codebase")
     
-    Dlib --> Efficiency
-    Dlib --> Resources
-    Dlib --> Codebase
+    KMeans --> Efficiency
+    KMeans --> Resources
+    KMeans --> Codebase
     
     %% Style definitions
     classDef alert fill:#ffeb3b,stroke:#000000,stroke-width:3px,color:#000000,font-size:14px
@@ -36,7 +36,7 @@ flowchart TD
     classDef database fill:#2196F3,stroke:#000000,stroke-width:3px,color:#000000,font-size:14px
 
     %% Apply styles
-    class Dlib alert
+    class KMeans alert
     class Efficiency,Resources,Codebase complete
 ```
 
@@ -93,6 +93,10 @@ When your system detects a potential anomaly:
 1. **The new data point is evaluated against all trained models** (up to 18 by default)
 2. **Each model independently determines if the data point is anomalous** based on its training period
 3. Only if **ALL** models agree that the data point is anomalous will Netdata set the anomaly bit to 1 (anomalous)
+
+A model trained on data with no usable spread (for example, a metric that sat on the same few values for its whole
+training window) cannot score a data point. It abstains, and the remaining models decide. If every model abstains, the
+data point is normal.
 
 ```mermaid
 flowchart TD
@@ -227,7 +231,7 @@ For resource-constrained systems, consider these adjustments:
 |                                   | `num samples to lag`                   | `0` - `5`        | How many past values are included in the feature vector. Default `5` helps detect patterns over time.                                    |
 | **Training Efficiency**           | `random sampling ratio`                | `0.2` - `1.0`    | Fraction of data used for training. Default `0.2` means 20% of available data is used, reducing system load while maintaining accuracy.  |
 |                                   | `maximum number of k-means iterations` | -                | Limits iterations during k-means clustering (leave at default in most cases).                                                            |
-| **Anomaly Detection Sensitivity** | `dimension anomaly score threshold`    | `0.01` - `5.00`  | Threshold for flagging an anomaly. Default `0.99` flags values in the top 1% of anomalies based on training data.                        |
+| **Anomaly Detection Sensitivity** | `dimension anomaly score threshold`    | `0.01` - `1.00`  | Deviation from the training minimum distance, as a fraction of the training range, that flags a sample. `1.00` is least sensitive.      |
 |                                   | `host anomaly rate threshold`          | `0.1` - `10.0`   | Percentage of dimensions that must be anomalous for host to be considered anomalous. Default `1.0` means more than 1% must be anomalous. |
 | **Anomaly Detection Grouping**    | `anomaly detection grouping method`    | -                | Method used to calculate node-level anomaly rate.                                                                                        |
 |                                   | `anomaly detection grouping duration`  | `1m` - `15m`     | Time window for calculating anomaly rates. Default `5m` calculates over a 5-minute rolling window.                                       |

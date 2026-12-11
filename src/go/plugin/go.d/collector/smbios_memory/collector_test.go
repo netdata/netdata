@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -61,6 +62,21 @@ func TestCollector_Check(t *testing.T) {
 			assert.Equal(t, os.IsNotExist(beforeErr), os.IsNotExist(afterErr))
 		})
 	}
+}
+
+func TestCollector_CheckFindsBaselineInDirectoryEndingInSpace(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state ")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, stateFileName), []byte("{}"), 0o600))
+
+	old := buildinfo.VarLibDir
+	buildinfo.VarLibDir = dir
+	t.Cleanup(func() { buildinfo.VarLibDir = old })
+
+	c := New()
+	c.readTable = func() (*inventory.Table, error) { return nil, os.ErrNotExist }
+	require.NoError(t, c.Init(t.Context()))
+	require.NoError(t, c.Check(t.Context()))
 }
 
 func TestCollector_Collect(t *testing.T) {

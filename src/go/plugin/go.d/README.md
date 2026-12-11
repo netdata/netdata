@@ -23,7 +23,7 @@ All capabilities are set automatically during Netdata installation using the [of
 |:--------------------|:---------------------------------------------------------------------------------------------------------:|
 | CAP_NET_RAW         |      [Ping](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/ping#readme)      |
 | CAP_NET_ADMIN       | [Wireguard](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/wireguard#readme) |
-| CAP_DAC_READ_SEARCH | [Filecheck](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/filecheck#readme) |
+| CAP_DAC_READ_SEARCH | [Filecheck](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/filecheck#readme), [IOPing](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/ioping#readme) |
 
 ## Available collectors
 
@@ -75,6 +75,7 @@ All capabilities are set automatically during Netdata installation using the [of
 | [httpcheck](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/httpcheck)                   |       Any HTTP Endpoint       |
 | [icecast](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/icecast)                       |            Icecast            |
 | [intelgpu](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/intelgpu)                     |     Intel integrated GPU      |
+| [ioping](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/ioping)                       |      Storage I/O latency      |
 | [ipfs](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/ipfs)                             |             IPFS              |
 | [isc_dhcpd](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/isc_dhcpd)                   |           ISC DHCP            |
 | [jetson](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/jetson)                         |         NVIDIA Jetson         |
@@ -89,6 +90,7 @@ All capabilities are set automatically during Netdata installation using the [of
 | [maxscale](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/maxscale)                     |           MaxScale            |
 | [megacli](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/megacli)                       |     MegaCli Hardware Raid     |
 | [memcached](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/memcached)                   |           Memcached           |
+| [meraki](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/meraki) | Cisco Meraki |
 | [mongoDB](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/mongodb)                       |            MongoDB            |
 | [monit](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/monit)                           |             Monit             |
 | [mysql](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/mysql)                           |             MySQL             |
@@ -199,7 +201,42 @@ modules:
 
 Then [restart netdata](/docs/netdata-agent/start-stop-restart.md) for the change to take effect.
 
+### Collection schedule
+
+Each job is scheduled once per `update_every` interval at a fixed point inside it, so jobs with the same interval do not
+all start at the same second. The point depends on the job name and interval, is counted from the plugin start, and lies
+within the first minute of longer intervals. A job that is ready when the plugin starts collects for the first time
+within its interval, or within one minute when the interval is longer. All Go plugins, including go.d, scripts.d and
+ibm.d, schedule their jobs this way.
+
+A scheduled collection is skipped while the previous one is still running, and a job that keeps failing retries less
+often: every five consecutive failures add 2.5 intervals to its wait, up to 10 extra minutes, until a collection
+succeeds.
+
+For HTTP endpoint checks, the first automatic request runs at the first scheduled collection. The DynCfg Test action
+runs an HTTP request on demand.
+
 ## Troubleshooting
+
+### HTTP response-size errors
+
+If a collector logs `HTTP response body exceeds the 64 MiB limit`, reading a response crossed its HTTP
+response-size limit. Gzip decompression does not bypass the limit. Depending on the collector, this can fail the
+collection or leave only the metrics from other successful requests. Some SDK integrations report a sanitized error
+instead of this exact message.
+
+- For **HTTPCheck**, use a dedicated health-check endpoint with a smaller response. A body-read failure reports
+  `bad_content` and a response length of zero, even without a `response_match` rule, and can trigger its existing alerts.
+- For **Prometheus endpoints**, reduce the metrics exposed by the exporter or target. Collector-side selectors,
+  relabeling and series limits do not shrink the downloaded response.
+- For **other API collectors**, reduce the data returned by the target using its supported API controls, while
+  preserving the response format the collector needs. If the API cannot return a smaller response, contact Netdata
+  support with the collector name and failing API operation.
+
+There is no option to raise this limit; increasing `timeout` does not change it. The limit applies while reading
+HTTP responses, so a parser that finishes early may accept a response without reading all of its trailing content.
+Some collectors have stricter limits. PAN-OS and independently managed cloud, vSphere and Kubernetes SDK clients
+are outside this shared limit; local-file and FastCGI inputs are also outside it.
 
 ### Plugin CLI
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	azcloud "github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
@@ -21,6 +22,7 @@ type initResult struct {
 	profileCatalog         azureprofiles.Catalog
 	resourceGraph          resourceGraphClient
 	queryExecutor          *queryExecutor
+	management             *managementClient
 	supportedResourceTypes map[string]struct{}
 }
 
@@ -30,58 +32,21 @@ type initProfileSelection struct {
 	Entries   map[string]ProfileEntryConfig
 }
 
-func (c *Collector) initInstruments(runtime *collectorRuntime) error {
-	if runtime == nil {
-		return errors.New("nil collector runtime")
-	}
-
-	var labelKeys = []string{"resource_uid", "subscription_id", "resource_name", "resource_group", "region", "resource_type", "profile"}
-
-	vec := c.store.Write().SnapshotMeter("").Vec(labelKeys...)
-	if runtime.Instruments == nil {
-		runtime.Instruments = make(map[string]*instrumentRuntime)
-	}
-
-	for _, p := range runtime.Profiles {
-		for _, m := range p.Metrics {
-			for _, series := range m.Series {
-				name := series.Instrument
-				if _, ok := runtime.Instruments[name]; ok {
-					continue
-				}
-				inst := &instrumentRuntime{Kind: series.Kind}
-				if series.Kind == azureprofiles.SeriesKindCounter {
-					inst.Counter = vec.Counter(name)
-				} else {
-					inst.Gauge = vec.Gauge(name)
-				}
-				runtime.Instruments[name] = inst
-			}
-		}
-	}
-
-	return nil
-}
-
 func (c *Collector) prepareInitResult() (*initResult, error) {
 	cfg, catalog, err := c.prepareInitConfig()
 	if err != nil {
 		return nil, err
 	}
 
-	resourceGraph, queryExecutor, err := c.prepareInitClients(cfg)
-	if err != nil {
-		return nil, err
-	}
-
-	supportedResourceTypes := catalogResourceTypeSet(catalog)
-	return &initResult{
+	result := &initResult{
 		config:                 cfg,
 		profileCatalog:         catalog,
-		resourceGraph:          resourceGraph,
-		queryExecutor:          queryExecutor,
-		supportedResourceTypes: supportedResourceTypes,
-	}, nil
+		supportedResourceTypes: catalogResourceTypeSet(catalog),
+	}
+	if err := c.prepareInitClients(result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (c *Collector) ensureBootstrapped(ctx context.Context) error {
@@ -95,9 +60,13 @@ func (c *Collector) ensureBootstrapped(ctx context.Context) error {
 		return errors.New("collector profile catalog is not initialized")
 	}
 
-	fetched, err := fetchInitDiscovery(ctx, c.Config, c.profileCatalog, c.resourceGraph, c.supportedResourceTypes)
+	scope, err := initialDiscoveryScope(c.Config, c.profileCatalog)
 	if err != nil {
 		return err
+	}
+	fetched, err := c.fetchDiscovery(ctx, scope)
+	if err != nil {
+		return fmt.Errorf("discover candidate resources: %w", err)
 	}
 	if len(fetched.UnsupportedTypes) > 0 {
 		c.Warningf("ignoring unsupported discovered resource types: %v", fetched.UnsupportedTypes)
@@ -111,25 +80,22 @@ func (c *Collector) ensureBootstrapped(ctx context.Context) error {
 		c.Infof("auto-discovery resolved profiles: %v", selection.AutoNames)
 	}
 
-	// TODO(azure_monitor): Insert bootstrap-only metric-definition validation here.
-	// Resolve selected profiles, fetch one representative resource per
-	// (subscription_id, resource_type, metric_namespace), fail open per key on
-	// lookup errors, and prune unsupported metrics/aggregations/time grains
-	// before final runtime build. Because runtime is currently global per job,
-	// multi-subscription capability differences need an explicit merge rule first.
-	runtime, err := buildCollectorRuntimeFromConfig(selection.Names, selection.Entries, c.profileCatalog, c.Config.workloadResourceTagKey())
+	runtime, err := buildCollectorRuntimeFromConfig(selection.Names, selection.Entries, c.profileCatalog, c.Config)
 	if err != nil {
 		return fmt.Errorf("build collector runtime: %w", err)
 	}
-	if err := c.initInstruments(runtime); err != nil {
-		return err
+	for _, profile := range runtime.Profiles {
+		if c.Discovery.RefreshEvery == 0 && len(profile.ResourceStates) > 0 {
+			c.Warningf("profile %q resource states are disabled because discovery.refresh_every is zero", profile.Name)
+		}
 	}
 	now := c.now()
 
 	c.runtime = runtime
-	c.observations = newObservationState(runtime.Instruments)
-	c.discovery = buildDiscoveryState(fetched.Resources, runtime, now, c.Discovery.RefreshEvery, 1, fetched)
-	c.warnDiscoveryScopeFallbacks(c.discovery, runtime)
+	c.observations = newObservationState(runtime, c.store.Write().SnapshotMeter(""))
+	c.fileShares = newFileShareCollection(runtime.Profiles)
+	c.applyDiscovery(fetched, now)
+	c.reconcileObservations()
 
 	return nil
 }
@@ -158,71 +124,53 @@ func (c *Collector) prepareInitConfig() (Config, azureprofiles.Catalog, error) {
 	return cfg, catalog, nil
 }
 
-func (c *Collector) prepareInitClients(cfg Config) (resourceGraphClient, *queryExecutor, error) {
+func (c *Collector) prepareInitClients(result *initResult) error {
+	cfg := result.config
 	cloudCfg, err := cloudConfigFromName(cfg.Cloud)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 
 	credential, err := createCredential(cfg.Auth, cloudCfg)
 	if err != nil {
-		return nil, nil, fmt.Errorf("create azure credential: %w", err)
+		return fmt.Errorf("create azure credential: %w", err)
 	}
 
 	subscriptionID := cfg.primarySubscriptionID()
 	resourceGraph, err := c.newResourceGraph(subscriptionID, credential, cloudCfg)
 	if err != nil {
-		return nil, nil, fmt.Errorf("create resource graph client: %w", err)
+		return fmt.Errorf("create resource graph client: %w", err)
 	}
 
-	return resourceGraph, newQueryExecutor(cfg.Limits.MaxConcurrency, cfg.Timeout.Duration(), credential, cloudCfg, c.newMetricsClient), nil
+	management, err := newManagementClient(credential, azcore.ClientOptions{Cloud: cloudCfg})
+	if err != nil {
+		return fmt.Errorf("create Azure management client: %w", err)
+	}
+	management.now = func() time.Time { return c.now() }
+	executor := newQueryExecutor(cfg.Limits.MaxConcurrency, cfg.Timeout.Duration(), credential, cloudCfg, c.newMetricsClient)
+	executor.lookupDefinitions = management.listMetricDefinitions
+	result.resourceGraph, result.queryExecutor = resourceGraph, executor
+	result.management = management
+	return nil
 }
 
-func fetchInitDiscovery(ctx context.Context, cfg Config, catalog azureprofiles.Catalog, resourceGraph resourceGraphClient, supportedResourceTypes map[string]struct{}) (discoveryFetchResult, error) {
-	if stringsLowerTrim(cfg.Discovery.Mode) == discoveryModeQuery {
-		fetched, err := discoverResourcesFromQuery(
-			ctx,
-			cfg.subscriptionIDs(),
-			cfg.Timeout.Duration(),
-			resourceGraph,
-			cfg.Discovery.ModeQuery.KQL,
-			supportedResourceTypes,
-		)
-		if err != nil {
-			return discoveryFetchResult{}, fmt.Errorf("discover candidate resources: %w", err)
-		}
-		return fetched, nil
-	}
-
-	discoveryTypes, err := initDiscoveryResourceTypes(cfg, catalog)
-	if err != nil {
-		return discoveryFetchResult{}, fmt.Errorf("prepare discovery scope: %w", err)
-	}
-
-	resources, byType, err := discoverResources(
-		ctx,
-		cfg.subscriptionIDs(),
-		cfg.Timeout.Duration(),
-		resourceGraph,
-		discoveryTypes,
-		cfg.Discovery.ModeFilters,
-	)
-	if err != nil {
-		return discoveryFetchResult{}, fmt.Errorf("discover candidate resources: %w", err)
-	}
-
-	return discoveryFetchResult{Resources: resources, ByType: byType}, nil
-}
-
-func initDiscoveryResourceTypes(cfg Config, catalog azureprofiles.Catalog) ([]string, error) {
+func initialDiscoveryScope(cfg Config, catalog azureprofiles.Catalog) (azureprofiles.DiscoveryScope, error) {
+	var names []string
 	switch stringsLowerTrim(cfg.Profiles.Mode) {
-	case profilesModeAuto, profilesModeCombined:
-		return catalog.ResourceTypes(), nil
+	case profilesModeAuto:
+		names = catalog.AutoProfileNames()
+	case profilesModeCombined:
+		names = mergeProfileNames(entryNames(modeEntries(cfg.Profiles.ModeCombined)), catalog.AutoProfileNames())
 	case profilesModeExact:
-		return catalog.ResourceTypesForProfileBaseNames(entryNames(modeEntries(cfg.Profiles.ModeExact)))
+		names = entryNames(modeEntries(cfg.Profiles.ModeExact))
 	default:
-		return nil, fmt.Errorf("unsupported profiles.mode %q", cfg.Profiles.Mode)
+		return azureprofiles.DiscoveryScope{}, fmt.Errorf("unsupported profiles.mode %q", cfg.Profiles.Mode)
 	}
+	profiles, err := catalog.Resolve(names)
+	if err != nil {
+		return azureprofiles.DiscoveryScope{}, fmt.Errorf("prepare discovery scope: %w", err)
+	}
+	return azureprofiles.DiscoveryScopeFor(profiles), nil
 }
 
 func resolveInitProfiles(cfg Config, catalog azureprofiles.Catalog, byType map[string][]resourceInfo) (initProfileSelection, error) {

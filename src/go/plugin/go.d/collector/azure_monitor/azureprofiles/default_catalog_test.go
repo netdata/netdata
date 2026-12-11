@@ -69,9 +69,47 @@ func TestLoadFromDefaultDirs_StockProfilesUseSelectorShorthand(t *testing.T) {
 				continue
 			}
 
-			assert.NotContainsf(t, selector, ".", "stock profile %q should use selector shorthand, found %q", name, selector)
+			assert.Falsef(t, strings.HasPrefix(selector, strings.TrimSuffix(name, ext)+"."), "stock profile %q should use selector shorthand, found %q", name, selector)
 		}
 	}
+}
+
+func TestLoadFromDefaultDirs_StockProfilesPromoteDocumentedResourceLabels(t *testing.T) {
+	catalog, err := LoadFromDefaultDirs()
+	require.NoError(t, err)
+
+	documented := []string{"resource_name", "resource_group", "region", "resource_type", "profile", "subscription_id"}
+	for _, entry := range catalog.Sorted() {
+		defaults := entry.Profile.Template.ChartDefaults
+		require.NotNilf(t, defaults, "stock profile %q has no chart_defaults", entry.Name)
+		for _, label := range documented {
+			assert.Containsf(t, defaults.LabelPromoted, label, "stock profile %q does not promote %q", entry.Name, label)
+		}
+	}
+}
+
+func TestLoadFromDefaultDirs_StockFileSharesRequireExplicitSelection(t *testing.T) {
+	catalog, err := LoadFromDefaultDirs()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"storage_accounts"}, catalog.ProfilesForResourceTypes(map[string]struct{}{
+		"microsoft.storage/storageaccounts": {},
+	}))
+	profile, ok := catalog.Get("storage_file_shares")
+	require.True(t, ok)
+	assert.Equal(t, "explicit", profile.Selection)
+	assert.Equal(t, "azure_file_shares", profile.Reader)
+	assert.Empty(t, profile.Metrics)
+	assert.Equal(t, []string{"resource_uid", "file_share"}, profile.Template.ChartDefaults.Instances.ByLabels)
+	assert.Equal(t, "storage_file_shares", profile.Template.ContextNamespace)
+	require.Len(t, profile.Template.Charts, 1)
+	capacity := profile.Template.Charts[0]
+	assert.Equal(t, "capacity", capacity.Context)
+	assert.Equal(t, "Azure File Share Capacity", capacity.Title)
+	assert.Equal(t, "bytes", capacity.Units)
+	require.Len(t, capacity.Dimensions, 3)
+	assert.Equal(t, "used", capacity.Dimensions[0].Name)
+	assert.Equal(t, "free", capacity.Dimensions[1].Name)
+	assert.Equal(t, "quota", capacity.Dimensions[2].Name)
 }
 
 // Catalog caching (load-once, retry-after-failure, disabled-under-test) is now

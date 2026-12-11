@@ -50,7 +50,6 @@
 #cmakedefine HAVE_CAPABILITY
 #cmakedefine HAVE_PROTOBUF
 #cmakedefine HAVE_MONGOC
-#cmakedefine HAVE_LIBDATACHANNEL
 
 // checked symbols
 
@@ -68,6 +67,9 @@
 #cmakedefine HAVE_NICE
 #cmakedefine HAVE_GETPRIORITY
 #cmakedefine HAVE_SETENV
+#cmakedefine HAVE_SECURE_GETENV
+#cmakedefine HAVE_GETAUXVAL
+#cmakedefine HAVE_ISSETUGID
 #cmakedefine HAVE_DLSYM
 
 #cmakedefine HAVE_LIBICONV
@@ -87,6 +89,7 @@
 #cmakedefine HAVE_TM_GMTOFF
 
 #cmakedefine HAVE_LIBBACKTRACE
+#cmakedefine HAVE_STACKTRACE
 #cmakedefine HAVE_LIBUNWIND
 #cmakedefine HAVE_BACKTRACE
 #cmakedefine HAVE_CLOSE_RANGE
@@ -129,6 +132,7 @@
 #cmakedefine ENABLE_ML
 #cmakedefine ENABLE_DBENGINE
 #cmakedefine ENABLE_PROMQL
+#cmakedefine ENABLE_UNITTESTS
 #cmakedefine ENABLE_LZ4
 #cmakedefine ENABLE_ZSTD
 #cmakedefine ENABLE_BROTLI
@@ -148,6 +152,7 @@
 #cmakedefine ENABLE_PLUGIN_CGROUP_NETWORK
 #cmakedefine ENABLE_CGROUPS_LOOKUP_SERVER
 #cmakedefine ENABLE_PLUGIN_EBPF
+#cmakedefine ENABLE_PLUGIN_EBPF_DEV
 #cmakedefine ENABLE_PLUGIN_SYSTEMD_JOURNAL
 #cmakedefine ENABLE_PLUGIN_NETWORK_VIEWER
 
@@ -163,6 +168,7 @@
 #cmakedefine ENABLE_BUNDLED_JSONC
 #cmakedefine ENABLE_BUNDLED_YAML
 #cmakedefine ENABLE_BUNDLED_PROTOBUF
+#cmakedefine ENABLE_BUNDLED_SQLITE
 
 // directory paths
 
@@ -181,6 +187,7 @@
 
 #cmakedefine CONFIGURE_COMMAND "@CONFIGURE_COMMAND@"
 
+#cmakedefine RECORD_BUILD_ENVIRONMENT
 #cmakedefine BUILD_INFO_CMAKE_CACHE_ARCHIVE_NAME "@BUILD_INFO_CMAKE_CACHE_ARCHIVE_NAME@"
 #cmakedefine BUILD_INFO_CMAKE_CACHE_ARCHIVE_PATH "@BUILD_INFO_CMAKE_CACHE_ARCHIVE_PATH@"
 
@@ -193,8 +200,6 @@
 #define NETDATA_VERSION_DESCR "@NETDATA_VERSION_DESCR@"
 
 #define NETDATA_VERSION "@NETDATA_VERSION_STRING@"
-
-#define ENABLE_JSONC 1
 
 #cmakedefine HAVE_LIBYAML
 #cmakedefine HAVE_LIBMNL

@@ -395,6 +395,7 @@ prepare_cmake_options() {
   enable_feature PLUGIN_LOCAL_LISTENERS "${IS_LINUX}"
   enable_feature PLUGIN_NETWORK_VIEWER "${IS_LINUX_OR_FREEBSD_OR_DARWIN}"
   enable_feature PLUGIN_EBPF "${ENABLE_EBPF:-0}"
+  enable_feature PLUGIN_EBPF_DEV "${ENABLE_EBPF_DEV:-0}"
 
   enable_feature BUNDLED_JSONC "${NETDATA_BUILD_JSON_C:-0}"
   enable_feature DBENGINE "${ENABLE_DBENGINE:-1}"
@@ -406,8 +407,10 @@ prepare_cmake_options() {
   enable_feature PLUGIN_IBM "${ENABLE_IBM:-0}"
   enable_feature PLUGIN_SCRIPTS "${ENABLE_SCRIPTS:-0}"
   enable_feature PLUGIN_STATSD "${ENABLE_STATSD:-0}"
-  enable_feature PLUGIN_IPMI "${ENABLE_IPMI:-0}"
-  enable_feature PLUGIN_DEM "${ENABLE_DEM:-0}"
+  enable_feature PLUGIN_HA "${ENABLE_HA:-0}"
+  enable_feature PLUGIN_WMI "${ENABLE_WMI:-${IS_LINUX}}"
+  enable_feature PLUGIN_IPMI "${ENABLE_IPMI:-${IS_LINUX}}"
+  enable_feature PLUGIN_DEM "${ENABLE_DEM:-${IS_LINUX}}"
 
   check_for_feature EXPORTER_PROMETHEUS_REMOTE_WRITE "${EXPORTER_PROMETHEUS}" snappy
   check_for_feature EXPORTER_MONGODB "${EXPORTER_MONGODB}" libmongoc-1.0
@@ -846,7 +849,8 @@ install_netdata_dirs() {
         fi
       fi
 
-      run chown -R "${NETDATA_USER}:${NETDATA_GROUP}" "${x}"
+      # Applications own descendants, including private files and directories.
+      run chown "${NETDATA_USER}:${NETDATA_GROUP}" "${x}"
     done
 
     run chmod 755 "${NETDATA_LOG_DIR}"
@@ -857,7 +861,7 @@ install_netdata_dirs() {
         warning "failed to create ${NETDATA_CLAIMING_DIR}, it will need to be created manually."
       fi
     fi
-    run chown -R "${NETDATA_USER}:${NETDATA_GROUP}" "${NETDATA_CLAIMING_DIR}"
+    run chown "${NETDATA_USER}:${NETDATA_GROUP}" "${NETDATA_CLAIMING_DIR}"
     run chmod 770 "${NETDATA_CLAIMING_DIR}"
   fi
 

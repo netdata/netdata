@@ -158,8 +158,7 @@ Netdata decodes **152 trap definitions** from Ross Video Limited across **34 MIB
 
 ### Coverage by MIB
 
-<details>
-<summary>34 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>34 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

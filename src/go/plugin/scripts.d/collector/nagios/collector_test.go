@@ -228,6 +228,9 @@ func TestIsKnownInterpreter(t *testing.T) {
 }
 
 func TestCompileCollectorConfig_CadenceWarning(t *testing.T) {
+	// Validation needs an absolute path; a temporary directory gives one on every OS (Windows needs a volume).
+	plugin := filepath.Join(t.TempDir(), "true")
+
 	tests := map[string]struct {
 		config      Config
 		wantErr     bool
@@ -238,7 +241,7 @@ func TestCompileCollectorConfig_CadenceWarning(t *testing.T) {
 				UpdateEvery: 10,
 				JobConfig: JobConfig{
 					Name:          "cadence-warning",
-					Plugin:        "/bin/true",
+					Plugin:        plugin,
 					CheckInterval: confDuration(10 * time.Second),
 					RetryInterval: confDuration(2 * time.Second),
 				},
@@ -250,7 +253,7 @@ func TestCompileCollectorConfig_CadenceWarning(t *testing.T) {
 				UpdateEvery: 1,
 				JobConfig: JobConfig{
 					Name:          "cadence-ok",
-					Plugin:        "/bin/true",
+					Plugin:        plugin,
 					CheckInterval: confDuration(5 * time.Second),
 					RetryInterval: confDuration(5 * time.Second),
 				},

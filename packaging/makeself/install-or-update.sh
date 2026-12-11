@@ -14,8 +14,13 @@ renice 19 $$ >/dev/null 2>/dev/null
 NETDATA_PREFIX="/opt/netdata"
 NETDATA_USER_CONFIG_DIR="${NETDATA_PREFIX}/etc/netdata"
 NETDATA_LIB_DIR="${NETDATA_PREFIX}/var/lib/netdata"
+# Consumed by install_netdata_dirs in functions.sh.
+# shellcheck disable=SC2034
 NETDATA_CACHE_DIR="${NETDATA_PREFIX}/var/cache/netdata"
 NETDATA_LOG_DIR="${NETDATA_PREFIX}/var/log/netdata"
+# Consumed by install_netdata_dirs in functions.sh.
+# shellcheck disable=SC2034
+NETDATA_CLAIMING_DIR="${NETDATA_LIB_DIR}/cloud.d"
 
 # -----------------------------------------------------------------------------
 if [ -d /opt/netdata/etc/netdata.old ]; then
@@ -37,12 +42,16 @@ RELEASE_CHANNEL="nightly"
 while [ "${1}" ]; do
   case "${1}" in
     "--dont-start-it")
+      # Invocation-only: paired activation also uses this to defer the start.
       STARTIT=0
-      REINSTALL_OPTIONS="${REINSTALL_OPTIONS} ${1}"
       ;;
     "--auto-update" | "-u") ;;
     "--stable-channel")
       RELEASE_CHANNEL="stable"
+      REINSTALL_OPTIONS="${REINSTALL_OPTIONS} ${1}"
+      ;;
+    "--preview-channel")
+      RELEASE_CHANNEL="preview"
       REINSTALL_OPTIONS="${REINSTALL_OPTIONS} ${1}"
       ;;
     "--nightly-channel")
@@ -175,7 +184,29 @@ dir_should_be_link etc/netdata ../../usr/lib/netdata/conf.d orig
 progress "fix permissions"
 
 run chmod g+rx,o+rx /opt
-run find /opt/netdata -type d -exec chmod go+rx '{}' \+
+# Makeself creates implicit package parents with a private umask. Apply package
+# permissions only to shipped paths, never to discovered application state.
+if [ ! -s "${NETDATA_PREFIX}/system/package-manifest" ]; then
+  run_failed "Missing package path inventory"
+  exit 1
+fi
+while IFS= read -r package_path; do
+  path="${NETDATA_PREFIX}/${package_path}"
+  [ -e "${path}" ] || [ -L "${path}" ] || continue
+  if [ -d "${path}" ] && [ ! -L "${path}" ]; then
+    run chmod go+rx "${path}" || exit 1
+    # Only shipped executable directories belong to this permission migration.
+    # Do not discover descendants or change plugin files and application state.
+    case "${package_path}" in
+      . | ./bin | ./bin/* | ./usr | ./usr/libexec | ./usr/libexec/* | ./system | ./system/*)
+        run chmod go-w "${path}" || exit 1 ;;
+    esac
+  fi
+  case "${package_path}" in
+    ./usr/libexec/netdata/plugins.d/ebpf.d | ./usr/libexec/netdata/plugins.d/ebpf.d/*)
+      run chown -h "root:${NETDATA_GROUP}" "${path}" || exit 1 ;;
+  esac
+done < "${NETDATA_PREFIX}/system/package-manifest"
 
 install_netdata_dirs
 
@@ -189,10 +220,6 @@ if [ -d "${NETDATA_LOG_DIR}/otel" ]; then
   run chown -R ${NETDATA_USER}:${NETDATA_GROUP} "${NETDATA_LOG_DIR}/otel"
 fi
 
-if [ -d /opt/netdata/usr/libexec/netdata/plugins.d/ebpf.d ]; then
-  run chown -R root:${NETDATA_GROUP} /opt/netdata/usr/libexec/netdata/plugins.d/ebpf.d
-fi
-
 # The Go helper replaces the old Bash artifact. Remove leftovers from an
 # overlay upgrade so persisted defaults cannot keep executing stale code.
 if [ -e "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-name.sh" ] ||
@@ -200,10 +227,13 @@ if [ -e "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-name.sh" ] ||
   run rm -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-name.sh"
 fi
 
-# The otel-signal-viewer plugin was removed in favour of otel-plugin plus the
-# read-only legacy-otel-logs function. Native packages drop its files via
-# Obsoletes/Replaces, but an overlay upgrade only stops shipping them, so both
-# artifacts linger here. Only stock paths are touched, never user config.
+# The analytics script is no longer shipped; an overlay upgrade would keep it.
+run rm -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/anonymous-statistics.sh"
+
+# The otel-signal-viewer plugin was removed in favour of otel-plugin. Native
+# packages drop its files via Obsoletes/Replaces, but an overlay upgrade only
+# stops shipping them, so both artifacts linger here. Only stock paths are
+# touched, never user config.
 for x in usr/libexec/netdata/plugins.d/otel-signal-viewer-plugin \
   usr/lib/netdata/conf.d/otel-signal-viewer.yaml; do
   if [ -e "${NETDATA_PREFIX}/${x}" ] || [ -L "${NETDATA_PREFIX}/${x}" ]; then
@@ -215,12 +245,20 @@ done
 
 progress "changing plugins ownership and permissions"
 
-for x in ndsudo apps.plugin perf.plugin slabinfo.plugin debugfs.plugin freeipmi.plugin ioping cgroup-network local-listeners network-viewer.plugin ebpf.plugin ebpf-go.plugin nfacct.plugin xenstat.plugin python.d.plugin charts.d.plugin go.d.plugin snmp-trap-profile-gen ioping.plugin cgroup-network-helper.sh cgroup-name otel-plugin systemd-journal.plugin macos-logs.plugin netflow-plugin; do
+for x in ndsudo apps.plugin perf.plugin slabinfo.plugin debugfs.plugin freeipmi.plugin ipmi.plugin wmi.plugin cgroup-network local-listeners network-viewer.plugin ebpf.plugin ebpf-go.plugin nfacct.plugin xenstat.plugin python.d.plugin charts.d.plugin go.d.plugin scripts.d.plugin dem.plugin snmp-trap-profile-gen cgroup-network-helper.sh cgroup-name otel-plugin otelcol.plugin systemd-journal.plugin macos-logs.plugin netflow-plugin; do
   f="usr/libexec/netdata/plugins.d/${x}"
   if [ -f "${f}" ]; then
     run chown root:${NETDATA_GROUP} "${f}"
   fi
 done
+
+if [ -f "usr/libexec/netdata/plugins.d/netdata-otelcol" ]; then
+  run chown "root:${NETDATA_GROUP}" "usr/libexec/netdata/plugins.d/netdata-otelcol" || exit 1
+  run chmod 0750 "usr/libexec/netdata/plugins.d/netdata-otelcol" || exit 1
+  if ! run setcap "cap_net_bind_service=p" "usr/libexec/netdata/plugins.d/netdata-otelcol"; then
+    warning "Could not grant netdata-otelcol permission to bind privileged ports."
+  fi
+fi
 
 if command -v setcap >/dev/null 2>&1; then
   if [ -f "usr/libexec/netdata/plugins.d/apps.plugin" ]; then
@@ -243,6 +281,13 @@ if command -v setcap >/dev/null 2>&1; then
       run chmod 4750 "usr/libexec/netdata/plugins.d/go.d.plugin"
     fi
   fi
+  # CAP_NET_RAW lets wmi.plugin ping the monitored hosts. There is deliberately
+  # no setuid fallback: without the capability the plugin skips ping.
+  if [ -f "usr/libexec/netdata/plugins.d/wmi.plugin" ]; then
+    if ! run setcap "cap_net_raw=ep" "usr/libexec/netdata/plugins.d/wmi.plugin"; then
+      warning "wmi.plugin did not get the CAP_NET_RAW capability, so it cannot ping the Windows hosts it monitors."
+    fi
+  fi
 
   perf_caps="cap_sys_admin=ep"
   if command -v capsh >/dev/null 2>&1 && capsh --supports=cap_perfmon 2>/dev/null; then
@@ -263,6 +308,9 @@ if command -v setcap >/dev/null 2>&1; then
     run chmod 4750 "usr/libexec/netdata/plugins.d/macos-logs.plugin"
   fi
 else
+  if [ -f "usr/libexec/netdata/plugins.d/wmi.plugin" ]; then
+    warning "setcap is not available, so wmi.plugin cannot get the CAP_NET_RAW capability and cannot ping the Windows hosts it monitors."
+  fi
   for x in apps.plugin perf.plugin slabinfo.plugin debugfs.plugin; do
     f="usr/libexec/netdata/plugins.d/${x}"
     if [ -f "${f}" ]; then
@@ -277,7 +325,7 @@ else
   fi
 fi
 
-for x in ndsudo freeipmi.plugin ioping cgroup-network local-listeners network-viewer.plugin ebpf.plugin ebpf-go.plugin nfacct.plugin xenstat.plugin; do
+for x in ndsudo freeipmi.plugin ipmi.plugin cgroup-network local-listeners network-viewer.plugin ebpf.plugin ebpf-go.plugin nfacct.plugin xenstat.plugin; do
   f="usr/libexec/netdata/plugins.d/${x}"
 
   if [ -f "${f}" ]; then
@@ -285,7 +333,7 @@ for x in ndsudo freeipmi.plugin ioping cgroup-network local-listeners network-vi
   fi
 done
 
-for x in otel-plugin netflow-plugin snmp-trap-profile-gen cgroup-name; do
+for x in otel-plugin netflow-plugin snmp-trap-profile-gen cgroup-name wmi.plugin; do
   f="usr/libexec/netdata/plugins.d/${x}"
   if [ -f "${f}" ]; then
     run chmod 0750 "${f}"
@@ -415,12 +463,14 @@ if [ ${STARTIT} -eq 0 ]; then
 else
   progress "starting netdata"
 
-  if ! restart_netdata "${NETDATA_PREFIX}/bin/netdata"; then
-    create_netdata_conf "${NETDATA_PREFIX}/etc/netdata/netdata.conf"
+  if restart_netdata "${NETDATA_PREFIX}/bin/netdata"; then
+    create_netdata_conf "${NETDATA_PREFIX}/etc/netdata/netdata.conf" "http://localhost:19999/netdata.conf"
     netdata_banner "is installed and running now!"
   else
-    create_netdata_conf "${NETDATA_PREFIX}/etc/netdata/netdata.conf" "http://localhost:19999/netdata.conf"
-    netdata_banner "is installed now!"
+    static_start_status=$?
+    create_netdata_conf "${NETDATA_PREFIX}/etc/netdata/netdata.conf"
+    printf 'Netdata failed to start (status %s).\n' "$static_start_status" >&2
+    exit "$static_start_status"
   fi
 fi
 run chmod 0644 "${NETDATA_PREFIX}/etc/netdata/netdata.conf"

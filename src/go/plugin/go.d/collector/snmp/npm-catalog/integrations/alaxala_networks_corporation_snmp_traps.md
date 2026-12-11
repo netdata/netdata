@@ -158,8 +158,7 @@ Netdata decodes **803 trap definitions** from Alaxala Networks Corporation acros
 
 ### Coverage by MIB
 
-<details>
-<summary>39 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>39 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

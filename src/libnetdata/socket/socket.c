@@ -573,8 +573,12 @@ int connection_allowed(int fd, char *client_ip, char *client_host, size_t hostsi
 {
     if (!access_list)
         return 1;
-    if (simple_pattern_matches(access_list, client_ip))
+    SIMPLE_PATTERN_RESULT ip_match = simple_pattern_matches_extract(access_list, client_ip, NULL, 0);
+    if (ip_match == SP_MATCHED_POSITIVE)
         return 1;
+    // A negative match on the IP is final; the hostname must not override it.
+    if (ip_match == SP_MATCHED_NEGATIVE)
+        return 0;
     // If the hostname is unresolved (and needed) then attempt the DNS lookups.
     //if (client_host[0]==0 && simple_pattern_is_potential_name(access_list))
     if (client_host[0]==0 && allow_dns)
@@ -679,26 +683,20 @@ int accept_socket(int fd, int flags, char *client_ip, size_t ipsize, char *clien
 
         switch (((struct sockaddr *)&sadr)->sa_family) {
             case AF_UNIX:
-                // netdata_log_debug(D_LISTENER, "New UNIX domain web client from %s on socket %d.", client_ip, fd);
                 // set the port - certain versions of libc return garbage on unix sockets
                 strncpyz(client_port, "UNIX", portsize - 1);
                 break;
 
             case AF_INET:
-                // netdata_log_debug(D_LISTENER, "New IPv4 web client from %s port %s on socket %d.", client_ip, client_port, fd);
                 break;
 
             case AF_INET6:
                 if (strncmp(client_ip, "::ffff:", 7) == 0) {
                     memmove(client_ip, &client_ip[7], strlen(&client_ip[7]) + 1);
-                    // netdata_log_debug(D_LISTENER, "New IPv4 web client from %s port %s on socket %d.", client_ip, client_port, fd);
                 }
-                // else
-                //    netdata_log_debug(D_LISTENER, "New IPv6 web client from %s port %s on socket %d.", client_ip, client_port, fd);
                 break;
 
             default:
-                // netdata_log_debug(D_LISTENER, "New UNKNOWN web client from %s port %s on socket %d.", client_ip, client_port, fd);
                 break;
         }
         if (!connection_allowed(nfd, client_ip, client_host, hostsize, access_list, "connection", allow_dns)) {

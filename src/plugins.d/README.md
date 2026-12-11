@@ -12,7 +12,6 @@ from external processes, thus allowing Netdata to use **external plugins**.
 |     [cups.plugin](/src/collectors/cups.plugin/README.md)     |   `C`    |      all       | monitors **CUPS**                                                                                                                       |
 |     [ebpf.plugin](/src/collectors/ebpf.plugin/README.md)     |   `C`    |     linux      | monitors different metrics on environments using kernel internal functions.                                                             |
 |              [go.d.plugin](/src/go/plugin/go.d/README.md)               |   `GO`   |      all       | collects metrics from the system, applications, or third-party APIs.                                                                    |
-|   [ioping.plugin](/src/collectors/ioping.plugin/README.md)   |   `C`    |      all       | measures disk latency.                                                                                                                  |
 | [freeipmi.plugin](/src/collectors/freeipmi.plugin/README.md) |   `C`    |     linux      | collects metrics from enterprise hardware sensors, on Linux servers.                                                                    |
 |   [nfacct.plugin](/src/collectors/nfacct.plugin/README.md)   |   `C`    |     linux      | collects netfilter firewall, connection tracker and accounting metrics using `libmnl` and `libnetfilter_acct`.                          |
 |  [xenstat.plugin](/src/collectors/xenstat.plugin/README.md)  |   `C`    |     linux      | collects XenServer and XCP-ng metrics using `lxenstat`.                                                                                 |
@@ -84,7 +83,6 @@ Example:
 	# check for new plugins every = 60
 
 	# charts.d = yes
-	# ioping = yes
 	# python.d = yes
 ```
 
@@ -93,6 +91,29 @@ overridden for distinct plugins by modifying the appropriate plugin value config
 
 The setting `check for new plugins every` sets the interval between scans of the directory
 `/usr/libexec/netdata/plugins.d`. New plugins can be added any time, and Netdata will detect them in a timely manner.
+
+### IPMI implementation selection
+
+Netdata starts at most one of `ipmi.plugin` (Go) and `freeipmi.plugin` (C). At startup it searches all configured
+plugin directories and prefers an installed, executable Go plugin when both are enabled. The choice stays fixed
+until Netdata restarts: plugin crashes, retries and newly installed binaries do not activate the other implementation.
+The selected plugin follows the normal restart policy above; there is no automatic failover after a failure.
+
+When `[plugins] ipmi` is unset, an existing `freeipmi = no` preserves disabled IPMI collection, and non-blank
+`[plugin:freeipmi] command options` preserve the C implementation when FreeIPMI is enabled. To migrate those installations,
+configure `ipmi/ipmi.conf`, set `[plugins] ipmi = yes`, and restart Netdata. C command options are not translated.
+
+To switch back to C, install `freeipmi.plugin` if necessary and restart Netdata with:
+
+```ini
+[plugins]
+    ipmi = no
+    freeipmi = yes
+```
+
+Set both options to `no` to disable IPMI. The global `enable running new plugins` setting still controls the default
+for unspecified options. In the Netdata container environment, both IPMI implementations default to disabled;
+enable the desired one explicitly and expose the IPMI device when collecting locally.
 
 For each of the external plugins enabled, another `netdata.conf` section
 is created, in the form of `[plugin:NAME]`, where `NAME` is the name of the external plugin.
@@ -151,6 +172,12 @@ a single program can produce any number of charts with any number of dimensions 
 
 Charts can be added any time (not just the beginning).
 
+Parameters are separated by spaces. A parameter that contains spaces must be enclosed in single or double quotes and
+must not contain its own quote character. Inside a quoted parameter, a backslash makes Netdata skip the next character
+without removing the backslash, so a parameter must not end with an odd number of backslashes: the last one consumes
+the closing quote and shifts the rest of the line. Netdata already converts `\` to `/` in label names and values, chart
+titles, units, families, contexts and dimension names, so plugins can send `/` in those fields instead.
+
 Netdata may send the following commands to the plugin's `stdin`:
 
 -    `FUNCTION` - to call a specific function, with all parameters inline
@@ -186,7 +213,6 @@ available for the plugin to use.
 |       `NETDATA_CACHE_DIR`        | The directory where the cache files of Netdata are stored. Use this directory if the plugin requires a place to store data. A new directory should be created for the plugin for this purpose, inside this directory.                                  |
 |        `NETDATA_LOG_DIR`         | The directory where the log files are stored. By default the `stderr` output of the plugin will be saved in the `error.log` file of Netdata.                                                                                                           |
 |      `NETDATA_HOST_PREFIX`       | This is used in environments where system directories like `/sys` and `/proc` have to be accessed at a different path.                                                                                                                                 |
-|      `NETDATA_DEBUG_FLAGS`       | This is a number (probably in hex starting with `0x`), that enables certain Netdata debugging features. Check **\[[Tracing Options]]** for more information.                                                                                           |
 |      `NETDATA_UPDATE_EVERY`      | The minimum number of seconds between chart refreshes. This is like the **internal clock** of Netdata (it is user configurable, defaulting to `1`). There is no meaning for a plugin to update its values more frequently than this number of seconds. |
 |     `NETDATA_INVOCATION_ID`      | A random UUID in compact form, representing the unique invocation identifier of Netdata. When running under systemd, Netdata uses the `INVOCATION_ID` set by systemd.                                                                                  |
 |       `NETDATA_LOG_METHOD`       | One of `syslog`, `journal`, `stderr` or `none`, indicating the preferred log method of external plugins.                                                                                                                                               |
@@ -196,6 +222,13 @@ available for the plugin to use.
 | `NETDATA_ERRORS_THROTTLE_PERIOD` | The log throttling period in seconds.                                                                                                                                                                                                                  |
 |   `NETDATA_ERRORS_PER_PERIOD`    | The allowed number of log events per period.                                                                                                                                                                                                           | 
 | `NETDATA_SYSTEMD_JOURNAL_PATH`   | When `NETDATA_LOG_METHOD` is set to `journal`, this is the systemd-journald socket path to use.                                                                                                                                                        |
+
+`ebpf.plugin` and `ebpf-go.plugin` run with elevated privileges, so whoever starts them controls their environment.
+They do not use `NETDATA_PLUGINS_DIR`, `NETDATA_USER_CONFIG_DIR`, `NETDATA_STOCK_CONFIG_DIR` or `NETDATA_LOG_DIR`;
+they use the directories Netdata was built with, which are the same ones `netdata` sets on a standard installation.
+A `[directories]` override in `netdata.conf` therefore does not move these directories for them; each one they ignore
+is logged once at startup. If you write a plugin that runs with elevated privileges, do the same: never load, read or
+execute anything from a directory named in its environment.
 
 ### The output of the plugin
 
@@ -271,6 +304,20 @@ There are a few special keys that are used to define the system information of t
 #### HOST_DEFINE_END
 
 `HOST_DEFINE_END` commits the host information, creating a new host entity, or updating an existing one with the same `machine_guid`.
+
+The reserved host label `_node_stale_after_seconds` sets the vnode inactivity timeout in seconds (an unsigned
+32-bit value). Each completed definition replaces the timeout; omitting the label or setting it to `0` disables it.
+The parser checks inactivity when processing `HOST localhost` (or `HOST` without a GUID), with a scan interval equal
+to the smallest positive timeout among its vnodes, or 60 seconds if none has a timeout. A new or reduced timeout
+brings the next scan forward when needed. Expiry therefore requires continued localhost selections by the plugin;
+with regular selections, it occurs within the timeout plus one scan interval and the localhost selection interval.
+A stale vnode becomes active again when selected with `HOST machine_guid`.
+
+When local collection resumes through `HOST` or `HOST_DEFINE_END`, any peer stream for the same host is stopped
+before restoring the vnode's live state. Health follows the local Agent's health setting and remains disabled for
+`memory mode = none`; a previous peer disconnect must not leave the recovered vnode orphaned or health disabled.
+If orphan cleanup has already archived the host after a peer disconnect, `HOST` requests a collector restart so a
+fresh `HOST_DEFINE` can rebuild its runtime structures before collection resumes.
 
 #### HOST 
 
@@ -349,7 +396,11 @@ the template is:
 -   `update_every`
 
     overwrite the update frequency set by the server,
-    if empty or missing, the user configured value will be used
+    if empty, missing or `0`, the plugin's update frequency will be used.
+    It must be between 1 and 2147483647. A new chart with any other value uses the `[db]` section's `update every`
+    instead; an invalid change to an existing chart is ignored. A database tier whose update frequency would exceed
+    2147483647 seconds does not store new samples of the chart; a tier's update frequency is `update_every` times the
+    product of the `dbengine tier N update every iterations` of every tier up to it.
 
 -   `options`
 
@@ -461,7 +512,7 @@ Name and value accept characters according to the following table:
 |---------------------|:------:|:----------:|:-----------:|
 | UTF-8 character     | UTF-8  |     _      |    keep     |
 | Lower case letter   | [a-z]  |    keep    |    keep     |
-| Upper case letter   | [A-Z]  |    keep    |    [a-z]    |
+| Upper case letter   | [A-Z]  |    keep    |    keep     |
 | Digit               | [0-9]  |    keep    |    keep     |
 | Underscore          |   _    |    keep    |    keep     |
 | Minus               |   -    |    keep    |    keep     |
@@ -530,15 +581,17 @@ When the function to be called is to receive a payload of parameters, the call l
 
 ```
 FUNCTION_PAYLOAD transaction_id timeout "name and parameters of the function as one quoted parameter" "user permissions value" "source of request" "content/type"
-body of the payload, formatted according to content/type
-FUNCTION PAYLOAD END
+body of the payload, a JSON document
+FUNCTION_PAYLOAD_END
 ```
 
 In this case, Netdata will send:
 
 - A line starting with `FUNCTION_PAYLOAD` together with the required metadata for the function, like the transaction id, the function name and its parameters, the timeout and the content type. This line ends with a newline.
-- Then, the payload itself (which may or may not have newlines in it). The payload should be parsed according to the content type parameter.
+- Then, the payload itself: a JSON document, which may or may not have newlines in it.
 - Finally, a line starting with `FUNCTION_PAYLOAD_END`, so it is expected like `\nFUNCTION_PAYLOAD_END\n`.
+
+The payload is not escaped or length-prefixed, so Netdata only sends payloads that are a single strict JSON document (RFC 8259: double-quoted strings without raw control characters, no comments, nothing but whitespace after the document) that do not contain the text `FUNCTION_PAYLOAD_END` anywhere and have no line starting (after spaces, tabs or carriage returns) with a quoted plugins.d keyword (`"FUNCTION"`, `"FUNCTION_PAYLOAD"`, `"FUNCTION_CANCEL"`, `"FUNCTION_PROGRESS"` or `"QUIT"`), and always labels them `application/json`. An empty payload means no payload block and is accepted. Any other payload is refused with HTTP 400. Plugins must treat the payload as opaque data: only a line that is exactly `FUNCTION_PAYLOAD_END` ends it, and no other line inside it is a command.
 
 Note 1: The plugins.d protocol allows parameters without single or double quotes if they don't contain spaces. However, the plugin should be able to parse parameters even if they are enclosed in single or double quotes. If the first character of a parameter is a single quote, its last character should also be a single quote too, and similarly for double quotes.
 
@@ -745,7 +798,7 @@ or (for commands: `update`, `add` and `test`):
 
 ```
 FUNCTION_PAYLOAD transaction_id timeout "config id command" "user permissions value" "source string" "content/type"
-body of the payload formatted according to content/type
+body of the payload, a JSON document
 FUNCTION_PAYLOAD_END
 ```
 
@@ -810,11 +863,17 @@ data collection is defined as a series of `BEGIN` -> `SET` -> `END` lines
 
 -   `value`
 
-    is the collected value, only integer values are collected. If you want to push fractional values, multiply this value by 100 or 1000 and set the `DIMENSION` divider to 1000.
+    is the collected value. A dimension declared with the `type=float` option accepts decimal values, or the exact bits of the double: `@` followed by its IEEE 754 representation in base64 (digits `A-Z`, `a-z`, `0-9`, `+`, `/`, most significant first, without padding), for example `@D/4AAAAAAAA` for 1.5. A plugin that writes the base64 form skips the conversion to decimal digits. A `type=int` dimension (the default) accepts integers only: to push fractional values to it, multiply the value by 100 or 1000 and set the `DIMENSION` divider to 1000. An empty value (`SET id =`) stores a gap for this commit.
 
-> END
+> END [seconds [microseconds [pending]]]
 
-  END does not take any parameters, it commits the collected values for all dimensions to the chart. If a dimensions was not `SET`, its value will be empty for this commit.
+  END commits the collected values for all dimensions to the chart. If a dimension was not `SET`, its value will be empty for this commit.
+
+  -   `seconds` and `microseconds` are the collection time. When not given, or 0, Netdata uses its own clock.
+
+      Netdata uses this time to place the first update of the chart. For later updates, Netdata uses the `BEGIN` microseconds, and it aligns the chart to its own clock again when the chart is defined again.
+
+  -   `pending` is any non-empty word, for example `1`. With it, Netdata calculates the time since the previous update from `seconds` and `microseconds`, as for its internal collectors, so each update is placed at its collection time even when it arrives late or after missed updates: `END 1700000010 250000 1`. Use it, for example, for data that is aggregated and sent some seconds later. Times must increase for each chart: Netdata ignores an update whose time is not after the chart's last collection time, stores nothing for it, and measures the next update's rate from the last update it accepted. When Netdata's own clock is also not after the chart's last collection time (the system clock stepped back), the next update it accepts starts the rates of its `incremental` and `percentage-of-incremental-row` dimensions anew instead: the counter growth while the clock was behind is not stored, and their rates resume from that update. The last collection time of a new chart is its first update's time aligned to the `update_every` boundary, plus half a second without `store_first`. The chart option `store_first` also aligns the chart to whole seconds and keeps the first update, which Netdata otherwise does not store.
 
 More `SET` lines may appear to update all the dimensions of the chart.
 All of them in one `BEGIN` -> `END` block.

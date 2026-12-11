@@ -15,7 +15,7 @@ import (
 )
 
 func (c *Collector) collect() (map[string]int64, error) {
-	now := time.Now()
+	now := c.now()
 
 	if c.forceScan || c.isTimeToScan(now) {
 		devices, err := c.scanDevices()

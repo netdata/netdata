@@ -207,6 +207,7 @@ struct instance {
 
     BUFFER *labels_buffer;
     BUFFER *metric_prefix_buffer;
+    BUFFER *chart_prefix_buffer;
 
     time_t after;
     time_t before;
@@ -255,6 +256,10 @@ struct engine {
 extern struct instance *prometheus_exporter_instance;
 
 void exporting_main(void *ptr);
+
+// for /api/v1/info: published once the exporting configuration is read
+bool exporting_info_enabled(void);
+const char *exporting_info_connectors(void);
 
 struct engine *read_exporting_config();
 EXPORTING_CONNECTOR_TYPE exporting_select_type(const char *type);

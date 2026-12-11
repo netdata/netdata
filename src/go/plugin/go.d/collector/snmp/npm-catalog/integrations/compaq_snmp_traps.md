@@ -158,8 +158,7 @@ Netdata decodes **2659 trap definitions** from Compaq across **51 MIBs** into st
 
 ### Coverage by MIB
 
-<details>
-<summary>51 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>51 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

@@ -14,12 +14,14 @@ import (
 
 type treeProcess interface{ Wait() ndexec.TreeResult }
 
-type startFunc func(context.Context, ndexec.ProcessOptions, string, ...string) (treeProcess, error)
+type startFunc func(context.Context, ndexec.TreeOptions, string, ...string) (treeProcess, error)
 
 // executeProcess starts all local I/O ownership only after successful TreeStart.
 // Its parser can request cancellation, but only TreeResult may prove drainage.
 func (e *Engine) executeProcess(
 	ctx context.Context,
+	paths Paths,
+	completion *ndexec.TreeCompletion,
 	args []string,
 	input []byte,
 	stdout func(io.Reader) error,
@@ -60,12 +62,13 @@ func (e *Engine) executeProcess(
 	}
 	process, err := e.start(
 		processCtx,
-		ndexec.ProcessOptions{
-			Stdin:  inRead,
-			Stdout: outWrite,
-			Stderr: errWrite,
+		ndexec.TreeOptions{
+			Completion: completion,
+			Stdin:      inRead,
+			Stdout:     outWrite,
+			Stderr:     errWrite,
 		},
-		e.config.NodePath,
+		paths.Node,
 		args...)
 	if err != nil {
 		return ndexec.TreeResult{
@@ -77,23 +80,23 @@ func (e *Engine) executeProcess(
 	_ = errWrite.Close()
 	var inputErr error
 	var readers sync.WaitGroup
-	readers.Add(3)
-	go func() {
-		defer readers.Done()
+	readers.Go(func() {
 		defer inWrite.Close()
 		if _, err := inWrite.Write(input); err != nil {
 			inputErr = err
 			cancel()
 		}
-	}()
-	go func() {
-		defer readers.Done()
+	})
+	readers.Go(func() {
 		defer outRead.Close()
 		if err := stdout(outRead); err != nil {
 			cancel()
 		}
-	}()
-	go func() { defer readers.Done(); defer errRead.Close(); stderr(errRead) }()
+	})
+	readers.Go(func() {
+		defer errRead.Close()
+		stderr(errRead)
+	})
 	result := process.Wait()
 	if !result.Drained {
 		e.poison(result.Err)

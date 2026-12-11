@@ -363,6 +363,11 @@ otlp:
 | `batch_size` | `512` | Maximum OTLP LogRecords per export request. `0` uses the default. |
 | `queue_capacity` | `10000` | Maximum OTLP records buffered per job. `0` uses the default. |
 
+On stop or Dynamic Configuration replacement, OTLP has five seconds to finish
+the in-flight request and export buffered records. At expiry Netdata cancels
+the export and reports unsent or unconfirmed records in the Agent log. When
+local journaling is enabled, the handoff completes after the journal closes.
+
 Use `https://` for remote collectors when trap contents should be protected in transit. Plaintext `http://127.0.0.1:4317` is intended for loopback collectors. Netdata logs a startup warning for remote plaintext OTLP targets.
 
 ### OTLP-only jobs
@@ -381,7 +386,9 @@ OTLP-only jobs do not create local journal files and do not appear as local SNMP
 
 ## Direct journal retention
 
-`retention` applies only when `journal.enabled` is `true`.
+`retention` applies only when `journal.enabled` is `true`. Size and age limits
+apply to the job's current machine-ID journal chain. Journals from a previous
+machine ID remain readable and are outside the current chain's eviction policy.
 
 ```yaml
 retention:
@@ -393,8 +400,8 @@ retention:
 
 | Key | Default | Notes |
 |---|---|---|
-| `max_size` | `10GB` | Maximum total bytes across journal files for this job. Set `null` to disable size-based eviction. |
-| `max_duration` | `null` | Maximum age of the oldest journal file before deletion. Set `null` to disable age-based eviction. |
+| `max_size` | `10GB` | Maximum total bytes for the current machine-ID chain. Omit the value or use `null` or an empty string to keep the 10 GB default. |
+| `max_duration` | `null` | Maximum age of journal files in the current machine-ID chain. Set `null` to disable age-based eviction. |
 | `rotation_size` | `null` | Maximum size of a single journal file before rotation. `null` means automatic: `max_size / 20`, clamped between `5MB` and `200MB`. `0` is invalid. |
 | `rotation_duration` | `null` | Maximum age of a single journal file before rotation. `null` or `0` disables time-based rotation. |
 

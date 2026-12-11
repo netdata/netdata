@@ -110,11 +110,13 @@ func TestChartRevivalExpiryBoundaries(t *testing.T) {
 	for name, tc := range map[string]struct {
 		ttl      uint64
 		empty    int
+		failed   int
 		changed  bool
 		recreate bool
 	}{
 		"TTL one continuous input":        {ttl: 1},
 		"exact expiry boundary":           {ttl: 2, empty: 1, changed: true},
+		"failures before exact boundary":  {ttl: 2, empty: 1, failed: 8, changed: true},
 		"expired in intervening cycle":    {ttl: 2, empty: 2, changed: true, recreate: true},
 		"disabled expiry":                 {empty: 4, changed: true},
 		"unchanged after long output gap": {ttl: 2, empty: 8},
@@ -125,6 +127,13 @@ func TestChartRevivalExpiryBoundaries(t *testing.T) {
 				return func() { f.store.Write().SnapshotMeter("").Gauge("queue", metrix.WithUnit(unit)).Observe(20) }
 			}
 			f.publish(t, f.collect(t, observe("items")))
+			managed, ok := metrix.AsCycleManagedStore(f.store)
+			require.True(t, ok)
+			cycle := managed.CycleController()
+			for range tc.failed {
+				cycle.BeginCycle()
+				cycle.AbortCycle()
+			}
 			for range tc.empty {
 				f.collect(t, nil).Abort()
 			}
@@ -480,6 +489,7 @@ func (f *revivalFixture) publish(t *testing.T, attempt chartengine.PlanAttempt) 
 			netdataapi.New(&wire),
 			attempt.Plan(),
 			EmitEnv{
+				CollectedAt: testSample,
 				TypeID:      "collector.job",
 				UpdateEvery: 1,
 				Plugin:      "go.d.plugin",

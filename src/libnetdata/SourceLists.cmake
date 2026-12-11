@@ -133,8 +133,6 @@ set(LIBNETDATA_FILES
         json/json.h
         json/json-keys.c
         json/json-keys.h
-        json/vendored/jsmn.c
-        json/vendored/jsmn.h
         yaml/yaml.c
         yaml/yaml.h
         yaml/yaml-unittest.c
@@ -177,6 +175,8 @@ set(LIBNETDATA_FILES
         string/string.h
         threads/threads.c
         threads/threads.h
+        threads/nd-work-queue.c
+        threads/nd-work-queue.h
         url/url.c
         url/url.h
         uuid/uuid.c
@@ -247,14 +247,12 @@ set(LIBNETDATA_FILES
         os/windows-perflib/perflib.h
         os/windows-perflib/perflib-names.c
         os/windows-perflib/perflib-dump.c
-        os/system-maps/cached-uid-username.c
-        os/system-maps/cached-uid-username.h
+        os/windows-pdh/windows-pdh.c
+        os/windows-pdh/windows-pdh.h
+        os/system-maps/cached-uid-gid-names.c
+        os/system-maps/cached-uid-gid-names.h
         os/system-maps/cached-sid-username.c
         os/system-maps/cached-sid-username.h
-        os/system-maps/cached-gid-groupname.c
-        os/system-maps/cached-gid-groupname.h
-        os/system-maps/cache-host-users-and-groups.c
-        os/system-maps/cache-host-users-and-groups.h
         spawn_server/spawn_server_nofork.c
         spawn_server/spawn_server.h
         spawn_server/spawn_popen.c
@@ -443,7 +441,6 @@ set(LIBNETDATA_STACKTRACE_FILES
     stacktrace/stacktrace-libunwind.c
     stacktrace/stacktrace-backtrace.c
     stacktrace/stacktrace-none.c
-    stacktrace/stacktrace-log.c
     stacktrace/stacktrace-unittest.c
 )
 
@@ -472,6 +469,7 @@ set(NETIPC_POSIX_SERVICE_FILES
 set(NETIPC_WINDOWS_TRANSPORT_FILES
         netipc/src/transport/windows/netipc_named_pipe.c
         netipc/src/transport/windows/netipc_win_shm.c
+        netipc/src/transport/windows/netipc_win_security.c
 )
 
 # netipc: the Windows transport and service (service)

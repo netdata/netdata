@@ -23,16 +23,17 @@ type PlanAttempt struct {
 type planAttemptState struct {
 	mu sync.Mutex
 
-	engine       *Engine
-	plan         Plan
-	materialized materializedState
-	journal      planJournal // inline, so an attempt and its journal are one allocation
-	transition   *templateTransition
-	epoch        uint64
-	commitSeq    uint64
-	attemptID    uint64
-	reserved     bool
-	finished     bool
+	engine            *Engine
+	plan              Plan
+	materialized      materializedState
+	journal           planJournal // inline, so an attempt and its journal are one allocation
+	transition        *templateTransition
+	epoch             uint64
+	commitSeq         uint64
+	attemptID         uint64
+	resetMaterialized bool
+	reserved          bool
+	finished          bool
 }
 
 func (a PlanAttempt) Plan() Plan {
@@ -58,6 +59,7 @@ func (a PlanAttempt) Commit() error {
 	materialized := a.state.materialized
 	journal := &a.state.journal
 	transition := a.state.transition
+	resetMaterialized := a.state.resetMaterialized
 	epoch := a.state.epoch
 	commitSeq := a.state.commitSeq
 	attemptID := a.state.attemptID
@@ -69,7 +71,7 @@ func (a PlanAttempt) Commit() error {
 	if engine == nil {
 		return fmt.Errorf("chartengine: nil engine on commit")
 	}
-	return engine.commitAttempt(materialized, journal, transition, epoch, commitSeq, attemptID)
+	return engine.commitAttempt(materialized, journal, transition, resetMaterialized, epoch, commitSeq, attemptID)
 }
 
 func (a PlanAttempt) Abort() {
@@ -118,6 +120,10 @@ func (e *Engine) PreparePlan(reader metrix.Reader) (PlanAttempt, error) {
 // PreparePlanWithOptions stages template and lifecycle changes together. Neither
 // becomes visible to subsequent plans until the returned attempt is committed.
 func (e *Engine) PreparePlanWithOptions(reader metrix.Reader, opts PlanOptions) (PlanAttempt, error) {
+	return e.preparePlan(reader, opts, nil)
+}
+
+func (e *Engine) preparePlan(reader metrix.Reader, opts PlanOptions, buffer *updateBuffer) (PlanAttempt, error) {
 	if e == nil {
 		return PlanAttempt{}, fmt.Errorf("chartengine: nil engine")
 	}
@@ -130,13 +136,16 @@ func (e *Engine) PreparePlanWithOptions(reader metrix.Reader, opts PlanOptions) 
 		return PlanAttempt{}, ErrOutstandingPlanAttempt
 	}
 
+	if e.state.scratch == nil {
+		e.state.scratch = &buildScratch{}
+	}
 	view, transition, retired, err := e.prepareTemplateTransition(opts)
 	if err != nil {
 		return PlanAttempt{}, err
 	}
 	e.state.buildToken++
 	state := &planAttemptState{
-		journal: newPlanJournal(e.state.buildToken, e.state.hints.journal),
+		journal: newScratchPlanJournal(e.state.buildToken, e.state.hints.journal, e.state.scratch),
 	}
 	journal := &state.journal
 	// Until the attempt is reserved nothing owns the staged changes, so any exit
@@ -146,7 +155,7 @@ func (e *Engine) PreparePlanWithOptions(reader metrix.Reader, opts PlanOptions) 
 			journal.rollback()
 		}
 	}()
-	plan, materialized, prepared, err := view.buildPlan(reader, retired, journal)
+	plan, materialized, prepared, err := view.buildPlan(reader, retired, journal, buffer)
 	view.state.hints.journal = journal.sizing()
 	if view != e {
 		// Attempt diagnostics describe builds, including aborted builds. They are
@@ -167,6 +176,7 @@ func (e *Engine) PreparePlanWithOptions(reader metrix.Reader, opts PlanOptions) 
 	state.plan = plan
 	state.materialized = materialized
 	state.transition = transition
+	state.resetMaterialized = opts.ResetMaterialized
 	state.epoch = e.state.engineEpoch
 	state.commitSeq = e.state.commitSeq
 	state.attemptID = attemptID
@@ -188,6 +198,7 @@ func (e *Engine) commitAttempt(
 	materialized materializedState,
 	journal *planJournal,
 	transition *templateTransition,
+	resetMaterialized bool,
 	epoch, commitSeq, attemptID uint64,
 ) error {
 	if e == nil {
@@ -214,6 +225,8 @@ func (e *Engine) commitAttempt(
 	journal.compactAfterCommit(&e.state.materialized)
 	e.state.commitSeq++
 	e.state.outstanding = 0
+	e.commitContextLimits(journal.contextCounts, resetMaterialized)
+	journal.releaseRecords()
 	return nil
 }
 

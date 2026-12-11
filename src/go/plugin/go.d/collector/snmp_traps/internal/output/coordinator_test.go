@@ -19,7 +19,6 @@ type mockWriter struct {
 	name                string
 	calls               *[]string
 	entries             []*model.TrapEntry
-	flushes             int
 	closeAttempts       int
 	closed              bool
 	err                 error
@@ -33,19 +32,6 @@ func (m *mockWriter) Write(entry *model.TrapEntry) error {
 		return m.err
 	}
 	m.entries = append(m.entries, entry)
-	return nil
-}
-
-func (m *mockWriter) Flush() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.calls != nil {
-		*m.calls = append(*m.calls, m.name+".flush")
-	}
-	if m.err != nil {
-		return m.err
-	}
-	m.flushes++
 	return nil
 }
 
@@ -117,7 +103,7 @@ func TestCoordinatorPrimaryFailureStillAttemptsSecondaryWrite(t *testing.T) {
 	assert.Equal(t, []*model.TrapEntry{entry}, secondary.entries)
 }
 
-func TestCoordinatorFlushAndClosePreserveOrderAndJoinErrors(t *testing.T) {
+func TestCoordinatorClosePreservesOrderAndJoinsErrors(t *testing.T) {
 	primaryErr := errors.New("primary failed")
 	secondaryErr := errors.New("secondary failed")
 	var calls []string
@@ -125,18 +111,12 @@ func TestCoordinatorFlushAndClosePreserveOrderAndJoinErrors(t *testing.T) {
 	secondary := &mockWriter{name: "secondary", calls: &calls, err: secondaryErr}
 	writer := NewCoordinator(primary, secondary, BackendOTLP, nil)
 
-	flushErr := writer.Flush()
-	require.ErrorIs(t, flushErr, primaryErr)
-	require.ErrorIs(t, flushErr, secondaryErr)
-
 	closeErr := writer.Close()
 	require.ErrorIs(t, closeErr, primaryErr)
 	require.ErrorIs(t, closeErr, secondaryErr)
 	assert.Equal(t, 1, primary.closeAttempts)
 	assert.Equal(t, 1, secondary.closeAttempts)
 	assert.Equal(t, []string{
-		"primary.flush",
-		"secondary.flush",
 		"primary.close",
 		"secondary.close",
 	}, calls)

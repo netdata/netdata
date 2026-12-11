@@ -45,7 +45,7 @@
         "properties": {
           "refresh_every": {
             "title": "Discovery every",
-            "description": "How often to refresh the discovered resources, in seconds. Zero disables rediscovery after startup.",
+            "description": "How often to refresh resources and their states, in seconds. Zero disables rediscovery after startup and disables resource-state charts.",
             "type": "integer",
             "minimum": 0,
             "default": 300
@@ -396,7 +396,7 @@
       },
       "timeout": {
         "title": "Timeout",
-        "description": "Timeout for Azure Resource Graph and Azure Monitor API requests, in seconds.",
+        "description": "Request timeout for Azure Resource Graph, Azure Monitor and Resource Manager, in seconds. File share reads also share a per-poll budget of one quarter of the collection interval.",
         "type": "number",
         "minimum": 0,
         "default": 30
@@ -608,7 +608,7 @@
     },
     "profiles": {
       "mode": {
-        "ui:help": "Choose how metric profiles are activated: `auto` enables profiles for discovered resource types, `exact` uses only the listed profile entries, and `combined` merges both.",
+        "ui:help": "Use `auto` to select eligible profiles by discovered resource type, `exact` for only the profiles you list, or `combined` for both. For example, add `storage_file_shares` in `combined` mode to monitor file shares alongside automatic profiles.",
         "ui:widget": "radio",
         "ui:options": {
           "inline": true

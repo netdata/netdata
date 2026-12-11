@@ -53,6 +53,7 @@ src/collectors/ebpf.plugin/reset_netdata_trace.sh
 src/libnetdata/ebpf/includes/
 
 # installation artifacts
+/packaging/release-info
 packaging/installer/.environment.sh
 *.tar.*
 *.run
@@ -103,7 +104,6 @@ src/collectors/cgroups.plugin/cgroup-name/cgroup-name
 src/collectors/tc.plugin/tc-qos-helper.sh
 src/collectors/charts.d.plugin/charts.d.plugin
 src/collectors/python.d.plugin/python.d.plugin
-src/collectors/ioping.plugin/ioping.plugin
 src/collectors/go.d.plugin
 src/web/netdata-switch-dashboard.sh
 

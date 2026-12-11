@@ -23,7 +23,7 @@ type client struct {
 }
 
 func New(cfg Config, log *logger.Logger) (Client, error) {
-	return newClient(cfg, log, &defaultRunner{log: ensureLogger(log)})
+	return newClient(cfg, log, newDefaultRunner(ensureLogger(log)))
 }
 
 func newClient(cfg Config, log *logger.Logger, runner probeRunner) (*client, error) {
@@ -57,16 +57,24 @@ func (c *client) probe(ctx context.Context, host string, track bool) (Sample, er
 		ctx = context.Background()
 	}
 
-	stats, err := c.runner.probe(ctx, host, c.cfg.Probe)
+	stats, err := c.runner.probe(ctx, host, c.cfg.Probe, c.cfg.Echo)
 	if err != nil {
 		var probeErr *ProbeError
 		if errors.As(err, &probeErr) {
 			return Sample{}, err
 		}
-		return Sample{}, &ProbeError{Host: host, Stage: "probe", Err: err}
+		return Sample{}, &ProbeError{
+			Host:  host,
+			Stage: "probe",
+			Err:   err,
+		}
 	}
 	if stats == nil {
-		return Sample{}, &ProbeError{Host: host, Stage: "probe", Err: fmt.Errorf("nil probe statistics")}
+		return Sample{}, &ProbeError{
+			Host:  host,
+			Stage: "probe",
+			Err:   fmt.Errorf("nil probe statistics"),
+		}
 	}
 
 	return deriveSample(host, stats, track, c.state, c.cfg.Analysis), nil

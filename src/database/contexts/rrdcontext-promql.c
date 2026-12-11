@@ -52,29 +52,51 @@ void rrdcontext_promql_close(RRDCONTEXT_PROMQL_CURSOR *cursor) {
     dictionary_foreach_done(&cursor->contexts);
 }
 
-bool rrdcontext_promql_metric_lock(RRDCONTEXT_PROMQL_CURSOR *cursor, RRDCONTEXT_PROMQL_METRIC_VIEW *view) {
+bool rrdcontext_promql_metric_acquire(RRDCONTEXT_PROMQL_CURSOR *cursor, RRDCONTEXT_PROMQL_METRIC_VIEW *view) {
     RRDCONTEXT *context = cursor->contexts.value;
     RRDINSTANCE *instance = cursor->instances.value;
     RRDMETRIC *metric = cursor->metrics.value;
+    RRDINSTANCE_ACQUIRED *ria = (RRDINSTANCE_ACQUIRED *)cursor->instances.item;
+    RRDSET_ACQUIRED *chart = rrdinstance_rrdset_acquire(ria);
+    RRDSET *st = chart ? rrdset_acquired_to_rrdset(chart) : NULL;
+
     rrdinstance_metadata_lock(instance);
-    if(metric->ri != instance || instance->rc != context || !uuidmap_uuid(metric->uuid, view->uuid)) {
+    if(metric->ri != instance || instance->rc != context ||
+       rrdinstance_rrdset_atomic_load(instance) != st ||
+       (st && st->rrdcontexts.rrdinstance != ria) || !rrdmetric_uuid_copy(metric, view->uuid)) {
         rrdinstance_metadata_unlock(instance);
+        rrdset_acquired_release(chart);
         return false;
     }
+    // The iterator holds the instance and metric. Only the mutable strings and live chart need references.
+    view->generation = instance->metadata_generation;
+    view->chart = chart;
     view->context_id = context->id;
     view->chart_id = instance->id;
-    view->chart_name = instance->name;
-    view->units = instance->units;
+    view->chart_name = string_dup(instance->name);
+    view->units = string_dup(instance->units);
     view->dimension_id = metric->id;
-    view->dimension_name = metric->name;
+    view->dimension_name = string_dup(metric->name);
     view->incremental = rrdmetric_algorithm_atomic_load(metric) == RRD_ALGORITHM_INCREMENTAL;
-    view->chart_labels = instance->rrdset ? instance->rrdset->rrdlabels : instance->rrdlabels;
-    view->needs_labels = !instance->rrdset && rrd_flag_check_all(instance, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS);
+    view->chart_labels = st ? st->rrdlabels : instance->rrdlabels;
+    view->needs_labels = !st && rrd_flag_check_all(instance, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS);
+    rrdinstance_metadata_unlock(instance);
     return true;
 }
 
-void rrdcontext_promql_metric_unlock(RRDCONTEXT_PROMQL_CURSOR *cursor) {
-    rrdinstance_metadata_unlock(cursor->instances.value);
+bool rrdcontext_promql_metric_current(RRDCONTEXT_PROMQL_CURSOR *cursor, const RRDCONTEXT_PROMQL_METRIC_VIEW *view) {
+    RRDINSTANCE *instance = cursor->instances.value;
+    rrdinstance_metadata_lock(instance);
+    bool current = instance->metadata_generation == view->generation;
+    rrdinstance_metadata_unlock(instance);
+    return current;
+}
+
+void rrdcontext_promql_metric_release(RRDCONTEXT_PROMQL_METRIC_VIEW *view) {
+    string_freez(view->dimension_name);
+    string_freez(view->chart_name);
+    string_freez(view->units);
+    rrdset_acquired_release(view->chart);
 }
 
 bool rrdcontext_promql_load_labels(RRDCONTEXT_PROMQL_CURSOR *cursor, bool (*poll)(void *), void *data) {

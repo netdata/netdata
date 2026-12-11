@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 
@@ -34,10 +35,13 @@ func TestSchedulerTicksEachJobAndModuleOnce(t *testing.T) {
 	}
 
 	require.NoError(t, scheduler.Tick(context.Background(), 7))
+	require.False(t, jobs["first"].tickTime.IsZero())
 
 	for _, name := range order {
 		job := jobs[name]
-		require.False(t, job.ticks != 1 || job.clock != 7)
+		require.Equal(t, 1, job.ticks)
+		require.Equal(t, 7, job.clock)
+		require.Equal(t, jobs["first"].tickTime, job.tickTime)
 	}
 
 	require.ElementsMatch(t, []string{"module-a", "module-b"}, reconciler.snapshot())
@@ -100,10 +104,11 @@ func TestSchedulerGrowsBeyondFormerActiveJobLimit(t *testing.T) {
 }
 
 type schedulerTestJob struct {
-	id     string
-	module string
-	ticks  int
-	clock  int
+	id       string
+	module   string
+	ticks    int
+	clock    int
+	tickTime time.Time
 }
 
 func (job *schedulerTestJob) FullName() string   { return job.id }
@@ -123,9 +128,10 @@ func (*schedulerTestJob) RetryAutoDetection() bool {
 	return false
 }
 func (*schedulerTestJob) CleanupRejected() {}
-func (job *schedulerTestJob) Tick(clock int) {
+func (job *schedulerTestJob) TickAt(clock int, at time.Time) {
 	job.ticks++
 	job.clock = clock
+	job.tickTime = at
 }
 
 type schedulerTestReconciler struct {

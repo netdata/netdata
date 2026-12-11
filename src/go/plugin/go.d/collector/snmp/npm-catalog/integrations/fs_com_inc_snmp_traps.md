@@ -158,8 +158,7 @@ Netdata decodes **503 trap definitions** from Fs Com Inc across **82 MIBs** into
 
 ### Coverage by MIB
 
-<details>
-<summary>82 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>82 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

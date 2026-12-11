@@ -297,6 +297,12 @@
           "items": {
             "$ref": "#/$defs/dimension"
           }
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/variable"
+          }
         }
       }
     },
@@ -381,6 +387,7 @@
         },
         "expire_after_cycles": {
           "type": "integer",
+          "description": "Omitted: expire after 5 successful collection cycles without a measurement. Zero: disable chart expiry. Positive: expire after this many successful collection cycles without a measurement.",
           "minimum": 0
         },
         "dimensions": {
@@ -439,6 +446,26 @@
         },
         "float": {
           "type": "boolean"
+        }
+      }
+    },
+    "variable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "selector"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Chart variable name that health alerts read as $name.",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "maxLength": 299
+        },
+        "selector": {
+          "type": "string",
+          "minLength": 1
         }
       }
     }

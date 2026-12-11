@@ -140,10 +140,11 @@ agents_query_agent --node "$NODE_UUID" --host "$AGENT_HOST" --machine-guid "$AGE
   | jq '.tree["/collectors/go.d/Jobs"]'
 ```
 
-DynCfg job statuses include `running` (200), `accepted` (202),
-`accepted-disabled` (298), `accepted-restart-required` (299),
-plus error states (4xx/5xx). A failed-collection job appears with
-a 4xx/5xx status and an error message.
+Each job's `status` is one word: `running`, `accepted` (accepted, not running yet), `failed`,
+`incomplete` (needs more settings), `disabled`, `standby` (enabled, but another Agent collects
+it), `orphan` (no plugin claims it) or `none`. `user_disabled`, `restart_required` and
+`plugin_rejected` are separate flags on the same entry; the tree's `attention` object counts
+failed, incomplete, rejected and restart-required entries.
 
 ## Vnodes
 

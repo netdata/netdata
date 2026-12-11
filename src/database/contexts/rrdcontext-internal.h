@@ -228,6 +228,25 @@ typedef struct rrdmetric {
     struct rrdinstance *ri;
 } RRDMETRIC;
 
+// the uuid of a metric changes when rrdmetric_conflict_callback() swaps it (atomically): readers that do not hold the
+// dictionary lock read it once, through this
+static inline UUIDMAP_ID rrdmetric_uuid_id(RRDMETRIC *rm) {
+    return __atomic_load_n(&rm->uuid, __ATOMIC_RELAXED);
+}
+
+// copy the uuid of a metric; the swap may free the old entry between the read and the copy: on a miss, retry with
+// the id the metric holds now, until it no longer changes
+static inline bool rrdmetric_uuid_copy(RRDMETRIC *rm, nd_uuid_t out) {
+    UUIDMAP_ID uuid_id = rrdmetric_uuid_id(rm), tried;
+    bool found;
+    do {
+        tried = uuid_id;
+        found = uuidmap_uuid(tried, out);
+        uuid_id = rrdmetric_uuid_id(rm);
+    } while(!found && uuid_id != tried);
+    return found;
+}
+
 static ALWAYS_INLINE RRDDIM *rrdmetric_rrddim_atomic_load(RRDMETRIC *rm) {
     return __atomic_load_n(&rm->rrddim, __ATOMIC_ACQUIRE);
 }
@@ -273,8 +292,6 @@ static ALWAYS_INLINE void rrdmetric_rrddim_unlock(RRDDIM *rd) {
 }
 
 typedef struct rrdinstance {
-    SPINLOCK metadata_lock;
-    bool metadata_lock_initialized;
     uint64_t metadata_generation;
     UUIDMAP_ID uuid;
     int update_every_s;                 // data collection frequency
@@ -292,7 +309,7 @@ typedef struct rrdinstance {
     time_t first_time_s;
     time_t last_time_s;
 
-    RRDSET *rrdset;                     // pointer to RRDSET when collected, or NULL
+    RRDSET *rrdset;                     // pointer to RRDSET when collected, or NULL - use the atomic accessors
 
     RRDLABELS *rrdlabels;               // linked to RRDSET->chart_labels or own version
 
@@ -304,10 +321,31 @@ typedef struct rrdinstance {
         // don't use it for other purposes
         // it goes up and then resets to zero, on every iteration
     } internal;
+
+    // Serializes the changes of ownership: which chart this instance (and which dimension each of its metrics)
+    // belongs to, and whether the instance uses the chart's labels or its own. A chart re-created with the same
+    // id takes the instance over (the conflict callbacks) while the old chart may still exist and be destroyed
+    // later, on another thread, so its teardown must check under this lock that it still owns what it tears
+    // down. It also serializes the metadata the conflict callbacks swap (the instance's name, title, units, family,
+    // chart_type, priority, update_every, and the name of each of its metrics) against their readers: the context
+    // worker's merge, the *_dup() and *_name_get() helpers that take references, and the walks that only match a
+    // name while holding this lock.
+    // Nothing else is locked while holding it, except the labels lock in rrdlabels_flush().
+    SPINLOCK spinlock;
 } RRDINSTANCE;
 
-static inline void rrdinstance_metadata_lock(RRDINSTANCE *ri) { spinlock_lock(&ri->metadata_lock); }
-static inline void rrdinstance_metadata_unlock(RRDINSTANCE *ri) { spinlock_unlock(&ri->metadata_lock); }
+static ALWAYS_INLINE RRDSET *rrdinstance_rrdset_atomic_load(RRDINSTANCE *ri) {
+    return __atomic_load_n(&ri->rrdset, __ATOMIC_ACQUIRE);
+}
+
+static ALWAYS_INLINE void rrdinstance_rrdset_atomic_store(RRDINSTANCE *ri, RRDSET *st) {
+    __atomic_store_n(&ri->rrdset, st, __ATOMIC_RELEASE);
+}
+
+RRDSET_ACQUIRED *rrdinstance_rrdset_acquire(RRDINSTANCE_ACQUIRED *ria);
+
+static inline void rrdinstance_metadata_lock(RRDINSTANCE *ri) { spinlock_lock(&ri->spinlock); }
+static inline void rrdinstance_metadata_unlock(RRDINSTANCE *ri) { spinlock_unlock(&ri->spinlock); }
 static inline void rrdinstance_metadata_changed(RRDINSTANCE *ri) { ri->metadata_generation++; }
 
 typedef struct rrdcontext {
@@ -327,6 +365,15 @@ typedef struct rrdcontext {
     time_t last_time_s;
 
     VERSIONED_CONTEXT_DATA hub;
+
+    // what hub.title/units/family point to: the last values sent to the hub. The context's own strings are
+    // replaced and freed by rrdcontext_merge_with() while hub still describes the last message, so the hub
+    // keeps its own references (rrdcontext_hub_strings_update_unsafe()). The id never changes.
+    struct {
+        STRING *title;
+        STRING *units;
+        STRING *family;
+    } hub_strings;
 
     DICTIONARY *rrdinstances;
     RRDHOST *rrdhost;
@@ -483,8 +530,6 @@ void rrdinstance_updated_rrdset_flags(RRDSET *st);
 void rrdinstance_collected_rrdset(RRDSET *st);
 void rrdinstance_rrdset_not_collected(RRDSET *st);
 
-void rrdcontext_queue_for_post_processing(RRDCONTEXT *rc, const char *function, RRD_FLAGS flags);
-
 // ----------------------------------------------------------------------------
 // helper one-liners for RRDCONTEXT
 
@@ -512,9 +557,38 @@ void rrdcontext_recalculate_host_retention(RRDHOST *host, RRD_FLAGS reason, bool
 #define rrdcontext_lock(rc) spinlock_lock(&((rc)->spinlock))
 #define rrdcontext_unlock(rc) spinlock_unlock(&((rc)->spinlock))
 
-void rrdmetric_trigger_updates(RRDMETRIC *rm, const char *function);
-void rrdinstance_trigger_updates(RRDINSTANCE *ri, const char *function);
-void rrdcontext_trigger_updates(RRDCONTEXT *rc, const char *function);
+// The name of an instance or metric the caller holds, for use after the instance lock is released: the id itself
+// when the object has no name of its own (no reference is taken: the id never changes and lives as long as the
+// object), otherwise the caller's own reference. Release it with rrd_name_release(name, id).
+// Walks over many objects use these instead of *_name_dup(): ids and names are interned and shared by every host
+// that has them, so a reference per object makes concurrent walkers contend on the same refcounts.
+// Code that only matches a name does not need a reference: it matches under the instance lock.
+static inline STRING *rrdinstance_name_get(RRDINSTANCE *ri) {
+    spinlock_lock(&ri->spinlock);
+    STRING *name = (ri->name == ri->id) ? ri->id : string_dup(ri->name);
+    spinlock_unlock(&ri->spinlock);
+    return name;
+}
+
+static inline STRING *rrdmetric_name_get(RRDMETRIC *rm) {
+    spinlock_lock(&rm->ri->spinlock);
+    STRING *name = (rm->name == rm->id) ? rm->id : string_dup(rm->name);
+    spinlock_unlock(&rm->ri->spinlock);
+    return name;
+}
+
+static inline void rrd_name_release(STRING *name, STRING *id) {
+    if(name != id)
+        string_freez(name);
+}
+
+// point rc->hub's strings to the context's current ones; the caller holds rrdcontext_lock(rc)
+// (or the context is not published yet)
+void rrdcontext_hub_strings_update_unsafe(RRDCONTEXT *rc);
+
+void rrdmetric_trigger_updates(RRDMETRIC *rm);
+void rrdinstance_trigger_updates(RRDINSTANCE *ri);
+void rrdcontext_trigger_updates(RRDCONTEXT *rc);
 
 void rrdinstances_create_in_rrdcontext(RRDCONTEXT *rc);
 void rrdinstances_destroy_from_rrdcontext(RRDCONTEXT *rc);
@@ -544,7 +618,6 @@ void get_metric_retention_by_id(RRDHOST *host, UUIDMAP_ID id, time_t *min_first_
 void rrdcontext_delete_after_loading(RRDHOST *host, RRDCONTEXT *rc);
 void rrdcontext_initial_processing_after_loading(RRDCONTEXT *rc);
 
-RRDLABELS *rrdinstance_labels(RRDINSTANCE *ri);
 
 // Bump the dbengine-rotations counter that gates extreme-cardinality
 // protection. Called from rrdcontext_db_rotation(); the chart-cleanup
@@ -559,8 +632,5 @@ usec_t rrdcontext_calculate_queued_dispatch_time_ut(RRDCONTEXT *rc, usec_t now_u
 bool check_if_cloud_version_changed_unsafe(RRDCONTEXT *rc, bool sending);
 bool rrdcontext_should_be_deleted(RRDCONTEXT *rc);
 void rrdcontext_delete_from_sql_unsafe(RRDCONTEXT *rc);
-static inline void rrdcontext_dequeue_from_post_processing(RRDCONTEXT *rc) {
-    rrdcontext_del_from_pp_queue(rc, false);
-}
 
 #endif //NETDATA_RRDCONTEXT_INTERNAL_H

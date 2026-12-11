@@ -68,9 +68,6 @@ when local policy requires it.
 The plugin automatically detects all active network connections on the system.
 
 
-#### Limits
-
-The default configuration for this integration does not impose any limits on data collection.
 
 #### Performance Impact
 
@@ -185,7 +182,7 @@ Metrics:
 ## Live Data
 
 This plugin exposes real-time functions for viewing active network connections and,
-on FreeBSD and macOS, system-wide TCP and UDP stack statistics.
+on FreeBSD and macOS, system-wide TCP and UDP stack statistics. On Linux, `proc.plugin` provides the `network-protocols` Function.
 
 
 ### Network Connections
@@ -224,10 +221,19 @@ This function has no parameters.
 
 #### Returns
 
+The detailed Linux view shows these TCP queues for each socket. A blank cell means
+the value is unavailable or does not apply to that socket. Zero is a measured value.
+
+A queue can fill and drain between refreshes. Check the TCP Accept Queue Issues chart
+for earlier overflows and drops across the host.
 
 
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
+| Accept Queue | integer | connections |  | Connections on this listener waiting for the application to accept them. |
+| Listen Backlog | integer | connections |  | Backlog limit for this listener. The queue can exceed the limit. The limit is unavailable when the viewer falls back to procfs. |
+| Send Queue | integer | bytes |  | Bytes on an established connection waiting to be sent or acknowledged by the peer. |
+| Receive Queue | integer | bytes |  | Bytes on an established connection waiting for the local application to read them. |
 
 ### Network Protocols
 
@@ -293,7 +299,7 @@ Processes and CGroups tables for the selected actor.
 | Name | `Network-viewer.plugin:topology:network-connections` |
 | Require Cloud | no |
 | Performance | group_by:container performs APPS_LOOKUP cache reads to derive canonical container_name; cache warming runs asynchronously. |
-| Security | Free-form labels are denied by default. Raw cgroup paths may expose operator-chosen path segments and are hidden in table views by default. |
+| Security | Free-form labels are denied by default. Raw cgroup paths may expose operator-chosen path segments and are hidden in table views by default. Viewing the topology requires a signed-in member of a Netdata Cloud Space on a paid plan or an active trial; both the topology and the network-connections table require permission to view sensitive data, and the table needs no paid plan. |
 | Availability | container_name uses APPS_LOOKUP data when available, keeps retry-later lookups pending, and falls back to process name for host/root, permanently unknown, and unresolved namespace-relative cgroup cases. |
 
 #### Prerequisites

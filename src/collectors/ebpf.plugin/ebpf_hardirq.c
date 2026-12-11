@@ -129,61 +129,6 @@ static inline int ebpf_hardirq_load_and_attach(struct hardirq_bpf *obj)
 
 /*****************************************************************
  *
- *  JudyL SECTION
- *
- *****************************************************************/
-
-static Pvoid_t ebpf_hardirq_JudyL = NULL;
-
-/**
- * eBPF hardirq get
- *
- * Get a hardirq_val_t entry to be used with a specific IRQ.
- *
- * @return it returns the address on success.
- */
-hardirq_val_t *ebpf_hardirq_get(int irq)
-{
-    Pvoid_t *PValue = JudyLGet(ebpf_hardirq_JudyL, (Word_t)irq, PJE0);
-    if (PValue && *PValue)
-        return *PValue;
-
-    JError_t J_Error;
-    PValue = JudyLIns(&ebpf_hardirq_JudyL, (Word_t)irq, &J_Error);
-    if (unlikely(PValue == PJERR)) {
-        netdata_log_error(
-            "Cannot insert IRQ %d to JudyL, JU_ERRNO_* == %u, ID == %d", irq, JU_ERRNO(&J_Error), JU_ERRID(&J_Error));
-        return NULL;
-    }
-
-    if (unlikely(!PValue)) {
-        netdata_log_error("JudyLIns returned NULL for IRQ %d", irq);
-        return NULL;
-    }
-
-    hardirq_val_t *target = callocz(1, sizeof(hardirq_val_t));
-    target->irq = irq;
-    *PValue = target;
-
-    return target;
-}
-
-/**
- * eBPF hardirq release
- *
- * @param irq IRQ number to release.
- */
-void ebpf_hardirq_release(int irq)
-{
-    Pvoid_t *PValue = JudyLGet(ebpf_hardirq_JudyL, (Word_t)irq, PJE0);
-    if (PValue && *PValue) {
-        freez(*PValue);
-        JudyLDel(&ebpf_hardirq_JudyL, (Word_t)irq, PJE0);
-    }
-}
-
-/*****************************************************************
- *
  *  EXIT FUNCTIONS
  *
  *****************************************************************/
@@ -224,21 +169,6 @@ static void hardirq_cleanup(void *pptr)
 #endif
     }
 
-    /*
-    if (unlikely(ebpf_hardirq_JudyL)) {
-        Word_t index = 0;
-        Pvoid_t *PValue;
-        for (PValue = JudyLFirst(ebpf_hardirq_JudyL, &index, PJE0); PValue != NULL && PValue != PJERR;
-             PValue = JudyLNext(ebpf_hardirq_JudyL, &index, PJE0)) {
-            hardirq_val_t *v = *PValue;
-            if (v)
-                freez(v);
-        }
-        JudyLFreeArray(&ebpf_hardirq_JudyL, PJE0);
-        ebpf_hardirq_JudyL = NULL;
-    }
-    */
-
     for (int i = 0; hardirq_tracepoints[i].class != NULL; i++) {
         ebpf_disable_tracepoint(&hardirq_tracepoints[i]);
     }
@@ -251,130 +181,6 @@ static void hardirq_cleanup(void *pptr)
 /*****************************************************************
  *  MAIN LOOP
  *****************************************************************/
-
-/**
- * Parse interrupts
- *
- * Parse /proc/interrupts to get names used in metrics
- *
- * @param irq_name vector to store data.
- * @param irq      irq value
- *
- * @return It returns 0 on success and -1 otherwise
- */
-static int hardirq_parse_interrupts(char *irq_name, int irq)
-{
-    static procfile *ff = NULL;
-    static int cpus = -1;
-    if (unlikely(!ff)) {
-        char filename[FILENAME_MAX + 1];
-        snprintfz(filename, FILENAME_MAX, "%s%s", netdata_configured_host_prefix, "/proc/interrupts");
-        ff = procfile_open(filename, " \t:", PROCFILE_FLAG_DEFAULT);
-    }
-    if (unlikely(!ff))
-        return -1;
-
-    ff = procfile_readall(ff);
-    if (unlikely(!ff))
-        return -1;
-
-    size_t words = procfile_linewords(ff, 0);
-    if (unlikely(cpus == -1)) {
-        uint32_t w;
-        cpus = 0;
-        for (w = 0; w < words; w++) {
-            if (likely(strncmp(procfile_lineword(ff, 0, w), "CPU", 3) == 0))
-                cpus++;
-        }
-    }
-
-    size_t lines = procfile_lines(ff), l;
-    if (unlikely(!lines)) {
-        collector_error("Cannot read /proc/interrupts, zero lines reported.");
-        return -1;
-    }
-
-    for (l = 1; l < lines; l++) {
-        words = procfile_linewords(ff, l);
-        if (unlikely(!words))
-            continue;
-        const char *id = procfile_lineword(ff, l, 0);
-        if (!isdigit((uint8_t)id[0]))
-            continue;
-
-        int cmp = str2i(id);
-        if (cmp != irq)
-            continue;
-
-        if (unlikely((uint32_t)(cpus + 2) < words)) {
-            const char *name = procfile_lineword(ff, l, words - 1);
-            snprintfz(irq_name, NETDATA_HARDIRQ_NAME_LEN - 1, "%d_%s", irq, name);
-        }
-    }
-
-    return 0;
-}
-
-/**
- * Read Latency Map
- *
- * Read data from kernel ring to user ring.
- *
- * @param mapfd hash map id.
- *
- * @return it returns 0 on success and -1 otherwise
-static int hardirq_read_latency_map(int mapfd)
-{
-    static hardirq_ebpf_static_val_t *hardirq_ebpf_dynamic_vals = NULL;
-    if (!hardirq_ebpf_dynamic_vals)
-        hardirq_ebpf_dynamic_vals = callocz(ebpf_nprocs, sizeof(hardirq_ebpf_static_val_t));
-
-    hardirq_ebpf_key_t key = {};
-    hardirq_ebpf_key_t next_key = {};
-
-    while (bpf_map_get_next_key(mapfd, &key, &next_key) == 0) {
-        if (ebpf_plugin_stop())
-            break;
-
-        int test = bpf_map_lookup_elem(mapfd, &key, hardirq_ebpf_dynamic_vals);
-        if (unlikely(test < 0)) {
-            key = next_key;
-            continue;
-        }
-
-        if (unlikely(key.irq < 0 || key.irq >= NETDATA_HARDIRQ_MAX_IRQS)) {
-            key = next_key;
-            continue;
-        }
-
-        hardirq_val_t *v = ebpf_hardirq_get(key.irq);
-        if (unlikely(!v)) {
-            key = next_key;
-            continue;
-        }
-
-        if (!v->dim_exists) {
-            if (hardirq_parse_interrupts(v->name, v->irq)) {
-                ebpf_hardirq_release(v->irq);
-                key = next_key;
-                continue;
-            }
-            v->dim_exists = true;
-        }
-
-        uint64_t latency = 0;
-        int i;
-        for (i = 0; i < ebpf_nprocs; i++) {
-            latency += hardirq_ebpf_dynamic_vals[i].latency / 1000;
-        }
-        v->latency = latency;
-
-        key = next_key;
-    }
-
-    return 0;
-}
- */
 
 /**
  * Read Latency Static Map
@@ -405,23 +211,6 @@ static void hardirq_read_latency_static_map(int mapfd)
 
         hardirq_static_vals[i].latency = latency;
     }
-}
-
-/**
- * Read eBPF maps for hard IRQ.
- *
- * @return When it is not possible to parse /proc, it returns -1, on success it returns 0.
- */
-static int hardirq_reader(void)
-{
-    /*
-    if (hardirq_read_latency_map(hardirq_maps[HARDIRQ_MAP_LATENCY].map_fd))
-        return -1;
-        */
-
-    hardirq_read_latency_static_map(hardirq_maps[HARDIRQ_MAP_LATENCY_STATIC].map_fd);
-
-    return 0;
 }
 
 /**
@@ -462,44 +251,6 @@ static void hardirq_create_static_dims(void)
     for (i = 0; i < HARDIRQ_EBPF_STATIC_END; i++) {
         ebpf_write_global_dimension(
             hardirq_static_vals[i].name, hardirq_static_vals[i].name, ebpf_algorithms[NETDATA_EBPF_INCREMENTAL_IDX]);
-    }
-}
-
-/**
- * Write dimensions
- *
- * Traverse JudyL array to write dimensions.
- *
- * @return It returns 1 to continue the iteration.
- */
-static int hardirq_write_dims(Word_t index, hardirq_val_t *v)
-{
-    (void)index;
-
-    if (!v->dim_exists) {
-        ebpf_write_global_dimension(v->name, v->name, ebpf_algorithms[NETDATA_EBPF_INCREMENTAL_IDX]);
-        v->dim_exists = true;
-    }
-
-    write_chart_dimension(v->name, v->latency);
-
-    return 1;
-}
-
-/**
- * Write all dimensions
- *
- * Traverse JudyL array and call hardirq_write_dims for each entry.
- */
-static inline void hardirq_write_all_dims(void)
-{
-    Word_t index = 0;
-    Pvoid_t *PValue;
-    for (PValue = JudyLFirst(ebpf_hardirq_JudyL, &index, PJE0); PValue != NULL && PValue != PJERR;
-         PValue = JudyLNext(ebpf_hardirq_JudyL, &index, PJE0)) {
-        hardirq_val_t *v = *PValue;
-        if (v)
-            hardirq_write_dims(index, v);
     }
 }
 
@@ -549,15 +300,11 @@ static void hardirq_collector(ebpf_module_t *em)
             continue;
 
         counter = 0;
-        if (hardirq_reader()) {
-            hardirq_safe_clean = false;
-            break;
-        }
+        hardirq_read_latency_static_map(hardirq_maps[HARDIRQ_MAP_LATENCY_STATIC].map_fd);
 
         netdata_mutex_lock(&lock);
 
         ebpf_write_begin_chart(NETDATA_EBPF_SYSTEM_GROUP, "hardirq_latency", "");
-        //hardirq_write_all_dims();
         hardirq_write_static_dims();
         ebpf_write_end_chart();
 
@@ -617,6 +364,9 @@ static int ebpf_hardirq_load_bpf(ebpf_module_t *em)
         }
     }
 #endif
+
+    if (ret && (em->load & EBPF_LOAD_CORE))
+        ret = ebpf_load_legacy_fallback(em, running_on_kernel, isrh);
 
     if (ret)
         netdata_log_error("%s %s", EBPF_DEFAULT_ERROR_MSG, em->info.thread_name);

@@ -459,14 +459,27 @@ uint64_t apps_os_get_total_memory_linux(void) {
 // --------------------------------------------------------------------------------------------------------------------
 // /proc/pid/cmdline
 
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+// Cmdline is read synchronously by update_pid_comm() in the Linux stat reader.
+static int scoped_cmdline_dir = -1;
+#endif
+
 bool apps_os_get_pid_cmdline_linux(struct pid_stat *p, char *cmdline, size_t bytes) {
-    if(unlikely(!p->cmdline_filename)) {
-        char filename[FILENAME_MAX];
-        snprintfz(filename, FILENAME_MAX, "%s/proc/%d/cmdline", netdata_configured_host_prefix, p->pid);
-        p->cmdline_filename = strdupz(filename);
+    int fd;
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+    if(unlikely(scoped_cmdline_dir != -1))
+        fd = openat(scoped_cmdline_dir, "cmdline", procfile_open_flags | O_CLOEXEC);
+    else
+#endif
+    {
+        if(unlikely(!p->cmdline_filename)) {
+            char filename[FILENAME_MAX];
+            snprintfz(filename, FILENAME_MAX, "%s/proc/%d/cmdline", netdata_configured_host_prefix, p->pid);
+            p->cmdline_filename = strdupz(filename);
+        }
+        fd = open(p->cmdline_filename, procfile_open_flags, 0666);
     }
 
-    int fd = open(p->cmdline_filename, procfile_open_flags, 0666);
     if(unlikely(fd == -1))
         return false;
 
@@ -987,78 +1000,190 @@ static inline void update_proc_state_count(char proc_stt) {
     }
 }
 
-bool apps_os_read_pid_stat_linux(struct pid_stat *p, void *ptr __maybe_unused) {
-    static procfile *ff = NULL;
+// comm is not escaped: parentheses and even newlines are legal name bytes.
+static bool parse_proc_pid_stat(char *buf, char **fields, size_t count) {
+    size_t len = strlen(buf);
+    char *open = strchr(buf, '(');
+    char *close = strrchr(buf, ')');
+    if(!len || buf[len - 1] != '\n' || !open || !close || close < open ||
+       open == buf || open[-1] != ' ' || close[1] != ' ')
+        return false;
 
+    fields[0] = buf;
+    open[-1] = '\0';
+    fields[1] = open + 1;
+    *close = '\0';
+
+    char *cursor = close + 2;
+    for(size_t i = 2; i < count; i++) {
+        while(isspace((unsigned char)*cursor)) cursor++;
+        if(!*cursor) return false;
+        fields[i] = cursor;
+        while(*cursor && !isspace((unsigned char)*cursor)) cursor++;
+        if(*cursor) *cursor++ = '\0';
+    }
+
+    if(!fields[2][0] || fields[2][1]) return false;
+
+    // Validate consumed numbers before any process state or counters are changed.
+    static const size_t numeric_fields[] = {0, 3, 9, 10, 11, 12, 13, 14, 15, 16, 19, 21, 42, 43};
+    for(size_t i = 0; i < sizeof(numeric_fields) / sizeof(numeric_fields[0]); i++) {
+        size_t field = numeric_fields[i];
+        if(field >= count) continue;
+        if(!isdigit((unsigned char)fields[field][0])) return false;
+        char *end;
+        errno = 0;
+        unsigned long long value = strtoull(fields[field], &end, 10);
+        if(errno || *end || ((field == 0 || field == 3 || field == 19) && value > INT32_MAX))
+            return false;
+    }
+    return true;
+}
+
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+static int open_scoped_stat(struct pid_stat *p, int *dir, struct stat *identity) {
+    char filename[FILENAME_MAX + 1];
+    snprintfz(filename, FILENAME_MAX, "%s/proc/%d", netdata_configured_host_prefix, p->pid);
+    *dir = open(filename, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if(*dir == -1)
+        return -1;
+
+    int fd = fstat(*dir, identity) == 0 ? openat(*dir, "stat", procfile_open_flags | O_CLOEXEC) : -1;
+    if(fd == -1) {
+        close(*dir);
+        *dir = -1;
+    }
+
+    return fd;
+}
+
+static uint64_t proc_boot_ticks(void) {
+    struct timespec ts;
+    // Use this fence only when Linux converts boottime to USER_HZ by exact division.
+    if(!system_hz || NSEC_PER_SEC % system_hz || clock_gettime(CLOCK_BOOTTIME, &ts) != 0 || ts.tv_sec < 0 ||
+       (uint64_t)ts.tv_sec >= UINT64_MAX / system_hz)
+        return 0;
+
+    return (uint64_t)ts.tv_sec * system_hz + (uint64_t)ts.tv_nsec * system_hz / NSEC_PER_SEC;
+}
+
+static bool scoped_stat_keeps_identity(const struct pid_stat *p, const struct stat *identity, uint64_t birth) {
+    // Proc start ticks are coarse. Once the old process has been seen past
+    // its birth tick, a replacement born after that read cannot share the tick.
+    return p->scope_generation == apps_process_scope_generation && p->scope_birth_tick_elapsed &&
+           p->scope_proc_device == identity->st_dev && p->scope_proc_inode == identity->st_ino &&
+           p->starttime == birth;
+}
+
+static uint64_t verify_scoped_stat(int dir) {
+    int fd = openat(dir, "stat", procfile_open_flags | O_CLOEXEC);
+    if(fd == -1)
+        return 0;
+
+    char buf[4096];
+    ssize_t bytes = read(fd, buf, sizeof(buf) - 1);
+    uint64_t end = 0;
+    if(bytes > 0 && (size_t)bytes < sizeof(buf) - 1 && buf[bytes - 1] == '\n')
+        end = apps_process_scope_monotonic_ns();
+    close(fd);
+    return end;
+}
+#endif
+
+bool apps_os_read_pid_stat_linux(struct pid_stat *p, void *ptr __maybe_unused) {
     if(unlikely(!p->stat_filename)) {
         char filename[FILENAME_MAX + 1];
         snprintfz(filename, FILENAME_MAX, "%s/proc/%d/stat", netdata_configured_host_prefix, p->pid);
         p->stat_filename = strdupz(filename);
     }
 
-    bool set_quotes = (!ff) ? true : false;
+    // Reject truncated records rather than publish partial counters.
+    char buf[4096];
+    char *fields[44];
+    int fd = -1;
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+    int scope_dir = -1;
+    struct stat scope_identity;
+    uint64_t scope_from = 0, scope_boot_ticks = 0;
+    if(unlikely(apps_process_scope_generation))
+        fd = open_scoped_stat(p, &scope_dir, &scope_identity);
+#endif
+    if(fd == -1)
+        fd = open(p->stat_filename, procfile_open_flags | O_CLOEXEC);
+    if(fd == -1) goto cleanup;
 
-    ff = procfile_reopen(ff, p->stat_filename, NULL, PROCFILE_FLAG_NO_ERROR_ON_FILE_IO);
-    if(unlikely(!ff)) goto cleanup;
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+    if(unlikely(scope_dir != -1))
+        scope_boot_ticks = proc_boot_ticks();
+#endif
 
-    // if(set_quotes) procfile_set_quotes(ff, "()");
-    if(unlikely(set_quotes))
-        procfile_set_open_close(ff, "(", ")");
+    ssize_t bytes;
+    do {
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+        if(unlikely(scope_dir != -1))
+            scope_from = apps_process_scope_monotonic_ns();
+#endif
+        bytes = read(fd, buf, sizeof(buf) - 1);
+    } while(bytes == -1 && errno == EINTR);
+    int read_errno = errno;
+    close(fd);
+    errno = read_errno;
+    if(bytes <= 0 || (size_t)bytes == sizeof(buf) - 1) goto cleanup;
+    buf[bytes] = '\0';
 
-    ff = procfile_readall(ff);
-    if(unlikely(!ff)) goto cleanup;
+    if(!parse_proc_pid_stat(buf, fields, enable_guest_charts ? 44 : 22) ||
+       str2pid_t(fields[0]) != p->pid)
+        goto cleanup;
 
-    // p->pid           = str2pid_t(procfile_lineword(ff, 0, 0));
-    char *comm          = procfile_lineword(ff, 0, 1);
-    p->state            = *(procfile_lineword(ff, 0, 2));
-    p->ppid             = (int32_t)str2pid_t(procfile_lineword(ff, 0, 3));
-    // p->pgrp          = (int32_t)str2pid_t(procfile_lineword(ff, 0, 4));
-    // p->session       = (int32_t)str2pid_t(procfile_lineword(ff, 0, 5));
-    // p->tty_nr        = (int32_t)str2pid_t(procfile_lineword(ff, 0, 6));
-    // p->tpgid         = (int32_t)str2pid_t(procfile_lineword(ff, 0, 7));
-    // p->flags         = str2uint64_t(procfile_lineword(ff, 0, 8));
+    char *comm          = fields[1];
+    p->state            = *(fields[2]);
+    p->ppid             = (int32_t)str2pid_t(fields[3]);
+    uint64_t birth = str2kernel_uint_t(fields[21]);
 
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+    if(unlikely(scope_dir != -1)) {
+        if(!scoped_stat_keeps_identity(p, &scope_identity, birth))
+            apps_reset_pid_identity(p);
+
+        p->scope_generation = apps_process_scope_generation;
+        p->scope_proc_device = scope_identity.st_dev;
+        p->scope_proc_inode = scope_identity.st_ino;
+        p->scope_birth_tick_elapsed = scope_boot_ticks > birth;
+        p->scope_from = scope_from;
+        scoped_cmdline_dir = scope_dir;
+        bool cmdline_ok = apps_update_scoped_pid_comm(p, comm);
+        scoped_cmdline_dir = -1;
+
+        // A second witness lets the consumer detect an exec between the
+        // first stat read and the command line read on the same proc inode.
+        p->scope_to = cmdline_ok && scope_from ? verify_scoped_stat(scope_dir) : 0;
+        close(scope_dir);
+    }
+    else {
+        if(unlikely(p->scope_generation))
+            p->scope_generation = 0;
+        update_pid_comm(p, comm);
+    }
+#else
     update_pid_comm(p, comm);
+#endif
 
-    pid_incremental_rate(stat, PDF_MINFLT,  str2kernel_uint_t(procfile_lineword(ff, 0,  9)));
-    pid_incremental_rate(stat, PDF_CMINFLT, str2kernel_uint_t(procfile_lineword(ff, 0, 10)));
-    pid_incremental_rate(stat, PDF_MAJFLT,  str2kernel_uint_t(procfile_lineword(ff, 0, 11)));
-    pid_incremental_rate(stat, PDF_CMAJFLT, str2kernel_uint_t(procfile_lineword(ff, 0, 12)));
-    pid_incremental_cpu(stat, PDF_UTIME,   str2kernel_uint_t(procfile_lineword(ff, 0, 13)));
-    pid_incremental_cpu(stat, PDF_STIME,   str2kernel_uint_t(procfile_lineword(ff, 0, 14)));
-    pid_incremental_cpu(stat, PDF_CUTIME,  str2kernel_uint_t(procfile_lineword(ff, 0, 15)));
-    pid_incremental_cpu(stat, PDF_CSTIME,  str2kernel_uint_t(procfile_lineword(ff, 0, 16)));
-    // p->priority      = str2kernel_uint_t(procfile_lineword(ff, 0, 17));
-    // p->nice          = str2kernel_uint_t(procfile_lineword(ff, 0, 18));
-    p->values[PDF_THREADS] = (int32_t) str2uint32_t(procfile_lineword(ff, 0, 19), NULL);
-    // p->itrealvalue   = str2kernel_uint_t(procfile_lineword(ff, 0, 20));
-    p->starttime = str2kernel_uint_t(procfile_lineword(ff, 0, 21));
+    pid_incremental_rate(stat, PDF_MINFLT,  str2kernel_uint_t(fields[9]));
+    pid_incremental_rate(stat, PDF_CMINFLT, str2kernel_uint_t(fields[10]));
+    pid_incremental_rate(stat, PDF_MAJFLT,  str2kernel_uint_t(fields[11]));
+    pid_incremental_rate(stat, PDF_CMAJFLT, str2kernel_uint_t(fields[12]));
+    pid_incremental_cpu(stat, PDF_UTIME,   str2kernel_uint_t(fields[13]));
+    pid_incremental_cpu(stat, PDF_STIME,   str2kernel_uint_t(fields[14]));
+    pid_incremental_cpu(stat, PDF_CUTIME,  str2kernel_uint_t(fields[15]));
+    pid_incremental_cpu(stat, PDF_CSTIME,  str2kernel_uint_t(fields[16]));
+    p->values[PDF_THREADS] = (int32_t) str2uint32_t(fields[19], NULL);
+    p->starttime = birth;
     kernel_uint_t collected_starttime = p->starttime / system_hz;
     p->values[PDF_UPTIME] = (system_uptime_secs > collected_starttime)?(system_uptime_secs - collected_starttime):0;
-    // p->vsize         = str2kernel_uint_t(procfile_lineword(ff, 0, 22));
-    // p->rss           = str2kernel_uint_t(procfile_lineword(ff, 0, 23));
-    // p->rsslim        = str2kernel_uint_t(procfile_lineword(ff, 0, 24));
-    // p->starcode      = str2kernel_uint_t(procfile_lineword(ff, 0, 25));
-    // p->endcode       = str2kernel_uint_t(procfile_lineword(ff, 0, 26));
-    // p->startstack    = str2kernel_uint_t(procfile_lineword(ff, 0, 27));
-    // p->kstkesp       = str2kernel_uint_t(procfile_lineword(ff, 0, 28));
-    // p->kstkeip       = str2kernel_uint_t(procfile_lineword(ff, 0, 29));
-    // p->signal        = str2kernel_uint_t(procfile_lineword(ff, 0, 30));
-    // p->blocked       = str2kernel_uint_t(procfile_lineword(ff, 0, 31));
-    // p->sigignore     = str2kernel_uint_t(procfile_lineword(ff, 0, 32));
-    // p->sigcatch      = str2kernel_uint_t(procfile_lineword(ff, 0, 33));
-    // p->wchan         = str2kernel_uint_t(procfile_lineword(ff, 0, 34));
-    // p->nswap         = str2kernel_uint_t(procfile_lineword(ff, 0, 35));
-    // p->cnswap        = str2kernel_uint_t(procfile_lineword(ff, 0, 36));
-    // p->exit_signal   = str2kernel_uint_t(procfile_lineword(ff, 0, 37));
-    // p->processor     = str2kernel_uint_t(procfile_lineword(ff, 0, 38));
-    // p->rt_priority   = str2kernel_uint_t(procfile_lineword(ff, 0, 39));
-    // p->policy        = str2kernel_uint_t(procfile_lineword(ff, 0, 40));
-    // p->delayacct_blkio_ticks = str2kernel_uint_t(procfile_lineword(ff, 0, 41));
 
     if(enable_guest_charts) {
-        pid_incremental_cpu(stat, PDF_GTIME,  str2kernel_uint_t(procfile_lineword(ff, 0, 42)));
-        pid_incremental_cpu(stat, PDF_CGTIME, str2kernel_uint_t(procfile_lineword(ff, 0, 43)));
+        pid_incremental_cpu(stat, PDF_GTIME,  str2kernel_uint_t(fields[42]));
+        pid_incremental_cpu(stat, PDF_CGTIME, str2kernel_uint_t(fields[43]));
 
         if (show_guest_time || p->values[PDF_GTIME] || p->values[PDF_CGTIME]) {
             p->values[PDF_UTIME] -= (p->values[PDF_UTIME] >= p->values[PDF_GTIME]) ? p->values[PDF_GTIME] : p->values[PDF_UTIME];
@@ -1084,6 +1209,10 @@ bool apps_os_read_pid_stat_linux(struct pid_stat *p, void *ptr __maybe_unused) {
     return true;
 
 cleanup:
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+    if(scope_dir != -1)
+        close(scope_dir);
+#endif
     return false;
 }
 

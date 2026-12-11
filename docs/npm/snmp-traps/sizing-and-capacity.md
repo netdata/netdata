@@ -20,7 +20,7 @@ The trap receiver is designed to receive, decode, enrich, and store traps from *
 
 On a well-provisioned single Agent, the receiver sustains roughly **50,000 traps/s** to durable local storage. Treat that as a planning ceiling, not a guaranteed SLA — it moves with disk speed, packet size, SNMPv3 authentication, and host load.
 
-Decode is not the bottleneck — the receiver decodes traps far faster than it persists them. The limit is the **durable write path**, which appends each trap to the journal and flushes to disk once per second. That has two consequences:
+Decode is not the bottleneck — the receiver decodes traps far faster than it persists them. The limit is the **durable write path**, which appends traps to the journal and syncs them on a one-second timer. That has two consequences:
 
 - **More CPU does not raise the ceiling.** The decode path has headroom to spare; the durable write path is the wall.
 - **The way past the ceiling is more Agents, not a bigger box** — see [Distributed deployment](#distributed-deployment-is-the-scaling-answer).
@@ -61,14 +61,24 @@ Use a central relay only for sites too small to host their own Agent.
 
 ## Storage and retention
 
-Local trap history is bounded by `retention.max_size` (default **10 GB per job**); when the journal reaches it, the oldest rows are evicted. Size that cap to your incident-review window, not to device count — a chatty 50-device site can outproduce a quiet 500-device one.
+`retention.max_size` sets a budget of **10 GB by default** for each job's
+current machine-ID journal chain. The journal evicts the oldest archived files
+to enforce that budget and keeps the active file. Journals from earlier machine
+IDs remain readable and also use disk space. Size the budget for your incident
+review window. A chatty 50-device site can outproduce a quiet 500-device one.
 
 Per-trap journal cost depends on varbind count and enrichment, so the reliable way to size disk is to **measure your own rate**: run representative traffic, then watch the on-disk growth of `/var/log/netdata/traps/<job>/` over a known trap count and extrapolate to your retention window. Put the journal directory on **NVMe** — the same disk that bounds throughput also serves your queries.
 
 A few fixed internal behaviors bound the write path; you cannot tune them and they need no action beyond watching `journal_write_failed`:
 
 - Under sustained overload, when the write path cannot keep up, traps are rejected and counted as `write_failed`.
-- Traps are flushed to disk once per second. An abrupt power loss or OS crash can therefore lose up to the last second of traps; a clean `netdata` restart loses nothing. (Forwarded OTLP records have the same one-second-window caveat — keep that in mind when the journal is your only local copy.)
+- Netdata tries to sync the local journal once per second. A power loss or OS
+  crash can lose any accepted records still queued or written but not yet
+  synced. A stall in the writer or disk can extend that window. An orderly
+  stop drains and syncs accepted journal records.
+- OTLP has five seconds to finish remote exports during an orderly stop or job
+  replacement. Netdata cancels any in-flight export at expiry and logs counts
+  of unsent and unconfirmed records.
 - Job creation fails if direct-journal storage is enabled and the Netdata log directory is missing or not writable.
 
 For the byte-unit details of `max_size` and rotation, see [Configuration](/docs/npm/snmp-traps/configuration.md#direct-journal-retention).
@@ -85,7 +95,7 @@ Useful starting points and the fixed caps that bound capacity — not capacity p
 | Rate-limiter source tracking | 10,000 sources / job (fixed) | Distinct source IPs tracked when rate limiting |
 | `dedup.window_sec` / `cache_max_entries` | 5 s / 100,000 (when enabled) | Dedup window and distinct fingerprints / job |
 | `dynamic_engine_id_max_pairs` | 4096 / job | SNMPv3 `(engineID, username)` pairs under dynamic discovery |
-| `retention.max_size` | 10 GB / job | Local journal disk before oldest rows are evicted |
+| `retention.max_size` | 10 GB | The job's current machine-ID journal chain. Eviction removes oldest archived files. |
 | Profile metric instances | 50,000 / job (fixed) | Profile-derived metric series |
 
 Profile-defined metrics stay **disabled by default** and are the main cardinality risk — a rule with an unbounded label can create uncontrolled series. Enable selected rules only; fixed runtime caps provide final guardrails. For the cardinality model see [Configuration](/docs/npm/snmp-traps/configuration.md#profile-metrics).

@@ -94,7 +94,9 @@ template: example_ratio
 
 Runtime facts:
 
-- Matching is by dimension ID or name in the alert's own chart.
+- Matching is by dimension ID or name in the alert's own chart. go.d sends each dimension's name as its ID
+  (`jobruntime/job_v1_render.go`, `chartemit/apply.go`), so a go.d collector's internal metric key never resolves;
+  use the dimension name the chart and `metadata.yaml` show (`${failed volumes}` when it contains a space).
 - The default dimension value is `collector.last_stored_value`: the latest database-stored value after interpolation, not
   a database-window aggregate and not necessarily the raw last collector sample.
 - A missing dimension makes the expression fail with an unknown variable and the alert value become `NaN`.
@@ -220,6 +222,11 @@ Important rules:
 - **Do not duplicate freshness ownership.** Use `$now - $last_collected_t` for an explicit collection/staleness alert only
   when no existing generic collection-failure alert already owns the incident. A data-state alert normally owns the
   measured condition, not the collector outage.
+- **`$last_collected_t` follows the sample time the producer reports.** A sample with a collection time
+  (`END <seconds> <microseconds> 1`, every Go plugin chart) sets it to that time. A `BEGIN` interval advances it
+  instead: `rrdset_timed_next` (`src/database/rrdset-collection.c`) trusts that interval up to five update intervals,
+  so a producer that reports less than the time since the chart's previous sample leaves it behind. Test a freshness
+  alert with an outage shorter than five intervals too; a longer one resyncs the clock and hides that drift.
 
 For a data-state alert that MUST become `UNDEFINED` when its lookup is non-finite, use and test this condition shape:
 
@@ -235,8 +242,16 @@ collection-failure alert or replace a known-obsolete chart's `REMOVED` lifecycle
 ### Current State
 
 Use `calc` when the source's current value is the full condition. Test start-up, missing input, normal recovery, and chart
-obsoletion separately. `delay:` controls notification hysteresis, not the evaluated alert state; it is not a substitute
-for a Prometheus `for:` duration.
+obsoletion separately.
+
+### Event Counts
+
+Use `sum` for the event count over the lookup window and `average` for the per-second rate when the dimension
+uses the incremental algorithm. The sum lookup accounts for each stored rate's duration
+(`TIER_QUERY_FETCH_SUM` in `src/web/api/queries/query-execute.c`). A complete ten-second interval at 0.1 errors/s
+contributes one error. Multiplying that result by `$update_every` would report ten errors. A gauge reporting events
+since the previous sample can also be summed directly. Collection interpolation or a window covering only part of
+a sample interval can produce fractional counts, so use `$this > 0` to detect any new event.
 
 ## Control Flapping With Three Combinable Layers
 
@@ -367,7 +382,18 @@ from the look of an expression alone.
 Run the smallest relevant tests first, then the full affected suite. A complete alert change normally needs all applicable
 items below:
 
-1. Run `/usr/sbin/netdata -W healthconfigtest` for the built-in health parser and lookup suite.
+1. Run the rebuilt binary's built-in health parser and lookup suite with private state:
+
+   Set `AGENT_BIN` to the rebuilt executable and `CASE_DIR` to an owned scratch directory containing `netdata.conf`.
+
+   ```sh
+   NETDATA_RUN_DIR="$CASE_DIR/run" TMPDIR="$CASE_DIR/tmp" \
+       "$AGENT_BIN" -c "$CASE_DIR/netdata.conf" -W healthconfigtest
+   ```
+
+   Pre-create private run/temp directories and configure private cache, lib, log and registry paths, including DynCfg's
+   `lib/config`. `-c` MUST precede `-W`: `main` in `src/daemon/main.c` returns during option parsing for this selector.
+   The tests can create GUID/lock and DynCfg files, so MUST NOT use production state directories.
 2. Verify the shipped alert against an independent oracle: exercise the signal's behavior, or compare independently
    owned artifacts with the `collecttest` health checks named in
    `.agents/skills/collectors-go-framework-v2/chart-template.md#tests`. A test MUST NOT copy the definition's lookup,
@@ -378,12 +404,28 @@ items below:
    `windowComplete` flag or label skipped NULLs as continuous evaluation. Cover startup, active transition, normal zero
    recovery, a true all-null query, partial-null behavior, stale non-runnable behavior, collection resumption, known
    disappearance/`REMOVED`, and label identity.
+   A scripted producer gives that runtime controlled inputs: an Agent with the private state of item 1, `db = ram`,
+   `stock health config` pointing at the changed `health.d`, and `enable running new plugins = no` plus one script
+   that speaks `src/plugins.d/README.md` (`HOST_DEFINE`/`HOST_LABEL` for host-label filters, real or job-prefixed
+   chart IDs, `BEGIN`/`SET`/`END` in timed phases). `/host/<node>/api/v1/alarm_log` records status changes only; a
+   hysteresis hold writes no entry. Confirm a hold by sampling `/host/<node>/api/v1/alarms?all` during its phase:
+   `value` in the hold band, the same `status` and `last_status_change`, and an advancing `last_updated`.
 4. For an expression that relies on `NaN`, test the evaluator result directly. Check both direct `NaN` propagation and any
    comparison/conditional branch; do not infer the result from ordinary floating-point intuition.
 5. Run collector/profile validation when the alert depends on a collector or profile change. Include source absence and
    collision-bearing labels where relevant.
 6. Search for same-incident alerts, duplicate contexts, old names, fallback overlap, and generated artifacts. Record the
-   result in the SOW.
+   result in the SOW. The integration pages list the alert automatically when its `on:` context is one the collector's
+   `metadata.yaml` declares and its `_os` and plugin/module filters admit the collector, unless the integration lists
+   it in `excluded_alerts` (`.agents/skills/collectors-metadata-yaml/alerts-and-meta.md`, section 1);
+   `integrations/tests/test_health_alerts.py` fails on an alert no integration owns. For an alert whose target an
+   integration documents in `metrics.scopes` (contexts created from profiles are not checked), it also fails on a
+   `calc`, `warn` or `crit` variable that is not a documented dimension name (a `_raw` or `_last_collected_t` suffix is
+   allowed), an alert name, a chart or host variable listed in `CHART_VARIABLES` or `HOST_VARIABLES`
+   (`integrations/health_alerts.py`; add a new one there with the file that defines it), or a `context.dimension`
+   reference; such a reference is checked only when its context is documented, and health built-ins and the rule's own
+   `green`/`red` are exempt. Read dimensions by name: a C dimension ID that differs from its name resolves at runtime
+   but fails the check.
 7. For an externally sourced alert pack, commit a source-pinned mapping that records the original condition, scope,
    severity, persistence intent, supported releases, Netdata owner, adaptation, and known differences. Tests MUST consume
    that mapping rather than restating the intended result independently.
@@ -407,6 +449,10 @@ Before requesting review, confirm all of the following:
 - Its timing is the closest safe Netdata adaptation, with startup/gap/stale differences disclosed; `delay:` is not
   standing in for another engine's persistence state machine.
 - Notification defaults follow the approved product policy.
+- It sets `class`, `type` and `component` by the definitions and component rules in `src/health/REFERENCE.md`
+  ("Alert Line `class`", "`type`", "`component`"); `integrations/tests/test_health_alerts.py` enforces the vocabulary.
+  A new class or type value is a user-visible contract change: it needs user approval and changes the REFERENCE.md table
+  and `integrations/health_alerts.py` together.
 - No shared health/query behavior was added or assumed without the required separate scope approval.
 
 ## Authoritative References

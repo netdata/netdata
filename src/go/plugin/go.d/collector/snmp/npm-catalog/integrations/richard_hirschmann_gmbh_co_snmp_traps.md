@@ -158,8 +158,7 @@ Netdata decodes **897 trap definitions** from Richard Hirschmann GmbH Co across 
 
 ### Coverage by MIB
 
-<details>
-<summary>55 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>55 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

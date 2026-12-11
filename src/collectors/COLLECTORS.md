@@ -2,7 +2,7 @@
 
 # Monitor anything with Netdata
 
-**850+ integrations. Zero configuration. Deploy anywhere.**
+**2,000+ integrations. Zero configuration. Deploy anywhere.**
 
 Netdata uses collectors to help you gather metrics from your favorite applications and services and view them in real-time, interactive charts. The following list includes all the integrations where Netdata can gather metrics from.
 
@@ -10,7 +10,7 @@ Learn more about [how collectors work](/src/collectors/README.md), and then lear
 
 ### Why Teams Choose Us
 
-- ✅ **850+ integrations** automatically discovered and configured
+- ✅ **2,000+ integrations** automatically discovered and configured
 - ✅ **Zero configuration** required - monitors start collecting data immediately
 - ✅ **No vendor lock-in** - Deploy anywhere, own your data
 - ✅ **1-second resolution** - Real-time visibility, not delayed averages
@@ -18,7 +18,7 @@ Learn more about [how collectors work](/src/collectors/README.md), and then lear
 
 ### Find Your Technology
 
-**Select your primary infrastructure to jump directly to relevant integrations:**
+**Select your technology to jump directly to relevant integrations:**
 
 **Cloud & Infrastructure:**
 [AWS](#cloud-and-devops) • [Azure](#cloud-and-devops) • [GCP](#cloud-and-devops) • [Kubernetes](#containers-and-vms) • [Docker](#containers-and-vms) • [VMware](#containers-and-vms)
@@ -35,10 +35,10 @@ Learn more about [how collectors work](/src/collectors/README.md), and then lear
 **Operating Systems:**
 [Linux](#operating-systems) • [Windows](#operating-systems) • [macOS](#operating-systems) • [FreeBSD](#operating-systems)
 
-**Don't see what you need?** We support [Prometheus endpoints](#beyond-the-850-integrations), [SNMP devices](#networking), [StatsD](#beyond-the-850-integrations), and [custom data sources](#beyond-the-850-integrations).
+**Don't see what you need?** We support [Prometheus endpoints](#beyond-the-2000-integrations), [SNMP devices](#networking), [StatsD](#beyond-the-2000-integrations), and [custom data sources](#beyond-the-2000-integrations).
 
 
-## Beyond the 850+ integrations
+## Beyond the 2,000+ integrations
 
 Netdata can monitor virtually any application through generic collectors:
 
@@ -96,7 +96,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [PgBouncer](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/pgbouncer/integrations/pgbouncer.md) | This collector monitors PgBouncer servers. |
 | [Pgpool-II](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/pgpool-ii.md) | Track Pgpool-II PostgreSQL middleware metrics for efficient database connection management and performance. |
 | [Pika](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/pika/integrations/pika.md) | This collector monitors Pika servers. |
-| [PostgreSQL](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/postgres/integrations/postgresql.md) | This collector monitors the activity and performance of Postgres servers, collects replication statistics, metrics for each database, table and index, and more. |
+| [PostgreSQL](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/postgres/integrations/postgresql.md) | Monitor PostgreSQL servers, databases, tables, replication and query performance, with live views of the top and running queries and their plans. |
 | [ProxySQL](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/proxysql/integrations/proxysql.md) | This collector monitors ProxySQL servers. |
 | [RabbitMQ](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/rabbitmq/integrations/rabbitmq.md) | This collector monitors RabbitMQ instances. |
 | [Redis](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/redis/integrations/redis.md) | Monitor Redis server health and performance, including CPU, memory, replication, command statistics, connections, and keyspace activity. |
@@ -123,6 +123,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Envoy](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/envoy/integrations/envoy.md) | This collector monitors Envoy proxies. |
 | [Gobetween](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/gobetween.md) | Track Gobetween load balancer metrics for optimized network traffic management and performance. |
 | [HAProxy Prometheus](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/haproxy_prometheus.md) | Monitor HAProxy process, frontend, listener, backend, server, and stick-table behavior through its Prometheus endpoint. |
+| [HTTP Service](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/http_service.md) | This collector monitors HTTP.sys request queues. |
 | [HTTPD](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/apache/integrations/httpd.md) | This collector monitors the activity and performance of Apache servers, and collects metrics such as the number of connections, workers, requests and more. |
 | [IIS](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/iis.md) | This collector monitors website requests and logins. |
 | [Lighttpd](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/lighttpd/integrations/lighttpd.md) | This collector monitors the activity and performance of Lighttpd servers, and collects metrics such as the number of connections, workers, requests and more. |
@@ -151,7 +152,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Cilium Proxy](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/cilium_proxy.md) | Track Cilium Proxy metrics for enhanced network security and performance. |
 | [containerd Containers](https://github.com/netdata/netdata/blob/master/src/collectors/cgroups.plugin/integrations/containerd_containers.md) | Monitor containerd container resource utilization — CPU, memory, disk I/O, and network — via Linux cgroups. |
 | [Containers](https://github.com/netdata/netdata/blob/master/src/collectors/cgroups.plugin/integrations/containers.md) | Monitor containers and virtual machines resource utilization — CPU, memory, disk I/O, network, and page cache activity — via Linux cgroups. |
-| [Docker](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/docker/integrations/docker.md) | This collector monitors Docker containers state, health status and more. |
+| [Docker](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/docker/integrations/docker.md) | Monitor Docker Engine containers and images: container states and health, each container's status, and image usage and size. |
 | [Docker Containers](https://github.com/netdata/netdata/blob/master/src/collectors/cgroups.plugin/integrations/docker_containers.md) | Monitor Docker container resource utilization — CPU, memory, disk I/O, and network — via Linux cgroups. |
 | [Docker Engine](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/docker_engine/integrations/docker_engine.md) | This collector monitors the activity and health of Docker Engine and Docker Swarm. |
 | [Docker Hub repository](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/dockerhub/integrations/docker_hub_repository.md) | This collector keeps track of DockerHub repositories statistics such as the number of stars, pulls, current status, and more. |
@@ -159,7 +160,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Kubelet](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/k8s_kubelet/integrations/kubelet.md) | This collector monitors Kubelet instances. |
 | [Kubeproxy](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/k8s_kubeproxy/integrations/kubeproxy.md) | This collector monitors Kubeproxy instances. |
 | [Kubernetes API Server](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/k8s_apiserver/integrations/kubernetes_api_server.md) | This collector monitors Kubernetes API Server health, performance, and request metrics. |
-| [Kubernetes Cluster State](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/k8s_state/integrations/kubernetes_cluster_state.md) | This collector monitors Kubernetes Nodes, Pods and Containers. |
+| [Kubernetes Cluster State](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/k8s_state/integrations/kubernetes_cluster_state.md) | This collector monitors Kubernetes Nodes, Pods, Containers, Deployments, CronJobs and PersistentVolumeClaims. |
 | [Kubernetes Containers](https://github.com/netdata/netdata/blob/master/src/collectors/cgroups.plugin/integrations/kubernetes_containers.md) | Monitor Kubernetes pod and container resource utilization — CPU, memory, disk I/O, and network — via Linux cgroups. |
 | [Libvirt VMs and Containers](https://github.com/netdata/netdata/blob/master/src/collectors/cgroups.plugin/integrations/libvirt_vms_and_containers.md) | Monitor libvirt-managed VM and container resource utilization — CPU, memory, disk I/O, and network — via Linux cgroups. |
 | [LXC Containers](https://github.com/netdata/netdata/blob/master/src/collectors/cgroups.plugin/integrations/lxc_containers.md) | Monitor LXC/LXD/Incus container resource utilization — CPU, memory, disk I/O, and network — via Linux cgroups. |
@@ -196,11 +197,12 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [eBPF Process](https://github.com/netdata/netdata/blob/master/src/collectors/ebpf.plugin/integrations/ebpf_process.md) | Monitor internal memory usage. |
 | [eBPF Processes](https://github.com/netdata/netdata/blob/master/src/collectors/ebpf.plugin/integrations/ebpf_processes.md) | Monitor Linux process and thread creation by tracing kernel task-creation functions with eBPF. |
 | [eBPF SHM](https://github.com/netdata/netdata/blob/master/src/collectors/ebpf.plugin/integrations/ebpf_shm.md) | Monitor syscall responsible to manipulate shared memory. |
-| [eBPF Socket](https://github.com/netdata/netdata/blob/master/src/collectors/ebpf.plugin/ebpfgo.plugin/integrations/ebpf_socket.md) | Monitor TCP and UDP function calls, bandwidth, errors, and connection counts. |
+| [eBPF Socket](https://github.com/netdata/netdata/blob/master/src/collectors/ebpf.plugin/ebpfgo.plugin/integrations/ebpf_socket.md) | Monitor per-process TCP and UDP activity used by Netdata's cgroup and service charts. |
 | [eBPF SoftIRQ](https://github.com/netdata/netdata/blob/master/src/collectors/ebpf.plugin/integrations/ebpf_softirq.md) | Monitor latency for each SoftIRQ available. |
 | [eBPF SWAP](https://github.com/netdata/netdata/blob/master/src/collectors/ebpf.plugin/integrations/ebpf_swap.md) | Monitor Linux swap reads and writes by tracing kernel swap I/O functions with eBPF. |
 | [Entropy](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/entropy.md) | Entropy, a measure of the randomness or unpredictability of data. |
 | [FreeBSD RCTL-RACCT](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/freebsd_rctl-racct.md) | Keep an eye on FreeBSD Resource Container metrics for optimized resource management and performance. |
+| [hw.acpi.battery](https://github.com/netdata/netdata/blob/master/src/collectors/freebsd.plugin/integrations/hw.acpi.battery.md) | Read the remaining battery capacity that the ACPI battery driver reports for all batteries combined. |
 | [hw.intrcnt](https://github.com/netdata/netdata/blob/master/src/collectors/freebsd.plugin/integrations/hw.intrcnt.md) | Get total number of interrupts |
 | [IBM i (AS/400)](https://github.com/netdata/netdata/blob/master/src/go/plugin/ibm.d/modules/as400/integrations/ibm_i_as-400.md) | Monitors IBM i (AS/400) systems using SQL services and CL commands to expose CPU, memory, storage, job, and subsystem activity. |
 | [Inter Process Communication](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/inter_process_communication.md) | IPC stands for Inter-Process Communication. |
@@ -221,12 +223,14 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [NUMA Architecture](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/numa_architecture.md) | This collector monitors NUMA Architecture on Windows. |
 | [OpenRC](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/openrc.md) | Keep tabs on OpenRC init system metrics for efficient system startup and service management. |
 | [Page types](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/page_types.md) | This integration provides metrics about the system's memory page types |
+| [Paging Files (Win)](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/paging_files_win.md) | This collector monitors the size and usage of each paging file (`pagefile.sys`) on Windows systems. |
 | [Pressure Stall Information](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/pressure_stall_information.md) | Introduced in Linux kernel 4.20, `/proc/pressure` provides information about system pressure stall information (PSI). |
 | [Processor](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/processor.md) | Monitor processor performance statistics on Windows hosts through Perflib. |
 | [Semaphore statistics](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/semaphore_statistics.md) | Inter-Process Communication (IPC) enables different processes to communicate and coordinate with each other. |
 | [SoftIRQ statistics](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/softirq_statistics.md) | In the Linux kernel, handling of hardware interrupts is split into two halves: the top half and the bottom half. |
 | [Supervisor](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/supervisord/integrations/supervisor.md) | This collector monitors Supervisor instances. |
 | [System Load Average](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/system_load_average.md) | The `/proc/loadavg` file provides information about the system load average. |
+| [System Memory (Win)](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/system_memory_win.md) | This collector monitors physical memory (RAM) and the commit charge on Windows systems. |
 | [System Memory Fragmentation](https://github.com/netdata/netdata/blob/master/src/collectors/debugfs.plugin/integrations/system_memory_fragmentation.md) | Collects memory fragmentation statistics from the Linux kernel |
 | [System statistics](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/system_statistics.md) | CPU utilization, states and frequencies and key Linux system performance metrics. |
 | [System statistics](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/system_statistics.md) | This collector monitors the current number of processes, threads, and context switches on Windows systems. |
@@ -246,7 +250,10 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [vm.stats.vm.v_pgfaults](https://github.com/netdata/netdata/blob/master/src/collectors/freebsd.plugin/integrations/vm.stats.vm.v_pgfaults.md) | Collect memory page faults events. |
 | [vm.stats.vm.v_swappgs](https://github.com/netdata/netdata/blob/master/src/collectors/freebsd.plugin/integrations/vm.stats.vm.v_swappgs.md) | The metric swap amount of data read from and written to SWAP. |
 | [vm.swap_info](https://github.com/netdata/netdata/blob/master/src/collectors/freebsd.plugin/integrations/vm.swap_info.md) | Collect information about SWAP memory. |
+| [vm.swap_reserved](https://github.com/netdata/netdata/blob/master/src/collectors/freebsd.plugin/integrations/vm.swap_reserved.md) | Read how much anonymous memory the kernel has reserved for running processes. |
 | [vm.vmtotal](https://github.com/netdata/netdata/blob/master/src/collectors/freebsd.plugin/integrations/vm.vmtotal.md) | Collect Virtual Memory information from host. |
+| [Windows (WMI)](https://github.com/netdata/netdata/blob/master/src/go/plugin/wmi/collector/windows/integrations/windows_wmi.md) | Monitor Windows hosts remotely over WMI without installing anything on them: CPU, memory, processes, RDP sessions, network, disks, SMB, time sync and ping. |
+| [Windows printers](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/windows_printers.md) | This collector monitors Windows print queues: queued jobs, printer status, and jobs by status. |
 | [Windows Services](https://github.com/netdata/netdata/blob/master/src/collectors/apps.plugin/integrations/windows_services.md) | This integration monitors resource utilization grouped by Windows Service. |
 | [Windows Services](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/windows_services.md) | This collector monitors Windows Services Status and States. |
 | [ZRAM](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/zram.md) | Monitor zRAM device capacity, compression, memory use, and I/O activity on Linux systems. |
@@ -269,7 +276,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Fastd](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/fastd.md) | Monitor Fastd VPN metrics for efficient virtual private network management and performance. |
 | [Freifunk network](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/freifunk_network.md) | Keep tabs on Freifunk community network metrics for optimized network performance and management. |
 | [FRRouting](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/frrouting.md) | Monitor Free Range Routing (FRR) metrics for optimized network routing and management. |
-| [getifaddrs](https://github.com/netdata/netdata/blob/master/src/collectors/freebsd.plugin/integrations/getifaddrs.md) | Collect traffic per network interface. |
+| [getifaddrs](https://github.com/netdata/netdata/blob/master/src/collectors/freebsd.plugin/integrations/getifaddrs.md) | Collect traffic and link information per network interface and expose the `network-interfaces` Function table. |
 | [Hitron CODA Cable Modem](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/hitron_coda_cable_modem.md) | Track Hitron CODA cable modem metrics for optimized internet connectivity and performance. |
 | [InfiniBand](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/infiniband.md) | Monitor InfiniBand network interface traffic and errors. |
 | [IP Virtual Server](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/ip_virtual_server.md) | This integration monitors IP Virtual Server statistics |
@@ -290,7 +297,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Network Connections](https://github.com/netdata/netdata/blob/master/src/collectors/network-viewer.plugin/integrations/network_connections.md) | This plugin reads the system's socket tables to enumerate all active network connections, including TCP and UDP sockets in all states, for both IPv4 and IPv6. |
 | [Network interfaces](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/network_interfaces.md) | Monitor network interface metrics about bandwidth, state, errors and more. |
 | [Network statistics](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/network_statistics.md) | Monitor host-wide IP, TCP, UDP, ICMP, broadcast, multicast, fragmentation, and ECN activity from Linux kernel protocol counters. |
-| [Network Subsystem](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/network_subsystem.md) | Monitor network interface metrics about bandwidth, state, errors and more. |
+| [Network Subsystem](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/network_subsystem.md) | Monitor Windows network interface traffic, packets, speed, errors, drops, and offload activity in charts. |
 | [NextDNS](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/nextdns.md) | Track NextDNS DNS resolver and security platform metrics for efficient DNS management and security. |
 | [NSD](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/nsd/integrations/nsd.md) | This collector monitors NSD statistics like queries, zones, protocols, query types and more. |
 | [NTPd](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/ntpd/integrations/ntpd.md) | This collector monitors the system variables of the local `ntpd` daemon (optional incl. |
@@ -317,18 +324,19 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Ubiquiti UFiber OLT](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/ubiquiti_ufiber_olt.md) | Track Ubiquiti UFiber GPON (Gigabit Passive Optical Network) device metrics for efficient fiber-optic network management and performance. |
 | [Unbound](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/unbound/integrations/unbound.md) | This collector monitors Unbound servers. |
 | [Windows Network Protocols](https://github.com/netdata/netdata/blob/master/src/collectors/network-viewer.plugin/integrations/windows_network_protocols.md) | This collector exposes TCP and UDP stack statistics on Windows systems via a real-time table function. |
-| [WireGuard](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/wireguard/integrations/wireguard.md) | This collector monitors WireGuard VPN devices and peers traffic. |
+| [WireGuard](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/wireguard/integrations/wireguard.md) | Monitor WireGuard VPN interfaces and their peers: traffic, peer counts, and the time since each peer's latest handshake. |
 | [Wireless network interfaces](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/wireless_network_interfaces.md) | Monitor wireless devices with metrics about status, link quality, signal level, noise level and more. |
 
 ### Cloud and DevOps
 
 | Integration | Description |
 |-------------|-------------|
-| [Amazon CloudWatch](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/cloudwatch/integrations/amazon_cloudwatch.md) | Monitor AWS infrastructure through Amazon CloudWatch. |
+| [Amazon CloudWatch](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/cloudwatch/integrations/amazon_cloudwatch.md) | Monitor AWS resources and services through Amazon CloudWatch. |
 | [AWS EC2 Compute instances](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/aws_ec2_compute_instances.md) | Monitor Amazon EC2 inventory and capacity information exposed by AWS EC2 Exporter. |
 | [AWS Quota](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/aws_quota.md) | Monitor AWS Service Quotas exposed by aws_quota_exporter. |
 | [Azure API Management](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_api_management.md) | :::info |
 | [Azure App Service](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_app_service.md) | :::info |
+| [Azure App Service Plan](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_app_service_plan.md) | :::info |
 | [Azure Application Gateway](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_application_gateway.md) | :::info |
 | [Azure Application Insights](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_application_insights.md) | :::info |
 | [Azure Cache for Redis](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_cache_for_redis.md) | :::info |
@@ -343,6 +351,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Azure Event Hubs Namespace](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_event_hubs_namespace.md) | :::info |
 | [Azure ExpressRoute Circuit](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_expressroute_circuit.md) | :::info |
 | [Azure ExpressRoute Gateway](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_expressroute_gateway.md) | :::info |
+| [Azure File Shares](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_file_shares.md) | Compare used bytes with the configured quota and track free capacity for each active Azure file share in selected storage accounts. |
 | [Azure Firewall](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_firewall.md) | :::info |
 | [Azure Front Door](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_front_door.md) | :::info |
 | [Azure Functions](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_functions.md) | :::info |
@@ -353,7 +362,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Azure Log Analytics Workspace](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_log_analytics_workspace.md) | :::info |
 | [Azure Logic Apps Workflow](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_logic_apps_workflow.md) | :::info |
 | [Azure Machine Learning Workspace](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_machine_learning_workspace.md) | :::info |
-| [Azure Monitor](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_monitor.md) | This collector provides real-time visibility into your Azure infrastructure by collecting platform metrics from the Azure Monitor Metrics API. |
+| [Azure Monitor](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_monitor.md) | This collector provides real-time visibility into your Azure resources by collecting platform metrics from the Azure Monitor Metrics API. |
 | [Azure MySQL Flexible Server](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_mysql_flexible_server.md) | :::info |
 | [Azure NAT Gateway](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_nat_gateway.md) | :::info |
 | [Azure PostgreSQL Flexible Server](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_postgresql_flexible_server.md) | :::info |
@@ -366,6 +375,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Azure Synapse Analytics Workspace](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_synapse_analytics_workspace.md) | :::info |
 | [Azure Virtual Machine](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_virtual_machine.md) | :::info |
 | [Azure Virtual Machine Scale Set](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_virtual_machine_scale_set.md) | :::info |
+| [Azure Virtual WAN Site-to-Site VPN Gateway](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_virtual_wan_site-to-site_vpn_gateway.md) | Monitor gateway bandwidth, peak inbound and outbound flows, tunnel traffic, packet drops, and BGP peer status for each Azure Virtual WAN site-to-site VPN gateway. |
 | [Azure VPN Gateway](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_vpn_gateway.md) | :::info |
 | [BOSH](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/bosh.md) | Keep an eye on BOSH deployment metrics for improved cloud orchestration and resource management. |
 | [Cloud Foundry](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/cloud_foundry.md) | Track Cloud Foundry platform metrics for optimized application deployment and management. |
@@ -403,7 +413,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [IBM Z Hardware Management Console](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/ibm_z_hardware_management_console.md) | Monitor IBM Z Hardware Management Console metrics for efficient mainframe management and performance. |
 | [Intel GPU](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/intelgpu/integrations/intel_gpu.md) | This collector gathers performance metrics for Intel integrated GPUs. |
 | [Intelligent Platform Management Interface (IPMI)](https://github.com/netdata/netdata/blob/master/src/collectors/freeipmi.plugin/integrations/intelligent_platform_management_interface_ipmi.md) | "Monitor enterprise server sensor readings, event log entries, and hardware statuses to ensure reliable server operations." |
-| [IPMI (experimental Go collector)](https://github.com/netdata/netdata/blob/master/src/go/plugin/ipmi/collector/ipmi/integrations/ipmi_experimental_go_collector.md) | Monitor hardware sensor readings, sensor health and System Event Log entries through IPMI. |
+| [IPMI (Go collector)](https://github.com/netdata/netdata/blob/master/src/go/plugin/ipmi/collector/ipmi/integrations/ipmi_go_collector.md) | Monitor hardware sensor readings, sensor health and System Event Log entries through IPMI. |
 | [Jarvis Standing Desk](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/jarvis_standing_desk.md) | Track Jarvis standing desk usage metrics for efficient workspace ergonomics and management. |
 | [Linux Hardware Sensors (libsensors)](https://github.com/netdata/netdata/blob/master/src/collectors/debugfs.plugin/integrations/linux_hardware_sensors_libsensors.md) | Collects hardware sensor readings (temperature, voltage, fan speed, current, power, energy, humidity and intrusion state) from all hardware monitoring chips exposed by the Linux hwmon subsystem. |
 | [Memory modules (DIMMs)](https://github.com/netdata/netdata/blob/master/src/collectors/proc.plugin/integrations/memory_modules_dimms.md) | The Error Detection and Correction (EDAC) subsystem is detecting and reporting errors in the system's memory, primarily ECC (Error-Correcting Code) memory errors. |
@@ -412,7 +422,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Netatmo sensors](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/netatmo_sensors.md) | Keep an eye on Netatmo smart home device metrics for efficient home automation and energy management. |
 | [Nvidia Data Center GPU Manager (DCGM)](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/dcgm/integrations/nvidia_data_center_gpu_manager_dcgm.md) | This collector gathers NVIDIA GPU telemetry from a `dcgm-exporter` endpoint. |
 | [Nvidia GPU](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/nvidia_smi/integrations/nvidia_gpu.md) | This collector monitors GPUs performance metrics using the [nvidia-smi](https://developer.nvidia.com/nvidia-system-management-interface) CLI tool. |
-| [NVIDIA Jetson](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/jetson/integrations/nvidia_jetson.md) | Monitor GPU and memory controller utilization, clock frequencies, and power rail consumption on NVIDIA Jetson devices. |
+| [NVIDIA Jetson](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/jetson/integrations/nvidia_jetson.md) | Monitor GPU and memory controller activity, power consumption, and SoC temperatures on NVIDIA Jetson devices. |
 | [Personal Weather Station](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/personal_weather_station.md) | Track personal weather station metrics for efficient weather monitoring and management. |
 | [Philips Hue](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/philips_hue.md) | Keep an eye on Philips Hue smart lighting metrics for efficient home automation and energy management. |
 | [Pimoroni Enviro+](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/pimoroni_enviro+.md) | Track Pimoroni Enviro+ air quality and environmental metrics for efficient environmental monitoring and analysis. |
@@ -438,7 +448,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Tado smart heating solution](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/tado_smart_heating_solution.md) | Monitor Tado smart thermostat metrics for efficient home heating and cooling management. |
 | [Tesla vehicle](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/tesla_vehicle.md) | Track Tesla vehicle metrics for efficient electric vehicle management and monitoring. |
 | [Tesla Wall Connector](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/tesla_wall_connector.md) | Monitor Tesla Wall Connector charging station metrics for efficient electric vehicle charging management. |
-| [UPS (NUT)](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/upsd/integrations/ups_nut.md) | This collector monitors Uninterruptible Power Supplies by polling the UPS daemon using the NUT network protocol. |
+| [UPS (NUT)](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/upsd/integrations/ups_nut.md) | Monitor UPSs through Network UPS Tools (NUT): load, output power, status flags, battery charge and runtime, and input and output voltage. |
 | [Xiaomi Mi Flora](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/xiaomi_mi_flora.md) | Keep tabs on MiFlora plant monitor metrics for efficient plant care and growth management. |
 
 ### Applications
@@ -495,10 +505,12 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Logstash](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/logstash/integrations/logstash.md) | This collector monitors Logstash instances. |
 | [loki](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/loki.md) | Track Loki metrics. |
 | [Lynis audit reports](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/lynis_audit_reports.md) | Track Lynis security auditing tool metrics for efficient system security and compliance management. |
+| [Microsoft Message Queuing](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/microsoft_message_queuing.md) | This collector monitors Microsoft Message Queuing (MSMQ) queues on Windows. |
 | [Minecraft](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/minecraft.md) | Track Minecraft server metrics for efficient game server management and performance. |
-| [MS Exchange](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/ms_exchange.md) | This collector monitors Microsoft Exchange. |
+| [MS Exchange](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/ms_exchange.md) | Monitor Exchange transport queues, Active Directory access, client activity, HTTP proxy traffic, and background workloads. |
 | [mtail](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/mtail.md) | Monitor log data metrics using mtail log data extractor and parser. |
 | [NET Framework](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/net_framework.md) | Monitor runtime and performance statistics for applications built with .NET Framework through Perflib. |
+| [Network Policy Server](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/network_policy_server.md) | Monitor RADIUS authentication and accounting requests, responses, packets, and packet errors handled by the Windows Network Policy Server, plus the time since the NPS service started and since its counters were reset. |
 | [Nextcloud servers](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/nextcloud_servers.md) | Keep an eye on Nextcloud cloud storage metrics for efficient file hosting and management. |
 | [NRPE daemon](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/nrpe_daemon.md) | Monitor Nagios Remote Plugin Executor (NRPE) metrics for efficient system and network monitoring. |
 | [OBS Studio](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/obs_studio.md) | Track OBS Studio live streaming and recording software metrics for efficient video production and performance. |
@@ -510,9 +522,9 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [ProFTPD](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/proftpd.md) | Monitor ProFTPD FTP server metrics for efficient file transfer and server performance. |
 | [Prometheus endpoint](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/prometheus_endpoint.md) | This generic Prometheus collector gathers metrics from any [`Prometheus`](https://prometheus.io/) endpoints. |
 | [RADIUS](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/radius.md) | Keep tabs on RADIUS (Remote Authentication Dial-In User Service) protocol metrics for efficient authentication and access management. |
-| [Real User Monitoring](https://github.com/netdata/netdata/blob/master/src/go/plugin/dem/collector/rum/integrations/real_user_monitoring.md) | Monitor browser Web Vitals, document and application-view traffic, JavaScript errors and resource timing. |
+| [Real User Monitoring](https://github.com/netdata/netdata/blob/master/src/go/plugin/dem/collector/rum/integrations/real_user_monitoring.md) | Measure what real visitors experience on your website (Core Web Vitals, load times, JavaScript errors and traffic), straight from their browsers. |
 | [Rspamd](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/rspamd/integrations/rspamd.md) | This collector monitors the activity and performance of Rspamd servers. |
-| [RUM Receiver](https://github.com/netdata/netdata/blob/master/src/go/plugin/dem/collector/receiver/integrations/rum_receiver.md) | Monitor the availability and HTTP request outcomes of the browser telemetry receiver. |
+| [RUM Receiver](https://github.com/netdata/netdata/blob/master/src/go/plugin/dem/collector/receiver/integrations/rum_receiver.md) | Monitor the endpoint that receives browser reports for Real User Monitoring: whether it serves and how its requests end. |
 | [SABnzbd](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/sabnzbd.md) | Monitor SABnzbd Usenet client metrics for efficient file downloads and resource management. |
 | [Slurm](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/slurm.md) | Track Slurm workload manager metrics for efficient high-performance computing (HPC) and cluster management. |
 | [SpigotMC](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/spigotmc/integrations/spigotmc.md) | This collector monitors SpigotMC server server performance, in the form of ticks per second average, memory utilization, and active users. |
@@ -553,6 +565,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [eBPF VFS](https://github.com/netdata/netdata/blob/master/src/collectors/ebpf.plugin/integrations/ebpf_vfs.md) | Monitor I/O events on Linux Virtual Filesystem. |
 | [EOS](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/eos.md) | Monitor CERN EOS metrics for efficient storage management. |
 | [FreeBSD NFS](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/freebsd_nfs.md) | Monitor FreeBSD Network File System metrics for efficient file sharing management and performance. |
+| [FSRM Quotas](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/fsrm_quotas.md) | This collector monitors File Server Resource Manager (FSRM) quotas on Windows: space used, the highest usage recorded, the quota limit, and whether each quota is disabled, a soft limit, or still matches its template. |
 | [Generic storage enclosure tool](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/generic_storage_enclosure_tool.md) | Monitor storage enclosure metrics for efficient storage device management and performance. |
 | [getmntinfo](https://github.com/netdata/netdata/blob/master/src/collectors/freebsd.plugin/integrations/getmntinfo.md) | Collect information per mount point. |
 | [Hadoop Distributed File System (HDFS)](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/hdfs/integrations/hadoop_distributed_file_system_hdfs.md) | This collector monitors HDFS nodes. |
@@ -574,6 +587,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Physical and Logical Disk Performance Metrics](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/physical_and_logical_disk_performance_metrics.md) | Detailed statistics for all disk devices and volumes. |
 | [S.M.A.R.T.](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/smartctl/integrations/s.m.a.r.t..md) | This collector monitors the health status of storage devices by analyzing S.M.A.R.T. |
 | [Samba](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/samba/integrations/samba.md) | This collector monitors Samba syscalls and SMB2 calls. |
+| [SMB Client Shares](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/smb_client_shares.md) | Monitor the remote SMB shares this Windows host uses as a client: traffic, requests, queues, and latency. |
 | [SMB Server Shares](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/smb_server_shares.md) | Monitor SMB server share activity and throughput counters on Windows systems. |
 | [StoreCLI RAID](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/storcli/integrations/storecli_raid.md) | Monitors the health of StoreCLI Hardware RAID by tracking the status of RAID adapters, physical drives, and backup batteries in your storage system. |
 | [Storidge](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/storidge.md) | Keep an eye on Storidge storage metrics for efficient storage management and performance. |
@@ -587,23 +601,23 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | Integration | Description |
 |-------------|-------------|
 | [Blackbox](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/blackbox.md) | Track external service availability and response times with Blackbox monitoring. |
-| [Browser Journey](https://github.com/netdata/netdata/blob/master/src/go/plugin/dem/collector/journey/integrations/browser_journey.md) | Monitor whether browser workflow checks execute and pass with real Playwright Test. |
+| [Browser Journey](https://github.com/netdata/netdata/blob/master/src/go/plugin/dem/collector/synthetic/integrations/browser_journey.md) | Run scripted browser journeys against your website on a schedule and get alerted when a critical workflow, such as logging in or checking out, breaks. |
 | [DNS query](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/dnsquery/integrations/dns_query.md) | This module monitors DNS query round-trip time (RTT). |
 | [Domain expiration date](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/whoisquery/integrations/domain_expiration_date.md) | This collector monitors the remaining time before the domain expires. |
 | [Files and directories](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/filecheck/integrations/files_and_directories.md) | This collector monitors the existence, last modification time, and size of arbitrary files and directories on the system. |
 | [HTTP Endpoints](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/httpcheck/integrations/http_endpoints.md) | This collector monitors HTTP servers availability status and response time. |
 | [Idle OS Jitter](https://github.com/netdata/netdata/blob/master/src/collectors/idlejitter.plugin/integrations/idle_os_jitter.md) | Monitor delays in timing for user processes caused by scheduling limitations to optimize the system to run latency sensitive applications with minimal jitter, improving consistency and quality of service. |
-| [IOPing](https://github.com/netdata/netdata/blob/master/src/collectors/ioping.plugin/integrations/ioping.md) | Monitor IOPing metrics for efficient disk I/O latency tracking. |
-| [Lighthouse Desktop Audit](https://github.com/netdata/netdata/blob/master/src/go/plugin/dem/collector/lighthouse/integrations/lighthouse_desktop_audit.md) | Monitor desktop lab performance for a web page with Lighthouse. |
+| [IOPing](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/ioping/integrations/ioping.md) | Monitor storage I/O latency by timing reads and writes on filesystems and reads on files and disk devices. |
+| [Lighthouse Desktop Audit](https://github.com/netdata/netdata/blob/master/src/go/plugin/dem/collector/synthetic/integrations/lighthouse_desktop_audit.md) | Audit the load performance of a web page on a schedule with Lighthouse and follow how it changes over time. |
 | [Monit](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/monit/integrations/monit.md) | This collector monitors status of Monit's service checks. |
 | [MQTT Blackbox](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/mqtt_blackbox.md) | Track MQTT message transport performance using blackbox testing methods. |
 | [Nagios Plugins and Custom Scripts](https://github.com/netdata/netdata/blob/master/src/go/plugin/scripts.d/collector/nagios/integrations/nagios_plugins_and_custom_scripts.md) | This collector runs [Nagios-compatible plugins](https://www.nagios-plugins.org/) and custom scripts in any language (Bash, PowerShell, Python, Go, etc.). |
-| [Ping](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/ping/integrations/ping.md) | This module measures round-trip time and packet loss by sending ping messages to network hosts. |
+| [Ping](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/ping/integrations/ping.md) | This collector pings network hosts and charts the round-trip time, jitter, and packet loss of each one. |
 | [S3 Compatible Object Storage](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/s3check/integrations/s3_compatible_object_storage.md) | Monitor S3-compatible object storage with active checks that write, read, list, and delete small probe objects and time their replication between sites. |
 | [Site 24x7](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/site_24x7.md) | Monitor Site24x7 website and infrastructure monitoring metrics for efficient performance tracking and management. |
 | [TCP/UDP Endpoints](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/portcheck/integrations/tcp-udp_endpoints.md) | Collector for monitoring service availability and response time. |
 | [Uptimerobot](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/uptimerobot.md) | Monitor UptimeRobot website uptime monitoring metrics for efficient website availability tracking and management. |
-| [X.509 certificate](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/x509check/integrations/x.509_certificate.md) | This collectors monitors x509 certificates expiration time and revocation status. |
+| [X.509 certificate](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/x509check/integrations/x.509_certificate.md) | This collector tracks how long X.509 (SSL/TLS) certificates remain valid and whether they have been revoked. |
 
 ### Device Metrics
 
@@ -672,6 +686,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Cisco ISR 4431](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/snmp/npm-catalog/integrations/cisco_isr_4431.md) | Monitor Cisco ISR 4431 (router) with Netdata over SNMP. |
 | [Cisco Legacy WLC](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/snmp/npm-catalog/integrations/cisco_legacy_wlc.md) | Monitor Cisco Legacy WLC (wireless lan controller) with Netdata over SNMP. |
 | [Cisco Load Balancer](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/snmp/npm-catalog/integrations/cisco_load_balancer.md) | Monitor Cisco Load Balancer (server load balancer) with Netdata over SNMP. |
+| [Cisco Meraki](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/meraki/integrations/cisco_meraki.md) | Monitor Cisco Meraki device availability, switch port traffic and appliance uplink traffic and health, with a Netdata node per assigned device. |
 | [Cisco Meraki (Cloud Controller)](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/snmp/npm-catalog/integrations/cisco_meraki_cloud_controller.md) | Monitor Cisco Meraki (Cloud Controller) (sd-wan) with Netdata over SNMP. |
 | [Cisco NCS](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/snmp/npm-catalog/integrations/cisco_ncs.md) | Monitor Cisco NCS (router) with Netdata over SNMP. |
 | [Cisco Nexus](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/snmp/npm-catalog/integrations/cisco_nexus.md) | Monitor Cisco Nexus (switch) with Netdata over SNMP. |

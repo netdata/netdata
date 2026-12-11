@@ -3,7 +3,7 @@
 /********************************************************************
  *
  * File:          KolmogorovSmirnovDist.c
- * Environment:   ISO C99 or ANSI C89
+ * Environment:   ISO C99
  * Author:        Richard Simard
  * Organization:  DIRO, Université de Montréal
  * Date:          1 February 2012
@@ -48,36 +48,6 @@
 /* The Durbin matrix algorithm for the Kolmogorov-Smirnov distribution */
 static double DurbinMatrix (int n, double d);
 
-
-/*========================================================================*/
-#if 0
-
-/* For ANSI C89 only, not for ISO C99 */
-#define MAXI 50
-#define EPSILON 1.0e-15
-
-double log1p (double x)
-{
-   /* returns a value equivalent to log(1 + x) accurate also for small x. */
-   if (fabs (x) > 0.1) {
-      return log (1.0 + x);
-   } else {
-      double term = x;
-      double sum = x;
-      int s = 2;
-      while ((fabs (term) > EPSILON * fabs (sum)) && (s < MAXI)) {
-         term *= -x;
-         sum += term / s;
-         s++;
-      }
-      return sum;
-   }
-}
-
-#undef MAXI
-#undef EPSILON
-
-#endif
 
 /*========================================================================*/
 #define MFACT 30
@@ -688,12 +658,6 @@ static double DurbinMatrix (int n, double d)
 {
    int k, m, i, j, g, eH, eQ;
    double h, s, *H, *Q;
-   /* OMIT NEXT TWO LINES IF YOU REQUIRE >7 DIGIT ACCURACY IN THE RIGHT TAIL */
-#if 0
-   s = d * d * n;
-   if (s > 7.24 || (s > 3.76 && n > 99))
-      return 1 - 2 * exp (-(2.000071 + .331 / sqrt (n) + 1.409 / n) * s);
-#endif
    k = (int) (n * d) + 1;
    m = 2 * k - 1;
    h = k - n * d;

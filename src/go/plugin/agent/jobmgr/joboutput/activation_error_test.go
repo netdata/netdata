@@ -11,6 +11,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	secretresolver "github.com/netdata/netdata/go/plugins/plugin/agent/secrets/resolver"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/stretchr/testify/require"
 )
 
@@ -63,7 +64,8 @@ func TestActivationFailureClassificationPreservesRecoveryDistinctions(t *testing
 			kind: activationFailureProposal,
 		},
 		{name: "busy", err: jobmgr.ErrProcessAttemptBusy, kind: activationFailureBusy},
-		{name: "stale Store", err: ErrStaleStoreGeneration, kind: activationFailureStaleStore},
+		{name: "stale Store", err: ErrStaleStoreGeneration, kind: activationFailureStale},
+		{name: "stale vnode", err: staleVnodeError(), kind: activationFailureStale},
 		{name: "superseded", err: jobmgr.ErrProcessAttemptSuperseded, kind: activationFailureSuperseded},
 		{name: "deadline", err: jobmgr.ErrProcessAttemptDeadline, kind: activationFailureDeadline},
 		{name: "quarantined", err: jobmgr.ErrProcessAttemptQuarantined, kind: activationFailureQuarantined},
@@ -100,4 +102,25 @@ func TestActivationFailureKeepsContainmentAndOwnershipAuthoritative(t *testing.T
 	failure = classifyActivationError(err)
 	require.Equal(t, activationFailureTransient, failure.kind)
 	require.ErrorIs(t, failure.err, context.Canceled)
+}
+
+func TestOwnershipWaitExcludesRetainedCleanupFailure(t *testing.T) {
+	wait := newOwnershipWait("job", ownershipunit.Unit{
+		ID: "manual:a",
+	})
+	tests := map[string]struct {
+		err      error
+		wantWait bool
+	}{
+		"ownership wait": {err: wait, wantWait: true},
+		"ownership wait with a failed cleanup": {
+			err: joinRetainedCleanup(wait, errors.New("cleanup failed")),
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, ok := ownershipWaitUnit(test.err)
+			require.Equal(t, test.wantWait, ok)
+		})
+	}
 }

@@ -4,7 +4,9 @@ package metrix
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -533,10 +535,98 @@ func BenchmarkCollectorStoreFlattenProjectionConcurrentFirst(b *testing.B) {
 				b.Fatal("expected committed snapshot")
 			}
 		}
-		if got := benchmarkCountReaderSeries(results[0]); got != totalSeries {
-			b.Fatalf("expected %d flattened series, got %d", totalSeries, got)
+		// An unscoped reader iterates the default scope only.
+		if got, want := benchmarkCountReaderSeries(results[0]), totalSeries/totalScopes; got != want {
+			b.Fatalf("expected %d flattened series in the default scope, got %d", want, got)
 		}
 		b.StartTimer()
+	}
+}
+
+// BenchmarkCollectorStoreFirstReadAfterCommit times the first read of each published
+// snapshot of a 4096-series gauge store, which builds the snapshot's index; the commit runs
+// outside the timer. "stable" commits the same series every cycle, a collector's steady
+// state, where the index reuses the replaced snapshot's order. "changing" adds one series per
+// cycle while retention evicts one, so the order cannot be reused and the series are sorted;
+// its rotating series sort first, so the previous order is given up at once. "changing_late"
+// rotates series that sort last, the most a failed reuse costs before the sort.
+// A flattened read of this gauge-only store is served by the snapshot itself, so "flatten"
+// builds the same index as "raw".
+func BenchmarkCollectorStoreFirstReadAfterCommit(b *testing.B) {
+	const totalSeries = 4096
+
+	for _, read := range []string{"raw", "flatten"} {
+		for _, mode := range []string{"stable", "changing", "changing_late"} {
+			for _, totalScopes := range []int{1, 64} {
+				name := fmt.Sprintf("%s/%s/series_%d/scopes_%d", read, mode, totalSeries, totalScopes)
+				b.Run(name, func(b *testing.B) {
+					opts := []ReadOption{ReadRaw()}
+					if read == "flatten" {
+						opts = append(opts, ReadFlatten())
+					}
+					benchmarkFirstReadAfterCommit(b, totalSeries, totalScopes, mode, opts)
+				})
+			}
+		}
+	}
+}
+
+func benchmarkFirstReadAfterCommit(b *testing.B, totalSeries, totalScopes int, mode string, opts []ReadOption) {
+	store, cycle, writes := benchmarkScopedScalarFixture(b, totalSeries, totalScopes, false)
+	changing := mode != "stable"
+	rotating := store.Write().SnapshotMeter("reader.scoped").Vec("id").Gauge("rotating")
+	rotatingInDefaultScope := true
+	if mode == "changing_late" {
+		// Last in index order: the last scope, and a name after the fixture's "value".
+		rotating = store.Write().SnapshotMeter("reader.scoped").Vec("id").Gauge("value_rotating")
+		last := slices.MaxFunc(benchmarkHostScopes(totalScopes), func(a, b HostScope) int {
+			return strings.Compare(a.ScopeKey, b.ScopeKey)
+		})
+		if !last.IsDefault() {
+			rotating = rotating.WithHostScope(last)
+			rotatingInDefaultScope = false
+		}
+	}
+	wantSeries := totalSeries / totalScopes
+	commit := func(n int) {
+		cycle.BeginCycle()
+		for i, write := range writes {
+			write(SampleValue(i))
+		}
+		if changing {
+			rotating.WithLabelValues("r-" + strconv.Itoa(n)).Observe(1)
+		}
+		if err := cycle.CommitCycleSuccess(); err != nil {
+			b.Fatalf("commit first-read fixture: %v", err)
+		}
+	}
+	// Fill retention, so a changing store adds and evicts one series per commit.
+	for n := range defaultCollectorExpireAfterSuccessCycles + 1 {
+		commit(int(n))
+		benchmarkCountReaderSeries(store.Read(opts...))
+	}
+
+	n := int(defaultCollectorExpireAfterSuccessCycles) + 1
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		b.StopTimer()
+		commit(n)
+		n++
+		b.StartTimer()
+
+		// Family is the cheapest read that needs the index.
+		if _, ok := store.Read(opts...).Family("reader.scoped.value"); !ok {
+			b.Fatal("expected the scoped gauge family")
+		}
+	}
+	b.StopTimer()
+	if changing && rotatingInDefaultScope {
+		// Rotating series stay until retention evicts them; the count is the default scope's.
+		wantSeries += int(defaultCollectorExpireAfterSuccessCycles)
+	}
+	if got := benchmarkCountReaderSeries(store.Read(opts...)); got != wantSeries {
+		b.Fatalf("expected %d series, got %d", wantSeries, got)
 	}
 }
 

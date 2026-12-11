@@ -158,8 +158,7 @@ Netdata decodes **864 trap definitions** from Standard across **167 MIBs** into 
 
 ### Coverage by MIB
 
-<details>
-<summary>167 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>167 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

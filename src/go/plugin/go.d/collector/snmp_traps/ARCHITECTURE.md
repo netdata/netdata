@@ -6,8 +6,8 @@ machinery around that pipeline (startup, shutdown, configuration, self-observabi
 for coming back later.
 
 It intentionally leaves two dependencies opaque: the journal file format (owned by `systemd-journal-sdk`) and SNMP
-wire parsing internals (owned by the gosnmp fork). This document covers how the collector drives them, not how they
-work inside.
+wire parsing and USM internals (owned by the `github.com/netdata/gosnmp` library). This document covers how the
+collector drives them, not how they work inside.
 
 **Place in the documentation set.** This is the one maintained record of the collector's design and internals: the
 design invariants that are not visible in the code (why a limit has its value, which ownership rules the packages
@@ -97,13 +97,12 @@ flowchart LR
     class Journal out;
 ```
 
-**Framework contract.** `*Collector` implements `collectorapi.CollectorV2` (`collector.go`): `Init`, `Check`,
-`Collect`, `Cleanup`, `Configuration`, `MetricStore`, `ChartTemplateYAML`. Points that differ from a typical poller:
+**Framework contract.** `*Collector` implements `collectorapi.CollectorV2` and `CollectorV2Runner` in `collector.go`. Points that differ from a typical poller:
 
 | Aspect | This collector |
 | --- | --- |
-| Long-running work | Listener goroutines are started inside `Init()` and joined in `Cleanup()`; there is no `Run()` hook |
-| `Check()` | Deliberate no-op — a successful bind in `Init` already proved everything checkable |
+| Long-running work | `Run()` binds the prepared UDP endpoints and starts the listener. `Cleanup()` joins its goroutines. |
+| `Check()` | Checks that `Init()` prepared the candidate. `Run()` owns the actual bind. |
 | `update_every` | Paces `Collect()` snapshots only; packet processing is instant and independent of it |
 | Auto-detection | None. `name` is mandatory; the stock config ships with all jobs commented out |
 | `Collect()` | A pure reader: snapshots atomic counters into `metrix` and sweeps the rate limiter |
@@ -218,7 +217,8 @@ early-return that legitimately consumes a packet must set `packetFinished`, or t
 
 ### Stage 1 — Receive
 
-`internal/receiver/listener.go`. Raw `net.ListenUDP` — gosnmp is used only as an unmarshaller, not as a listener.
+`internal/receiver/listener.go`. Raw `net.ListenUDP` — gosnmp's `Receiver` decodes datagrams and makes their
+responses; it does not listen or send.
 
 | Property | Value |
 | --- | --- |
@@ -245,16 +245,26 @@ Two sharp edges:
 
 1. Source-IP allowlist (`allowlist.source_cidrs`; default allows both `0.0.0.0/0` **and** `::/0` — the check is
    address-family-strict, so both are needed).
-2. SNMP version sniff — a minimal, zero-allocation BER walk that rejects disallowed versions before real parsing.
-3. **Home-grown BER pre-validation** before gosnmp ever sees the bytes (`validateBERLimits`): max nesting depth 8,
+2. The unauthenticated header (`gosnmp.ReadEnvelope`): its version rejects disallowed versions before the decode,
+   and its SNMPv3 engine ID goes into the decode-error entry of a message that fails the decode (check 4). A header
+   that does not parse gives neither: the packet skips this check and fails the decode. A dynamic-discovery job drops
+   an engine ID of all `0x00` or all `0xff` octets here (`unknown_engine_id`): such an ID names no engine and is never
+   learned.
+3. **Home-grown BER pre-validation** before the decode (`validateBERLimits`; only the header read of check 2 comes
+   first): max nesting depth 8,
    max encoded OID 128 bytes, max OctetString 1024 bytes (relaxed for v3, whose encrypted ScopedPDU is one large
    OctetString), no indefinite lengths, no trailing data. This is the DoS budget for malformed input.
-4. gosnmp decode (panic-guarded; the dependency is a fork: see the `replace` directive in `src/go/go.mod`).
-5. Post-decode checks: version re-check, community allowlist (v1/v2c; empty list = accept any), v3 security level,
-   dynamic engine-ID registration, v3 engine-ID authorization.
-6. **INFORM acknowledgment** — sent *before* the rate-limit decision, so a rate-limited INFORM is still acked while
-   its content is dropped.
+4. Decode by the job's `gosnmp.Receiver` (panic-guarded), with the SNMPv3 security processing of RFC 3414 section 3.2
+   against the registered users (see SNMPv3 below). A rejected SNMPv3 message may come with a Report for its sender,
+   which is sent after one rate-limit token; that token also admits the packet's decode-error entry.
+5. Post-decode checks: version re-check, community allowlist (v1/v2c; empty list = accept any), and, for a static
+   job, a trap naming the job's local engine ID, which is rejected (`unknown_engine_id`) unless that engine is
+   whitelisted. A dynamic job reports an engine the decode learned.
+6. **INFORM acknowledgment** — the Response the receiver made, sent *before* the rate-limit decision, so a
+   rate-limited INFORM is still acked while its content is dropped.
 7. Rate limit (last).
+
+Only a decode failure (check 4) writes a decode-error entry; the other checks' drops are counted and write none.
 
 The decode budget is five fixed constants (`listener.go`, `decode.go`), enforced per job and deliberately not
 configurable: 8192-byte datagram (RFC 3417 requires receivers to accept at least 484 bytes; 8 KiB covers verbose vendor
@@ -282,30 +292,64 @@ prepended in fixed order, so downstream stages see one uniform shape:
 candidate and its reason, is recorded in a `TrapSourceAudit` that travels with the entry into the journal. A
 catch-all `0.0.0.0/0` trusted-relay prefix draws a startup warning, because any peer could then spoof its identity.
 
-**SNMPv3** (`v3_state.go`, `v3_dynamic.go`, `v3_envelope.go`, `inform.go`):
+**SNMPv3** (`users.go`, `v3_state.go`, `receiver.go`): one `gosnmp.Receiver` per job, built in `PrepareV3` with
+the job's users, its local engine ID and boots; it decodes, authenticates and decrypts each message, keeps the time
+records of RFC 3414 section 3.2 step 7, learns engines and makes the INFORM Responses and Reports.
 
-- USM users are validated at config time (priv requires auth; keys ≥ 8 chars; engine IDs 5–32 hex bytes).
-- Security level (`v3_security_level.go`): gosnmp's table decode authenticates only what a message's own flags
-  request, and only for the User-based Security Model, so an unauthenticated or non-USM message naming a user
-  configured with an authentication protocol would decode. A non-USM message is dropped as `usm_failures`; so is an
-  unauthenticated one unless the most specific entries of its user allow it: entries bound to its engine ID; else
-  entries without engine ID, or any entry for a message to the local engine; else only when every entry of the user is
-  no-auth. A configured `engine_id` does not restrict which engines a user's traffic comes from; engine authorization
-  stays with the whitelist or the dynamic registry. An INFORM carries the local engine ID, not the sender's, so a user
-  configured with both levels accepts unauthenticated INFORMs; give each security level its own username. Privacy is
-  not required. The check runs before dynamic engine-ID registration and the INFORM acknowledgment.
-- Trap authorization: the sender's engine ID must be in `engine_id_whitelist` — **or** `dynamic_engine_id_discovery`
-  hot-registers unseen `(engineID, username)` pairs, capped by `dynamic_engine_id_max_pairs`. The two options are
-  mutually exclusive by validation.
+- USM users are validated at config time (user names 1–32 octets; priv requires auth; keys ≥ 8 chars; engine IDs
+  5–32 hex bytes).
+- Registration lists (`receiverUsers`): a message is decoded only by the users registered for its user name and
+  engine ID, tried in order, and a user with an authentication protocol accepts only authenticated messages. Per user
+  name, a registered engine gets the users bound to it by `engine_id` first, then the name's other authenticated users;
+  without either, its no-auth users. So at a registered engine an unauthenticated message is decided by the users
+  bound to it when there are any, otherwise it is accepted only when every user of the name is no-auth; at a learned
+  engine (below) the learned users decide. A configured `engine_id` does not restrict which engines a user's traffic
+  comes from; engine authorization stays with the whitelist or the learned engines. The local engine ID gets its bound
+  users first and every user of the name otherwise, so a user configured with both levels accepts unauthenticated
+  INFORMs; give each security level its own username. A rejected level, a non-USM message and an unknown user name at
+  an engine the job has users for fail the decode (`usm_failures`); a message naming an engine the job has no users
+  for is `unknown_engine_id`, whatever its user name. Privacy is not required.
+- Trap authorization: a static job registers every user name for each engine in `engine_id_whitelist`, so a trap from
+  another engine fails the decode (`unknown_engine_id`). A dynamic job (`dynamic_engine_id_discovery`) registers, for
+  each configured `engine_id`, the names with users bound to it, and learns the engine of an unreportable trap from
+  any other (engine, user name) pair that one of the name's learn users accepts, at most `dynamic_engine_id_max_pairs`
+  pairs over all engines. The learn users of a name are its authenticated users, which verify the message, and its
+  no-auth users when one of them has no `engine_id` or every user of the name is no-auth, which accept an
+  unauthenticated one. A learned engine is reported once (`unknown_engine_id` and a log line), also when the
+  collector's own checks then reject the message that taught it. Past the cap, a trap from an engine with no users is
+  `unknown_engine_id`, and one of a new name at an engine with users `usm_failures`. Learning runs in the decode,
+  before the rate limit; the password-to-key derivation is cached per passphrase, so a learning attempt costs a key
+  localization and a digest. The two options are mutually exclusive by validation.
+- Trap freshness (RFC 3414 section 3.2 step 7 b): the receiver keeps, per sender engine, the boots and time of its
+  latest authenticated message. An authenticated trap with fewer boots, or more than 150 seconds behind that record
+  (a replay included), fails `usm_failures`. The records last for the job's life, so devices that share an engine ID
+  and credentials (cloned hosts) or that do not raise their boots at a restart lose traps this way until the job
+  restarts; each device needs its own engine ID.
 - INFORM authorization is different by RFC 3414: the receiver is authoritative, so the message's engine ID must equal
-  the job's **local engine ID** — whitelist membership is not enough. Discovery probes are answered with an
-  unauthenticated Report carrying the local engine ID.
+  the job's **local engine ID** (another engine ID fails the decode, `unknown_engine_id`), and an authenticated INFORM
+  must carry the local engine's boots and a time within 150 seconds of its own (RFC 3414 section 3.2 step 7 a): a stale
+  one fails `usm_failures` and gets a notInTimeWindow Report, from which the sender resynchronizes. The boots rise at
+  every job start, so every sender resynchronizes once after a restart.
+- Reports: the receiver answers a discovery probe (a reportable message naming no engine), a reportable message naming
+  an engine it has no users for (usmStatsUnknownEngineIDs) and an authenticated message to the local engine outside
+  its time window. No Report answers an unknown user name, a level, a wrong digest or a decryption error. A Report
+  can be about 2.4 times the size of the probe it answers, which is why it waits for a rate-limit token. That bounds
+  Reports only with the rate limit enabled in `drop` mode: with `rate_limit.enabled: false` (the default) or in
+  `sample` mode, every reportable SNMPv3 message gets its Report, also from a forged source.
 - Engine state persists per job in `<lib-dir>/snmp-trap/<job>/`: `engine-boots` (incremented on every
   construction — constructing the counter speculatively burns a boot count) and `local-engine-id` (configured value
   wins; a corrupt persisted file is a **hard startup error**, never silently regenerated, because peers cache it).
-  Writes are atomic (`tmp` + fsync + rename); startup rollback removes only files this attempt created.
-- The shared gosnmp security table needs an extra lock (`tableMu`) around decode because dynamic registration can
-  mutate the per-username credential list that `UnmarshalTrap` iterates.
+  Shared `pkg/safefile` primitives handle state I/O and directory creation. State-file leaves must be regular files,
+  not symlinks; reads validate the opened descriptor and are bounded by
+  `safefile.MaxSize`. File validation errors never include persisted contents. Writes exclusively create a randomized
+  `<state-file>.<random>.tmp` sibling with mode `0640` subject to umask, and retain that descriptor through write and
+  fsync before rename and directory fsync (the latter is skipped on Windows). Legacy and randomized temporary files
+  left by interrupted writes are preserved and do not block startup. Persistence cleans up its own failed temporary
+  writes; startup rollback removes newly created state.
+  The job-directory leaf rejects symlinks; creation uses `0750` subject to umask and preserves existing permissions.
+  Directory ancestry must remain trusted and stable during use.
+- The receiver counts the local engine time from `PrepareV3`, which builds it right after raising the boots; its
+  time records for other engines last for the job's life.
 
 **Protection** (`allowlist.go`, `ratelimit.go`): rate limiting is a per-source-IP token bucket
 (`rate = burst = per_source_pps`, default 1000), per job, capped at 10 000 tracked sources with idle sweep and
@@ -317,9 +361,10 @@ most once per 5 minutes; when the 10 000 cap is hit the sweep runs immediately a
 before a new source is refused.
 
 **Undecodable packets are not silent.** A decode failure is classified (`malformed_pdu`, `auth_failures`,
-`usm_failures`, `unknown_engine_id`, `decode_failed` — by substring match on gosnmp error text, a deliberate coupling
-until the fork exposes typed errors) and, if the rate limiter admits it, produces a `decode_error` journal entry with
-the sanitized error, packet size, and SHA-256 — **never the raw bytes**, which may contain communities.
+`usm_failures`, `unknown_engine_id`, `decode_failed` — the library's errors by their category (`errors.Is`), the
+collector's decode-budget and trap-shape errors by their text) and, if the rate limiter admits it, produces a
+`decode_error` journal entry with the sanitized error, packet size, and SHA-256 — **never the raw bytes**, which may
+contain communities.
 
 ### Stage 3 — Classify with Profiles
 
@@ -442,15 +487,16 @@ moves the `pipeline_write_failed` funnel counter — a failing OTLP mirror shows
 polluting the pipeline funnel. The `Writer` contract forbids touching an entry after `Write` returns, even on error,
 because the other backend may still hold it.
 
-**Journal sink** (`internal/output/journal/`):
+**Journal sink** (`internal/output/journal/`: the `TRAP_*` encoder and output adapter over the shared go.d event
+journal store `src/go/plugin/go.d/pkg/eventjournal`, which owns the files, the worker, retention and the logs handler):
 
 | Aspect | Behavior |
 | --- | --- |
 | Format | Pure-Go systemd journal *files* via `systemd-journal-sdk` — no journald, no sockets, works on any platform; a missing log root is a startup error, not a silent fallback (the SDK is opened with `LogOpenEager` and `LogIdentityStrict`; both are required). Writing files directly is what lets the entry carry the *device* as `_HOSTNAME`: journald (`sd_journal_sendv`) would stamp the agent host instead |
 | Location | `<log-dir>/traps/<job>/<machine-id>/*.journal` — the job name is a filesystem path segment (hence its strict charset) |
-| Writing | Async: bounded queue (10 000), one worker owning the single reusable serializer (the only `AppendRaw` caller), per-entry append, **fsync batched on a 1 s ticker** — there is no flush-per-write and `Flush()` is unused in production |
+| Writing | Async: bounded queue (10 000), one worker owning the single reusable serializer (the only `AppendRaw` caller), per-entry append, **fsync batched on a 1 s ticker** and pending entries are synced on close |
 | Failure | **Sticky and terminal**: the first write/sync error stops the worker, subsequent writes fail fast, and only a job restart recovers. The terminal outcome is reported once, without double-counting per-entry failures |
-| Retention | `max_size` (default 10 GB), `max_duration`, `rotation_size`, `rotation_duration` — enforced by the SDK deleting archived files; no journald configuration is written |
+| Retention | `max_size` (default 10 GB), `max_duration`, `rotation_size`, `rotation_duration` — enforced on the job's current machine-ID chain. Older machine-ID journals remain readable |
 | Injection defense | Values containing newlines/control bytes/invalid UTF-8 are stored as journald binary fields, so `MESSAGE=real\nFAKE_FIELD=x` cannot be queried as `FAKE_FIELD` (CWE-117); the count of such fields is a telemetry gauge |
 
 **OTLP sink** (`internal/output/otlp/`): OTLP/gRPC logs only (URL paths are rejected — no OTLP/HTTP). The endpoint is
@@ -508,8 +554,8 @@ rule names). Rules come from the profiles (Stage 3) and turn traps into time-ser
   `source_id` — a salted SHA-256 prefix, never a raw IP. Series labels are always
   `job_name`/`source_id`/`source_kind` (+ `resource_class`/`resource_id` for resource-scoped rules). The hash is
   SHA-256 over `<salt>:<job>:<selected source address>` (the raw UDP peer `ip:port` only as the last resort),
-  truncated to 16 hex characters; the salt is the
-  host's machine-id from `internal/hostidentity` (a fixed string when none is available) and is never emitted
+  truncated to 16 hex characters; the salt is the host's machine-id from the shared `eventjournal.HostIdentity` (a
+  fixed string when none is available) and is never emitted
   (`jobruntime.Job.sourceHashSalt`, `attribution.fallback`). It hides addresses, not identities: a small address
   space can be enumerated, and a machine-id change renames every fallback `source_id`.
 - **Cardinality caps are fixed constants**, not config: 500 rules, 2000 sources, 512 resources per source, 50 000
@@ -523,63 +569,26 @@ rule names). Rules come from the profiles (Stage 3) and turn traps into time-ser
 
 ## Startup and Shutdown
 
-### Init: validate purely, then start as a transaction
+### Preflight and activation
 
-`Collector.Init` does nothing fallible before validation completes:
+`Collector.Init` validates the configuration and SNMPv3 credentials, prepares the profile catalog and chart
+template, checks the Netdata log directory when journaling is enabled, and probes the OTLP target when configured. The framework
+captures profile-derived charts before activation. DynCfg `test` uses `Init` and `Check`.
+Preflight resolves each UDP endpoint once and rejects duplicates and same-port, same-family unicast overlaps
+with a wildcard. Native binding handles platform-dependent endpoint combinations. These phases leave
+the listener, journal, and SNMPv3 engine state to the active runtime. Rejected preflight keeps the incumbent
+running.
 
-1. **`validateConfig` is pure** — value receiver, zero mutation, no I/O. Every config rule (listener, versions, USM,
-   CIDRs, dedup, OTLP, retention, overrides, profile-metric selection) fails here as a DynCfg **422 (non-retryable)**.
-2. **`job.Start` acquires everything** in a fixed order, with hand-rolled rollback on every failure path. Failures
-   here are DynCfg **503 (retryable)** — except v3 *preparation* errors that are really config errors, which are
-   re-classified via `receiver.IsConfigPreparationError`. Misclassifying a transient failure as config permanently
-   rejects a config that a retry would accept.
+After the predecessor finishes cleanup, `CollectorV2Runner.Run` binds the UDP endpoints, acquires the job's
+journal and its exclusive lease when enabled, and prepares SNMPv3 engine state. It attaches telemetry, starts
+outputs and dedup, and starts the receiver last. Only then can it signal readiness. An accepted DynCfg update
+returns **202** before activation settles. An activation failure reports **Failed** and uses configured startup
+retries. UDP packets sent between the old and new listeners can be lost.
 
-```mermaid
-flowchart TD
-    Val("validateConfig<br/>pure, no resources")
-    Lease("acquire catalog lease<br/>+ profile metrics runtime")
-    Journal("prepare journal<br/>log root · host identity · open")
-    Bind("bind UDP sockets")
-    V3("prepare v3 state<br/>engine boots · local engine ID")
-    Tel("attach telemetry<br/>replay bind events")
-    OTLP("preflight OTLP<br/>ready + empty export")
-    Wire("coordinator · deduper")
-    Start("start outputs<br/>OTLP then journal")
-    Commit("commit<br/>versions write-back · c.job set")
-    Recv("receiver.Start<br/>packets flow — LAST")
-    Fail("rollback everything acquired<br/>422 config / 503 retryable")
-
-    Val --> Lease --> Journal --> Bind --> V3 --> Tel --> OTLP --> Wire --> Start --> Commit --> Recv
-    Val -->|"invalid"| Fail
-    Lease -->|"error"| Fail
-    Journal -->|"error"| Fail
-    Bind -->|"error"| Fail
-    V3 -->|"error"| Fail
-    OTLP -->|"error"| Fail
-    Start -->|"error"| Fail
-
-    classDef core fill:#fef3c7,stroke:#d97706,color:#0b1021;
-    classDef recv fill:#dcfce7,stroke:#16a34a,color:#0b1021;
-    classDef err fill:#fee2e2,stroke:#dc2626,color:#0b1021;
-    class Val,Lease,Journal,Bind,V3,Tel,OTLP,Wire,Start,Commit core;
-    class Recv recv;
-    class Fail err;
-```
-
-Details that matter:
-
-- **The receiver starts last.** Nothing downstream can be half-built when the first packet arrives. `Bind()` returns
-  its non-fatal events (e.g. a degraded receive buffer) *as values* so they can be replayed into telemetry after it
-  attaches — routing them through the callback would lose them.
-- **The only config write-back** happens inside the commit: normalized `versions` are copied back so DynCfg
-  round-trips show them — but only after a successful start; a failed `Init` leaves the user's raw values intact.
-- **The catalog manager commits on success** (`services.go:catalogCandidate`): a failed `Init` must not freeze bad
-  profile paths into the shared process-wide slot.
-- **`Init` is idempotent** (`c.job != nil` short-circuits); `Check()` is a no-op; `Cleanup` + `Init` is a full fresh
-  start.
-- **Two host-identity accessors are not interchangeable**: the journal writer uses `FreshJournal()` (reloaded every
-  attempt, so a transient failure recovers on DynCfg retry), while timestamps and the metric hash salt use
-  `CachedFallback()` (`sync.Once` — a first failure is sticky for the process and degrades gracefully).
+`Bind` returns nonfatal buffer events so the job can replay them after attaching telemetry. Once acquisition
+succeeds, the collector commits its catalog manager. It takes the journal's host identity from `Fresh()` at
+each activation and uses its monotonic clock for journal entries. `CachedFallback()` supplies the metric hash
+salt and the monotonic clock when the job has no journal host.
 
 ### Cleanup: reverse the dependencies, in order
 
@@ -588,7 +597,11 @@ Details that matter:
 1. **`receiver.Close()`** — closes sockets and *joins* the read goroutines. After this, no packet is in flight, which
    is what makes the following unsynchronized teardown race-free.
 2. **`deduper.Close()`** — synchronously writes the final dedup summary *through the still-open writer*.
-3. **`writer.Close()`** — drains and closes journal, then OTLP.
+3. **Outputs** — stop OTLP admission and start its five-second remote shutdown budget before closing the journal.
+   The journal drains and releases its filesystem lease. OTLP uses the same budget for the in-flight RPC and
+   any remaining exports, then cancels pending exports and joins the worker. A shutdown warning summarizes
+   rejected, unsent, and unconfirmed records. A rejected candidate releases its prepared OTLP connection and
+   catalog lease during cleanup.
 4. **`profileLease.Close()`** — the last lease unloads the catalog epoch (writer closed first, so no in-flight
    serialization can touch a released epoch).
 5. **`journalActivity.Close()`** — decrements the ref-count that keeps the logs Function published.
@@ -606,7 +619,7 @@ below). Highlights only — see `config.go` and the schema for the full surface:
 | SNMP | `versions`, `communities`, `usm_users[]`, `engine_id_whitelist`, `local_engine_id`, `dynamic_engine_id_discovery`, `dynamic_engine_id_max_pairs` | Default versions `[v1, v2c]`; empty communities = accept any; whitelist and dynamic discovery are mutually exclusive |
 | Filtering | `allowlist.source_cidrs`, `source.trusted_relays`, `rate_limit.*`, `dedup.*` | Defaults: allow-all CIDRs, no relays, rate limit off, dedup off |
 | Outputs | `journal.enabled`, `otlp.*` | Journal defaults **on** (`*bool`, nil = enabled); at least one backend must be enabled |
-| Storage | `retention.*` | Journal only; tri-state strings (absent = default, `""`/`"null"` = unlimited) |
+| Storage | `retention.*` | Journal only; strings where absent, `null` and `""` all mean the default; `max_size` (10 GB) cannot be disabled |
 | Enrichment | `reverse_dns.enabled`, `overrides[]` | Both off/empty by default |
 | Metrics | `profile_metrics.enabled`, `profile_metrics.include` | `include` must be non-empty when enabled |
 
@@ -623,7 +636,8 @@ Config discipline worth knowing:
 `Collect()` per cycle: guard that the receiver is ready → `receiver.Sweep` (rate-limiter GC) → push the journal's
 binary-encoded-field total into telemetry (an absolute value — `Store`, not `Add`) → snapshot the 40 telemetry
 counters → snapshot profile-metric series. All metrics are cumulative counters labeled `job_name`; `metadata.yaml`
-declares the integration surface, including 20 stock alerts over these charts (`src/health/health.d/snmp_traps.conf`).
+declares the integration surface, including the `snmp.trap.*` contexts from which the integration page derives the 20
+stock alerts of `src/health/health.d/snmp_traps.conf`.
 
 The one trap in this area: `receiver.ErrorKind` values are converted to `telemetry.ErrorKind` by a **raw string
 cast**, and the telemetry switch has no default — renaming an error-kind constant on either side silently stops a
@@ -642,8 +656,8 @@ One Function serves the whole module: name `snmp:traps`, single method `logs` (`
 - The backend is the journal SDK's directory query — no journalctl, no journald. Trap-specific defaults: facets
   (`TRAP_CATEGORY`, `TRAP_SEVERITY`, `TRAP_NAME`, `TRAP_SOURCE_IP`, `TRAP_DEVICE_VENDOR`, `TRAP_JOB`, `_HOSTNAME`),
   a 17-column default view, and a histogram bucketed by `TRAP_NAME`.
-- Isolation is structural: `internal/snmptrapsfunc` imports only stdlib, the journal SDK, and `pkg/funcapi` — it
-  cannot see the collector, the model, or the outputs.
+- Isolation is structural: `internal/snmptrapsfunc` imports only `pkg/funcapi`, the journal SDK, and the shared
+  `pkg/eventjournal` logs handler — it cannot see the collector, the model, or the outputs.
 
 ## The Journal Field Contract
 
@@ -700,20 +714,19 @@ OTLP varbind list, and the dedup fingerprint — all routed through the single `
 | --- | --- |
 | root (`snmp_traps`) | V2 framework adapter: config surface + pure validation, DynCfg error classes, path resolution, process-shared services, Function wiring, base `charts.yaml` |
 | `internal/jobruntime` | One job's lifecycle: the ordered start transaction, the per-packet pipeline, output staging, event fan-in to telemetry, decode-error entries, ordered cleanup |
-| `internal/receiver` | Admission: UDP listener, BER pre-validation, gosnmp decode, v1 normalization, source selection, SNMPv3 (USM, engine state, dynamic discovery, INFORM/discovery responses), allowlist, rate limiting |
+| `internal/receiver` | Admission: UDP listener, BER pre-validation, gosnmp decode, v1 normalization, source selection, SNMPv3 (registration lists, engine state; the gosnmp receiver's USM, engine learning, INFORM Responses and Reports), allowlist, rate limiting |
 | `internal/model` | Shared vocabulary: `TrapPDU`, `TrapEntry`, wire-stable enums, OID normalization and the `.0.` alternate, varbind lookup and the sensitive-varbind redaction predicate |
 | `internal/catalog` | Trap profiles: loading (eager user / lazy sha256-pinned stock), the manifest route tables, closed taxonomy, restricted templates, metric-rule DSL parsing and validation, per-job overrides, ref-counted manager |
 | `internal/enrichment` | Registry → varbind-interface → topology → reverse-DNS enrichment with full audit; `netdataadapter` isolates the concrete Netdata dependencies |
 | `internal/attribution` | Metric source identity: vnode host scope vs salted-hash fallback, ambiguity demotion, route-transition tracking |
-| `internal/hostidentity` | Journal host identity (machine-id, boot-id, monotonic clock): fresh-per-bind and cached-fallback accessors |
 | `internal/dedup` | Fingerprinting, windowed suppression, periodic and final summaries, rollback, bounded cache |
 | `internal/output` | Sink coordination (primary/secondary, authority), backend-neutral value/varbind projection |
-| `internal/output/journal` | Pure-Go journal files: async worker, batched fsync, sticky terminal failure, retention, binary-field injection defense, the `TRAP_*` serializer |
+| `internal/output/journal` | The `TRAP_*` serializer as the encoder of the shared `pkg/eventjournal` writer (pure-Go journal files, async worker, batched fsync, sticky terminal failure, retention, binary-field injection defense, host identity), the trap error contract and the `traps` log layout |
 | `internal/output/otlp` | OTLP/gRPC logs: preflight, batching with retry-by-retention, the semconv attribute mapping |
 | `internal/profilemetrics` | Trap-derived time-series: rule compilation, predicates, runtime with fixed cardinality caps, per-cycle collection, chart-template generation |
 | `internal/telemetry` | Self-metrics: 40 atomic counters, identity-aware job handle registry |
 | `internal/snmptrapsfunc` | The `snmp:traps` logs Function over the journal directory tree |
-| `internal/traptest`, `internal/profiletest`, `internal/journaltest` | Test infrastructure: synthetic SNMP packet builders + pcap fixtures, catalog fixtures with real manifest digests, journalctl-backed journal verification |
+| `internal/traptest`, `internal/profiletest` | Test infrastructure: synthetic SNMP packet builders + pcap fixtures, catalog fixtures with real manifest digests; journalctl-backed checks use the shared `pkg/eventjournal/journaltest` |
 
 **Dependency rules.** `internal/model` is the only package everything may import. `internal/receiver` knows nothing
 above it. `internal/jobruntime` composes the siblings and reaches the root only through the interfaces in its own
@@ -726,7 +739,7 @@ implements the seams.
 | --- | --- |
 | Add/change a public config option | `config.go` + `init.go` (pure validation) + `config_schema.json` (defaults, tab) + the owning package's policy `Normalize`/`Validate` |
 | Change packet admission, rate limiting, allowlists | `internal/receiver/` (`receiver.go` order, `policy.go` rules) |
-| Change SNMPv3 behavior | `internal/receiver/` (`v3_state.go`, `v3_dynamic.go`, `v3_envelope.go`, `inform.go`) |
+| Change SNMPv3 behavior | `internal/receiver/` (`users.go`, `v3_state.go`, `receiver.go`) |
 | Change the profile format or taxonomy | `internal/catalog/` (`profile.go`, `template.go`) + the authoring docs at `src/go/plugin/go.d/config/go.d/snmp.trap-profiles/profile-format.md` + the trap-profile authoring skill |
 | Change the pipeline stage order | `internal/jobruntime/pipeline.go` (mind the ordering contracts: enrich before render, metrics after commit, `packetFinished`) |
 | Add a journal field | `internal/output/journal/serialize.go` (order is pinned; `TRAP_JSON` stays last) + the Function defaults in `internal/snmptrapsfunc` + the `query-snmp-traps` skill |

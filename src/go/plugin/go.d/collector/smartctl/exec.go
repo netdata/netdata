@@ -99,20 +99,15 @@ func (e *directSmartctlCli) deviceInfo(deviceName, deviceType, powerMode string)
 }
 
 func (e *directSmartctlCli) execute(args ...string) (*gjson.Result, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), e.timeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, e.smartctlPath, args...)
-	e.Debugf("executing '%s'", cmd)
-
-	bs, err := cmd.Output()
+	bs, cmdStr, _, err := ndexec.RunDirectWithOptionsUsageContext(context.Background(), e.Logger, e.timeout,
+		ndexec.RunOptions{}, e.smartctlPath, args...)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || isExecExitCode(err, 1) || len(bs) == 0 {
-			return nil, fmt.Errorf("'%s' execution failed: %v", cmd, err)
+			return nil, fmt.Errorf("'%s' execution failed: %v", cmdStr, err)
 		}
 	}
 
-	return parseOutput(cmd.String(), bs, e.Logger)
+	return parseOutput(cmdStr, bs, e.Logger)
 }
 
 // Common output parsing function

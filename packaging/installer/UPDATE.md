@@ -75,6 +75,12 @@ The following table contains all possible installation types:
 
 In most cases, you can update Netdata using our one-line kickstart script. This script will automatically run the update script installed as part of the initial install and preserve the existing installation options you specified.
 
+Source and static installers that ship the bundled dashboard remove obsolete regular files from the
+installed `web/v3/` directory, including locally added files. Keep custom dashboards elsewhere in the web root.
+Cleanup skips linked or separately mounted web paths. This includes a separate `/usr` mount when the install prefix is `/`.
+If `web/v3` is a directory symlink, a source upgrade still updates the packaged files through it and preserves the target directory's permissions.
+If cleanup fails, the installer logs a warning and continues the upgrade. Installation and activation failures still return an error.
+
 If you installed Netdata using an installation prefix, you will need to add an `--install-prefix` option specifying that prefix to this command to make sure it finds Netdata.
 
 ```bash
@@ -139,7 +145,9 @@ If you installed Netdata with any optional parameters, such as `--install-prefix
 <details>
 <summary><strong>Docker (OCI)</strong></summary><br/>
 
-Docker-based installations are updated by pulling a new image and recreating the container. Persistent volumes preserve your configuration and metrics data across updates.
+Update a Docker installation by pulling a new image and recreating the container. Persistent volumes preserve
+configuration and metrics. If you use DEM, pull the corresponding `-dem` tag to update the Agent, DEM plugin
+and browser runtime together.
 
 For detailed instructions, see [Update your Netdata Docker container](/packaging/docker/README.md#update-your-netdata-docker-container).
 
@@ -147,6 +155,23 @@ For detailed instructions, see [Update your Netdata Docker container](/packaging
 </details>
 
 ## Additional Configuration
+
+Source and static installations download updates from `https://artifacts.netdata.cloud/<channel>/latest`,
+where `<channel>` is `stable`, `preview`, or `nightly`. The updater uses `Version` to check the available version and
+`Manifest` to select an archive and verify its size and SHA256 checksum before installation. When the default
+hosting does not provide a Manifest, stable and nightly fall back to GitHub releases, including legacy releases
+with `sha256sums.txt`. Preview requires the hosted Manifest and never falls back to GitHub.
+Offline sources support both metadata formats.
+
+Preview follows the latest version published to the preview channel, including prereleases and final releases.
+It preserves the preview channel after installing an update. Native installations detect the `netdata-repo-preview`
+package and use the `netdata-preview` repository. Preview also downloads the updater itself only from artifact hosting.
+
+To use a mirror, set `NETDATA_ARTIFACT_URL_PREFIX` in `netdata-updater.conf` to the directory containing the
+release's `Manifest`, `Version`, and archives. An explicit artifact prefix or offline source is used directly
+without falling back to GitHub for archive downloads. The legacy `NETDATA_BASE_URL` release/repository override
+remains supported for stable/nightly releases and native repositories; preview archives use artifact hosting.
+An explicit artifact prefix takes precedence for archive downloads.
 
 ### Control runtime behavior of the updater script
 

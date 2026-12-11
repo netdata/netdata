@@ -742,6 +742,48 @@ styling. This example places it at index 2:
 The cell renderer supports `critical`; `error` is not a styling severity. Source health strings and table
 styling are separate contracts.
 
+### Row Links and Comparisons
+
+A table data response, Log Explorer format included, may declare two row-level actions. Both are optional; consumers
+without support ignore them.
+
+- **Row links**: the response root's `row_links` array offers, on every row, an action that opens another Function of
+  the same node with chosen selections:
+
+  ```json
+  "row_links": [{
+    "name": "Query Plan",
+    "help": "Show the plan of this statement",
+    "function": "postgres:query-plan",
+    "selections": [
+      {"param": "__job", "selection": "__job"},
+      {"param": "statement", "column": "rowId"}
+    ]
+  }]
+  ```
+
+  - `function` is the target's public name; `name` labels the action and `help` is an optional tooltip.
+  - Each `selections` item sets the target selector `param` from exactly one source: `column`, the row's value of
+    that column (sent as a string; a `dummy` column works), or `selection`, the current value of that selector of the
+    request (such as the job).
+  - A source without a value, such as an empty cell or `__job` where the Function has no job selector, leaves that
+    target selector out. The link replaces the target's held selections; the target applies its defaults to the rest
+    and validates the values like any request. The link's selections are one change: `depends_on` never unsets a value
+    the link sets, such as a `statement` set together with `__job`.
+  - The linked value must equal the target's option ID, so the target's selector can show it as selected.
+  - Info responses never carry row links. Go structured responses set `FunctionResponse.RowLinks`; the framework
+    rejects a link with a missing name, function or param, a param set twice, other than exactly one source, an
+    unknown column, or a selection naming a selector the response lacks (other than the job selector). The go.d
+    event-journal logs handler declares links through `eventjournal.LogsConfig.RowLinks`, on the data responses that
+    have the columns they read.
+- **Comparisons**: a column's `compare_with` names another column of the same response that holds an earlier
+  version of its value, such as a previous and a current plan. A row whose values of both columns are non-empty
+  strings may offer a comparison (old side the named column); other rows offer nothing. It is presentation only. The
+  go.d event-journal logs handler declares pairs through `eventjournal.LogsConfig.CompareColumns`.
+
+Consumers resolve the column keys these fields name through the same key transform they apply to the `columns` map
+(see [Error Responses](#error-responses) for the camelization note).
+
 ## Chart and Grouping Configuration
 
 ### Chart Definition
@@ -881,6 +923,88 @@ Always handle the info request first:
 - `accepted_params` determines which parameters the function accepts
 - `required_params` generates filter UI and validates execution
 
+### Accepted Option Forms
+
+Functions may describe existing alternate input forms in `required_params`:
+
+- An option's optional `aliases` array lists alternate IDs accepted for that option. For example, the
+  network-connections `container` option accepts `container_name`.
+- A selector's optional `value_separator` describes an accepted encoding of several values in one string. The
+  network-connections `sockets` and `protocols` selectors declare `","`.
+- When consumers normalize values against this metadata, option IDs are opaque. An exact canonical ID takes
+  precedence over alias matching and joined-value splitting.
+  A job named `beta rack,1` is still one job; `prod-a` and `prod_a` remain distinct IDs.
+- An alias advertised by several options does not uniquely identify any option. Consumers must not select one
+  arbitrarily or invent aliases by replacing punctuation.
+- Consumers split a joined value only when the selector declares its separator and the whole string is not an exact ID.
+  Omitting `value_separator` does not implicitly permit comma splitting. Array entries remain literal unless that
+  producer declares an accepted alternate encoding.
+
+These are discovery declarations, not changes to the Function parser or permission to reject previously accepted
+requests. A producer must advertise only forms its request path actually accepts. The Go `ParamConfig.RequiredParam`
+serializer exposes `ValueSeparator` and `ParamOption.Aliases` without changing `ResolveParam` behavior. Existing
+clients can continue selecting and sending canonical option IDs without using this optional metadata.
+
+Transport matters when sending the normalized values. Go structured Functions preserve each ID literally in
+JSON `selections`. Their legacy command arguments split commas before job or option resolution, even when the selector
+does not declare `value_separator`. Use JSON selections for IDs containing commas: `{"selections":{"__job":["beta,1"]}}`
+selects that one job, whereas the command argument `__job:beta,1` is split and rejected as multiple job values.
+
+### Selector Relationships
+
+A selector may declare three optional relationships with the producer. They describe how the producer reads its
+input; they do not change Function request parsing.
+
+```json
+{
+  "id": "plan",
+  "name": "Plan",
+  "type": "select",
+  "depends_on": ["statement"],
+  "unset_on_not_found": true,
+  "accepts_unlisted": true,
+  "options": [{"id": "auto", "name": "Automatic", "defaultSelected": true}]
+}
+```
+
+- `depends_on` lists other selectors of the same Function, or the framework job selector `__job`, whose current
+  values this selector's choices belong to. When one of them changes, the consumer unsets this selector and leaves it
+  out of requests until it is chosen again; the producer applies its default, and the consumer may show the option the
+  latest response marks `defaultSelected` without storing it. The rule is transitive.
+- `unset_on_not_found` means the producer answers a data request with status 404 when a value it received for this
+  selector no longer exists, and returns its current selectors in successful data responses. On such a 404 the
+  consumer unsets the most specific held value the request carried (one no other carried flagged selector depends on)
+  and requests again. A 404 does not say which value is gone, and framework 404s look the same, so a consumer should
+  show the response's `errorMessage` with what it unset.
+- `accepts_unlisted` means the producer also accepts values its options do not list, such as a statement opened from
+  another Function. The consumer keeps such a held value and sends it. A value matching a disabled option stays
+  unselectable.
+
+The Go `ParamConfig` fields are `DependsOn`, `UnsetOnNotFound` and `AcceptsUnlisted`. Managed info and data
+responses reject a `depends_on` entry that names an unknown selector, the selector itself, or a cycle (500); the job
+selector ID (`funcapi.JobParamID`) is accepted even where the framework adds no job selector. A static declaration
+that fails this check fails Function registration.
+
+`UnsetOnNotFound` and `AcceptsUnlisted` require `RawRequest`. The framework validates a structured request against the
+selector options before `Handle` runs, so an unlisted value, or one no longer listed, gets 400 there and never reaches
+the handler. A structured method that declares either flag fails Function registration, or its managed response fails
+with 500. A `RawResponse` envelope passes through unchecked, as for every other field.
+
+### Topology Focus Controls
+
+A `select` or `multiselect` may declare optional `focus` metadata. `role: "roots"` identifies a graph-root selector
+with an explicit unfocused option, source-actor bindings and traversal policy; `role: "depth"` identifies its
+single-select hop limit and unlimited option. Without this declaration, a selector remains an ordinary source-side
+control. The schema validates the descriptor structure; Go managed declarations and responses also validate its
+option IDs and role relationships. This metadata does not change Function request parsing or implement filtering.
+
+The [topology contract](/src/plugins.d/FUNCTION_TOPOLOGY_DEVELOPER_GUIDE.md#aggregate-first-focus) owns binding resolution,
+aggregate-first ordering and traversal semantics. Direct Agent clients keep sending the existing selectors; cloud
+consumers must implement that contract before withholding focus controls from fan-out requests. Data response
+metadata may refine the info response's choices and policy for the actual map returned.
+
+### Error Responses
+
 For errors, return:
 
 ```json
@@ -891,7 +1015,10 @@ For errors, return:
 ```
 
 **Compatibility note (cloud-frontend):**
-- The Functions UI expects `errorMessage` (camelCase) and does **not** camelize error payloads.
+- The Functions UI expects `errorMessage` (camelCase). It camelizes the keys of info, data and error responses at every
+  depth (`unique_view` becomes `uniqueView`, `__job` becomes `_Job`; values are unchanged), including the keys of the
+  `columns` map, so values that name a column are resolved through the same transform. Data responses keep the keys
+  under `histogram`, `_auxiliary` and `presentation` as sent, and topology responses also those under `data`.
 
 ### Performance Optimization
 

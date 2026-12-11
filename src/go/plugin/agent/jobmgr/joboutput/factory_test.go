@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,9 +20,11 @@ import (
 	secretresolver "github.com/netdata/netdata/go/plugins/plugin/agent/secrets/resolver"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/runtimecomp"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -804,6 +807,72 @@ func TestFactoryProbeDoesNotActivateRunPermitOrLiveV2Runtime(t *testing.T) {
 	require.EqualValues(t, lifecycle.LongLivedCensus{}, tasks.LongLivedCensus())
 }
 
+func TestFactoryV2ModuleContextRuntimeService(t *testing.T) {
+	tests := map[string]struct {
+		runtime     runtimecomp.Service
+		wantService bool
+	}{
+		"no runtime service exposes none": {
+			runtime:     nil,
+			wantService: false,
+		},
+		"runtime service exposes the staged one": {
+			runtime:     &factoryTestRuntimeService{},
+			wantService: true,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			state := &factoryTestState{}
+			seen := make(map[string]bool)
+			recordService := func(phase string) func(context.Context) error {
+				return func(ctx context.Context) error {
+					_, seen[phase] = runtimecomp.ServiceFromContext(ctx)
+					return nil
+				}
+			}
+			creator := collectorapi.Creator{
+				CreateV2: func() collectorapi.CollectorV2 {
+					return &factoryTestV2{
+						state:    state,
+						store:    metrix.NewCollectorStore(),
+						template: factoryTestChartTemplate,
+						init:     recordService("init"),
+						check:    recordService("check"),
+					}
+				},
+			}
+			factory, _ := newFactoryTestHarness(t, creator, nil)
+			factory.config.Runtime = test.runtime
+			permit, tasks := issueTestJobPermit(t, "module_job", 1)
+
+			prepared, failure, err := prepareFactoryTestCandidate(
+				context.Background(),
+				factory,
+				factoryTestConfig(false),
+				lifecycle.ResourceIdentity{
+					ID:         "module_job",
+					Generation: 1,
+				},
+				permit,
+			)
+			require.NoError(t, err)
+			require.Nil(t, failure)
+
+			want := map[string]bool{
+				"init":  test.wantService,
+				"check": test.wantService,
+			}
+			assert.Equal(t, want, seen)
+
+			require.NoError(t, prepared.Dispose(context.Background()))
+			requireFactoryAttemptsIdle(t, factory)
+			require.EqualValues(t, lifecycle.LongLivedCensus{}, tasks.LongLivedCensus())
+		})
+	}
+}
+
 func TestFactoryCandidateStageOwnsProbeUntilInstallationAcknowledgement(t *testing.T) {
 	state := &factoryTestState{}
 	runtime := &factoryTestRuntimeService{}
@@ -954,7 +1023,7 @@ func TestFactoryCandidateWaitYieldsGraphClaimForWholeMaterialization(t *testing.
 
 func TestCandidateWaitDoesNotStartAfterYieldedContextCancellation(t *testing.T) {
 	factory, _ := newFactoryTestHarness(t, collectorapi.Creator{}, nil)
-	attempts := &unexpectedPendingJobAuthority{}
+	attempts := &unexpectedProcessAttemptAuthority{}
 	factory.config.Epoch = 1
 	factory.config.Attempts = attempts
 	factory.runWithoutClaims = func(
@@ -1450,6 +1519,71 @@ func TestFactoryProbeRedactsResolvedValuesFromCollectorFailure(t *testing.T) {
 	}
 }
 
+func TestFactoryProbeKeepsPublicCollectorDiagnostic(t *testing.T) {
+	const (
+		resolvedFixture = "resolved-sensitive-fixture"
+		publicText      = "transport returned HTTP 401"
+	)
+	publicFailure := func(resolved string) error {
+		return fmt.Errorf(
+			"check wrapper for %s: %w",
+			resolved,
+			dyncfg.NewPublicError(publicText, errors.New("private cause for "+resolved)),
+		)
+	}
+	for _, variant := range []string{"V1", "V2"} {
+		t.Run(variant, func(t *testing.T) {
+			creator := collectorapi.Creator{}
+			if variant == "V1" {
+				creator.Create = func() collectorapi.CollectorV1 {
+					module := &collectorapi.MockCollectorV1{}
+					module.CheckFunc = func(context.Context) error { return publicFailure(module.Config.OptionStr) }
+					return module
+				}
+			} else {
+				creator.CreateV2 = func() collectorapi.CollectorV2 {
+					module := &factoryTestV2{state: &factoryTestState{}}
+					module.check = func(context.Context) error { return publicFailure(module.OptionStr) }
+					return module
+				}
+			}
+			factory, _ := newFactoryTestHarness(t, creator, nil)
+			resolver, err := secretresolver.NewAtomicResolver(map[string]secretresolver.AtomicProvider{
+				"fixture": secretresolver.AtomicProviderFunc(func(context.Context, string) ([]byte, error) {
+					return []byte(resolvedFixture), nil
+				}),
+			})
+			require.NoError(t, err)
+			factory.config.ConfigModules.config.Configs = testConfigResolver(t, resolver, unavailableStoreScope)
+			permit, tasks := issueTestJobPermit(t, "module_job", 1)
+			config := factoryTestConfig(false)
+			config["option_str"] = "${fixture:value}"
+			config["option_int"] = 1
+
+			prepared, failure, err := prepareFactoryTestCandidate(
+				context.Background(),
+				factory,
+				config,
+				lifecycle.ResourceIdentity{
+					ID:         "module_job",
+					Generation: 1,
+				},
+				permit,
+			)
+
+			require.NoError(t, err)
+			require.False(t, prepared.Valid())
+			require.Error(t, failure)
+			assert.Contains(t, failure.Error(), publicText)
+			assert.NotContains(t, failure.Error(), resolvedFixture)
+			assert.NotContains(t, failure.Error(), "check wrapper")
+			assert.NotContains(t, failure.Error(), "private cause")
+			require.NoError(t, permit.AbortUnused())
+			require.Equal(t, lifecycle.LongLivedCensus{}, tasks.LongLivedCensus())
+		})
+	}
+}
+
 func testRunWithoutClaims(
 	ctx context.Context,
 	work func(context.Context) error,
@@ -1524,7 +1658,7 @@ func TestFactorySuccessfulCollectorCleanupIsExactlyOnce(t *testing.T) {
 			clock := 0
 			require.Eventually(t, func() bool {
 				clock++
-				generation.resources.candidateJob.Tick(clock)
+				generation.resources.candidateJob.TickAt(clock, time.Now())
 				return bytes.Contains(output.Bytes(), []byte("CHART"))
 			}, 2*time.Second, 10*time.Millisecond)
 

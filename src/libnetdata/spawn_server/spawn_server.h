@@ -9,7 +9,10 @@
 
 typedef enum __attribute__((packed)) {
     SPAWN_INSTANCE_TYPE_EXEC = 0,
-    SPAWN_INSTANCE_TYPE_CALLBACK = 1
+    SPAWN_INSTANCE_TYPE_CALLBACK = 1,
+    // Trusted, non-daemonizing tools: the spawn server cleans the private group before reaping its leader.
+    // Abrupt server failure can prevent cleanup.
+    SPAWN_INSTANCE_TYPE_EXEC_GROUP = 2
 } SPAWN_INSTANCE_TYPE;
 
 typedef enum __attribute__((packed)) {
@@ -30,6 +33,8 @@ typedef struct spawn_request {
     const void *data;                   // the data structure for the callback
     size_t data_size;                   // the data structure size
     SPAWN_INSTANCE_TYPE type;           // the type of the request
+    uint64_t group_kill_deadline_ut;     // server-owned cancellation grace; 0 until cancellation
+    bool group_kill_sent;
 
     struct spawn_request *prev, *next;  // linking of active requests at the spawn server
 } SPAWN_REQUEST;
@@ -45,6 +50,11 @@ pid_t spawn_server_pid(SPAWN_SERVER *server);
 
 SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd, int custom_fd, const char **argv, const void *data, size_t data_size, SPAWN_INSTANCE_TYPE type);
 int spawn_server_exec_kill(SPAWN_SERVER *server, SPAWN_INSTANCE *si, int timeout_ms);
+// Protocol shutdown: nofork closes stdin and drains/discards stdout within the existing kill
+// deadlines. Other backends retain their kill behavior. The caller must have stopped reading stdout.
+// If the spawn server fails, graceful draining is not guaranteed: legacy cleanup escalates immediately;
+// owned-group cleanup cannot guarantee termination without its server and does not signal a cached PGID.
+int spawn_server_exec_shutdown(SPAWN_SERVER *server, SPAWN_INSTANCE *si, int timeout_ms);
 int spawn_server_exec_wait(SPAWN_SERVER *server, SPAWN_INSTANCE *si);
 
 typedef enum __attribute__((packed)) {
@@ -86,5 +96,7 @@ int spawn_server_instance_write_fd(SPAWN_INSTANCE *si);
 pid_t spawn_server_instance_pid(SPAWN_INSTANCE *si);
 void spawn_server_instance_read_fd_unset(SPAWN_INSTANCE *si);
 void spawn_server_instance_write_fd_unset(SPAWN_INSTANCE *si);
+
+int log_forwarder_unittest(void);
 
 #endif //SPAWN_SERVER_H

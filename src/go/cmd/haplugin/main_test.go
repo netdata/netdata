@@ -1,0 +1,550 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/cmd/internal/discoveryproviders"
+	"github.com/netdata/netdata/go/plugins/cmd/internal/secretproviders"
+	"github.com/netdata/netdata/go/plugins/plugin/agent"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
+	"github.com/netdata/netdata/go/plugins/plugin/ha"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	testMemberID   = "11111111-1111-4111-8111-111111111111"
+	testMemberName = "poller-a"
+	waitFor        = 5 * time.Second
+)
+
+type wire struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (w *wire) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buffer.Write(p)
+}
+
+func (w *wire) String() string { w.mu.Lock(); defer w.mu.Unlock(); return w.buffer.String() }
+
+// haAgent is an Agent composed like ha.plugin, driven over the plugins.d wire.
+type haAgent struct {
+	*agent.Agent
+	input io.Writer
+	wire  *wire
+	done  chan error
+	ids   atomic.Int64
+}
+
+// startAgent runs an Agent with the configuration in confDir and the state in stateDir.
+func startAgent(t *testing.T, confDir, stateDir string) *haAgent {
+	t.Helper()
+	secrets, err := secretproviders.Default()
+	require.NoError(t, err)
+	components := ha.New(ha.Dependencies{
+		StateDir:   stateDir,
+		MemberID:   testMemberID,
+		MemberName: testMemberName,
+	})
+	a := &haAgent{
+		Agent: agent.New(agent.Config{
+			Name:                    "ha",
+			VarLibDir:               t.TempDir(),
+			PluginConfigDir:         []string{confDir},
+			CollectorsConfigDir:     []string{confDir},
+			ModuleRegistry:          components.Collectors,
+			ProcessFunctions:        components.Functions,
+			Secrets:                 secrets,
+			ShutdownTimeout:         time.Second,
+			DisableServiceDiscovery: true,
+			DiscoveryProviders:      []discovery.ProviderFactory{discoveryproviders.File(), discoveryproviders.Dummy()},
+		}),
+		wire: &wire{},
+		done: make(chan error, 1),
+	}
+	reader, writer := io.Pipe()
+	a.In, a.Out, a.input = reader, a.wire, writer
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { a.done <- a.RunContext(ctx); close(a.done) }()
+	t.Cleanup(func() {
+		cancel()
+		_ = writer.Close()
+		_ = reader.Close()
+		select {
+		case err, ok := <-a.done:
+			if ok && err != nil {
+				assert.ErrorIs(t, err, context.Canceled)
+			}
+		case <-time.After(waitFor):
+			t.Error("Agent did not join")
+		}
+		if t.Failed() {
+			t.Log(a.wire.String())
+		}
+	})
+	return a
+}
+
+func (a *haAgent) stop(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), waitFor)
+	defer cancel()
+	require.NoError(t, a.Terminate(ctx))
+	require.NoError(t, <-a.done)
+}
+
+// configDir writes ha.conf and a group.conf with the given jobs.
+func configDir(t *testing.T, groupConf string) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ha.conf"), []byte("modules:\n  group: yes\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "group.conf"), []byte(groupConf), 0o600))
+	return dir
+}
+
+func (a *haAgent) waitWire(t *testing.T, substr string) {
+	t.Helper()
+	require.Eventually(t, func() bool { return strings.Contains(a.wire.String(), substr) }, waitFor, time.Millisecond,
+		"wire never contained %q", substr)
+}
+
+// request sends one Function request, with payload as its body when set, and
+// returns the response status and body.
+func (a *haAgent) request(t *testing.T, command, payload string) (int, map[string]any) {
+	t.Helper()
+	permissions := "0x1b"
+	if strings.HasPrefix(command, "config ") {
+		permissions = "0xFFFF"
+	}
+	return a.requestAs(t, permissions, command, payload)
+}
+
+// requestAs sends one Function request with the given access mask.
+func (a *haAgent) requestAs(t *testing.T, permissions, command, payload string) (int, map[string]any) {
+	t.Helper()
+	id := fmt.Sprintf("req-%d", a.ids.Add(1))
+	line := fmt.Sprintf("FUNCTION %s 10 %q %s \"user=fixture\"\n", id, command, permissions)
+	if payload != "" {
+		line = fmt.Sprintf(
+			"FUNCTION_PAYLOAD %s 10 %q %s \"user=fixture\" application/json\n%s\nFUNCTION_PAYLOAD_END\n",
+			id, command, permissions, payload,
+		)
+	}
+	written := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(a.input, line)
+		written <- err
+	}()
+	select {
+	case err := <-written:
+		require.NoError(t, err)
+	case <-time.After(waitFor):
+		t.Fatal("Function ingress blocked")
+	}
+	begin := "FUNCTION_RESULT_BEGIN " + id + " "
+	var header, body string
+	require.Eventually(t, func() bool {
+		_, response, ok := strings.Cut(a.wire.String(), begin)
+		if !ok {
+			return false
+		}
+		header, response, ok = strings.Cut(response, "\n")
+		if !ok {
+			return false
+		}
+		body, _, ok = strings.Cut(response, "FUNCTION_RESULT_END")
+		return ok
+	}, waitFor, time.Millisecond, "no result for %q", command)
+	code, _, _ := strings.Cut(header, " ")
+	status, err := strconv.Atoi(code)
+	require.NoError(t, err)
+	if !strings.HasPrefix(command, "ha-status") {
+		t.Logf("%s -> %d", command, status)
+	}
+	var response map[string]any
+	if strings.TrimSpace(body) != "" {
+		require.NoError(t, json.Unmarshal([]byte(body), &response), "body of %q: %s", command, body)
+	}
+	return status, response
+}
+
+// enable answers a job's CONFIG create the way the Agent does: it enables the job.
+func (a *haAgent) enable(t *testing.T, id string) {
+	t.Helper()
+	a.waitWire(t, "CONFIG "+id+" create ")
+	a.mustRequest(t, "config "+id+" enable", "")
+}
+
+// mustRequest requires a successful (2xx) answer.
+func (a *haAgent) mustRequest(t *testing.T, command, payload string) map[string]any {
+	t.Helper()
+	status, response := a.request(t, command, payload)
+	require.Truef(t, status >= 200 && status < 300, "%q answered %d: %v", command, status, response)
+	return response
+}
+
+type memberRow struct {
+	Member, MemberID, Role string
+	Epoch                  uint64
+}
+
+// groups returns the status Function's local member rows by group.
+func (a *haAgent) groups(t *testing.T) map[string]memberRow {
+	t.Helper()
+	response := a.mustRequest(t, "ha-status", "")
+	columns := response["columns"].(map[string]any)
+	index := func(name string) int { return int(columns[name].(map[string]any)["index"].(float64)) }
+	rows := map[string]memberRow{}
+	for _, raw := range response["data"].([]any) {
+		row := raw.([]any)
+		if row[index("Local")] != "yes" {
+			continue
+		}
+		rows[row[index("Group")].(string)] = memberRow{
+			Member:   row[index("Member")].(string),
+			MemberID: row[index("Member ID")].(string),
+			Role:     row[index("Role")].(string),
+			Epoch:    uint64(row[index("Takeover Epoch")].(float64)),
+		}
+	}
+	return rows
+}
+
+// waitEpochs waits until the running groups and their epochs are exactly want.
+func (a *haAgent) waitEpochs(t *testing.T, want map[string]uint64) {
+	t.Helper()
+	var got map[string]uint64
+	ok := assert.Eventually(t, func() bool {
+		got = map[string]uint64{}
+		for name, row := range a.groups(t) {
+			got[name] = row.Epoch
+		}
+		return assert.ObjectsAreEqual(want, got)
+	}, waitFor, 10*time.Millisecond)
+	require.Truef(t, ok, "running groups: want %v, got %v", want, got)
+}
+
+func active(member string) memberRow {
+	return memberRow{
+		Member:   member,
+		MemberID: testMemberID,
+		Role:     "active",
+	}
+}
+
+// A file-configured group and two Dynamic Configuration groups run side by side,
+// and every configuration command behaves as for any per-job module. Every
+// replacement of a group's runtime keeps its role and epoch; a plugin restart raises it.
+func TestDynamicConfiguration(t *testing.T) {
+	stateDir := t.TempDir()
+	a := startAgent(t, configDir(t, "jobs:\n  - name: files\n"), stateDir)
+	a.waitWire(t, "CONFIG ha:collector:group create")
+	a.waitWire(t, `FUNCTION GLOBAL "ha-status"`)
+	a.enable(t, "ha:collector:group:files")
+	a.waitEpochs(t, map[string]uint64{"files": 1})
+
+	schema := a.mustRequest(t, "config ha:collector:group schema", "")
+	assert.Contains(t, schema, "jsonSchema")
+
+	// test validates on a throwaway instance: no runtime, no state file.
+	a.mustRequest(t, "config ha:collector:group test probe", `{"update_every":1}`)
+	status, _ := a.request(t, "config ha:collector:group test a/b", `{"update_every":1}`)
+	assert.GreaterOrEqual(t, status, 400, "an unsafe group name is rejected")
+	_, err := os.Lstat(filepath.Join(stateDir, "ha", "probe.json"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+
+	for _, group := range []string{"dc1", "dc2"} {
+		a.mustRequest(t, "config ha:collector:group add "+group, `{"update_every":1}`)
+		a.enable(t, "ha:collector:group:"+group)
+	}
+	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 1, "dc2": 1})
+
+	got := a.mustRequest(t, "config ha:collector:group:dc1 get", "")
+	assert.Equal(t, float64(1), got["update_every"])
+
+	// A replacement within the carry-over lifetime keeps the member's role and epoch.
+	a.mustRequest(t, "config ha:collector:group:dc1 update", `{"update_every":2}`)
+	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 1, "dc2": 1})
+	got = a.mustRequest(t, "config ha:collector:group:dc1 get", "")
+	assert.Equal(t, float64(2), got["update_every"])
+
+	a.mustRequest(t, "config ha:collector:group:dc2 restart", "")
+	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 1, "dc2": 1})
+
+	a.mustRequest(t, "config ha:collector:group:dc1 disable", "")
+	a.waitEpochs(t, map[string]uint64{"files": 1, "dc2": 1})
+	a.mustRequest(t, "config ha:collector:group:dc1 enable", "")
+	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 1, "dc2": 1})
+
+	a.mustRequest(t, "config ha:collector:group:dc2 remove", "")
+	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 1})
+
+	assert.Equal(t, map[string]memberRow{
+		"files": withEpoch(active(testMemberName), 1),
+		"dc1":   withEpoch(active(testMemberName), 1),
+	}, a.groups(t))
+
+	// Each group's epoch is in its own file, kept after removal.
+	for group, epoch := range map[string]string{"files": "1", "dc1": "1", "dc2": "1"} {
+		data, err := os.ReadFile(filepath.Join(stateDir, "ha", group+".json"))
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"takeover_epoch":`+epoch+`}`, string(data), group)
+	}
+	a.stop(t)
+}
+
+func withEpoch(row memberRow, epoch uint64) memberRow {
+	row.Epoch = epoch
+	return row
+}
+
+// The epoch survives a plugin restart: a new process over the same state
+// directory continues from the persisted value.
+func TestEpochSurvivesPluginRestart(t *testing.T) {
+	stateDir := t.TempDir()
+	confDir := configDir(t, "jobs:\n  - name: files\n")
+	for want := uint64(1); want <= 2; want++ {
+		a := startAgent(t, confDir, stateDir)
+		a.enable(t, "ha:collector:group:files")
+		a.waitEpochs(t, map[string]uint64{"files": want})
+		a.stop(t)
+	}
+}
+
+// With no group configured the plugin stays up and serves an empty status.
+func TestNoGroupKeepsThePluginRunning(t *testing.T) {
+	a := startAgent(t, configDir(t, "jobs: []\n"), t.TempDir())
+	a.waitWire(t, "CONFIG ha:collector:group create")
+	a.waitWire(t, `FUNCTION GLOBAL "ha-status"`)
+	assert.Empty(t, a.groups(t))
+	a.stop(t)
+	assert.NotContains(t, a.wire.String(), "DISABLE")
+}
+
+// The status Function answers info and data requests the way the Cloud UI sends
+// them, and the answers satisfy the Function UI schema.
+func TestStatusFunctionSatisfiesUISchema(t *testing.T) {
+	schema := uiSchema(t)
+	a := startAgent(t, configDir(t, "jobs:\n  - name: files\n"), t.TempDir())
+	a.enable(t, "ha:collector:group:files")
+	a.waitEpochs(t, map[string]uint64{"files": 1})
+	for name, test := range map[string]struct {
+		command, payload string
+		// column is one the requested view has and the other view lacks.
+		column string
+	}{
+		"info":       {command: "ha-status info"},
+		"data":       {command: "ha-status", column: "Member"},
+		"body":       {command: "ha-status", payload: `{"timeout":120000,"last":200}`, column: "Member"},
+		"units":      {command: "ha-status view:units", column: "Candidate Count"},
+		"units body": {command: "ha-status", payload: `{"timeout":120000,"selections":{"view":["units"]}}`, column: "Candidate Count"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			response := a.mustRequest(t, test.command, test.payload)
+			require.NoError(t, schema.Validate(response))
+			if test.column != "" {
+				columns, ok := response["columns"].(map[string]any)
+				require.True(t, ok, "no columns")
+				assert.Contains(t, columns, test.column)
+			}
+		})
+	}
+	a.stop(t)
+}
+
+func uiSchema(t *testing.T) *jsonschema.Schema {
+	t.Helper()
+	raw, err := os.ReadFile("../../../plugins.d/FUNCTION_UI_SCHEMA.json")
+	require.NoError(t, err)
+	var doc any
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	compiler := jsonschema.NewCompiler()
+	require.NoError(t, compiler.AddResource("schema.json", doc))
+	compiled, err := compiler.Compile("schema.json")
+	require.NoError(t, err)
+	return compiled
+}
+
+// A secret reference in the key stays a reference in DynCfg output, and the key
+// never reaches the wire.
+func TestKeyStaysAReference(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x5a}, 32))
+	t.Setenv("HA_TEST_GROUP_KEY", key)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	listen := l.Addr().String()
+	require.NoError(t, l.Close())
+
+	a := startAgent(t, configDir(t, "jobs: []\n"), t.TempDir())
+	a.waitWire(t, "CONFIG ha:collector:group create")
+	cfg := fmt.Sprintf(`{"update_every":1,"hold_down":2,"listen":%q,"key":"${env:HA_TEST_GROUP_KEY}"}`, listen)
+	a.mustRequest(t, "config ha:collector:group add net", cfg)
+	a.enable(t, "ha:collector:group:net")
+	a.waitEpochs(t, map[string]uint64{"net": 1})
+
+	got := a.mustRequest(t, "config ha:collector:group:net get", "")
+	assert.Equal(t, "${env:HA_TEST_GROUP_KEY}", got["key"])
+	a.mustRequest(t, "ha-status", "")
+	a.stop(t)
+	assert.NotContains(t, a.wire.String(), key)
+}
+
+// The Agent log shows a group's role changes as written, also when the key is a secret reference, for which the
+// framework redacts every other line of the job; the key appears nowhere.
+func TestRoleChangesAreLogged(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x5a}, 32))
+	t.Setenv("HA_TEST_GROUP_KEY", key)
+	tests := map[string]struct {
+		key string
+	}{
+		"key as a secret reference": {key: "${env:HA_TEST_GROUP_KEY}"},
+		"literal key":               {key: key},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			listen := l.Addr().String()
+			require.NoError(t, l.Close())
+			conf := fmt.Sprintf("jobs:\n  - name: roles\n    hold_down: 2\n    listen: %q\n    key: %q\n", listen, test.key)
+
+			logged := captureStderr(t)
+			a := startAgent(t, configDir(t, conf), t.TempDir())
+			a.enable(t, "ha:collector:group:roles")
+			a.waitEpochs(t, map[string]uint64{"roles": 1})
+			a.stop(t)
+
+			log := logged()
+			assert.Contains(t, log, `msg="group roles: member poller-a is pending with takeover epoch 0"`)
+			assert.Contains(t, log, `msg="group roles: member poller-a is active with takeover epoch 1"`)
+			assert.NotContains(t, log, key)
+			assert.NotContains(t, a.wire.String(), key)
+		})
+	}
+}
+
+// captureStderr sends what the plugin logs from now on to a file, and returns a function that reads it. The logger
+// writes to the os.Stderr of the time it is created, so the Agent must start after this call.
+func captureStderr(t *testing.T) func() string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(t, err)
+	stderr := os.Stderr
+	os.Stderr = f
+	t.Cleanup(func() {
+		os.Stderr = stderr
+		_ = f.Close()
+	})
+	return func() string {
+		data, err := os.ReadFile(f.Name())
+		require.NoError(t, err)
+		return string(data)
+	}
+}
+
+// The operator Functions change nothing unless an admin call names a running group; applied requests answer with the
+// state they left.
+func TestControlFunctions(t *testing.T) {
+	schema := uiSchema(t)
+	a := startAgent(t, configDir(t, "jobs:\n  - name: files\n"), t.TempDir())
+	for _, name := range []string{"ha-takeover", "ha-standby", "ha-resume"} {
+		a.waitWire(t, `FUNCTION GLOBAL "`+name+`"`)
+	}
+	a.enable(t, "ha:collector:group:files")
+	a.waitEpochs(t, map[string]uint64{"files": 1})
+
+	const admin, member = "0x7b", "0x1b"
+	tests := []struct {
+		name, permissions, command string
+		wantStatus                 int
+		wantRole, wantResult       string
+	}{
+		{name: "info", permissions: member, command: "ha-standby info", wantStatus: 200, wantRole: "active"},
+		{name: "member access", permissions: member, command: "ha-standby group:files", wantStatus: 403},
+		{name: "no group", permissions: admin, command: "ha-resume", wantStatus: 200, wantRole: "active"},
+		{name: "empty group", permissions: admin, command: "ha-standby group:", wantStatus: 400},
+		{name: "unknown group", permissions: admin, command: "ha-takeover group:other", wantStatus: 404},
+		{name: "takeover when active", permissions: admin, command: "ha-takeover group:files", wantStatus: 200,
+			wantRole: "active", wantResult: "already active"},
+		{name: "resume when not held", permissions: admin, command: "ha-resume group:files", wantStatus: 200,
+			wantRole: "active", wantResult: "not in forced standby"},
+		{name: "standby", permissions: admin, command: "ha-standby group:files", wantStatus: 200,
+			wantRole: "forced_standby", wantResult: "forced standby"},
+		{name: "standby again", permissions: admin, command: "ha-standby group:files", wantStatus: 200,
+			wantRole: "forced_standby", wantResult: "already in forced standby"},
+		{name: "resume", permissions: admin, command: "ha-resume group:files", wantStatus: 200,
+			wantRole: "pending", wantResult: "resumed: pending"},
+		{name: "standby before a takeover", permissions: admin, command: "ha-standby group:files", wantStatus: 200,
+			wantRole: "forced_standby", wantResult: "forced standby"},
+		{name: "takeover ends the hold", permissions: admin, command: "ha-takeover group:files", wantStatus: 200,
+			wantRole: "active", wantResult: "active, forced standby ended"},
+	}
+	for _, test := range tests {
+		status, response := a.requestAs(t, test.permissions, test.command, "")
+		require.Equal(t, test.wantStatus, status, test.name)
+		if status != 200 {
+			continue
+		}
+		require.NoError(t, schema.Validate(response), test.name)
+		columns := response["columns"].(map[string]any)
+		index := func(name string) int { return int(columns[name].(map[string]any)["index"].(float64)) }
+		rows := response["data"].([]any)
+		require.Len(t, rows, 1, test.name)
+		row := rows[0].([]any)
+		assert.Equal(t, test.wantRole, row[index("Role")], test.name)
+		assert.Equal(t, test.wantResult, row[index("Result")], test.name)
+	}
+	a.stop(t)
+}
+
+// The Agent replays every saved Dynamic Configuration group as soon as the plugin registers the group template. This
+// measures how long the plugin takes from its start to that moment, and from then until every replayed group runs:
+// the whole path the ownership service's start window, counted from the process start, must cover. The requests are
+// sent one after another, as a slower stand-in for the Agent's replay; the groups have no listener.
+func TestReplayedGroupsStartWithinTheStartWindow(t *testing.T) {
+	for _, groups := range []int{5, 50} {
+		t.Run(fmt.Sprintf("%d groups", groups), func(t *testing.T) {
+			started := time.Now()
+			a := startAgent(t, configDir(t, ""), t.TempDir())
+			a.waitWire(t, "CONFIG ha:collector:group create")
+			start := time.Now()
+			t.Logf("group template registered %v after the plugin started", start.Sub(started))
+			want := make(map[string]uint64, groups)
+			for i := range groups {
+				name := fmt.Sprintf("dc%02d", i)
+				a.mustRequest(t, "config ha:collector:group add "+name, `{"update_every":1}`)
+				a.enable(t, "ha:collector:group:"+name)
+				want[name] = 1
+			}
+			a.waitEpochs(t, want)
+			t.Logf("%d replayed groups running %v after the template, %v after the plugin started",
+				groups, time.Since(start), time.Since(started))
+			// The service answers PENDING to a group it cannot route for 30 s after the process starts; the replay
+			// must take a small part of that, so a loaded host stays inside it.
+			const startWindow = 30 * time.Second
+			assert.Less(t, time.Since(started), startWindow/3)
+			a.stop(t)
+		})
+	}
+}

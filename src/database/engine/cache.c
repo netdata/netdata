@@ -446,7 +446,8 @@ static ssize_t cache_usage_per1000(PGC *cache, int64_t *size_to_evict) {
 
     if(cache->config.out_of_memory_protection_bytes) {
         // out of memory protection
-        OS_SYSTEM_MEMORY sm = os_system_memory(false);
+        // no I/O here (we hold the spinlock); without a recent sample, neither shrink nor grow
+        OS_SYSTEM_MEMORY sm = os_system_memory_cached(OS_SYSTEM_MEMORY_MAX_AGE_UT);
         if(OS_SYSTEM_MEMORY_OK(sm)) {
             // when the total exists, ram_available_bytes is also right
 
@@ -562,7 +563,7 @@ static ALWAYS_INLINE void evict_on_page_release_when_permitted(PGC *cache) {
 }
 
 static ALWAYS_INLINE void flush_inline(PGC *cache, bool on_release) {
-    // Never flush inline on a libuv pool thread (query / extent workers, ACLK query jobs).
+    // Never flush inline on a libuv pool thread (query preparation / extent workers).
     // The main cache save callback waits for an EXTENT_WRITE that needs a pool thread itself,
     // so a pool thread waiting here counts against the pool without being bounded by the
     // dbengine extent-waiters budget (rrdengine.c), and enough of them deadlock the pool.
@@ -600,20 +601,6 @@ static inline bool flushing_critical(PGC *cache) {
 
 // ----------------------------------------------------------------------------
 // Linked list management
-
-static inline void atomic_set_max_size_t(size_t *max, size_t desired) {
-    size_t expected;
-
-    expected = __atomic_load_n(max, __ATOMIC_RELAXED);
-
-    do {
-
-        if(expected >= desired)
-            return;
-
-    } while(!__atomic_compare_exchange_n(max, &expected, desired,
-                                          false, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
-}
 
 static inline void atomic_set_max_int64_t(int64_t *max, int64_t desired) {
     int64_t expected;
@@ -744,12 +731,11 @@ static ALWAYS_INLINE void pgc_queue_add(PGC *cache __maybe_unused, struct pgc_qu
     if(!having_lock)
         pgc_queue_unlock(cache, q);
 
-    size_t entries = __atomic_add_fetch(&q->stats->entries, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&q->stats->entries, 1, __ATOMIC_RELAXED);
     int64_t size   = __atomic_add_fetch(&q->stats->size, page->assumed_size, __ATOMIC_RELAXED);
     __atomic_add_fetch(&q->stats->added_entries, 1, __ATOMIC_RELAXED);
     __atomic_add_fetch(&q->stats->added_size, page->assumed_size, __ATOMIC_RELAXED);
 
-    atomic_set_max_size_t(&q->stats->max_entries, entries);
     atomic_set_max_int64_t(&q->stats->max_size, size);
 
     if(cache->config.stats)
@@ -904,7 +890,6 @@ static ALWAYS_INLINE void page_set_dirty(PGC *cache, PGC_PAGE *page, bool having
     }
 
     __atomic_add_fetch(&cache->stats.hot2dirty_entries, 1, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&cache->stats.hot2dirty_size, page->assumed_size, __ATOMIC_RELAXED);
 
     if(likely(flags & PGC_PAGE_HOT))
         pgc_queue_del(cache, &cache->hot, page, true, prio);
@@ -920,7 +905,6 @@ static ALWAYS_INLINE void page_set_dirty(PGC *cache, PGC_PAGE *page, bool having
     pgc_queue_add(cache, &cache->dirty, page, false, prio);
 
     __atomic_sub_fetch(&cache->stats.hot2dirty_entries, 1, __ATOMIC_RELAXED);
-    __atomic_sub_fetch(&cache->stats.hot2dirty_size, page->assumed_size, __ATOMIC_RELAXED);
 
     page_transition_unlock(cache, page);
 }
@@ -1005,11 +989,11 @@ static const char *page_identity(PGC *cache, PGC_PAGE *page, size_t partition) {
     static __thread char buf[PGC_PAGE_IDENTITY_MAX];
 
     snprintfz(buf, sizeof(buf),
-              "cache '%s', partition %zu (metric_id maps to %zu), section %p, metric_id %p, "
+              "cache '%s', partition %zu (metric_id maps to %zu), section %p, metric_id %lu, "
               "start_time %ld, end_time %ld, update_every %u, assumed_size %u, "
               "flags 0x%02x, refcount %d, page %p, data %p",
               cache->config.name, partition, pgc_indexing_partition(cache, page->metric_id),
-              (void *)page->section, (void *)page->metric_id,
+              (void *)page->section, (unsigned long)page->metric_id,
               (long)page->start_time_s,
               (long)__atomic_load_n(&page->end_time_s, __ATOMIC_RELAXED),
               (unsigned)page->update_every_s, (unsigned)page->assumed_size,
@@ -1085,7 +1069,6 @@ static inline void free_this_page(PGC *cache, PGC_PAGE *page, size_t partition _
 
     // update statistics
     __atomic_add_fetch(&cache->stats.removed_entries, 1, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&cache->stats.removed_size, page->assumed_size, __ATOMIC_RELAXED);
 
     __atomic_sub_fetch(&cache->stats.entries, 1, __ATOMIC_RELAXED);
     __atomic_sub_fetch(&cache->stats.size, page->assumed_size, __ATOMIC_RELAXED);
@@ -1119,19 +1102,37 @@ static void remove_this_page_from_index_unsafe(PGC *cache, PGC_PAGE *page, size_
                    "DBENGINE CACHE: attempted to remove this page from the wrong partition of the cache - %s",
                    page_identity(cache, page, partition));
 
+    // PJERR is (Pvoid_t)-1, so it is NOT NULL: without this check it passes the test below
+    // and is then dereferenced, turning index corruption into a SIGSEGV with no diagnostic.
+    // page_find_and_acquire_once() reports the same corruption cleanly.
     Pvoid_t *metrics_judy_pptr = JudyLGet(cache->index[partition].sections_judy, page->section, PJE0);
+    if(unlikely(metrics_judy_pptr == PJERR)) {
+        fatal("DBENGINE CACHE: corrupted sections judy array - %s",
+              page_identity(cache, page, partition));
+    }
+
     if(unlikely(!metrics_judy_pptr)) {
         fatal("DBENGINE CACHE: section should exist in the index, but it does not - %s",
               page_identity(cache, page, partition));
     }
 
     Pvoid_t *pages_judy_pptr = JudyLGet(*metrics_judy_pptr, page->metric_id, PJE0);
+    if(unlikely(pages_judy_pptr == PJERR)) {
+        fatal("DBENGINE CACHE: corrupted metrics judy array - %s",
+              page_identity(cache, page, partition));
+    }
+
     if(unlikely(!pages_judy_pptr)) {
         fatal("DBENGINE CACHE: metric should exist in its section, but it does not - %s",
               page_identity(cache, page, partition));
     }
 
     Pvoid_t *page_ptr = JudyLGet(*pages_judy_pptr, page->start_time_s, PJE0);
+    if(unlikely(page_ptr == PJERR)) {
+        fatal("DBENGINE CACHE: corrupted pages judy array - %s",
+              page_identity(cache, page, partition));
+    }
+
     if(unlikely(!page_ptr)) {
         fatal("DBENGINE CACHE: page should exist in its metric, but it does not - %s",
               page_identity(cache, page, partition));
@@ -1325,7 +1326,6 @@ static bool evict_pages_with_filter(PGC *cache, size_t max_skip, size_t max_evic
                 // remove it from the clean list
                 pgc_queue_del(cache, &cache->clean, page, true, PGC_QUEUE_LOCK_PRIO_EVICTORS);
 
-                __atomic_add_fetch(&cache->stats.evicting_entries, 1, __ATOMIC_RELAXED);
                 __atomic_add_fetch(&cache->stats.evicting_size, page->assumed_size, __ATOMIC_RELAXED);
 
                 DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(pages_to_evict, page, link.prev, link.next);
@@ -1432,7 +1432,6 @@ static bool evict_pages_with_filter(PGC *cache, size_t max_skip, size_t max_evic
 
                         timing_dbengine_evict_step(TIMING_STEP_DBENGINE_EVICT_FREE_PAGE);
 
-                        __atomic_sub_fetch(&cache->stats.evicting_entries, 1, __ATOMIC_RELAXED);
                         __atomic_sub_fetch(&cache->stats.evicting_size, page_size, __ATOMIC_RELAXED);
 
                         total_pages_evicted++;
@@ -1456,7 +1455,6 @@ static bool evict_pages_with_filter(PGC *cache, size_t max_skip, size_t max_evic
                 pgc_index_write_unlock(cache, partition);
                 free_this_page(cache, page, partition);
 
-                __atomic_sub_fetch(&cache->stats.evicting_entries, 1, __ATOMIC_RELAXED);
                 __atomic_sub_fetch(&cache->stats.evicting_size, page_size, __ATOMIC_RELAXED);
 
                 total_pages_evicted++;
@@ -1800,6 +1798,9 @@ static void all_hot_pages_to_dirty(PGC *cache, Word_t section) {
         if(section != PGC_SECTION_ALL && last_section != section)
             break;
 
+        if(unlikely(section_pages_pptr == PJERR))
+            fatal("DBENGINE CACHE: cache '%s': corrupted queue sections judy array", cache->config.name);
+
         struct section_pages *sp = *section_pages_pptr;
 
         PGC_PAGE *page = sp->base;
@@ -1861,6 +1862,9 @@ static bool flush_pages(PGC *cache, size_t max_flushes, Word_t section, bool wai
     while (have_dirty_lock && (section_pages_pptr = JudyLFirstThenNext(cache->dirty.sections_judy, &last_section, &first))) {
         if(section != PGC_SECTION_ALL && last_section != section)
             break;
+
+        if(unlikely(section_pages_pptr == PJERR))
+            fatal("DBENGINE CACHE: cache '%s': corrupted queue sections judy array", cache->config.name);
 
         struct section_pages *sp = *section_pages_pptr;
         if(!all_of_them && sp->entries < optimal_flush_size)
@@ -1965,7 +1969,6 @@ static bool flush_pages(PGC *cache, size_t max_flushes, Word_t section, bool wai
             }
 
             p2_add_fetch(&cache->stats.p2_waste_flushes_cancelled, pages_cancelled);
-            p2_add_fetch(&cache->stats.flushes_cancelled_size, pages_cancelled_size);
 
             internal_fatal(pages_added != pages_cancelled || pages_added_size != pages_cancelled_size,
                            "DBENGINE CACHE: flushing cancel pages mismatch");
@@ -2004,9 +2007,7 @@ static bool flush_pages(PGC *cache, size_t max_flushes, Word_t section, bool wai
         flushes_so_far++;
 
         __atomic_add_fetch(&cache->stats.flushes_completed, pages_added, __ATOMIC_RELAXED);
-        __atomic_add_fetch(&cache->stats.flushes_completed_size, pages_added_size, __ATOMIC_RELAXED);
 
-        size_t pages_to_evict = 0; (void)pages_to_evict;
         for (size_t i = 0; i < pages_added; i++) {
             PGC_PAGE *tpg = pages[i];
 
@@ -2018,9 +2019,6 @@ static bool flush_pages(PGC *cache, size_t max_flushes, Word_t section, bool wai
 
             pages_made_clean_size += tpg->assumed_size;
             pages_made_clean++;
-
-            if(!page_accesses_get(tpg))
-                pages_to_evict++;
 
             page_set_clean(cache, tpg, true, false, PGC_QUEUE_LOCK_PRIO_FLUSHERS);
             page_transition_unlock(cache, tpg);
@@ -2327,8 +2325,6 @@ ALWAYS_INLINE void pgc_page_hot_to_dirty_and_release(PGC *cache, PGC_PAGE *page,
 }
 
 bool pgc_page_to_clean_evict_or_release(PGC *cache, PGC_PAGE *page) {
-    bool ret;
-
     p2_add_fetch(&cache->stats.p2_workers_hot2dirty, 1);
 
     // prevent accesses from increasing the accesses counter
@@ -2338,14 +2334,7 @@ bool pgc_page_to_clean_evict_or_release(PGC *cache, PGC_PAGE *page) {
     __atomic_store_n(&page->accesses, 0, __ATOMIC_RELEASE);
 
     // if there are no other references to it, evict it immediately
-    if(make_acquired_page_clean_and_evict_or_page_release(cache, page)) {
-        __atomic_add_fetch(&cache->stats.hot_empty_pages_evicted_immediately, 1, __ATOMIC_RELAXED);
-        ret = true;
-    }
-    else {
-        __atomic_add_fetch(&cache->stats.hot_empty_pages_evicted_later, 1, __ATOMIC_RELAXED);
-        ret = false;
-    }
+    bool ret = make_acquired_page_clean_and_evict_or_page_release(cache, page);
 
     p2_sub_fetch(&cache->stats.p2_workers_hot2dirty, 1);
 
@@ -2422,10 +2411,7 @@ bool pgc_is_page_clean(PGC_PAGE *page) {
 }
 
 void pgc_reset_hot_max(PGC *cache) {
-    size_t entries = __atomic_load_n(&cache->hot.stats->entries, __ATOMIC_RELAXED);
     int64_t size = __atomic_load_n(&cache->hot.stats->size, __ATOMIC_RELAXED);
-
-    __atomic_store_n(&cache->hot.stats->max_entries, entries, __ATOMIC_RELAXED);
     __atomic_store_n(&cache->hot.stats->max_size, size, __ATOMIC_RELAXED);
 
     int64_t size_to_evict = 0;
@@ -2515,10 +2501,6 @@ void pgc_page_hot_set_end_time_s(PGC *cache __maybe_unused, PGC_PAGE *page, time
 
         page_transition_unlock(cache, page);
     }
-
-#ifdef PGC_COUNT_POINTS_COLLECTED
-    __atomic_add_fetch(&cache->stats.points_collected, 1, __ATOMIC_RELAXED);
-#endif
 }
 
 PGC_PAGE *pgc_page_get_and_acquire(PGC *cache, Word_t section, Word_t metric_id, time_t start_time_s, PGC_SEARCH method) {
@@ -2526,17 +2508,15 @@ PGC_PAGE *pgc_page_get_and_acquire(PGC *cache, Word_t section, Word_t metric_id,
 
     p2_add_fetch(&cache->stats.p2_workers_search, 1);
 
-    size_t *stats_hit_ptr, *stats_miss_ptr;
+    size_t *stats_hit_ptr;
 
     if(method == PGC_SEARCH_CLOSEST) {
         __atomic_add_fetch(&cache->stats.searches_closest, 1, __ATOMIC_RELAXED);
         stats_hit_ptr = &cache->stats.searches_closest_hits;
-        stats_miss_ptr = &cache->stats.searches_closest_misses;
     }
     else {
         __atomic_add_fetch(&cache->stats.searches_exact, 1, __ATOMIC_RELAXED);
         stats_hit_ptr = &cache->stats.searches_exact_hits;
-        stats_miss_ptr = &cache->stats.searches_exact_misses;
     }
 
     page = page_find_and_acquire_once(cache, section, metric_id, start_time_s, method);
@@ -2544,8 +2524,6 @@ PGC_PAGE *pgc_page_get_and_acquire(PGC *cache, Word_t section, Word_t metric_id,
         __atomic_add_fetch(stats_hit_ptr, 1, __ATOMIC_RELAXED);
         page_has_been_accessed(cache, page);
     }
-    else
-        __atomic_add_fetch(stats_miss_ptr, 1, __ATOMIC_RELAXED);
 
     p2_sub_fetch(&cache->stats.p2_workers_search, 1);
 
@@ -2671,6 +2649,9 @@ void pgc_open_cache_to_journal_v2(
     size_t master_extent_index_id = 0;
 
     Pvoid_t *section_pages_pptr = JudyLGet(cache->hot.sections_judy, section, PJE0);
+    if(unlikely(section_pages_pptr == PJERR))
+        fatal("DBENGINE CACHE: cache '%s': corrupted hot sections judy array", cache->config.name);
+
     if(!section_pages_pptr) {
         pgc_queue_unlock(cache, &cache->hot);
         return;
@@ -2708,19 +2689,14 @@ void pgc_open_cache_to_journal_v2(
             continue;
         }
 
-        // Resolve the metric by uuidmap id, NEVER by dereferencing
-        // page->metric_id.
+        // Resolve by uuidmap id, never by dereferencing anything the page carries.
         //
-        // page->metric_id is a bare METRIC pointer with no reference behind it
-        // (see pgc_open_add_hot_page()), so it can outlive the METRIC. It must
-        // not be dereferenced, not even to validate it: ARAL writes its
-        // free-list header over the first 16 bytes of a freed element, which on
-        // 64bit overlays metric->uuid and metric->refcount with the halves of
-        // the free-list 'next' pointer. mrg_metric_dup() would CAS that
-        // refcount, so merely attempting the acquire corrupts the free list --
-        // and when 'next' is NULL the refcount reads 0, a legal
-        // unreferenced-but-alive value, so the acquire SUCCEEDS and returns a
-        // pointer into the free list.
+        // page->metric_id is itself the metric's UUIDMAP_ID now (mrg_metric_id()), so it is
+        // no longer dereferenceable at all -- it used to be a bare METRIC pointer, which is
+        // why this path was written to use xio->uuid_id instead. Either value would do here;
+        // xio->uuid_id is kept because the journal wants one entry per UUID and this is the
+        // field the extent descriptor already carries. Neither is a reference: an id can go
+        // dead, which is why the acquire below is allowed to fail.
         //
         // mrg_metric_get_and_acquire_by_id() is an indexed lookup under the
         // partition read lock. It cannot touch freed memory, and a metric that
@@ -2760,12 +2736,15 @@ void pgc_open_cache_to_journal_v2(
         // only ever find one group, so two groups for the same uuid would make
         // one group's pages invisible.
         //
-        // page->metric_id cannot provide that guarantee. If a metric is deleted
-        // and recreated for the same uuid it gets a NEW pointer, so older pages
-        // can still carry the old one while newer pages carry the new one - two
-        // keys, one uuid. (Before metrics were resolved by id, such an old page
-        // failed to resolve and was skipped, which hid this; resolving by id
-        // makes both pages index successfully and exposes it.)
+        // Keying on xio->uuid_id rather than page->metric_id is now belt-and-braces
+        // rather than a necessity. It USED to matter: while page->metric_id was a bare
+        // METRIC pointer, a metric deleted and recreated for the same uuid got a NEW
+        // pointer, so older pages carried the old one and newer pages the new one - two
+        // keys, one uuid, and one group's pages invisible to the journal reader. Now
+        // page->metric_id IS the uuidmap id, so both incarnations share one key and the
+        // divergence cannot arise from any production caller. Keep resolving by
+        // xio->uuid_id: it is the field the extent descriptor carries, and it keeps this
+        // path independent of how PGC happens to key its index.
         Pvoid_t *PValue = JudyLIns(&JudyL_metrics, (Word_t)xio->uuid_id, PJE0);
         if(!PValue || PValue == PJERR)
             fatal("CACHE: JudyLIns(JudyL_metrics, uuid_id %" PRIu32 ") failed, JudyL_metrics = %p, result = %p",
@@ -3066,6 +3045,9 @@ size_t pgc_count_hot_pages_having_data_ptr(PGC *cache, Word_t section, void *ptr
 
     pgc_queue_lock(cache, &cache->hot, PGC_QUEUE_LOCK_PRIO_LOW);
     Pvoid_t *section_pages_pptr = JudyLGet(cache->hot.sections_judy, section, PJE0);
+    if(unlikely(section_pages_pptr == PJERR))
+        fatal("DBENGINE CACHE: cache '%s': corrupted hot sections judy array", cache->config.name);
+
     if(section_pages_pptr) {
         struct section_pages *sp = *section_pages_pptr;
         for(PGC_PAGE *page = sp->base; page ;page = page->link.next)
@@ -3086,369 +3068,6 @@ static void unittest_free_clean_page_callback(PGC *cache __maybe_unused, PGC_ENT
 static void unittest_save_dirty_page_callback(PGC *cache __maybe_unused, PGC_ENTRY *entries_array __maybe_unused, PGC_PAGE **pages_array __maybe_unused, size_t entries __maybe_unused) {
     ;
 }
-
-#ifdef PGC_STRESS_TEST
-
-struct {
-    bool stop;
-    PGC *cache;
-    PGC_PAGE **metrics;
-    size_t clean_metrics;
-    size_t hot_metrics;
-    time_t first_time_t;
-    time_t last_time_t;
-    size_t cache_size;
-    size_t query_threads;
-    size_t collect_threads;
-    size_t partitions;
-    size_t points_per_page;
-    time_t time_per_collection_ut;
-    time_t time_per_query_ut;
-    time_t time_per_flush_ut;
-    PGC_OPTIONS options;
-    char rand_statebufs[1024];
-    struct random_data *random_data;
-} pgc_uts = {
-        .stop            = false,
-        .metrics         = NULL,
-        .clean_metrics   =    100000,
-        .hot_metrics     =   1000000,
-        .first_time_t    = 100000000,
-        .last_time_t     = 0,
-        .cache_size      = 0, // get the default (8MB)
-        .collect_threads = 16,
-        .query_threads   = 16,
-        .partitions      = 0, // get the default (system cpus)
-        .options         = PGC_OPTIONS_AUTOSCALE,/* PGC_OPTIONS_FLUSH_PAGES_INLINE | PGC_OPTIONS_EVICT_PAGES_INLINE,*/
-        .points_per_page = 10,
-        .time_per_collection_ut = 1000000,
-        .time_per_query_ut = 250,
-        .time_per_flush_ut = 100,
-        .rand_statebufs  = {},
-        .random_data     = NULL,
-};
-
-void *unittest_stress_test_collector(void *ptr) {
-    size_t id = *((size_t *)ptr);
-
-    size_t metric_start = pgc_uts.clean_metrics;
-    size_t metric_end = pgc_uts.clean_metrics + pgc_uts.hot_metrics;
-    size_t number_of_metrics = metric_end - metric_start;
-    size_t per_collector_metrics = number_of_metrics / pgc_uts.collect_threads;
-    metric_start = metric_start + per_collector_metrics * id + 1;
-    metric_end = metric_start + per_collector_metrics - 1;
-
-    time_t start_time_t = pgc_uts.first_time_t + 1;
-
-    heartbeat_t hb;
-    heartbeat_init(&hb, pgc_uts.time_per_collection_ut);
-
-    while(!__atomic_load_n(&pgc_uts.stop, __ATOMIC_RELAXED)) {
-        // netdata_log_info("COLLECTOR %zu: collecting metrics %zu to %zu, from %ld to %lu", id, metric_start, metric_end, start_time_t, start_time_t + pgc_uts.points_per_page);
-
-        for (size_t i = metric_start; i < metric_end; i++) {
-            bool added;
-
-            pgc_uts.metrics[i] = pgc_page_add_and_acquire(pgc_uts.cache, (PGC_ENTRY) {
-                    .section = 1,
-                    .metric_id = i,
-                    .start_time_t = start_time_t,
-                    .end_time_t = start_time_t,
-                    .update_every = 1,
-                    .size = 4096,
-                    .data = NULL,
-                    .hot = true,
-            }, &added);
-
-            if(!pgc_is_page_hot(pgc_uts.metrics[i]) || !added) {
-                pgc_page_release(pgc_uts.cache, pgc_uts.metrics[i]);
-                pgc_uts.metrics[i] = NULL;
-            }
-        }
-
-        time_t end_time_t = start_time_t + (time_t)pgc_uts.points_per_page;
-        while(++start_time_t <= end_time_t && !__atomic_load_n(&pgc_uts.stop, __ATOMIC_RELAXED)) {
-            heartbeat_next(&hb);
-
-            for (size_t i = metric_start; i < metric_end; i++) {
-                if(pgc_uts.metrics[i])
-                    pgc_page_hot_set_end_time_t(pgc_uts.cache, pgc_uts.metrics[i], start_time_t);
-            }
-
-            __atomic_store_n(&pgc_uts.last_time_t, start_time_t, __ATOMIC_RELAXED);
-        }
-
-        for (size_t i = metric_start; i < metric_end; i++) {
-            if (pgc_uts.metrics[i]) {
-                if(i % 10 == 0)
-                    pgc_page_to_clean_evict_or_release(pgc_uts.cache, pgc_uts.metrics[i]);
-                else
-                    pgc_page_hot_to_dirty_and_release(pgc_uts.cache, pgc_uts.metrics[i], false);
-            }
-        }
-    }
-
-    return ptr;
-}
-
-void *unittest_stress_test_queries(void *ptr) {
-    size_t id = *((size_t *)ptr);
-    struct random_data *random_data = &pgc_uts.random_data[id];
-
-    size_t start = 0;
-    size_t end = pgc_uts.clean_metrics + pgc_uts.hot_metrics;
-
-    while(!__atomic_load_n(&pgc_uts.stop, __ATOMIC_RELAXED)) {
-        int32_t random_number;
-        random_r(random_data, &random_number);
-
-        size_t metric_id = random_number % (end - start);
-        time_t start_time_t = pgc_uts.first_time_t;
-        time_t end_time_t = __atomic_load_n(&pgc_uts.last_time_t, __ATOMIC_RELAXED);
-        if(end_time_t <= start_time_t)
-            end_time_t = start_time_t + 1;
-        size_t pages = (end_time_t - start_time_t) / pgc_uts.points_per_page + 1;
-
-        PGC_PAGE *array[pages];
-        for(size_t i = 0; i < pages ;i++)
-            array[i] = NULL;
-
-        // find the pages the cache has
-        for(size_t i = 0; i < pages ;i++) {
-            time_t page_start_time = start_time_t + (time_t)(i * pgc_uts.points_per_page);
-            array[i] = pgc_page_get_and_acquire(pgc_uts.cache, 1, metric_id,
-                                                page_start_time, (i < pages - 1)?PGC_SEARCH_EXACT:PGC_SEARCH_CLOSEST);
-        }
-
-        // load the rest of the pages
-        for(size_t i = 0; i < pages ;i++) {
-            if(array[i]) continue;
-
-            time_t page_start_time = start_time_t + (time_t)(i * pgc_uts.points_per_page);
-            array[i] = pgc_page_add_and_acquire(pgc_uts.cache, (PGC_ENTRY) {
-                    .section = 1,
-                    .metric_id = metric_id,
-                    .start_time_t = page_start_time,
-                    .end_time_t = page_start_time + (time_t)pgc_uts.points_per_page,
-                    .update_every = 1,
-                    .size = 4096,
-                    .data = NULL,
-                    .hot = false,
-            }, NULL);
-        }
-
-        // do the query
-        // ...
-        struct timespec work_duration = {.tv_sec = 0, .tv_nsec = pgc_uts.time_per_query_ut * NSEC_PER_USEC };
-        nanosleep(&work_duration, NULL);
-
-        // release the pages
-        for(size_t i = 0; i < pages ;i++) {
-            if(!array[i]) continue;
-            pgc_page_release(pgc_uts.cache, array[i]);
-            array[i] = NULL;
-        }
-    }
-
-    return ptr;
-}
-
-void *unittest_stress_test_service(void *ptr) {
-    heartbeat_t hb;
-    heartbeat_init(&hb, USEC_PER_SEC);
-    while(!__atomic_load_n(&pgc_uts.stop, __ATOMIC_RELAXED)) {
-        heartbeat_next(&hb);
-
-        pgc_flush_pages(pgc_uts.cache, 1000);
-        pgc_evict_pages(pgc_uts.cache, 0, 0);
-    }
-    return ptr;
-}
-
-static void unittest_stress_test_save_dirty_page_callback(PGC *cache __maybe_unused, PGC_ENTRY *entries_array __maybe_unused, PGC_PAGE **pages_array __maybe_unused, size_t entries __maybe_unused) {
-    // netdata_log_info("SAVE %zu pages", entries);
-    if(!pgc_uts.stop) {
-        usec_t t = pgc_uts.time_per_flush_ut;
-
-        if(t > 0) {
-            struct timespec work_duration = {
-                    .tv_sec = t / USEC_PER_SEC,
-                    .tv_nsec = (long) ((t % USEC_PER_SEC) * NSEC_PER_USEC)
-            };
-
-            nanosleep(&work_duration, NULL);
-        }
-    }
-}
-
-void unittest_stress_test(void) {
-    pgc_uts.cache = pgc_create(pgc_uts.cache_size * 1024 * 1024,
-                               unittest_free_clean_page_callback,
-                               64, unittest_stress_test_save_dirty_page_callback,
-                               1000, 10000, 1,
-                               pgc_uts.options, pgc_uts.partitions, 0);
-
-    pgc_uts.metrics = callocz(pgc_uts.clean_metrics + pgc_uts.hot_metrics, sizeof(PGC_PAGE *));
-
-    pthread_t service_thread;
-    nd_thread_create(&service_thread, "SERVICE",
-                          NETDATA_THREAD_OPTION_DONT_LOG,
-                          unittest_stress_test_service, NULL);
-
-    pthread_t collect_threads[pgc_uts.collect_threads];
-    size_t collect_thread_ids[pgc_uts.collect_threads];
-    for(size_t i = 0; i < pgc_uts.collect_threads ;i++) {
-        collect_thread_ids[i] = i;
-        char buffer[100 + 1];
-        snprintfz(buffer, sizeof(buffer) - 1, "COLLECT_%zu", i);
-        nd_thread_create(&collect_threads[i], buffer,
-                              NETDATA_THREAD_OPTION_DONT_LOG,
-                              unittest_stress_test_collector, &collect_thread_ids[i]);
-    }
-
-    pthread_t queries_threads[pgc_uts.query_threads];
-    size_t query_thread_ids[pgc_uts.query_threads];
-    pgc_uts.random_data = callocz(pgc_uts.query_threads, sizeof(struct random_data));
-    for(size_t i = 0; i < pgc_uts.query_threads ;i++) {
-        query_thread_ids[i] = i;
-        char buffer[100 + 1];
-        snprintfz(buffer, sizeof(buffer) - 1, "QUERY_%zu", i);
-        initstate_r(1, pgc_uts.rand_statebufs, 1024, &pgc_uts.random_data[i]);
-        nd_thread_create(&queries_threads[i], buffer,
-                              NETDATA_THREAD_OPTION_DONT_LOG,
-                              unittest_stress_test_queries, &query_thread_ids[i]);
-    }
-
-    heartbeat_t hb;
-    heartbeat_init(&hb, USEC_PER_SEC);
-
-    struct {
-        size_t entries;
-        size_t added;
-        size_t deleted;
-        size_t referenced;
-
-        size_t hot_entries;
-        size_t hot_added;
-        size_t hot_deleted;
-
-        size_t dirty_entries;
-        size_t dirty_added;
-        size_t dirty_deleted;
-
-        size_t clean_entries;
-        size_t clean_added;
-        size_t clean_deleted;
-
-        size_t searches_exact;
-        size_t searches_exact_hits;
-        size_t searches_closest;
-        size_t searches_closest_hits;
-
-        size_t collections;
-
-        size_t events_cache_under_severe_pressure;
-        size_t events_cache_needs_space_90;
-        size_t events_flush_critical;
-    } stats = {}, old_stats = {};
-
-    for(int i = 0; i < 86400 ;i++) {
-        heartbeat_next(&hb);
-
-        old_stats = stats;
-        stats.entries       = __atomic_load_n(&pgc_uts.cache->stats.entries, __ATOMIC_RELAXED);
-        stats.added         = __atomic_load_n(&pgc_uts.cache->stats.added_entries, __ATOMIC_RELAXED);
-        stats.deleted       = __atomic_load_n(&pgc_uts.cache->stats.removed_entries, __ATOMIC_RELAXED);
-        stats.referenced    = __atomic_load_n(&pgc_uts.cache->stats.referenced_entries, __ATOMIC_RELAXED);
-
-        stats.hot_entries   = __atomic_load_n(&pgc_uts.cache->hot.stats->entries, __ATOMIC_RELAXED);
-        stats.hot_added     = __atomic_load_n(&pgc_uts.cache->hot.stats->added_entries, __ATOMIC_RELAXED);
-        stats.hot_deleted   = __atomic_load_n(&pgc_uts.cache->hot.stats->removed_entries, __ATOMIC_RELAXED);
-
-        stats.dirty_entries = __atomic_load_n(&pgc_uts.cache->dirty.stats->entries, __ATOMIC_RELAXED);
-        stats.dirty_added   = __atomic_load_n(&pgc_uts.cache->dirty.stats->added_entries, __ATOMIC_RELAXED);
-        stats.dirty_deleted = __atomic_load_n(&pgc_uts.cache->dirty.stats->removed_entries, __ATOMIC_RELAXED);
-
-        stats.clean_entries = __atomic_load_n(&pgc_uts.cache->clean.stats->entries, __ATOMIC_RELAXED);
-        stats.clean_added   = __atomic_load_n(&pgc_uts.cache->clean.stats->added_entries, __ATOMIC_RELAXED);
-        stats.clean_deleted = __atomic_load_n(&pgc_uts.cache->clean.stats->removed_entries, __ATOMIC_RELAXED);
-
-        stats.searches_exact = __atomic_load_n(&pgc_uts.cache->stats.searches_exact, __ATOMIC_RELAXED);
-        stats.searches_exact_hits = __atomic_load_n(&pgc_uts.cache->stats.searches_exact_hits, __ATOMIC_RELAXED);
-
-        stats.searches_closest = __atomic_load_n(&pgc_uts.cache->stats.searches_closest, __ATOMIC_RELAXED);
-        stats.searches_closest_hits = __atomic_load_n(&pgc_uts.cache->stats.searches_closest_hits, __ATOMIC_RELAXED);
-
-        stats.events_cache_under_severe_pressure = __atomic_load_n(&pgc_uts.cache->stats.events_cache_under_severe_pressure, __ATOMIC_RELAXED);
-        stats.events_cache_needs_space_90 = __atomic_load_n(&pgc_uts.cache->stats.events_cache_needs_space_aggressively, __ATOMIC_RELAXED);
-        stats.events_flush_critical = __atomic_load_n(&pgc_uts.cache->stats.events_flush_critical, __ATOMIC_RELAXED);
-
-        size_t searches_exact = stats.searches_exact - old_stats.searches_exact;
-        size_t searches_closest = stats.searches_closest - old_stats.searches_closest;
-
-        size_t hit_exact = stats.searches_exact_hits - old_stats.searches_exact_hits;
-        size_t hit_closest = stats.searches_closest_hits - old_stats.searches_closest_hits;
-
-        double hit_exact_pc = (searches_exact > 0) ? (double)hit_exact * 100.0 / (double)searches_exact : 0.0;
-        double hit_closest_pc = (searches_closest > 0) ? (double)hit_closest * 100.0 / (double)searches_closest : 0.0;
-
-#ifdef PGC_COUNT_POINTS_COLLECTED
-        stats.collections = __atomic_load_n(&pgc_uts.cache->stats.points_collected, __ATOMIC_RELAXED);
-#endif
-
-        char *cache_status = "N";
-        if(stats.events_cache_under_severe_pressure > old_stats.events_cache_under_severe_pressure)
-            cache_status = "F";
-        else if(stats.events_cache_needs_space_90 > old_stats.events_cache_needs_space_90)
-            cache_status = "f";
-
-        char *flushing_status = "N";
-        if(stats.events_flush_critical > old_stats.events_flush_critical)
-            flushing_status = "F";
-
-        netdata_log_info("PGS %5zuk +%4zuk/-%4zuk "
-             "| RF %5zuk "
-             "| HOT %5zuk +%4zuk -%4zuk "
-             "| DRT %s %5zuk +%4zuk -%4zuk "
-             "| CLN %s %5zuk +%4zuk -%4zuk "
-             "| SRCH %4zuk %4zuk, HIT %4.1f%% %4.1f%% "
-#ifdef PGC_COUNT_POINTS_COLLECTED
-             "| CLCT %8.4f Mps"
-#endif
-             , stats.entries / 1000
-             , (stats.added - old_stats.added) / 1000, (stats.deleted - old_stats.deleted) / 1000
-             , stats.referenced / 1000
-             , stats.hot_entries / 1000, (stats.hot_added - old_stats.hot_added) / 1000, (stats.hot_deleted - old_stats.hot_deleted) / 1000
-             , flushing_status
-             , stats.dirty_entries / 1000
-             , (stats.dirty_added - old_stats.dirty_added) / 1000, (stats.dirty_deleted - old_stats.dirty_deleted) / 1000
-             , cache_status
-             , stats.clean_entries / 1000
-             , (stats.clean_added - old_stats.clean_added) / 1000, (stats.clean_deleted - old_stats.clean_deleted) / 1000
-             , searches_exact / 1000, searches_closest / 1000
-             , hit_exact_pc, hit_closest_pc
-#ifdef PGC_COUNT_POINTS_COLLECTED
-             , (double)(stats.collections - old_stats.collections) / 1000.0 / 1000.0
-#endif
-             );
-    }
-    netdata_log_info("Waiting for threads to stop...");
-    __atomic_store_n(&pgc_uts.stop, true, __ATOMIC_RELAXED);
-
-    nd_thread_join(service_thread, NULL);
-
-    for(size_t i = 0; i < pgc_uts.collect_threads ;i++)
-        nd_thread_join(collect_threads[i],NULL);
-
-    for(size_t i = 0; i < pgc_uts.query_threads ;i++)
-        nd_thread_join(queries_threads[i],NULL);
-
-    pgc_destroy(pgc_uts.cache);
-
-    freez(pgc_uts.metrics);
-    freez(pgc_uts.random_data);
-}
-#endif
 
 int pgc_unittest(void) {
     PGC *cache = pgc_create("test",
@@ -3544,10 +3163,6 @@ int pgc_unittest(void) {
         pgc_destroy(cache_a, true);
         pgc_destroy(cache_b, true);
     }
-
-#ifdef PGC_STRESS_TEST
-    unittest_stress_test();
-#endif
 
     return 0;
 }

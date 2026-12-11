@@ -78,12 +78,10 @@ API_HANDLER_CASES = {
 MQTT_SOURCE_CASES = {"short-8193", "short-1000000", "timeout-release", "reconnect-purge", "read-error-stops",
                      "compact-partial", "view-refusal", "wire-limits"}
 ACLK_SOURCE_CASES = {"plain-8193", "plain-1000000", "gzip-1000000", "long-prefix", "no-prefix-backing"}
-RTC_FRAME_CASES = {"plain-100000", "negotiated-2049", "unicode-205", "unicode-too-small", "stopped-before-send", "send-failure"}
 OPERATION_CASES = {"socket-close", "retired-id-same-fd", "caller-deadline-first", "uri-deadline-first",
                    "cancel-before-activation", "watcher-retirement", "shutdown-admission"}
 API_HANDLER_CASES |= {'names-bounds', 'names-future', 'names-subsecond', 'names-negative', 'names-mixed-union', 'names-exact', 'names-fallback', 'names-reversed', 'names-conjunction-empty', 'names-fallback-empty', 'names-limit', 'names-union', 'names-regex', 'names-original'}
 API_ROUTE_CASES = API_HANDLER_CASES - {"pooled-release"}
-RTC_PEER_CASES = {"connect", "live-gauge", "form-post", "paced-range", "remote-close", "shutdown"}
 
 
 def sha256(path):
@@ -123,8 +121,6 @@ def source_binding():
         "src/aclk/mqtt_websockets/mqtt_wss_client.c", "src/aclk/mqtt_websockets/mqtt_wss_client.h",
         "src/aclk/mqtt_websockets/common_public.h", "src/aclk/mqtt_websockets/ws_client.c",
         "src/aclk/aclk_query.c", "src/aclk/aclk_tx_msgs.c", "src/aclk/aclk_tx_msgs.h",
-        "src/web/rtc/webrtc.c", "src/web/rtc/webrtc.h",
-        "src/web/rtc/webrtc-test.c",
     ]]
     return {str(path.relative_to(REPO)): sha256(path) for path in sources
             if path.is_file() and path.suffix in {".c", ".h", ".cc", ".cmake", ".py", ".rs", ".toml", ".lock"}}
@@ -203,7 +199,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True, help="Existing DBengine-enabled Agent build")
     parser.add_argument("--codecs", nargs="+", choices=["array", "gorilla"], default=["array", "gorilla"])
-    parser.add_argument("--rtc-peers", action="store_true", help="Exercise actual loopback WebRTC peers in an enabled internal-check build")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     if not binary.is_file() or not os.access(binary, os.X_OK):
@@ -216,7 +211,6 @@ def main():
     revision = subprocess.check_output(["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True).strip()
     receipt = {"sources": initial_sources, "binary_sha256": binary_hash, "source_commit": revision, "phases": [], "passed": False,
                "scope": "real five-tier storage, contexts bridge, native handlers/dispatcher and bounded delivery components; "
-                        + ("actual loopback WebRTC peers; " if args.rtc_peers else "controlled WebRTC framing; ")
                         + "no external HTTP or live Cloud connection"}
     receipt_path = run / "receipt.json"
     try:
@@ -228,7 +222,6 @@ def main():
                 environment = os.environ.copy()
                 environment.update(PROMQL_PROTOTYPE_FIXTURE_ROOT=str(root),
                                    PROMQL_STORAGE_FIXTURE_PHASE=phase, PROMQL_STORAGE_FIXTURE_CODEC=codec)
-                environment["PROMQL_RTC_PEER_FIXTURE"] = "1" if args.rtc_peers else "0"
                 command = [str(binary), "-c", "config/netdata.conf", "-W", "promql-dbengine-storage"]
                 print(f"{root.name}/{phase}: {shlex.join(command)}", flush=True)
                 start = time.monotonic()
@@ -309,10 +302,8 @@ def main():
                 api_handlers = [row for row in rows if "api_handler_case" in row]
                 mqtt_sources = [row for row in rows if "mqtt_source_case" in row]
                 aclk_sources = [row for row in rows if "aclk_source_case" in row]
-                rtc_frames = [row for row in rows if "rtc_frame_case" in row]
                 operations = [row for row in rows if "operation_case" in row]
                 api_routes = [row for row in rows if "api_route_case" in row]
-                rtc_peers = [row for row in rows if "rtc_peer_case" in row]
                 expected_faults = FAULT_CASES if phase == "read" else set()
                 expected_collections = COLLECTION_CASES if phase == "read" else set()
                 expected_providers = PROVIDER_CASES if phase == "read" else set()
@@ -330,11 +321,9 @@ def main():
                 expected_api = API_HANDLER_CASES if phase == "read" else set()
                 expected_mqtt = MQTT_SOURCE_CASES if phase == "read" else set()
                 expected_aclk = ACLK_SOURCE_CASES if phase == "read" else set()
-                expected_rtc = RTC_FRAME_CASES if phase == "read" else set()
                 expected_operations = OPERATION_CASES if phase == "read" else set()
                 expected_routes = API_ROUTE_CASES if phase == "read" else set()
-                expected_peers = RTC_PEER_CASES if phase == "read" and args.rtc_peers else set()
-                if (result or len(rows) != 36 + len(grouped) + len(expected_windows) + len(expected_overlap) + len(expected_prefix) + len(expected_geometry) + len(expected_singletons) + len(expected_faults) + len(expected_collections) + len(expected_providers) + len(expected_checkpoints) + len(expected_checkpoint_callbacks) + len(expected_discoveries) + len(expected_outputs) + len(expected_natives) + len(expected_refs) + len(expected_descriptions) + len(expected_description_sorts) + len(expected_description_costs) + len(expected_description_keys) + len(expected_requests) + len(expected_api) + len(expected_mqtt) + len(expected_aclk) + len(expected_rtc) + len(expected_operations) + len(expected_routes) + len(expected_peers)
+                if (result or len(rows) != 36 + len(grouped) + len(expected_windows) + len(expected_overlap) + len(expected_prefix) + len(expected_geometry) + len(expected_singletons) + len(expected_faults) + len(expected_collections) + len(expected_providers) + len(expected_checkpoints) + len(expected_checkpoint_callbacks) + len(expected_discoveries) + len(expected_outputs) + len(expected_natives) + len(expected_refs) + len(expected_descriptions) + len(expected_description_sorts) + len(expected_description_costs) + len(expected_description_keys) + len(expected_requests) + len(expected_api) + len(expected_mqtt) + len(expected_aclk) + len(expected_operations) + len(expected_routes)
                         or {row["storage_geometry"] for row in geometry} != expected_geometry
                         or any(row["errors"] for row in rows)
                         or {(row["storage_singleton"], row["tier"]) for row in singletons} != expected_singletons
@@ -357,10 +346,8 @@ def main():
                         or {row["api_handler_case"] for row in api_handlers} != expected_api
                         or {row["mqtt_source_case"] for row in mqtt_sources} != expected_mqtt
                         or {row["aclk_source_case"] for row in aclk_sources} != expected_aclk
-                        or {row["rtc_frame_case"] for row in rtc_frames} != expected_rtc
                         or {row["operation_case"] for row in operations} != expected_operations
                         or {row["api_route_case"] for row in api_routes} != expected_routes
-                        or {row["rtc_peer_case"] for row in rtc_peers} != expected_peers
                         or any(row["releases"] != 1 for row in mqtt_sources)
                         or any((row["rows"] and not row["pointer_checks"]) or row["remaining_provider"] or row["remaining_views"] for row in metadata_refs)
                         or any(row["remaining_handles"] for row in faults)):

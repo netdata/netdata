@@ -1,0 +1,17 @@
+#!/bin/sh
+
+set -e
+
+case "$1" in
+  configure|reconfigure)
+    # chown clears file capabilities, so setcap comes last. CAP_NET_RAW lets
+    # the plugin ping the monitored hosts; without it the plugin skips ping.
+    chown root:netdata /usr/libexec/netdata/plugins.d/wmi.plugin
+    chmod 0750 /usr/libexec/netdata/plugins.d/wmi.plugin
+    if ! setcap cap_net_raw+ep /usr/libexec/netdata/plugins.d/wmi.plugin; then
+      echo "wmi.plugin did not get the CAP_NET_RAW capability, so it cannot ping the Windows hosts it monitors." >&2
+    fi
+    ;;
+esac
+
+exit 0

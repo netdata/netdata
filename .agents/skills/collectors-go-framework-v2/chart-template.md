@@ -35,21 +35,24 @@ a *leaf* is the innermost family that holds charts.
   Only the spec-level value prefixes autogen contexts (`src/go/plugin/framework/charttpl/README.md`), so per-group
   copies of the root leave unmatched metrics outside the namespace, and a missing root lets a group named after
   another collector emit into that collector's contexts. Use a root other than the module name only when the
-  collector deliberately shares one with a sibling collector.
+  collector deliberately shares one with a sibling collector. A collector that reproduces an OS host's native contexts
+  (Shared Contexts) has no single root: it omits the spec-level value and sets one per group.
 - **Derived ids.** Omit chart `id`; chartengine derives it from the composed context with dots replaced by
   underscores (`src/go/plugin/framework/chartengine/compiler.go`). An existing collector whose
-  ids differ from the derived value keeps them: chart ids are a public contract
-  (`.agents/skills/collectors-authoring/collector-practices.md#13-ids-are-public-contracts`).
+  ids differ from the derived value keeps them; V1-to-V2 migrations follow
+  `src/go/plugin/go.d/docs/migrate-v1-to-v2.md#chart-and-dimension-ids` instead.
 - **What is a contract.** Contexts, chart ids, dimension names and instance labels are public. Metric names in the
   store and family paths are internal or display metadata and MAY be renamed when a V2 template is reworked; a
-  migration preserves them.
+  migration follows the compatibility requirements and ID exception in its guide.
 
 ## Say Only What Differs From The Framework
 
 - A template MUST NOT restate a framework default; readers take every key as a deliberate deviation. The defaults
   and their owners:
-  - `lifecycle`: `src/go/plugin/framework/chartengine/lifecycle_defaults.go`; deviate only for observed churn
-    (`./SKILL.md#chart-label-identity`).
+  - `lifecycle`: `src/go/plugin/framework/charttpl/README.md#lifecycle` owns omission versus disabled expiry;
+    deviate only for observed churn (`./SKILL.md#chart-label-identity`), or to disable expiry for a metric that
+    successful cycles leave out by design, such as a measurement withheld as too uncertain, which the default would
+    retire after five of them.
   - chart `type`: `defaultChartType` in `src/go/plugin/framework/charttpl/defaults.go`.
   - `algorithm`: resolved from the runtime metric kind (`./SKILL.md#metrics-and-charts`).
   - `id`: derived from the composed context.
@@ -103,6 +106,15 @@ a *leaf* is the innermost family that holds charts.
 - **Not a stateset.** A chart whose dimensions are separate gauges (one metric per severity, counting conditions)
   keeps explicit dimension names.
 
+## Histograms
+
+- **Scope.** A chart over a `metrix` histogram selects its flattened bucket series, so the group `metrics:` list names
+  `<name>_bucket`, not `<name>`; validation rejects the selector otherwise. `<name>_count` and `<name>_sum` stay
+  uncharted unless the template enables autogen.
+- **Type.** Declare `type: heatmap`. chartengine forces it at runtime (`./SKILL.md#metrics-and-charts`), but the
+  metadata cross-check compares `chart_type` with the template's type. Exemplar:
+  `src/go/plugin/go.d/collector/ping/charts.yaml`.
+
 ## Values
 
 - The float flag belongs on the instrument (`metrix.WithFloat` in `src/go/pkg/metrix/options.go`), decided where the
@@ -111,6 +123,14 @@ a *leaf* is the innermost family that holds charts.
   (`src/go/plugin/framework/chartengine/matcher.go`).
 - Multiplier, divisor and `hidden` are presentation and stay in the template.
 - Aggregation and algorithm overrides follow `./SKILL.md#metrics-and-charts`.
+
+## Chart Variables
+
+- Declare a chart variable only for an alert that reads it as `$name` (a stock alert on a shared context, or the
+  collector's own); format, binding and wire behavior are owned by
+  `src/go/plugin/framework/charttpl/README.md#7-variables`.
+- Feed it from a gauge written in the unit the alert expects that carries the chart's instance identity labels;
+  variables are not scaled, and the reduction is the chart's `aggregation`.
 
 ## Labels
 
@@ -137,6 +157,18 @@ a *leaf* is the innermost family that holds charts.
   `src/collectors/common-contexts/`) unless its data describes the host the Agent runs on. A job that polls a remote
   target (a BMC, a device, a cloud API) publishes under its own namespace; node placement is the vnode's job
   (`./go-v2-host-scope.md`). The one-namespace rule above makes this checkable in one line.
+- Exception: a collector whose generated vnode stands for a whole remote OS host MAY emit that OS's native contexts,
+  so the stock alerts and dashboard sections apply (`src/go/plugin/wmi/collector/windows/`). It MUST match the
+  native producer as the last bullet requires, families included except one the native code takes from an instance
+  name (an interface or drive), which a template's static family cannot reproduce. A label the native code leaves
+  out when its value is empty (often a `string_strdupz("")` that returns NULL) MUST be left out, not sent empty: the
+  Agent stores an empty value as `[none]`. It MUST test that against the native source, set the vnode's `_os` label,
+  and list its plugin's platform in `PLUGIN_PLATFORMS` (`integrations/health_alerts.py`).
+- Only templates reach shared contexts: a stock `alarm` matches a chart id or name (`health_prototype_matches_rrdset`
+  in `src/health/health_prototypes.c`), and a V2 chart's id is `<job>.<id>`, so an alarm never attaches. An alarm the
+  shared context needs becomes a template, as `system_reboot_detection` in `src/health/health.d/reboot.conf` did.
+- A remote-target collector MAY reuse another collector's contexts for the same measurement of the same target, so
+  that collector's stock alerts apply: `wmi` publishes its host's ping as the go.d ping collector's `ping.host_*`.
 - Reusing a shared context requires the same units, dimension names and states and equivalent labels as the other
   producers: the agent merges title, family, units, type and priority of every instance of a context into one
   definition (`rrdcontext_merge_with` in `src/database/contexts/rrdcontext-context.c`), and the model requires
@@ -148,19 +180,30 @@ a *leaf* is the innermost family that holds charts.
   then `charttpl.DecodeYAML` and `chartengine.Compile`. Native sets validate through `chartengine.NewTemplateSet`;
   follow `src/go/plugin/framework/chartengine/README.md#named-active-template-sets` for runtime membership changes.
 - **Cross-check artifacts.** `collecttest.AssertMetadataDocumentsChartTemplate`,
-  `collecttest.AssertHealthAlertsTargetChartTemplate`, `collecttest.AssertMetadataAlertsMatchHealthConfig` and
-  `collecttest.AssertHealthAlertsMatchMetadata` (`src/go/plugin/go.d/pkg/collecttest/artifacts.go`) compare
-  metadata.yaml, health.d and the template with each other. The `...With` variants take options: `HealthAlertsCheck`
-  narrows a shared health.d file by context prefix (and, for the metadata comparison, selects the module by `meta.id`);
-  `MetadataAlertsCheck` selects the module and accepts a shared health.d file whose other alerts this module does not
-  document. The metadata check compares stateset dimensions in declared order, not rendered order.
+  `collecttest.AssertHealthAlertsTargetChartTemplate` and `collecttest.AssertHealthAlertsMatchMetadata`
+  (`src/go/plugin/go.d/pkg/collecttest/artifacts.go`) compare metadata.yaml, health.d and the template with each other.
+  The `...With` variants take `HealthAlertsCheck`, which narrows a shared health.d file by context prefix (and, for the
+  metadata comparison, selects the module by `meta.id`). `AssertMetadataDocumentsChartTemplate` compares stateset
+  dimensions in declared order, not rendered order, and skips dimensions named only at runtime (`name_from_label`,
+  histogram buckets, summary quantiles); compare those with the dimensions a plan of the live store creates
+  (exemplar: `src/go/plugin/go.d/collector/ping/collector_test.go`). `AssertHealthAlertsMatchMetadata` requires each
+  alert's target, unit and lookup dimensions to be documented, and the variables of `calc`, `warn` and `crit` to be
+  documented dimensions, built-ins, alert names, qualified references or, with `HealthAlertsCheck.ChartTemplate`, chart
+  variables the template declares on the alert's chart. Page alert tables are derived, not checked
+  (`.agents/skills/collectors-metadata-yaml/alerts-and-meta.md`, section 1).
 - **Never restate an artifact.** A test that names one of the template's own contexts, dimension lists or families, or
   pins an alert's thresholds, lookup, cadence or recipients, restates what the artifact said when it was written and
   MUST NOT exist; health.d owns alert policy. An independent oracle, such as a V1 parity manifest during a migration or
   upstream alert rules with a recorded mapping, is not a restatement.
+- **V1 collectors.** `collecttest.V1ChartsByContext` presents V1 charts (a static list or the templates the collector
+  instantiates) as the V1 renderer sends them, so the same metadata checks apply through
+  `collecttest.CheckMetadataMetricsMatchCharts` (the `elasticsearch` and `mssql` artifacts tests).
 - **Coverage.** `collecttest.AssertChartCoverage` (`src/go/plugin/go.d/pkg/collecttest/chart_coverage.go`) derives the
-  expected charts and dimensions from the live static or native provider and store, per host scope; do not add
-  `RequiredContexts` that repeat it.
+  expected charts, dimensions and chart variables from the live static or native provider and store, per host scope; do
+  not add `RequiredContexts` that repeat it.
+- **Lifecycle.** Chart coverage creates a fresh planner per call. Expiry/recovery tests MUST reuse a planner across
+  successful missing-data cycles beyond the configured expiry and metric-store retention, then verify retirement
+  or retained gaps and recovery through plan actions or emitted protocol.
 - **Refactor proof.** To show a template change alters nothing, a throwaway local test writes every metric definition
   once into a store, builds the plan with `chartengine.New`, `Engine.LoadYAML` and `Engine.PreparePlan`, and diffs the
   plan actions before and after, normalizing only the field the change was meant to affect. No shipped helper does
@@ -168,10 +211,10 @@ a *leaf* is the innermost family that holds charts.
 
 ## Review Checklist
 
-- One spec-level `context_namespace`; every context starts with the collector's root; no explicit `id` equal to the
-  context with dots replaced by underscores; no restated default.
+- One spec-level `context_namespace` (none for an OS-host vnode under Shared Contexts); every context starts with the
+  collector's root; no explicit `id` equal to the context with dots replaced by underscores; no restated default.
 - Families read as operator navigation; sections carry the only priorities, if any.
 - Statesets use inferred dimensions unless order or naming needs explicit ones; state metrics carry a state suffix.
 - Labels attached at the source are the documented set; no stamped labels re-added.
-- No host-owned contexts from a remote-target collector.
+- No host-owned contexts from a remote-target collector, except an OS-host vnode under Shared Contexts.
 - Go tests validate and cross-check artifacts; none restates template or alert content.

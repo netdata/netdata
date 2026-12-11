@@ -9,15 +9,6 @@ bool apps_cgroups_lookup_is_host_root_path(const char *path)
 
 #include "../apps-cgroups-enrichment.c"
 
-static bool expect_ok(bool condition, const char *message)
-{
-    if(condition)
-        return true;
-
-    fprintf(stderr, "%s\n", message);
-    return false;
-}
-
 static bool expect_str_eq(const char *actual, const char *expected, const char *message)
 {
     if((actual == expected) || (actual && expected && strcmp(actual, expected) == 0))

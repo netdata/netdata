@@ -179,6 +179,13 @@ const char *database_migrate_v17_v18[] = {
     NULL
 };
 
+// adds the alert lookup condition as written, so gap tokens and the
+// predecessor keyword survive a restart
+const char *database_migrate_v18_v19[] = {
+    "ALTER TABLE alert_hash ADD time_group_options text",
+    NULL
+};
+
 
 static int do_migration_v1_v2(sqlite3 *database)
 {
@@ -417,7 +424,7 @@ static int do_migration_v14_v15(sqlite3 *database)
 {
     return execute_on_matching_names(
         database,
-        "SELECT name FROM sqlite_schema WHERE type = \"index\" AND name LIKE \"aclk_alert_index@_%\" ESCAPE \"@\"",
+        "SELECT name FROM sqlite_schema WHERE type = 'index' AND name LIKE 'aclk_alert_index@_%' ESCAPE '@'",
         "DROP INDEX IF EXISTS \"%w\"; ",
         "drop unused indices");
 }
@@ -426,7 +433,7 @@ static int do_migration_v15_v16(sqlite3 *database)
 {
     return execute_on_matching_names(
         database,
-        "SELECT name FROM sqlite_schema WHERE type = \"table\" AND name LIKE \"aclk_alert_%\"",
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'aclk_alert_%'",
         "ANALYZE \"%w\"; ",
         "analyze aclk_alert tables");
 }
@@ -443,6 +450,14 @@ static int do_migration_v17_v18(sqlite3 *database)
 {
     if (table_exists_in_database(database, "alert_hash") && !column_exists_in_table(database, "alert_hash", "time_group_condition"))
         return init_database_batch(database, &database_migrate_v17_v18[0], "meta_migrate");
+
+    return 0;
+}
+
+static int do_migration_v18_v19(sqlite3 *database)
+{
+    if (table_exists_in_database(database, "alert_hash") && !column_exists_in_table(database, "alert_hash", "time_group_options"))
+        return init_database_batch(database, &database_migrate_v18_v19[0], "meta_migrate");
 
     return 0;
 }
@@ -548,6 +563,7 @@ DATABASE_FUNC_MIGRATION_LIST migration_action[] = {
     {.name = "v15 to v16",  .func = do_migration_v15_v16},
     {.name = "v16 to v17",  .func = do_migration_v16_v17},
     {.name = "v17 to v18",  .func = do_migration_v17_v18},
+    {.name = "v18 to v19",  .func = do_migration_v18_v19},
     // the terminator of this array
     {.name = NULL, .func = NULL}
 };
@@ -588,4 +604,57 @@ int perform_context_database_migration(sqlite3 *database, int target_version)
 int perform_ml_database_migration(sqlite3 *database, int target_version)
 {
     return migrate_database(database, target_version, "ml", ml_migration_action);
+}
+
+// Run a query that returns one integer, on a connection without double-quoted string literals.
+static int64_t dqs_unittest_query_int(sqlite3 *database, const char *sql)
+{
+    sqlite3_stmt *res = NULL;
+    int64_t value = -1;
+
+    if (sqlite3_prepare_v2(database, sql, -1, &res, 0) != SQLITE_OK)
+        return -1;
+    if (sqlite3_step(res) == SQLITE_ROW)
+        value = sqlite3_column_int64(res, 0);
+    sqlite3_finalize(res);
+    return value;
+}
+
+// The v14->v16 migrations must work on an SQLite built with SQLITE_DQS=0, which rejects "x" as a string literal.
+int sql_migration_dqs_unittest(void)
+{
+    int errors = 0;
+
+    // aclk_alert_indexz1 only matches if the escaped '_' in the v14->v15 pattern is lost
+    sqlite3 *database = sqlite_unittest_open_without_dqs(
+        "MIGRATION DQS TEST",
+        "CREATE TABLE aclk_alert_x(id INT); INSERT INTO aclk_alert_x VALUES (1), (2); "
+        "CREATE INDEX aclk_alert_index_1 ON aclk_alert_x(id); "
+        "CREATE INDEX aclk_alert_indexz1 ON aclk_alert_x(id);");
+    if (!database)
+        return 1;
+
+    if (do_migration_v14_v15(database)) {
+        fprintf(stderr, "MIGRATION DQS TEST: v14->v15 failed: %s\n", sqlite3_errmsg(database));
+        errors++;
+    }
+    else if (
+        dqs_unittest_query_int(database, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'aclk_alert_index_1'") != 0 ||
+        dqs_unittest_query_int(database, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'aclk_alert_indexz1'") != 1) {
+        fprintf(stderr, "MIGRATION DQS TEST: v14->v15 dropped the wrong indexes\n");
+        errors++;
+    }
+
+    if (do_migration_v15_v16(database)) {
+        fprintf(stderr, "MIGRATION DQS TEST: v15->v16 failed: %s\n", sqlite3_errmsg(database));
+        errors++;
+    }
+    else if (dqs_unittest_query_int(database, "SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'aclk_alert_x'") <= 0) {
+        fprintf(stderr, "MIGRATION DQS TEST: v15->v16 did not analyze aclk_alert_x\n");
+        errors++;
+    }
+
+    sqlite3_close_v2(database);
+    fprintf(stderr, "MIGRATION DQS TEST: %s\n", errors ? "FAILED" : "passed");
+    return errors ? 1 : 0;
 }

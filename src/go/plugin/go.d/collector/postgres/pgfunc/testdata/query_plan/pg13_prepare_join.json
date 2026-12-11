@@ -1,0 +1,146 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Limit",
+      "Parallel Aware": false,
+      "Startup Cost": 969.83,
+      "Total Cost": 969.83,
+      "Plan Rows": 1,
+      "Plan Width": 43,
+      "Output": [
+        "c.region",
+        "(count(*))",
+        "(sum(o.total))"
+      ],
+      "Plans": [
+        {
+          "Node Type": "Sort",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Startup Cost": 969.83,
+          "Total Cost": 969.84,
+          "Plan Rows": 2,
+          "Plan Width": 43,
+          "Output": [
+            "c.region",
+            "(count(*))",
+            "(sum(o.total))"
+          ],
+          "Sort Key": [
+            "(count(*)) DESC"
+          ],
+          "Plans": [
+            {
+              "Node Type": "Aggregate",
+              "Strategy": "Hashed",
+              "Partial Mode": "Simple",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Startup Cost": 969.8,
+              "Total Cost": 969.82,
+              "Plan Rows": 2,
+              "Plan Width": 43,
+              "Output": [
+                "c.region",
+                "count(*)",
+                "sum(o.total)"
+              ],
+              "Group Key": [
+                "c.region"
+              ],
+              "Planned Partitions": 0,
+              "Plans": [
+                {
+                  "Node Type": "Hash Join",
+                  "Parent Relationship": "Outer",
+                  "Parallel Aware": false,
+                  "Join Type": "Inner",
+                  "Startup Cost": 267.38,
+                  "Total Cost": 907.3,
+                  "Plan Rows": 8333,
+                  "Plan Width": 7,
+                  "Output": [
+                    "c.region",
+                    "o.total"
+                  ],
+                  "Inner Unique": true,
+                  "Hash Cond": "(o.customer_id = c.id)",
+                  "Plans": [
+                    {
+                      "Node Type": "Bitmap Heap Scan",
+                      "Parent Relationship": "Outer",
+                      "Parallel Aware": false,
+                      "Relation Name": "orders",
+                      "Schema": "app",
+                      "Alias": "o",
+                      "Startup Cost": 211.38,
+                      "Total Cost": 829.38,
+                      "Plan Rows": 8333,
+                      "Plan Width": 8,
+                      "Output": [
+                        "o.id",
+                        "o.customer_id",
+                        "o.status",
+                        "o.total",
+                        "o.created"
+                      ],
+                      "Recheck Cond": "(o.customer_id > $2)",
+                      "Filter": "(o.status = $1)",
+                      "Plans": [
+                        {
+                          "Node Type": "Bitmap Index Scan",
+                          "Parent Relationship": "Outer",
+                          "Parallel Aware": false,
+                          "Index Name": "orders_customer_idx",
+                          "Startup Cost": 0.0,
+                          "Total Cost": 209.29,
+                          "Plan Rows": 16667,
+                          "Plan Width": 0,
+                          "Index Cond": "(o.customer_id > $2)"
+                        }
+                      ]
+                    },
+                    {
+                      "Node Type": "Hash",
+                      "Parent Relationship": "Inner",
+                      "Parallel Aware": false,
+                      "Startup Cost": 31.0,
+                      "Total Cost": 31.0,
+                      "Plan Rows": 2000,
+                      "Plan Width": 7,
+                      "Output": [
+                        "c.region",
+                        "c.id"
+                      ],
+                      "Plans": [
+                        {
+                          "Node Type": "Seq Scan",
+                          "Parent Relationship": "Outer",
+                          "Parallel Aware": false,
+                          "Relation Name": "customers",
+                          "Schema": "app",
+                          "Alias": "c",
+                          "Startup Cost": 0.0,
+                          "Total Cost": 31.0,
+                          "Plan Rows": 2000,
+                          "Plan Width": 7,
+                          "Output": [
+                            "c.region",
+                            "c.id"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "Settings": {
+      "plan_cache_mode": "force_generic_plan"
+    }
+  }
+]

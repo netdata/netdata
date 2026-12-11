@@ -3,19 +3,26 @@
 package postgres
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"database/sql/driver"
-	"errors"
+	"encoding/json"
 	"fmt"
+	"io"
+	"math"
+	"net"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
@@ -26,10 +33,6 @@ var (
 	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
 	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
 
-	dataVer140004ServerVersionNum, _           = os.ReadFile("testdata/v14.4/server_version_num.txt")
-	dataVer140004IsSuperUserFalse, _           = os.ReadFile("testdata/v14.4/is_super_user-false.txt")
-	dataVer140004IsSuperUserTrue, _            = os.ReadFile("testdata/v14.4/is_super_user-true.txt")
-	dataVer140004PGIsInRecoveryTrue, _         = os.ReadFile("testdata/v14.4/pg_is_in_recovery-true.txt")
 	dataVer140004SettingsMaxConnections, _     = os.ReadFile("testdata/v14.4/settings_max_connections.txt")
 	dataVer140004SettingsMaxLocksHeld, _       = os.ReadFile("testdata/v14.4/settings_max_locks_held.txt")
 	dataVer140004ServerCurrentConnections, _   = os.ReadFile("testdata/v14.4/server_current_connections.txt")
@@ -43,6 +46,7 @@ var (
 	dataVer140004CatalogRelations, _           = os.ReadFile("testdata/v14.4/catalog_relations.txt")
 	dataVer140004AutovacuumWorkers, _          = os.ReadFile("testdata/v14.4/autovacuum_workers.txt")
 	dataVer140004XactQueryRunningTime, _       = os.ReadFile("testdata/v14.4/xact_query_running_time.txt")
+	dataVer140004ActiveSessions, _             = os.ReadFile("testdata/v14.4/active_sessions.txt")
 	dataVer140004ReplStandbyAppDelta, _        = os.ReadFile("testdata/v14.4/replication_standby_app_wal_delta.txt")
 	dataVer140004ReplStandbyAppLag, _          = os.ReadFile("testdata/v14.4/replication_standby_app_wal_lag.txt")
 	dataVer140004ReplSlotFiles, _              = os.ReadFile("testdata/v14.4/replication_slot_files.txt")
@@ -62,10 +66,6 @@ func Test_testDataIsValid(t *testing.T) {
 	for name, data := range map[string][]byte{
 		"dataConfigJSON":                          dataConfigJSON,
 		"dataConfigYAML":                          dataConfigYAML,
-		"dataVer140004ServerVersionNum":           dataVer140004ServerVersionNum,
-		"dataVer140004IsSuperUserFalse":           dataVer140004IsSuperUserFalse,
-		"dataVer140004IsSuperUserTrue":            dataVer140004IsSuperUserTrue,
-		"dataVer140004PGIsInRecoveryTrue":         dataVer140004PGIsInRecoveryTrue,
 		"dataVer140004SettingsMaxConnections":     dataVer140004SettingsMaxConnections,
 		"dataVer140004SettingsMaxLocksHeld":       dataVer140004SettingsMaxLocksHeld,
 		"dataVer140004ServerCurrentConnections":   dataVer140004ServerCurrentConnections,
@@ -79,6 +79,7 @@ func Test_testDataIsValid(t *testing.T) {
 		"dataVer140004CatalogRelations":           dataVer140004CatalogRelations,
 		"dataVer140004AutovacuumWorkers":          dataVer140004AutovacuumWorkers,
 		"dataVer140004XactQueryRunningTime":       dataVer140004XactQueryRunningTime,
+		"dataVer140004ActiveSessions":             dataVer140004ActiveSessions,
 		"dataV14004ReplStandbyAppDelta":           dataVer140004ReplStandbyAppDelta,
 		"dataV14004ReplStandbyAppLag":             dataVer140004ReplStandbyAppLag,
 		"dataVer140004ReplSlotFiles":              dataVer140004ReplSlotFiles,
@@ -113,6 +114,14 @@ func TestCollector_Init(t *testing.T) {
 		"Fail when DSN not set": {
 			wantFail: true,
 			config:   Config{DSN: ""},
+		},
+		"Fail on a non-finite transaction duration bound": {
+			wantFail: true,
+			config:   Config{DSN: "dbname=test", XactTimeHistogram: []float64{math.NaN()}},
+		},
+		"Fail on a non-finite query duration bound": {
+			wantFail: true,
+			config:   Config{DSN: "dbname=test", QueryTimeHistogram: []float64{math.Inf(1)}},
 		},
 		"Fail on invalid Azure AD configuration": {
 			wantFail: true,
@@ -162,15 +171,86 @@ func TestCollector_Init_AzureADInitializesTokenProvider(t *testing.T) {
 	}
 
 	require.NoError(t, c.Init(context.Background()))
+	defer c.Cleanup(context.Background())
 	assert.NotNil(t, c.azureTokenProvider)
+	// The Function pool authenticates with the same token provider; creating it does not dial or fetch a token.
+	require.NotNil(t, c.functionConns.pool)
+	assert.Zero(t, c.functionConns.pool.Stats().OpenConnections)
 }
 
-func TestCollector_Cleanup(t *testing.T) {
+func TestArtifacts(t *testing.T) {
+	collr := New()
+	require.NoError(t, collr.Init(context.Background()))
+	defer collr.Cleanup(context.Background())
+	templateYAML := collr.ChartTemplateYAML()
+	collecttest.AssertChartTemplateSchema(t, templateYAML)
 
+	spec, err := charttpl.DecodeYAML([]byte(templateYAML))
+	require.NoError(t, err)
+	require.NoError(t, spec.Validate())
+	_, err = chartengine.Compile(spec, 1)
+	require.NoError(t, err)
+
+	metadata, err := os.ReadFile("metadata.yaml")
+	require.NoError(t, err)
+	health, err := os.ReadFile("../../../../../health/health.d/postgres.conf")
+	require.NoError(t, err)
+
+	assert.NoError(t, collecttest.CheckMetadataDocumentsChartTemplate(metadata, templateYAML, nil))
+
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, templateYAML)
+	// Alert lookups and expressions must read documented dimensions or template variables. The alerts' display
+	// units are written in a different style than metadata.yaml ("%" against "percentage"), so units are not compared.
+	err = collecttest.CheckHealthAlertsMatchMetadataWith(health, metadata, collecttest.HealthAlertsCheck{ChartTemplate: templateYAML})
+	if err != nil {
+		for _, problem := range strings.Split(err.Error(), "\n") {
+			if !strings.Contains(problem, ": units ") {
+				t.Errorf("health alerts do not match metadata.yaml: %s", problem)
+			}
+		}
+	}
+
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{Defaults: true})
 }
 
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+// The DynCfg form submits every schema default, so the defaults must decode to the configuration a job gets without
+// them: the constructor's, with the framework defaults for the job-level options the module does not override.
+func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
+	var schema struct {
+		JSONSchema map[string]any `json:"jsonSchema"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(configSchema), &schema))
+	defaults := schemaDefaults(schema.JSONSchema)
+	require.NotEmpty(t, defaults)
+	data, err := json.Marshal(defaults)
+	require.NoError(t, err)
+	var fromSchema Config
+	require.NoError(t, json.Unmarshal(data, &fromSchema))
+
+	want := New().Config
+	want.UpdateEvery = collectorapi.UpdateEvery
+	want.AutoDetectionRetry = collectorapi.AutoDetectionRetry
+	// The form names the provider the constructor leaves empty; both mean no cloud authentication.
+	assert.Equal(t, want.CloudAuth.ProviderName(), fromSchema.CloudAuth.ProviderName())
+	fromSchema.CloudAuth.Provider = want.CloudAuth.Provider
+	assert.Equal(t, want, fromSchema)
+}
+
+// schemaDefaults returns the defaults of an object schema's properties, nested objects included. Properties of
+// conditional sections are left out: they apply only when the form shows them.
+func schemaDefaults(object map[string]any) map[string]any {
+	defaults := map[string]any{}
+	properties, _ := object["properties"].(map[string]any)
+	for name, raw := range properties {
+		property, _ := raw.(map[string]any)
+		if value, ok := property["default"]; ok {
+			defaults[name] = value
+		} else if nested := schemaDefaults(property); len(nested) > 0 {
+			defaults[name] = nested
+		}
+	}
+	return defaults
 }
 
 func TestCollector_Check(t *testing.T) {
@@ -181,12 +261,9 @@ func TestCollector_Check(t *testing.T) {
 		"Success when all queries are successful (v14.4)": {
 			wantFail: false,
 			prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-				collr.dbSr = matcher.TRUE()
+				collr.dbSelector = matcher.TRUE()
 
-				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-				mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryPGIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+				expectFacts(t, m, standbyFacts)
 
 				mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 				mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
@@ -200,6 +277,7 @@ func TestCollector_Check(t *testing.T) {
 				mockExpect(t, m, queryCatalogRelations(), dataVer140004CatalogRelations)
 				mockExpect(t, m, queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers)
 				mockExpect(t, m, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
+				mockExpect(t, m, queryActiveSessions(), dataVer140004ActiveSessions)
 
 				mockExpect(t, m, queryWALFiles(140004), dataVer140004WALFiles)
 				mockExpect(t, m, queryWALArchiveFiles(140004), dataVer140004WALArchiveFiles)
@@ -213,58 +291,56 @@ func TestCollector_Check(t *testing.T) {
 				mockExpect(t, m, queryDatabaseConflicts(), dataVer140004DatabaseConflicts)
 				mockExpect(t, m, queryDatabaseLocks(), dataVer140004DatabaseLocks)
 
-				mockExpect(t, m, queryQueryableDatabaseList(), dataVer140004QueryableDatabaseList)
-				mockExpect(t, m, queryStatUserTables(), dataVer140004StatUserTablesDBPostgres)
-				mockExpect(t, m, queryStatIOUserTables(), dataVer140004StatIOUserTablesDBPostgres)
-				mockExpect(t, m, queryStatUserIndexes(), dataVer140004StatUserIndexesDBPostgres)
-				mockExpect(t, m, queryBloat(), dataVer140004Bloat)
-				mockExpect(t, m, queryColumnsStats(), dataVer140004ColumnsStats)
+				mockExpect(t, m, queryConnectableDatabases(), dataVer140004QueryableDatabaseList)
+				mockExpect(t, m, queryStatUserTables(false), dataVer140004StatUserTablesDBPostgres)
+				mockExpect(t, m, queryStatIOUserTables(false), dataVer140004StatIOUserTablesDBPostgres)
+				mockExpect(t, m, queryStatUserIndexes(false), dataVer140004StatUserIndexesDBPostgres)
+				mockExpect(t, m, queryBloat(false), dataVer140004Bloat)
+				mockExpect(t, m, queryColumnNullStats(false), dataVer140004ColumnsStats)
 			},
 		},
-		"Fail when the second query unsuccessful (v14.4)": {
+		"Fail when the connection is lost during collection (v14.4)": {
 			wantFail: true,
 			prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-				mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryPGIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+				expectFacts(t, m, standbyFacts)
 
-				mockExpect(t, m, querySettingsMaxConnections(), dataVer140004ServerVersionNum)
+				mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 				mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
 
 				mockExpect(t, m, queryServerCurrentConnectionsUsed(), dataVer140004ServerCurrentConnections)
-				mockExpectErr(m, queryServerConnectionsState())
+				m.ExpectQuery(queryServerConnectionsState()).WillReturnError(pgError("FATAL", "57P01"))
 			},
 		},
-		"Fail when querying the database version returns an error": {
-			wantFail: true,
+		"Success when a collection query fails on its own": {
 			prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-				mockExpectErr(m, queryServerVersion())
+				expectQueries(t, m, primaryCycleQueries(true), map[string]error{
+					queryWALWrites(140004): pgError("ERROR", "55000"),
+				}, nil)
 			},
 		},
-		"Fail when querying settings max connection returns an error": {
+		"Fail when the first read of the server facts returns an error": {
 			wantFail: true,
 			prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-				mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryPGIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+				mockExpectErr(m, queryServerFacts())
+			},
+		},
+		"Fail when the connection is lost reading the max connections setting": {
+			wantFail: true,
+			prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
+				expectFacts(t, m, standbyFacts)
 
-				mockExpectErr(m, querySettingsMaxConnections())
+				m.ExpectQuery(querySettingsMaxConnections()).WillReturnError(io.ErrUnexpectedEOF)
 			},
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(
-				sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual),
-			)
-			require.NoError(t, err)
+			db, mock := newMock(t)
 
 			collr := New()
 			collr.db = db
-			defer func() { _ = db.Close() }()
+			collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
 
 			require.NoError(t, collr.Init(context.Background()))
 
@@ -274,6 +350,7 @@ func TestCollector_Check(t *testing.T) {
 				assert.Error(t, collr.Check(context.Background()))
 			} else {
 				assert.NoError(t, collr.Check(context.Background()))
+				assert.Empty(t, committedSeries(collr), "Check must not write the metric store")
 			}
 			assert.NoError(t, mock.ExpectationsWereMet())
 		})
@@ -289,11 +366,8 @@ func TestCollector_Collect(t *testing.T) {
 		"Success on all queries, collect all dbs (v14.4)": {
 			{
 				prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-					collr.dbSr = matcher.TRUE()
-					mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-					mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryPGIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+					collr.dbSelector = matcher.TRUE()
+					expectFacts(t, m, standbyFacts)
 
 					mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 					mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
@@ -307,6 +381,7 @@ func TestCollector_Collect(t *testing.T) {
 					mockExpect(t, m, queryCatalogRelations(), dataVer140004CatalogRelations)
 					mockExpect(t, m, queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers)
 					mockExpect(t, m, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
+					mockExpect(t, m, queryActiveSessions(), dataVer140004ActiveSessions)
 
 					mockExpect(t, m, queryWALFiles(140004), dataVer140004WALFiles)
 					mockExpect(t, m, queryWALArchiveFiles(140004), dataVer140004WALArchiveFiles)
@@ -320,376 +395,369 @@ func TestCollector_Collect(t *testing.T) {
 					mockExpect(t, m, queryDatabaseConflicts(), dataVer140004DatabaseConflicts)
 					mockExpect(t, m, queryDatabaseLocks(), dataVer140004DatabaseLocks)
 
-					mockExpect(t, m, queryQueryableDatabaseList(), dataVer140004QueryableDatabaseList)
-					mockExpect(t, m, queryStatUserTables(), dataVer140004StatUserTablesDBPostgres)
-					mockExpect(t, m, queryStatIOUserTables(), dataVer140004StatIOUserTablesDBPostgres)
-					mockExpect(t, m, queryStatUserIndexes(), dataVer140004StatUserIndexesDBPostgres)
-					mockExpect(t, m, queryBloat(), dataVer140004Bloat)
-					mockExpect(t, m, queryColumnsStats(), dataVer140004ColumnsStats)
+					mockExpect(t, m, queryConnectableDatabases(), dataVer140004QueryableDatabaseList)
+					mockExpect(t, m, queryStatUserTables(false), dataVer140004StatUserTablesDBPostgres)
+					mockExpect(t, m, queryStatIOUserTables(false), dataVer140004StatIOUserTablesDBPostgres)
+					mockExpect(t, m, queryStatUserIndexes(false), dataVer140004StatUserIndexesDBPostgres)
+					mockExpect(t, m, queryBloat(false), dataVer140004Bloat)
+					mockExpect(t, m, queryColumnNullStats(false), dataVer140004ColumnsStats)
+					expectStatementsNotInstalled(t, m)
 				},
 				check: func(t *testing.T, collr *Collector) {
-					mx := collr.Collect(context.Background())
+					require.NoError(t, collectCycle(t, collr))
 
-					expected := map[string]int64{
-						"autovacuum_analyze":                                       0,
-						"autovacuum_brin_summarize":                                0,
-						"autovacuum_vacuum":                                        0,
-						"autovacuum_vacuum_analyze":                                0,
-						"autovacuum_vacuum_freeze":                                 0,
-						"buffers_alloc":                                            27295744,
-						"buffers_backend":                                          0,
-						"buffers_backend_fsync":                                    0,
-						"buffers_checkpoint":                                       32768,
-						"buffers_clean":                                            0,
-						"catalog_relkind_I_count":                                  0,
-						"catalog_relkind_I_size":                                   0,
-						"catalog_relkind_S_count":                                  0,
-						"catalog_relkind_S_size":                                   0,
-						"catalog_relkind_c_count":                                  0,
-						"catalog_relkind_c_size":                                   0,
-						"catalog_relkind_f_count":                                  0,
-						"catalog_relkind_f_size":                                   0,
-						"catalog_relkind_i_count":                                  155,
-						"catalog_relkind_i_size":                                   3678208,
-						"catalog_relkind_m_count":                                  0,
-						"catalog_relkind_m_size":                                   0,
-						"catalog_relkind_p_count":                                  0,
-						"catalog_relkind_p_size":                                   0,
-						"catalog_relkind_r_count":                                  66,
-						"catalog_relkind_r_size":                                   3424256,
-						"catalog_relkind_t_count":                                  38,
-						"catalog_relkind_t_size":                                   548864,
-						"catalog_relkind_v_count":                                  137,
-						"catalog_relkind_v_size":                                   0,
-						"checkpoint_sync_time":                                     47,
-						"checkpoint_write_time":                                    167,
-						"checkpoints_req":                                          16,
-						"checkpoints_timed":                                        1814,
-						"databases_count":                                          2,
-						"db_postgres_blks_hit":                                     1221125,
-						"db_postgres_blks_read":                                    3252,
-						"db_postgres_blks_read_perc":                               0,
-						"db_postgres_confl_bufferpin":                              0,
-						"db_postgres_confl_deadlock":                               0,
-						"db_postgres_confl_lock":                                   0,
-						"db_postgres_confl_snapshot":                               0,
-						"db_postgres_confl_tablespace":                             0,
-						"db_postgres_conflicts":                                    0,
-						"db_postgres_deadlocks":                                    0,
-						"db_postgres_lock_mode_AccessExclusiveLock_awaited":        0,
-						"db_postgres_lock_mode_AccessExclusiveLock_held":           0,
-						"db_postgres_lock_mode_AccessShareLock_awaited":            0,
-						"db_postgres_lock_mode_AccessShareLock_held":               99,
-						"db_postgres_lock_mode_ExclusiveLock_awaited":              0,
-						"db_postgres_lock_mode_ExclusiveLock_held":                 0,
-						"db_postgres_lock_mode_RowExclusiveLock_awaited":           0,
-						"db_postgres_lock_mode_RowExclusiveLock_held":              99,
-						"db_postgres_lock_mode_RowShareLock_awaited":               0,
-						"db_postgres_lock_mode_RowShareLock_held":                  99,
-						"db_postgres_lock_mode_ShareLock_awaited":                  0,
-						"db_postgres_lock_mode_ShareLock_held":                     0,
-						"db_postgres_lock_mode_ShareRowExclusiveLock_awaited":      0,
-						"db_postgres_lock_mode_ShareRowExclusiveLock_held":         0,
-						"db_postgres_lock_mode_ShareUpdateExclusiveLock_awaited":   0,
-						"db_postgres_lock_mode_ShareUpdateExclusiveLock_held":      0,
-						"db_postgres_numbackends":                                  3,
-						"db_postgres_numbackends_utilization":                      10,
-						"db_postgres_size":                                         8758051,
-						"db_postgres_temp_bytes":                                   0,
-						"db_postgres_temp_files":                                   0,
-						"db_postgres_tup_deleted":                                  0,
-						"db_postgres_tup_fetched":                                  359833,
-						"db_postgres_tup_fetched_perc":                             2,
-						"db_postgres_tup_inserted":                                 0,
-						"db_postgres_tup_returned":                                 13207245,
-						"db_postgres_tup_updated":                                  0,
-						"db_postgres_xact_commit":                                  1438660,
-						"db_postgres_xact_rollback":                                70,
-						"db_production_blks_hit":                                   0,
-						"db_production_blks_read":                                  0,
-						"db_production_blks_read_perc":                             0,
-						"db_production_confl_bufferpin":                            0,
-						"db_production_confl_deadlock":                             0,
-						"db_production_confl_lock":                                 0,
-						"db_production_confl_snapshot":                             0,
-						"db_production_confl_tablespace":                           0,
-						"db_production_conflicts":                                  0,
-						"db_production_deadlocks":                                  0,
-						"db_production_lock_mode_AccessExclusiveLock_awaited":      0,
-						"db_production_lock_mode_AccessExclusiveLock_held":         0,
-						"db_production_lock_mode_AccessShareLock_awaited":          0,
-						"db_production_lock_mode_AccessShareLock_held":             0,
-						"db_production_lock_mode_ExclusiveLock_awaited":            0,
-						"db_production_lock_mode_ExclusiveLock_held":               0,
-						"db_production_lock_mode_RowExclusiveLock_awaited":         0,
-						"db_production_lock_mode_RowExclusiveLock_held":            0,
-						"db_production_lock_mode_RowShareLock_awaited":             0,
-						"db_production_lock_mode_RowShareLock_held":                0,
-						"db_production_lock_mode_ShareLock_awaited":                99,
-						"db_production_lock_mode_ShareLock_held":                   0,
-						"db_production_lock_mode_ShareRowExclusiveLock_awaited":    0,
-						"db_production_lock_mode_ShareRowExclusiveLock_held":       0,
-						"db_production_lock_mode_ShareUpdateExclusiveLock_awaited": 0,
-						"db_production_lock_mode_ShareUpdateExclusiveLock_held":    99,
-						"db_production_numbackends":                                1,
-						"db_production_numbackends_utilization":                    1,
-						"db_production_size":                                       8602115,
-						"db_production_temp_bytes":                                 0,
-						"db_production_temp_files":                                 0,
-						"db_production_tup_deleted":                                0,
-						"db_production_tup_fetched":                                0,
-						"db_production_tup_fetched_perc":                           0,
-						"db_production_tup_inserted":                               0,
-						"db_production_tup_returned":                               0,
-						"db_production_tup_updated":                                0,
-						"db_production_xact_commit":                                0,
-						"db_production_xact_rollback":                              0,
-						"index_myaccounts_email_key_table_myaccounts_db_postgres_schema_myschema_size":                     8192,
-						"index_myaccounts_email_key_table_myaccounts_db_postgres_schema_myschema_usage_status_unused":      1,
-						"index_myaccounts_email_key_table_myaccounts_db_postgres_schema_myschema_usage_status_used":        0,
-						"index_myaccounts_email_key_table_myaccounts_db_postgres_schema_public_size":                       8192,
-						"index_myaccounts_email_key_table_myaccounts_db_postgres_schema_public_usage_status_unused":        1,
-						"index_myaccounts_email_key_table_myaccounts_db_postgres_schema_public_usage_status_used":          0,
-						"index_myaccounts_pkey_table_myaccounts_db_postgres_schema_myschema_size":                          8192,
-						"index_myaccounts_pkey_table_myaccounts_db_postgres_schema_myschema_usage_status_unused":           1,
-						"index_myaccounts_pkey_table_myaccounts_db_postgres_schema_myschema_usage_status_used":             0,
-						"index_myaccounts_pkey_table_myaccounts_db_postgres_schema_public_size":                            8192,
-						"index_myaccounts_pkey_table_myaccounts_db_postgres_schema_public_usage_status_unused":             1,
-						"index_myaccounts_pkey_table_myaccounts_db_postgres_schema_public_usage_status_used":               0,
-						"index_myaccounts_username_key_table_myaccounts_db_postgres_schema_myschema_size":                  8192,
-						"index_myaccounts_username_key_table_myaccounts_db_postgres_schema_myschema_usage_status_unused":   1,
-						"index_myaccounts_username_key_table_myaccounts_db_postgres_schema_myschema_usage_status_used":     0,
-						"index_myaccounts_username_key_table_myaccounts_db_postgres_schema_public_size":                    8192,
-						"index_myaccounts_username_key_table_myaccounts_db_postgres_schema_public_usage_status_unused":     1,
-						"index_myaccounts_username_key_table_myaccounts_db_postgres_schema_public_usage_status_used":       0,
-						"index_pgbench_accounts_pkey_table_pgbench_accounts_db_postgres_schema_public_bloat_size":          0,
-						"index_pgbench_accounts_pkey_table_pgbench_accounts_db_postgres_schema_public_bloat_size_perc":     0,
-						"index_pgbench_accounts_pkey_table_pgbench_accounts_db_postgres_schema_public_size":                112336896,
-						"index_pgbench_accounts_pkey_table_pgbench_accounts_db_postgres_schema_public_usage_status_unused": 0,
-						"index_pgbench_accounts_pkey_table_pgbench_accounts_db_postgres_schema_public_usage_status_used":   1,
-						"index_pgbench_branches_pkey_table_pgbench_branches_db_postgres_schema_public_size":                16384,
-						"index_pgbench_branches_pkey_table_pgbench_branches_db_postgres_schema_public_usage_status_unused": 1,
-						"index_pgbench_branches_pkey_table_pgbench_branches_db_postgres_schema_public_usage_status_used":   0,
-						"index_pgbench_tellers_pkey_table_pgbench_tellers_db_postgres_schema_public_size":                  32768,
-						"index_pgbench_tellers_pkey_table_pgbench_tellers_db_postgres_schema_public_usage_status_unused":   1,
-						"index_pgbench_tellers_pkey_table_pgbench_tellers_db_postgres_schema_public_usage_status_used":     0,
-						"locks_utilization":                                                     6,
-						"maxwritten_clean":                                                      0,
-						"oldest_current_xid":                                                    9,
-						"percent_towards_emergency_autovacuum":                                  0,
-						"percent_towards_wraparound":                                            0,
-						"query_running_time_hist_bucket_1":                                      1,
-						"query_running_time_hist_bucket_2":                                      0,
-						"query_running_time_hist_bucket_3":                                      0,
-						"query_running_time_hist_bucket_4":                                      0,
-						"query_running_time_hist_bucket_5":                                      0,
-						"query_running_time_hist_bucket_6":                                      0,
-						"query_running_time_hist_bucket_inf":                                    0,
-						"query_running_time_hist_count":                                         1,
-						"query_running_time_hist_sum":                                           0,
-						"repl_slot_ocean_replslot_files":                                        0,
-						"repl_slot_ocean_replslot_wal_keep":                                     0,
-						"repl_standby_app_phys-standby2_wal_flush_lag_size":                     0,
-						"repl_standby_app_phys-standby2_wal_flush_lag_time":                     0,
-						"repl_standby_app_phys-standby2_wal_replay_lag_size":                    0,
-						"repl_standby_app_phys-standby2_wal_replay_lag_time":                    0,
-						"repl_standby_app_phys-standby2_wal_sent_lag_size":                      0,
-						"repl_standby_app_phys-standby2_wal_write_lag_size":                     0,
-						"repl_standby_app_phys-standby2_wal_write_time":                         0,
-						"repl_standby_app_walreceiver_wal_flush_lag_size":                       2,
-						"repl_standby_app_walreceiver_wal_flush_lag_time":                       2,
-						"repl_standby_app_walreceiver_wal_replay_lag_size":                      2,
-						"repl_standby_app_walreceiver_wal_replay_lag_time":                      2,
-						"repl_standby_app_walreceiver_wal_sent_lag_size":                        2,
-						"repl_standby_app_walreceiver_wal_write_lag_size":                       2,
-						"repl_standby_app_walreceiver_wal_write_time":                           2,
-						"server_connections_available":                                          97,
-						"server_connections_state_active":                                       1,
-						"server_connections_state_disabled":                                     1,
-						"server_connections_state_fastpath_function_call":                       1,
-						"server_connections_state_idle":                                         14,
-						"server_connections_state_idle_in_transaction":                          7,
-						"server_connections_state_idle_in_transaction_aborted":                  1,
-						"server_connections_used":                                               3,
-						"server_connections_utilization":                                        3,
-						"server_uptime":                                                         499906,
-						"table_pgbench_accounts_db_postgres_schema_public_bloat_size":           9863168,
-						"table_pgbench_accounts_db_postgres_schema_public_bloat_size_perc":      1,
-						"table_pgbench_accounts_db_postgres_schema_public_heap_blks_hit":        224484753408,
-						"table_pgbench_accounts_db_postgres_schema_public_heap_blks_read":       1803882668032,
-						"table_pgbench_accounts_db_postgres_schema_public_heap_blks_read_perc":  88,
-						"table_pgbench_accounts_db_postgres_schema_public_idx_blks_hit":         7138635948032,
-						"table_pgbench_accounts_db_postgres_schema_public_idx_blks_read":        973310976000,
-						"table_pgbench_accounts_db_postgres_schema_public_idx_blks_read_perc":   11,
-						"table_pgbench_accounts_db_postgres_schema_public_idx_scan":             99955,
-						"table_pgbench_accounts_db_postgres_schema_public_idx_tup_fetch":        99955,
-						"table_pgbench_accounts_db_postgres_schema_public_last_analyze_ago":     377149,
-						"table_pgbench_accounts_db_postgres_schema_public_last_vacuum_ago":      377149,
-						"table_pgbench_accounts_db_postgres_schema_public_n_dead_tup":           1000048,
-						"table_pgbench_accounts_db_postgres_schema_public_n_dead_tup_perc":      16,
-						"table_pgbench_accounts_db_postgres_schema_public_n_live_tup":           5000048,
-						"table_pgbench_accounts_db_postgres_schema_public_n_tup_del":            0,
-						"table_pgbench_accounts_db_postgres_schema_public_n_tup_hot_upd":        0,
-						"table_pgbench_accounts_db_postgres_schema_public_n_tup_hot_upd_perc":   0,
-						"table_pgbench_accounts_db_postgres_schema_public_n_tup_ins":            5000000,
-						"table_pgbench_accounts_db_postgres_schema_public_n_tup_upd":            0,
-						"table_pgbench_accounts_db_postgres_schema_public_seq_scan":             2,
-						"table_pgbench_accounts_db_postgres_schema_public_seq_tup_read":         5000000,
-						"table_pgbench_accounts_db_postgres_schema_public_tidx_blks_hit":        -1,
-						"table_pgbench_accounts_db_postgres_schema_public_tidx_blks_read":       -1,
-						"table_pgbench_accounts_db_postgres_schema_public_tidx_blks_read_perc":  50,
-						"table_pgbench_accounts_db_postgres_schema_public_toast_blks_hit":       -1,
-						"table_pgbench_accounts_db_postgres_schema_public_toast_blks_read":      -1,
-						"table_pgbench_accounts_db_postgres_schema_public_toast_blks_read_perc": 50,
-						"table_pgbench_accounts_db_postgres_schema_public_total_size":           784031744,
-						"table_pgbench_branches_db_postgres_schema_public_heap_blks_hit":        304316416,
-						"table_pgbench_branches_db_postgres_schema_public_heap_blks_read":       507150336,
-						"table_pgbench_branches_db_postgres_schema_public_heap_blks_read_perc":  62,
-						"table_pgbench_branches_db_postgres_schema_public_idx_blks_hit":         101441536,
-						"table_pgbench_branches_db_postgres_schema_public_idx_blks_read":        101425152,
-						"table_pgbench_branches_db_postgres_schema_public_idx_blks_read_perc":   49,
-						"table_pgbench_branches_db_postgres_schema_public_idx_scan":             0,
-						"table_pgbench_branches_db_postgres_schema_public_idx_tup_fetch":        0,
-						"table_pgbench_branches_db_postgres_schema_public_last_analyze_ago":     377149,
-						"table_pgbench_branches_db_postgres_schema_public_last_vacuum_ago":      371719,
-						"table_pgbench_branches_db_postgres_schema_public_n_dead_tup":           0,
-						"table_pgbench_branches_db_postgres_schema_public_n_dead_tup_perc":      0,
-						"table_pgbench_branches_db_postgres_schema_public_n_live_tup":           50,
-						"table_pgbench_branches_db_postgres_schema_public_n_tup_del":            0,
-						"table_pgbench_branches_db_postgres_schema_public_n_tup_hot_upd":        0,
-						"table_pgbench_branches_db_postgres_schema_public_n_tup_hot_upd_perc":   0,
-						"table_pgbench_branches_db_postgres_schema_public_n_tup_ins":            50,
-						"table_pgbench_branches_db_postgres_schema_public_n_tup_upd":            0,
-						"table_pgbench_branches_db_postgres_schema_public_seq_scan":             6,
-						"table_pgbench_branches_db_postgres_schema_public_seq_tup_read":         300,
-						"table_pgbench_branches_db_postgres_schema_public_tidx_blks_hit":        -1,
-						"table_pgbench_branches_db_postgres_schema_public_tidx_blks_read":       -1,
-						"table_pgbench_branches_db_postgres_schema_public_tidx_blks_read_perc":  50,
-						"table_pgbench_branches_db_postgres_schema_public_toast_blks_hit":       -1,
-						"table_pgbench_branches_db_postgres_schema_public_toast_blks_read":      -1,
-						"table_pgbench_branches_db_postgres_schema_public_toast_blks_read_perc": 50,
-						"table_pgbench_branches_db_postgres_schema_public_total_size":           57344,
-						"table_pgbench_history_db_postgres_schema_public_heap_blks_hit":         0,
-						"table_pgbench_history_db_postgres_schema_public_heap_blks_read":        0,
-						"table_pgbench_history_db_postgres_schema_public_heap_blks_read_perc":   0,
-						"table_pgbench_history_db_postgres_schema_public_idx_blks_hit":          -1,
-						"table_pgbench_history_db_postgres_schema_public_idx_blks_read":         -1,
-						"table_pgbench_history_db_postgres_schema_public_idx_blks_read_perc":    50,
-						"table_pgbench_history_db_postgres_schema_public_idx_scan":              0,
-						"table_pgbench_history_db_postgres_schema_public_idx_tup_fetch":         0,
-						"table_pgbench_history_db_postgres_schema_public_last_analyze_ago":      377149,
-						"table_pgbench_history_db_postgres_schema_public_last_vacuum_ago":       377149,
-						"table_pgbench_history_db_postgres_schema_public_n_dead_tup":            0,
-						"table_pgbench_history_db_postgres_schema_public_n_dead_tup_perc":       0,
-						"table_pgbench_history_db_postgres_schema_public_n_live_tup":            0,
-						"table_pgbench_history_db_postgres_schema_public_n_tup_del":             0,
-						"table_pgbench_history_db_postgres_schema_public_n_tup_hot_upd":         0,
-						"table_pgbench_history_db_postgres_schema_public_n_tup_hot_upd_perc":    0,
-						"table_pgbench_history_db_postgres_schema_public_n_tup_ins":             0,
-						"table_pgbench_history_db_postgres_schema_public_n_tup_upd":             0,
-						"table_pgbench_history_db_postgres_schema_public_seq_scan":              0,
-						"table_pgbench_history_db_postgres_schema_public_seq_tup_read":          0,
-						"table_pgbench_history_db_postgres_schema_public_tidx_blks_hit":         -1,
-						"table_pgbench_history_db_postgres_schema_public_tidx_blks_read":        -1,
-						"table_pgbench_history_db_postgres_schema_public_tidx_blks_read_perc":   50,
-						"table_pgbench_history_db_postgres_schema_public_toast_blks_hit":        -1,
-						"table_pgbench_history_db_postgres_schema_public_toast_blks_read":       -1,
-						"table_pgbench_history_db_postgres_schema_public_toast_blks_read_perc":  50,
-						"table_pgbench_history_db_postgres_schema_public_total_size":            0,
-						"table_pgbench_tellers_db_postgres_schema_public_heap_blks_hit":         491937792,
-						"table_pgbench_tellers_db_postgres_schema_public_heap_blks_read":        623828992,
-						"table_pgbench_tellers_db_postgres_schema_public_heap_blks_read_perc":   55,
-						"table_pgbench_tellers_db_postgres_schema_public_idx_blks_hit":          0,
-						"table_pgbench_tellers_db_postgres_schema_public_idx_blks_read":         101433344,
-						"table_pgbench_tellers_db_postgres_schema_public_idx_blks_read_perc":    100,
-						"table_pgbench_tellers_db_postgres_schema_public_idx_scan":              0,
-						"table_pgbench_tellers_db_postgres_schema_public_idx_tup_fetch":         0,
-						"table_pgbench_tellers_db_postgres_schema_public_last_analyze_ago":      377149,
-						"table_pgbench_tellers_db_postgres_schema_public_last_vacuum_ago":       371719,
-						"table_pgbench_tellers_db_postgres_schema_public_n_dead_tup":            0,
-						"table_pgbench_tellers_db_postgres_schema_public_n_dead_tup_perc":       0,
-						"table_pgbench_tellers_db_postgres_schema_public_n_live_tup":            500,
-						"table_pgbench_tellers_db_postgres_schema_public_n_tup_del":             0,
-						"table_pgbench_tellers_db_postgres_schema_public_n_tup_hot_upd":         0,
-						"table_pgbench_tellers_db_postgres_schema_public_n_tup_hot_upd_perc":    0,
-						"table_pgbench_tellers_db_postgres_schema_public_n_tup_ins":             500,
-						"table_pgbench_tellers_db_postgres_schema_public_n_tup_upd":             0,
-						"table_pgbench_tellers_db_postgres_schema_public_null_columns":          1,
-						"table_pgbench_tellers_db_postgres_schema_public_seq_scan":              1,
-						"table_pgbench_tellers_db_postgres_schema_public_seq_tup_read":          500,
-						"table_pgbench_tellers_db_postgres_schema_public_tidx_blks_hit":         -1,
-						"table_pgbench_tellers_db_postgres_schema_public_tidx_blks_read":        -1,
-						"table_pgbench_tellers_db_postgres_schema_public_tidx_blks_read_perc":   50,
-						"table_pgbench_tellers_db_postgres_schema_public_toast_blks_hit":        -1,
-						"table_pgbench_tellers_db_postgres_schema_public_toast_blks_read":       -1,
-						"table_pgbench_tellers_db_postgres_schema_public_toast_blks_read_perc":  50,
-						"table_pgbench_tellers_db_postgres_schema_public_total_size":            90112,
-						"transaction_running_time_hist_bucket_1":                                1,
-						"transaction_running_time_hist_bucket_2":                                0,
-						"transaction_running_time_hist_bucket_3":                                0,
-						"transaction_running_time_hist_bucket_4":                                0,
-						"transaction_running_time_hist_bucket_5":                                0,
-						"transaction_running_time_hist_bucket_6":                                0,
-						"transaction_running_time_hist_bucket_inf":                              7,
-						"transaction_running_time_hist_count":                                   8,
-						"transaction_running_time_hist_sum":                                     4022,
-						"wal_archive_files_done_count":                                          1,
-						"wal_archive_files_ready_count":                                         1,
-						"wal_recycled_files":                                                    0,
-						"wal_writes":                                                            24103144,
-						"wal_written_files":                                                     1,
+					expected := map[string]float64{
+						"active_sessions_buffer":                                                 0,
+						"active_sessions_client":                                                 1,
+						"active_sessions_cpu":                                                    2,
+						"active_sessions_extension":                                              0,
+						"active_sessions_io":                                                     1,
+						"active_sessions_ipc":                                                    1,
+						"active_sessions_lock":                                                   3,
+						"active_sessions_lwlock":                                                 1,
+						"active_sessions_other":                                                  0,
+						"active_sessions_timeout":                                                0,
+						"autovacuum_analyze":                                                     0,
+						"autovacuum_brin_summarize":                                              0,
+						"autovacuum_vacuum":                                                      0,
+						"autovacuum_vacuum_analyze":                                              0,
+						"autovacuum_vacuum_freeze":                                               0,
+						"buffers_alloc":                                                          2.7295744e+07,
+						"buffers_backend":                                                        0,
+						"buffers_backend_fsync":                                                  0,
+						"buffers_checkpoint":                                                     32768,
+						"buffers_clean":                                                          0,
+						"catalog_relkind_I_count":                                                0,
+						"catalog_relkind_I_size":                                                 0,
+						"catalog_relkind_S_count":                                                0,
+						"catalog_relkind_S_size":                                                 0,
+						"catalog_relkind_c_count":                                                0,
+						"catalog_relkind_c_size":                                                 0,
+						"catalog_relkind_f_count":                                                0,
+						"catalog_relkind_f_size":                                                 0,
+						"catalog_relkind_i_count":                                                155,
+						"catalog_relkind_i_size":                                                 3.678208e+06,
+						"catalog_relkind_m_count":                                                0,
+						"catalog_relkind_m_size":                                                 0,
+						"catalog_relkind_p_count":                                                0,
+						"catalog_relkind_p_size":                                                 0,
+						"catalog_relkind_r_count":                                                66,
+						"catalog_relkind_r_size":                                                 3.424256e+06,
+						"catalog_relkind_t_count":                                                38,
+						"catalog_relkind_t_size":                                                 548864,
+						"catalog_relkind_v_count":                                                137,
+						"catalog_relkind_v_size":                                                 0,
+						"checkpoint_sync_time":                                                   47,
+						"checkpoint_write_time":                                                  167,
+						"checkpoints_req":                                                        16,
+						"checkpoints_timed":                                                      1814,
+						"databases_count":                                                        2,
+						"db_active_sessions_buffer{database=\"postgres\"}":                       0,
+						"db_active_sessions_buffer{database=\"production\"}":                     0,
+						"db_active_sessions_client{database=\"postgres\"}":                       0,
+						"db_active_sessions_client{database=\"production\"}":                     1,
+						"db_active_sessions_cpu{database=\"postgres\"}":                          2,
+						"db_active_sessions_cpu{database=\"production\"}":                        0,
+						"db_active_sessions_extension{database=\"postgres\"}":                    0,
+						"db_active_sessions_extension{database=\"production\"}":                  0,
+						"db_active_sessions_io{database=\"postgres\"}":                           1,
+						"db_active_sessions_io{database=\"production\"}":                         0,
+						"db_active_sessions_ipc{database=\"postgres\"}":                          0,
+						"db_active_sessions_ipc{database=\"production\"}":                        0,
+						"db_active_sessions_lock{database=\"postgres\"}":                         3,
+						"db_active_sessions_lock{database=\"production\"}":                       0,
+						"db_active_sessions_lwlock{database=\"postgres\"}":                       0,
+						"db_active_sessions_lwlock{database=\"production\"}":                     1,
+						"db_active_sessions_other{database=\"postgres\"}":                        0,
+						"db_active_sessions_other{database=\"production\"}":                      0,
+						"db_active_sessions_timeout{database=\"postgres\"}":                      0,
+						"db_active_sessions_timeout{database=\"production\"}":                    0,
+						"db_blks_hit{database=\"postgres\"}":                                     1.221125e+06,
+						"db_blks_hit{database=\"production\"}":                                   0,
+						"db_blks_read_perc{database=\"postgres\"}":                               0,
+						"db_blks_read_perc{database=\"production\"}":                             0,
+						"db_blks_read{database=\"postgres\"}":                                    3252,
+						"db_blks_read{database=\"production\"}":                                  0,
+						"db_confl_bufferpin{database=\"postgres\"}":                              0,
+						"db_confl_bufferpin{database=\"production\"}":                            0,
+						"db_confl_deadlock{database=\"postgres\"}":                               0,
+						"db_confl_deadlock{database=\"production\"}":                             0,
+						"db_confl_lock{database=\"postgres\"}":                                   0,
+						"db_confl_lock{database=\"production\"}":                                 0,
+						"db_confl_snapshot{database=\"postgres\"}":                               0,
+						"db_confl_snapshot{database=\"production\"}":                             0,
+						"db_confl_tablespace{database=\"postgres\"}":                             0,
+						"db_confl_tablespace{database=\"production\"}":                           0,
+						"db_conflicts{database=\"postgres\"}":                                    0,
+						"db_conflicts{database=\"production\"}":                                  0,
+						"db_deadlocks{database=\"postgres\"}":                                    0,
+						"db_deadlocks{database=\"production\"}":                                  0,
+						"db_lock_mode_AccessExclusiveLock_awaited{database=\"postgres\"}":        0,
+						"db_lock_mode_AccessExclusiveLock_awaited{database=\"production\"}":      0,
+						"db_lock_mode_AccessExclusiveLock_held{database=\"postgres\"}":           0,
+						"db_lock_mode_AccessExclusiveLock_held{database=\"production\"}":         0,
+						"db_lock_mode_AccessShareLock_awaited{database=\"postgres\"}":            0,
+						"db_lock_mode_AccessShareLock_awaited{database=\"production\"}":          0,
+						"db_lock_mode_AccessShareLock_held{database=\"postgres\"}":               99,
+						"db_lock_mode_AccessShareLock_held{database=\"production\"}":             0,
+						"db_lock_mode_ExclusiveLock_awaited{database=\"postgres\"}":              0,
+						"db_lock_mode_ExclusiveLock_awaited{database=\"production\"}":            0,
+						"db_lock_mode_ExclusiveLock_held{database=\"postgres\"}":                 0,
+						"db_lock_mode_ExclusiveLock_held{database=\"production\"}":               0,
+						"db_lock_mode_RowExclusiveLock_awaited{database=\"postgres\"}":           0,
+						"db_lock_mode_RowExclusiveLock_awaited{database=\"production\"}":         0,
+						"db_lock_mode_RowExclusiveLock_held{database=\"postgres\"}":              99,
+						"db_lock_mode_RowExclusiveLock_held{database=\"production\"}":            0,
+						"db_lock_mode_RowShareLock_awaited{database=\"postgres\"}":               0,
+						"db_lock_mode_RowShareLock_awaited{database=\"production\"}":             0,
+						"db_lock_mode_RowShareLock_held{database=\"postgres\"}":                  99,
+						"db_lock_mode_RowShareLock_held{database=\"production\"}":                0,
+						"db_lock_mode_ShareLock_awaited{database=\"postgres\"}":                  0,
+						"db_lock_mode_ShareLock_awaited{database=\"production\"}":                99,
+						"db_lock_mode_ShareLock_held{database=\"postgres\"}":                     0,
+						"db_lock_mode_ShareLock_held{database=\"production\"}":                   0,
+						"db_lock_mode_ShareRowExclusiveLock_awaited{database=\"postgres\"}":      0,
+						"db_lock_mode_ShareRowExclusiveLock_awaited{database=\"production\"}":    0,
+						"db_lock_mode_ShareRowExclusiveLock_held{database=\"postgres\"}":         0,
+						"db_lock_mode_ShareRowExclusiveLock_held{database=\"production\"}":       0,
+						"db_lock_mode_ShareUpdateExclusiveLock_awaited{database=\"postgres\"}":   0,
+						"db_lock_mode_ShareUpdateExclusiveLock_awaited{database=\"production\"}": 0,
+						"db_lock_mode_ShareUpdateExclusiveLock_held{database=\"postgres\"}":      0,
+						"db_lock_mode_ShareUpdateExclusiveLock_held{database=\"production\"}":    99,
+						"db_numbackends_utilization{database=\"postgres\"}":                      10,
+						"db_numbackends_utilization{database=\"production\"}":                    1,
+						"db_numbackends{database=\"postgres\"}":                                  3,
+						"db_numbackends{database=\"production\"}":                                1,
+						"db_size{database=\"postgres\"}":                                         8.758051e+06,
+						"db_size{database=\"production\"}":                                       8.602115e+06,
+						"db_temp_bytes{database=\"postgres\"}":                                   0,
+						"db_temp_bytes{database=\"production\"}":                                 0,
+						"db_temp_files{database=\"postgres\"}":                                   0,
+						"db_temp_files{database=\"production\"}":                                 0,
+						"db_tup_deleted{database=\"postgres\"}":                                  0,
+						"db_tup_deleted{database=\"production\"}":                                0,
+						"db_tup_fetched_perc{database=\"postgres\"}":                             2,
+						"db_tup_fetched_perc{database=\"production\"}":                           0,
+						"db_tup_fetched{database=\"postgres\"}":                                  359833,
+						"db_tup_fetched{database=\"production\"}":                                0,
+						"db_tup_inserted{database=\"postgres\"}":                                 0,
+						"db_tup_inserted{database=\"production\"}":                               0,
+						"db_tup_returned{database=\"postgres\"}":                                 1.3207245e+07,
+						"db_tup_returned{database=\"production\"}":                               0,
+						"db_tup_updated{database=\"postgres\"}":                                  0,
+						"db_tup_updated{database=\"production\"}":                                0,
+						"db_xact_commit_perc{database=\"postgres\"}":                             0,
+						"db_xact_commit_perc{database=\"production\"}":                           0,
+						"db_xact_commit{database=\"postgres\"}":                                  1.43866e+06,
+						"db_xact_commit{database=\"production\"}":                                0,
+						"db_xact_rollback_perc{database=\"postgres\"}":                           0,
+						"db_xact_rollback_perc{database=\"production\"}":                         0,
+						"db_xact_rollback{database=\"postgres\"}":                                70,
+						"db_xact_rollback{database=\"production\"}":                              0,
+						"index_bloat_size_perc{database=\"postgres\",index=\"pgbench_accounts_pkey\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":                            0,
+						"index_bloat_size{database=\"postgres\",index=\"pgbench_accounts_pkey\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":                                 0,
+						"index_size{database=\"postgres\",index=\"myaccounts_email_key\",parent_table=\"\",schema=\"myschema\",table=\"myaccounts\"}":                                            8192,
+						"index_size{database=\"postgres\",index=\"myaccounts_email_key\",parent_table=\"\",schema=\"public\",table=\"myaccounts\"}":                                              8192,
+						"index_size{database=\"postgres\",index=\"myaccounts_pkey\",parent_table=\"\",schema=\"myschema\",table=\"myaccounts\"}":                                                 8192,
+						"index_size{database=\"postgres\",index=\"myaccounts_pkey\",parent_table=\"\",schema=\"public\",table=\"myaccounts\"}":                                                   8192,
+						"index_size{database=\"postgres\",index=\"myaccounts_username_key\",parent_table=\"\",schema=\"myschema\",table=\"myaccounts\"}":                                         8192,
+						"index_size{database=\"postgres\",index=\"myaccounts_username_key\",parent_table=\"\",schema=\"public\",table=\"myaccounts\"}":                                           8192,
+						"index_size{database=\"postgres\",index=\"pgbench_accounts_pkey\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":                                       1.12336896e+08,
+						"index_size{database=\"postgres\",index=\"pgbench_branches_pkey\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":                                       16384,
+						"index_size{database=\"postgres\",index=\"pgbench_tellers_pkey\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":                                         32768,
+						"index_usage_status{database=\"postgres\",index=\"myaccounts_email_key\",index_usage_status=\"unused\",parent_table=\"\",schema=\"myschema\",table=\"myaccounts\"}":      1,
+						"index_usage_status{database=\"postgres\",index=\"myaccounts_email_key\",index_usage_status=\"unused\",parent_table=\"\",schema=\"public\",table=\"myaccounts\"}":        1,
+						"index_usage_status{database=\"postgres\",index=\"myaccounts_email_key\",index_usage_status=\"used\",parent_table=\"\",schema=\"myschema\",table=\"myaccounts\"}":        0,
+						"index_usage_status{database=\"postgres\",index=\"myaccounts_email_key\",index_usage_status=\"used\",parent_table=\"\",schema=\"public\",table=\"myaccounts\"}":          0,
+						"index_usage_status{database=\"postgres\",index=\"myaccounts_pkey\",index_usage_status=\"unused\",parent_table=\"\",schema=\"myschema\",table=\"myaccounts\"}":           1,
+						"index_usage_status{database=\"postgres\",index=\"myaccounts_pkey\",index_usage_status=\"unused\",parent_table=\"\",schema=\"public\",table=\"myaccounts\"}":             1,
+						"index_usage_status{database=\"postgres\",index=\"myaccounts_pkey\",index_usage_status=\"used\",parent_table=\"\",schema=\"myschema\",table=\"myaccounts\"}":             0,
+						"index_usage_status{database=\"postgres\",index=\"myaccounts_pkey\",index_usage_status=\"used\",parent_table=\"\",schema=\"public\",table=\"myaccounts\"}":               0,
+						"index_usage_status{database=\"postgres\",index=\"myaccounts_username_key\",index_usage_status=\"unused\",parent_table=\"\",schema=\"myschema\",table=\"myaccounts\"}":   1,
+						"index_usage_status{database=\"postgres\",index=\"myaccounts_username_key\",index_usage_status=\"unused\",parent_table=\"\",schema=\"public\",table=\"myaccounts\"}":     1,
+						"index_usage_status{database=\"postgres\",index=\"myaccounts_username_key\",index_usage_status=\"used\",parent_table=\"\",schema=\"myschema\",table=\"myaccounts\"}":     0,
+						"index_usage_status{database=\"postgres\",index=\"myaccounts_username_key\",index_usage_status=\"used\",parent_table=\"\",schema=\"public\",table=\"myaccounts\"}":       0,
+						"index_usage_status{database=\"postgres\",index=\"pgbench_accounts_pkey\",index_usage_status=\"unused\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}": 0,
+						"index_usage_status{database=\"postgres\",index=\"pgbench_accounts_pkey\",index_usage_status=\"used\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":   1,
+						"index_usage_status{database=\"postgres\",index=\"pgbench_branches_pkey\",index_usage_status=\"unused\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}": 1,
+						"index_usage_status{database=\"postgres\",index=\"pgbench_branches_pkey\",index_usage_status=\"used\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":   0,
+						"index_usage_status{database=\"postgres\",index=\"pgbench_tellers_pkey\",index_usage_status=\"unused\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":   1,
+						"index_usage_status{database=\"postgres\",index=\"pgbench_tellers_pkey\",index_usage_status=\"used\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":     0,
+						"locks_utilization":                                                                                            6,
+						"maxwritten_clean":                                                                                             0,
+						"oldest_current_xid":                                                                                           9,
+						"percent_towards_emergency_autovacuum":                                                                         0,
+						"percent_towards_wraparound":                                                                                   0,
+						"query_running_time_hist_bucket{le=\"0.1\"}":                                                                   1,
+						"query_running_time_hist_bucket{le=\"0.5\"}":                                                                   0,
+						"query_running_time_hist_bucket{le=\"1\"}":                                                                     0,
+						"query_running_time_hist_bucket{le=\"2.5\"}":                                                                   0,
+						"query_running_time_hist_bucket{le=\"5\"}":                                                                     0,
+						"query_running_time_hist_bucket{le=\"10\"}":                                                                    0,
+						"query_running_time_hist_bucket{le=\"+Inf\"}":                                                                  0,
+						"query_running_time_hist_count":                                                                                1,
+						"query_running_time_hist_sum":                                                                                  0,
+						"repl_slot_replslot_files{slot=\"ocean\"}":                                                                     0,
+						"repl_slot_replslot_wal_keep{slot=\"ocean\"}":                                                                  0,
+						"repl_standby_app_wal_flush_lag_size{application=\"phys-standby2\"}":                                           0,
+						"repl_standby_app_wal_flush_lag_size{application=\"walreceiver\"}":                                             2,
+						"repl_standby_app_wal_flush_lag_time{application=\"phys-standby2\"}":                                           0,
+						"repl_standby_app_wal_flush_lag_time{application=\"walreceiver\"}":                                             2,
+						"repl_standby_app_wal_replay_lag_size{application=\"phys-standby2\"}":                                          0,
+						"repl_standby_app_wal_replay_lag_size{application=\"walreceiver\"}":                                            2,
+						"repl_standby_app_wal_replay_lag_time{application=\"phys-standby2\"}":                                          0,
+						"repl_standby_app_wal_replay_lag_time{application=\"walreceiver\"}":                                            2,
+						"repl_standby_app_wal_sent_lag_size{application=\"phys-standby2\"}":                                            0,
+						"repl_standby_app_wal_sent_lag_size{application=\"walreceiver\"}":                                              2,
+						"repl_standby_app_wal_write_lag_size{application=\"phys-standby2\"}":                                           0,
+						"repl_standby_app_wal_write_lag_size{application=\"walreceiver\"}":                                             2,
+						"repl_standby_app_wal_write_lag_time{application=\"phys-standby2\"}":                                           0,
+						"repl_standby_app_wal_write_lag_time{application=\"walreceiver\"}":                                             2,
+						"server_connections_available":                                                                                 97,
+						"server_connections_state_active":                                                                              1,
+						"server_connections_state_disabled":                                                                            1,
+						"server_connections_state_fastpath_function_call":                                                              1,
+						"server_connections_state_idle":                                                                                14,
+						"server_connections_state_idle_in_transaction":                                                                 7,
+						"server_connections_state_idle_in_transaction_aborted":                                                         1,
+						"server_connections_used":                                                                                      3,
+						"server_connections_utilization":                                                                               3,
+						"server_uptime":                                                                                                499906,
+						"table_bloat_size_perc{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":  1,
+						"table_bloat_size{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":       9.863168e+06,
+						"table_heap_blks_hit{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":    2.24484753408e+11,
+						"table_heap_blks_hit{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":    3.04316416e+08,
+						"table_heap_blks_hit{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":     0,
+						"table_heap_blks_hit{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":     4.91937792e+08,
+						"table_heap_blks_read{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":   1.803882668032e+12,
+						"table_heap_blks_read{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":   5.07150336e+08,
+						"table_heap_blks_read{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":    0,
+						"table_heap_blks_read{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":    6.23828992e+08,
+						"table_idx_blks_hit{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":     7.138635948032e+12,
+						"table_idx_blks_hit{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":     1.01441536e+08,
+						"table_idx_blks_hit{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":      0,
+						"table_idx_blks_read{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":    9.73310976e+11,
+						"table_idx_blks_read{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":    1.01425152e+08,
+						"table_idx_blks_read{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":     1.01433344e+08,
+						"table_idx_scan{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":         99955,
+						"table_idx_scan{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":         0,
+						"table_idx_scan{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":          0,
+						"table_idx_scan{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":          0,
+						"table_idx_tup_fetch{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":    99955,
+						"table_idx_tup_fetch{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":    0,
+						"table_idx_tup_fetch{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":     0,
+						"table_idx_tup_fetch{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":     0,
+						"table_last_analyze_ago{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}": 377149,
+						"table_last_analyze_ago{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}": 377149,
+						"table_last_analyze_ago{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":  377149,
+						"table_last_analyze_ago{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":  377149,
+						"table_last_vacuum_ago{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":  377149,
+						"table_last_vacuum_ago{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":  371719,
+						"table_last_vacuum_ago{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":   377149,
+						"table_last_vacuum_ago{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":   371719,
+						"table_n_dead_tup_perc{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":  16,
+						"table_n_dead_tup_perc{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":  0,
+						"table_n_dead_tup_perc{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":   0,
+						"table_n_dead_tup_perc{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":   0,
+						"table_n_dead_tup{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":       1.000048e+06,
+						"table_n_dead_tup{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":       0,
+						"table_n_dead_tup{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":        0,
+						"table_n_dead_tup{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":        0,
+						"table_n_live_tup{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":       5.000048e+06,
+						"table_n_live_tup{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":       50,
+						"table_n_live_tup{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":        0,
+						"table_n_live_tup{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":        500,
+						"table_n_tup_del{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":        0,
+						"table_n_tup_del{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":        0,
+						"table_n_tup_del{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":         0,
+						"table_n_tup_del{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":         0,
+						"table_n_tup_hot_upd{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":    0,
+						"table_n_tup_hot_upd{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":    0,
+						"table_n_tup_hot_upd{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":     0,
+						"table_n_tup_hot_upd{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":     0,
+						"table_n_tup_ins{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":        5e+06,
+						"table_n_tup_ins{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":        50,
+						"table_n_tup_ins{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":         0,
+						"table_n_tup_ins{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":         500,
+						"table_n_tup_upd{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":        0,
+						"table_n_tup_upd{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":        0,
+						"table_n_tup_upd{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":         0,
+						"table_n_tup_upd{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":         0,
+						"table_null_columns{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":      1,
+						"table_seq_scan{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":         2,
+						"table_seq_scan{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":         6,
+						"table_seq_scan{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":          0,
+						"table_seq_scan{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":          1,
+						"table_seq_tup_read{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":     5e+06,
+						"table_seq_tup_read{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":     300,
+						"table_seq_tup_read{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":      0,
+						"table_seq_tup_read{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":      500,
+						"table_total_size{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_accounts\"}":       7.84031744e+08,
+						"table_total_size{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":       57344,
+						"table_total_size{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":        0,
+						"table_total_size{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":        90112,
+						"transaction_running_time_hist_bucket{le=\"0.1\"}":                                                             1,
+						"transaction_running_time_hist_bucket{le=\"0.5\"}":                                                             0,
+						"transaction_running_time_hist_bucket{le=\"1\"}":                                                               0,
+						"transaction_running_time_hist_bucket{le=\"2.5\"}":                                                             0,
+						"transaction_running_time_hist_bucket{le=\"5\"}":                                                               0,
+						"transaction_running_time_hist_bucket{le=\"10\"}":                                                              0,
+						"transaction_running_time_hist_bucket{le=\"+Inf\"}":                                                            7,
+						"transaction_running_time_hist_count":                                                                          8,
+						"transaction_running_time_hist_sum":                                                                            4022.747327,
+						"wal_archive_files_done_count":                                                                                 1,
+						"wal_archive_files_ready_count":                                                                                1,
+						"wal_recycled_files":                                                                                           0,
+						"wal_writes":                                                                                                   2.4103144e+07,
+						"wal_written_files":                                                                                            1,
 					}
 
-					assert.Equal(t, expected, mx)
+					assert.Equal(t, expected, committedSeries(collr))
 				},
 			},
 		},
-		"Fail when querying the database version returns an error": {
+		"Fail when the first read of the server facts returns an error": {
 			{
 				prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-					mockExpectErr(m, queryServerVersion())
+					mockExpectErr(m, queryServerFacts())
 				},
 				check: func(t *testing.T, collr *Collector) {
-					mx := collr.Collect(context.Background())
-					var expected map[string]int64
-					assert.Equal(t, expected, mx)
+					assert.Error(t, collectCycle(t, collr))
+					assert.Empty(t, committedSeries(collr))
 				},
 			},
 		},
-		"Fail when querying settings max connections returns an error": {
+		"Fail when the connection is lost reading the max connections setting": {
 			{
 				prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-					mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-					mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryPGIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+					expectFacts(t, m, standbyFacts)
 
-					mockExpectErr(m, querySettingsMaxConnections())
+					m.ExpectQuery(querySettingsMaxConnections()).WillReturnError(pgError("FATAL", "57P01"))
 				},
 				check: func(t *testing.T, collr *Collector) {
-					mx := collr.Collect(context.Background())
-					var expected map[string]int64
-					assert.Equal(t, expected, mx)
+					assert.Error(t, collectCycle(t, collr))
+					assert.Empty(t, committedSeries(collr))
 				},
 			},
 		},
-		"Fail when querying the server connections returns an error": {
+		"Fail when the connection is lost querying the server connections": {
 			{
 				prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-					mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-					mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryPGIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+					expectFacts(t, m, standbyFacts)
 
 					mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 					mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
 
-					mockExpectErr(m, queryServerCurrentConnectionsUsed())
+					m.ExpectQuery(queryServerCurrentConnectionsUsed()).
+						WillReturnError(&net.OpError{
+							Op:  "read",
+							Net: "tcp",
+							Err: syscall.ECONNRESET,
+						})
 				},
 				check: func(t *testing.T, collr *Collector) {
-					mx := collr.Collect(context.Background())
-					var expected map[string]int64
-					assert.Equal(t, expected, mx)
+					assert.Error(t, collectCycle(t, collr))
+					assert.Empty(t, committedSeries(collr))
 				},
 			},
 		},
@@ -697,14 +765,11 @@ func TestCollector_Collect(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(
-				sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual),
-			)
-			require.NoError(t, err)
+			db, mock := newMock(t)
 
 			collr := New()
 			collr.db = db
-			defer func() { _ = db.Close() }()
+			collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
 
 			require.NoError(t, collr.Init(context.Background()))
 
@@ -719,109 +784,194 @@ func TestCollector_Collect(t *testing.T) {
 	}
 }
 
-func TestCollector_doQueryReplicationMetrics_replSlotFilesGate(t *testing.T) {
-	boolPtr := func(v bool) *bool { return &v }
+func TestCollector_ChartCoverage(t *testing.T) {
+	db, mock := newStatementsMock(t)
 
-	tests := map[string]struct {
-		superUser           *bool
-		canExecutePgLsDir   *bool
-		expectSlotFilesCall bool
-	}{
-		"superuser collects slot files even without pg_ls_dir privilege": {
-			superUser:           boolPtr(true),
-			canExecutePgLsDir:   boolPtr(false),
-			expectSlotFilesCall: true,
-		},
-		"non-superuser with pg_ls_dir privilege collects slot files": {
-			superUser:           boolPtr(false),
-			canExecutePgLsDir:   boolPtr(true),
-			expectSlotFilesCall: true,
-		},
-		"non-superuser without pg_ls_dir privilege skips slot files": {
-			superUser:           boolPtr(false),
-			canExecutePgLsDir:   boolPtr(false),
-			expectSlotFilesCall: false,
-		},
+	collr := New()
+	collr.db = db
+	collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
+	require.NoError(t, collr.Init(context.Background()))
+	collr.dbSelector = matcher.TRUE()
+	now := time.Unix(1_800_000_000, 0)
+	collr.now = func() time.Time { return now }
+
+	// pg_stat_statements 1.9 with the PostgreSQL 14 recording; every cycle is a snapshot 10 seconds after the last.
+	fx := readStatementFixture(t, "14")
+	src := &statementSource{
+		statementSourceID: statementSourceID{version: "1.9", serverVersion: 140019},
+		function:          `"public"."pg_stat_statements"`,
+		info:              `"public"."pg_stat_statements_info"`,
+		execTime:          "total_exec_time",
+		planning:          true,
+		toplevel:          true,
+		max:               5000,
+		blockSize:         8192,
 	}
+	sc := manifestScenarios["superuser standby with replication, three cycles"]
+	for i, expect := range sc.cycles {
+		expect(t, mock)
+		expectStatementFixtureRead(t, mock, fx, src, i, i == 0)
+		if i == 1 {
+			expectOwnStatements(t, mock, src)
+			mockExpect(t, mock, queryStatementNames([]uint32{13845}, []uint32{10}),
+				[]byte(" kind | oid | name\n---\n database | 13845 | postgres\n user | 10 | postgres\n"))
+		}
+		require.NoError(t, collectCycle(t, collr))
+		now = now.Add(10 * time.Second)
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-			require.NoError(t, err)
-			defer func() { _ = db.Close() }()
+	// The bloat ratio charts exist only for relations the bloat estimate covers, while their size variables come from
+	// series every relation has; TestChartManifestV2 checks those charts and their variables.
+	collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{
+		ExcludeContextPatterns: []string{"postgres.table_bloat_size_perc", "postgres.index_bloat_size_perc"},
+		RequiredContexts: map[string][]string{
+			"postgres.queries_rate":              {"completed"},
+			"postgres.queries_time":              {"execution", "planning"},
+			"postgres.queries_latency":           {"execution", "planning"},
+			"postgres.queries_rows_rate":         {"rows"},
+			"postgres.statements_entries_count":  {"used", "available"},
+			"postgres.statements_evictions_rate": {"evictions"},
+			"postgres.statement_calls_rate":      {"calls"},
+			"postgres.statement_time":            {"execution", "planning"},
+			"postgres.statement_latency":         {"execution", "planning"},
+			"postgres.statement_rows_rate":       {"rows"},
+			"postgres.statement_shared_io_rate":  {"hit", "read"},
+			"postgres.statement_temp_io_rate":    {"read", "written"},
+		},
+	})
+}
 
-			collr := New()
-			collr.db = db
-			require.NoError(t, collr.Init(context.Background()))
+// The Agent's percentage-of-incremental-row algorithm sends 0 for the first sample it receives; Check's collection is
+// never sent, so the first Collect after Check still sends 0 and only the next one a ratio.
+func TestCollector_TransactionsRatioFirstSample(t *testing.T) {
+	db, mock := newMock(t)
 
-			collr.pgVersion = 140004
-			collr.superUser = test.superUser
-			collr.canExecutePgLsDir = test.canExecutePgLsDir
+	collr := New()
+	collr.db = db
+	collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
+	require.NoError(t, collr.Init(context.Background()))
+	collr.dbSelector = matcher.TRUE()
 
-			mockExpect(t, mock, queryReplicationStandbyAppDelta(collr.pgVersion), dataVer140004ReplStandbyAppDelta)
-			mockExpect(t, mock, queryReplicationStandbyAppLag(), dataVer140004ReplStandbyAppLag)
-			if test.expectSlotFilesCall {
-				mockExpect(t, mock, queryReplicationSlotFiles(collr.pgVersion), dataVer140004ReplSlotFiles)
+	sc := manifestScenarios["superuser standby with replication, three cycles"]
+	sc.cycles[0](t, mock)
+	require.NoError(t, collr.Check(context.Background()))
+
+	commit, rollback := `db_xact_commit_perc{database="postgres"}`, `db_xact_rollback_perc{database="postgres"}`
+	sc.cycles[1](t, mock)
+	expectStatementsNotInstalled(t, mock)
+	require.NoError(t, collectCycle(t, collr))
+	mx := committedSeries(collr)
+	assert.Equal(t, map[string]float64{commit: 0, rollback: 0}, map[string]float64{commit: mx[commit], rollback: mx[rollback]})
+
+	// The second Collect: 100 commits and 3 rollbacks since the first.
+	sc.cycles[2](t, mock)
+	require.NoError(t, collectCycle(t, collr))
+	mx = committedSeries(collr)
+	assert.InDelta(t, 100*100.0/103, mx[commit], 1e-9)
+	assert.InDelta(t, 100*3.0/103, mx[rollback], 1e-9)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Databases, standby applications and slots that a cycle no longer reports stop their series, so their charts expire
+// through the template lifecycle; one that comes back sends again.
+func TestCollector_VanishedEntitiesStopTheirSeries(t *testing.T) {
+	c := New()
+	require.NoError(t, c.Init(context.Background()))
+	db, mock := newMock(t)
+	c.db, c.server.version, c.server.superUser, c.dbSelector = db, 140004, true, matcher.TRUE()
+
+	// without drops the fixture rows that mention name when vanished is set.
+	without := func(data []byte, name string, vanished bool) []byte {
+		var kept []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if !vanished || !strings.Contains(line, name) {
+				kept = append(kept, line)
 			}
-
-			assert.NoError(t, collr.doQueryReplicationMetrics())
-			assert.NoError(t, mock.ExpectationsWereMet())
-		})
+		}
+		return []byte(strings.Join(kept, "\n"))
 	}
-}
-
-func mockExpect(t *testing.T, mock sqlmock.Sqlmock, query string, rows []byte) {
-	mock.ExpectQuery(query).WillReturnRows(mustMockRows(t, rows)).RowsWillBeClosed()
-}
-
-func mockExpectErr(mock sqlmock.Sqlmock, query string) {
-	mock.ExpectQuery(query).WillReturnError(errors.New("mock error"))
-}
-
-func mustMockRows(t *testing.T, data []byte) *sqlmock.Rows {
-	rows, err := prepareMockRows(data)
-	require.NoError(t, err)
-	return rows
-}
-
-func prepareMockRows(data []byte) (*sqlmock.Rows, error) {
-	r := bytes.NewReader(data)
-	sc := bufio.NewScanner(r)
-
-	var numColumns int
-	var rows *sqlmock.Rows
-
-	for sc.Scan() {
-		s := strings.TrimSpace(sc.Text())
-		if s == "" || strings.HasPrefix(s, "---") {
-			continue
-		}
-
-		parts := strings.Split(s, "|")
-		for i, v := range parts {
-			parts[i] = strings.TrimSpace(v)
-		}
-
-		if rows == nil {
-			numColumns = len(parts)
-			rows = sqlmock.NewRows(parts)
-			continue
-		}
-
-		if len(parts) != numColumns {
-			return nil, fmt.Errorf("prepareMockRows(): columns != values (%d/%d)", numColumns, len(parts))
-		}
-
-		values := make([]driver.Value, len(parts))
-		for i, v := range parts {
-			values[i] = v
-		}
-		rows.AddRow(values...)
+	cycle := func(vanished bool) map[string]float64 {
+		c.resetMetrics()
+		mockExpect(
+			t,
+			mock,
+			queryReplicationStandbyAppDelta(c.server.version),
+			without(dataVer140004ReplStandbyAppDelta, "phys-standby2", vanished),
+		)
+		mockExpect(
+			t,
+			mock,
+			queryReplicationStandbyAppLag(),
+			without(dataVer140004ReplStandbyAppLag, "phys-standby2", vanished),
+		)
+		mockExpect(
+			t,
+			mock,
+			queryReplicationSlotFiles(c.server.version),
+			without(dataVer140004ReplSlotFiles, "ocean", vanished),
+		)
+		require.NoError(t, c.collectReplication(c.now()))
+		mockExpect(t, mock, queryDatabaseStats(), without(dataVer140004DatabaseStats, "production", vanished))
+		runCollectionQuery(t, c, opDatabaseStats, c.collectDatabaseStats)
+		return publishCycle(t, c)
+	}
+	series := map[string]string{
+		"database":    seriesKey("db_numbackends", "database", "production"),
+		"application": seriesKey("repl_standby_app_wal_sent_lag_size", "application", "phys-standby2"),
+		"slot":        seriesKey("repl_slot_replslot_files", "slot", "ocean"),
+	}
+	stays := []string{
+		seriesKey("db_numbackends", "database", "postgres"),
+		seriesKey("repl_standby_app_wal_sent_lag_size", "application", "walreceiver"),
 	}
 
-	if rows == nil {
-		return nil, errors.New("prepareMockRows(): nil rows result")
+	for step, vanished := range []bool{false, true, false} {
+		mx := cycle(vanished)
+		for kind, key := range series {
+			if !vanished {
+				assert.Contains(t, mx, key, "step %d: %s", step, kind)
+			} else {
+				assert.NotContains(t, mx, key, "step %d: %s", step, kind)
+			}
+		}
+		for _, key := range stays {
+			assert.Contains(t, mx, key, "step %d", step)
+		}
 	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
 
-	return rows, nil
+func TestCreator(t *testing.T) {
+	assert.Panics(t, func() { Creator(nil) })
+
+	h := newTestPlanHistory(t)
+	creator := Creator(h)
+
+	collr, ok := creator.CreateV2().(*Collector)
+	require.True(t, ok)
+	assert.Same(t, h, collr.planHistory)
+
+	agentFunctions := creator.AgentFunctions()
+	require.Len(t, agentFunctions, 1)
+	fn := agentFunctions[0]
+	assert.Equal(t, pgfunc.PlanHistoryMethodID, fn.ID)
+	assert.Equal(t, "postgres:plan-history", fn.FunctionName)
+	assert.Equal(t, "logs", fn.ResponseType)
+	assert.True(t, fn.RawRequest)
+	assert.True(t, fn.RequireCloud)
+	require.NotNil(t, fn.Available)
+	assert.False(t, fn.Available())
+	require.NoError(t, h.Write(t.Context(), "primary", pgfunc.PlanEvent{Message: "First plan recorded"}))
+	assert.True(t, fn.Available())
+
+	var shared []string
+	for _, cfg := range creator.SharedFunctions() {
+		shared = append(shared, cfg.ID)
+	}
+	assert.NotContains(t, shared, pgfunc.PlanHistoryMethodID)
+
+	// Agent Functions run without a job: the handler reads the stream.
+	assert.IsType(t, &eventjournal.LogsHandler{}, creator.MethodHandler(nil))
+	var _ collectorapi.Creator = creator
 }

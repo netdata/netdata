@@ -20,12 +20,13 @@ func logsMethod(updateEvery int) funcapi.FunctionConfig {
 		Name:           "Redfish Logs",
 		UpdateEvery:    updateEvery,
 		Help:           logsHelp,
+		RequireCloud:   true,
 		Tags:           "logs",
 		ResponseType:   "table",
 		RawRequest:     true,
 		ManagedInfo:    true,
 		HasHistory:     true,
-		AcceptedParams: []string{"after", "before", "query"},
+		AcceptedParams: []string{funcapi.ParamAfter, funcapi.ParamBefore, funcapi.ParamQuery},
 		RequiredParams: []funcapi.ParamConfig{logServiceParam(nil), logSeverityParam()},
 	}
 }

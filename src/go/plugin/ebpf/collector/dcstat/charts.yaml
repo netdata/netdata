@@ -1,0 +1,40 @@
+version: v1
+groups:
+  - family: directory_cache
+    context_namespace: filesystem
+    metrics:
+      - directory_cache_hit_ratio
+      - directory_cache_references
+      - directory_cache_slow_lookups
+      - directory_cache_misses
+    charts:
+      - title: Percentage of directory lookups resolved by the cache
+        context: dc_hit_ratio
+        units: '%'
+        priority: 21200
+        dimensions:
+          - selector: directory_cache_hit_ratio
+            name: ratio
+      - title: Directory cache lookups
+        context: dc_reference
+        units: files
+        priority: 21201
+        dimensions:
+          - selector: directory_cache_references
+            name: reference
+          - selector: directory_cache_slow_lookups
+            name: slow
+          - selector: directory_cache_misses
+            name: miss
+  - family: directory_cache
+    context_namespace: ebpf
+    metrics:
+      - dcstat_pid_ring_drops
+    charts:
+      - title: Directory cache PID events dropped on ring reservation
+        context: dcstat_pid_ring_drops
+        units: events/s
+        priority: 21202
+        dimensions:
+          - selector: dcstat_pid_ring_drops
+            name: dropped

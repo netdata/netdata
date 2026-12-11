@@ -40,7 +40,7 @@ For `CollectorV2` collectors, the runtime integration expects:
 | `TemplateSet.ChartTemplateIDAt(entryID, path, i)` / `FallbackContextNamespace()` | Resolve an entry chart position to the template ID plans and route facts report; read the fixed automatic-chart namespace |
 | `PreparePlan(reader)`                               | Build deterministic action plan from reader snapshot and return an explicit attempt                                                                                     |
 | `RuntimeStore()`                                    | Access chartengine internal runtime metrics store                                                                                                                       |
-| `WithEnginePolicy(...)`                             | Configure selector + autogen behavior                                                                                                                                   |
+| `WithEnginePolicy(...)`                             | Configure selector, autogen behavior and optional output limit per context                                                                                              |
 | `WithRuntimeStore(...)`                             | Override/disable self-metrics store                                                                                                                                     |
 | `WithSeriesSelectionAllVisible()`                   | Process all visible series instead of filtering to latest successful collect cycle. Intended for runtime/internal stores that commit immediately (no cycle boundaries). |
 | `WithEmitTypeIDBudgetPrefix(...)`                   | Set the effective type-id prefix used by autogen budget checks and collision-warning rate limiting                                                                      |
@@ -100,7 +100,7 @@ Dimension definitions explicitly emit `type=float` or `type=int`. Integer is the
 this option during redefinition preserves the existing numeric mode. Explicit `type=int` clears a prior float mode,
 including when the Agent retains a dimension across a collector restart.
 
-Global selector/autogen policy and fallback namespace are fixed for a running job. `CollectorV2EnginePolicy` is captured
+Global selector/autogen/output-limit policy and fallback namespace are fixed for a running job. `CollectorV2EnginePolicy` is captured
 once and overrides global fields. An explicit autogen override replaces the entire global autogen policy and its rules.
 Entry `AutogenRules` are independent restrictions: they combine with global rules and disappear when the entry is removed.
 Overrides cannot remove them. Later effective global changes require job recreation; entry content and restrictions can
@@ -126,6 +126,8 @@ between scopes; mutable route caches and lifecycle state remain scope-owned.
 ## End-to-End Example (Single Flow)
 
 ```go
+runStart := time.Now() // the collection time of this run's samples
+
 // 1) Collector writes metrics.
 store := metrix.NewCollectorStore()
 meter := store.Write().SnapshotMeter("app")
@@ -164,12 +166,14 @@ attempt, err := engine.PreparePlan(store.Read(metrix.ReadRaw(), metrix.ReadFlatt
 plan := attempt.Plan()
 defer attempt.Abort()
 
+// Every chart update ends with its collection time (see jobruntime "Chart Sample Times").
 err = chartemit.ApplyPlan(api, plan, chartemit.EmitEnv{
 	TypeID:      "plugin.job",
 	UpdateEvery: 1,
 	Plugin:      "example",
 	Module:      "example",
 	JobName:     "example",
+	CollectedAt: netdataapi.NewSampleTime(runStart),
 })
 // handle err
 err = attempt.Commit()
@@ -178,6 +182,12 @@ err = attempt.Commit()
 ```
 
 ## PreparePlan Lifecycle
+
+Plans returned by `PreparePlan` and `PreparePlanWithOptions` own their update actions.
+They can be inspected after commit, abort and later builds. JobV2 calls
+`Engine.PrepareEmission` to serialize each host scope synchronously using a reusable
+update buffer. The returned `EmissionAttempt` keeps the transaction and lifecycle
+actions needed for publication and cleanup.
 
 `PreparePlan` executes a deterministic phase pipeline.
 Terms like "materialized state" and "route cache" are defined in the Engine State section below.
@@ -188,6 +198,7 @@ Terms like "materialized state" and "route cache" are defined in the Engine Stat
 | Validate reader | Ensure flattened metadata is available when inferred dimensions are used                       |
 | Scan            | Iterate series, filter by success sequence and selector, route to chart/dimension accumulators |
 | Cache retain    | Prune route cache entries not seen in the latest successful sequence                           |
+| Context limit   | Omit whole contexts whose current output population exceeds the optional job policy           |
 | Lifecycle caps  | Enforce chart/dimension cap policy                                                             |
 | Materialize     | Emit create/update actions from accumulated state                                              |
 | Expiry          | Emit removals for stale charts/dimensions                                                      |
@@ -198,7 +209,11 @@ Terms like "materialized state" and "route cache" are defined in the Engine Stat
 
 `WithPlanRouteDiagnosticObserver` is an opt-in validation/test surface. When enabled, the planner synchronously streams
 attempt-local facts for filtering, candidate rejection, chart-identity rejection, resolved routes, accepted routes,
-autogen displacement, collisions, lifecycle rejection, and unmatched series.
+autogen displacement, collisions, whole-context omission, lifecycle rejection, and unmatched series.
+
+`PlanRouteContextRejected` facts are emitted once per rejected chart, with its resolved context and
+`ContextSeriesCount`/`ContextSeriesLimit`. They follow routing facts: an accepted route can still belong to an omitted
+context. Ordinary omission/recovery logging does not enable this diagnostic observer or bypass the route cache.
 
 - Diagnostic planning bypasses route-cache lookup and storage so every scanned series produces complete facts.
 - The default path is unchanged when no observer is configured; it continues to use the route cache.
@@ -213,6 +228,12 @@ autogen displacement, collisions, lifecycle rejection, and unmatched series.
   document. Named-set facts additionally expose `TemplateEntryID` and `LocalChartTemplateID`, corresponding fields for an
   existing collision owner, and entry/local provenance for rejected autogen rules. Consumers need not parse encoded
   ownership strings.
+
+Chart variable routes report under their own decisions with `VariableIndex` and `VariableName` (`DimensionIndex` is
+unused): `variable_selector_rejected`, `variable_identity_rejected` and `variable_resolved` at routing, then
+`variable_accepted` when the value is attached to an updated chart or `variable_unbound` with the reason
+(`variable_chart_not_updated`, `variable_chart_other_owner`). A chart omitted by the output limit or an instance cap is
+also "not updated"; its own `context_rejected` or `lifecycle_rejected` fact says why.
 
 `ResolveInstanceLabelPolicy` is the corresponding read-only inspection helper for `instances.by_labels` and
 `instances.optional_by_labels`. It returns the runtime-normalized required keys, optional keys, exclusions, and include-all
@@ -233,10 +254,10 @@ If inferred dimensions are present without flattened reader metadata, `PreparePl
 
 | Action                  | Meaning                                                                                                                              |
 |-------------------------|--------------------------------------------------------------------------------------------------------------------------------------|
-| `CreateChartAction`     | Materialize chart instance (with chart metadata and labels)                                                                          |
+| `CreateChartAction`     | Materialize chart instance (with chart metadata and labels); `Variables` names the chart variables to define as `nan` after its dimensions |
 | `CreateDimensionAction` | Materialize dimension for a chart                                                                                                    |
 | `UpdateChartLabelsAction` | Re-emit chart metadata and replace chart labels                                                                                   |
-| `UpdateChartAction`     | Emit chart values for current cycle; unseen dims, and dims whose value is non-finite (NaN/Inf), become `IsEmpty=true` (gap, never 0) |
+| `UpdateChartAction`     | Emit chart values for current cycle; unseen dims, and dims whose value is non-finite (NaN/Inf), become `IsEmpty=true` (gap, never 0); `Variables` carries the values of the chart variables that received series |
 | `RemoveDimensionAction` | Obsolete one dimension                                                                                                               |
 | `RemoveChartAction`     | Obsolete one chart                                                                                                                   |
 
@@ -246,6 +267,28 @@ If inferred dimensions are present without flattened reader metadata, `PreparePl
 2. update chart labels
 3. update values
 4. remove dimensions/charts
+
+`chartemit.EmittedCharts` applies the same order to record which charts a plan leaves defined on the Agent; V2 job
+cleanup and runtime components obsolete that set through its `ObsoletePlan`.
+
+### Chart Variables
+
+Template semantics are in the chart-template format's [variables section](../charttpl/README.md#7-variables). The
+engine implements them without cross-cycle state:
+
+- A variable route renders the chart instance from the series' own labels, like a dimension route, but never creates a
+  chart, claims a chart ID, adds a dimension, contributes labels or counts toward output limits. A series matched only
+  by variable routes is matched (no autogen fallback); label replay skips variable routes.
+- Values are reduced per chart instance and template during the scan and attached at materialization to a chart that
+  is updated in the build and owned by the variable's template. No variable state survives the build, so aborted
+  attempts need no rollback; the Agent keeps the last value between updates.
+- `CreateChartAction.Variables` lists the template's declared names and, when the chart is created over a retired or
+  previous definition with the same ID (template change, ownership change, revival), the names that definition declared
+  and the new template does not. Each materialized chart records its creating template's names for this. A chart that
+  is no longer materialized (removed earlier, or a new engine after a restart or `LoadYAML`) has no previous definition
+  to compare, so a variable only its older definition declared keeps its value in Netdata until the chart is freed.
+- chartemit writes the `nan` presets after the created chart's DIMENSION lines and the values inside BEGIN..END after
+  the SET lines; both positions have a scope chart, which `VARIABLE CHART` requires.
 
 ## Routing and Collision Rules
 
@@ -322,9 +365,35 @@ Algorithm resolution happens after cache lookup, so a cached route
 cannot retain the effective algorithm from an earlier series kind. Only concrete algorithms reach accumulated dimension
 state and dimension actions; chart-level metadata retains the configured policy.
 
+## Output Limit Per Context
+
+`EnginePolicy.MaxOutputSeriesPerContext` is a fixed job policy: nil preserves the supplied template-set policy,
+zero disables the limit, and negative values are rejected. Engines default to disabled; a collector may supply its
+own default through `CollectorV2EnginePolicy.EnginePolicy()`. Both native and static template providers bind this
+policy through `ChartTemplateSource` before their first publication.
+
+The limit counts distinct currently observed `(chart ID, dimension ID)` pairs across all charts in one published
+context, after routing, ownership and aggregation. Context keys use the same wire normalization as the emitter;
+different authored names that normalize to one published context share its budget and transition reporting.
+Raw metadata remains available for inspection and authoring diagnostics. Equality is admitted. Exceeding the limit
+omits that entire context;
+other contexts retain their complete inputs. Hidden and non-finite-valued dimensions count, while quiet historical
+dimensions do not. Automatic fallback and counter raw companions follow the same rule in their respective contexts.
+The check precedes authored lifecycle caps; those caps cannot make an oversized context appear to fit.
+
+Omission publishes no values or partial aggregates for that context. Existing expiry and missing-data behavior apply.
+Borrowed scratch caches are detached through the plan journal, preserving published definitions and last-seen stamps;
+Abort restores the previous state. Each engine owns its context population, so scopes remain independent.
+
+After a successful `PlanAttempt.Commit`, one bounded ordinary log summary reports new omissions and contexts no
+longer omitted, with counts, the limit and at most three context examples per transition type. Unchanged admission
+state is silent. Disappearance, failed collection, abort and host reset do not imply recovery. Recovery means removal
+of limit suppression, not healthy measurements: resumed values may still be gaps. One-shot transitions bypass lossy
+rate limiting. Input admission, fetching, source retention and total output across contexts are separate concerns.
+
 ## Lifecycle Defaults and Policy
 
-Default lifecycle policy when template omits lifecycle:
+Default lifecycle policy when a template omits lifecycle fields:
 
 | Policy                           | Default        |
 |----------------------------------|----------------|
@@ -332,6 +401,16 @@ Default lifecycle policy when template omits lifecycle:
 | `expire_after_cycles`            | `5`            |
 | `dimensions.max_dims`            | `0` (disabled) |
 | `dimensions.expire_after_cycles` | `0`            |
+
+Authored chart expiry preserves presence: omission uses five successful cycles, explicit zero disables expiry, and a
+positive value overrides the default. The compiler resolves this into the existing integer runtime policy. Retaining
+a chart does not retain or replay its measurements; metric-store retention remains independent.
+
+Chart and dimension expiry count successful collector-store commits since the last accepted plan that observed the
+chart or dimension. An empty successful collection counts. A failed collection and a retry of the same snapshot add
+no cycles. If planning is skipped or the host's output is rejected, the collection still counts, but its observations
+do not refresh last-seen state. For example, with expiry set to five, a chart seen only in four rejected frames
+after its last accepted observation is marked obsolete if the next accepted frame omits it.
 
 Metric collection can advance while output plans are aborted, leaving published definitions past their expiry.
 When an identity returns after it was eligible for expiry in an intervening cycle, the planner recreates its staged
@@ -433,6 +512,7 @@ once per cycle; when the store implements `metrix.RuntimeBatchWriter`, a flush p
 | Route cache        | Series identity + revision keyed authored/autogen discovery; autogen validates current metadata and kinds; retained by successful sequence, pruned on each build                                               |
 | Materialized state | Tracks existing chart/dimension instances for incremental create/update/remove decisions; persists across cycles; direct Load resets it, active sets preserve unchanged entries |
 | Attempt staging    | A build stages lifecycle changes in the materialized state in place and records the committed values it overwrites in the attempt's journal; Commit keeps the changes, Abort (or a failed build) replays the journal, so later plans only ever start from committed state. After a commit, a chart, dimension or scratch map whose deletions since its last rebuild exceed its live size is rebuilt, so capacity follows live cardinality after a spike |
+| Build scratch      | The chart state map and block, the materialization order and the journal's record slices are owned by the engine under `Engine.mu` (shared with a candidate view). When a build ends, including failure or panic, it returns reusable chart scratch emptied and refreshes the next build's sizing hint. The journal gives its slices back on commit or rollback. Nothing a plan, an attempt or committed state holds points into returned scratch. At 1024 entries or more, scratch is dropped when the build uses less than a quarter of the retained size. For chart scratch, the retained size accounts for slice capacity and map growth, including candidates pruned before materialization |
 | Determinism        | Sorted chart IDs and inferred dimensions provide stable action ordering                                                                     |
 
 ## Performance Validation
@@ -442,11 +522,11 @@ sequence intentionally deduplicates its updates, so a repeated-snapshot benchmar
 Benchmarks should verify emitted chart/dimension counts and values after warmup.
 
 Planning work is O(scanned series + retained charts); allocations follow what changed and the plan output. An
-unchanged chart allocates only its boxed update action: per-build chart state and update values come from blocks sized
-by the previous build, and the abort journal records only sequence stamps and scratch values of observed charts
-(transient per attempt). New or changed charts, labels and dimensions additionally allocate their definitions. Each
-plan also pays a small constant setup (build context and its maps and blocks, the attempt with its inline journal, one
-callback per series pass). `TestAutogenWarmPlanAllocationEnvelope` guards the steady envelope and
+unchanged chart allocates only its boxed update action: per-build chart state and the journal's record slices are
+engine scratch reused between builds, update values come from a block sized by the previous build, and the abort journal
+records only sequence stamps and scratch values of observed charts (transient per attempt). New or changed charts,
+labels and dimensions additionally allocate their definitions. Each plan also pays a small constant setup (build
+context, the attempt with its inline journal, one callback per series pass). `TestAutogenWarmPlanAllocationEnvelope` guards the steady envelope and
 `TestPlanAbortRestoresCommittedState` the abort contract.
 
 `BenchmarkAutogenMixedChurn` measures a bounded population with stable, partially replaced, or fully replaced
@@ -455,3 +535,30 @@ Metric collection and fixture setup are outside those planner/expiry timers. Exp
 dimensions but sorts only actual removals. Steady expiry allocates no removal memory; staging and output still scale
 with retained/output cardinality. Unit allocation envelopes guard these properties; elapsed benchmark timings are
 development-machine trends, not CI limits.
+
+Output admission reuses each candidate chart's distinct observed count: O(candidate charts + contexts) work and
+O(contexts) additional state per attempt, with no second dimension set or source scan. Changed raw context aliases
+are normalized once in a temporary map; canonical-only contexts need no alias map. Disabled limits allocate no
+admission maps. `BenchmarkContextLimitFanIn` compares fixed-output populations at increasing fan-in;
+`BenchmarkContextLimitManyContexts` measures context growth and `BenchmarkContextLimitRejectedDetail` measures
+omission while preserving rollups. Rejected detail still incurs routing/aggregation cost; it is not early aggregation.
+
+Once a chart alone exceeds the budget, its existing dimension map keeps exact distinct keys while discarding further
+value/label work. A shared attempt-local marker avoids allocating a value for every rejected dimension. Ownership
+replacement creates fresh chart state; no early cutoff uses provisional totals across a context. Fresh candidate maps
+need no rollback records, while mutations of borrowed published caches remain journaled.
+
+With a limit enabled, new chart candidates defer label work until they pass admission and lifecycle caps. The existing
+label reconciliation pass then builds their current labels and membership before materialization. First publication,
+new-chart churn and host reset can therefore replay routes once. Published charts retain ordinary membership detection
+and cached labels through omission/recovery; admission itself does not add a pass.
+`BenchmarkContextLimitInstances` covers many small charts and `BenchmarkContextLimitRecoveryCycle`
+includes repeated growth and recovery. Candidate sizing follows the pre-admission population to avoid repeated cold
+chart-state allocations for omitted contexts.
+
+Chart variables add no work to engines whose templates declare none (one match-index check per series and per updated
+chart) except about 16 bytes per updated chart: the boxed `UpdateChartAction` carries a variable slice header, 64 instead
+of 48 bytes after size-class rounding; the allocation count is unchanged. With variables, each routed variable value is one entry in a per-build map sized from the previous build and
+each emitted value one slot in a per-build block, so allocations stay constant per build rather than per series.
+`BenchmarkBuildPlanChartVariables` compares one chart per instance without variables, with variables fed for one
+instance in ten, and with variables fed for every instance.

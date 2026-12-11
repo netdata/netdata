@@ -193,6 +193,9 @@ its test as the regression guard and records `FixedBy: "#PR"`.
 
 - Build the daemon first: `ninja -C build netdata` from the repo root. By
   default the suite pairs `../../build/netdata` with `../../src`.
+- The binary's configured stock-config and plugin paths must exist; the
+  harness isolates writable state but still uses those packaged assets.
+  A missing asset directory is a startup failure, not a query verdict.
 - For another checkout, set both paths:
   `QUERY_CORPUS_NETDATA=/absolute/path/to/build/netdata
   QUERY_CORPUS_SRC=/absolute/path/to/src go test ...`. One-sided overrides
@@ -206,12 +209,18 @@ its test as the regression guard and records `FixedBy: "#PR"`.
   palette is unavailable. A prerequisite skip is not correctness evidence.
 - Keep the daemon run dir for inspection: `QUERY_CORPUS_KEEP=1` (it is
   always kept on failure; the path is printed as `daemon run dir kept:`).
+- Slow filesystem commits can exhaust startup, shutdown, or phase-control
+  deadlines. Diagnose daemon logs and I/O waits first. If a restart loses
+  the shared daemon, later connection failures are infrastructure fallout.
+  Repeat with a private `TMPDIR` on suitable local storage rather than
+  relaxing correctness limits.
 - Capture the verdict honestly: `go test ... ; echo "exit=$?"` — piping
   through `tail` masks the exit code.
 - **Before every push of the corpus branch, run the full suite and compare
-  the broken list to the previous run.** It must not grow, and no case may
-  break that was holding before. The list being non-empty is expected while
-  the query engine still has open defects.
+  existing contract verdicts to a source-matched baseline.** No previously
+  holding contract may break or lose required scope coverage. New bug cases
+  may add truthful failures; account for them separately. The list being
+  non-empty is expected while the query engine still has open defects.
 
 ## Authoring fixtures
 
@@ -228,7 +237,10 @@ its test as the regression guard and records `FixedBy: "#PR"`.
   range; ranges used by loops (e.g. soak attempts) reserve their whole
   span.
 - **Settle discipline**: after pushing, block on `td.WaitRetention(...)`
-  before querying. Ordinary helpers keep the connection open through
+  before querying. A context with several charts MUST settle per chart:
+  `WaitRetention` checks only the context-wide bounds, which the first
+  stored chart satisfies; use `waitChartsRetention` (`waitChartsRetentionOn`
+  for a dedicated daemon). Ordinary helpers keep the connection open through
   assertions to isolate storage/query checks from teardown timing. CASE-015
   deliberately closes immediately and guards the #23118 delivered-data
   drain guarantee; immediate close is no longer documented as data loss.
@@ -353,7 +365,10 @@ states what it takes:
   strings, unless the check IS a byte-pin.
 - The default shared daemon serves most tests. Tests that need isolation,
   rotation, or restarts boot dedicated daemons; never restart or reconfigure
-  the default shared daemon from an unrelated test.
+  the default shared daemon from an unrelated test. A case whose query
+  crashes the daemon before its fix lands (e.g. an ASAN abort) MUST run each
+  crashing scope on a dedicated daemon, or every later test reports
+  connection failures instead of its verdict.
 - After system library upgrades, rebuild `build/netdata` before blaming a
   test failure on the suite.
 - IDE diagnostics on the Go files can be stale; `go vet ./...` is the

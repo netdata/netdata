@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+
 package aggregate
 
 import (
@@ -6,44 +7,34 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/netdata/netdata/go/plugins/plugin/dem/rum/beacon"
 	"golang.org/x/net/publicsuffix"
 )
 
 const resourceHostTopN = 10
-const apiName = "__api"
 
 type hostKey struct {
 	host    string
 	unknown bool
 }
+
 type resourcePopulation struct {
 	count  uint64
 	values []float64
 }
+
 type ResourceHostGroup struct {
 	Host     string
 	Other    bool
 	Unknown  bool // Missing host metadata; distinct from a literal host named "unknown".
 	Count    uint64
 	Duration VitalStats
-	Lost     uint64
-}
-
-func isAPICall(pageHost string, r beacon.Resource) bool {
-	return !r.Self && r.HasDuration && validMeasurement(r.DurationMS) &&
-		(r.Initiator == "fetch" || r.Initiator == "xmlhttprequest") &&
-		isFirstParty(pageHost, r.Host)
 }
 
 // isFirstParty reports whether resHost is the same registrable domain as
-// pageHost. publicsuffix is already a transitive
-// dependency (golang.org/x/net, via grpc) so no new module is added.
-// Hosts publicsuffix cannot classify (bare IPs, "localhost") fall back to
-// an exact host match, which is the strictest possible definition of
-// "same site" for those inputs. Faro's httpHost carries a non-default
-// port ("www.example.com:8443") while pageHost never does, so ports are
-// ignored: the registrable domain decides, as for cookies.
+// pageHost. Hosts publicsuffix cannot classify (bare IPs, "localhost") fall back
+// to an exact host match, the strictest "same site" for those inputs. Faro's
+// httpHost carries a non-default port ("www.example.com:8443") while pageHost
+// never does, so ports are ignored: the registrable domain decides, as for cookies.
 func isFirstParty(pageHost, resHost string) bool {
 	if pageHost == "" || resHost == "" {
 		return false
@@ -88,10 +79,11 @@ func (r *windowRead) addResource(v *activityObservation) {
 	if resource.HasDuration {
 		g.values = append(g.values, resource.DurationMS)
 	}
-	if isAPICall(v.pageHost, *resource) {
-		r.global.values[apiName] = append(r.global.values[apiName], resource.DurationMS)
+	if v.api {
+		r.api = append(r.api, resource.DurationMS)
 	}
 }
+
 func (r *windowRead) rankResourceHosts() []ResourceHostGroup {
 	var keys []hostKey
 	for key := range r.resourceGroups {
@@ -115,8 +107,7 @@ func (r *windowRead) rankResourceHosts() []ResourceHostGroup {
 			Host:     key.host,
 			Unknown:  key.unknown,
 			Count:    g.count,
-			Duration: measurementStats(apiName, g.values, r.resourcesLost),
-			Lost:     r.resourcesLost,
+			Duration: pctStats(g.values),
 		})
 	}
 	other := resourcePopulation{}
@@ -132,8 +123,7 @@ func (r *windowRead) rankResourceHosts() []ResourceHostGroup {
 			Host:     Other,
 			Other:    true,
 			Count:    other.count,
-			Duration: measurementStats(apiName, other.values, r.resourcesLost),
-			Lost:     r.resourcesLost,
+			Duration: pctStats(other.values),
 		})
 	}
 	return out

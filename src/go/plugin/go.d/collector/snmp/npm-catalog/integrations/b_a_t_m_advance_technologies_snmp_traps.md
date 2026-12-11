@@ -158,8 +158,7 @@ Netdata decodes **130 trap definitions** from B A T M Advance Technologies acros
 
 ### Coverage by MIB
 
-<details>
-<summary>33 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>33 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

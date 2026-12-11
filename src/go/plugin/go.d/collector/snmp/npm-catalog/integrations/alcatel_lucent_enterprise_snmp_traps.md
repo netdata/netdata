@@ -158,8 +158,7 @@ Netdata decodes **289 trap definitions** from Alcatel Lucent Enterprise across *
 
 ### Coverage by MIB
 
-<details>
-<summary>58 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>58 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

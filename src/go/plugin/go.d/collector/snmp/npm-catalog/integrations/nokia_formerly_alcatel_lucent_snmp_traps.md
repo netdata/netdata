@@ -158,8 +158,7 @@ Netdata decodes **5948 trap definitions** from Nokia Formerly Alcatel Lucent acr
 
 ### Coverage by MIB
 
-<details>
-<summary>127 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>127 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

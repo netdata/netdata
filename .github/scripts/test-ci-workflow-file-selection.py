@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 
 import fnmatch
+import json
+import os
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path, PurePosixPath
 
@@ -12,6 +16,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[2]
 REVIEW_WORKFLOW = ROOT / ".github/workflows/review.yml"
 GO_TESTS_WORKFLOW = ROOT / ".github/workflows/go-tests.yml"
+CODEQL_WORKFLOW = ROOT / ".github/workflows/codeql.yml"
 SOW_WORKFLOW = ROOT / ".github/workflows/sow.yml"
 BUILD_WORKFLOW_STEPS = (
     (ROOT / ".github/workflows/build.yml", "Check build files"),
@@ -28,6 +33,13 @@ BROAD_GO_PATH_PATTERNS = (
     "**/go.mod",
     "**/go.sum",
 )
+
+
+def isolated_git_env() -> dict[str, str]:
+    # A hook can export the caller's repository or index even when cwd points at a fixture.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return env
 
 
 def shell_trigger_matches(path: str) -> bool:
@@ -79,6 +91,169 @@ def literal_block(step: list[str], key: str) -> set[str]:
 
 
 class WorkflowFileSelectionTest(unittest.TestCase):
+    def test_agent_builds_skip_private_ebpf_sources(self) -> None:
+        selectors = {
+            "build.yml": "Check source files",
+            "checks.yml": "Check source files",
+            "docker.yml": "Check source files",
+            "packaging.yml": "Check files",
+        }
+        for filename, name in selectors.items():
+            with self.subTest(workflow=filename):
+                workflow = (ROOT / ".github/workflows" / filename).read_text()
+                step = workflow_step(workflow, name)
+                self.assertIn("src/go/plugin/ebpf/**/*.{c,cc,h,hh}", literal_block(step, "files_ignore"))
+                self.assertTrue({"**/*.c", "**/*.cc", "**/*.h", "**/*.hh"} <= literal_block(step, "files"))
+                self.assertIn("output_renamed_files_as_deleted_and_added: true", "\n".join(step))
+
+        checks = (ROOT / ".github/workflows/checks.yml").read_text()
+        step = workflow_step(checks, "Check development eBPF plugin files")
+        self.assertTrue({"src/go/plugin/ebpf/**", "src/go/cmd/ebpfplugin/**",
+                         "packaging/cmake/Modules/FindGo.cmake",
+                         "packaging/cmake/Modules/NetdataDependencies.cmake",
+                         "packaging/cmake/build-ebpf-dev.cmake.in"} <= literal_block(step, "files"))
+        self.assertIn("**/*.md", literal_block(step, "files_ignore"))
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node.js')
+    def test_prometheus_selection_uses_changed_and_previous_paths(self) -> None:
+        workflow = (ROOT / '.github/workflows/prometheus-profile-tests.yml').read_text(encoding='utf-8')
+        step = workflow_step(workflow, 'Check modified files')
+        start = next(index for index, line in enumerate(step) if line.strip() == 'script: |')
+        script = textwrap.dedent('\n'.join(step[start + 1:]))
+        runner = '''
+const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const context = {eventName: 'pull_request', repo: {}, issue: {number: 1},
+  payload: {pull_request: {changed_files: input.count}}};
+const github = {rest: {pulls: {listFiles: {}}}, paginate: async () => input.files};
+const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
+new AsyncFunction('github', 'context', input.script)(github, context).then(console.log);
+'''
+        for files, count, expected in (
+                ([{'filename': 'src/go/plugin/dem/synthetic/runtimehost/open.go'}], 1, 'false'),
+                ([{'filename': 'src/go/plugin/dem/README.md'}], 1, 'false'),
+                ([{'filename': 'src/go/internal/pgptest/key.go'}], 1, 'false'),
+                ([{'filename': 'src/go/plugin/go.d/collector/prometheus/metadata.yaml'}], 1, 'true'),
+                ([{'filename': 'src/go/plugin/go.d/collector/prometheus/profile-proofs/app/OPERATOR-MODEL.md'}],
+                 1, 'true'),
+                ([{'filename': 'src/go/plugin/go.d/collector/prometheus/collect.go'}], 1, 'true'),
+                ([{'filename': 'src/go/go.mod'}], 1, 'true'),
+                ([{'filename': 'src/go/pkg/web/client.go'}], 1, 'true'),
+                ([{'filename': 'src/go/plugin/dem/config.go'},
+                  {'filename': 'src/go/pkg/web/client.go'}], 2, 'true'),
+                ([{'filename': 'src/go/plugin/dem/moved.go',
+                   'previous_filename': 'src/go/plugin/go.d/collector/prometheus/moved.go'}], 1, 'true'),
+                ([{'filename': 'src/go/plugin/dem/config.go'}], 2, 'true'),
+                ([{'filename': '.github/workflows/prometheus-profile-tests.yml'}], 1, 'true')):
+            with self.subTest(files=files, count=count):
+                result = subprocess.run(['node', '-e', runner], text=True, capture_output=True,
+                                        input=json.dumps({'script': script, 'files': files, 'count': count}))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
+
+    def test_codeql_go_and_rust_source_selection(self) -> None:
+        workflow = CODEQL_WORKFLOW.read_text(encoding="utf-8")
+        cases = {
+            "Go": (
+                ("src/go/main.go", "src/go/plugin/ipmi/collector/ipmi/config.go",
+                 "src/go/go.mod", "src/go/go.sum"),
+                ("src/go/README.md", "src/go/plugin/example.go.md", "docs/src/go/main.go", "src/crates/main.rs"),
+            ),
+            "Rust": (
+                ("src/crates/main.rs", "src/crates/netflow-plugin/src/main.rs",
+                 "src/crates/Cargo.toml", "src/crates/Cargo.lock", "src/crates/netflow-plugin/Cargo.toml"),
+                ("src/crates/README.md", "src/crates/main.rs.md", "docs/src/crates/main.rs", "src/go/main.go"),
+            ),
+        }
+        for language, (accepted, rejected) in cases.items():
+            step = "\n".join(workflow_step(workflow, f"Check for {language} changes"))
+            match = re.search(r"grep -Eq '([^']+)'", step)
+            self.assertIsNotNone(match)
+            for paths, expected in ((accepted, 0), (rejected, 1)):
+                for path in paths:
+                    with self.subTest(language=language, path=path):
+                        result = subprocess.run(["grep", "-Eq", match.group(1)], input=path + "\n",
+                                                text=True, capture_output=True)
+                        self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_codeql_cpp_uses_cumulative_native_inputs(self) -> None:
+        workflow = CODEQL_WORKFLOW.read_text()
+        lines = workflow_step(workflow, "Check for C/C++ changes")
+        start = next(i for i, line in enumerate(lines) if line.strip() == "run: |")
+        script = textwrap.dedent("\n".join(lines[start + 1:]))
+
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            git_env = isolated_git_env()
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                     *args], cwd=repo, env=git_env, text=True,
+                ).strip()
+
+            def selected(base, head, always="false"):
+                output = repo / ".git" / "outputs"
+                output.write_text("")
+                env = dict(git_env, BASE_SHA=base, HEAD_SHA=head, ALWAYS=always,
+                           GITHUB_OUTPUT=str(output))
+                subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=repo,
+                               env=env, check=True, capture_output=True)
+                return output.read_text().strip()
+
+            git("init", "-q")
+            git("commit", "--allow-empty", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            alert = repo / "ram.conf"
+            alert.write_text("alert fixture\n")
+            (repo / "example.c.md").write_text("documentation\n")
+            git("add", "--", "ram.conf", "example.c.md")
+            git("commit", "-qm", "alerts and docs")
+            docs = git("rev-parse", "HEAD")
+            self.assertEqual(selected(base, docs), "run=false")
+            self.assertEqual(selected(base, docs, always="true"), "run=true")
+            private = repo / "src/go/plugin/ebpf/bpf/dcstat.bpf.c"
+            private.parent.mkdir(parents=True)
+            for name in (private.name, "probe.h", "reader.cc", "layout.hh", "native.CPP", "upper.C", "reader.inl"):
+                with self.subTest(private_source=name):
+                    source = private.with_name(name)
+                    source.write_text(f"probe {name}\n")
+                    git("add", "--", str(source.relative_to(repo)))
+                    git("commit", "-qm", f"private {name} source")
+                    self.assertEqual(selected(docs, "HEAD"), "run=false")
+            self.assertEqual(selected(docs, "HEAD", always="true"), "run=true")
+            shared = "src/collectors/ebpf.plugin/ebpfgo.plugin/apps_ebpf_shared_pid_row.h"
+            (repo / shared).parent.mkdir(parents=True)
+            git("mv", str(private.relative_to(repo)), shared)
+            git("commit", "-qm", "move across plugin boundary")
+            self.assertEqual(selected("HEAD^", "HEAD"), "run=true")
+            self.assertEqual(selected(docs, "HEAD"), "run=true")
+            git("mv", shared, str(private.relative_to(repo)))
+            git("commit", "-qm", "move into private plugin")
+            self.assertEqual(selected("HEAD^", "HEAD"), "run=true")
+            for missing_base, missing_head in (("", docs), (base, ""), ("", ""), ("missing-base", docs)):
+                with self.subTest(base=missing_base, head=missing_head):
+                    self.assertEqual(selected(missing_base, missing_head), "run=true")
+            # Each input should independently activate the query suite.
+            for path in ("src/libnetdata/aral/aral.c", "src/a.cc", "src/a.h", "src/a.cpp", "src/a.hxx", "src/a.c++",
+                         "src/deep/CMakeLists.txt", "src/go/plugin/ebpf/CMakeLists.txt",
+                         "packaging/cmake/config.cmake.h.in", ".github/codeql/c-cpp-config.yml",
+                         "src/exporting/prometheus/remote_write/remote_write.proto"):
+                with self.subTest(path=path):
+                    before = git("rev-parse", "HEAD")
+                    f = repo / path
+                    f.parent.mkdir(exist_ok=True, parents=True)
+                    f.write_text("input\n")
+                    git("add", "--", path)
+                    git("commit", "-qm", "add input")
+                    self.assertEqual(selected(before, "HEAD"), "run=true")
+            (repo / "README.md").write_text("follow-up\n")
+            git("add", "--", "README.md")
+            git("commit", "-qm", "docs follow-up")
+            self.assertEqual(selected(base, "HEAD"), "run=true")
+            git("mv", "src/a.cc", "src/moved.md")
+            git("commit", "-qm", "move source")
+            self.assertEqual(selected("HEAD^", "HEAD"), "run=true")
+
     def test_public_skill_changes_trigger_sow_workflow(self) -> None:
         workflow = SOW_WORKFLOW.read_text(encoding="utf-8")
         paths_block = workflow.split("    paths:\n", 1)[1].split("\n\n", 1)[0]
@@ -203,6 +378,9 @@ class WorkflowFileSelectionTest(unittest.TestCase):
 
         self.assertTrue(
             {
+                ".github/scripts/test-go-build-matrix.py",
+                ".github/scripts/summarize-go-test-json.py",
+                ".github/scripts/test-go-test-timings.py",
                 "src/go/**",
                 "src/collectors/cgroups.plugin/cgroup-name/**",
                 "src/collectors/ebpf.plugin/ebpfgo.plugin/**",

@@ -71,11 +71,8 @@ func assertSharedPidMemoryLayout() {
 type SharedPidMemoryPublisher struct {
 	ptr *C.struct_shared_pid_memory
 
-	// total is the row capacity the segment was created with.  Kept on the Go
-	// side because shared_pid_memory_publish() silently CLAMPS a longer batch to
-	// it (count = ctx->total) and returns success, so without this the loss is
-	// invisible.  The entries slice is sorted ascending by pid, which makes the
-	// clamp drop the highest PIDs deterministically.
+	// total is the segment's row capacity. Entries are sorted by PID, so
+	// truncating a batch to this limit drops the highest PIDs.
 	total uint32
 }
 
@@ -95,31 +92,32 @@ func NewSharedPidMemoryPublisher(shmName, semName string, total uint32, updateEv
 	return &SharedPidMemoryPublisher{ptr: ctx, total: total}, nil
 }
 
-func (p *SharedPidMemoryPublisher) Publish(entries []ebpfPidStat, flags uint32) error {
+// Publish returns the number of rows copied into SHM on success.
+func (p *SharedPidMemoryPublisher) Publish(entries []ebpfPidStat, flags uint32) (int, error) {
 	if p == nil || p.ptr == nil {
-		return nil
+		return 0, fmt.Errorf("publish shared pid memory: publisher is closed")
 	}
 
-	// The C side clamps instead of failing, so surface the overflow here or the
-	// dropped rows are silent.  Rate limited: once the fleet is over capacity it
-	// stays over capacity, and this runs every publish interval.
-	if p.total > 0 && uint32(len(entries)) > p.total {
+	// Match the C segment's capacity and report the exact prefix written.
+	// Rate-limit warnings when the active PID count stays above capacity.
+	count := int(min(uint64(len(entries)), uint64(p.total)))
+	if count < len(entries) {
 		rateLimitedStderr("shm.capacity",
 			"ebpf-go.plugin: shared memory holds %d rows but %d PIDs are active; "+
 				"the highest %d PIDs are not published (raise 'pid table size')\n",
-			p.total, len(entries), uint32(len(entries))-p.total)
+			p.total, len(entries), len(entries)-count)
 	}
 
 	var ptr unsafe.Pointer
-	if len(entries) > 0 {
+	if count != 0 {
 		ptr = unsafe.Pointer(&entries[0])
 	}
 
-	if ret := C.shared_pid_memory_publish(p.ptr, (*C.struct_ebpf_pid_stat)(ptr), C.size_t(len(entries)), C.uint32_t(flags)); ret != 0 {
-		return fmt.Errorf("publish shared pid memory failed: %d", int(ret))
+	if ret := C.shared_pid_memory_publish(p.ptr, (*C.struct_ebpf_pid_stat)(ptr), C.size_t(count), C.uint32_t(flags)); ret != 0 {
+		return 0, fmt.Errorf("publish shared pid memory failed: %d", int(ret))
 	}
 
-	return nil
+	return count, nil
 }
 
 func (p *SharedPidMemoryPublisher) Close() {

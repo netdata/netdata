@@ -212,13 +212,13 @@ modules:
 
             - name: dynamic_engine_id_discovery
               group: SNMPv3
-              description: When enabled, the listener discovers v3 Trap sender engine IDs at runtime and hot-registers new (engineID, username) pairs after the retry authenticates and decodes a v3 Trap. Static `engine_id_whitelist` must be empty.
+              description: When enabled, the listener learns v3 Trap sender engine IDs at runtime, one (engineID, username) pair at a time, from the first unreportable v3 Trap a configured user of that name accepts. Static `engine_id_whitelist` must be empty.
               default_value: false
               required: false
 
             - name: dynamic_engine_id_max_pairs
               group: SNMPv3
-              description: Maximum in-memory dynamic (engineID, username) pairs per job. 0 or unset uses the default of 4096.
+              description: Maximum in-memory dynamic (engineID, username) pairs per job. 0 or unset uses the default of 4096. Past it, a trap from an unlearned engine counts as `unknown_engine_id`, and one of a new user name at a learned engine as `usm_failures`.
               default_value: 4096
               required: false
 
@@ -288,12 +288,12 @@ modules:
 
             - name: retention
               group: Retention
-              description: Per-job direct journal retention and rotation policy. Ignored when `journal.enabled` is `false`.
+              description: Retention and rotation for the job's current machine-ID chain. Journals from previous machine IDs remain readable. Ignored when `journal.enabled` is `false`.
               default_value: ""
               required: false
               detailed_description: |
-                - `max_size`: Maximum total bytes across all journal files (default `10GB`). Set `null` to disable size-based eviction.
-                - `max_duration`: Maximum age of the oldest journal file before deletion (default `null`, age-based eviction disabled).
+                - `max_size`: Maximum total bytes in the current machine-ID chain. Omit the value or use `null` or an empty string to keep the 10 GB default.
+                - `max_duration`: Maximum age of journal files in the current machine-ID chain. The default `null` disables age-based eviction.
                 - `rotation_size`: Maximum size of a single journal file before rotation (default `null` = auto, `max_size/20` clamped 5MB-200MB).
                 - `rotation_duration`: Maximum age of a single journal file before rotation (default `null`, time-based rotation disabled). Set a duration such as `24h` to enable time-based rotation.
 
@@ -386,8 +386,8 @@ modules:
             - name: Dynamic engine ID discovery
               description: |
                 For environments where v3 sender engine IDs are not known in advance.
-                The listener discovers them at runtime from raw SNMPv3 context and hot-registers
-                new (engineID, username) pairs after the first successful authentication and decode.
+                The listener learns them at runtime, one (engineID, username) pair at a time,
+                from the first v3 Trap that a configured user of that name accepts.
                 The USM user omits `engine_id`; the whitelist must be empty.
               config: |
                 jobs:
@@ -455,87 +455,6 @@ modules:
                       enabled: true
                       include:
                         - cisco.config.changed
-    alerts:
-      - name: snmp_trap_emergency_events
-        metric: snmp.trap.severity
-        info: The SNMP trap listener is receiving emergency-severity traps.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_alert_events
-        metric: snmp.trap.severity
-        info: The SNMP trap listener is receiving alert-severity traps that require immediate attention on the sending device.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_critical_events
-        metric: snmp.trap.severity
-        info: The SNMP trap listener is receiving critical-severity traps.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_error_events
-        metric: snmp.trap.severity
-        info: The SNMP trap listener is receiving error-severity traps at high rate.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_warning_event_storm
-        metric: snmp.trap.severity
-        info: The SNMP trap listener is receiving warning-severity traps at storm-level rate.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_decode_errors
-        metric: snmp.trap.errors
-        info: The SNMP trap listener has decode errors.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_template_unresolved
-        metric: snmp.trap.errors
-        info: The SNMP trap listener received traps whose profile templates referenced missing varbinds or fields.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_malformed_pdus
-        metric: snmp.trap.errors
-        info: The SNMP trap listener is receiving structurally invalid trap PDUs.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_allowlist_drops
-        metric: snmp.trap.errors
-        info: The SNMP trap listener is dropping traps because the sender IP is outside the configured allowlist.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_rate_limited
-        metric: snmp.trap.errors
-        info: The SNMP trap listener is receiving traps above the configured per-source rate limit.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_auth_failures
-        metric: snmp.trap.errors
-        info: The SNMP trap listener has authentication failures.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_usm_failures
-        metric: snmp.trap.errors
-        info: The SNMP trap listener has USM failures.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_unknown_engine_id
-        metric: snmp.trap.errors
-        info: The SNMP trap listener is receiving v3 traps from engine IDs outside the static whitelist, or first-time dynamic engine ID registrations when dynamic discovery is enabled.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_inform_response_failures
-        metric: snmp.trap.errors
-        info: The SNMP trap listener failed to send INFORM acknowledgements back to senders.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_binary_encoded_fields
-        metric: snmp.trap.errors
-        info: The SNMP trap listener wrote structured fields with binary journal encoding.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_profile_load_failures
-        metric: snmp.trap.errors
-        info: The SNMP trap listener failed to load trap profiles.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_journal_write_failures
-        metric: snmp.trap.errors
-        info: The SNMP trap listener failed to write traps to the systemd-journal.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_otlp_export_failures
-        metric: snmp.trap.errors
-        info: The SNMP trap listener failed to export traps through OTLP.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_listener_read_failures
-        metric: snmp.trap.errors
-        info: The SNMP trap listener failed to read UDP packets from a bound socket.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
-      - name: snmp_trap_high_dedup_suppression
-        metric: snmp.trap.dedup_suppressed
-        info: The SNMP trap listener is suppressing a high volume of duplicate traps.
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf
     metrics:
       folding:
         title: Metrics
@@ -649,13 +568,13 @@ modules:
                 - name: rate_limited
                   description: Traps dropped or sampled by per-source rate limit
                 - name: auth_failures
-                  description: SNMPv1/v2c community mismatch
+                  description: SNMPv3 messages whose digest does not verify or that do not decrypt with the configured user keys
                 - name: usm_failures
-                  description: SNMPv3 messages no configured USM user could authenticate, and unauthenticated or non-USM messages for users configured with authentication
+                  description: SNMPv3 messages no configured USM user accepts (an unknown user name at an engine the job has users for, a security level the user rejects, a non-USM security model), and authenticated messages outside their time window (INFORMs the local engine's, traps their sender engine's)
                 - name: unknown_engine_id
-                  description: SNMPv3 trap from an unknown or unregistered engine ID
+                  description: SNMPv3 messages naming an engine ID the job has no users for (engine ID discovery requests included), INFORMs naming another engine ID than the local one, and engine IDs learned by dynamic discovery
                 - name: inform_response_failed
-                  description: Failed to send INFORM response to sender
+                  description: Failed to send an INFORM response or an SNMPv3 Report to the sender
                 - name: binary_encoded
                   description: Field values written with binary journal encoding for CWE-117 protection
                 - name: profile_load_failed
@@ -711,12 +630,26 @@ modules:
               In dynamic mode, the first accepted `(engineID, username)` pair increments this once as
               operator visibility. Repeated or rejected increments usually indicate cap exhaustion,
               invalid sender state, or an unauthorized sender.
+
+              An INFORM must name the job's local engine ID (`local_engine_id`); one naming another engine
+              ID counts here. Senders learn the local engine ID from the Report the job sends to an engine ID
+              discovery request; each such request also counts here once, as RFC 3414's
+              `usmStatsUnknownEngineIDs` does, and writes a decode-error entry.
           - name: USM authentication failures
             description: |
               Check that the USM user's `auth_proto`, `auth_key`, `priv_proto`, and `priv_key` match the
               sender device's configuration. Verify engine ID matches. Use Netdata secret references for keys.
+
+              After a job restart, each sender's first authenticated INFORM counts once in `usm_failures`:
+              the job's engine boots rise at every start, the INFORM falls outside the time window, and the
+              sender resynchronizes from the Report it gets.
+
+              Authenticated traps are checked against their sender engine's latest message: a trap with fewer
+              engine boots, or more than 150 seconds behind it (a replay included), counts in `usm_failures`.
+              Devices that share an engine ID and credentials (cloned hosts), or that do not raise their engine
+              boots at a restart, lose traps this way until the job restarts; give each device its own engine ID.
           - name: journal retention eating disk space
             description: |
-              The default direct journal retention uses size-based eviction (`max_size: 10GB`) with no time-based age limit.
+              The default direct journal retention evicts by size (10 GB) within the job's current machine-ID chain. Files from previous machine IDs remain readable. The default has no time-based age limit.
               For high-trap environments, reduce `max_size` or enable `max_duration` to age-out old entries.
               OTLP-only jobs can set `journal.enabled: false`; they do not create local journal files and do not appear as sources in the local logs Function.

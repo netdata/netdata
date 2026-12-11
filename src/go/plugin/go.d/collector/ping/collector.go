@@ -44,6 +44,9 @@ func New() *Collector {
 				Packets:    5,
 				Interval:   confopt.Duration(time.Millisecond * 100),
 			},
+			EchoConfig: pinger.EchoConfig{
+				PayloadSize: pinger.DefaultPayloadSize,
+			},
 			AnalysisConfig: pinger.AnalysisConfig{
 				JitterEWMASamples: 16,
 				JitterSMAWindow:   10,
@@ -52,6 +55,7 @@ func New() *Collector {
 
 		newPinger: pinger.New,
 		store:     store,
+		metrics:   newHostMetrics(store),
 	}
 }
 
@@ -60,6 +64,7 @@ type Config struct {
 	UpdateEvery           int      `yaml:"update_every,omitempty" json:"update_every"`
 	Hosts                 []string `yaml:"hosts" json:"hosts"`
 	pinger.ProbeConfig    `yaml:",inline" json:",inline"`
+	pinger.EchoConfig     `yaml:",inline" json:",inline"`
 	pinger.AnalysisConfig `yaml:",inline" json:",inline"`
 }
 
@@ -70,7 +75,8 @@ type Collector struct {
 	client    pinger.Client
 	newPinger func(pinger.Config, *logger.Logger) (pinger.Client, error)
 
-	store metrix.CollectorStore
+	store   metrix.CollectorStore
+	metrics hostMetrics
 }
 
 func (c *Collector) Configuration() any {

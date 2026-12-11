@@ -7,32 +7,32 @@
 # Ownership by directory structure
 .github/ @netdata/agent-sre
 src/aclk/ @stelfrag
-src/collectors/ @thiagoftsm
-src/collectors/ebpf.plugin/ @thiagoftsm
+src/collectors/ @stelfrag
+src/collectors/ebpf.plugin/ @stelfrag
 src/collectors/charts.d.plugin/ @ilyam8 @Ferroin
-src/collectors/freebsd.plugin/ @thiagoftsm
-src/collectors/macos.plugin/ @thiagoftsm
+src/collectors/freebsd.plugin/ @stelfrag
+src/collectors/macos.plugin/ @stelfrag
 src/collectors/python.d.plugin/ @ilyam8
-src/collectors/cups.plugin/ @thiagoftsm
+src/collectors/cups.plugin/ @stelfrag
 src/crates/ @vkalintiris
-src/exporting/ @thiagoftsm
-src/daemon/ @thiagoftsm @vkalintiris
-src/database/ @thiagoftsm @vkalintiris
-src/nrpc/ @thiagoftsm @vkalintiris
+src/exporting/ @stelfrag
+src/daemon/ @stelfrag @vkalintiris
+src/database/ @stelfrag @vkalintiris
+src/nrpc/ @stelfrag @vkalintiris
 docs/ @Ancairon @kanelatechnical
 src/go/ @ilyam8
-src/health/ @thiagoftsm @vkalintiris
-src/health/health.d/ @thiagoftsm
-src/health/notifications/ @Ferroin @thiagoftsm
+src/health/ @stelfrag @vkalintiris
+src/health/health.d/ @stelfrag
+src/health/notifications/ @Ferroin @stelfrag
 src/ml/ @vkalintiris
-src/libnetdata/ @thiagoftsm @vkalintiris
+src/libnetdata/ @stelfrag @vkalintiris
 packaging/ @netdata/agent-sre
 packaging/cmake @Ferroin @vkalintiris
 src/registry/ @novykh
-src/streaming/ @thiagoftsm
+src/streaming/ @stelfrag
 system/ @netdata/agent-sre
 tests/ @netdata/agent-sre @vkalintiris
-src/web/ @thiagoftsm @vkalintiris
+src/web/ @stelfrag @vkalintiris
 
 # Ownership by filetype (overwrites ownership by directory)
 *.md @Ancairon @kanelatechnical

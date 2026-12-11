@@ -296,8 +296,7 @@ static int only_fixture_pending(RRDHOST *fixture) {
 static int waiter_case(const char *name, RRDHOST *host, RRDHOST_ACQUIRED *item,
                         size_t baseline, int expected, bool reset, METADATA_LOADER *loader) {
     METADATA_WAITER waiter = {.lock = PTHREAD_MUTEX_INITIALIZER, .expected = expected};
-    ND_THREAD *thread = nd_thread_create("PROMQL_META_WAIT", NETDATA_THREAD_OPTION_DONT_LOG, metadata_waiter, &waiter);
-    if(thread) nd_thread_set_manual_join(thread);
+    ND_THREAD *thread = nd_thread_create("PROMQL_META_WAIT", NETDATA_THREAD_OPTION_DONT_LOG | NETDATA_THREAD_OPTION_MANUAL_JOIN, metadata_waiter, &waiter);
     int errors = !thread;
     uint64_t id = 0;
     bool acquired = false;
@@ -354,8 +353,7 @@ static int pending_metadata_case(bool reset_only) {
             errors += __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) != RRD_CONTEXT_LOAD_UNLOADED;
             METADATA_LOADER loader = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER,
                 .host = host, .meta = db_meta_thread, .context = db_context_thread};
-            ND_THREAD *thread = nd_thread_create("PROMQL_META_LOAD", NETDATA_THREAD_OPTION_DONT_LOG, metadata_loader, &loader);
-            if(thread) nd_thread_set_manual_join(thread);
+            ND_THREAD *thread = nd_thread_create("PROMQL_META_LOAD", NETDATA_THREAD_OPTION_DONT_LOG | NETDATA_THREAD_OPTION_MANUAL_JOIN, metadata_loader, &loader);
             usec_t until = now_monotonic_usec() + 5 * USEC_PER_SEC;
             bool entered = false;
             while(thread && now_monotonic_usec() < until) {
@@ -400,7 +398,7 @@ int promql_host_readiness_fixture(void) {
         sqlite3_exec(db_meta_thread, meta_schema, NULL, NULL, NULL) != SQLITE_OK;
     if(!errors) {
         const char *tables[] = {"context", "chart", "dimension"};
-        const char *fragments[] = {"FROM context c", "FROM chart c", "FROM dimension d,"};
+        const char *fragments[] = {"FROM context c", "FROM chart c WHERE", "CROSS JOIN dimension d"};
         for(unsigned i = 0; i < 3; i++) {
             errors += host_case(i * 2 + 1, tables[i], fragments[i], true, false);
             errors += host_case(i * 2 + 2, tables[i], fragments[i], false, false);

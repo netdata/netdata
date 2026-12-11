@@ -55,7 +55,7 @@ No action required.
 
 [% if entry.setup.configuration.options.list %]
 [% if entry.setup.configuration.options.folding.enabled and not clean %]
-{% details open=true summary="[[ entry.setup.configuration.options.folding.title or 'Config options' ]]" %}
+{% details open=true summary="[[ (entry.setup.configuration.options.folding.title or 'Config options') | markdoc_attribute ]]" %}
 [% endif %]
 
 [% set has_groups = entry.setup.configuration.options.list | selectattr("group","defined") | list | length > 0 %]
@@ -83,8 +83,13 @@ No action required.
 [% for item in entry.setup.configuration.options.list %]
 [% if 'detailed_description' in item %]
 [% set anchor_source = (item.group ~ "-" ~ item.name) if (item.group is defined and item.group) else item.name %]
-<a id="[[ "option-" ~ anchorfy(anchor_source) ]]"></a>
+[% set item_anchor = "option-" ~ anchorfy(anchor_source) %]
+[% if clean %]
+<a id="[[ item_anchor ]]"></a>
 ##### [[ item.name ]]
+[% else %]
+##### [[ item.name ]] {% #[[ item_anchor ]] %}
+[% endif %]
 
 [[ item.detailed_description ]]
 
@@ -131,8 +136,6 @@ Configuration for this specific integration is located in the `[[ entry.setup.co
 [% include 'setup/sample-python-config.md' %]
 [% elif entry.meta.plugin_name == 'charts.d.plugin' %]
 [% include 'setup/sample-charts-config.md' %]
-[% elif entry.meta.plugin_name == 'ioping.plugin' %]
-[% include 'setup/sample-charts-config.md' %]
 [% elif entry.meta.plugin_name == 'apps.plugin' %]
 [% include 'setup/sample-apps-config.md' %]
 [% elif entry.meta.plugin_name == 'ebpf.plugin' %]
@@ -161,7 +164,7 @@ There is no configuration file.
 [[ example.description ]]
 
 [% if example.folding.enabled and not clean %]
-{% details open=true summary="[[ entry.setup.configuration.examples.folding.title ]]" %}
+{% details open=true summary="[[ entry.setup.configuration.examples.folding.title | markdoc_attribute ]]" %}
 [% endif %]
 ```yaml
 [[ example.config ]]

@@ -3,6 +3,7 @@
 package ddsnmpcollector
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gosnmp/gosnmp"
+	"github.com/netdata/gosnmp"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/ddsnmp"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/ddsnmp/ddprofiledefinition"
@@ -28,9 +29,9 @@ type bgpValueContext struct {
 	field                     string
 	fieldLeaf                 string
 	processingStage           string
-	pdus                      map[string]gosnmp.SnmpPDU
+	pdus                      map[string]gosnmp.VarBind
 	rowIndex                  string
-	rowPDUs                   map[string]gosnmp.SnmpPDU
+	rowPDUs                   map[string]gosnmp.VarBind
 	tableName                 string
 	crossTableCtx             *crossTableContext
 	requiredDependencyMissing *bool
@@ -43,7 +44,7 @@ type bgpDependencyProcessingError struct {
 func (e *bgpDependencyProcessingError) Error() string { return e.err.Error() }
 func (e *bgpDependencyProcessingError) Unwrap() error { return e.err }
 
-func (ctx bgpValueContext) lookupPDU(oid string) (gosnmp.SnmpPDU, bool) {
+func (ctx bgpValueContext) lookupPDU(oid string) (gosnmp.VarBind, bool) {
 	oid = trimOID(oid)
 	if ctx.rowPDUs != nil {
 		pdu, ok := ctx.rowPDUs[oid]
@@ -54,13 +55,15 @@ func (ctx bgpValueContext) lookupPDU(oid string) (gosnmp.SnmpPDU, bool) {
 }
 
 func (c *Collector) collectBGPRows(
+	ctx context.Context,
 	prof *ddsnmp.Profile,
 	stats *ddsnmp.CollectionStats,
 ) ([]ddsnmp.BGPRow, error) {
-	return c.collectBGPRowsObserved(prof, stats, nil)
+	return c.collectBGPRowsObserved(ctx, prof, stats, nil)
 }
 
 func (c *Collector) collectBGPRowsObserved(
+	ctx context.Context,
 	prof *ddsnmp.Profile,
 	stats *ddsnmp.CollectionStats,
 	acquisition *acquisitionProfileCollection,
@@ -72,13 +75,13 @@ func (c *Collector) collectBGPRowsObserved(
 	var rows []ddsnmp.BGPRow
 	var errs []error
 
-	scalarRows, err := c.collectScalarBGPRows(prof.Definition.BGP, stats, acquisition)
+	scalarRows, err := c.collectScalarBGPRows(ctx, prof.Definition.BGP, stats, acquisition)
 	if err != nil {
 		errs = append(errs, err)
 	}
 	rows = append(rows, scalarRows...)
 
-	tableRows, err := c.collectTableBGPRows(prof.Definition.BGP, stats, acquisition)
+	tableRows, err := c.collectTableBGPRows(ctx, prof.Definition.BGP, stats, acquisition)
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -88,7 +91,7 @@ func (c *Collector) collectBGPRowsObserved(
 		return nil, errors.Join(errs...)
 	}
 	if len(errs) > 0 {
-		c.log.Limit(bgpRowsPartialErrorLogKey+prof.SourceFile, 1, bgpRowsErrorLogEvery).
+		c.log.Limit(c.logKeyPrefix+bgpRowsPartialErrorLogKey+prof.SourceFile, 1, bgpRowsErrorLogEvery).
 			Warningf("collecting BGP rows for profile %q partially failed: %v", prof.SourceFile, errors.Join(errs...))
 	}
 
@@ -96,6 +99,7 @@ func (c *Collector) collectBGPRowsObserved(
 }
 
 func (c *Collector) collectScalarBGPRows(
+	ctx context.Context,
 	configs []ddprofiledefinition.BGPConfig,
 	stats *ddsnmp.CollectionStats,
 	acquisition *acquisitionProfileCollection,
@@ -129,12 +133,12 @@ func (c *Collector) collectScalarBGPRows(
 			stats.Errors.MissingOIDs += int64(len(missingOIDs))
 		}
 
-		var pdus map[string]gosnmp.SnmpPDU
+		var pdus map[string]gosnmp.VarBind
 		var err error
 		if len(oids) > 0 {
 			source := sourceRecorder(c.scalarCollector.snmpClient)
 			cursor := source.Cursor()
-			pdus, err = c.scalarCollector.getScalarValues(oids, stats)
+			pdus, err = c.scalarCollector.getScalarValues(ctx, oids, stats)
 			if source != nil && route != nil {
 				requests := source.requestsSince(cursor)
 				for _, oid := range oids {
@@ -211,6 +215,7 @@ func (c *Collector) collectScalarBGPRows(
 }
 
 func (c *Collector) collectTableBGPRows(
+	ctx context.Context,
 	configs []ddprofiledefinition.BGPConfig,
 	stats *ddsnmp.CollectionStats,
 	acquisition *acquisitionProfileCollection,
@@ -233,16 +238,22 @@ func (c *Collector) collectTableBGPRows(
 		}
 		metricsCfg := bgpConfigAsMetricsConfig(cfg)
 
-		outcome := walkPass.walk(c.tableCollector, cfg.Table.OID, stats)
+		outcome := walkPass.walk(ctx, c.tableCollector, cfg.Table.OID, stats)
 		bindSourceWalk(route, outcome.sourceOperation, cfg.Table.OID, "primary")
+		// A walk an error-status ended is the table as far as the agent
+		// returned it: its failure is recorded, and its rows (none included)
+		// are collected.
+		partial := outcome.err != nil && isPartialWalk(outcome.err)
 		if outcome.err != nil {
-			if route != nil {
-				route.Outcome = AcquisitionRouteOutcomeFailed
-				route.FailureClass = AcquisitionFailureClassTransport
-			}
 			recordCollectionFailure(&c.failures.BGP, outcome.err, "bgp", "")
-			errs = append(errs, fmt.Errorf("BGP table %q: %w", bgpConfigDisplayName(cfg), outcome.err))
-			continue
+			if !partial {
+				errs = append(errs, fmt.Errorf("BGP table %q: %w", bgpConfigDisplayName(cfg), outcome.err))
+				if route != nil {
+					route.Outcome = AcquisitionRouteOutcomeFailed
+					route.FailureClass = AcquisitionFailureClassTransport
+				}
+				continue
+			}
 		}
 		pdus := outcome.pdus
 		if len(pdus) == 0 {
@@ -252,7 +263,7 @@ func (c *Collector) collectTableBGPRows(
 			continue
 		}
 
-		if err := c.walkBGPTableDependencies(cfg, metricsCfg, tableNameToOID, walkPass, stats, route); err != nil {
+		if err := c.walkBGPTableDependencies(ctx, cfg, metricsCfg, tableNameToOID, walkPass, stats, route); err != nil {
 			if route != nil {
 				route.Outcome = AcquisitionRouteOutcomeFailed
 				route.FailureClass = AcquisitionFailureClassDependency
@@ -262,31 +273,32 @@ func (c *Collector) collectTableBGPRows(
 			continue
 		}
 
-		ctx := &tableProcessingContext{
+		tableCtx := &tableProcessingContext{
 			processingRoute: route,
 			config:          metricsCfg,
 			pdus:            pdus,
 			walkedData:      walkPass.walkedData,
 			tableNameToOID:  tableNameToOID,
 		}
-		ctx.columnOIDs = buildColumnOIDs(metricsCfg)
-		ctx.orderedTags = buildOrderedTags(metricsCfg)
-		ctx.rows, _, _ = c.tableCollector.organizePDUsByRow(ctx)
-		crossTableCtx := newCrossTableContext(ctx.walkedData, ctx.tableNameToOID)
+		tableCtx.columnOIDs = buildColumnOIDs(metricsCfg)
+		tableCtx.orderedTags = buildOrderedTags(metricsCfg)
+		tableCtx.rows, _, _ = c.tableCollector.organizePDUsByRow(tableCtx)
+		crossTableCtx := newCrossTableContext(tableCtx.walkedData, tableCtx.tableNameToOID)
 		staticTags := parseStaticTags(cfg.StaticTags)
 		if route != nil {
-			route.Rows = uint64(len(ctx.rows))
+			route.Rows = uint64(len(tableCtx.rows))
 		}
 
 		var rowOrdinal uint32
 		var dependencyRejected uint64
-		for rowIndex, rowPDUs := range ctx.rows {
+		var rowErrors tableProcessingErrors
+		for rowIndex, rowPDUs := range tableCtx.rows {
 			var rejected *uint64
 			if route != nil {
 				rejected = &route.Rejected
 			}
 			row, ok, err := c.buildTableBGPRow(
-				cfg, rowIndex, rowPDUs, ctx, crossTableCtx, staticTags, rejected, &dependencyRejected,
+				cfg, rowIndex, rowPDUs, tableCtx, crossTableCtx, staticTags, rejected, &dependencyRejected,
 			)
 			if err != nil {
 				if route != nil {
@@ -294,7 +306,7 @@ func (c *Collector) collectTableBGPRows(
 				}
 				stats.Errors.Processing.BGP++
 				recordCollectionFailure(&c.failures.BGP, err, "bgp", "processing")
-				errs = append(errs, fmt.Errorf("BGP table %q row %q: %w", bgpConfigDisplayName(cfg), rowIndex, err))
+				rowErrors.add(rowIndex, err)
 				continue
 			}
 			if ok {
@@ -311,11 +323,17 @@ func (c *Collector) collectTableBGPRows(
 			}
 			rowOrdinal++
 		}
+		if err := rowErrors.err(); err != nil {
+			errs = append(errs, fmt.Errorf("BGP table %q: %w", bgpConfigDisplayName(cfg), err))
+		}
 		if route != nil {
 			if dependencyRejected > 0 {
 				route.FailureClass = AcquisitionFailureClassDependency
 			}
 			setAcquisitionRouteCounts(route, route.Rows, route.Values, route.Rejected)
+			if partial && route.Outcome == AcquisitionRouteOutcomeValues {
+				route.Outcome = AcquisitionRouteOutcomePartial
+			}
 		}
 	}
 
@@ -326,6 +344,7 @@ func (c *Collector) collectTableBGPRows(
 }
 
 func (c *Collector) walkBGPTableDependencies(
+	ctx context.Context,
 	cfg ddprofiledefinition.BGPConfig,
 	metricsCfg ddprofiledefinition.MetricsConfig,
 	tableNameToOID map[string]string,
@@ -335,9 +354,12 @@ func (c *Collector) walkBGPTableDependencies(
 ) error {
 	var errs []error
 	for _, depOID := range bgpTableDependencies(cfg, metricsCfg, tableNameToOID) {
-		outcome := walkPass.walk(c.tableCollector, depOID, stats)
+		outcome := walkPass.walk(ctx, c.tableCollector, depOID, stats)
 		bindSourceWalk(route, outcome.sourceOperation, depOID, "dependency")
-		if outcome.err != nil {
+		if outcome.err != nil && isPartialWalk(outcome.err) {
+			// The rows before the error-status feed the table's tags.
+			recordCollectionFailure(&c.failures.BGP, outcome.err, "bgp", "dependency")
+		} else if outcome.err != nil {
 			errs = append(errs, fmt.Errorf("table OID %q: %w", trimOID(depOID), outcome.err))
 		}
 	}
@@ -346,7 +368,7 @@ func (c *Collector) walkBGPTableDependencies(
 
 func (c *Collector) buildScalarBGPRow(
 	cfg ddprofiledefinition.BGPConfig,
-	pdus map[string]gosnmp.SnmpPDU,
+	pdus map[string]gosnmp.VarBind,
 	route *AcquisitionRouteReport,
 ) (ddsnmp.BGPRow, bool, error) {
 	rowKey := scalarBGPRowKey(cfg)
@@ -402,7 +424,7 @@ func (c *Collector) buildScalarBGPRow(
 func (c *Collector) buildTableBGPRow(
 	cfg ddprofiledefinition.BGPConfig,
 	rowIndex string,
-	rowPDUs map[string]gosnmp.SnmpPDU,
+	rowPDUs map[string]gosnmp.VarBind,
 	ctx *tableProcessingContext,
 	crossTableCtx *crossTableContext,
 	staticTags map[string]string,
@@ -428,7 +450,9 @@ func (c *Collector) buildTableBGPRow(
 		rejected:           rejected,
 		dependencyRejected: dependencyRejected,
 	}
-	c.tableCollector.rowProcessor.processRowTags(rowData, rowCtx)
+	if err := c.tableCollector.rowProcessor.processRowTags(rowData, rowCtx); err != nil {
+		return ddsnmp.BGPRow{}, false, err
+	}
 
 	row := ddsnmp.BGPRow{
 		OriginProfileID: cfg.OriginProfileID,
@@ -476,6 +500,12 @@ func (c *Collector) buildTableBGPRow(
 func (c *Collector) populateBGPRow(row *ddsnmp.BGPRow, cfg ddprofiledefinition.BGPConfig, ctx bgpValueContext) error {
 	var err error
 
+	if row.Identity.ProcessID, err = c.bgpTextValue(cfg.Identity.ProcessID, ctx.forField("identity.process_id")); err != nil {
+		return fmt.Errorf("identity.process_id: %w", err)
+	}
+	if cfg.Identity.ProcessID.IsSet() && row.Identity.ProcessID == "" {
+		return fmt.Errorf("identity.process_id: configured process identity is missing")
+	}
 	if row.Identity.RoutingInstance, err = c.bgpTextValue(cfg.Identity.RoutingInstance, ctx.forField("identity.routing_instance")); err != nil {
 		return fmt.Errorf("identity.routing_instance: %w", err)
 	}
@@ -1141,7 +1171,7 @@ func (c *Collector) lookupBGPValuePDU(
 	cfg ddprofiledefinition.BGPValueConfig,
 	sym ddprofiledefinition.SymbolConfig,
 	ctx bgpValueContext,
-) (gosnmp.SnmpPDU, string, bool, error) {
+) (gosnmp.VarBind, string, bool, error) {
 	sourceOID := trimOID(sym.OID)
 	if cfg.Table == "" || cfg.Table == ctx.tableName || ctx.crossTableCtx == nil {
 		pdu, ok := ctx.lookupPDU(sym.OID)
@@ -1151,66 +1181,25 @@ func (c *Collector) lookupBGPValuePDU(
 		return pdu, sourceOID, ok, nil
 	}
 
-	refTableOID, err := c.tableCollector.rowProcessor.crossTableResolver.findReferencedTableOID(
-		cfg.Table,
-		ctx.crossTableCtx.tableNameToOID,
-	)
-	if err != nil {
-		ctx.record(sym, sourceOID, "dependency_processing")
-		return gosnmp.SnmpPDU{}, "", false, &bgpDependencyProcessingError{
-			err: err,
-		}
+	tag := ddprofiledefinition.MetricTagConfig{
+		Table:          cfg.Table,
+		Symbol:         ddprofiledefinition.SymbolConfigCompat(sym),
+		LookupSymbol:   cfg.LookupSymbol,
+		IndexTransform: cfg.IndexTransform,
 	}
-	refTablePDUs, err := c.tableCollector.rowProcessor.crossTableResolver.getReferencedTableData(
-		cfg.Table,
-		refTableOID,
-		ctx.crossTableCtx.walkedData,
-	)
-	if err != nil {
-		ctx.record(sym, sourceOID, "dependency_processing")
-		return gosnmp.SnmpPDU{}, "", false, &bgpDependencyProcessingError{
-			err: err,
-		}
-	}
-	lookupIndex, err := c.tableCollector.rowProcessor.crossTableResolver.transformIndex(
-		ctx.rowIndex,
-		cfg.IndexTransform,
-	)
-	if err != nil {
-		ctx.record(sym, sourceOID, "dependency_processing")
-		return gosnmp.SnmpPDU{}, "", false, &bgpDependencyProcessingError{
-			err: err,
-		}
-	}
-	tagCfg := ddprofiledefinition.MetricTagConfig{
-		Table:        cfg.Table,
-		Symbol:       ddprofiledefinition.SymbolConfigCompat(sym),
-		LookupSymbol: cfg.LookupSymbol,
-	}
-	if c.tableCollector.rowProcessor.crossTableResolver.requiresLookupByValue(tagCfg) {
-		lookupIndex, err = c.tableCollector.rowProcessor.crossTableResolver.resolveLookupIndexByValue(
-			tagCfg,
-			lookupIndex,
-			refTableOID,
-			refTablePDUs,
-			ctx.crossTableCtx,
-		)
-		if err != nil {
-			ctx.record(sym, sourceOID, "dependency_processing")
-			return gosnmp.SnmpPDU{}, "", false, &bgpDependencyProcessingError{
-				err: err,
+	pdu, failure := c.tableCollector.rowProcessor.crossTableResolver.lookupTagPDU(tag, ctx.rowIndex, ctx.crossTableCtx)
+	if failure != nil {
+		if failure.reason == "missing_dependency" {
+			ctx.record(sym, failure.oid, failure.reason)
+			if ctx.requiredDependencyMissing != nil {
+				*ctx.requiredDependencyMissing = true
 			}
+			return gosnmp.VarBind{}, sourceOID, false, nil
 		}
-	}
-
-	fullOID := sourceOID + "." + lookupIndex
-	pdu, ok := refTablePDUs[fullOID]
-	if !ok {
-		ctx.record(sym, fullOID, "missing_dependency")
-		if ctx.requiredDependencyMissing != nil {
-			*ctx.requiredDependencyMissing = true
+		ctx.record(sym, sourceOID, "dependency_processing")
+		return gosnmp.VarBind{}, "", false, &bgpDependencyProcessingError{
+			err: failure,
 		}
-		return gosnmp.SnmpPDU{}, sourceOID, false, nil
 	}
 	return pdu, sourceOID, true, nil
 }
@@ -1251,11 +1240,7 @@ func bgpConfigAsMetricsConfig(cfg ddprofiledefinition.BGPConfig) ddprofiledefini
 	}
 
 	forEachBGPValue(cfg, addColumn)
-	for _, tagCfg := range cfg.MetricTags {
-		if tagCfg.Symbol.OID != "" {
-			columns[trimOID(tagCfg.Symbol.OID)] = ddprofiledefinition.SymbolConfig(tagCfg.Symbol)
-		}
-	}
+	addTypedRowTagColumns(columns, cfg.MetricTags)
 
 	symbols := make([]ddprofiledefinition.SymbolConfig, 0, len(columns))
 	for _, sym := range columns {
@@ -1294,37 +1279,19 @@ func bgpTableNameToOID(configs []ddprofiledefinition.BGPConfig) map[string]strin
 		}
 		metricsCfg := bgpConfigAsMetricsConfig(cfg)
 		for _, tagCfg := range metricsCfg.MetricTags {
-			if tagCfg.Table == "" || tagCfg.Table == cfg.Table.Name {
-				continue
-			}
-			if _, ok := tableNameToOID[tagCfg.Table]; ok {
-				continue
-			}
-			if tagCfg.Symbol.OID != "" {
-				crossTableOIDs[tagCfg.Table] = append(crossTableOIDs[tagCfg.Table], tagCfg.Symbol.OID)
-			}
-			if tagCfg.LookupSymbol.OID != "" {
-				crossTableOIDs[tagCfg.Table] = append(crossTableOIDs[tagCfg.Table], tagCfg.LookupSymbol.OID)
-			}
+			addReferencedTableOIDs(tagCfg, tableNameToOID, crossTableOIDs)
 		}
 		forEachBGPValue(cfg, func(valueCfg ddprofiledefinition.BGPValueConfig) {
-			if valueCfg.Table == "" || valueCfg.Table == cfg.Table.Name {
-				return
-			}
-			if _, ok := tableNameToOID[valueCfg.Table]; ok {
-				return
-			}
-			if oid := valueCfg.EffectiveSymbol().OID; oid != "" {
-				crossTableOIDs[valueCfg.Table] = append(crossTableOIDs[valueCfg.Table], oid)
-			}
-			if oid := ddprofiledefinition.SymbolConfig(valueCfg.LookupSymbol).OID; oid != "" {
-				crossTableOIDs[valueCfg.Table] = append(crossTableOIDs[valueCfg.Table], oid)
-			}
+			addReferencedTableOIDs(ddprofiledefinition.MetricTagConfig{
+				Table:        valueCfg.Table,
+				Symbol:       ddprofiledefinition.SymbolConfigCompat(valueCfg.EffectiveSymbol()),
+				LookupSymbol: valueCfg.LookupSymbol,
+			}, tableNameToOID, crossTableOIDs)
 		})
 	}
 
 	for tableName, oids := range crossTableOIDs {
-		if oid := longestCommonOIDPrefix(oids); oid != "" {
+		if oid := ddprofiledefinition.CommonOIDPrefix(oids); oid != "" {
 			tableNameToOID[tableName] = oid
 		}
 	}
@@ -1408,6 +1375,7 @@ func forEachBGPValuePath(
 			fn(path, value)
 		}
 	}
+	add("identity.process_id", cfg.Identity.ProcessID)
 	add("identity.routing_instance", cfg.Identity.RoutingInstance)
 	add("identity.neighbor", cfg.Identity.Neighbor)
 	add("identity.remote_as", cfg.Identity.RemoteAS)
@@ -1482,10 +1450,9 @@ func bgpRowHasSignals(row ddsnmp.BGPRow) bool {
 func bgpRowIdentityComplete(row ddsnmp.BGPRow) bool {
 	switch row.Kind {
 	case ddprofiledefinition.BGPRowKindPeer:
-		return row.Identity.Neighbor != "" && row.Identity.RemoteAS != ""
+		return row.Identity.HasPeerIdentity()
 	case ddprofiledefinition.BGPRowKindPeerFamily:
-		return row.Identity.Neighbor != "" &&
-			row.Identity.RemoteAS != "" &&
+		return row.Identity.HasPeerIdentity() &&
 			row.Identity.AddressFamily != "" &&
 			row.Identity.SubsequentAddressFamily != ""
 	default:

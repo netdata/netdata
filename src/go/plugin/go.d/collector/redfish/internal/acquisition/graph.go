@@ -20,12 +20,22 @@ type graphNode struct {
 	Parents         map[string]*graphNode
 }
 
+// Both license-limited and partial walks can hide previously discovered
+// descendants. Only partial walks represent a collection failure.
+type graphCoverage uint8
+
+const (
+	coverageComplete graphCoverage = iota
+	coverageLicenseLimited
+	coveragePartial
+)
+
 type resourceGraph struct {
 	Nodes       []*graphNode
 	ByIdentity  map[string]*graphNode
 	KeySources  map[string]string
 	Slices      []graphSlice
-	Complete    bool
+	coverage    graphCoverage
 	diagnostics Diagnostics
 	register    func([]identity.Binding) error
 }
@@ -45,15 +55,14 @@ func (c *Client) collectResourceGraph(
 ) (graph *resourceGraph, resultErr error) {
 	ctx = withGraphFetchBroker(ctx)
 	graph = &resourceGraph{
-		Complete: true,
 		register: c.identities.Register,
 	}
 	defer func() {
 		if resultErr != nil {
-			graph.Complete = false
+			graph.coverage = coveragePartial
 		}
 		if err := c.finalizeGraphMembership(graph, resultErr == nil); err != nil {
-			graph.Complete = false
+			graph.coverage = coveragePartial
 			resultErr = errors.Join(resultErr, err)
 		}
 		c.reconcileSensorExcerptIdentities(graph)
@@ -71,7 +80,11 @@ func (c *Client) collectResourceGraph(
 		parent := queue[pos]
 		readable := parent.AcquisitionState == "readable" && parent.Data != nil
 		if !readable {
-			graph.Complete = false
+			if parent.AcquisitionState == licenseRequired {
+				graph.coverage = max(graph.coverage, coverageLicenseLimited)
+			} else {
+				graph.coverage = coveragePartial
+			}
 			continue // Restore unavailable descendants after all successful paths are walked.
 		}
 		current := representation{parent.IdentityQuality, parent.SourceModel}
@@ -121,7 +134,7 @@ func (c *Client) applyRelationship(
 		graph.addDiagnostic(fmt.Sprintf("%s %s: %v", parent.Kind, rel.Path, acquired.err))
 	}
 	if !acquired.complete || acquired.err != nil {
-		graph.Complete = false
+		graph.coverage = coveragePartial
 	}
 	return nil
 }
@@ -288,6 +301,10 @@ func mergeEquivalentGraphNode(existing, candidate *graphNode) bool {
 		existing.SourceModel = candidate.SourceModel
 		existing.SourcePath = candidate.SourcePath
 		existing.Response = candidate.Response
+	} else if existing.AcquisitionState == "unknown" &&
+		(candidate.AcquisitionState == licenseRequired || candidate.AcquisitionState == "unreadable") {
+		// Another collection actually attempted this member in the current poll.
+		existing.AcquisitionState = candidate.AcquisitionState
 	}
 
 	existing.SensorExcerpts = mergeSensorExcerptSources(

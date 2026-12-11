@@ -123,13 +123,26 @@ GET /api/v3/function?function=systemd-journal info after:1234567890 before:12345
 **Parameter shapes (wire format):**
 - `accepted_params`: array of **strings** (parameter IDs). Example: `["sockets"]`, `["group"]`.
 - `required_params`: array of **objects** that define UI selectors.
-  - Required fields: `id`, `name`, `type`, `options`
-  - Common fields: `help`, `unique_view`
-  - `options[]`: `id`, `name`, optional `defaultSelected`, `disabled`, `sort`
+  - Required fields: `id`, `name`, `type`; `select` and `multiselect` also require `options`
+  - A free-form `text` selector does not require `options`
+  - Common fields: `help`, `unique_view`, optional `value_separator` for an accepted joined-value encoding
+  - `options[]`: `id`, `name`, optional `defaultSelected`, `disabled`, `sort`, `aliases`
+  - Optional `focus` declares topology roots/depth controls; see
+    [Topology focus controls](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#topology-focus-controls).
+  - Optional `depends_on`, `unset_on_not_found` and `accepts_unlisted` declare how the producer reads the selector;
+    see [Selector relationships](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#selector-relationships).
+
+When normalizing values against selector metadata, option IDs are opaque. Match an exact ID before considering
+declared aliases or splitting a joined value; `beta rack,1` can be one ID, and `prod-a` differs from `prod_a`.
+An alias advertised by several options is ambiguous and does not identify an option. These declarations describe
+accepted producer input; they do not change parsing.
+Go structured Function command arguments split commas before resolution regardless of this metadata. Use structured
+JSON `selections` to preserve IDs containing commas.
+See [Accepted option forms](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#accepted-option-forms).
 
 **Cloud-frontend UI notes (verified):**
 - `type: "select"` renders as a **single-select**.
-- If no `defaultSelected`, UI selects the **first** option by default.
+- Only enabled options can be defaults. If none of them has `defaultSelected`, the UI selects the first enabled option. When every option is disabled, show their reasons and wait for an enabled choice before requesting data.
 
 ### Backend Implementation
 
@@ -314,7 +327,8 @@ Row 3: message="error info", category="testing"
       "wrap": false,              // Text wrapping
       "default_expanded_filter": false,
       "summary": "sum",           // Aggregation (backend only)
-      "dummy": false              // True for hidden/internal columns
+      "dummy": false,             // True for hidden/internal columns
+      "compare_with": "col_id"    // Column holding an earlier version of this value
     }
   },
   
@@ -337,6 +351,11 @@ Row 3: message="error info", category="testing"
       "columns": ["col1", "col2"]
     }
   },
+  "row_links": [{                 // Actions that open another Function from a row
+    "name": "Action Name",
+    "function": "module:method",
+    "selections": [{"param": "target_param", "column": "column_name"}]
+  }],
   "accepted_params": ["param_id"],
   "required_params": [
     {
@@ -371,6 +390,13 @@ Any other value, including `error`, renders as `normal`. A different column key 
 around the object disables the styling. See
 [Row Coloring by Severity](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#row-coloring-by-severity).
 
+### Row Links and Comparisons
+
+`row_links` at the data response root offers actions that open another Function of the same node with selections
+taken from the row or the request; a column's `compare_with` names the column holding an earlier version of its
+value. Both apply to Log Explorer data responses too: the go.d event-journal logs handler sets `compare_with`. See
+[Row links and comparisons](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#row-links-and-comparisons).
+
 ## Log Explorer Format
 
 ### Complete Structure
@@ -381,6 +407,7 @@ around the object disables the styling. See
   "status": 200,
   "type": "table",
   "has_history": true,  // REQUIRED: Enables log explorer UI
+  "show_ids": false,    // false: columns show their "name"; true (default): their "id" or key
   "help": "System log explorer",
   "update_every": 1,
   
@@ -1417,7 +1444,8 @@ Frontend handles 304 responses gracefully without showing errors to users.
 
 **Common Optional Fields:**
 - `has_history`: Default false
-- `help`: Documentation text
+- `help`: Documentation text. The Cloud Functions UI shows it as plain text (no Markdown) in the tooltip of the
+  information icon next to the Function title, so keep it short.
 - `update_every`: Default 1
 - `expires`: Cache control
 - `default_sort_column`: Initial sort
@@ -1429,7 +1457,7 @@ Frontend handles 304 responses gracefully without showing errors to users.
 - **Data response**: `type`, `columns`, `data`
 - **Error response**: `errorMessage` (camelCase) is used by the Functions UI
 
-**Note on casing:** cloud-frontend camelizes **successful** responses (info/data) before use, but **does not** camelize error payloads.
+**Note on casing:** cloud-frontend camelizes the keys of info, data and error responses before use, at every depth and including the keys of the `columns` map (`default_sort_column` becomes `defaultSortColumn`); values are unchanged. Data responses keep the keys under `histogram`, `_auxiliary` and `presentation` as sent, and topology responses also those under `data`. `errorMessage` is already camelCase.
 
 ## Error Handling
 
@@ -1454,7 +1482,7 @@ The frontend is designed to handle a more comprehensive error structure, allowin
 *   **`help`**: Optional additional guidance for resolving the error. This field is not currently generated by `nrpc_call_error`.
 
 **Compatibility note (cloud-frontend):**
-- Cloud-frontend Functions UI expects `errorMessage` (camelCase) and does **not** camelize error payloads.
+- Cloud-frontend Functions UI expects `errorMessage` (camelCase) and camelizes the keys of error payloads like those of other responses (see the casing note under "UI-required fields").
 
 **Example of Frontend Interpretation (Conceptual):**
 The frontend might internally map specific `errorMessage` strings to predefined `errorMsgKey` values to provide localized or more context-specific messages to the user. For instance, a backend `errorMessage` like "The 'time_range' parameter is required" might be mapped to an `errorMsgKey` of "ErrMissingTimeRange" in the frontend, which then displays a user-friendly message like "Please specify a time range for this function."

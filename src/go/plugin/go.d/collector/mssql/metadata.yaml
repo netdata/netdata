@@ -596,7 +596,7 @@ modules:
               Create the session as described in the `error-info` prerequisites under Live Data, or set
               `functions.error_info.session_name` to the name of an existing session and
               `functions.error_info.use_ring_buffer` to match its target.
-          - error: "`top_queries query timed out; Function timeout is 30s (functions.top_queries.timeout), but the request deadline may be shorter`"
+          - error: "`top_queries query timed out: the Function timeout is 30s (functions.top_queries.timeout)`"
             when: |
               Any Function; the response is HTTP 504 and the message names the Function and its timeout option.
             cause: |
@@ -606,19 +606,16 @@ modules:
               Raise `functions.<name>.timeout`, and for `top-queries` lower `functions.top_queries.time_window_days` or
               `functions.top_queries.limit`. For `error-info`, create the dedicated session from the prerequisites so
               the read stays within its small rollover files instead of the `system_health` history.
-    alerts:
-      - name: mssql_database_log_percent_used
-        metric: mssql.database_log_percent_used
-        info: SQL Server transaction log percent used has been above 90% for the last 15 minutes
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf
-      - name: mssql_sql_agent_job_last_execution_warning
-        metric: mssql.job_last_execution_status
-        info: Enabled SQL Server Agent job succeeded, but at least one step failed in the last completed execution
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf
-      - name: mssql_sql_agent_job_last_execution_failed
-        metric: mssql.job_last_execution_status
-        info: Enabled SQL Server Agent job failed in the last completed execution
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/mssql.conf
+          - error: "`Deadline exceeded.`"
+            when: |
+              Any Function; the response is HTTP 504.
+            cause: |
+              The request's own timeout ended before the Function answered. A request ends at the timeout its caller
+              sets, or after 60 seconds when the caller sets none, even when `functions.<name>.timeout` is longer.
+            fix: |
+              Make the query cheaper: for `top-queries` lower `functions.top_queries.time_window_days` or
+              `functions.top_queries.limit`; for `error-info`, create the dedicated session from the prerequisites.
+              Raising `functions.<name>.timeout` past the request's timeout does not help.
     functions:
       description: |
         Three Functions run diagnostic queries on demand from the dashboard's Live tab. They keep the metrics

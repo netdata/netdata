@@ -16,6 +16,8 @@ import (
 	secretresolver "github.com/netdata/netdata/go/plugins/plugin/agent/secrets/resolver"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"gopkg.in/yaml.v2"
 )
 
@@ -94,6 +96,9 @@ func (cmf *ConfigModuleFactory) Test(ctx context.Context, config confgroup.Confi
 	if err != nil {
 		return err
 	}
+	if err := cmf.checkNamedDependencies(config); err != nil {
+		return err
+	}
 	probe.module.GetBase().Logger = cmf.moduleLogger(config, redactLifecycle)
 	if err := probe.module.Init(ctx); err != nil {
 		if redactLifecycle {
@@ -101,11 +106,17 @@ func (cmf *ConfigModuleFactory) Test(ctx context.Context, config confgroup.Confi
 		}
 		return fmt.Errorf("job output: collector initialization: %w", err)
 	}
-	if err := probe.module.Check(ctx); err != nil {
+	operation := probe.module.Check
+	phase := "check"
+	if testable, ok := probe.module.(dyncfg.Testable); ok {
+		operation = testable.Test
+		phase = "test"
+	}
+	if err := operation(ctx); err != nil {
 		if redactLifecycle {
 			err = redactResolvedLifecycleError(err)
 		}
-		return fmt.Errorf("job output: collector check: %w", err)
+		return fmt.Errorf("job output: collector %s: %w", phase, err)
 	}
 	return nil
 }
@@ -284,9 +295,7 @@ func (cmf *ConfigModuleFactory) moduleLogger(config confgroup.Config, redact boo
 	if !redact {
 		return log
 	}
-	return log.WithMessageSanitizer(func(message string) string {
-		return redactResolvedLifecycleError(errors.New(message)).Error()
-	})
+	return log.WithMessageSanitizer(jobruntime.LifecycleLogMessageSanitizer(redactResolvedLifecycleError))
 }
 
 type constructedConfigModule struct {

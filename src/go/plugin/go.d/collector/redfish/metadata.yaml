@@ -278,463 +278,6 @@ modules:
               Check `collect` covers the area first. If it does, report the vendor, model, and firmware version with a
               sanitized payload from the affected resource so support can be added.
 
-    alerts:
-      - name: redfish_assembly_conditions
-        metric: redfish.assembly.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Assembly Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_assembly_health
-        metric: redfish.assembly.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Assembly Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_assembly_health_rollup
-        metric: redfish.assembly.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Assembly Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_battery_conditions
-        metric: redfish.battery.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Battery Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_battery_health
-        metric: redfish.battery.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Battery Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_battery_health_rollup
-        metric: redfish.battery.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Battery Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_chassis_conditions
-        metric: redfish.chassis.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Chassis Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_chassis_health
-        metric: redfish.chassis.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Chassis Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_chassis_health_rollup
-        metric: redfish.chassis.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Chassis Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_chassis_intrusion_state
-        metric: redfish.chassis.intrusion_state
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Chassis Intrusion State"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_collection_status
-        metric: redfish.collection.status
-        info: "Redfish endpoint ${label:_collect_job} reports a non-healthy state for Redfish Collection Status"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_control_conditions
-        metric: redfish.control.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Control Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_control_health
-        metric: redfish.control.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Control Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_control_health_rollup
-        metric: redfish.control.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Control Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_coolant_connector_conditions
-        metric: redfish.coolant_connector.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Coolant Connector Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_coolant_connector_health
-        metric: redfish.coolant_connector.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Coolant Connector Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_coolant_connector_health_rollup
-        metric: redfish.coolant_connector.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Coolant Connector Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_drive_conditions
-        metric: redfish.drive.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Drive Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_drive_failure_predicted
-        metric: redfish.drive.failure_predicted
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Drive Failure Prediction"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_drive_health
-        metric: redfish.drive.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Drive Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_drive_health_rollup
-        metric: redfish.drive.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Drive Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_drive_status_indicator
-        metric: redfish.drive.status_indicator
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Drive Status Indicator"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_ethernet_interface_conditions
-        metric: redfish.ethernet_interface.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Ethernet Interface Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_ethernet_interface_health
-        metric: redfish.ethernet_interface.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Ethernet Interface Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_ethernet_interface_health_rollup
-        metric: redfish.ethernet_interface.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Ethernet Interface Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_fan_conditions
-        metric: redfish.fan.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Fan Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_fan_health
-        metric: redfish.fan.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Fan Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_fan_health_rollup
-        metric: redfish.fan.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Fan Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_filter_conditions
-        metric: redfish.filter.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Filter Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_filter_health
-        metric: redfish.filter.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Filter Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_filter_health_rollup
-        metric: redfish.filter.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Filter Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_firmware_conditions
-        metric: redfish.firmware.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Firmware Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_firmware_health
-        metric: redfish.firmware.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Firmware Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_firmware_health_rollup
-        metric: redfish.firmware.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Firmware Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_heater_conditions
-        metric: redfish.heater.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Heater Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_heater_health
-        metric: redfish.heater.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Heater Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_heater_health_rollup
-        metric: redfish.heater.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Heater Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_leak_detection_conditions
-        metric: redfish.leak_detection.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Leak Detection Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_leak_detection_health
-        metric: redfish.leak_detection.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Leak Detection Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_leak_detection_health_rollup
-        metric: redfish.leak_detection.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Leak Detection Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_leak_detector_conditions
-        metric: redfish.leak_detector.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Leak Detector Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_leak_detector_detector_state
-        metric: redfish.leak_detector.detector_state
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Leak Detector State"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_leak_detector_health
-        metric: redfish.leak_detector.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Leak Detector Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_leak_detector_health_rollup
-        metric: redfish.leak_detector.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Leak Detector Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_leak_detector_group_conditions
-        metric: redfish.leak_detector_group.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Leak Detector Group Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_leak_detector_group_health
-        metric: redfish.leak_detector_group.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Leak Detector Group Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_leak_detector_group_health_rollup
-        metric: redfish.leak_detector_group.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Leak Detector Group Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_manager_conditions
-        metric: redfish.manager.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Manager Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_manager_health
-        metric: redfish.manager.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Manager Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_manager_health_rollup
-        metric: redfish.manager.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Manager Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_memory_conditions
-        metric: redfish.memory.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Memory Module Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_memory_health
-        metric: redfish.memory.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Memory Module Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_memory_health_rollup
-        metric: redfish.memory.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Memory Module Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_network_adapter_conditions
-        metric: redfish.network_adapter.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Network Adapter Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_network_adapter_health
-        metric: redfish.network_adapter.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Network Adapter Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_network_adapter_health_rollup
-        metric: redfish.network_adapter.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Network Adapter Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_network_device_function_conditions
-        metric: redfish.network_device_function.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Network Device Function Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_network_device_function_health
-        metric: redfish.network_device_function.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Network Device Function Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_network_device_function_health_rollup
-        metric: redfish.network_device_function.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Network Device Function Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_network_interface_conditions
-        metric: redfish.network_interface.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Network Interface Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_network_interface_health
-        metric: redfish.network_interface.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Network Interface Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_network_interface_health_rollup
-        metric: redfish.network_interface.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Network Interface Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_network_port_conditions
-        metric: redfish.network_port.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Network Port Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_network_port_health
-        metric: redfish.network_port.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Network Port Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_network_port_health_rollup
-        metric: redfish.network_port.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Network Port Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_pcie_device_conditions
-        metric: redfish.pcie_device.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for PCIe Device Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_pcie_device_health
-        metric: redfish.pcie_device.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for PCIe Device Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_pcie_device_health_rollup
-        metric: redfish.pcie_device.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for PCIe Device Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_pcie_function_conditions
-        metric: redfish.pcie_function.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for PCIe Function Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_pcie_function_health
-        metric: redfish.pcie_function.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for PCIe Function Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_pcie_function_health_rollup
-        metric: redfish.pcie_function.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for PCIe Function Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_port_conditions
-        metric: redfish.port.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Port Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_port_health
-        metric: redfish.port.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Port Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_port_health_rollup
-        metric: redfish.port.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Port Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_power_subsystem_conditions
-        metric: redfish.power_subsystem.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Power Subsystem Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_power_subsystem_health
-        metric: redfish.power_subsystem.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Power Subsystem Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_power_subsystem_health_rollup
-        metric: redfish.power_subsystem.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Power Subsystem Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_power_supply_conditions
-        metric: redfish.power_supply.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Power Supply Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_power_supply_health
-        metric: redfish.power_supply.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Power Supply Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_power_supply_health_rollup
-        metric: redfish.power_supply.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Power Supply Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_power_supply_line_input_status
-        metric: redfish.power_supply.line_input_status
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Power Supply Line Input Status"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_processor_conditions
-        metric: redfish.processor.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Processor Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_processor_health
-        metric: redfish.processor.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Processor Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_processor_health_rollup
-        metric: redfish.processor.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Processor Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_processor_throttling_state
-        metric: redfish.processor.throttling_state
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Processor Throttling State"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_pump_conditions
-        metric: redfish.pump.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Pump Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_pump_health
-        metric: redfish.pump.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Pump Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_pump_health_rollup
-        metric: redfish.pump.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Pump Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_reading_alarm
-        metric: redfish.reading.alarm
-        info: "Redfish ${label:resource_name} reading ${label:reading_key} reports a non-healthy state for Redfish Reading Source Health State"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_redundancy_conditions
-        metric: redfish.redundancy.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Redundancy Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_redundancy_health
-        metric: redfish.redundancy.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Redundancy Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_redundancy_health_rollup
-        metric: redfish.redundancy.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Redundancy Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_sensor_conditions
-        metric: redfish.sensor.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Sensor Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_sensor_health
-        metric: redfish.sensor.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Sensor Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_sensor_health_rollup
-        metric: redfish.sensor.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Sensor Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_software_conditions
-        metric: redfish.software.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Software Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_software_health
-        metric: redfish.software.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Software Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_software_health_rollup
-        metric: redfish.software.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Software Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_storage_conditions
-        metric: redfish.storage.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Storage Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_storage_health
-        metric: redfish.storage.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Storage Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_storage_health_rollup
-        metric: redfish.storage.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Storage Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_storage_controller_conditions
-        metric: redfish.storage_controller.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Storage Controller Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_storage_controller_health
-        metric: redfish.storage_controller.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Storage Controller Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_storage_controller_health_rollup
-        metric: redfish.storage_controller.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Storage Controller Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_system_conditions
-        metric: redfish.system.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for System Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_system_health
-        metric: redfish.system.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for System Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_system_health_rollup
-        metric: redfish.system.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for System Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_thermal_subsystem_conditions
-        metric: redfish.thermal_subsystem.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Thermal Subsystem Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_thermal_subsystem_health
-        metric: redfish.thermal_subsystem.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Thermal Subsystem Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_thermal_subsystem_health_rollup
-        metric: redfish.thermal_subsystem.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Thermal Subsystem Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_volume_conditions
-        metric: redfish.volume.conditions
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Volume Conditions"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_volume_health
-        metric: redfish.volume.health
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Volume Health"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_volume_health_rollup
-        metric: redfish.volume.health_rollup
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Volume Health Rollup"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
-      - name: redfish_volume_write_cache_state
-        metric: redfish.volume.write_cache_state
-        info: "Redfish ${label:resource_name} reports a non-healthy state for Volume Write Cache State"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/redfish.conf
     functions:
       description: |
         Inspect one configured endpoint's latest sensor readings, hardware health, and BMC-retained events, selected with
@@ -897,7 +440,7 @@ modules:
               - name: "Data availability"
                 type: string
                 unit: ""
-                description: "Whether this component was read in this collection."
+                description: "Whether this component was read in this collection. License required means the BMC refused access because a license is missing."
               - name: "Observed"
                 type: timestamp
                 unit: ""
@@ -1147,13 +690,14 @@ modules:
             Uses the job's existing credentials, TLS and proxy settings. Reading logs requires BMC permissions for the linked services and entries. Queries are read-only apart from creating and deleting their authentication sessions. Event messages may contain sensitive operational information; credentials and session tokens are not returned.
           availability: |
             Available for running jobs without waiting for a successful metric poll. An empty service selector means no supported linked services were advertised. Missing Entries support and inaccessible services return an error; an empty readable log returns an empty table. The view has no histogram, live tail or historical archive, and a multi-page read is not an atomic snapshot.
-          require_cloud: false
+          require_cloud: true
     metrics:
       folding:
         title: Metrics
         enabled: false
       description: |
         Charts appear when the endpoint exposes their source properties. Resource health includes BMC-provided HealthRollup.
+        A collection can succeed when the BMC explicitly requires a license to read an advertised hardware member. The resource and request failure charts count these refusals under `license_required`. Other read failures still affect collection status.
       availability: []
       dynamic_context_prefixes:
         - prefix: redfish.
@@ -1183,6 +727,7 @@ modules:
                 - name: protocol
                 - name: limit
                 - name: internal
+                - name: license_required
             - name: redfish.collection.http_requests
               description: Redfish Collection HTTP Requests
               unit: requests/cycle
@@ -1206,6 +751,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.collection.status
               description: Redfish Collection Status
               unit: state
@@ -1248,6 +794,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.chassis.conditions
               description: Chassis Conditions
               unit: conditions
@@ -1322,6 +869,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.redundancy.conditions
               description: Redundancy Conditions
               unit: conditions
@@ -1402,6 +950,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.sensor.conditions
               description: Sensor Conditions
               unit: conditions
@@ -1456,6 +1005,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.system.memory_bandwidth
               description: System Memory Bandwidth
               unit: percentage
@@ -1563,6 +1113,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.system.conditions
               description: System Conditions
               unit: conditions
@@ -1645,6 +1196,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.processor.bandwidth_utilization
               description: Processor Bandwidth Utilization
               unit: percentage
@@ -1765,6 +1317,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.processor_core.cycle_rate
               description: Processor Core Cycle Rate
               unit: cycles/s
@@ -1796,6 +1349,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.memory.bandwidth_utilization
               description: Memory Module Bandwidth Utilization
               unit: percentage
@@ -1904,6 +1458,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.control.conditions
               description: Control Conditions
               unit: conditions
@@ -2062,6 +1617,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.coolant_connector.conditions
               description: Coolant Connector Conditions
               unit: conditions
@@ -2116,6 +1672,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.fan.conditions
               description: Fan Conditions
               unit: conditions
@@ -2170,6 +1727,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.filter.conditions
               description: Filter Conditions
               unit: conditions
@@ -2224,6 +1782,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.heater.conditions
               description: Heater Conditions
               unit: conditions
@@ -2285,6 +1844,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.leak_detection.conditions
               description: Leak Detection Conditions
               unit: conditions
@@ -2339,6 +1899,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.leak_detector.conditions
               description: Leak Detector Conditions
               unit: conditions
@@ -2404,6 +1965,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.leak_detector_group.conditions
               description: Leak Detector Group Conditions
               unit: conditions
@@ -2458,6 +2020,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.pump.conditions
               description: Pump Conditions
               unit: conditions
@@ -2512,6 +2075,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.thermal_subsystem.conditions
               description: Thermal Subsystem Conditions
               unit: conditions
@@ -2566,6 +2130,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.battery.c_rate
               description: Battery C-rate
               unit: ratio
@@ -2690,6 +2255,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.power_subsystem.capacity
               description: Power Subsystem Capacity
               unit: watts
@@ -2751,6 +2317,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.power_supply.conditions
               description: Power Supply Conditions
               unit: conditions
@@ -2851,6 +2418,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.drive.conditions
               description: Drive Conditions
               unit: conditions
@@ -3042,6 +2610,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.storage.conditions
               description: Storage Conditions
               unit: conditions
@@ -3119,6 +2688,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.storage_controller.cache_health
               description: Storage Controller Cache Health
               unit: state
@@ -3312,6 +2882,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.volume.conditions
               description: Volume Conditions
               unit: conditions
@@ -3432,6 +3003,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.ethernet_interface.conditions
               description: Ethernet Interface Conditions
               unit: conditions
@@ -3501,6 +3073,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.network_adapter.conditions
               description: Network Adapter Conditions
               unit: conditions
@@ -3598,6 +3171,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.network_device_function.conditions
               description: Network Device Function Conditions
               unit: conditions
@@ -3691,6 +3265,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.network_interface.conditions
               description: Network Interface Conditions
               unit: conditions
@@ -3745,6 +3320,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.network_port.conditions
               description: Network Port Conditions
               unit: conditions
@@ -3823,6 +3399,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.pcie_device.conditions
               description: PCIe Device Conditions
               unit: conditions
@@ -3883,6 +3460,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.pcie_function.conditions
               description: PCIe Function Conditions
               unit: conditions
@@ -3937,6 +3515,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.port.conditions
               description: Port Conditions
               unit: conditions
@@ -4128,6 +3707,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.assembly.conditions
               description: Assembly Conditions
               unit: conditions
@@ -4182,6 +3762,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.firmware.conditions
               description: Firmware Conditions
               unit: conditions
@@ -4236,6 +3817,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.manager.clock_offset
               description: Manager Clock Offset
               unit: seconds
@@ -4307,6 +3889,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.software.conditions
               description: Software Conditions
               unit: conditions

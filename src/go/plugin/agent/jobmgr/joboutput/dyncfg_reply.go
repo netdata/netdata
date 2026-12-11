@@ -73,7 +73,7 @@ type jobFailure struct {
 // which the caller returns so the command fails without a state change.
 func preparationFailure(activation activationFailure, busy, deadline, quarantined string) (jobFailure, bool) {
 	switch activation.kind {
-	case activationFailureBusy, activationFailureStaleStore, activationFailureSuperseded:
+	case activationFailureBusy, activationFailureStale, activationFailureSuperseded:
 		return jobFailure{class: failureUnavailable, message: busy}, true
 	case activationFailureDeadline:
 		return jobFailure{class: failureUnavailable, message: deadline}, true
@@ -106,7 +106,7 @@ func testFailure(err error) jobFailure {
 	failure := jobFailure{message: err.Error()}
 	switch classifyActivationError(err).kind {
 	case activationFailureBusy,
-		activationFailureStaleStore,
+		activationFailureStale,
 		activationFailureSuperseded,
 		activationFailureDeadline,
 		activationFailureQuarantined:
@@ -155,9 +155,12 @@ func adoptsFailure(failure *autoDetectionFailure) bool {
 // jobReply is the reply intent of a transaction that changes the job graph.
 // An empty command marks response-free internal work.
 type jobReply struct {
-	command dyncfg.Command
-	status  dyncfg.Status // status of the adopted postimage; empty when the change removes the job
-	failure jobFailure    // why an adopted change ended Failed or removed
+	candidate         *candidateDelta // controller transition committed with this postimage
+	restart           restartObservationTransition
+	retainedCandidate bool // checked stage is handed to the executor after commit
+	command           dyncfg.Command
+	status            dyncfg.Status // status of the adopted postimage; empty when the change removes the job
+	failure           jobFailure    // why an adopted change ended Failed or removed
 }
 
 // internalReply is the reply intent of response-free internal work.
@@ -284,7 +287,7 @@ func (dcjc *DynCfgJobController) rejectKeeping(
 		current,
 		permit,
 		rejectedResult(failure),
-		dcjc.configStatusCleanup(scope.ID, status),
+		dcjc.configRestatementCleanup(scope.ID, status),
 	)
 }
 
@@ -302,6 +305,6 @@ func (dcjc *DynCfgJobController) satisfy(
 		permit,
 		satisfiedResult(status),
 		afterApply,
-		dcjc.configStatusCleanup(scope.ID, status),
+		dcjc.configRestatementCleanup(scope.ID, status),
 	)
 }

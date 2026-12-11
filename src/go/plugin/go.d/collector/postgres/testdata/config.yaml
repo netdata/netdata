@@ -12,8 +12,14 @@ query_time_histogram:
   - 123.123
 max_db_tables: 123
 max_db_indexes: 123
+max_statements: 123
 functions:
   top_queries:
     disabled: yes
     timeout: 123.123
     limit: 123
+  query_plan:
+    disabled: yes
+    plan_all_statements: yes
+    timeout: 123.123
+    history: yes

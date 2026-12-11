@@ -57,67 +57,42 @@ static inline void sqlite3_statistics_copy(struct sqlite3_statistics *gs) {
     gs->sqlite3_queries_failed_locked = __atomic_load_n(&sqlite3_statistics.sqlite3_queries_failed_locked, __ATOMIC_RELAXED);
     gs->sqlite3_rows                  = __atomic_load_n(&sqlite3_statistics.sqlite3_rows, __ATOMIC_RELAXED);
 
-    usec_t timeout = nd_profile.update_every * USEC_PER_SEC + nd_profile.update_every * USEC_PER_SEC / 3;
+    // the budget since our previous run: we run every pulse step
+    usec_t step = (usec_t)pulse_update_every() * USEC_PER_SEC;
+    usec_t timeout = step + step / 3;
     usec_t now = now_monotonic_usec();
     if(!last_run)
         last_run = now;
-    usec_t delta = now - last_run;
-    bool query_sqlite3 = delta < timeout;
+    bool query_sqlite3 = now - last_run < timeout;
 
-    if(query_sqlite3 && now_monotonic_usec() - last_run < timeout)
-        gs->sqlite3_metadata_cache_hit = (uint64_t) sql_metadata_cache_stats(SQLITE_DBSTATUS_CACHE_HIT);
-    else {
-        gs->sqlite3_metadata_cache_hit = UINT64_MAX;
-        query_sqlite3 = false;
-    }
+    // queried in this order; once the time budget is exceeded, this and all
+    // remaining counters are set to UINT64_MAX (unavailable)
+    static const int ops[] = {
+        SQLITE_DBSTATUS_CACHE_HIT,
+        SQLITE_DBSTATUS_CACHE_MISS,
+        SQLITE_DBSTATUS_CACHE_SPILL,
+        SQLITE_DBSTATUS_CACHE_WRITE,
+    };
+    int (*const dbs[])(int) = {
+        sql_metadata_cache_stats,
+        sql_context_cache_stats,
+    };
+    uint64_t *dst[_countof(ops)][_countof(dbs)] = {
+        { &gs->sqlite3_metadata_cache_hit,   &gs->sqlite3_context_cache_hit   },
+        { &gs->sqlite3_metadata_cache_miss,  &gs->sqlite3_context_cache_miss  },
+        { &gs->sqlite3_metadata_cache_spill, &gs->sqlite3_context_cache_spill },
+        { &gs->sqlite3_metadata_cache_write, &gs->sqlite3_context_cache_write },
+    };
 
-    if(query_sqlite3 && now_monotonic_usec() - last_run < timeout)
-        gs->sqlite3_context_cache_hit = (uint64_t) sql_context_cache_stats(SQLITE_DBSTATUS_CACHE_HIT);
-    else {
-        gs->sqlite3_context_cache_hit = UINT64_MAX;
-        query_sqlite3 = false;
-    }
-
-    if(query_sqlite3 && now_monotonic_usec() - last_run < timeout)
-        gs->sqlite3_metadata_cache_miss = (uint64_t) sql_metadata_cache_stats(SQLITE_DBSTATUS_CACHE_MISS);
-    else {
-        gs->sqlite3_metadata_cache_miss = UINT64_MAX;
-        query_sqlite3 = false;
-    }
-
-    if(query_sqlite3 && now_monotonic_usec() - last_run < timeout)
-        gs->sqlite3_context_cache_miss = (uint64_t) sql_context_cache_stats(SQLITE_DBSTATUS_CACHE_MISS);
-    else {
-        gs->sqlite3_context_cache_miss = UINT64_MAX;
-        query_sqlite3 = false;
-    }
-
-    if(query_sqlite3 && now_monotonic_usec() - last_run < timeout)
-        gs->sqlite3_metadata_cache_spill = (uint64_t) sql_metadata_cache_stats(SQLITE_DBSTATUS_CACHE_SPILL);
-    else {
-        gs->sqlite3_metadata_cache_spill = UINT64_MAX;
-        query_sqlite3 = false;
-    }
-
-    if(query_sqlite3 && now_monotonic_usec() - last_run < timeout)
-        gs->sqlite3_context_cache_spill = (uint64_t) sql_context_cache_stats(SQLITE_DBSTATUS_CACHE_SPILL);
-    else {
-        gs->sqlite3_context_cache_spill = UINT64_MAX;
-        query_sqlite3 = false;
-    }
-
-    if(query_sqlite3 && now_monotonic_usec() - last_run < timeout)
-        gs->sqlite3_metadata_cache_write = (uint64_t) sql_metadata_cache_stats(SQLITE_DBSTATUS_CACHE_WRITE);
-    else {
-        gs->sqlite3_metadata_cache_write = UINT64_MAX;
-        query_sqlite3 = false;
-    }
-
-    if(query_sqlite3 && now_monotonic_usec() - last_run < timeout)
-        gs->sqlite3_context_cache_write = (uint64_t) sql_context_cache_stats(SQLITE_DBSTATUS_CACHE_WRITE);
-    else {
-        gs->sqlite3_context_cache_write = UINT64_MAX;
-        query_sqlite3 = false;
+    for(size_t op = 0; op < _countof(ops); op++) {
+        for(size_t db = 0; db < _countof(dbs); db++) {
+            if(query_sqlite3 && now_monotonic_usec() - last_run < timeout)
+                *dst[op][db] = (uint64_t) dbs[db](ops[op]);
+            else {
+                *dst[op][db] = UINT64_MAX;
+                query_sqlite3 = false;
+            }
+        }
     }
 
     last_run = now_monotonic_usec();
@@ -146,7 +121,7 @@ void pulse_sqlite3_do(bool extended) {
                 , "netdata"
                 , "pulse"
                 , 131100
-                , localhost->rrd_update_every
+                , pulse_update_every()
                 , RRDSET_TYPE_LINE
             );
 
@@ -176,7 +151,7 @@ void pulse_sqlite3_do(bool extended) {
                 , "netdata"
                 , "pulse"
                 , 131101
-                , localhost->rrd_update_every
+                , pulse_update_every()
                 , RRDSET_TYPE_LINE
             );
 
@@ -186,7 +161,7 @@ void pulse_sqlite3_do(bool extended) {
             rd_locked = rrddim_add(st_sqlite3_queries_by_status, "locked", NULL, -1, 1, RRD_ALGORITHM_INCREMENTAL);
         }
 
-        rrddim_set_by_pointer(st_sqlite3_queries_by_status, rd_ok,     (collected_number)gs.sqlite3_queries_made);
+        rrddim_set_by_pointer(st_sqlite3_queries_by_status, rd_ok,     (collected_number)gs.sqlite3_queries_ok);
         rrddim_set_by_pointer(st_sqlite3_queries_by_status, rd_failed, (collected_number)gs.sqlite3_queries_failed);
         rrddim_set_by_pointer(st_sqlite3_queries_by_status, rd_busy,   (collected_number)gs.sqlite3_queries_failed_busy);
         rrddim_set_by_pointer(st_sqlite3_queries_by_status, rd_locked, (collected_number)gs.sqlite3_queries_failed_locked);
@@ -212,7 +187,7 @@ void pulse_sqlite3_do(bool extended) {
                 , "netdata"
                 , "pulse"
                 , 131102
-                , localhost->rrd_update_every
+                , pulse_update_every()
                 , RRDSET_TYPE_LINE
             );
 
@@ -243,7 +218,7 @@ void pulse_sqlite3_do(bool extended) {
                 , "netdata"
                 , "pulse"
                 , 131103
-                , localhost->rrd_update_every
+                , pulse_update_every()
                 , RRDSET_TYPE_LINE
             );
 
@@ -287,7 +262,7 @@ void pulse_sqlite3_do(bool extended) {
                 , "netdata"
                 , "pulse"
                 , 131104
-                , localhost->rrd_update_every
+                , pulse_update_every()
                 , RRDSET_TYPE_LINE
             );
 

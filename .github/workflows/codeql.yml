@@ -1,5 +1,5 @@
 ---
-# Run CodeQL to analyze C/C++ and Python code.
+# Run CodeQL to analyze C/C++, Go, Python and Rust code.
 name: CodeQL
 on:
   pull_request:
@@ -44,17 +44,28 @@ jobs:
           fi
       - name: Check for C/C++ changes
         id: cpp
+        env:
+          ALWAYS: ${{ steps.always.outputs.run }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          if [ "${{ steps.always.outputs.run }}" = "false" ]; then
-            if git diff --name-only origin/${{ github.base_ref }} HEAD | grep -Eq '.*\.[ch](xx|\+\+)?' ; then
-              echo "run=true" >> "${GITHUB_OUTPUT}"
-              echo '::notice::C/C++ code has changed, need to run CodeQL.'
-            else
-              echo "run=false" >> "${GITHUB_OUTPUT}"
-            fi
-          else
-            echo "run=true" >> "${GITHUB_OUTPUT}"
+          # Only a successful, empty diff can skip the scan. Keep deletions and both sides of moves.
+          run=true
+          diff=(git diff --quiet --no-renames --ignore-submodules=none "$BASE_SHA...$HEAD_SHA" --)
+          # The default Agent build does not compile private Go eBPF sources. Build inputs still apply everywhere.
+          if [ "$ALWAYS" = false ] && [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] && \
+             "${diff[@]}" \
+              ':(icase)*.[ch]' ':(icase)*.cc' ':(icase)*.hh' ':(icase)*.[ch]pp' ':(icase)*.[ch]xx' ':(icase)*.[ch]++' \
+              '*.inl' '*.ipp' ':(exclude)src/go/plugin/ebpf' && \
+             "${diff[@]}" '*.[ch].in' '*.cmake' '*.cmake.in' CMakeLists.txt '*/CMakeLists.txt' \
+              '.github/codeql/c-cpp-config.yml' '.github/workflows/codeql.yml' .gitmodules \
+              src/aclk/aclk-schemas src/collectors/debugfs.plugin/libsensors/vendored \
+              'src/exporting/prometheus/remote_write/*.proto' netdata-installer.sh \
+              packaging/installer/install-required-packages.sh packaging/installer/functions.sh \
+              packaging/check-for-go-toolchain.sh packaging/installer/netdata-dem-pair.sh; then
+            run=false
           fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - name: Check for python changes
         id: python
         run: |
@@ -72,7 +83,7 @@ jobs:
         id: go
         run: |
           if [ "${{ steps.always.outputs.run }}" = "false" ]; then
-            if git diff --name-only origin/${{ github.base_ref }} HEAD | grep -Eq 'src/go/*\.go' ; then
+            if git diff --name-only origin/${{ github.base_ref }} HEAD | grep -Eq '^src/go/(.*\.go|go\.(mod|sum))$' ; then
               echo "run=true" >> "${GITHUB_OUTPUT}"
               echo '::notice::Go code has changed, need to run CodeQL.'
             else
@@ -85,7 +96,7 @@ jobs:
         id: rust
         run: |
           if [ "${{ steps.always.outputs.run }}" = "false" ]; then
-            if git diff --name-only origin/${{ github.base_ref }} HEAD | grep -Eq 'src/crates/(*.rs|*Cargo.(toml|lock))' ; then
+            if git diff --name-only origin/${{ github.base_ref }} HEAD | grep -Eq '^src/crates/(.*\.rs|(.*/)?Cargo\.(toml|lock))$' ; then
               echo "run=true" >> "${GITHUB_OUTPUT}"
               echo '::notice::Rust code has changed, need to run CodeQL.'
             else
@@ -109,7 +120,7 @@ jobs:
           submodules: recursive
           fetch-depth: 0
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: c-cpp
           config-file: ./.github/codeql/c-cpp-config.yml
@@ -118,7 +129,7 @@ jobs:
       - name: Build netdata
         run: ./netdata-installer.sh --dont-start-it --disable-telemetry --dont-wait --install-prefix /tmp/install --one-time-build
       - name: Run CodeQL
-        uses: github/codeql-action/analyze@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:cpp"
           output: ${{ runner.temp }}/codeql-sarif
@@ -140,7 +151,7 @@ jobs:
             echo "$(basename "$f"): ${before} results, ${after} kept after dropping build/"
           done
       - name: Upload filtered results
-        uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: ${{ runner.temp }}/codeql-sarif
           category: "/language:cpp"
@@ -159,12 +170,12 @@ jobs:
           submodules: recursive
           fetch-depth: 0
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           config-file: ./.github/codeql/python-config.yml
           languages: python
       - name: Run CodeQL
-        uses: github/codeql-action/analyze@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:python"
 
@@ -186,15 +197,15 @@ jobs:
           submodules: recursive
           fetch-depth: 0
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: go
       - name: Autobuild
-        uses: github/codeql-action/autobuild@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           working-directory: ${{ matrix.tree }}
       - name: Run CodeQL
-        uses: github/codeql-action/analyze@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:go"
 
@@ -216,14 +227,14 @@ jobs:
           submodules: recursive
           fetch-depth: 0
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: rust
       - name: Autobuild
-        uses: github/codeql-action/autobuild@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           working-directory: ${{ matrix.tree }}
       - name: Run CodeQL
-        uses: github/codeql-action/analyze@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:rust"

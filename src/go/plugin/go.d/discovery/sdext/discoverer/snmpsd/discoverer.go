@@ -9,11 +9,12 @@ import (
 	"time"
 
 	"github.com/gohugoio/hashstructure"
-	"github.com/gosnmp/gosnmp"
+	"github.com/netdata/gosnmp"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filepersister"
 	"github.com/sourcegraph/conc/pool"
 
 	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/model"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/iprange"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/snmputils"
@@ -40,11 +41,17 @@ func NewDiscoverer(cfg Config) (*Discoverer, error) {
 			slog.String("discoverer", "snmp"),
 		),
 		cfgSource: cfg.Source,
+		statusDir: pluginconfig.VarLibDir(),
+		pipeline:  cfg.PipelineName,
 		started:   make(chan struct{}),
 		cfgHash:   cfgHash,
 		subnets:   subnets,
-		newSnmpClient: func() (gosnmp.Handler, func()) {
-			return gosnmp.NewHandler(), func() {}
+		newSnmpClient: func(cfg gosnmp.Config) (snmputils.Session, func(), error) {
+			client, err := gosnmp.NewClient(cfg)
+			if err != nil {
+				return nil, func() {}, err
+			}
+			return client, func() {}, nil
 		},
 
 		rescanInterval:          defaultRescanInterval,
@@ -82,12 +89,14 @@ type (
 		model.Base
 
 		cfgSource string // pipeline configuration source
+		statusDir string // directory of the status file; no file when empty
+		pipeline  string // pipeline name
 		started   chan struct{}
 		cfgHash   uint64
 
 		subnets []subnet
 
-		newSnmpClient func() (gosnmp.Handler, func())
+		newSnmpClient func(gosnmp.Config) (snmputils.Session, func(), error)
 
 		parallelScansPerNetwork int
 		rescanInterval          time.Duration
@@ -119,7 +128,7 @@ func (d *Discoverer) Discover(ctx context.Context, in chan<- []model.TargetGroup
 	d.discoverNetworks(ctx, in)
 
 	if d.rescanInterval <= 0 {
-		filepersister.Save(statusFileName(), d.status)
+		filepersister.Save(d.statusFile(), d.status)
 		return
 	}
 
@@ -155,7 +164,7 @@ func (d *Discoverer) discoverNetworks(ctx context.Context, in chan<- []model.Tar
 
 		if d.status.updated.Swap(false) || d.status.ConfigHash != d.cfgHash {
 			d.status.ConfigHash = d.cfgHash
-			filepersister.Save(statusFileName(), d.status)
+			filepersister.Save(d.statusFile(), d.status)
 		}
 	}()
 
@@ -175,13 +184,7 @@ func (d *Discoverer) discoverNetwork(ctx context.Context, in chan<- []model.Targ
 	}
 	p := pool.New().WithMaxGoroutines(d.parallelScansPerNetwork)
 
-	client, cleanup := d.newSnmpClient()
-	defer cleanup()
-
-	client.SetTimeout(d.timeout)
-	client.SetRetries(0)
-	setCredential(client, sub.credential)
-	d.Debugf("SNMP client info for '%s': %s", sub.str, snmputils.SnmpClientConnInfo(client))
+	d.Debugf("SNMP client info for '%s': %s", sub.str, snmputils.SnmpClientConnInfo(d.probeConfig("", sub.credential)))
 
 	for ip := range sub.ips.Iterate() {
 		ipAddr := ip.String()
@@ -230,7 +233,7 @@ func (d *Discoverer) probeIPAddress(ctx context.Context, sub subnet, ip string, 
 		return
 	}
 
-	si, err := d.getSnmpSysInfo(sub, ip)
+	si, err := d.getSnmpSysInfo(ctx, sub, ip)
 	if err != nil {
 		if dev == nil {
 			// First-time discovery failure - log at debug level as this is expected for many IPs
@@ -252,22 +255,34 @@ func (d *Discoverer) probeIPAddress(ctx context.Context, sub subnet, ip string, 
 	tgg.addTarget(tg)
 }
 
-func (d *Discoverer) getSnmpSysInfo(sub subnet, ip string) (*snmputils.SysInfo, error) {
-	client, cleanup := d.newSnmpClient()
+func (d *Discoverer) getSnmpSysInfo(ctx context.Context, sub subnet, ip string) (*snmputils.SysInfo, error) {
+	cfg := d.probeConfig(ip, sub.credential)
+	client, cleanup, err := d.newSnmpClient(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create SNMP client: %v", err)
+	}
 	defer cleanup()
 
-	client.SetTarget(ip)
-	client.SetTimeout(d.timeout)
-	client.SetRetries(0)
-	setCredential(client, sub.credential)
-
-	if err := client.Connect(); err != nil {
+	if err := client.Connect(ctx); err != nil {
 		return nil, fmt.Errorf("failed to connect: %v", err)
 	}
 
 	defer func() { _ = client.Close() }()
 
-	return snmputils.GetSysInfo(client)
+	return snmputils.GetSysInfo(ctx, client, cfg.Version, gosnmp.MaxOids)
+}
+
+// probeConfig is the client configuration of one probe: the standard port,
+// no retries, the discovery timeout, the subnet's credential and the library's
+// default max OIDs.
+func (d *Discoverer) probeConfig(target string, cred CredentialConfig) gosnmp.Config {
+	cfg := gosnmp.Config{
+		Target:  target,
+		Port:    161,
+		Timeout: d.timeout,
+	}
+	setCredential(&cfg, cred)
+	return cfg
 }
 
 func send(ctx context.Context, in chan<- []model.TargetGroup, tgg model.TargetGroup) {

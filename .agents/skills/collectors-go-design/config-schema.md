@@ -80,7 +80,7 @@ Voice, for every channel:
   use one vocabulary. The `Tab / Subgroup` form exists because a tab can only group whole top-level properties, so a
   doc group that refines a nested concern (query timing, tag filters) cannot be its own tab. Call `collecttest.AssertConfigSchemaMatchesMetadata` from the collector's tests: a tabbed
   collector whose options or descriptions you change MUST opt in (a mechanical fleet sweep is not such a change); a
-  schema without tabs cannot opt in until the helper handles the flat layout. Derive groups from the collector's own
+  form without tabs MAY opt in (section 8). Derive groups from the collector's own
   keys; do not copy a neighbour's tab list.
 - Objects (sections) MUST carry `title` and `description` like any field: the section header is the first thing the
   operator reads. Optional advanced sections MAY set `"ui:collapsible": true`.
@@ -94,8 +94,9 @@ Voice, for every channel:
 
 ## 4. Types, Widgets, Constraints
 
-- Keep the declared type equal to the Go field's accepted values. Optional objects and arrays are
-  `["object", "null"]` / `["array", "null"]` (a YAML key with no value decodes to nil). Scalars stay single-typed.
+- Keep the declared type aligned with the collector's serialized configuration and accepted form input. Optional
+  objects and arrays are `["object", "null"]` / `["array", "null"]` (a YAML key with no value decodes to nil).
+  Scalars stay single-typed.
 - Enums: 2 to 5 values render as `"ui:widget": "radio"` with `"ui:options": {"inline": true}`; longer lists stay a
   select. Display labels come from `ui:options.enumNames` (the JSON Schema `enumNames` keyword is ignored). Avoid `0`,
   `false`, and `""` as enum values. An enum with a default SHOULD be a `confopt.Enum`, so an empty or omitted value
@@ -103,8 +104,10 @@ Voice, for every channel:
   field out of `required`.
 - Multi-line text (queries, request bodies, templates) uses `"ui:widget": "textarea"`, with `"ui:options": {"rows": N}`
   when 2 rows are too few.
-- Durations are strings in Netdata duration syntax (`30s`, `5m`); give a placeholder. Numbers carry `minimum`
-  (and `maximum` where the collector clamps); the UI enforces them live and blocks the save.
+- Use `confopt.LongDuration` for duration fields declared as strings in Netdata duration syntax (`30s`, `5m`).
+  It emits a string for DynCfg GET and still accepts legacy numeric seconds. Test the serialized job against the
+  registered form schema to verify that existing jobs can be edited and saved.
+- Numbers carry `minimum` (and `maximum` where the collector clamps). The UI enforces them live and blocks the save.
 - `default` in the schema MUST equal the collector's constructor default; the form materializes every default into the
   submitted job. An option whose omission drives runtime precedence ("unset means inherit") MUST NOT carry a `default`.
 - `required` lists only what the collector rejects when absent. A required property with a `default` is fine: the
@@ -259,8 +262,13 @@ a wrong schema; they never restate a file, and a failure is fixed in the schema,
 The file also asserts that its glob list covers every `config_schema*.json` under `src/go/plugin` except the ibm.d
 generated schemas and `framework/charttpl`, so a new schema outside the list fails the build.
 
-Per-collector tests: opt into `AssertConfigSchemaMatchesMetadata`; test `validate()` by mutating a valid `Config`.
-Do not write tests that restate the schema (`operator-surface.md`, section 5).
+Per-collector tests (the metadata alignment opt-in is in sections 3 and 8): test `validate()` by mutating a valid
+`Config`. Do not write tests that restate the schema (`operator-surface.md`, section 5). The section 4 default rule is a drift
+check under that section, with the constructor as the independent source: decode the embedded schema's `default`
+values into a `Config` and compare it with `New().Config` (`ioping`'s `TestConfigSchemaDefaultsMatchConstructor`).
+When `New()` leaves `update_every` or `autodetection_retry` unset, expect the module `Defaults` or else
+`collectorapi.UpdateEvery`/`AutoDetectionRetry`: `confgroup.Config.ApplyDefaults` writes them into every job before
+decoding (`upsd`'s test).
 
 ## 10. Review Checklist
 

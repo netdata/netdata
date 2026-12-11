@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gosnmp/gosnmp"
+	"github.com/netdata/gosnmp"
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -80,10 +80,11 @@ func New(store *ddsnmp.DeviceStore) *Collector {
 	c := &Collector{
 		Config: defaultConfig(),
 		normal: &normalDiagnostics{},
+		now:    time.Now,
 
 		charts:               &collectorapi.Charts{},
-		seenScalarMetrics:    make(map[string]bool),
-		seenTableMetrics:     make(map[string]bool),
+		seenScalarMetrics:    make(map[string]*metricChartState),
+		tableMetricCharts:    make(map[string]*metricChartState),
 		seenProfiles:         make(map[string]bool),
 		deviceStore:          store,
 		deviceLifecycleStore: store,
@@ -91,12 +92,13 @@ func New(store *ddsnmp.DeviceStore) *Collector {
 		ifaceCache: newIfaceCache(),
 		licensing:  newLicensingIntegration(),
 
-		newPinger:     pinger.New,
-		newSnmpClient: gosnmp.NewHandler,
+		newPinger: pinger.New,
 		newDdSnmpColl: func(cfg ddsnmpcollector.Config) ddCollector {
 			return ddsnmpcollector.New(cfg)
 		},
 	}
+
+	c.newSnmpClient = func(cfg gosnmp.Config) (snmputils.Session, error) { return newSNMPSession(cfg, c.Logger) }
 
 	c.funcRouter = newFuncRouter(c.ifaceCache)
 	c.licensing.registerFunction(c.funcRouter)
@@ -116,9 +118,10 @@ type (
 		configuredVnode *vnodes.VirtualNode
 
 		charts                   *collectorapi.Charts
-		seenScalarMetrics        map[string]bool
-		seenTableMetrics         map[string]bool
+		seenScalarMetrics        map[string]*metricChartState
+		tableMetricCharts        map[string]*metricChartState
 		seenProfiles             map[string]bool
+		staleCharts              map[string]struct{} // charts of the state replaced by the last rebuild
 		deviceStore              *ddsnmp.DeviceStore
 		deviceLifecycleStore     deviceLifecycleStore
 		deviceWriter             *ddsnmp.DeviceWriter
@@ -139,24 +142,37 @@ type (
 		pingClient pinger.Client
 		newPinger  func(pinger.Config, *logger.Logger) (pinger.Client, error)
 
-		snmpClient    gosnmp.Handler
-		newSnmpClient func() gosnmp.Handler
+		// snmpSession is the connection the collector owns; snmpClient is the
+		// request path to it, wrapped while a normal-diagnostics attempt records.
+		snmpSession   snmputils.Session
+		snmpClient    snmputils.Client
+		newSnmpClient func(gosnmp.Config) (snmputils.Session, error)
 
 		ddSnmpColl    ddCollector
 		newDdSnmpColl func(ddsnmpcollector.Config) ddCollector
 
-		sysInfo              *snmputils.SysInfo
-		snmpProfiles         []*ddsnmp.Profile
-		initialized          bool
-		deviceMetadataSynced bool
+		sysInfo                       *snmputils.SysInfo
+		snmpProfiles                  []*ddsnmp.Profile
+		initialized                   bool
+		devicePublished               bool // the current device state has been published
+		publishedProfileInputRevision uint64
+		now                           func() time.Time
+		nextSysInfoCheck              time.Time
+		rebuildPending                bool
 
 		adjMaxRepetitions uint32
 
 		disableBulkWalk bool
 	}
 	ddCollector interface {
-		Collect() ([]*ddsnmp.ProfileMetrics, error)
-		CollectDeviceMetadata() (map[string]ddsnmp.MetaTag, error)
+		Collect(ctx context.Context) ([]*ddsnmp.ProfileMetrics, error)
+		CollectDeviceMetadata(ctx context.Context) (map[string]ddsnmp.MetaTag, error)
+		PreparedDeviceMetadata() map[string]ddsnmp.MetaTag
+		ProfileInputRevision() uint64
+	}
+	metricChartState struct {
+		chart      *collectorapi.Chart
+		dimensions map[string]bool
 	}
 )
 
@@ -178,11 +194,21 @@ func (c *Collector) Init(context.Context) (err error) {
 	}()
 
 	if err := c.validateConfig(); err != nil {
-		return lifecycleFailureError(fmt.Errorf("config validation failed: %v", err), err, "configuration", "invalid_configuration")
+		return lifecycleFailureError(
+			fmt.Errorf("config validation failed: %v", err),
+			err,
+			"configuration",
+			"invalid_configuration",
+		)
 	}
 
-	if _, err := c.initSNMPClient(); err != nil {
-		return lifecycleFailureError(fmt.Errorf("failed to initialize SNMP client: %v", err), err, "client", "invalid_configuration")
+	if _, err := c.configuredSNMPClient(); err != nil {
+		return lifecycleFailureError(
+			fmt.Errorf("failed to initialize SNMP client: %v", err),
+			err,
+			"client",
+			"invalid_configuration",
+		)
 	}
 
 	if c.PingOnly || c.Ping.Enabled {
@@ -201,7 +227,9 @@ func (c *Collector) Check(ctx context.Context) (err error) {
 	defer func() { c.finishNormalAttempt(err, nil) }()
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = snmputils.WithFailureDetail(fmt.Errorf("SNMP check interrupted"), snmputils.Failure{Reason: "panic"})
+			err = snmputils.WithFailureDetail(fmt.Errorf("SNMP check interrupted"), snmputils.Failure{
+				Reason: "panic",
+			})
 			c.recordDeviceLifecycle(
 				ddsnmp.DeviceLifecyclePhaseCheck,
 				ddsnmp.DeviceLifecycleOutcomeFailed,
@@ -211,16 +239,21 @@ func (c *Collector) Check(ctx context.Context) (err error) {
 		c.completeDeviceLifecycle(ddsnmp.DeviceLifecyclePhaseCheck, err)
 	}()
 
-	if c.snmpClient == nil {
-		snmpClient, err := c.initAndConnectSNMPClient()
+	if c.snmpSession == nil {
+		session, err := c.initAndConnectSNMPClient(ctx)
 		if err != nil {
-			return lifecycleFailureError(fmt.Errorf("failed to init and connect SNMP client: %v", err), err, "connect", "")
+			return lifecycleFailureError(
+				fmt.Errorf("failed to init and connect SNMP client: %v", err),
+				err,
+				"connect",
+				"",
+			)
 		}
-		c.snmpClient = snmpClient
+		c.snmpSession, c.snmpClient = session, session
 		c.wrapNormalClient()
 	}
 
-	if err := c.ensureDeviceProfile(); err != nil {
+	if err := c.ensureDeviceProfile(ctx); err != nil {
 		return err
 	}
 
@@ -245,7 +278,15 @@ func (c *Collector) Collect(ctx context.Context) map[string]int64 {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			c.recordDeviceLifecycle(ddsnmp.DeviceLifecyclePhaseCollect, ddsnmp.DeviceLifecycleOutcomeFailed)
-			c.finishNormalAttempt(snmputils.WithFailureDetail(fmt.Errorf("SNMP collection interrupted"), snmputils.Failure{Reason: "panic"}), nil)
+			c.finishNormalAttempt(
+				snmputils.WithFailureDetail(
+					fmt.Errorf("SNMP collection interrupted"),
+					snmputils.Failure{
+						Reason: "panic",
+					},
+				),
+				nil,
+			)
 			panic(recovered)
 		}
 	}()
@@ -273,8 +314,8 @@ func (c *Collector) Cleanup(ctx context.Context) {
 			c.deviceStore.Unregister(ownerKey)
 		}
 	}
-	if c.snmpClient != nil {
-		_ = c.snmpClient.Close()
+	if c.snmpSession != nil {
+		_ = c.snmpSession.Close()
 	}
 }
 

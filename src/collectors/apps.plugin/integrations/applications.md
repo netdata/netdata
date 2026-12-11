@@ -39,7 +39,10 @@ This integration doesn't support auto-detection.
 
 #### Limits
 
-The default configuration for this integration does not impose any limits on data collection.
+- **Idle process groups disappear after 1 hour:** the charts of a process group with no processes for `retire-targets-after` seconds (default 3600) are removed. Groups defined in `apps_groups.conf` are never removed and do not count against the limit.
+- **At most 500 process groups:** up to `max-targets` (default 500) process groups get their own charts. Beyond that, new ones are aggregated into `app.other_*`, and an info message is logged once.
+- Both are set in `netdata.conf`, for example `[plugin:apps]` `command options = retire-targets-after 7200 max-targets 1000` (seconds, and targets per family).
+
 
 #### Performance Impact
 
@@ -73,7 +76,12 @@ There are no configuration examples.
 
 ## Alerts
 
-There are no alerts configured by default for this integration.
+
+The following alerts are available:
+
+| Alert name  | On metric | Description |
+|:------------|:----------|:------------|
+| [ apps_group_file_descriptors_utilization ](https://github.com/netdata/netdata/blob/master/src/health/health.d/file_descriptors.conf) | app.fds_open_limit | Open files percentage against the processes limits, among all PIDs in application group |
 
 
 

@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package group
+
+import (
+	"context"
+	"errors"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
+)
+
+type collectorMetrics struct {
+	role          metrix.StateSetInstrument
+	epoch         metrix.SnapshotGauge
+	members       map[status.Membership]metrix.SnapshotGauge
+	activeMembers metrix.SnapshotGauge
+	units         unitMetrics
+}
+
+type unitMetrics struct {
+	ownedHere       metrix.SnapshotGauge
+	ownedElsewhere  metrix.SnapshotGauge
+	noOwner         metrix.SnapshotGauge
+	singleCandidate metrix.SnapshotGauge
+	sharedNode      metrix.SnapshotGauge
+}
+
+func newCollectorMetrics(m metrix.SnapshotMeter) collectorMetrics {
+	states := make([]string, 0, len(status.Roles))
+	for _, role := range status.Roles {
+		states = append(states, string(role))
+	}
+	members := make(map[status.Membership]metrix.SnapshotGauge, len(status.Memberships))
+	for _, ms := range status.Memberships {
+		members[ms] = m.Gauge("members_" + string(ms))
+	}
+	return collectorMetrics{
+		role: m.StateSet(
+			"role_state",
+			metrix.WithStateSetStates(states...),
+			metrix.WithStateSetMode(metrix.ModeEnum),
+		),
+		epoch:         m.Gauge("takeover_epoch"),
+		members:       members,
+		activeMembers: m.Gauge("active_members"),
+		units: unitMetrics{
+			ownedHere:       m.Gauge("units_owned_here"),
+			ownedElsewhere:  m.Gauge("units_owned_elsewhere"),
+			noOwner:         m.Gauge("units_no_owner"),
+			singleCandidate: m.Gauge("units_single_candidate"),
+			sharedNode:      m.Gauge("units_shared_node"),
+		},
+	}
+}
+
+// Collect reports the local member's role and takeover epoch, and the group's members, active members and units as
+// the local member sees them, as the running runtime holds them.
+func (c *Collector) Collect(context.Context) error {
+	local, ok := c.localState()
+	if !ok {
+		return errors.New("group runtime is not running")
+	}
+	c.metrics.role.Enable(string(local.role))
+	c.metrics.epoch.Observe(float64(local.epoch))
+	for ms, g := range c.metrics.members {
+		g.Observe(float64(local.members[ms]))
+	}
+	c.metrics.activeMembers.Observe(float64(local.activeMembers))
+	u := c.metrics.units
+	u.ownedHere.Observe(float64(local.units.ownedHere))
+	u.ownedElsewhere.Observe(float64(local.units.ownedElsewhere))
+	u.noOwner.Observe(float64(local.units.noOwner))
+	u.singleCandidate.Observe(float64(local.units.singleCandidate))
+	u.sharedNode.Observe(float64(local.units.sharedNode))
+	return nil
+}

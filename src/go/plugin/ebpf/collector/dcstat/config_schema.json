@@ -1,0 +1,23 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Dcstat collector configuration.",
+    "type": "object",
+    "properties": {
+      "update_every": {
+        "title": "Update every",
+        "description": "Time in seconds between samples of host directory-cache activity. The default is 10 seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "collect_pids": {
+        "title": "Collect per-process activity",
+        "description": "Publish best-effort per-process directory cache activity for the apps and cgroups collectors. By default only host metrics are collected.",
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "uiSchema": {}
+}

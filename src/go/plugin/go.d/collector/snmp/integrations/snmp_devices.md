@@ -28,7 +28,7 @@ This collector discovers and monitors any SNMP-enabled network device.
 - **Custom profiles supported**: Users can extend or override stock profiles to add new devices, modify charts, or collect additional OIDs.
 - **Automatic vendor/model detection**: Devices are matched to the right profile using selectors such as `sysObjectID` and `sysDescr`.
 - **ICMP ping**: Optional round-trip latency monitoring alongside SNMP, with a `ping_only` mode available.
-- **SNMP v1, v2c, and v3 support**: Fully implemented via the [gosnmp](https://github.com/gosnmp/gosnmp) library.
+- **SNMP v1, v2c, and v3 support**: Fully implemented via the [gosnmp](https://github.com/netdata/gosnmp) library.
 - **Shared device-level licensing metrics for supported profiles**: When a profile exposes license telemetry, Netdata emits compact per-device licensing charts for earliest expiry, license-state counts (`healthy`, `informational`, `degraded`, `broken`, `ignored`), and highest usage pressure. Supported profile coverage includes Check Point licensing state and per-blade expiry, Fortinet FortiGate contract/service/account expirations, Cisco traditional licensing end-date/remaining-time/state/usage telemetry, Cisco Smart Licensing authorization, certificate, evaluation, and state telemetry, Sophos Firewall subscription state and per-license expiry telemetry, Blue Coat ProxySG application/feature/component expiry, expire-type, and state telemetry, and basic MikroTik RouterOS upgrade-entitlement telemetry. For MikroTik, epoch-like placeholder `mtxrLicUpgrUntil` values are ignored instead of treated as real expired licenses.
 - **Interactive licensing drill-down**: The `snmp:licenses` function follows the existing SNMP function pattern and shows normalized licensing rows for the selected SNMP job/device using cached collector data.
 
@@ -102,6 +102,12 @@ A **profile** defines:
 2. Picks the best matching vendor/model profile(s)
 3. Collects exactly the metrics those profiles define
 
+Jobs collecting SNMP metrics check standard system information once per minute. When the name, description,
+contact, location or `sysObjectID` changes, the job identifies the device again: it reselects profiles and
+rebuilds device-specific collection state. The vnode GUID and history stay the same, and configured hostname
+and label overrides keep precedence. A device swapped for hardware reporting the same five values is not
+detected until the job restarts. `ping_only` jobs retain their setup-only SNMP probe.
+
 
 This collector is supported on all platforms.
 
@@ -130,9 +136,6 @@ sudo ./edit-config go.d/sd/snmp.conf
 ```
 
 
-#### Limits
-
-The default configuration for this integration does not impose any limits on data collection.
 
 #### Performance Impact
 
@@ -197,7 +200,7 @@ The following options can be defined globally: update_every, autodetection_retry
 |  | options.port | Target port. | 161 | no |
 |  | options.retries | Retries to attempt. | 1 | no |
 |  | options.timeout | SNMP request/response timeout. | 5 | no |
-|  | options.max_repetitions | Controls how many SNMP variables to retrieve in a single GETBULK request. | 25 | no |
+|  | options.max_repetitions | Controls how many SNMP variables to retrieve in a single GETBULK request (at most 2147483647, the SNMP limit). | 25 | no |
 |  | options.max_request_size | Maximum number of OIDs allowed in a single GET request. | 60 | no |
 | **Ping** | ping_only | Collect only ICMP round-trip metrics and skip periodic SNMP polling. Implies ping is enabled regardless of the `ping.enabled` setting. A minimal SNMP sysInfo probe still runs at setup for naming/labels/metadata. | no | no |
 |  | ping.enabled | Enable ICMP round-trip measurements alongside SNMP profile metrics. This option does not enable profile-less operation; use `ping_only` for that. When disabled, no ping metrics are collected. | yes | no |
@@ -495,13 +498,13 @@ The following alerts are available:
 | [ snmp_license_state_warning ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp.conf) | snmp.license.state | One or more monitored licenses on this device are degraded, in grace, or otherwise in warning state. |
 | [ snmp_license_state_critical ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp.conf) | snmp.license.state | One or more monitored licenses on this device are expired, invalid, unauthorized, or otherwise in critical state. |
 | [ snmp_license_usage_high ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp.conf) | snmp.license.usage_percent | The most constrained monitored license pool on this device is nearing exhaustion. |
-| [ snmp_bgp_peer_down ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peers.availability | BGP peer is administratively enabled but remains out of Established |
-| [ snmp_bgp_peer_family_down ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peer_families.availability | BGP peer-family is administratively enabled but remains out of Established |
-| [ snmp_bgp_peer_transitions_anomaly ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peers.established_transitions | ML anomaly detection on per-peer established transition activity |
-| [ snmp_bgp_peer_family_transitions_anomaly ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peer_families.established_transitions | ML anomaly detection on per-peer-family established transition activity |
-| [ snmp_bgp_peer_updates_anomaly ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peers.update_traffic | ML anomaly detection on per-peer BGP UPDATE traffic |
-| [ snmp_bgp_peer_family_updates_anomaly ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peer_families.update_traffic | ML anomaly detection on per-peer-family BGP UPDATE traffic |
-| [ snmp_bgp_peer_family_prefixes_accepted_anomaly ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peer_families.route_counts.current | ML anomaly detection on accepted-prefix gauges where the vendor MIB exposes them |
+| [ snmp_bgp_peer_down ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peers.availability | SNMP BGP peer ${label:neighbor} (AS${label:remote_as}) is administratively enabled but has remained out of Established for the full 2-minute evaluation window |
+| [ snmp_bgp_peer_family_down ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peer_families.availability | SNMP BGP peer ${label:neighbor} (AS${label:remote_as}) for ${label:address_family}/${label:subsequent_address_family} has remained out of Established for the full 2-minute evaluation window |
+| [ snmp_bgp_peer_transitions_anomaly ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peers.established_transitions | Rolling ML anomaly rate for established-transition counts on SNMP BGP peer ${label:neighbor} (AS${label:remote_as}); sustained anomalies usually indicate flaps or unstable reachability |
+| [ snmp_bgp_peer_family_transitions_anomaly ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peer_families.established_transitions | Rolling ML anomaly rate for established-transition counts on SNMP BGP peer ${label:neighbor} (AS${label:remote_as}) for ${label:address_family}/${label:subsequent_address_family}; sustained anomalies usually indicate flaps or unstable reachability |
+| [ snmp_bgp_peer_updates_anomaly ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peers.update_traffic | Rolling ML anomaly rate for BGP UPDATE traffic on SNMP BGP peer ${label:neighbor} (AS${label:remote_as}); sustained anomalies usually indicate route churn or unstable adjacencies |
+| [ snmp_bgp_peer_family_updates_anomaly ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peer_families.update_traffic | Rolling ML anomaly rate for BGP UPDATE traffic on SNMP BGP peer ${label:neighbor} (AS${label:remote_as}) for ${label:address_family}/${label:subsequent_address_family}; sustained anomalies usually indicate route churn or unstable adjacencies |
+| [ snmp_bgp_peer_family_prefixes_accepted_anomaly ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_bgp.conf) | snmp.bgp.peer_families.route_counts.current | Rolling ML anomaly rate for accepted prefix counts on SNMP BGP peer ${label:neighbor} (AS${label:remote_as}) for ${label:address_family}/${label:subsequent_address_family}; sustained anomalies usually mean unexpected route loss or route growth after policy |
 
 
 
@@ -512,6 +515,8 @@ Metrics grouped by *scope*.
 The scope defines the instance that the metric belongs to. An instance is uniquely identified by a set of labels.
 
 Metrics and charts are **defined by the matched SNMP profile(s)** at runtime. They differ by vendor/model/OS and may include, for example, interface counters, optics, CPU/memory, temperature, VLANs, and more. Use the **Metrics** tab on the device’s dashboard to see exactly what is collected for that device.
+
+Stock profiles that identify interfaces by IF-MIB `ifName` also attach the interface alias (IF-MIB `ifAlias`, the description an administrator assigns to a port) as the `if_alias` label, so you can filter and group interfaces by it. An interface without an alias shows `[none]`. The alias is read when the chart is created, so a change on the device appears after the collector restarts.
 
 Supported licensing profiles also emit a small set of shared **device-level licensing contexts**:
 
@@ -553,6 +558,7 @@ If `ping.enabled` is true, ICMP latency/packet-loss charts are also provided (or
 - `snmp.bgp.devices.peer_counts` for device-level peer/session counts
 - `snmp.bgp.devices.peer_states` for device-level peer-state summaries where the source MIB exposes canonical peer rows
 - Rich peer diagnostics live in the Live function `snmp:bgp-peers`, not in charted time-series
+- Process-scoped rows retain the BGP process and routing instance. AS, BGP version and description remain blank when their association cannot be proved.
 
 **BGP capability notes**
 
@@ -621,7 +627,7 @@ Data is sourced from the IF-MIB (RFC 2863) interface counters and is cached from
 | Name | `Snmp:interfaces` |
 | Require Cloud | no |
 | Performance | Uses cached SNMP data only, no additional SNMP requests are triggered:<br/>• Responses are instantaneous from memory cache<br/>• Large devices with many interfaces may return many rows |
-| Security | Exposes interface names, operational status, and traffic counters only:<br/>• No packet payloads or authentication credentials are exposed<br/>• No device configuration details are exposed |
+| Security | Exposes interface names, aliases, operational status, and traffic counters only:<br/>• Aliases are free text set by device administrators and may describe sites, circuits, or connected equipment<br/>• No packet payloads or authentication credentials are exposed<br/>• No other device configuration is exposed |
 | Availability | Available when:<br/>• The collector has completed at least one data collection cycle<br/>• Interface data is cached from the last successful SNMP collection<br/>• Returns HTTP 503 if cache is not ready yet |
 
 #### Prerequisites
@@ -641,6 +647,7 @@ Network interface metrics from cached SNMP data, including traffic rates, packet
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
 | Interface | string |  |  | Network interface name or identifier (e.g., eth0, GigabitEthernet1/0/1, Vlan100) |
+| Alias | string |  |  | Interface alias (IF-MIB ifAlias), the description an administrator assigns to a port (e.g., "Uplink to core switch"). Empty when the device reports no alias. A change on the device appears within about an hour, when the collector re-reads the interface table. |
 | Type | string |  |  | IANA-assigned interface type from IF-MIB (e.g., ethernetCsmacd, ieee80211, softwareLoopback) |
 | Type Group | string |  |  | Custom categorization mapping IANA interface types into practical groups: Ethernet (physical Ethernet interfaces), Aggregation (LAG/port-channels, bonds), Virtual (VLANs, loopbacks), or Other (all remaining types) |
 | Admin Status | string |  |  | Administrative state configured on the interface: up (enabled for use), down (administratively disabled), or testing (currently in test mode). Different from operational status. |
@@ -699,10 +706,11 @@ Current BGP peer and peer-family details from cached normalized SNMP data. Each 
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
 | Scope | string |  |  | Whether the row represents a peer or a peer-family. |
+| Process ID | string |  |  | BGP process identifier when exposed by the source MIB; blank when unavailable. |
 | Routing Instance | string |  |  | Routing-instance / VRF identifier when exposed by the source MIB. |
 | Neighbor | string |  |  | Remote peer address. |
 | Local Address | string |  |  | Local address used for the BGP session when exposed by the source MIB. |
-| Remote AS | string |  |  | Remote Autonomous System number. |
+| Remote AS | string |  |  | Remote Autonomous System number when its association with the peer is known. |
 | Peer Description | string |  |  | Peer description or label when exposed by the source MIB. |
 | Family | string |  |  | Address-family / SAFI scope for peer-family rows. |
 | Admin Status | string |  |  | Whether the peer is administratively enabled. |

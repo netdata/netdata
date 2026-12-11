@@ -18,7 +18,7 @@ func TestReceiverBindStartDeliverClose(t *testing.T) {
 	listen := ListenConfig{Endpoints: []Endpoint{{Protocol: "udp", Address: "127.0.0.1", Port: 0}}}
 
 	recv := New(NewPolicy(PolicyConfig{
-		Listen:      listen,
+		Listen:      testListenPlan(t, listen),
 		Versions:    []string{"v2c"},
 		Communities: []string{"public"},
 	}), nil)
@@ -58,13 +58,13 @@ func TestReceiverBindStartDeliverClose(t *testing.T) {
 
 func TestListenerReadLoopCountsUnexpectedReadErrors(t *testing.T) {
 	reported := make(chan Endpoint, 1)
-	l, _, err := newListener(ListenConfig{
+	l, _, err := newListener(testListenPlan(t, ListenConfig{
 		Endpoints: []Endpoint{{
 			Protocol: "udp4",
 			Address:  "127.0.0.1",
 			Port:     0,
 		}},
-	}, func(event Event) {
+	}), func(event Event) {
 		if event.Type == EventListenerReadFailed && event.Err != nil {
 			select {
 			case reported <- event.Endpoint:
@@ -90,13 +90,13 @@ func TestListenerReadLoopCountsUnexpectedReadErrors(t *testing.T) {
 
 func TestListenerReadLoopDoesNotReportReadErrorDuringClose(t *testing.T) {
 	var reported atomic.Bool
-	l, _, err := newListener(ListenConfig{
+	l, _, err := newListener(testListenPlan(t, ListenConfig{
 		Endpoints: []Endpoint{{
 			Protocol: "udp4",
 			Address:  "127.0.0.1",
 			Port:     0,
 		}},
-	}, func(event Event) {
+	}), func(event Event) {
 		if event.Type == EventListenerReadFailed {
 			reported.Store(true)
 		}
@@ -118,14 +118,14 @@ func TestNewListenerAppliesReceiveBuffer(t *testing.T) {
 		return nil
 	}
 
-	l, bindEvents, err := newListenerWithReadBuffer(ListenConfig{
+	l, bindEvents, err := newListenerWithReadBuffer(testListenPlan(t, ListenConfig{
 		Endpoints: []Endpoint{{
 			Protocol: "udp4",
 			Address:  "127.0.0.1",
 			Port:     0,
 		}},
 		ReceiveBuffer: 123456,
-	}, nil, setReadBuffer)
+	}), nil, setReadBuffer)
 	require.NoError(t, err)
 	t.Cleanup(l.close)
 
@@ -140,13 +140,13 @@ func TestNewListenerSkipsReceiveBufferWhenZero(t *testing.T) {
 		return nil
 	}
 
-	l, bindEvents, err := newListenerWithReadBuffer(ListenConfig{
+	l, bindEvents, err := newListenerWithReadBuffer(testListenPlan(t, ListenConfig{
 		Endpoints: []Endpoint{{
 			Protocol: "udp4",
 			Address:  "127.0.0.1",
 			Port:     0,
 		}},
-	}, nil, setReadBuffer)
+	}), nil, setReadBuffer)
 	require.NoError(t, err)
 	t.Cleanup(l.close)
 
@@ -159,10 +159,10 @@ func TestNewListenerReturnsDefaultReceiveBufferFailure(t *testing.T) {
 		return errors.New("boom")
 	}
 
-	l, bindEvents, err := newListenerWithReadBuffer(ListenConfig{
+	l, bindEvents, err := newListenerWithReadBuffer(testListenPlan(t, ListenConfig{
 		Endpoints:     []Endpoint{{Protocol: "udp4", Address: "127.0.0.1", Port: 0}},
 		ReceiveBuffer: DefaultReceiveBuffer,
-	}, nil, setReadBuffer)
+	}), nil, setReadBuffer)
 	require.NoError(t, err)
 	t.Cleanup(l.close)
 	require.Len(t, l.endpoints, 1)
@@ -178,17 +178,29 @@ func TestNewListenerFailsWhenReceiveBufferCannotBeSet(t *testing.T) {
 		return errors.New("boom")
 	}
 
-	l, bindEvents, err := newListenerWithReadBuffer(ListenConfig{
+	l, bindEvents, err := newListenerWithReadBuffer(testListenPlan(t, ListenConfig{
 		Endpoints: []Endpoint{{
 			Protocol: "udp4",
 			Address:  "127.0.0.1",
 			Port:     0,
 		}},
 		ReceiveBuffer: 123456,
-	}, nil, setReadBuffer)
+	}), nil, setReadBuffer)
 	require.Error(t, err)
 	assert.Nil(t, l)
 	assert.Empty(t, bindEvents)
 	assert.Contains(t, err.Error(), "set receive buffer")
 	assert.Contains(t, err.Error(), "boom")
+}
+
+// The socket tests use an ephemeral port to let the kernel choose a free port.
+func testListenPlan(t *testing.T, cfg ListenConfig) ListenPlan {
+	t.Helper()
+	plan := ListenPlan{receiveBuffer: cfg.ReceiveBuffer}
+	for _, endpoint := range cfg.Endpoints {
+		resolved, err := resolveListenEndpoint(endpoint)
+		require.NoError(t, err)
+		plan.endpoints = append(plan.endpoints, resolved)
+	}
+	return plan
 }

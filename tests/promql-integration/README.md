@@ -571,7 +571,6 @@ command pipe, filter inherited `NETDATA_*` settings, and retire only their verif
 | Runner | Exercised path |
 |---|---|
 | `storage.py --binary BUILD/netdata` | Five-tier storage, native provider/API/dispatcher and controlled delivery |
-| `storage.py --binary BUILD/netdata --rtc-peers` | The same checks plus actual loopback WebRTC peers |
 | `live.py --binary BUILD/netdata` | Ordinary HTTP server over real collected DBengine data |
 | `performance.py --binary BUILD/netdata` | Fixed warm HTTP/DBengine latency, two-client completion and Linux process memory |
 | `backing.py` | Native backing I/O with sparse offsets above 2 GiB |
@@ -595,8 +594,7 @@ adds no reader state or history buffers. Normal executable text grows by 2,220 b
 unchanged. Correct lookup may scan more journals than the incorrect early exit. This is a missing-data fix,
 not a throughput claim; the separate checksum-reuse experiment is not included.
 
-Both storage codecs run by default; `--codecs array` or `--codecs gorilla` selects one. Actual peer qualification
-also requires the pinned libdatachannel build. Each runner requires its exact closed case roster, rejects duplicate
+Both storage codecs run by default; `--codecs array` or `--codecs gorilla` selects one. Each runner requires its exact closed case roster, rejects duplicate
 or missing cases and nonzero errors, and binds the source cohort and executable. Fixture timeouts enable no product
 query cap.
 
@@ -906,8 +904,7 @@ The cold-read process also exercises the live contexts bridge, alias/origin shar
 discovery bounds, original metadata pointer reuse through field replacement, archived label loading/cache reuse,
 form parsing, native handlers and ordinary API dispatch. Output checks cover bounded plain/gzip backing, refused
 backing, native send windows and immediate pooled-client release. Controlled MQTT/ACLK sources cover short writes,
-packet ceilings, acknowledgement/discard ownership and errors; WebRTC frame checks cover UTF-8, negotiated sizes
-and stopped/send-failure cases. Operation checks cover socket retirement, copied IDs, descriptor reuse, deadline
+packet ceilings, acknowledgement/discard ownership and errors. Operation checks cover socket retirement, copied IDs, descriptor reuse, deadline
 precedence, watcher retirement and shutdown.
 
 ### Stored page formats for baseline qualification
@@ -941,16 +938,6 @@ A read failure exits nonzero.
 The format describes a page's encoding. Bucket counts, flags and eligibility
 require a separate qualification.
 
-## Actual loopback WebRTC peers
-
-With `--rtc-peers`, the fixture creates one SDK client and uses Netdata's real answerer and channel worker.
-Both peers bind loopback with no external ICE server. Six cases check connection, live gauge, full HTTP form POST,
-a 1,000,000-point range, remote close during sending and shutdown.
-
-The receiver compares the 17,000,087-byte range body using fixed windows, validates consecutive frame headers
-and UTF-8, and pauses a callback to observe native SDK buffering. Frames must stay below the negotiated 2,049-byte
-size. Close/shutdown require retired owners, zero active operations and released query allocations.
-
 ## DBengine read allocation handles
 
 The C adapter stores the Rust allocation handle directly in each DBengine read lease. This removes one C
@@ -967,7 +954,7 @@ are unchanged. These checks establish behavior and removal of redundant ownershi
 ## Actual HTTP server
 
 `live.py` starts an isolated foreground Agent with a kernel-selected loopback HTTP port, private configuration,
-claim state, caches and logs. Unrelated collection, streaming, ML, health and RTC activity is disabled. Two real
+claim state, caches and logs. Unrelated collection, streaming, ML and health activity is disabled. Two real
 hosts are seeded with gauge and incremental dimensions through Netdata's fixed-clock collection path.
 Description charts also collect gauge samples, and both hosts undergo retention processing before readiness.
 Without samples, the contexts worker can mark these fixture charts deleted before the metadata checks run.
@@ -1038,7 +1025,7 @@ duplicate, invalid or unbalanced record fails the measurement.
   Use observer-off runs for latency and the on/off calibration to quantify that overhead.
 - The peak phases are request setup (0), preparation (1), evaluation or enumeration (2),
   output (3) and retirement or delivery (4). This HTTP fixture covers the ordinary server.
-  ACLK and WebRTC have their own post-dispatch transport charges.
+  ACLK has its own post-dispatch transport charges.
 
 For a separate input-identity run, set `PROMQL_QUALIFICATION_PLAN=1`. It also enables
 the footprint receipt. The private trace records the matched selector sites, label
@@ -1064,7 +1051,7 @@ Native page-prefix decoding is excluded; these diagnostics do not measure total 
 The library's separate conformance corpus establishes same-input expression behavior. These fixtures qualify
 the retained-data bridge and the stated API/delivery paths. They do not prove original scrape timing recovery,
 general collector behavior, a live Cloud connection, distributed Cloud execution or an alert-rule engine.
-Controlled ACLK/MQTT cases must be reported separately from actual HTTP and loopback peer checks.
+Controlled ACLK/MQTT cases must be reported separately from actual HTTP checks.
 
 The active-distribution cohort retains 672 storage records and expands live HTTP/readiness checks to 82.
 Four added expressions per codec derive `1`/`+Inf` bucket labels from the already collected gauges and project

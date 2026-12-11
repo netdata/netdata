@@ -38,6 +38,10 @@ typedef struct cgroup_snapshot_entry {
     bool dir_identity_available;
     dev_t dir_dev;
     ino_t dir_ino;
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+    uint64_t scope_id;      // full kernfs ID, using the unified hierarchy only
+    STRING *scope_chart_name;
+#endif
 } CGROUP_SNAPSHOT_ENTRY;
 
 typedef struct cgroup_snapshot_store CGROUP_SNAPSHOT_STORE;

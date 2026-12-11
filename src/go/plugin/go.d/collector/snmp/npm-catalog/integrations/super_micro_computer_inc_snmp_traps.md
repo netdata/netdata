@@ -158,8 +158,7 @@ Netdata decodes **331 trap definitions** from Super Micro Computer Inc across **
 
 ### Coverage by MIB
 
-<details>
-<summary>61 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>61 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

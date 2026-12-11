@@ -8,17 +8,35 @@ struct rrdeng_global_stats global_stats = { 0 };
 
 unsigned rrdeng_pages_per_extent = DEFAULT_PAGES_PER_EXTENT;
 
-#if WORKER_UTILIZATION_MAX_JOB_TYPES < (RRDENG_OPCODE_MAX + 2)
-#error Please increase WORKER_UTILIZATION_MAX_JOB_TYPES to at least (RRDENG_MAX_OPCODE + 2)
-#endif
+// worker job names of the event loop: the opcode, and the completion callback of the
+// opcodes that dispatch work to the libuv pool (after_work_standard_callback);
+// retired opcode ids have no entry
+static const struct {
+    const char *name;
+    const char *cb_name;
+} rrdeng_opcode_names[RRDENG_OPCODE_MAX] = {
+    [RRDENG_OPCODE_NOOP]                = { "noop",              NULL },
+    [RRDENG_OPCODE_QUERY]               = { "query",             "query cb" },
+    [RRDENG_OPCODE_EXTENT_WRITE]        = { "extent write",      "extent write cb" },
+    [RRDENG_OPCODE_EXTENT_READ]         = { "extent read",       "extent read cb" },
+    [RRDENG_OPCODE_DATABASE_ROTATE]     = { "db rotate",         "db rotate cb" },
+    [RRDENG_OPCODE_JOURNAL_INDEX]       = { "journal index",     "journal index cb" },
+    [RRDENG_OPCODE_FLUSH_MAIN]          = { "flush init",        "flush init cb" },
+    [RRDENG_OPCODE_CTX_SHUTDOWN]        = { "ctx shutdown",      "ctx shutdown cb" },
+    [RRDENG_OPCODE_CTX_FLUSH_DIRTY]     = { "ctx flush dirty",   "ctx flush dirty cb" },
+    [RRDENG_OPCODE_CTX_FLUSH_HOT_DIRTY] = { "ctx flush all",     "ctx flush all cb" },
+    [RRDENG_OPCODE_CTX_QUIESCE]         = { "ctx quiesce",       NULL },
+    [RRDENG_OPCODE_CTX_POPULATE_MRG]    = { "ctx populate mrg",  "ctx populate mrg cb" },
+    [RRDENG_OPCODE_SHUTDOWN_EVLOOP]     = { "dbengine shutdown", NULL },
+    [RRDENG_OPCODE_MRG_LOAD]            = { "mrg tier load",     "mrg tier load cb" },
+    [RRDENG_OPCODE_CLEANUP]             = { "cleanup",           "cleanup cb" },
+};
 
 struct rrdeng_cmd {
     struct rrdengine_instance *ctx;
     enum rrdeng_opcode opcode;
     void *data;
     struct completion *completion;
-    enum storage_priority priority;
-    dequeue_callback_t dequeue_cb;
     RRDENG_READ_LEASE allocation;
 
     struct {
@@ -42,12 +60,10 @@ struct rrdeng_main {
     uv_timer_t timer;
     uv_timer_t retention_timer;
     pid_t tid;
-    bool shutdown;
+    bool shutdown;                      // draining the pool work before the event loop exits
+    bool drained;                       // the event loop exited with no pool work left
 
     size_t flushes_running;
-    size_t evict_main_running;
-    size_t evict_open_running;
-    size_t evict_extent_running;
     size_t cleanup_running;
 
     // pool threads that may wait for an EXTENT_WRITE - owned by the event loop thread
@@ -76,6 +92,10 @@ struct rrdeng_main {
             size_t dispatched;
             size_t executing;
         } atomics;
+
+        // event loop thread only: counted from dispatch until the after-work callback has run
+        size_t outstanding;
+        size_t outstanding_by_opcode[RRDENG_OPCODE_MAX];
     } work_cmd;
 
     struct {
@@ -97,7 +117,6 @@ struct rrdeng_main {
         .timer = {},
         .retention_timer = {},
         .flushes_running = 0,
-        .evict_main_running = 0,
         .cleanup_running = 0,
         .extent_waiters = {
                 .running = 0,
@@ -149,7 +168,8 @@ void rrdeng_async_wakeup()
 
 static void sanity_check(void)
 {
-    BUILD_BUG_ON(WORKER_UTILIZATION_MAX_JOB_TYPES < (RRDENG_OPCODE_MAX + 2));
+    // the highest worker job id the event loop registers
+    BUILD_BUG_ON(RRDENG_RETENTION_TIMER_CB >= WORKER_UTILIZATION_MAX_JOB_TYPES);
 
     /* Magic numbers must fit in the super-blocks */
     BUILD_BUG_ON(sizeof(RRDENG_DF_MAGIC) - 1 > RRDENG_MAGIC_SZ);
@@ -226,7 +246,7 @@ static inline void check_and_schedule_db_rotation(struct rrdengine_instance *ctx
     if (__atomic_load_n(&ctx->atomic.needs_indexing, __ATOMIC_RELAXED)) {
         if (ctx->datafiles.pending_index == false) {
             ctx->datafiles.pending_index = true;
-            rrdeng_enq_cmd(ctx, RRDENG_OPCODE_JOURNAL_INDEX, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+            rrdeng_enq_cmd(ctx, RRDENG_OPCODE_JOURNAL_INDEX, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
         }
     }
 
@@ -237,7 +257,7 @@ static inline void check_and_schedule_db_rotation(struct rrdengine_instance *ctx
 
     if(rrdeng_ctx_tier_cap_exceeded(ctx)) {
         ctx->datafiles.pending_rotate = true;
-        rrdeng_enq_cmd(ctx, RRDENG_OPCODE_DATABASE_ROTATE, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+        rrdeng_enq_cmd(ctx, RRDENG_OPCODE_DATABASE_ROTATE, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
     }
 }
 
@@ -290,13 +310,17 @@ static void work_standard_worker(uv_work_t *req) {
 
 static void after_work_standard_callback(uv_work_t* req, int status) {
     struct rrdeng_work *work_request = req->data;
+    enum rrdeng_opcode opcode = work_request->opcode;
 
-    worker_is_busy(RRDENG_OPCODE_MAX + work_request->opcode);
+    worker_is_busy(RRDENG_OPCODE_MAX + opcode);
 
     if(work_request->after_work_cb)
         work_request->after_work_cb(work_request->ctx, work_request->data, work_request->completion, req, status);
 
     work_done(work_request);
+
+    rrdeng_main.work_cmd.outstanding--;
+    rrdeng_main.work_cmd.outstanding_by_opcode[opcode]--;
 
     worker_is_idle();
 }
@@ -307,6 +331,7 @@ static bool work_dispatch_allocated(struct rrdengine_instance *ctx, void *data, 
     struct rrdeng_work *work_request = NULL;
 
     internal_fatal(rrdeng_main.tid != gettid_cached(), "work_dispatch() can only be run from the event loop thread");
+    internal_fatal(!rrdeng_opcode_names[opcode].cb_name, "DBENGINE: opcode %d dispatches work but its callback has no worker job name", (int)opcode);
 
     if(allocation && !rrdeng_read_lease_resize(allocation, aral_actual_element_size(rrdeng_main.work_cmd.ar))) {
         if(failure) *failure = RRDENG_READ_ACCOUNTING;
@@ -326,15 +351,18 @@ static bool work_dispatch_allocated(struct rrdengine_instance *ctx, void *data, 
         *allocation = (RRDENG_READ_LEASE){0};
     }
 
-    if(uv_queue_work(&rrdeng_main.loop, &work_request->req, work_standard_worker, after_work_standard_callback)) {
-        if(failure) *failure = RRDENG_READ_IO;
-        else internal_fatal(true, "DBENGINE: cannot queue work");
+    int ret = uv_queue_work(&rrdeng_main.loop, &work_request->req, work_standard_worker, after_work_standard_callback);
+    if(ret) {
+        if(!failure)
+            fatal("DBENGINE: cannot queue work for opcode %d: %s", (int)opcode, uv_strerror(ret));
+        *failure = RRDENG_READ_IO;
         work_done(work_request);
         return false;
     }
 
     __atomic_add_fetch(&rrdeng_main.work_cmd.atomics.dispatched, 1, __ATOMIC_RELAXED);
-
+    rrdeng_main.work_cmd.outstanding++;
+    rrdeng_main.work_cmd.outstanding_by_opcode[opcode]++;
     return true;
 }
 
@@ -546,34 +574,10 @@ static inline STORAGE_PRIORITY rrdeng_enq_cmd_map_opcode_to_priority(enum rrdeng
     return priority;
 }
 
-ALWAYS_INLINE void rrdeng_enqueue_epdl_cmd(struct rrdeng_cmd *cmd) {
-    epdl_cmd_queued(cmd->data, cmd);
-}
-
-ALWAYS_INLINE void rrdeng_dequeue_epdl_cmd(struct rrdeng_cmd *cmd) {
-    epdl_cmd_dequeued(cmd->data);
-}
-
-ALWAYS_INLINE void rrdeng_req_cmd(requeue_callback_t get_cmd_cb, void *data, STORAGE_PRIORITY priority) {
-    spinlock_lock(&rrdeng_main.cmd_queue.unsafe.spinlock);
-
-    struct rrdeng_cmd *cmd = get_cmd_cb(data);
-    if(cmd) {
-        priority = rrdeng_enq_cmd_map_opcode_to_priority(cmd->opcode, priority);
-
-        if (cmd->priority > priority) {
-            DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(rrdeng_main.cmd_queue.unsafe.waiting_items_by_priority[cmd->priority], cmd, queue.prev, queue.next);
-            DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(rrdeng_main.cmd_queue.unsafe.waiting_items_by_priority[priority], cmd, queue.prev, queue.next);
-            cmd->priority = priority;
-        }
-    }
-
-    spinlock_unlock(&rrdeng_main.cmd_queue.unsafe.spinlock);
-}
-
 bool rrdeng_enq_cmd_allocated(struct rrdengine_instance *ctx, enum rrdeng_opcode opcode, void *data,
-               struct completion *completion, enum storage_priority priority, enqueue_callback_t enqueue_cb,
-               dequeue_callback_t dequeue_cb, RRDENG_READ_LEASE *allocation) {
+                              struct completion *completion, enum storage_priority priority, RRDENG_READ_LEASE *allocation) {
+    internal_fatal(opcode >= RRDENG_OPCODE_MAX || !rrdeng_opcode_names[opcode].name,
+                   "DBENGINE: opcode %d has no worker job name", (int)opcode);
 
     priority = rrdeng_enq_cmd_map_opcode_to_priority(opcode, priority);
 
@@ -585,8 +589,6 @@ bool rrdeng_enq_cmd_allocated(struct rrdengine_instance *ctx, enum rrdeng_opcode
     cmd->opcode = opcode;
     cmd->data = data;
     cmd->completion = completion;
-    cmd->priority = priority;
-    cmd->dequeue_cb = dequeue_cb;
     if(allocation) {
         cmd->allocation = *allocation;
         *allocation = (RRDENG_READ_LEASE){0};
@@ -595,8 +597,6 @@ bool rrdeng_enq_cmd_allocated(struct rrdengine_instance *ctx, enum rrdeng_opcode
     spinlock_lock(&rrdeng_main.cmd_queue.unsafe.spinlock);
     DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(rrdeng_main.cmd_queue.unsafe.waiting_items_by_priority[priority], cmd, queue.prev, queue.next);
     rrdeng_main.cmd_queue.unsafe.waiting++;
-    if(enqueue_cb)
-        enqueue_cb(cmd);
     spinlock_unlock(&rrdeng_main.cmd_queue.unsafe.spinlock);
 
     rrdeng_async_wakeup();
@@ -604,9 +604,8 @@ bool rrdeng_enq_cmd_allocated(struct rrdengine_instance *ctx, enum rrdeng_opcode
 }
 
 ALWAYS_INLINE void rrdeng_enq_cmd(struct rrdengine_instance *ctx, enum rrdeng_opcode opcode, void *data,
-               struct completion *completion, enum storage_priority priority, enqueue_callback_t enqueue_cb,
-               dequeue_callback_t dequeue_cb) {
-    rrdeng_enq_cmd_allocated(ctx, opcode, data, completion, priority, enqueue_cb, dequeue_cb, NULL);
+               struct completion *completion, enum storage_priority priority) {
+    rrdeng_enq_cmd_allocated(ctx, opcode, data, completion, priority, NULL);
 }
 
 static inline bool rrdeng_cmd_has_waiting_opcodes_in_lower_priorities(STORAGE_PRIORITY priority, STORAGE_PRIORITY max_priority) {
@@ -620,7 +619,6 @@ static inline bool rrdeng_cmd_has_waiting_opcodes_in_lower_priorities(STORAGE_PR
 #define opcode_empty (struct rrdeng_cmd) {      \
     .ctx = NULL,                                \
     .opcode = RRDENG_OPCODE_NOOP,               \
-    .priority = STORAGE_PRIORITY_BEST_EFFORT,   \
     .completion = NULL,                         \
     .data = NULL,                               \
 }
@@ -663,11 +661,6 @@ static inline struct rrdeng_cmd rrdeng_deq_cmd(bool from_worker) {
             rrdeng_main.cmd_queue.unsafe.waiting--;
             break;
         }
-    }
-
-    if(cmd && cmd->dequeue_cb) {
-        cmd->dequeue_cb(cmd);
-        cmd->dequeue_cb = NULL;
     }
 
     spinlock_unlock(&rrdeng_main.cmd_queue.unsafe.spinlock);
@@ -1108,24 +1101,6 @@ datafile_extent_build(struct rrdengine_instance *ctx, struct page_descr_with_dat
 }
 
 
-static void after_weights_worker(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t* uv_work_req __maybe_unused, int status __maybe_unused)
-{
-    ;
-}
-
-static void *weights_worker(
-    struct rrdengine_instance *ctx __maybe_unused,
-    void *data,
-    struct completion *completion,
-    uv_work_t *req __maybe_unused)
-{
-    worker_is_busy(UV_EVENT_WEIGHTS_CALCULATION);
-    query_weights_worker_thread(data);
-    completion_mark_complete(completion);
-    worker_is_idle();
-    return NULL;
-}
-
 static void after_extent_write(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t* uv_work_req __maybe_unused, int status __maybe_unused)
 {
     check_and_schedule_db_rotation(ctx);
@@ -1401,9 +1376,6 @@ static time_t find_uuid_first_time(
                 size_t found_index = live_entry - uuid_list;
                 journal_search_start = found_index + 1; // Next search starts after this match
 
-                if (journal_search_start >= journal_metric_count)
-                    break;
-
                 uuid_original_entry->pages_found += live_entry->entries;
                 uuid_original_entry->df_matched++;
 
@@ -1478,7 +1450,7 @@ release_journal:
 
         PGC_PAGE *page = pgc_page_get_and_acquire(
                 open_cache, (Word_t)ctx,
-                (Word_t)uuid_first_t_entry->metric, 0,
+                mrg_metric_id(main_mrg, uuid_first_t_entry->metric), 0,
                 PGC_SEARCH_FIRST);
 
         if (page) {
@@ -1806,6 +1778,9 @@ void datafile_delete(
     size_t journal_v2_bytes = journalfile_v2_data_size_get(journal_file);
     if (journalfile_v2_data_available(journal_file))
         expected_journal_files |= JOURNALFILE_DELETED_V2;
+    else
+        // a journal v2 rejected at startup and not rebuilt: unmapped, but still charged
+        journal_v2_bytes = __atomic_load_n(&datafile->rejected_v2_size, __ATOMIC_RELAXED);
     deleted_bytes = 0;
 
     // This will delete journalfile_v2 and journalfile_v1 (returns bitmask of JOURNALFILE_DELETED_V1/V2)
@@ -1895,7 +1870,7 @@ static void *flush_all_hot_and_dirty_pages_of_section_tp_worker(struct rrdengine
     pgc_flush_all_hot_and_dirty_pages(main_cache, (Word_t)ctx);
 
     for(size_t i = 0; i < pgc_max_flushers() ; i++)
-        rrdeng_enq_cmd(NULL, RRDENG_OPCODE_FLUSH_MAIN, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+        rrdeng_enq_cmd(NULL, RRDENG_OPCODE_FLUSH_MAIN, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
 
     return data;
 }
@@ -1909,7 +1884,7 @@ static void *flush_dirty_pages_of_section_tp_worker(struct rrdengine_instance *c
     pgc_flush_dirty_pages(main_cache, (Word_t)ctx);
 
     for(size_t i = 0; i < pgc_max_flushers() ; i++)
-        rrdeng_enq_cmd(NULL, RRDENG_OPCODE_FLUSH_MAIN, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+        rrdeng_enq_cmd(NULL, RRDENG_OPCODE_FLUSH_MAIN, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
 
     return data;
 }
@@ -1954,6 +1929,48 @@ static void *tier_mrg_load(
 static void after_populate_mrg(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t* req __maybe_unused, int status __maybe_unused) {
     if (completion)
         completion_mark_complete(completion);
+}
+
+// Rebuilds, from their journal v1, the journals v2 rejected while populating the
+// MRG, except those whose v1 was already replayed in this run (see
+// journalfile_v2_reject()). Runs before the tier is ready, so queries do not see
+// them meanwhile.
+static void populate_mrg_rebuild_rejected_journals(struct rrdengine_instance *ctx) {
+    // acquired, so that a rotation cannot delete them meanwhile
+    struct rrdengine_datafile **rejected = NULL;
+    size_t count = 0, size = 0;
+
+    netdata_rwlock_rdlock(&ctx->datafiles.rwlock);
+    for (struct rrdengine_datafile *df = get_next_datafile(NULL, ctx, true); df; df = get_next_datafile(df, ctx, true)) {
+        if (!__atomic_load_n(&df->rejected_v2_size, __ATOMIC_RELAXED) || df->populate_mrg.v1_replayed ||
+            !datafile_acquire(df, DATAFILE_ACQUIRE_INDEXING))
+            continue;
+
+        if (count == size) {
+            size = size ? size * 2 : 4;
+            rejected = reallocz(rejected, size * sizeof(*rejected));
+        }
+        rejected[count++] = df;
+    }
+    netdata_rwlock_rdunlock(&ctx->datafiles.rwlock);
+
+    if (!count)
+        return;
+
+    // the journal indexer of this tier migrates the same open cache section
+    bool expected = false;
+    while (!__atomic_compare_exchange_n(&ctx->atomic.migration_to_v2_running, &expected, true, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        expected = false;
+        sleep_usec(10 * USEC_PER_MS);
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        journalfile_v2_rebuild_from_v1(ctx, rejected[i]->journalfile);
+        datafile_release(rejected[i], DATAFILE_ACQUIRE_INDEXING);
+    }
+
+    __atomic_store_n(&ctx->atomic.migration_to_v2_running, false, __ATOMIC_RELEASE);
+    freez(rejected);
 }
 
 static void *populate_mrg_tp_worker(
@@ -2026,7 +2043,7 @@ static void *populate_mrg_tp_worker(
         local_mlt->total = &total;
         local_mlt->populated_datafiles = &populated_datafiles;
         __atomic_add_fetch(local_mlt->total, 1, __ATOMIC_RELAXED);
-        rrdeng_enq_cmd(ctx, RRDENG_OPCODE_MRG_LOAD, local_mlt, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+        rrdeng_enq_cmd(ctx, RRDENG_OPCODE_MRG_LOAD, local_mlt, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
         {
             nd_log_limit_static_thread_var(erl, 10, 0);
             size_t completed = __atomic_load_n(&populated_datafiles, __ATOMIC_RELAXED);
@@ -2049,6 +2066,8 @@ static void *populate_mrg_tp_worker(
             sleep_usec(10 * USEC_PER_MS);
         }
     } while (pending > 0);
+
+    populate_mrg_rebuild_rejected_journals(ctx);
 
     {
         size_t exact = 0, estimated = 0;
@@ -2104,39 +2123,6 @@ static void *cache_flush_tp_worker(struct rrdengine_instance *ctx __maybe_unused
     return data;
 }
 
-static void *cache_evict_main_tp_worker(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t *req __maybe_unused) {
-    if (!main_cache)
-        return data;
-
-    worker_is_busy(UV_EVENT_DBENGINE_EVICT_MAIN_CACHE);
-    while (pgc_evict_pages(main_cache, 0, 0))
-        yield_the_processor();
-
-    return data;
-}
-
-static void *cache_evict_open_tp_worker(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t *req __maybe_unused) {
-    if (!open_cache)
-        return data;
-
-    worker_is_busy(UV_EVENT_DBENGINE_EVICT_OPEN_CACHE);
-    while (pgc_evict_pages(open_cache, 0, 0))
-        yield_the_processor();
-
-    return data;
-}
-
-static void *cache_evict_extent_tp_worker(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t *req __maybe_unused) {
-    if (!extent_cache)
-        return data;
-
-    worker_is_busy(UV_EVENT_DBENGINE_EVICT_EXTENT_CACHE);
-    while (pgc_evict_pages(extent_cache, 0, 0))
-        yield_the_processor();
-
-    return data;
-}
-
 static void *query_prep_tp_worker(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t *req __maybe_unused) {
     PDC *pdc = data;
     rrdeng_prep_query(pdc, true);
@@ -2164,11 +2150,10 @@ void finalize_rrd_files(struct rrdengine_instance *ctx)
 #if defined(OS_WINDOWS)
 uint64_t last_async_callback;
 
-void async_cb(uv_async_t *handle)
+void async_cb(uv_async_t *handle __maybe_unused)
 {
     last_async_callback = uv_hrtime();
 
-    netdata_log_debug(D_RRDENGINE, "%s called, active=%d.", __func__, uv_is_active((uv_handle_t *)handle));
 }
 
 static void async_closed_cb(uv_handle_t *handle)
@@ -2183,7 +2168,6 @@ static void async_closed_cb(uv_handle_t *handle)
 #else
 void async_cb(uv_async_t *handle __maybe_unused)
 {
-    netdata_log_debug(D_RRDENGINE, "%s called, active=%d.", __func__, uv_is_active((uv_handle_t *)handle));
 }
 #endif
 
@@ -2197,7 +2181,7 @@ static void *extent_read_tp_worker(struct rrdengine_instance *ctx __maybe_unused
 
 NOT_INLINE_HOT void epdl_populate_pages_asynchronously(struct rrdengine_instance *ctx, EPDL *epdl, STORAGE_PRIORITY priority) {
     if(!rrdeng_enq_cmd_allocated(ctx, RRDENG_OPCODE_EXTENT_READ, epdl, NULL, priority,
-                   rrdeng_enqueue_epdl_cmd, rrdeng_dequeue_epdl_cmd, epdl_dispatch_allocation(epdl)))
+                   epdl_dispatch_allocation(epdl)))
         epdl_dispatch_failed(epdl, RRDENG_READ_ACCOUNTING);
 }
 
@@ -2230,7 +2214,10 @@ static struct rrdengine_datafile *release_and_aquire_next_datafile_for_indexing(
         datafile = get_first_ctx_datafile(ctx, true);
 
     while (datafile && datafile->fileno != ctx_last_fileno_get(ctx) && datafile->fileno != ctx_last_flush_fileno_get(ctx)) {
-        if(journalfile_v2_data_available(datafile->journalfile)) {
+        // a rejected journal v2 has no hot pages to index, unless the startup rebuild
+        // replayed its v1 and published nothing
+        if(journalfile_v2_data_available(datafile->journalfile) ||
+           (__atomic_load_n(&datafile->rejected_v2_size, __ATOMIC_RELAXED) && !datafile->rebuild_unpublished)) {
             datafile = get_next_datafile(datafile, NULL, true);
             continue;
         }
@@ -2299,6 +2286,12 @@ static void *journal_v2_indexing_tp_worker(struct rrdengine_instance *ctx, void 
             (void *)datafile->journalfile,
             false);
 
+        // the new journal v2 replaced a rejected one the startup rebuild could not remove
+        if (journalfile_v2_data_available(datafile->journalfile)) {
+            ctx_current_disk_space_decrease(ctx, __atomic_exchange_n(&datafile->rejected_v2_size, 0, __ATOMIC_RELAXED));
+            datafile->rebuild_unpublished = false;
+        }
+
         index_once = true;
 
         count++;
@@ -2338,10 +2331,9 @@ static void *journal_v2_indexing_tp_worker(struct rrdengine_instance *ctx, void 
 // already is over pgc_max_flushers(). flush_inline() in cache.c never runs on pool threads, for
 // the same reason. Everything here runs on the event loop thread.
 //
-// The budget does NOT guarantee free threads for extent writes: other pool jobs that block on
-// dbengine are not counted - Cloud queries (aclk_run_query_job()) and weights (weights_worker())
-// wait for EXTENT_READs that need a pool thread too - and together with the waiters here they
-// can still fill a small pool.
+// Jobs that run data queries - and so wait on query preparation and extent reads, which run on this
+// pool too - MUST NOT run on the pool: Cloud queries and parallel weights have their own threads
+// (nd_work_queue) for that reason.
 
 static size_t extent_waiters_max(void) {
     int max = libuv_worker_threads - RESERVED_LIBUV_WORKER_THREADS;
@@ -2377,8 +2369,7 @@ static void extent_waiter_dispatch(struct rrdeng_cmd *cmd) {
     }
 
     rrdeng_main.extent_waiters.running++;
-    if(!work_dispatch(cmd->ctx, NULL, cmd->completion, cmd->opcode, do_work_cb, do_after_work_cb))
-        rrdeng_main.extent_waiters.running--;
+    work_dispatch(cmd->ctx, NULL, cmd->completion, cmd->opcode, do_work_cb, do_after_work_cb);
 }
 
 static void extent_waiter_dispatch_or_defer(struct rrdeng_cmd *cmd) {
@@ -2417,20 +2408,8 @@ static void after_do_cache_flush(struct rrdengine_instance *ctx __maybe_unused, 
     extent_waiter_done();
 }
 
-static void after_do_main_cache_evict(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t* req __maybe_unused, int status __maybe_unused) {
-    rrdeng_main.evict_main_running--;
-}
-
-static void after_do_open_cache_evict(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t* req __maybe_unused, int status __maybe_unused) {
-    rrdeng_main.evict_open_running--;
-}
-
-static void after_do_extent_cache_evict(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t* req __maybe_unused, int status __maybe_unused) {
-    rrdeng_main.evict_extent_running--;
-}
-
 static void after_journal_v2_indexing(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t* req __maybe_unused, int status __maybe_unused) {
-    __atomic_store_n(&ctx->atomic.migration_to_v2_running, false, __ATOMIC_RELAXED);
+    __atomic_store_n(&ctx->atomic.migration_to_v2_running, false, __ATOMIC_RELEASE);
 
     check_and_schedule_db_rotation(ctx);
 }
@@ -2575,13 +2554,48 @@ static void timer_per_sec_cb(uv_timer_t *handle __maybe_unused)
     worker_set_metric(RRDENG_WORKS_DISPATCHED, (NETDATA_DOUBLE)__atomic_load_n(&rrdeng_main.work_cmd.atomics.dispatched, __ATOMIC_RELAXED));
     worker_set_metric(RRDENG_WORKS_EXECUTING, (NETDATA_DOUBLE)__atomic_load_n(&rrdeng_main.work_cmd.atomics.executing, __ATOMIC_RELAXED));
 
-    // normally dispatched when a waiter finishes; this only covers a failed dispatch
-    extent_waiters_dispatch_deferred();
-
-    rrdeng_enq_cmd(NULL, RRDENG_OPCODE_FLUSH_MAIN, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
-    rrdeng_enq_cmd(NULL, RRDENG_OPCODE_CLEANUP, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+    rrdeng_enq_cmd(NULL, RRDENG_OPCODE_FLUSH_MAIN, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
+    rrdeng_enq_cmd(NULL, RRDENG_OPCODE_CLEANUP, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
 
     worker_is_idle();
+}
+
+// while the event loop drains its pool work at shutdown, wakes it up so that it can check its deadline
+static void timer_shutdown_drain_cb(uv_timer_t *handle __maybe_unused)
+{
+}
+
+static size_t dbengine_cmd_queue_waiting(void) {
+    spinlock_lock(&rrdeng_main.cmd_queue.unsafe.spinlock);
+    size_t waiting = rrdeng_main.cmd_queue.unsafe.waiting;
+    spinlock_unlock(&rrdeng_main.cmd_queue.unsafe.spinlock);
+    return waiting;
+}
+
+static bool dbengine_shutdown_drain_expired(usec_t started_ut) {
+    return rrdeng_main.shutdown && now_monotonic_usec() - started_ut >= DBENGINE_SHUTDOWN_DRAIN_TIMEOUT_UT;
+}
+
+static void dbengine_shutdown_drain_gave_up(usec_t started_ut) {
+    char outstanding[512] = "";
+    size_t len = 0;
+    for(size_t op = 0; op < RRDENG_OPCODE_MAX && len < sizeof(outstanding) ; op++) {
+        if(rrdeng_main.work_cmd.outstanding_by_opcode[op])
+            len += snprintfz(&outstanding[len], sizeof(outstanding) - len, " %s: %zu",
+                             rrdeng_opcode_names[op].name ? rrdeng_opcode_names[op].name : "unnamed opcode",
+                             rrdeng_main.work_cmd.outstanding_by_opcode[op]);
+    }
+
+    nd_log_daemon(NDLP_ERR,
+                  "DBENGINE: gave up waiting for the event loop work to finish after %.2f seconds: "
+                  "%zu outstanding (%zu executing),%s; %zu commands waiting, %s deferred extent waiters. "
+                  "The work left running is not waited for.",
+                  (double)(now_monotonic_usec() - started_ut) / USEC_PER_SEC,
+                  rrdeng_main.work_cmd.outstanding,
+                  __atomic_load_n(&rrdeng_main.work_cmd.atomics.executing, __ATOMIC_RELAXED),
+                  outstanding,
+                  dbengine_cmd_queue_waiting(),
+                  rrdeng_main.extent_waiters.deferred ? "with" : "no");
 }
 
 static void dbengine_initialize_structures(void) {
@@ -2604,24 +2618,22 @@ static void dbengine_initialize_structures(void) {
 bool rrdeng_dbengine_spawn(struct rrdengine_instance *ctx __maybe_unused) {
     static bool spawned = false;
     static SPINLOCK spinlock = SPINLOCK_INITIALIZER;
+    int ret;
 
     spinlock_lock(&spinlock);
 
     if(!spawned) {
-        int ret;
-
         ret = uv_loop_init(&rrdeng_main.loop);
         if (ret) {
             netdata_log_error("DBENGINE: uv_loop_init(): %s", uv_strerror(ret));
-            return false;
+            goto failed;
         }
         rrdeng_main.loop.data = &rrdeng_main;
 
         ret = uv_async_init(&rrdeng_main.loop, &rrdeng_main.async, async_cb);
         if (ret) {
             netdata_log_error("DBENGINE: uv_async_init(): %s", uv_strerror(ret));
-            fatal_assert(0 == uv_loop_close(&rrdeng_main.loop));
-            return false;
+            goto close_loop;
         }
         rrdeng_main.async.data = &rrdeng_main;
 #if defined(OS_WINDOWS)
@@ -2631,17 +2643,13 @@ bool rrdeng_dbengine_spawn(struct rrdengine_instance *ctx __maybe_unused) {
         ret = uv_timer_init(&rrdeng_main.loop, &rrdeng_main.timer);
         if (ret) {
             netdata_log_error("DBENGINE: uv_timer_init(): %s", uv_strerror(ret));
-            uv_close((uv_handle_t *)&rrdeng_main.async, NULL);
-            fatal_assert(0 == uv_loop_close(&rrdeng_main.loop));
-            return false;
+            goto close_async;
         }
 
         ret = uv_timer_init(&rrdeng_main.loop, &rrdeng_main.retention_timer);
         if (ret) {
             netdata_log_error("DBENGINE: uv_timer_init(): %s", uv_strerror(ret));
-            uv_close((uv_handle_t *)&rrdeng_main.async, NULL);
-            fatal_assert(0 == uv_loop_close(&rrdeng_main.loop));
-            return false;
+            goto close_timer;
         }
 
         rrdeng_main.timer.data = &rrdeng_main;
@@ -2649,19 +2657,36 @@ bool rrdeng_dbengine_spawn(struct rrdengine_instance *ctx __maybe_unused) {
 
         dbengine_initialize_structures();
 
-        int retries = 0;
         rrdeng_main.thread = nd_thread_create("DBEV", NETDATA_THREAD_OPTION_DEFAULT, dbengine_event_loop, &rrdeng_main);
 
         fatal_assert(0 != rrdeng_main.thread);
-
-        if (retries)
-            nd_log_daemon(NDLP_WARNING, "DBENGINE thread was created after %d attempts", retries);
 
         spawned = true;
     }
 
     spinlock_unlock(&spinlock);
     return true;
+
+close_timer:
+    uv_close((uv_handle_t *)&rrdeng_main.timer, NULL);
+
+close_async:
+#if defined(OS_WINDOWS)
+    rrdeng_main.async_ready = false;
+#endif
+    uv_close((uv_handle_t *)&rrdeng_main.async, NULL);
+
+    // closing is asynchronous: run the close callbacks, so that the loop can be closed
+    uv_run(&rrdeng_main.loop, UV_RUN_NOWAIT);
+
+close_loop:
+    ret = uv_loop_close(&rrdeng_main.loop);
+    if (ret)
+        netdata_log_error("DBENGINE: uv_loop_close(): %s", uv_strerror(ret));
+
+failed:
+    spinlock_unlock(&spinlock);
+    return false;
 }
 
 static inline void worker_dispatch_extent_read(struct rrdeng_cmd cmd, bool from_worker) {
@@ -2744,7 +2769,7 @@ void rrdeng_calculate_tier_disk_space_percentage(void)
      (!__atomic_load_n(&(ctx)->atomic.now_deleting_files, __ATOMIC_RELAXED))
 
 #define NOT_INDEXING_FILES(ctx)                                                                                        \
-    (!__atomic_load_n(&(ctx)->atomic.migration_to_v2_running, __ATOMIC_RELAXED))
+    (!__atomic_load_n(&(ctx)->atomic.migration_to_v2_running, __ATOMIC_ACQUIRE))
 
 void dbengine_event_loop(void* arg) {
     sanity_check();
@@ -2753,39 +2778,15 @@ void dbengine_event_loop(void* arg) {
 
     worker_register("DBENGINE");
 
-    // opcode jobs
-    worker_register_job_name(RRDENG_OPCODE_NOOP,                                     "noop");
-
-    worker_register_job_name(RRDENG_OPCODE_QUERY,                                    "query");
-    worker_register_job_name(RRDENG_OPCODE_EXTENT_WRITE,                             "extent write");
-    worker_register_job_name(RRDENG_OPCODE_EXTENT_READ,                              "extent read");
-    worker_register_job_name(RRDENG_OPCODE_DATABASE_ROTATE,                          "db rotate");
-    worker_register_job_name(RRDENG_OPCODE_JOURNAL_INDEX,                            "journal index");
-    worker_register_job_name(RRDENG_OPCODE_FLUSH_MAIN,                               "flush init");
-    worker_register_job_name(RRDENG_OPCODE_EVICT_MAIN,                               "evict init");
-    worker_register_job_name(RRDENG_OPCODE_CTX_SHUTDOWN,                             "ctx shutdown");
-    worker_register_job_name(RRDENG_OPCODE_CTX_FLUSH_DIRTY,                          "ctx flush dirty");
-    worker_register_job_name(RRDENG_OPCODE_CTX_FLUSH_HOT_DIRTY,                      "ctx flush all");
-    worker_register_job_name(RRDENG_OPCODE_CTX_QUIESCE,                              "ctx quiesce");
-    worker_register_job_name(RRDENG_OPCODE_SHUTDOWN_EVLOOP,                          "dbengine shutdown");
-    worker_register_job_name(RRDENG_OPCODE_PARALLEL_WEIGHT,                          "parallel weight");
-    worker_register_job_name(RRDENG_OPCODE_MRG_LOAD,                                 "mrg tier load");
-
+    // opcode jobs and their callbacks
+    for(size_t op = 0; op < RRDENG_OPCODE_MAX; op++) {
+        if(rrdeng_opcode_names[op].name)
+            worker_register_job_name(op, rrdeng_opcode_names[op].name);
+        if(rrdeng_opcode_names[op].cb_name)
+            worker_register_job_name(RRDENG_OPCODE_MAX + op, rrdeng_opcode_names[op].cb_name);
+    }
 
     worker_register_job_name(RRDENG_OPCODE_MAX,                                      "get opcode");
-
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_QUERY,                "query cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_EXTENT_WRITE,         "extent write cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_EXTENT_READ,          "extent read cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_DATABASE_ROTATE,      "db rotate cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_JOURNAL_INDEX,        "journal index cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_FLUSH_MAIN,           "flush init cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_EVICT_MAIN,           "evict init cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_CTX_SHUTDOWN,         "ctx shutdown cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_CTX_FLUSH_DIRTY,      "ctx flush dirty cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_CTX_QUIESCE,          "ctx quiesce cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_PARALLEL_WEIGHT,      "parallel weight cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_MRG_LOAD,             "mrg tier load cb");
 
     // special jobs
     worker_register_job_name(RRDENG_RETENTION_TIMER_CB,                              "retention timer");
@@ -2803,26 +2804,27 @@ void dbengine_event_loop(void* arg) {
     fatal_assert(0 == uv_timer_start(&rmain->timer, timer_per_sec_cb, TIMER_PERIOD_MS, TIMER_PERIOD_MS));
     fatal_assert(0 == uv_timer_start(&rmain->retention_timer, retention_timer_cb, TIMER_PERIOD_MS * 60, TIMER_PERIOD_MS * 60));
 
-    bool shutdown = false;
+    usec_t drain_started_ut = 0;
     size_t cpus = netdata_conf_cpus();
-    uv_sem_t sem;
-    uv_sem_init(&sem, (unsigned int) cpus);
+    // not on this thread's stack: pool workers still running after a drain that gave up may use it
+    uv_sem_t *sem = mallocz(sizeof(*sem));
+    uv_sem_init(sem, (unsigned int) cpus);
     struct mrg_load_thread *mlt = callocz(cpus, sizeof(*mlt));
     for (size_t i = 0; i < cpus; i++) {
-        mlt[i].sem = &sem;
+        mlt[i].sem = sem;
     }
 
 #if defined(OS_WINDOWS)
     last_async_callback = uv_hrtime();
 #endif
 
-    while (likely(!shutdown)) {
+    while (true) {
         worker_is_idle();
         uv_run(&rmain->loop, UV_RUN_ONCE);
 
         do {
             worker_is_busy(RRDENG_OPCODE_MAX);
-            cmd = rrdeng_deq_cmd(RRDENG_OPCODE_NOOP);
+            cmd = rrdeng_deq_cmd(false);
             opcode = cmd.opcode;
 
             worker_is_busy(opcode);
@@ -2832,11 +2834,6 @@ void dbengine_event_loop(void* arg) {
                     work_dispatch(NULL, cmd.data, cmd.completion, cmd.opcode, tier_mrg_load, NULL);
                     break;
 
-                case RRDENG_OPCODE_PARALLEL_WEIGHT:;
-
-                    work_dispatch(NULL, cmd.data, cmd.completion, cmd.opcode, weights_worker, after_weights_worker);
-                    break;
-
                 case RRDENG_OPCODE_EXTENT_READ:
                     worker_dispatch_extent_read(cmd, false);
                     break;
@@ -2844,7 +2841,8 @@ void dbengine_event_loop(void* arg) {
                 case RRDENG_OPCODE_QUERY:;
 #if defined(OS_WINDOWS)
                     static int max_timeout_count = 0;
-                    if (uv_hrtime() - last_async_callback > 1000UL * NSEC_PER_MSEC) {
+                    // not while draining at shutdown: the async handle is closed when the drain ends
+                    if (!rmain->shutdown && uv_hrtime() - last_async_callback > 1000UL * NSEC_PER_MSEC) {
                         if (++max_timeout_count > 30) {
                             netdata_log_error("DBENGINE: async callback timeout detected, re-initializing the async handle");
                             __atomic_store_n(&rmain->async_ready, false, __ATOMIC_RELEASE);
@@ -2872,35 +2870,7 @@ void dbengine_event_loop(void* arg) {
                         !rrdeng_main.extent_waiters.deferred && extent_waiters_slot_available()) {
                         rrdeng_main.flushes_running++;
                         rrdeng_main.extent_waiters.running++;
-                        if(!work_dispatch(NULL, NULL, NULL, opcode, cache_flush_tp_worker, after_do_cache_flush)) {
-                            // no after-work callback will run
-                            rrdeng_main.flushes_running--;
-                            rrdeng_main.extent_waiters.running--;
-                        }
-                    }
-                    break;
-                }
-
-                case RRDENG_OPCODE_EVICT_MAIN: {
-                    if(rrdeng_main.evict_main_running < pgc_max_evictors()) {
-                        rrdeng_main.evict_main_running++;
-                        work_dispatch(NULL, NULL, NULL, opcode, cache_evict_main_tp_worker, after_do_main_cache_evict);
-                    }
-                    break;
-                }
-
-                case RRDENG_OPCODE_EVICT_OPEN: {
-                    if(rrdeng_main.evict_open_running < pgc_max_evictors()) {
-                        rrdeng_main.evict_open_running++;
-                        work_dispatch(NULL, NULL, NULL, opcode, cache_evict_open_tp_worker, after_do_open_cache_evict);
-                    }
-                    break;
-                }
-
-                case RRDENG_OPCODE_EVICT_EXTENT: {
-                    if(rrdeng_main.evict_extent_running < pgc_max_evictors()) {
-                        rrdeng_main.evict_extent_running++;
-                        work_dispatch(NULL, NULL, NULL, opcode, cache_evict_extent_tp_worker, after_do_extent_cache_evict);
+                        work_dispatch(NULL, NULL, NULL, opcode, cache_flush_tp_worker, after_do_cache_flush);
                     }
                     break;
                 }
@@ -2918,8 +2888,15 @@ void dbengine_event_loop(void* arg) {
                     struct rrdengine_datafile *datafile = cmd.data;
                     // We no longer have an indexing command pending
                     ctx->datafiles.pending_index = false;
-                    if (NOT_INDEXING_FILES(ctx) && ctx_is_available_for_queries(ctx)) {
-                        __atomic_store_n(&ctx->atomic.migration_to_v2_running, true, __ATOMIC_RELAXED);
+                    // never while files are deleted: rotation finds the retention of the metrics it rotates in the
+                    // journals and then in the open cache, and indexing moves pages from the open cache to a new
+                    // journal - in between, rotation would see neither and delete metrics that have data
+                    // (needs_indexing stays set, so the end of the rotation schedules it again);
+                    // claimed atomically: the startup rebuild of rejected journals claims it too;
+                    // never while draining at shutdown
+                    bool not_indexing = false;
+                    if (!rmain->shutdown && NOT_DELETING_FILES(ctx) && ctx_is_available_for_queries(ctx) &&
+                        __atomic_compare_exchange_n(&ctx->atomic.migration_to_v2_running, &not_indexing, true, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
                         __atomic_store_n(&ctx->atomic.needs_indexing, false, __ATOMIC_RELAXED);
                         work_dispatch(ctx, datafile, NULL, opcode, journal_v2_indexing_tp_worker, after_journal_v2_indexing);
                     }
@@ -2929,7 +2906,9 @@ void dbengine_event_loop(void* arg) {
                 case RRDENG_OPCODE_DATABASE_ROTATE: {
                     struct rrdengine_instance *ctx = cmd.ctx;
                     ctx->datafiles.pending_rotate = false;
-                    if (NOT_DELETING_FILES(ctx) && datafile_count(ctx, false) > 2 &&
+                    // never while indexing, see RRDENG_OPCODE_JOURNAL_INDEX (the end of indexing schedules it again);
+                    // never while draining at shutdown
+                    if (!rmain->shutdown && NOT_DELETING_FILES(ctx) && NOT_INDEXING_FILES(ctx) && datafile_count(ctx, false) > 2 &&
                         rrdeng_ctx_tier_cap_exceeded(ctx)) {
                         __atomic_store_n(&ctx->atomic.now_deleting_files, true, __ATOMIC_RELAXED);
                         work_dispatch(ctx, NULL, NULL, opcode, database_rotate_tp_worker, after_database_rotate);
@@ -2963,14 +2942,16 @@ void dbengine_event_loop(void* arg) {
                     break;
 
                 case RRDENG_OPCODE_SHUTDOWN_EVLOOP: {
-                    uv_close((uv_handle_t *)&rmain->async, NULL);
-
-                    (void) uv_timer_stop(&rmain->timer);
-                    uv_close((uv_handle_t *)&rmain->timer, NULL);
-
+                    // stop the periodic work, and keep serving commands until the work already given to
+                    // the libuv pool has finished, including its after-work callback (checked below)
                     (void) uv_timer_stop(&rmain->retention_timer);
                     uv_close((uv_handle_t *)&rmain->retention_timer, NULL);
-                    shutdown = true;
+
+                    (void) uv_timer_stop(&rmain->timer);
+                    fatal_assert(0 == uv_timer_start(&rmain->timer, timer_shutdown_drain_cb, 50, 50));
+
+                    rmain->shutdown = true;
+                    drain_started_ut = now_monotonic_usec();
                     break;
                 }
 
@@ -2989,23 +2970,53 @@ void dbengine_event_loop(void* arg) {
             if (opcode != RRDENG_OPCODE_NOOP)
                 uv_run(&rmain->loop, UV_RUN_NOWAIT);
 
-        } while (opcode != RRDENG_OPCODE_NOOP);
+        } while (opcode != RRDENG_OPCODE_NOOP && !dbengine_shutdown_drain_expired(drain_started_ut));
+
+        if (unlikely(rmain->shutdown)) {
+            if (!rmain->work_cmd.outstanding && !rmain->extent_waiters.deferred && !dbengine_cmd_queue_waiting()) {
+                rmain->drained = true;
+                break;
+            }
+
+            if (dbengine_shutdown_drain_expired(drain_started_ut)) {
+                dbengine_shutdown_drain_gave_up(drain_started_ut);
+                break;
+            }
+        }
     }
-    freez(mlt);
-    uv_sem_destroy(&sem);
+
+    (void) uv_timer_stop(&rmain->timer);
+    uv_close((uv_handle_t *)&rmain->timer, NULL);
+#if defined(OS_WINDOWS)
+    __atomic_store_n(&rmain->async_ready, false, __ATOMIC_RELEASE);
+#endif
+    uv_close((uv_handle_t *)&rmain->async, NULL);
+    uv_run(&rmain->loop, UV_RUN_NOWAIT);
+
+    // pool work that is still running may use them
+    if (rmain->drained) {
+        freez(mlt);
+        uv_sem_destroy(sem);
+        freez(sem);
+    }
 
     nd_log(NDLS_DAEMON, NDLP_DEBUG, "Shutting down dbengine thread");
-    (void) uv_loop_close(&rmain->loop);
+    int rc = uv_loop_close(&rmain->loop);
+    if (rc)
+        nd_log_daemon(NDLP_ERR, "DBENGINE: cannot close the event loop: %s", uv_strerror(rc));
     worker_unregister();
 }
 
-void dbengine_shutdown()
+bool dbengine_shutdown(void)
 {
-    rrdeng_enq_cmd(NULL, RRDENG_OPCODE_SHUTDOWN_EVLOOP, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+    rrdeng_enq_cmd(NULL, RRDENG_OPCODE_SHUTDOWN_EVLOOP, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
 
     int rc = nd_thread_join(rrdeng_main.thread);
-    if (rc)
+    if (rc) {
         nd_log_daemon(NDLP_ERR, "DBENGINE: Failed to join thread, error %s", uv_err_name(rc));
-    else
-        nd_log_daemon(NDLP_INFO, "DBENGINE: thread shutdown completed");
+        return false;
+    }
+
+    nd_log_daemon(NDLP_INFO, "DBENGINE: thread shutdown completed");
+    return rrdeng_main.drained;
 }

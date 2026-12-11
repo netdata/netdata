@@ -25,6 +25,7 @@ struct logical_disk {
     ULONG divisor;
     ULONG chart_divisor; // the divisor the dimensions were created with
     bool readonly;
+    bool readonly_known;
 
     STRING *filesystem;
 
@@ -40,12 +41,18 @@ struct physical_disk {
     usec_t last_collected;
     bool collected_metadata;
 
+    // model and device_id come from the WMI worker (see disk_wmi)
+    bool wmi_pending;         // not resolved yet
+    bool charts_ready;        // charts may be created: resolved, or the wait for it expired
+    uint64_t wmi_seq;         // the probe this disk waits for; 0 = none requested
+    usec_t first_seen_ut;
+    usec_t wmi_retry_after_ut;
+    usec_t wmi_retry_every_ut;  // doubles after each miss, up to DISK_WMI_RETRY_MAX_UT
+    uint64_t wmi_checked_seq;   // the newest probe result this disk was looked up in; 0 until its first probe
+
     STRING *device;
     STRING *mount_point;
-    STRING *manufacturer;
     STRING *model;
-    STRING *media_type;
-    STRING *name;
     STRING *device_id;
 
     ND_DISK_IO disk_io;
@@ -113,6 +120,10 @@ static void logical_disk_cleanup(struct logical_disk *d)
     d->mount_point_source = false;
     d->metadata_retry_after = 0;
     d->space_failed_since = 0;
+    d->readonly = false;
+    d->readonly_known = false;
+    d->DriveType = 0;
+    d->SerialNumber = 0;
 
     rrdset_is_obsolete___safe_from_collector_thread(d->st_disk_space);
     d->st_disk_space = NULL;
@@ -149,18 +160,19 @@ static void physical_disk_cleanup(struct physical_disk *d)
     d->device = NULL;
     string_freez(d->mount_point);
     d->mount_point = NULL;
-    string_freez(d->manufacturer);
-    d->manufacturer = NULL;
     string_freez(d->model);
     d->model = NULL;
-    string_freez(d->media_type);
-    d->media_type = NULL;
-    string_freez(d->name);
-    d->name = NULL;
     string_freez(d->device_id);
     d->device_id = NULL;
 
     d->collected_metadata = false;
+    d->wmi_pending = false;
+    d->charts_ready = false;
+    d->wmi_seq = 0;
+    d->first_seen_ut = 0;
+    d->wmi_retry_after_ut = 0;
+    d->wmi_retry_every_ut = 0;
+    d->wmi_checked_seq = 0;
 
     rrdset_is_obsolete___safe_from_collector_thread(d->disk_io.st_io);
     rrdset_is_obsolete___safe_from_collector_thread(d->disk_ops.st_ops);
@@ -200,6 +212,218 @@ static void dict_physical_disk_delete_cb(const DICTIONARY_ITEM *item __maybe_unu
 #define ND_MOUNT_PATH_MAX 1024
 #define MOUNT_POINTS_QUERY_TIMEOUT_UT (10 * USEC_PER_SEC)
 
+// Win32_DiskDrive metadata (model, device_id) comes from WMI, and ConnectServer() can block for minutes. A worker
+// thread owns the WMI connection and runs the probe; the collection loop only posts requests and reads results.
+#define MAX_WMI_DRIVES 100
+// How long a new disk's charts wait for its metadata, so that they normally start with their labels.
+#define DISK_WMI_WAIT_UT (10 * USEC_PER_SEC)
+// A disk missing from a probe is retried after 1 minute, then after twice as long each time, up to 1 hour.
+#define DISK_WMI_RETRY_MIN_UT (60 * USEC_PER_SEC)
+#define DISK_WMI_RETRY_MAX_UT (3600 * USEC_PER_SEC)
+#define DISK_WMI_SHUTDOWN_TIMEOUT_UT (5 * USEC_PER_SEC)
+
+static struct {
+    netdata_mutex_t mutex;
+    netdata_cond_t cond;
+    bool initialized;
+    ND_THREAD *thread;
+    volatile LONG finished;
+
+    // protected by the mutex
+    bool stop;
+    uint64_t requested_seq;
+    uint64_t completed_seq;
+    size_t count;
+    DiskDriveInfoWMI rows[MAX_WMI_DRIVES];
+} disk_wmi;
+
+// Used only by the worker thread; cleanup may cancel a ConnectServer() in flight on it.
+static ND_WMI disk_wmi_handle = { 0 };
+
+// Collection-loop state.
+static uint64_t disk_wmi_posted_seq = 0;  // the last probe posted to the worker
+static uint64_t disk_wmi_wanted_seq = 0;  // the highest probe a disk waits for
+static uint64_t disk_wmi_seen_seq = 0;    // the completed probe every disk could read during this pass
+static usec_t disk_wmi_start_retry_after_ut = 0;
+
+static void disk_wmi_worker(void *ptr __maybe_unused)
+{
+    static DiskDriveInfoWMI rows[MAX_WMI_DRIVES];
+
+    // While WMI keeps failing, only the first failure is logged as an error.
+    bool failing = false;
+
+    netdata_mutex_lock(&disk_wmi.mutex);
+    while (true) {
+        while (!disk_wmi.stop && disk_wmi.completed_seq == disk_wmi.requested_seq)
+            netdata_cond_wait(&disk_wmi.cond, &disk_wmi.mutex);
+
+        if (disk_wmi.stop)
+            break;
+
+        uint64_t seq = disk_wmi.requested_seq;
+        netdata_mutex_unlock(&disk_wmi.mutex);
+
+        bool failed;
+        size_t count =
+            GetDiskDriveInfo(&disk_wmi_handle, rows, _countof(rows), failing ? NDLP_DEBUG : NDLP_ERR, &failed);
+        if (failing && !failed) {
+            errno_clear();
+            nd_log(NDLS_COLLECTORS, NDLP_INFO, "GetDiskDriveInfo() WMI probe succeeded again");
+        }
+        failing = failed;
+
+        netdata_mutex_lock(&disk_wmi.mutex);
+        memcpy(disk_wmi.rows, rows, count * sizeof(*rows));
+        disk_wmi.count = count;
+        disk_wmi.completed_seq = seq;
+    }
+    netdata_mutex_unlock(&disk_wmi.mutex);
+
+    // The COM reference the connection holds belongs to this thread.
+    nd_wmi_disconnect(&disk_wmi_handle);
+    InterlockedExchange(&disk_wmi.finished, 1);
+}
+
+static void disk_wmi_init(void)
+{
+    // A worker that did not stop at the last cleanup still owns this state.
+    if (disk_wmi.initialized)
+        return;
+
+    netdata_mutex_init(&disk_wmi.mutex);
+    netdata_cond_init(&disk_wmi.cond);
+    disk_wmi.thread = NULL;
+    disk_wmi.finished = 0;
+    disk_wmi.stop = false;
+    disk_wmi.requested_seq = 0;
+    disk_wmi.completed_seq = 0;
+    disk_wmi.count = 0;
+    memset(&disk_wmi_handle, 0, sizeof(disk_wmi_handle));
+    disk_wmi_posted_seq = 0;
+    disk_wmi_wanted_seq = 0;
+    disk_wmi_seen_seq = 0;
+    disk_wmi_start_retry_after_ut = 0;
+    disk_wmi.initialized = true;
+}
+
+// At the start of a collection pass: remember the completed probe, which every disk can read during the pass.
+static void disk_wmi_begin_pass(void)
+{
+    if (!disk_wmi.initialized)
+        return;
+
+    netdata_mutex_lock(&disk_wmi.mutex);
+    disk_wmi_seen_seq = disk_wmi.completed_seq;
+    netdata_mutex_unlock(&disk_wmi.mutex);
+}
+
+// At the end of a collection pass: post the probe disks wait for, unless one is still in flight.
+static void disk_wmi_post(usec_t now_ut)
+{
+    if (!disk_wmi.initialized || disk_wmi_wanted_seq <= disk_wmi_posted_seq)
+        return;
+
+    if (!disk_wmi.thread) {
+        if (now_ut < disk_wmi_start_retry_after_ut)
+            return;
+
+        InterlockedExchange(&disk_wmi.finished, 0);
+        disk_wmi.thread = nd_thread_create(
+            "WIN[PerflibStorage wmi]",
+            NETDATA_THREAD_OPTION_MANUAL_JOIN | NETDATA_THREAD_OPTION_NO_RETRY,
+            disk_wmi_worker,
+            NULL);
+        if (!disk_wmi.thread) {
+            nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot start the PerflibStorage disk metadata worker; will retry");
+            disk_wmi_start_retry_after_ut = now_ut + DISK_WMI_RETRY_MIN_UT;
+            return;
+        }
+    }
+
+    netdata_mutex_lock(&disk_wmi.mutex);
+    // A probe that completed during this pass is not overwritten before a whole pass has read it.
+    if (disk_wmi.completed_seq == disk_wmi.requested_seq && disk_wmi.completed_seq == disk_wmi_seen_seq) {
+        disk_wmi.requested_seq = disk_wmi_wanted_seq;
+        disk_wmi_posted_seq = disk_wmi_wanted_seq;
+        netdata_cond_signal(&disk_wmi.cond);
+    }
+    netdata_mutex_unlock(&disk_wmi.mutex);
+}
+
+typedef enum {
+    DISK_WMI_PENDING,
+    DISK_WMI_FOUND,
+    DISK_WMI_MISSING,
+} DISK_WMI_LOOKUP;
+
+// Looks the disk up in the latest probe result, when that result is at least probe 'seq'; *checked_seq is set to
+// the result looked in.
+static DISK_WMI_LOOKUP disk_wmi_lookup(uint64_t seq, int index, DiskDriveInfoWMI *out, uint64_t *checked_seq)
+{
+    DISK_WMI_LOOKUP rc = DISK_WMI_PENDING;
+
+    netdata_mutex_lock(&disk_wmi.mutex);
+    if (disk_wmi.completed_seq >= seq) {
+        *checked_seq = disk_wmi.completed_seq;
+        rc = DISK_WMI_MISSING;
+        for (size_t k = 0; k < disk_wmi.count; k++) {
+            if (disk_wmi.rows[k].Index != index)
+                continue;
+
+            if (disk_wmi.rows[k].Model[0] || disk_wmi.rows[k].DeviceID[0]) {
+                *out = disk_wmi.rows[k];
+                rc = DISK_WMI_FOUND;
+            }
+            break;
+        }
+    }
+    netdata_mutex_unlock(&disk_wmi.mutex);
+
+    return rc;
+}
+
+// Stops the worker; false when it did not exit in time (its state is then left intact).
+static bool disk_wmi_stop(void)
+{
+    if (!disk_wmi.initialized)
+        return true;
+
+    if (disk_wmi.thread) {
+        netdata_mutex_lock(&disk_wmi.mutex);
+        disk_wmi.stop = true;
+        netdata_cond_signal(&disk_wmi.cond);
+        netdata_mutex_unlock(&disk_wmi.mutex);
+
+        // Aborts a ConnectServer() in flight; a query or enumeration in flight ends within its own limits.
+        // The cancellation and the wait share one deadline.
+        usec_t started_ut = now_monotonic_usec();
+        nd_wmi_cancel(&disk_wmi_handle, DISK_WMI_SHUTDOWN_TIMEOUT_UT);
+
+        while (!InterlockedCompareExchange(&disk_wmi.finished, 1, 1) &&
+               now_monotonic_usec() - started_ut < DISK_WMI_SHUTDOWN_TIMEOUT_UT)
+            Sleep(10);
+
+        if (!InterlockedCompareExchange(&disk_wmi.finished, 1, 1)) {
+            errno_clear();
+            nd_log(
+                NDLS_COLLECTORS,
+                NDLP_ERR,
+                "PerflibStorage disk metadata worker did not stop within %llu seconds; leaving its state intact",
+                (unsigned long long)(DISK_WMI_SHUTDOWN_TIMEOUT_UT / USEC_PER_SEC));
+            return false;
+        }
+
+        nd_thread_join(disk_wmi.thread);
+        disk_wmi.thread = NULL;
+    }
+
+    netdata_cond_destroy(&disk_wmi.cond);
+    netdata_mutex_destroy(&disk_wmi.mutex);
+    disk_wmi.initialized = false;
+    return true;
+}
+
 static DICTIONARY *logicalDisks = NULL, *physicalDisks = NULL;
 static DICTIONARY *mountPoints = NULL, *deviceMountPaths = NULL, *mountPointVolumeIds = NULL;
 static DICTIONARY *uncertainMountPoints = NULL;
@@ -224,6 +448,7 @@ struct volume_space_result {
     UINT drive_type;
     DWORD serial_number;
     bool readonly;
+    bool readonly_known;
     char filesystem[128];
 };
 
@@ -232,6 +457,7 @@ struct volume_space_request {
 };
 
 static netdata_mutex_t volume_space_mutex;
+static bool volume_space_mutex_initialized = false;
 static netdata_cond_t volume_space_cond;
 static DICTIONARY *volume_space_request = NULL;
 static DICTIONARY *volume_space_results = NULL;
@@ -345,13 +571,12 @@ static bool volume_space_start_worker(size_t worker_id)
     InterlockedExchange(&volume_space_worker_finished[worker_id], 0);
     volume_space_worker_retired[worker_id] = false;
     volume_space_threads[worker_id] = nd_thread_create(
-        "WIN[PerflibStorage space]", NETDATA_THREAD_OPTION_DEFAULT, volume_space_worker, (void *)(uintptr_t)worker_id);
+        "WIN[PerflibStorage space]", NETDATA_THREAD_OPTION_MANUAL_JOIN, volume_space_worker, (void *)(uintptr_t)worker_id);
     if (!volume_space_threads[worker_id]) {
         nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot create PerflibStorage volume-space worker %zu", worker_id);
         return false;
     }
 
-    nd_thread_set_manual_join(volume_space_threads[worker_id]);
     return true;
 }
 
@@ -363,13 +588,12 @@ static bool mount_points_start_worker(size_t worker_id)
     InterlockedExchange(&mount_points_worker_finished[worker_id], 0);
     mount_points_worker_retired[worker_id] = false;
     mount_points_threads[worker_id] = nd_thread_create(
-        "WIN[PerflibStorage discovery]", NETDATA_THREAD_OPTION_DEFAULT, mount_points_worker, (void *)(uintptr_t)worker_id);
+        "WIN[PerflibStorage discovery]", NETDATA_THREAD_OPTION_MANUAL_JOIN, mount_points_worker, (void *)(uintptr_t)worker_id);
     if (!mount_points_threads[worker_id]) {
         nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot create PerflibStorage discovery worker %zu", worker_id);
         return false;
     }
 
-    nd_thread_set_manual_join(mount_points_threads[worker_id]);
     return true;
 }
 
@@ -410,7 +634,10 @@ static void initialize(void)
     volume_space_pool_warning_active = false;
     mountPointsDiscoveryWarningActive = false;
 
+    disk_wmi_init();
+
     netdata_mutex_init(&volume_space_mutex);
+    volume_space_mutex_initialized = true;
     netdata_cond_init(&volume_space_cond);
     volume_space_worker_stop = false;
     mount_points_worker_stop = false;
@@ -694,11 +921,12 @@ static void volume_space_worker(void *ptr __maybe_unused)
             value.metadata_attempted = true;
             struct logical_disk metadata_disk = {0};
             STRING *filesystem = getFileSystemType(&metadata_disk, name);
+            value.drive_type = metadata_disk.DriveType;
+            value.readonly = metadata_disk.readonly;
+            value.readonly_known = metadata_disk.readonly_known;
             if (filesystem) {
                 value.metadata_success = true;
-                value.drive_type = metadata_disk.DriveType;
                 value.serial_number = metadata_disk.SerialNumber;
-                value.readonly = metadata_disk.readonly;
                 snprintfz(value.filesystem, sizeof(value.filesystem), "%s", string2str(filesystem));
                 string_freez(filesystem);
             }
@@ -745,6 +973,7 @@ static void volume_space_worker(void *ptr __maybe_unused)
             value.drive_type = 0;
             value.serial_number = 0;
             value.readonly = false;
+            value.readonly_known = false;
             value.filesystem[0] = '\0';
         }
         if (!result_superseded) {
@@ -1479,6 +1708,54 @@ static void mount_points_worker(void *ptr __maybe_unused)
     InterlockedExchange(&mount_points_worker_finished[worker_id], 1);
 }
 
+static void volume_space_discard_path_work(const char *name)
+{
+    if (!name || !*name)
+        return;
+
+    if (volume_space_cycle_results)
+        dictionary_del(volume_space_cycle_results, name);
+
+    if (volume_space_mutex_initialized) {
+        netdata_mutex_lock(&volume_space_mutex);
+        if (volume_space_results)
+            dictionary_del(volume_space_results, name);
+        if (volume_space_request)
+            dictionary_del(volume_space_request, name);
+        if (volume_space_latest_generation)
+            dictionary_del(volume_space_latest_generation, name);
+        netdata_mutex_unlock(&volume_space_mutex);
+    } else {
+        if (volume_space_results)
+            dictionary_del(volume_space_results, name);
+        if (volume_space_request)
+            dictionary_del(volume_space_request, name);
+        if (volume_space_latest_generation)
+            dictionary_del(volume_space_latest_generation, name);
+    }
+}
+
+static void logical_disks_invalidate_changed_volumes(
+    DICTIONARY *previous_volume_ids, DICTIONARY *new_volume_ids)
+{
+    if (!logicalDisks || !previous_volume_ids || !new_volume_ids)
+        return;
+
+    void *old_id;
+    dfe_start_read(previous_volume_ids, old_id)
+    {
+        const char *path = old_id_dfe.name;
+        const char *new_id = dictionary_get(new_volume_ids, path);
+        if (old_id && new_id && strcmp((const char *)old_id, new_id) != 0) {
+            struct logical_disk *d = dictionary_get(logicalDisks, path);
+            if (d)
+                logical_disk_cleanup(d);
+            volume_space_discard_path_work(path);
+        }
+    }
+    dfe_done(old_id);
+}
+
 // The registry is a snapshot - volumes and CSVs are added and removed while we run - but it is
 // rebuilt into fresh dictionaries and swapped in only once the scan actually produced one.
 // Discarding the old snapshot first would make a transient enumeration failure indistinguishable
@@ -1614,6 +1891,7 @@ static void mount_points_publish_snapshot(struct mount_points_snapshot *snapshot
         dictionary_destroy(mountPoints);
         dictionary_destroy(deviceMountPaths);
         dictionary_destroy(excludedDeviceNames);
+        logical_disks_invalidate_changed_volumes(previous_volume_ids, volume_ids);
         dictionary_destroy(previous_volume_ids);
         dictionary_destroy(uncertainMountPoints);
         dictionary_destroy(failed_volume_ids);
@@ -1643,6 +1921,7 @@ static void mount_points_publish_snapshot(struct mount_points_snapshot *snapshot
     dictionary_destroy(mountPoints);
     dictionary_destroy(deviceMountPaths);
     dictionary_destroy(excludedDeviceNames);
+    logical_disks_invalidate_changed_volumes(previous_volume_ids, volume_ids);
     dictionary_destroy(previous_volume_ids);
     dictionary_destroy(uncertainMountPoints);
     dictionary_destroy(failed_volume_ids);
@@ -1869,6 +2148,7 @@ static STRING *getFileSystemType(struct logical_disk *d, const char *diskName)
         return NULL;
 
     d->readonly = fileSystemFlags & FILE_READ_ONLY_VOLUME;
+    d->readonly_known = true;
     d->SerialNumber = serialNumber;
 
     char fileSystem[128];
@@ -1894,15 +2174,27 @@ static void logical_disk_apply_metadata(
     if (!result || !result->metadata_attempted)
         return;
 
-    if (result->metadata_success) {
+    if (result->drive_type)
         d->DriveType = result->drive_type;
+
+    if (result->metadata_success) {
+        if (d->collected_metadata && d->SerialNumber && result->serial_number &&
+            d->SerialNumber != result->serial_number) {
+            d->readonly = false;
+            d->readonly_known = false;
+        }
         d->SerialNumber = result->serial_number;
         d->readonly = result->readonly;
+        d->readonly_known = true;
         string_freez(d->filesystem);
         d->filesystem = string_strdupz(result->filesystem);
         d->collected_metadata = true;
         d->metadata_retry_after = 0;
     } else {
+        if (result->readonly_known) {
+            d->readonly = result->readonly;
+            d->readonly_known = true;
+        }
         d->metadata_retry_after = now_ut + METADATA_RETRY_EVERY_UT;
     }
 }
@@ -2009,10 +2301,36 @@ static void logical_disk_labels(struct logical_disk *d, const char *name)
     rrdlabels_add(d->st_disk_space->rrdlabels, "serial_number", buf, RRDLABEL_SRC_AUTO);
 }
 
+// Predicate to decide if disk.space chart creation/update should be skipped (#24150)
+static inline bool logical_disk_space_chart_skipped(const struct logical_disk *d)
+{
+    return d && (d->DriveType == 5 /* DRIVE_CDROM */ || (d->readonly_known && d->readonly));
+}
+
+// Handles volume recovery from a transient space query failure.
+// Invalidates cached metadata to trigger collection while preserving readonly_known.
+static inline void logical_disk_handle_space_recovery(struct logical_disk *d)
+{
+    if (d && d->space_failed_since) {
+        d->collected_metadata = false;
+        d->metadata_retry_after = 0;
+        d->space_failed_since = 0;
+    }
+}
+
 // percentDiskFree carries the free space in Data and the size of the volume in Time, both scaled by
 // divisor. Shared by the perflib pass and the mount point pass so every volume looks the same.
 static void logical_disk_chart(struct logical_disk *d, const char *name, int update_every)
 {
+    // Skip optical drives (CD-ROM/DVD) and read-only volumes to prevent permanent critical alerts (#24150).
+    if (logical_disk_space_chart_skipped(d)) {
+        if (d->st_disk_space) {
+            rrdset_is_obsolete___safe_from_collector_thread(d->st_disk_space);
+            d->st_disk_space = NULL;
+        }
+        return;
+    }
+
     if (!d->st_disk_space) {
         char chart_id[RRD_ID_LENGTH_MAX + 1];
         const char *id = logical_disk_chart_id(d, name, chart_id, sizeof(chart_id));
@@ -2107,7 +2425,7 @@ static void logical_disk_collect_instance(
     const struct volume_space_result *result =
         volume_space_cycle_results ? dictionary_get(volume_space_cycle_results, resolved_name) : NULL;
     if (result && result->success)
-        d->space_failed_since = 0;
+        logical_disk_handle_space_recovery(d);
     logical_disk_apply_metadata(d, result, now_ut);
     if (volume_space_extra_targets)
         dictionary_set(volume_space_extra_targets, resolved_name, NULL, 0);
@@ -2227,7 +2545,7 @@ static bool do_mount_points(DICTIONARY *results, int update_every, usec_t now_ut
 
         d = dictionary_set(logicalDisks, name, NULL, sizeof(*d));
         d->mount_point_source = true;
-        d->space_failed_since = 0;
+        logical_disk_handle_space_recovery(d);
 
         logical_disk_apply_metadata(d, result, now_ut);
 
@@ -2922,6 +3240,214 @@ static int volume_space_result_unittest_run(void)
     return errors;
 }
 
+static int logical_disk_metadata_unittest_run(void)
+{
+    int errors = 0;
+    struct logical_disk d = {0};
+    usec_t now_ut = 1000000;
+
+    // Optical drive type is retained even when metadata collection is partial
+    struct volume_space_result optical_res = {
+        .metadata_attempted = true,
+        .metadata_success = false,
+        .drive_type = 5, /* DRIVE_CDROM */
+    };
+    logical_disk_apply_metadata(&d, &optical_res, now_ut);
+    errors += mount_points_unittest_expect(
+        "optical drive type is retained even when metadata_success is false",
+        d.DriveType == 5);
+
+    // Read-only state is retained when readonly_known is true despite metadata_success false
+    struct logical_disk d_ro = {0};
+    struct volume_space_result ro_res = {
+        .metadata_attempted = true,
+        .metadata_success = false,
+        .readonly = true,
+        .readonly_known = true,
+    };
+    logical_disk_apply_metadata(&d_ro, &ro_res, now_ut);
+    errors += mount_points_unittest_expect(
+        "read-only flag is retained when readonly_known is true despite metadata_success false",
+        d_ro.readonly && d_ro.readonly_known);
+
+    // Successful metadata marks collected_metadata and readonly_known
+    struct logical_disk d_success = {0};
+    struct volume_space_result full_res = {
+        .metadata_attempted = true,
+        .metadata_success = true,
+        .serial_number = 0x1234,
+        .readonly = true,
+        .readonly_known = true,
+        .filesystem = "ntfs",
+    };
+    logical_disk_apply_metadata(&d_success, &full_res, now_ut);
+    errors += mount_points_unittest_expect(
+        "successful metadata marks collected_metadata and readonly_known",
+        d_success.collected_metadata && d_success.readonly_known && d_success.readonly);
+    string_freez(d_success.filesystem);
+
+    // Chart suppression predicate tests
+    struct logical_disk optical_disk = { .DriveType = 5 /* DRIVE_CDROM */ };
+    errors += mount_points_unittest_expect(
+        "optical disk space chart is skipped",
+        logical_disk_space_chart_skipped(&optical_disk));
+
+    struct logical_disk known_ro_disk = { .DriveType = 3, .readonly = true, .readonly_known = true };
+    errors += mount_points_unittest_expect(
+        "known read-only disk space chart is skipped",
+        logical_disk_space_chart_skipped(&known_ro_disk));
+
+    struct logical_disk unknown_ro_disk = { .DriveType = 3, .readonly = true, .readonly_known = false };
+    errors += mount_points_unittest_expect(
+        "unknown read-only disk space chart is not skipped",
+        !logical_disk_space_chart_skipped(&unknown_ro_disk));
+
+    struct logical_disk rw_disk = { .DriveType = 3, .readonly = false, .readonly_known = true };
+    errors += mount_points_unittest_expect(
+        "writable disk space chart is not skipped",
+        !logical_disk_space_chart_skipped(&rw_disk));
+
+    errors += mount_points_unittest_expect(
+        "NULL logical disk pointer does not skip space chart",
+        !logical_disk_space_chart_skipped(NULL));
+
+    // Volume replacement and serial number change tests
+    struct logical_disk d_replace = {
+        .collected_metadata = true,
+        .SerialNumber = 0x1111,
+        .readonly = true,
+        .readonly_known = true,
+    };
+    struct volume_space_result new_vol_res = {
+        .metadata_attempted = true,
+        .metadata_success = true,
+        .serial_number = 0x2222,
+        .readonly = false,
+        .readonly_known = true,
+        .filesystem = "fat32",
+    };
+    logical_disk_apply_metadata(&d_replace, &new_vol_res, now_ut);
+    errors += mount_points_unittest_expect(
+        "volume serial number change updates serial number and read-only state",
+        d_replace.SerialNumber == 0x2222 && !d_replace.readonly && d_replace.readonly_known);
+    errors += mount_points_unittest_expect(
+        "replaced writable volume is no longer skipped",
+        !logical_disk_space_chart_skipped(&d_replace));
+    string_freez(d_replace.filesystem);
+
+    // Volume identity snapshot invalidation test
+    DICTIONARY *prev_vids = dictionary_create(DICT_OPTION_SINGLE_THREADED);
+    DICTIONARY *new_vids = dictionary_create(DICT_OPTION_SINGLE_THREADED);
+    dictionary_set(prev_vids, "E:", "Volume{old}", sizeof("Volume{old}"));
+    dictionary_set(new_vids, "E:", "Volume{new}", sizeof("Volume{new}"));
+
+    DICTIONARY *saved_disks = logicalDisks;
+    DICTIONARY *saved_vsr = volume_space_results;
+    DICTIONARY *saved_vlg = volume_space_latest_generation;
+
+    logicalDisks = dictionary_create_advanced(
+        DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct logical_disk));
+    struct logical_disk *tracked =
+        dictionary_set(logicalDisks, "E:", NULL, sizeof(*tracked));
+    tracked->collected_metadata = true;
+    tracked->readonly = true;
+    tracked->readonly_known = true;
+    tracked->DriveType = 5;
+
+    volume_space_results = dictionary_create_advanced(
+        DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct volume_space_result));
+    struct volume_space_result stale_res = { .success = true, .readonly = true };
+    dictionary_set(volume_space_results, "E:", &stale_res, sizeof(stale_res));
+
+    volume_space_latest_generation = dictionary_create_advanced(
+        DICT_OPTION_FIXED_SIZE, NULL, sizeof(uint64_t));
+    uint64_t stale_gen = 10;
+    dictionary_set(volume_space_latest_generation, "E:", &stale_gen, sizeof(stale_gen));
+
+    logical_disks_invalidate_changed_volumes(prev_vids, new_vids);
+    errors += mount_points_unittest_expect(
+        "changed volume identity invalidates logical disk cached metadata",
+        !tracked->collected_metadata && !tracked->readonly && !tracked->readonly_known);
+    errors += mount_points_unittest_expect(
+        "changed volume identity discards published space results for path",
+        dictionary_get(volume_space_results, "E:") == NULL);
+    errors += mount_points_unittest_expect(
+        "changed volume identity discards in-flight generation for path",
+        dictionary_get(volume_space_latest_generation, "E:") == NULL);
+
+    dictionary_destroy(volume_space_results);
+    dictionary_destroy(volume_space_latest_generation);
+    volume_space_results = saved_vsr;
+    volume_space_latest_generation = saved_vlg;
+    dictionary_destroy(logicalDisks);
+    logicalDisks = saved_disks;
+    dictionary_destroy(prev_vids);
+    dictionary_destroy(new_vids);
+
+    // Space-query recovery retains readonly_known while invalidating collected_metadata
+    struct logical_disk d_recov = {
+        .collected_metadata = true,
+        .readonly = true,
+        .readonly_known = true,
+        .space_failed_since = 500000,
+    };
+    logical_disk_handle_space_recovery(&d_recov);
+    errors += mount_points_unittest_expect(
+        "space query recovery retains readonly_known to prevent false alerts",
+        !d_recov.collected_metadata && d_recov.readonly_known && d_recov.readonly);
+    errors += mount_points_unittest_expect(
+        "space query recovering read-only volume remains skipped",
+        logical_disk_space_chart_skipped(&d_recov));
+
+    // Production do_mount_points recovery path exercises state transition and suppression
+    DICTIONARY *saved_mp = mountPoints;
+    DICTIONARY *saved_ld = logicalDisks;
+    mountPoints = dictionary_create(DICT_OPTION_SINGLE_THREADED);
+    dictionary_set(mountPoints, "R:", NULL, 0);
+
+    logicalDisks = dictionary_create_advanced(
+        DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE,
+        NULL, sizeof(struct logical_disk));
+    struct logical_disk *mp_recov =
+        dictionary_set(logicalDisks, "R:", NULL, sizeof(*mp_recov));
+    mp_recov->collected_metadata = true;
+    mp_recov->readonly = true;
+    mp_recov->readonly_known = true;
+    mp_recov->space_failed_since = 500000;
+
+    DICTIONARY *recov_results = dictionary_create_advanced(
+        DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct volume_space_result));
+    struct volume_space_result ok_res = {
+        .success = true,
+        .total_bytes = 1000,
+        .free_bytes = 500,
+    };
+    dictionary_set(recov_results, "R:", &ok_res, sizeof(ok_res));
+
+    do_mount_points(recov_results, 1, 600000);
+    mp_recov = dictionary_get(logicalDisks, "R:");
+    errors += mount_points_unittest_expect(
+        "do_mount_points recovery resets space_failed_since",
+        mp_recov && mp_recov->space_failed_since == 0);
+    errors += mount_points_unittest_expect(
+        "do_mount_points recovery keeps readonly_known and clears metadata",
+        mp_recov && !mp_recov->collected_metadata && mp_recov->readonly_known &&
+            mp_recov->readonly);
+    errors += mount_points_unittest_expect(
+        "do_mount_points recovering read-only volume remains skipped",
+        logical_disk_space_chart_skipped(mp_recov));
+
+    dictionary_destroy(recov_results);
+    dictionary_destroy(mountPoints);
+    dictionary_destroy(logicalDisks);
+    mountPoints = saved_mp;
+    logicalDisks = saved_ld;
+
+    return errors;
+}
+
+static int physical_disk_wmi_unittest_run(void);
+
 int perflib_storage_unittest(void)
 {
     int errors = 0;
@@ -2931,9 +3457,11 @@ int perflib_storage_unittest(void)
     errors += logical_disk_unittest_run("*AssuredRecoveryTemp*", 1, "C:", NULL);
     errors += logical_disk_unittest_run(NULL, 2, "C:", "Z:\\ASSUREDRECOVERYTEMP\\volume");
     errors += volume_space_result_unittest_run();
+    errors += logical_disk_metadata_unittest_run();
     errors += mount_points_query_failure_unittest_run();
     errors += mount_points_excluded_carry_unittest_run();
     errors += mount_points_unittest_run();
+    errors += physical_disk_wmi_unittest_run();
 
     if (errors)
         fprintf(stderr, "perflib storage unittest: %d ERROR(S)\n", errors);
@@ -2941,6 +3469,38 @@ int perflib_storage_unittest(void)
         fprintf(stderr, "perflib storage unittest: OK\n");
 
     return errors;
+}
+
+static bool physical_disk_owns_wmi_label(const char *name, RRDLABEL_SRC source __maybe_unused, void *data __maybe_unused)
+{
+    return strcmp(name, "model") == 0 || strcmp(name, "device_id") == 0;
+}
+
+// Sets model and device_id on the chart to exactly the disk's current values: a chart ID revived for a new disk
+// still carries the previous disk's labels. A label changed after a chart's first rrdset_done() reaches parents and
+// alerts only when the chart is marked updated, as GetFSRMQuota.c does.
+static void physical_disk_chart_set_wmi_labels(RRDSET *st, struct physical_disk *d)
+{
+    if (!st)
+        return;
+
+    RRDLABELS *labels = rrdlabels_create();
+    if (d->model)
+        rrdlabels_add(labels, "model", string2str(d->model), RRDLABEL_SRC_AUTO);
+    if (d->device_id)
+        rrdlabels_add(labels, "device_id", string2str(d->device_id), RRDLABEL_SRC_AUTO);
+
+    bool changed = rrdlabels_replace_subset(st->rrdlabels, labels, physical_disk_owns_wmi_label, NULL);
+    rrdlabels_destroy(labels);
+
+    if (!changed)
+        return;
+
+    rrdset_flag_set(st, RRDSET_FLAG_METADATA_UPDATE);
+    rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_METADATA_UPDATE);
+    rrdset_metadata_updated(st);
+    rrdset_flag_set(st, RRDSET_FLAG_PENDING_LABEL_RECHECK);
+    rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
 }
 
 static void physical_disk_labels(RRDSET *st, void *data)
@@ -2953,20 +3513,204 @@ static void physical_disk_labels(RRDSET *st, void *data)
     if (d->mount_point)
         rrdlabels_add(st->rrdlabels, "mount_point", string2str(d->mount_point), RRDLABEL_SRC_AUTO);
 
-    //    if (d->manufacturer)
-    //        rrdlabels_add(st->rrdlabels, "manufacturer", string2str(d->manufacturer), RRDLABEL_SRC_AUTO);
+    physical_disk_chart_set_wmi_labels(st, d);
+}
 
-    if (d->model)
-        rrdlabels_add(st->rrdlabels, "model", string2str(d->model), RRDLABEL_SRC_AUTO);
+static void physical_disk_set_wmi_labels(struct physical_disk *d)
+{
+    RRDSET *charts[] = {
+        d->disk_io.st_io,
+        d->disk_ops.st_ops,
+        d->disk_util.st_util,
+        d->disk_busy.st_busy,
+        d->disk_iotime.st_iotime,
+        d->disk_qops.st_qops,
+        d->disk_await.st_await,
+        d->disk_svctm.st_svctm,
+        d->disk_avgsz.st_avgsz,
+        d->st_split,
+    };
 
-    //    if (d->media_type)
-    //        rrdlabels_add(st->rrdlabels, "media_type", string2str(d->media_type), RRDLABEL_SRC_AUTO);
+    for (size_t i = 0; i < _countof(charts); i++)
+        physical_disk_chart_set_wmi_labels(charts[i], d);
+}
 
-    //    if (d->name)
-    //        rrdlabels_add(st->rrdlabels, "name", string2str(d->name), RRDLABEL_SRC_AUTO);
+static void physical_disk_wmi_found(struct physical_disk *d, const DiskDriveInfoWMI *info)
+{
+    string_freez(d->model);
+    d->model = string_strdupz(info->Model);
+    string_freez(d->device_id);
+    d->device_id = string_strdupz(info->DeviceID);
+    d->wmi_pending = false;
 
-    if (d->device_id)
-        rrdlabels_add(st->rrdlabels, "device_id", string2str(d->device_id), RRDLABEL_SRC_AUTO);
+    // Charts created before the metadata arrived get the labels now.
+    if (d->charts_ready)
+        physical_disk_set_wmi_labels(d);
+
+    d->charts_ready = true;
+}
+
+static void physical_disk_wmi_update(struct physical_disk *d, int device_index, usec_t now_ut)
+{
+    DiskDriveInfoWMI info;
+
+    if (!d->wmi_seq) {
+        // While waiting to retry, use a newer result that another disk asked for, without asking for one. A disk
+        // that has not had a probe of its own yet must not use a result from before it appeared.
+        if (d->wmi_checked_seq &&
+            disk_wmi_lookup(d->wmi_checked_seq + 1, device_index, &info, &d->wmi_checked_seq) == DISK_WMI_FOUND) {
+            physical_disk_wmi_found(d, &info);
+            return;
+        }
+
+        if (now_ut < d->wmi_retry_after_ut)
+            return;
+
+        // A probe posted after this disk's last result covers the disk; any other probe may have run before the disk
+        // appeared, so wait for the next one.
+        d->wmi_seq = (d->wmi_checked_seq && disk_wmi_posted_seq > d->wmi_checked_seq) ?
+            disk_wmi_posted_seq : disk_wmi_posted_seq + 1;
+        if (disk_wmi_wanted_seq < d->wmi_seq)
+            disk_wmi_wanted_seq = d->wmi_seq;
+    }
+
+    switch (disk_wmi_lookup(d->wmi_seq, device_index, &info, &d->wmi_checked_seq)) {
+        case DISK_WMI_PENDING:
+            if (now_ut - d->first_seen_ut >= DISK_WMI_WAIT_UT)
+                d->charts_ready = true;
+            break;
+
+        case DISK_WMI_MISSING:
+            d->wmi_seq = 0;
+            d->wmi_retry_every_ut = d->wmi_retry_every_ut ?
+                MIN(d->wmi_retry_every_ut * 2, DISK_WMI_RETRY_MAX_UT) : DISK_WMI_RETRY_MIN_UT;
+            d->wmi_retry_after_ut = now_ut + d->wmi_retry_every_ut;
+            d->charts_ready = true;
+            break;
+
+        case DISK_WMI_FOUND:
+            physical_disk_wmi_found(d, &info);
+            break;
+    }
+}
+
+// Drives the metadata state of physical disks against hand-made probe results; no worker thread, no charts.
+static int physical_disk_wmi_unittest_run(void)
+{
+    int errors = 0;
+    usec_t t = 1000 * USEC_PER_SEC;
+
+    disk_wmi_init();
+
+    struct physical_disk d0 = { .wmi_pending = true, .first_seen_ut = t };
+    physical_disk_wmi_update(&d0, 0, t);
+    errors += mount_points_unittest_expect("a new disk asks for a probe", d0.wmi_seq == 1 && disk_wmi_wanted_seq == 1);
+    errors += mount_points_unittest_expect("a new disk's charts wait for its metadata", !d0.charts_ready);
+
+    // probe 1 is posted; a disk that appears while it runs must wait for probe 2
+    disk_wmi_posted_seq = 1;
+    disk_wmi.requested_seq = 1;
+    struct physical_disk d1 = { .wmi_pending = true, .first_seen_ut = t };
+    physical_disk_wmi_update(&d1, 1, t);
+    errors += mount_points_unittest_expect("a disk seen during a probe waits for the next one",
+                                           d1.wmi_seq == 2 && disk_wmi_wanted_seq == 2);
+
+    disk_wmi.rows[0] = (DiskDriveInfoWMI){ .Index = 0, .Model = "model-0", .DeviceID = "id-0" };
+    disk_wmi.rows[1] = (DiskDriveInfoWMI){ .Index = 1, .Model = "model-1", .DeviceID = "id-1" };
+    disk_wmi.count = 2;
+    disk_wmi.completed_seq = 1;
+
+    physical_disk_wmi_update(&d0, 0, t + USEC_PER_SEC);
+    errors += mount_points_unittest_expect("a probe result labels the disk",
+                                           !d0.wmi_pending && d0.charts_ready &&
+                                           strcmp(string2str(d0.model), "model-0") == 0 &&
+                                           strcmp(string2str(d0.device_id), "id-0") == 0);
+
+    physical_disk_wmi_update(&d1, 1, t + USEC_PER_SEC);
+    errors += mount_points_unittest_expect("an earlier probe does not label a later disk",
+                                           d1.wmi_pending && !d1.model && !d1.charts_ready);
+
+    physical_disk_wmi_update(&d1, 1, t + DISK_WMI_WAIT_UT);
+    errors += mount_points_unittest_expect("the charts stop waiting after the wait limit",
+                                           d1.charts_ready && d1.wmi_pending);
+
+    // probe 2 completes without disk 1
+    disk_wmi_posted_seq = 2;
+    disk_wmi.requested_seq = 2;
+    disk_wmi.count = 1;
+    disk_wmi.completed_seq = 2;
+    usec_t t2 = t + 2 * DISK_WMI_WAIT_UT;
+    physical_disk_wmi_update(&d1, 1, t2);
+    errors += mount_points_unittest_expect("a disk missing from a probe is retried later",
+                                           d1.wmi_pending && d1.wmi_seq == 0 &&
+                                           d1.wmi_retry_after_ut == t2 + DISK_WMI_RETRY_MIN_UT);
+
+    physical_disk_wmi_update(&d1, 1, t2 + USEC_PER_SEC);
+    errors += mount_points_unittest_expect("no retry before the retry time", d1.wmi_seq == 0);
+
+    physical_disk_wmi_update(&d1, 1, t2 + DISK_WMI_RETRY_MIN_UT);
+    errors += mount_points_unittest_expect("the retry asks for a new probe", d1.wmi_seq == 3);
+
+    // probe 3 returns the disk with neither value
+    disk_wmi.rows[0] = (DiskDriveInfoWMI){ .Index = 1 };
+    disk_wmi.count = 1;
+    disk_wmi.completed_seq = 3;
+    usec_t t3 = t2 + DISK_WMI_RETRY_MIN_UT + USEC_PER_SEC;
+    physical_disk_wmi_update(&d1, 1, t3);
+    errors += mount_points_unittest_expect("a row without model and device id is a miss",
+                                           d1.wmi_pending && d1.wmi_seq == 0 && !d1.model);
+    errors += mount_points_unittest_expect("the second miss waits twice as long",
+                                           d1.wmi_retry_after_ut == t3 + 2 * DISK_WMI_RETRY_MIN_UT);
+
+    // keep missing: the wait stops growing at the maximum
+    for (int i = 0; i < 16; i++) {
+        usec_t now = d1.wmi_retry_after_ut;
+        physical_disk_wmi_update(&d1, 1, now);
+        disk_wmi_posted_seq = d1.wmi_seq;
+        disk_wmi.requested_seq = d1.wmi_seq;
+        disk_wmi.completed_seq = d1.wmi_seq;
+        physical_disk_wmi_update(&d1, 1, now + USEC_PER_SEC);
+    }
+    errors += mount_points_unittest_expect("the retry wait is capped", d1.wmi_retry_every_ut == DISK_WMI_RETRY_MAX_UT);
+
+    // while waiting to retry, an unchanged result is not used again and asks for no probe
+    usec_t waiting = d1.wmi_retry_after_ut - USEC_PER_SEC;
+    uint64_t wanted = disk_wmi_wanted_seq;
+    physical_disk_wmi_update(&d1, 1, waiting);
+    errors += mount_points_unittest_expect("a waiting disk asks for no probe",
+                                           d1.wmi_pending && d1.wmi_seq == 0 && disk_wmi_wanted_seq == wanted);
+
+    // at its retry time, a probe already posted after the disk's last result serves it
+    struct physical_disk d3 = d1;
+    disk_wmi_posted_seq = disk_wmi.completed_seq + 1;
+    disk_wmi.requested_seq = disk_wmi_posted_seq;
+    physical_disk_wmi_update(&d3, 1, d3.wmi_retry_after_ut);
+    errors += mount_points_unittest_expect("a retry uses a probe already in flight", d3.wmi_seq == disk_wmi_posted_seq);
+    disk_wmi_posted_seq = disk_wmi.completed_seq;
+    disk_wmi.requested_seq = disk_wmi.completed_seq;
+
+    // a newer result, asked for by another disk, labels the waiting disk before its retry time
+    disk_wmi.rows[0] = (DiskDriveInfoWMI){ .Index = 1, .Model = "model-1b", .DeviceID = "id-1b" };
+    disk_wmi.completed_seq++;
+    disk_wmi.requested_seq = disk_wmi.completed_seq;
+    disk_wmi_posted_seq = disk_wmi.completed_seq;
+    physical_disk_wmi_update(&d1, 1, waiting);
+    errors += mount_points_unittest_expect("a waiting disk uses a newer result",
+                                           !d1.wmi_pending && strcmp(string2str(d1.model), "model-1b") == 0);
+
+    // a disk that replaces another with the same index ignores the result from before it appeared
+    struct physical_disk d2 = { .wmi_pending = true, .first_seen_ut = waiting };
+    physical_disk_wmi_update(&d2, 1, waiting);
+    errors += mount_points_unittest_expect("a new disk ignores a result from before it appeared",
+                                           d2.wmi_pending && !d2.model && d2.wmi_seq == disk_wmi_posted_seq + 1);
+
+    string_freez(d0.model);
+    string_freez(d0.device_id);
+    string_freez(d1.model);
+    string_freez(d1.device_id);
+    disk_wmi_stop();
+
+    return errors;
 }
 
 static bool str_is_numeric(const char *s)
@@ -2975,39 +3719,6 @@ static bool str_is_numeric(const char *s)
         if (!isdigit((uint8_t)*s++))
             return false;
     return true;
-}
-
-static inline double perflib_average_timer_ms(COUNTER_DATA *d)
-{
-    if (!d->updated)
-        return 0.0;
-
-    ULONGLONG data1 = d->current.Data;
-    ULONGLONG data0 = d->previous.Data;
-    LONGLONG time1 = d->current.Time;
-    LONGLONG time0 = d->previous.Time;
-    LONGLONG freq1 = d->current.Frequency;
-
-    if (data1 >= data0 && time1 > time0 && time0 && freq1)
-        return ((double)(data1 - data0) * (double)MSEC_PER_SEC) / ((double)freq1 * (double)(time1 - time0));
-
-    return 0;
-}
-
-static inline uint64_t perflib_average_bulk(COUNTER_DATA *d)
-{
-    if (!d->updated)
-        return 0;
-
-    ULONGLONG data1 = d->current.Data;
-    ULONGLONG data0 = d->previous.Data;
-    LONGLONG time1 = d->current.Time;
-    LONGLONG time0 = d->previous.Time;
-
-    if (data1 >= data0 && time1 > time0 && time0)
-        return (data1 - data0) / (time1 - time0);
-
-    return 0;
 }
 
 static inline uint64_t perflib_idle_time_percent(COUNTER_DATA *d)
@@ -3028,14 +3739,11 @@ static inline uint64_t perflib_idle_time_percent(COUNTER_DATA *d)
     return 0;
 }
 
-#define MAX_WMI_DRIVES 100
-static DiskDriveInfoWMI infos[MAX_WMI_DRIVES];
-
 static bool do_physical_disk(PERF_DATA_BLOCK *pDataBlock, int update_every, usec_t now_ut)
 {
     DICTIONARY *dict = physicalDisks;
-    size_t infoCount = 0;
-    bool infos_loaded = false;
+
+    disk_wmi_begin_pass();
 
     PERF_OBJECT_TYPE *pObjectType = perflibFindObjectTypeByName(pDataBlock, "PhysicalDisk");
     if (!pObjectType)
@@ -3079,30 +3787,22 @@ static bool do_physical_disk(PERF_DATA_BLOCK *pDataBlock, int update_every, usec
         d->last_collected = now_ut;
 
         if (!d->collected_metadata) {
-            if (!is_system && device_index != -1) {
-                if (!infos_loaded) {
-                    infoCount = GetDiskDriveInfo(infos, _countof(infos));
-                    infos_loaded = true;
-                }
-
-                for (size_t k = 0; k < infoCount; k++) {
-                    if (infos[k].Index != device_index)
-                        continue;
-
-                    d->manufacturer = string_strdupz(infos[k].Manufacturer);
-                    d->model = string_strdupz(infos[k].Model);
-                    d->media_type = string_strdupz(infos[k].MediaType);
-                    d->name = string_strdupz(infos[k].Name);
-                    d->device_id = string_strdupz(infos[k].DeviceID);
-
-                    break;
-                }
-            }
-
             d->device = string_strdupz(device);
             d->mount_point = string_strdupz(mount_point);
             d->collected_metadata = true;
+
+            // Only disks named by their number can be matched to a Win32_DiskDrive row.
+            d->wmi_pending = !is_system && device_index != -1;
+            d->charts_ready = !d->wmi_pending;
+            d->first_seen_ut = now_ut;
         }
+
+        if (d->wmi_pending)
+            physical_disk_wmi_update(d, device_index, now_ut);
+
+        // A new disk's charts wait briefly for its metadata, so that they start with their labels.
+        if (!is_system && !d->charts_ready)
+            continue;
 
         if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &d->diskReadBytesPerSec) &&
             perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &d->diskWriteBytesPerSec)) {
@@ -3185,23 +3885,29 @@ static bool do_physical_disk(PERF_DATA_BLOCK *pDataBlock, int update_every, usec
 
         if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &d->averageDiskSecondsPerRead) &&
             perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &d->averageDiskSecondsPerWrite)) {
+            // Samples that cannot form an interval keep the previous behavior of reporting 0.
+            double read_ms, write_ms;
+            perflib_average_timer_ms(&d->averageDiskSecondsPerRead, &read_ms);
+            perflib_average_timer_ms(&d->averageDiskSecondsPerWrite, &write_ms);
             common_disk_await(
                 &d->disk_await,
                 device,
                 NULL,
-                perflib_average_timer_ms(&d->averageDiskSecondsPerRead),
-                perflib_average_timer_ms(&d->averageDiskSecondsPerWrite),
+                read_ms,
+                write_ms,
                 update_every,
                 physical_disk_labels,
                 d);
         }
 
         if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &d->averageDiskSecondsPerTransfer)) {
+            double transfer_ms;
+            perflib_average_timer_ms(&d->averageDiskSecondsPerTransfer, &transfer_ms);
             common_disk_svctm(
                 &d->disk_svctm,
                 device,
                 NULL,
-                perflib_average_timer_ms(&d->averageDiskSecondsPerTransfer),
+                transfer_ms,
                 update_every,
                 physical_disk_labels,
                 d);
@@ -3209,12 +3915,15 @@ static bool do_physical_disk(PERF_DATA_BLOCK *pDataBlock, int update_every, usec
 
         if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &d->averageDiskBytesPerRead) &&
             perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &d->averageDiskBytesPerWrite)) {
+            uint64_t read_bytes, write_bytes;
+            perflib_average_bulk_integer(&d->averageDiskBytesPerRead, &read_bytes);
+            perflib_average_bulk_integer(&d->averageDiskBytesPerWrite, &write_bytes);
             common_disk_avgsz(
                 &d->disk_avgsz,
                 device,
                 NULL,
-                perflib_average_bulk(&d->averageDiskBytesPerRead),
-                perflib_average_bulk(&d->averageDiskBytesPerWrite),
+                read_bytes,
+                write_bytes,
                 update_every,
                 physical_disk_labels,
                 d);
@@ -3246,17 +3955,10 @@ static bool do_physical_disk(PERF_DATA_BLOCK *pDataBlock, int update_every, usec
         }
     }
 
+    disk_wmi_post(now_ut);
+
     // cleanup - delete callback will handle resource cleanup
-    {
-        struct physical_disk *d;
-        dfe_start_write(dict, d)
-        {
-            if (d->last_collected < now_ut)
-                dictionary_del(dict, d_dfe.name);
-        }
-        dfe_done(d);
-        dictionary_garbage_collect(dict);
-    }
+    perflib_dictionary_remove_stale(dict, offsetof(struct physical_disk, last_collected), now_ut, false);
 
     return true;
 }
@@ -3403,6 +4105,10 @@ void do_PerflibStorage_cleanup(void)
         if (mount_points_threads[i])
             nd_thread_signal_cancel(mount_points_threads[i]);
 
+    // With the other workers already cancelling their I/O, stop the disk metadata worker. It uses only its own
+    // state, which disk_wmi_stop() keeps when the worker does not exit, so the rest of the cleanup does not depend on it.
+    disk_wmi_stop();
+
     if (!perflib_storage_join_workers(
             volume_space_threads,
             volume_space_worker_handles,
@@ -3434,6 +4140,7 @@ void do_PerflibStorage_cleanup(void)
     }
     netdata_mutex_unlock(&volume_space_mutex);
 
+    volume_space_mutex_initialized = false;
     netdata_cond_destroy(&volume_space_cond);
     netdata_mutex_destroy(&volume_space_mutex);
 

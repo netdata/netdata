@@ -6,10 +6,10 @@ import (
 	"maps"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/dedup"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output/journal"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output/otlp"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/profilemetrics"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/receiver"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
 type Override struct {
@@ -23,7 +23,7 @@ type PolicyConfig struct {
 	JobName               string
 	Receiver              receiver.Policy
 	JournalEnabled        bool
-	Journal               journal.Config
+	Journal               eventjournal.Policy
 	OTLPEnabled           bool
 	OTLP                  otlp.Policy
 	Dedup                 dedup.Policy
@@ -38,7 +38,7 @@ type Policy struct {
 	jobName               string
 	receiver              receiver.Policy
 	journalEnabled        bool
-	journal               journal.Config
+	journal               eventjournal.Policy
 	otlpEnabled           bool
 	otlp                  otlp.Policy
 	dedup                 dedup.Policy

@@ -3,23 +3,26 @@
 package filelock
 
 import (
+	"errors"
+	"io"
+	"os"
 	"path/filepath"
 
-	"github.com/gofrs/flock"
+	"github.com/netdata/netdata/go/plugins/pkg/safefile"
 )
 
 func New(dir string) *Locker {
 	return &Locker{
 		suffix: ".collector.lock",
 		dir:    dir,
-		locks:  make(map[string]*flock.Flock),
+		locks:  make(map[string]io.Closer),
 	}
 }
 
 type Locker struct {
 	suffix string
 	dir    string
-	locks  map[string]*flock.Flock
+	locks  map[string]io.Closer
 }
 
 func (l *Locker) Lock(name string) (bool, error) {
@@ -29,35 +32,39 @@ func (l *Locker) Lock(name string) (bool, error) {
 		return true, nil
 	}
 
-	locker := flock.New(filename)
-
-	ok, err := locker.TryLock()
-	if ok {
-		l.locks[filename] = locker
-	} else {
-		_ = locker.Close()
+	if err := safefile.CheckRegular(filename); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
 	}
-
-	return ok, err
+	flags, err := safefile.NoFollowFlags()
+	if err != nil {
+		return false, err
+	}
+	locker, err := tryLockFile(filename, flags|os.O_CREATE)
+	if locker == nil {
+		return false, err
+	}
+	l.locks[filename] = locker
+	return true, nil
 }
 
-func (l *Locker) Unlock(name string) {
+// Unlock releases the lock and closes its handle. The lock file remains in place.
+func (l *Locker) Unlock(name string) error {
 	filename := l.filename(name)
 
 	locker, ok := l.locks[filename]
 	if !ok {
-		return
+		return nil
 	}
 
+	err := locker.Close()
 	delete(l.locks, filename)
-
-	_ = locker.Close()
+	return err
 }
 
 func (l *Locker) UnlockAll() {
 	for key, locker := range l.locks {
-		delete(l.locks, key)
 		_ = locker.Close()
+		delete(l.locks, key)
 	}
 }
 

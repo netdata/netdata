@@ -250,9 +250,7 @@ func (a *Agent) setupRuntimeService() composition.RuntimeService {
 		return nil
 	}
 
-	return runtimechartemit.New(
-		a.Logger.With(slog.String("component", "runtime metrics service")),
-	)
+	return runtimechartemit.New(a.Logger.With(slog.String("component", "runtime metrics service")))
 }
 
 func (a *Agent) markProcessReady() {

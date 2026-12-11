@@ -85,6 +85,7 @@ static struct {
     { .status = DYNCFG_STATUS_DISABLED, .name = "disabled" },
     { .status = DYNCFG_STATUS_ORPHAN, .name = "orphan" },
     { .status = DYNCFG_STATUS_INCOMPLETE, .name = "incomplete" },
+    { .status = DYNCFG_STATUS_STANDBY, .name = "standby" },
 };
 
 DYNCFG_STATUS dyncfg_status2id(const char *status) {

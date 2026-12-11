@@ -179,7 +179,7 @@ func TestProcessOwnedJobAttachmentPreservesTargetRetirementAfterCandidateFinaliz
 }
 
 func TestStagedJobPromotionDoesNotStartAfterCallerCancellation(t *testing.T) {
-	attempts := &unexpectedPendingJobAuthority{}
+	attempts := &unexpectedProcessAttemptAuthority{}
 	owner := newStagedJobOwner(
 		context.Background(),
 		ConstructedJob{},
@@ -626,8 +626,8 @@ func (*blockingStopManagedJob) AutoDetectionEvery() int { return 0 }
 func (*blockingStopManagedJob) RetryAutoDetection() bool {
 	return false
 }
-func (*blockingStopManagedJob) CleanupRejected() {}
-func (*blockingStopManagedJob) Tick(int)         {}
+func (*blockingStopManagedJob) CleanupRejected()      {}
+func (*blockingStopManagedJob) TickAt(int, time.Time) {}
 
 type testModuleReconciler struct{}
 

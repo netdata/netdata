@@ -40,7 +40,7 @@ modules:
 
           :::
 
-          <details open><summary><strong>Nagios Plugin Output Format</strong></summary>
+          <details open><summary>Nagios Plugin Output Format</summary>
 
           A Nagios-compatible plugin communicates through two channels: the **process exit code** and **standard output**. For the full specification, see the [Nagios Plugin Development Guidelines](https://nagios-plugins.org/doc/guidelines.html).
 
@@ -243,7 +243,7 @@ modules:
               required: false
               group: Target
             - name: plugin
-              description: Absolute path to the Nagios-compatible check command to run. This can be a packaged Nagios plugin or your own executable script. The executable must be root-owned and not writable by group or others (see prerequisites). The command should return exit code `0`, `1`, `2`, or `3` and may print performance data after <code>&#124;</code>.
+              description: Absolute path to the Nagios-compatible check command to run. This can be a packaged Nagios plugin or your own executable script. The executable must be root-owned and not writable by group or others (see prerequisites). The command should return exit code `0`, `1`, `2`, or `3` and may print performance data after a pipe separator.
               default_value: ""
               required: true
               group: Target
@@ -264,7 +264,7 @@ modules:
               group: Target
 
             - name: timeout
-              description: Maximum time allowed for one command run. If the check exceeds this limit, the job state becomes `timeout`.
+              description: Maximum time allowed for one command run. If the check exceeds this limit, Netdata ends the check and every process it started, and the job state becomes `timeout`.
               default_value: 5s
               required: false
               group: Scheduling
@@ -532,23 +532,6 @@ modules:
           - name: Windows script support
             description: |
               On Windows, point `plugin` directly to a `.ps1`, `.bat`, or `.cmd` script. Netdata automatically invokes `.ps1` scripts through `powershell.exe` and `.bat`/`.cmd` scripts through `cmd.exe`. Ensure scripts are stored in directories with appropriate ACLs.
-    alerts:
-      - name: nagios_job_execution_state_warn
-        metric: nagios.job.execution_state
-        info: "Nagios job ${label:nagios_job} is in WARNING state"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/nagios.conf
-      - name: nagios_job_execution_state_crit
-        metric: nagios.job.execution_state
-        info: "Nagios job ${label:nagios_job} is in CRITICAL state"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/nagios.conf
-      - name: nagios_job_perfdata_threshold_state_warn
-        metric: nagios.job.perfdata_threshold_state
-        info: "Nagios job ${label:nagios_job} perfdata ${label:perfdata_value} is in WARNING threshold state"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/nagios.conf
-      - name: nagios_job_perfdata_threshold_state_crit
-        metric: nagios.job.perfdata_threshold_state
-        info: "Nagios job ${label:nagios_job} perfdata ${label:perfdata_value} is in CRITICAL threshold state"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/nagios.conf
     metrics:
       folding:
         title: Metrics
@@ -556,6 +539,11 @@ modules:
       description: |
         Each configured job produces execution state and resource usage charts. When a check emits Nagios performance data, additional charts are created automatically for each metric. Non-counter perfdata with warning/critical thresholds also get threshold state charts for alerting.
       availability: []
+      dynamic_context_prefixes:
+        - prefix: nagios.
+          reason: >-
+            Performance data charts are generated at runtime for each metric a check emits, under the nagios
+            namespace.
       scopes:
         - name: job
           description: These metrics refer to each configured check job.

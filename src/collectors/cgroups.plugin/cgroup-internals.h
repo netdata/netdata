@@ -31,31 +31,15 @@ struct pids {
 };
 
 #if defined(OS_LINUX)
-typedef struct cgroup_ebpfgo_cachestat {
-    uint64_t add_to_page_cache_lru;
-    uint64_t mark_page_accessed;
-    uint64_t account_page_dirtied;
-    uint64_t mark_buffer_dirty;
-} cgroup_ebpfgo_cachestat_t;
-
 typedef struct cgroup_ebpfgo_publish_cachestat {
-    uint64_t ct;
-
     long long ratio;
     long long dirty;
     long long hit;
     long long miss;
-
-    cgroup_ebpfgo_cachestat_t current;
-    cgroup_ebpfgo_cachestat_t prev;
 } cgroup_ebpfgo_publish_cachestat_t;
 
-/* Per-interval directory-cache totals for one cgroup.  Unlike cachestat, the
- * raw cumulative counters are not mirrored here: the per-PID deltas are summed
- * directly from shared memory, so nothing downstream needs them. */
+/* Per-interval directory-cache totals for one cgroup. */
 typedef struct cgroup_ebpfgo_publish_dcstat {
-    uint64_t ct;
-
     long long ratio;
     long long reference;
     long long slow;
@@ -259,7 +243,7 @@ struct cgroup {
     struct pids pids_current;
 
 #if defined(OS_LINUX)
-    // eBPF cachestat snapshot mirrored from the legacy ebpf.plugin cgroup path.
+    // Page-cache activity accepted in the current interval.
     cgroup_ebpfgo_publish_cachestat_t cachestat;
 
     RRDSET *st_cachestat_ratio;
@@ -594,16 +578,17 @@ bool cgroup_ebpfgo_cachestat_refresh(void);
 // Controls whether cachestat charts update this tick (set after reading SHM flags).
 void cgroup_ebpfgo_cachestat_set_snapshot_ready(bool ready);
 void cgroup_ebpfgo_cachestat_update_locked(void);
+void cgroup_ebpfgo_cachestat_cleanup(void);
 void cgroup_ebpfgo_cachestat_update_charts(struct cgroup *cg);
 
 // Controls whether dcstat charts update this tick (set after reading SHM flags).
 void cgroup_ebpfgo_dcstat_set_snapshot_ready(bool ready);
+void cgroup_ebpfgo_dcstat_cleanup(void);
 void cgroup_ebpfgo_dcstat_update_locked(void);
 void cgroup_ebpfgo_dcstat_update_charts(struct cgroup *cg);
 
-// Controls whether fd charts update this tick (set after reading SHM flags).
-// `errors` carries EBPFGO_SHM_FLAG_FD_ERRORS: fd always counts open/close errors,
-// but only `ebpf load mode = return` exposes the error charts.
+// Controls whether FD charts update this tick. For a valid FD snapshot,
+// EBPFGO_SHM_FLAG_FD_ERRORS controls whether to expose or retire error charts.
 void cgroup_ebpfgo_fd_set_snapshot_ready(bool ready, bool errors);
 void cgroup_ebpfgo_fd_update_locked(void);
 void cgroup_ebpfgo_fd_update_charts(struct cgroup *cg);
@@ -618,9 +603,11 @@ static inline void cgroup_ebpfgo_release_pid_lists(void) {}
 static inline bool cgroup_ebpfgo_cachestat_refresh(void) { return false; }
 static inline void cgroup_ebpfgo_cachestat_set_snapshot_ready(bool ready) { (void)ready; }
 static inline void cgroup_ebpfgo_cachestat_update_locked(void) {}
+static inline void cgroup_ebpfgo_cachestat_cleanup(void) {}
 static inline void cgroup_ebpfgo_cachestat_update_charts(struct cgroup *cg) { (void)cg; }
 
 static inline void cgroup_ebpfgo_dcstat_set_snapshot_ready(bool ready) { (void)ready; }
+static inline void cgroup_ebpfgo_dcstat_cleanup(void) {}
 static inline void cgroup_ebpfgo_dcstat_update_locked(void) {}
 static inline void cgroup_ebpfgo_dcstat_update_charts(struct cgroup *cg) { (void)cg; }
 

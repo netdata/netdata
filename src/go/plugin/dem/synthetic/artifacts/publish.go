@@ -22,6 +22,9 @@ import (
 // outside the child's work folder durably records that permission. Failures before
 // publication clean drained work; an attempted publication stays protected until
 // both parent directories are synced or a later store owner reconciles disk.
+// On success, the returned artifacts contain every candidate except valid files
+// whose initial size exceeds FetchMaxBytes, in input order. Other failures abort
+// the set; no published artifacts are returned with an error.
 func (s *Store) Finalize(
 	ctx context.Context,
 	runID string,
@@ -38,12 +41,12 @@ func (s *Store) Finalize(
 	if !runIDPattern.MatchString(runID) {
 		return nil, ErrInvalidID
 	}
-	if !s.active[runID] {
+	owner := s.active[runID]
+	if owner.JobID == "" {
 		return nil, ErrNotFound
 	}
 	delete(s.active, runID)
 	s.uncertain[runID] = true
-	defer func() { _ = s.refresh() }()
 	if err := writeSync(s.root, "drained/"+runID, []byte("1\n")); err != nil {
 		return nil, err
 	}
@@ -54,11 +57,20 @@ func (s *Store) Finalize(
 	defer func() {
 		if retErr != nil && !s.uncertain[runID] {
 			if err := s.cleanupDrained(runID); err != nil {
-				s.stats.CleanupErrors++
+				s.recordCleanupError(err)
 				retErr = errors.Join(retErr, err)
 			}
 		}
 	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(captures) == 0 {
+		if err := s.cleanupDrained(runID); err != nil {
+			s.recordCleanupError(err)
+		}
+		return nil, nil
+	}
 	stage := "staging/" + runID
 	if err := s.root.Mkdir(stage, 0700); err != nil {
 		return nil, err
@@ -72,10 +84,14 @@ func (s *Store) Finalize(
 	}
 	defer work.Close()
 	m := manifest{
-		Version:   1,
-		RunID:     runID,
-		CreatedUS: time.Now().UnixMicro(),
-		Artifacts: []synthetic.Artifact{},
+		Version: 2,
+		Manifest: Manifest{
+			JobID:       owner.JobID,
+			VnodeGUID:   owner.VnodeGUID,
+			RunID:       runID,
+			PublishedUS: time.Now().UnixMicro(),
+			Artifacts:   []synthetic.Artifact{},
+		},
 	}
 	ids := make(map[string]bool)
 	for _, capture := range captures {
@@ -86,7 +102,7 @@ func (s *Store) Finalize(
 			return nil, fmt.Errorf("%w: duplicate or invalid ID", ErrInvalidCapture)
 		}
 		ids[capture.ID] = true
-		if !((capture.Kind == "screenshot" && capture.MIME == "image/png") || (capture.Kind == "report" && capture.MIME == "text/html")) {
+		if !validCaptureKind(capture.Kind, capture.MIME) {
 			return nil, fmt.Errorf("%w: unsupported kind or MIME", ErrInvalidCapture)
 		}
 		if !strings.HasPrefix(capture.Path, "output/") || path.Clean(capture.Path) != capture.Path ||
@@ -101,13 +117,10 @@ func (s *Store) Finalize(
 		if err != nil {
 			return nil, errors.Join(err, source.Close())
 		}
-		if info.Size() > FetchMaxBytes {
-			return nil, errors.Join(ErrTooLarge, source.Close())
-		}
-		if capture.Kind == "screenshot" {
-			var header [8]byte
-			_, err = io.ReadFull(source, header[:])
-			if err == nil && string(header[:]) != "\x89PNG\r\n\x1a\n" {
+		if signature := captureSignature(capture.Kind); signature != "" {
+			header := make([]byte, len(signature))
+			_, err = io.ReadFull(source, header)
+			if err == nil && string(header) != signature {
 				err = ErrInvalidCapture
 			}
 			if err == nil {
@@ -115,8 +128,17 @@ func (s *Store) Finalize(
 			}
 			if err != nil {
 				_ = source.Close()
-				return nil, fmt.Errorf("%w: invalid PNG", ErrInvalidCapture)
+				return nil, fmt.Errorf("%w: invalid %s signature", ErrInvalidCapture, capture.Kind)
 			}
+		}
+		if info.Size() > FetchMaxBytes {
+			if err := source.Close(); err != nil {
+				return nil, &CaptureError{
+					ID:  capture.ID,
+					Err: errors.Join(ErrTooLarge, err),
+				}
+			}
+			continue
 		}
 		dest, err := s.root.OpenFile(stage+"/"+capture.ID, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
@@ -134,7 +156,10 @@ func (s *Store) Finalize(
 			}, FetchMaxBytes+1),
 		)
 		if count > FetchMaxBytes {
-			copyErr = errors.Join(copyErr, ErrTooLarge)
+			copyErr = &CaptureError{
+				ID:  capture.ID,
+				Err: errors.Join(copyErr, ErrTooLarge),
+			}
 		}
 		closeErr := errors.Join(dest.Sync(), dest.Close(), source.Close())
 		if err = errors.Join(copyErr, closeErr); err != nil {
@@ -148,11 +173,18 @@ func (s *Store) Finalize(
 				MIME:   capture.MIME,
 				Bytes:  count,
 				SHA256: hex.EncodeToString(hash.Sum(nil)),
+				Test:   capture.Test,
 			},
 		)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if len(m.Artifacts) == 0 {
+		if err := s.cleanupDrained(runID); err != nil {
+			s.recordCleanupError(err)
+		}
+		return nil, nil
 	}
 	raw, err := json.Marshal(m)
 	if err != nil {
@@ -176,9 +208,26 @@ func (s *Store) Finalize(
 		return nil, err
 	}
 	delete(s.uncertain, runID)
+	s.observedPublished.Store(true)
 	// Work includes scripts, browser profiles and any unselected attachments.
 	if err = s.cleanupDrained(runID); err != nil {
-		s.stats.CleanupErrors++
+		s.recordCleanupError(err)
 	}
 	return m.Artifacts, nil
+}
+
+func validCaptureKind(kind synthetic.CaptureKind, mime string) bool {
+	return mime != "" && kind.MIME() == mime
+}
+
+// captureSignature is the magic prefix of a kind's file format, or "".
+func captureSignature(kind synthetic.CaptureKind) string {
+	switch kind {
+	case synthetic.ScreenshotCapture:
+		return "\x89PNG\r\n\x1a\n"
+	case synthetic.TraceCapture:
+		return "PK\x03\x04"
+	default:
+		return ""
+	}
 }

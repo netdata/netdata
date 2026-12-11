@@ -37,7 +37,7 @@ int init_aws_kinesis_instance(struct instance *instance)
 
     instance->start_batch_formatting = NULL;
     instance->start_host_formatting = format_host_labels_json_plaintext;
-    instance->start_chart_formatting = NULL;
+    instance->start_chart_formatting = format_chart_json_plaintext;
 
     if (EXPORTING_OPTIONS_DATA_SOURCE(instance->config.options) == EXPORTING_SOURCE_DATA_AS_COLLECTED)
         instance->metric_formatting = format_dimension_collected_json_plaintext;
@@ -157,16 +157,6 @@ void aws_kinesis_connector_worker(void *instance_p)
             }
             char error_message[ERROR_LINE_MAX + 1] = "";
 
-            netdata_log_debug(D_EXPORTING,
-                              "EXPORTING: kinesis_put_record(): dest = %s, id = %s, key = %s, stream = %s, partition_key = %s, "
-                              "buffer = %zu, record = %zu",
-                              instance->config.destination,
-                              connector_specific_config->auth_key_id,
-                              connector_specific_config->secure_key,
-                              connector_specific_config->stream_name,
-                              partition_key,
-                              buffer_len,
-                              record_len);
 
             kinesis_put_record(
                 connector_specific_data, connector_specific_config->stream_name, partition_key, first_char, record_len);

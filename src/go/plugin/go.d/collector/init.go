@@ -6,6 +6,7 @@ import (
 	"maps"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/ddsnmp"
 	snmpdiag "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/diagnostics"
@@ -61,6 +62,7 @@ import (
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/httpcheck"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/icecast"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/intelgpu"
+	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/ioping"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/ipfs"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/isc_dhcpd"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/jetson"
@@ -76,6 +78,7 @@ import (
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/maxscale"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/megacli"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/memcached"
+	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/meraki"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mongodb"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/monit"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql"
@@ -102,7 +105,6 @@ import (
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/ping"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/portcheck"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postfix"
-	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/powerdns"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/powerdns_recursor"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/powerstore"
@@ -152,8 +154,16 @@ import (
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/zookeeper"
 )
 
-// NewRegistry gives each Agent its own shared SNMP state and publisher.
-func NewRegistry(varLibDir string) (collectorapi.Registry, *snmpdiag.Publisher) {
+// Services are the process services that collectors of one registry share.
+type Services struct {
+	// SNMPPublisher publishes SNMP diagnostics under the state directory.
+	SNMPPublisher *snmpdiag.Publisher
+	// PlanHistory is the postgres plan history journal stream.
+	PlanHistory *postgres.PlanHistory
+}
+
+// NewRegistry gives each Agent its own shared SNMP state and publisher, and its own postgres plan history.
+func NewRegistry(stateDir string) (collectorapi.Registry, Services) {
 	registry := maps.Clone(collectorapi.DefaultRegistry)
 
 	// These collectors share SNMP state; wire them together here instead of
@@ -168,9 +178,17 @@ func NewRegistry(varLibDir string) (collectorapi.Registry, *snmpdiag.Publisher) 
 		MaxConcurrent: reversedns.DefaultMaxConcurrent,
 	})
 
-	publisher := snmpdiag.NewPublisher(deviceStore, varLibDir)
+	publisher := snmpdiag.NewPublisher(deviceStore, stateDir)
 	registry["snmp"] = snmp.Creator(deviceStore, publisher)
 	registry["snmp_topology"] = snmptopology.Creator(deviceStore, trapEnrichment, reverseDNS, publisher)
 	registry["snmp_traps"] = snmptraps.Creator(deviceStore, trapEnrichment, reverseDNS)
-	return registry, publisher
+
+	planHistory := postgres.NewPlanHistory()
+	registry["postgres"] = postgres.Creator(planHistory)
+
+	services := Services{
+		SNMPPublisher: publisher,
+		PlanHistory:   planHistory,
+	}
+	return registry, services
 }

@@ -25,7 +25,6 @@
 #endif
 
 bool unittest_running = false;
-bool netdata_anonymous_statistics_enabled = true;
 
 int libuv_worker_threads = MIN_LIBUV_WORKER_THREADS;
 bool ieee754_doubles = false;
@@ -103,8 +102,8 @@ int help(int exitcode) {
 
     fprintf(stream, "%s", "\n"
             " ^\n"
-            " |.-.   .-.   .-.   .-.   .  Netdata                                         \n"
-            " |   '-'   '-'   '-'   '-'   X-Ray Vision for your infrastructure!           \n"
+            " |.-.   .-.   .-.   .-.   .  Netdata, full-stack observability               \n"
+            " |   '-'   '-'   '-'   '-'   the AI SRE that learns your stack!              \n"
             " +----+-----+-----+-----+-----+-----+-----+-----+-----+-----+-----+-----+--->\n"
             "\n"
             " Copyright 2018-2025 Netdata Inc.\n"
@@ -140,12 +139,12 @@ int help(int exitcode) {
 
     fprintf(stream, "\n Advanced options:\n\n"
             "  -W stacksize=N           Set the stacksize (in bytes).\n\n"
-            "  -W debug_flags=N         Set runtime tracing to debug.log.\n\n"
             "  -W unittest              Run internal unittests and exit.\n\n"
             "  -W sqlite-meta-recover   Run recovery on the metadata database and exit.\n\n"
             "  -W sqlite-compact        Reclaim metadata database unused space and exit.\n\n"
             "  -W sqlite-analyze        Run update statistics and exit.\n\n"
             "  -W sqlite-alert-cleanup  Perform maintenance on the alerts table.\n\n"
+#ifdef ENABLE_UNITTESTS
             "  -W sqlite-lease-test     Test that a slow SQLite connection does not block unrelated\n"
             "                           SQLite users and that teardown waits for running SQLite\n"
             "                           operations, and exit.\n\n"
@@ -159,6 +158,7 @@ int help(int exitcode) {
             "                           of F MiB, G libuv workers (default 16) and exit.\n\n"
 #endif
             "  -W prd-array-stress      Run PRD_ARRAY refcount stress test and exit.\n\n"
+#endif // ENABLE_UNITTESTS
             "  -W set section option value\n"
             "                           set netdata.conf option from the command line.\n\n"
             "  -W buildinfo             Print the version, the configure options,\n"
@@ -214,25 +214,41 @@ int help(int exitcode) {
     } while(0)
 
 int buffer_unittest(void);
+int url_unittest(void);
 int ringbuffer_unittest(void);
+int nd_work_queue_unittest(void);
 int onewayalloc_unittest(void);
 int log_stack_unittest(void);
 int clocks_unittest(void);
+int gorilla_unittest(void);
 int ws_client_unittest(void);
 int mqtt_ng_unittest(void);
 int aclk_timeout_unittest(void);
+int aclk_backoff_unittest(void);
+int aclk_otp_unittest(void);
+int aclk_http_msg_unittest(void);
 int https_client_timeout_unittest(void);
+int https_client_chunked_unittest(void);
 int mqtt_wss_client_timeout_unittest(void);
 int pgc_unittest(void);
 int mrg_unittest(void);
+int pagecache_flush_drop_unittest(void);
 int pluginsd_parser_unittest(void);
+int pluginsd_vnodes_unittest(void);
+int pluginsd_sample_times_unittest(void);
 int websocket_compression_unittest(void);
+int web_client_registry_cookie_unittest(void);
+int web_client_header_parsing_unittest(void);
 int web_client_request_size_unittest(void);
+int web_client_forwarded_for_unittest(void);
+int web_client_static_redirect_unittest(void);
 int rrdhost_machine_guid_unittest(void);
 void replication_initialize(void);
 void bearer_tokens_init(void);
 int unittest_stream_compressions(void);
 int stream_conf_unittest(void);
+int replication_sender_unittest(void);
+int stream_sender_commit_unittest(void);
 int uuid_unittest(void);
 int progress_unittest(void);
 int dyncfg_unittest(void);
@@ -244,6 +260,8 @@ int nrpc_registry_unittest(void);
 int pluginsd_functions_unittest(void);
 int nrpc_catalog_unittest(void);
 int mcp_execute_function_access_unittest(void);
+int mcp_jsonrpc_batch_unittest(void);
+int mcp_execute_function_payload_unittest(void);
 int eval_unittest(void);
 int duration_unittest(void);
 int statistical_unittest(void);
@@ -255,6 +273,8 @@ int stream_path_json_unittest(void);
 #ifdef OS_WINDOWS
 int perflib_storage_unittest(void);
 int perflib_processor_unittest(void);
+int perflib_msmq_unittest(void);
+int perflib_object_scope_unittest(void);
 #endif
 int query_plan_unittest(void);
 int api_v1_allmetrics_json_unittest(void);
@@ -268,6 +288,7 @@ int promql_http_fixture_ready(void);
 #endif
 int mrg_read_promises_unittest(void);
 #endif
+int rrdr2csv_unittest(void);
 int exporting_json_connector_unittest(void);
 int exporting_graphite_unittest(void);
 int exporting_opentsdb_http_unittest(void);
@@ -281,6 +302,7 @@ bool netdata_random_session_id_generate(void);
 int windows_perflib_dump(const char *key, const char *filename);
 #endif
 
+#ifdef ENABLE_UNITTESTS
 int unittest_prepare_rrd(const char **user) {
     netdata_conf_section_global_run_as_user(user);
     netdata_conf_section_global();
@@ -331,6 +353,15 @@ static int unittest_run_with_rrd(int (*test_fn)(void)) {
     return rc;
 }
 
+static int health_config_unittest_with_dyncfg(void) {
+    nrpc_inflight_calls_create();
+    dyncfg_init(false);
+    int rc = health_config_unittest();
+    dyncfg_shutdown();
+    return rc;
+}
+#endif // ENABLE_UNITTESTS
+
 static void fatal_status_file_save(void) {
     daemon_status_file_update_status(DAEMON_STATUS_NONE);
     exit(1);
@@ -339,7 +370,6 @@ static void fatal_status_file_save(void) {
 int netdata_main(int argc, char **argv) {
     libjudy_malloc_init();
     string_init();
-    analytics_init();
     nd_log_initialize_mutexes();
 
     // Register the daemon's per-thread cleanup callback. Each subsystem
@@ -403,7 +433,6 @@ int netdata_main(int argc, char **argv) {
                         return 1;
                     }
                     else {
-                        netdata_log_debug(D_OPTIONS, "Configuration loaded from %s.", optarg);
                         cloud_conf_load(1);
                         config_loaded = 1;
                     }
@@ -441,8 +470,7 @@ int netdata_main(int argc, char **argv) {
                 case 'W':
                     {
                         char* stacksize_string = "stacksize=";
-                        char* debug_flags_string = "debug_flags=";
-#ifdef ENABLE_DBENGINE
+#if defined(ENABLE_DBENGINE) && defined(ENABLE_UNITTESTS)
                         char* createdataset_string = "createdataset=";
                         char* stresstest_string = "stresstest=";
 
@@ -454,8 +482,7 @@ int netdata_main(int argc, char **argv) {
 #endif
 
                         if(strcmp(optarg, "sqlite-meta-recover") == 0) {
-                            sql_init_meta_database(DB_CHECK_RECOVER, 0);
-                            return 0;
+                            return sql_init_meta_database(DB_CHECK_RECOVER, 0) ? 1 : 0;
                         }
 
                         if(strcmp(optarg, "sqlite-compact") == 0) {
@@ -473,6 +500,7 @@ int netdata_main(int argc, char **argv) {
                             return 0;
                         }
 
+#ifdef ENABLE_UNITTESTS
                         if(strcmp(optarg, "jsonctest") == 0) {
                             unittest_running = true;
                             if (json_c_parser_unittest()) return 1;
@@ -514,30 +542,47 @@ int netdata_main(int argc, char **argv) {
                                 return 1;
                             rrdlabels_aral_init(false);
 
+                            // first: its drain joins every exited thread, so run it before other tests start threads
+                            if (threads_unittest()) return 1;
+                            if (os_system_memory_unittest()) return 1;
+                            if (mallocz_out_of_memory_unittest()) return 1;
                             if (pluginsd_parser_unittest()) return 1;
                             if (websocket_compression_unittest()) return 1;
+                            if (web_client_registry_cookie_unittest()) return 1;
+                            if (web_client_header_parsing_unittest()) return 1;
                             if (web_client_request_size_unittest()) return 1;
+                            if (web_client_forwarded_for_unittest()) return 1;
+                            if (web_client_static_redirect_unittest()) return 1;
                             if (rrdhost_machine_guid_unittest()) return 1;
                             if (stream_conf_unittest()) return 1;
+                            if (replication_sender_unittest()) return 1;
+                            if (stream_sender_commit_unittest()) return 1;
                             if (unit_test_static_threads()) return 1;
                             if (unit_test_buffer()) return 1;
                             if (unit_test_str2ld()) return 1;
                             if (buffer_unittest()) return 1;
+                            if (url_unittest()) return 1;
+                            if (command_argument_sanitization_tests()) return 1;
                             if (api_v1_allmetrics_json_unittest()) return 1;
+                            if (rrdr2csv_unittest()) return 1;
                             if (exporting_json_connector_unittest()) return 1;
                             if (exporting_graphite_unittest()) return 1;
                             if (exporting_opentsdb_http_unittest()) return 1;
                             if (exporting_opentsdb_telnet_unittest()) return 1;
                             if (ringbuffer_unittest()) return 1;
+                            if (nd_work_queue_unittest()) return 1;
                             if (onewayalloc_unittest()) return 1;
                             if (timezone_windows_mapping_unittest()) return 1;
                             if (log_stack_unittest()) return 1;
                             if (clocks_unittest()) return 1;
+                            if (gorilla_unittest()) return 1;
                             if (ws_client_unittest()) return 1;
                             if (mqtt_ng_unittest()) return 1;
+                            if (aclk_http_msg_unittest()) return 1;
                             // summed, not short-circuited: this is the path CI runs, so one
-                            // failing suite must not hide the other two
-                            if (aclk_timeout_unittest() + https_client_timeout_unittest() +
+                            // failing suite must not hide the others
+                            if (aclk_timeout_unittest() + aclk_backoff_unittest() + aclk_otp_unittest() +
+                                https_client_timeout_unittest() + https_client_chunked_unittest() +
                                 mqtt_wss_client_timeout_unittest()) return 1;
 #ifdef OS_WINDOWS
                             if (unit_test_windows_os_version()) return 1;
@@ -546,6 +591,8 @@ int netdata_main(int argc, char **argv) {
                             if (unit_test_windows_container()) return 1;
                             if (perflib_storage_unittest()) return 1;
                             if (perflib_processor_unittest()) return 1;
+                            if (perflib_msmq_unittest()) return 1;
+                            if (perflib_object_scope_unittest()) return 1;
 #endif
 
                             // No call to load the config file on this code-path
@@ -561,8 +608,11 @@ int netdata_main(int argc, char **argv) {
                             if (aral_unittest(10000)) return 1;
                             if (rrdlabels_unittest()) return 1;
                             if (rrdhost_labels_unittest()) return 1;
+                            if (rrdhost_system_info_unittest()) return 1;
+                            if (build_info_system_info_unittest()) return 1;
                             if (ctx_unittest()) return 1;
                             if (query_plan_unittest()) return 1;
+                            if (query_scope_unittest()) return 1;
                             if (uuid_unittest()) return 1;
                             if (os_socket_egress_interface_unittest()) return 1;
                             if (dyncfg_unittest()) return 1;
@@ -572,8 +622,13 @@ int netdata_main(int argc, char **argv) {
                             if (nrpc_del_unittest()) return 1;
                             if (nrpc_registry_unittest()) return 1;
                             if (pluginsd_functions_unittest()) return 1;
+                            if (pluginsd_vnodes_unittest()) return 1;
+                            if (pluginsd_sample_times_unittest()) return 1;
+                            if (pluginsd_ipmi_unittest()) return 1;
                             if (nrpc_catalog_unittest()) return 1;
                             if (mcp_execute_function_access_unittest()) return 1;
+                            if (mcp_jsonrpc_batch_unittest()) return 1;
+                            if (mcp_execute_function_payload_unittest()) return 1;
                             if (eval_unittest()) return 1;
                             if (duration_unittest()) return 1;
                             if (statistical_unittest()) return 1;
@@ -588,14 +643,17 @@ int netdata_main(int argc, char **argv) {
                             if (uuidmap_unittest()) return 1;
 #ifdef ENABLE_DBENGINE
                             if (mrg_unittest()) return 1;
+                            if (pagecache_flush_drop_unittest()) return 1;
 #endif
                             if (paths_unittest()) return 1;
-#ifdef HAVE_LIBBACKTRACE
+#ifdef HAVE_STACKTRACE
                             if (stacktrace_unittest()) return 1;
 #endif
                             if (test_cmd_pool_fifo()) return 1;
 #ifdef OS_WINDOWS
                             if (perflibnamestest_main()) return 1;
+                            if (cached_sid_username_unittest()) return 1;
+                            if (netdata_registry_unittest()) return 1;
 #endif
                             // MUST stay last: it runs the real sqlite_close_databases() and
                             // sqlite_library_shutdown(), after which no SQLite work is admitted
@@ -610,6 +668,10 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "alertqueuetest") == 0) {
                             unittest_running = true;
                             return alert_queue_unittest();
+                        }
+                        else if(strcmp(optarg, "queryscopetest") == 0) {
+                            unittest_running = true;
+                            return query_scope_unittest();
                         }
                         else if(strcmp(optarg, "dicttest") == 0) {
                             unittest_running = true;
@@ -640,6 +702,10 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return uuidmap_unittest();
                         }
+                        else if(strcmp(optarg, "threadstest") == 0) {
+                            unittest_running = true;
+                            return threads_unittest();
+                        }
                         else if(strcmp(optarg, "lockstest") == 0) {
                             unittest_running = true;
                             return locks_stress_test();
@@ -656,6 +722,14 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return prd_array_stress_test();
                         }
+                        else if(strcmp(optarg, "logfwtest") == 0)  {
+                            unittest_running = true;
+                            return log_forwarder_unittest();
+                        }
+                        else if(strcmp(optarg, "replicationsendertest") == 0)  {
+                            unittest_running = true;
+                            return replication_sender_unittest();
+                        }
                         else if(strcmp(optarg, "stringtest") == 0)  {
                             unittest_running = true;
                             return string_unittest(10000);
@@ -664,6 +738,14 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             rrdlabels_aral_init(true);
                             int rc = rrdlabels_unittest();
+                            rrdlabels_aral_destroy(true);
+                            return rc;
+                        }
+                        else if(strcmp(optarg, "systeminfotest") == 0) {
+                            unittest_running = true;
+                            rrdlabels_aral_init(true);
+                            int rc = rrdhost_system_info_unittest();
+                            rc += build_info_system_info_unittest();
                             rrdlabels_aral_destroy(true);
                             return rc;
                         }
@@ -682,6 +764,10 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return ringbuffer_unittest();
                         }
+                        else if(strcmp(optarg, "workqueuetest") == 0) {
+                            unittest_running = true;
+                            return nd_work_queue_unittest();
+                        }
                         else if(strcmp(optarg, "owatest") == 0) {
                             unittest_running = true;
                             return onewayalloc_unittest();
@@ -698,6 +784,14 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return mqtt_ng_unittest();
                         }
+                        else if(strcmp(optarg, "aclkhttpmsgtest") == 0) {
+                            unittest_running = true;
+                            return aclk_http_msg_unittest() ? 1 : 0;
+                        }
+                        else if(strcmp(optarg, "aclkchunkedtest") == 0) {
+                            unittest_running = true;
+                            return https_client_chunked_unittest() ? 1 : 0;
+                        }
                         else if(strcmp(optarg, "aclktimeouttest") == 0) {
                             unittest_running = true;
                             // run all three and report the total, so one failure does not
@@ -707,6 +801,14 @@ int netdata_main(int argc, char **argv) {
                             errors += mqtt_wss_client_timeout_unittest();
                             return errors ? 1 : 0;
                         }
+                        else if(strcmp(optarg, "aclkbackofftest") == 0) {
+                            unittest_running = true;
+                            return aclk_backoff_unittest() ? 1 : 0;
+                        }
+                        else if(strcmp(optarg, "aclkotptest") == 0) {
+                            unittest_running = true;
+                            return aclk_otp_unittest() ? 1 : 0;
+                        }
                         else if(strcmp(optarg, "test_cmd_pool_fifo") == 0) {
                             unittest_running = true;
                             return test_cmd_pool_fifo();
@@ -714,6 +816,14 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "uuidtest") == 0) {
                             unittest_running = true;
                             return uuid_unittest();
+                        }
+                        else if(strcmp(optarg, "pluginsd-vnodes") == 0)
+                            return unittest_run_with_rrd(pluginsd_vnodes_unittest);
+                        else if(strcmp(optarg, "pluginsd-sample-times") == 0)
+                            return unittest_run_with_rrd(pluginsd_sample_times_unittest);
+                        else if(strcmp(optarg, "pluginsd-ipmi") == 0) {
+                            unittest_running = true;
+                            return pluginsd_ipmi_unittest();
                         }
                         else if(strcmp(optarg, "sqlite-lease-test") == 0) {
                             unittest_running = true;
@@ -725,34 +835,24 @@ int netdata_main(int argc, char **argv) {
                             errors += sqlite_lease_teardown_unittest();
                             return errors ? 1 : 0;
                         }
-#ifdef HAVE_LIBBACKTRACE
+#ifdef HAVE_STACKTRACE
                         else if(strcmp(optarg, "stacktracetest") == 0) {
                             unittest_running = true;
                             return stacktrace_unittest();
                         }
 #endif
 #ifdef OS_WINDOWS
-                        else if(strcmp(optarg, "perflibdump") == 0) {
-                            // -W perflibdump [key] [-perflibfile FILENAME]
-                            // without -perflibfile the dump goes to stdout
-                            const char *key = NULL;
-                            const char *filename = NULL;
-                            for(int a = optind; a < argc; a++) {
-                                if(strcmp(argv[a], "-perflibfile") == 0) {
-                                    if(a + 1 >= argc) {
-                                        fprintf(stderr, "Option -perflibfile requires a filename argument.\n");
-                                        return 1;
-                                    }
-                                    filename = argv[++a];
-                                }
-                                else
-                                    key = argv[a];
-                            }
-                            return windows_perflib_dump(key, filename);
-                        }
                         else if(strcmp(optarg, "perflibnamestest") == 0) {
                             unittest_running = true;
                             return perflibnamestest_main();
+                        }
+                        else if(strcmp(optarg, "sidcachetest") == 0) {
+                            unittest_running = true;
+                            return cached_sid_username_unittest();
+                        }
+                        else if(strcmp(optarg, "registrytest") == 0) {
+                            unittest_running = true;
+                            return netdata_registry_unittest();
                         }
 #endif
                         else if(strcmp(optarg, "utf8sanitizertest") == 0) {
@@ -762,6 +862,10 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "queryplantest") == 0) {
                             unittest_running = true;
                             return query_plan_unittest();
+                        }
+                        else if(strcmp(optarg, "streamsendercommittest") == 0) {
+                            unittest_running = true;
+                            return stream_sender_commit_unittest();
                         }
 #ifdef ENABLE_DBENGINE
                         else if(strcmp(optarg, "mctest") == 0) {
@@ -783,6 +887,10 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "mrgtest") == 0) {
                             unittest_running = true;
                             return mrg_unittest();
+                        }
+                        else if(strcmp(optarg, "pagecachetest") == 0) {
+                            unittest_running = true;
+                            return pagecache_flush_drop_unittest();
                         }
                         else if(strcmp(optarg, "mrgretentionbench") == 0) {
                             unittest_running = true;
@@ -812,10 +920,8 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return duration_unittest();
                         }
-                        else if(strcmp(optarg, "healthconfigtest") == 0) {
-                            unittest_running = true;
-                            return health_config_unittest();
-                        }
+                        else if(strcmp(optarg, "healthconfigtest") == 0)
+                            return unittest_run_with_rrd(health_config_unittest_with_dyncfg);
                         else if(strcmp(optarg, "dyncfgtest") == 0)
                             return unittest_run_with_rrd(dyncfg_unittest);
                         else if(strcmp(optarg, "functionsaccesstest") == 0)
@@ -857,6 +963,8 @@ int netdata_main(int argc, char **argv) {
                         }
 #endif
 #endif
+                        else if(strcmp(optarg, "mcpfunctionpayloadtest") == 0)
+                            return unittest_run_with_rrd(mcp_execute_function_payload_unittest);
                         else if(strncmp(optarg, createdataset_string, strlen(createdataset_string)) == 0) {
                             optarg += strlen(createdataset_string);
                             unsigned history_seconds = strtoul(optarg, NULL, 0);
@@ -910,7 +1018,17 @@ int netdata_main(int argc, char **argv) {
                             return rc;
                         }
 #endif
-                        else if(strcmp(optarg, "simple-pattern") == 0) {
+                        else if(strcmp(optarg, "mcpbatchtest") == 0)
+                            return mcp_jsonrpc_batch_unittest();
+                        else
+#else
+                        if(strcmp(optarg, "unittest") == 0) {
+                            fprintf(stderr, "The unit tests are not available, this agent was built with ENABLE_UNITTESTS turned off.\n");
+                            return 1;
+                        }
+                        else
+#endif // ENABLE_UNITTESTS
+                        if(strcmp(optarg, "simple-pattern") == 0) {
                             if(optind + 2 > argc) {
                                 fprintf(stderr, "%s", "\nUSAGE: -W simple-pattern 'pattern' 'string'\n\n"
                                         " Checks if 'pattern' matches the given 'string'.\n"
@@ -957,14 +1075,29 @@ int netdata_main(int argc, char **argv) {
                                 return 1;
                             }
                         }
+#ifdef OS_WINDOWS
+                        else if(strcmp(optarg, "perflibdump") == 0) {
+                            // -W perflibdump [key] [-perflibfile FILENAME]
+                            // without -perflibfile the dump goes to stdout
+                            const char *key = NULL;
+                            const char *filename = NULL;
+                            for(int a = optind; a < argc; a++) {
+                                if(strcmp(argv[a], "-perflibfile") == 0) {
+                                    if(a + 1 >= argc) {
+                                        fprintf(stderr, "Option -perflibfile requires a filename argument.\n");
+                                        return 1;
+                                    }
+                                    filename = argv[++a];
+                                }
+                                else
+                                    key = argv[a];
+                            }
+                            return windows_perflib_dump(key, filename);
+                        }
+#endif
                         else if(strncmp(optarg, stacksize_string, strlen(stacksize_string)) == 0) {
                             optarg += strlen(stacksize_string);
                             inicfg_set(&netdata_config, CONFIG_SECTION_GLOBAL, "pthread stack size", optarg);
-                        }
-                        else if(strncmp(optarg, debug_flags_string, strlen(debug_flags_string)) == 0) {
-                            optarg += strlen(debug_flags_string);
-                            inicfg_set(&netdata_config, CONFIG_SECTION_LOGS, "debug flags",  optarg);
-                            debug_flags = strtoull(optarg, NULL, 0);
                         }
                         else if(strcmp(optarg, "set") == 0) {
                             if(optind + 3 > argc) {
@@ -1094,8 +1227,13 @@ int netdata_main(int argc, char **argv) {
                             return 0;
                         }
                         else if(strcmp(optarg, "cmakecache") == 0) {
+#ifdef RECORD_BUILD_ENVIRONMENT
                             print_build_info_cmake_cache();
                             return 0;
+#else
+                            fprintf(stderr, "The CMake cache is not available, this agent was built with RECORD_BUILD_ENVIRONMENT turned off.\n");
+                            return 1;
+#endif
                         }
                         else if(strcmp(optarg, "keepopenfds") == 0) {
                             // Internal dev option to skip closing inherited
@@ -1196,7 +1334,7 @@ int netdata_main(int argc, char **argv) {
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("ssl");
 
-    netdata_conf_ssl();
+    netdata_ssl_initialize_openssl();
 
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("environment for plugins");
@@ -1212,9 +1350,8 @@ int netdata_main(int argc, char **argv) {
         fatal("Cannot cd to '%s'", netdata_configured_user_config_dir);
 
     // ----------------------------------------------------------------------------------------------------------------
-    delta_startup_time("analytics");
+    delta_startup_time("timezone");
 
-    analytics_reset();
     get_system_timezone();
     rrdlabels_aral_init(true);
 
@@ -1298,17 +1435,6 @@ int netdata_main(int argc, char **argv) {
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("resource limits");
 
-#ifdef NETDATA_INTERNAL_CHECKS
-    if(debug_flags != 0) {
-        struct rlimit rl = { RLIM_INFINITY, RLIM_INFINITY };
-        if(setrlimit(RLIMIT_CORE, &rl) != 0)
-            netdata_log_error("Cannot request unlimited core dumps for debugging... Proceeding anyway...");
-#ifdef HAVE_SYS_PRCTL_H
-        prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
-#endif
-    }
-#endif /* NETDATA_INTERNAL_CHECKS */
-
     set_nofile_limit(&rlimit_nofile);
 
     // ----------------------------------------------------------------------------------------------------------------
@@ -1332,6 +1458,12 @@ int netdata_main(int argc, char **argv) {
     delta_startup_time("plugins spawn server");
 
     netdata_main_spawn_server_init("plugins", argc, (const char **)argv);
+
+    // ----------------------------------------------------------------------------------------------------------------
+    delta_startup_time("system memory sampler");
+
+    // after the forks above: a thread started before them would not exist in this process
+    os_system_memory_sampler_start();
 
 #ifdef ENABLE_SENTRY
     // ----------------------------------------------------------------------------------------------------------------
@@ -1382,7 +1514,7 @@ int netdata_main(int argc, char **argv) {
 
     get_install_type(system_info);
 
-    set_late_analytics_variables(system_info);
+    info_fields_buildinfo_init();
 
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("RRD structures");
@@ -1420,6 +1552,13 @@ int netdata_main(int argc, char **argv) {
     delta_startup_time("static threads");
 
     nd_log_limits_reset();
+
+    // the previous session's shutdown duration is kept in the status file (shutdown does not write SQLite);
+    // import it before the medians are cached
+    usec_t last_shutdown_ut = daemon_status_file_last_shutdown_duration_ut();
+    if(last_shutdown_ut)
+        add_agent_event(EVENT_AGENT_SHUTDOWN_TIME, (int64_t)last_shutdown_ut);
+
     get_agent_event_time_median_init();
 
     netdata_conf_section_web();
@@ -1427,12 +1566,8 @@ int netdata_main(int argc, char **argv) {
     for (i = 0; static_threads[i].name != NULL ; i++) {
         struct netdata_static_thread *st = &static_threads[i];
 
-        if(st->enabled) {
-            netdata_log_debug(D_SYSTEM, "Starting thread %s.", st->name);
+        if(st->enabled)
             st->thread = nd_thread_create(st->name, NETDATA_THREAD_OPTION_DEFAULT, st->start_routine, st);
-        }
-        else
-            netdata_log_debug(D_SYSTEM, "Not starting thread %s.", st->name);
     }
     ml_start_threads();
 
@@ -1449,7 +1584,7 @@ int netdata_main(int argc, char **argv) {
     usec_t median_start_time = get_agent_event_time_median(EVENT_AGENT_START_TIME);
     netdata_log_info(
         "NETDATA STARTUP: version '%s', sqlite '%s', completed in %llu ms (median start up time is %llu ms). "
-        "Enjoy X-Ray Vision for your infrastructure!",
+        "Netdata, full-stack observability: the AI SRE that learns your stack!",
         NETDATA_VERSION, sqlite3_libversion(),
         (ready_ut - started_ut) / USEC_PER_MS, median_start_time / USEC_PER_MS);
 
@@ -1458,29 +1593,18 @@ int netdata_main(int argc, char **argv) {
 
     // ----------------------------------------------------------------------------------------------------------------
 
-    {
-        if(analytics_check_enabled())
-            delta_startup_time("anonymous analytics");
-        else // collect data but do not send it (needed in /api/v1/info)
-            delta_startup_time("anonymous analytics (disabled)");
+    delta_startup_time("notification methods");
 
-        // check if ANALYTICS needs to start
+    {
+        // one-shot probe for /api/v1/info, kept off the startup path
         for (i = 0; static_threads[i].name != NULL; i++) {
-            if (!strncmp(static_threads[i].name, "ANALYTICS", 9)) {
+            if (!strcmp(static_threads[i].name, "NOTIFY-METHODS")) {
                 struct netdata_static_thread *st = &static_threads[i];
                 st->enabled = 1;
-                netdata_log_debug(D_SYSTEM, "Starting thread %s.", st->name);
                 st->thread = nd_thread_create(st->name, NETDATA_THREAD_OPTION_DEFAULT, st->start_routine, st);
             }
         }
     }
-
-    // ----------------------------------------------------------------------------------------------------------------
-
-#ifdef HAVE_LIBDATACHANNEL
-    delta_startup_time("webrtc");
-    webrtc_initialize();
-#endif
 
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("mrg cleanup");

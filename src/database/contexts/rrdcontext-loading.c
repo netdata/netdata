@@ -3,6 +3,7 @@
 #include "rrdcontext-internal.h"
 
 static __thread size_t th_ignored_metrics = 0, th_ignored_instances = 0, th_zero_retention_metrics = 0;
+static __thread size_t th_rowid_lookup_failures = 0;
 
 typedef struct { RRDLABELS *labels; bool (*poll)(void *); void *control; } INSTANCE_LABEL_LOAD;
 
@@ -17,7 +18,7 @@ bool load_instance_labels_on_demand(RRDINSTANCE *ri, bool (*poll)(void *), void 
     for(;;) {
         if(poll && !poll(control)) return false;
         rrdinstance_metadata_lock(ri);
-        if(ri->rrdset || !rrd_flag_check_all(ri, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS)) {
+        if(rrdinstance_rrdset_atomic_load(ri) || !rrd_flag_check_all(ri, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS)) {
             rrdinstance_metadata_unlock(ri);
             return true;
         }
@@ -36,7 +37,7 @@ bool load_instance_labels_on_demand(RRDINSTANCE *ri, bool (*poll)(void *), void 
             return false;
         }
         rrdinstance_metadata_lock(ri);
-        bool current = !ri->rrdset && ri->metadata_generation == generation && ri->rrdlabels == target &&
+        bool current = !rrdinstance_rrdset_atomic_load(ri) && ri->metadata_generation == generation && ri->rrdlabels == target &&
                        rrd_flag_check_all(ri, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS) &&
                        nd_uuid_eq(uuid, *uuidmap_uuid_ptr(ri->uuid));
         if(current) {
@@ -47,7 +48,7 @@ bool load_instance_labels_on_demand(RRDINSTANCE *ri, bool (*poll)(void *), void 
         rrdinstance_metadata_unlock(ri);
         rrdlabels_destroy(loaded);
         if(current) {
-            rrdinstance_trigger_updates(ri, __FUNCTION__);
+            rrdinstance_trigger_updates(ri);
             return true;
         }
     }
@@ -93,6 +94,34 @@ static void rrdinstance_load_dimension_callback(SQL_DIMENSION_DATA *sd, void *da
         rrdcontext_release(rca);
         uuidmap_free(id);
         return;
+    }
+
+    // The rows of a chart arrive in dimension rowid (creation) order, chart after chart. When several chart rows
+    // merge into this instance (same context and chart id), a metric id can come again from an older dimension
+    // row: keep the newer one, as the previous host-wide rowid order did, and carry over only its hidden flag.
+    RRDMETRIC_ACQUIRED *rma = (RRDMETRIC_ACQUIRED *)dictionary_get_and_acquire_item(ri->rrdmetrics, sd->id);
+    if(unlikely(rma)) {
+        RRDMETRIC *rm = rrdmetric_acquired_value(rma);
+        UUIDMAP_ID loaded_id = rrdmetric_uuid_id(rm);
+        nd_uuid_t loaded_uuid;
+        int64_t loaded_rowid = 0;
+        bool keep_loaded = false;
+        if(loaded_id != id && uuidmap_uuid(loaded_id, loaded_uuid)) {
+            int found = ctx_get_dimension_rowid(&loaded_uuid, &loaded_rowid);
+            if(found < 0)
+                th_rowid_lookup_failures++; // the incoming row wins, as when the rows of a chart come in order
+            keep_loaded = found > 0 && loaded_rowid > sd->rowid;
+        }
+        if(keep_loaded && sd->hidden)
+            rrd_flag_set(rm, RRD_FLAG_HIDDEN);
+        rrdmetric_release(rma);
+
+        if(keep_loaded) {
+            uuidmap_free(id);
+            rrdinstance_release(ria);
+            rrdcontext_release(rca);
+            return;
+        }
     }
 
     RRDMETRIC trm = {
@@ -208,6 +237,14 @@ static void rrdcontext_load_context_callback(VERSIONED_CONTEXT_DATA *ctx_data, v
         string_freez(trc.id);
 }
 
+static void rrdhost_load_rrdcontext_data_failed(RRDHOST *host, const char *what) {
+    // the SQLite error itself is logged where the statement fails
+    nd_log(NDLS_DAEMON, NDLP_ERR,
+           "RRDCONTEXT: failed to read the %s of node '%s' from the metadata database; "
+           "the Agent will retry the read on restart",
+           what, rrdhost_hostname(host));
+}
+
 void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
     if(!update_locked) spinlock_lock(&host->rrdhost_update_lock);
     bool created = !host->rrdctx.contexts;
@@ -221,18 +258,42 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
     if (host->rrd_memory_mode != RRD_DB_MODE_DBENGINE)
         goto completed;
 
-    th_ignored_metrics = th_ignored_instances = th_zero_retention_metrics = 0;
+    th_ignored_metrics = th_ignored_instances = th_zero_retention_metrics = th_rowid_lookup_failures = 0;
 
-    complete = ctx_get_context_list(&host->host_id.uuid, rrdcontext_load_context_callback, host);
-    if (!complete || unlikely(exit_initiated_get()))
+    // a host re-created for the same id must read the writes queued by its previous instance
+    ctx_sql_flush(false);
+
+    // A failed read is logged and the load goes on as before: what was read is kept and, as on every load, the
+    // instances and contexts left without metrics are deleted. Contexts not read are rebuilt from their charts;
+    // charts and dimensions not read are not available until a later load reads them.
+    if(!ctx_get_context_list(&host->host_id.uuid, rrdcontext_load_context_callback, host)) {
+        complete = false;
+        if(!exit_initiated_get())
+            rrdhost_load_rrdcontext_data_failed(host, "contexts");
+    }
+    if (unlikely(exit_initiated_get()))
         goto completed;
 
-    complete = ctx_get_chart_list(&host->host_id.uuid, rrdinstance_load_instance_callback, host);
-    if (!complete || unlikely(exit_initiated_get()))
+    if(!ctx_get_chart_list(&host->host_id.uuid, rrdinstance_load_instance_callback, host)) {
+        complete = false;
+        if(!exit_initiated_get())
+            rrdhost_load_rrdcontext_data_failed(host, "charts");
+    }
+    if (unlikely(exit_initiated_get()))
         goto completed;
 
-    complete = ctx_get_dimension_list(&host->host_id.uuid, rrdinstance_load_dimension_callback, host);
-    if (!complete || unlikely(exit_initiated_get()))
+    if(!ctx_get_dimension_list(&host->host_id.uuid, rrdinstance_load_dimension_callback, host)) {
+        complete = false;
+        if(!exit_initiated_get())
+            rrdhost_load_rrdcontext_data_failed(host, "dimensions");
+    }
+    if(th_rowid_lookup_failures) complete = false;
+    if(th_rowid_lookup_failures && !exit_initiated_get())
+        nd_log(NDLS_DAEMON, NDLP_ERR,
+               "RRDCONTEXT: node '%s': dimension rowid lookup failed %zu times while merging charts; "
+               "each failed comparison used the incoming row",
+               rrdhost_hostname(host), th_rowid_lookup_failures);
+    if (unlikely(exit_initiated_get()))
         goto completed;
 
     size_t ignored_metrics = th_ignored_metrics, ignored_instances = th_ignored_instances, zero_retention_metrics = th_zero_retention_metrics;
@@ -252,7 +313,7 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
 
             RRDMETRIC *rm;
             dfe_start_read(ri->rrdmetrics, rm) {
-                rrdmetric_trigger_updates(rm, __FUNCTION__ );
+                rrdmetric_trigger_updates(rm);
                 loaded_metrics++;
                 metrics++;
             }
@@ -264,7 +325,7 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
                 loaded_and_deleted_instances++;
             }
             else {
-                rrdinstance_trigger_updates(ri, __FUNCTION__);
+                rrdinstance_trigger_updates(ri);
                 loaded_instances++;
                 instances++;
             }
@@ -278,7 +339,7 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
             loaded_and_deleted_contexts++;
         }
         else {
-            rrdcontext_trigger_updates(rc, __FUNCTION__);
+            rrdcontext_trigger_updates(rc);
             rrdcontext_initial_processing_after_loading(rc);
             loaded_contexts++;
         }

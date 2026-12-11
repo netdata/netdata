@@ -53,11 +53,9 @@ jobs:
         run: |
           mcp-publisher login github-oidc
 
-      - name: Validate server.json (dry run)
+      - name: Validate server.json
         id: validate
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: mcp-publisher publish server.json --dry-run
+        run: mcp-publisher validate server.json
 
       - name: Publish to registry
         id: publish
@@ -66,7 +64,7 @@ jobs:
         run: mcp-publisher publish server.json
 
       - name: Failure Notification
-        uses: rtCamp/action-slack-notify@33ca3be66c6f378fe1610fd1d5258632dbed5e58 # v2.4.0
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         if: failure()
         env:
           SLACK_COLOR: 'danger'

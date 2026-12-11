@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+if(NOT "@EBPF_DEV_BPF_ARCH@" STREQUAL "")
+    # Compile the probes on each dev build so changes to transitive BPF
+    # headers are picked up by both clang and cgo.
+    set(probe_dir "@EBPF_DEV_PROBE_DIR@")
+    file(MAKE_DIRECTORY "${probe_dir}")
+    set(probe_includes "@EBPF_DEV_NATIVE_INCLUDE_DIRS@")
+    list(TRANSFORM probe_includes PREPEND "-I")
+    set(probes "@EBPF_DEV_PROBES@")
+    set(hex_byte "[0-9a-f][0-9a-f]")
+    string(REPEAT "${hex_byte}" 12 hex_row)
+    foreach(probe IN LISTS probes)
+        set(probe_object "${probe_dir}/${probe}.bpf.o")
+        set(probe_header "${probe_dir}/netdata_${probe}.elf.h")
+        # Full debug info supplies the BTF map types and CO-RE relocations.
+        execute_process(COMMAND "@EBPF_DEV_CLANG@" -target bpfel -D__TARGET_ARCH_@EBPF_DEV_BPF_ARCH@
+                        -O2 -g ${probe_includes} -c "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/bpf/${probe}.bpf.c"
+                        -o "${probe_object}.tmp"
+                        RESULT_VARIABLE clang_status)
+        if(NOT clang_status STREQUAL "0")
+            file(REMOVE "${probe_object}.tmp")
+            message(FATAL_ERROR "Compiling the ${probe} probe for @EBPF_DEV_BPF_ARCH@ failed (${clang_status}). Check that clang supports the bpfel target.")
+        endif()
+
+        file(READ "${probe_object}.tmp" probe_hex HEX)
+        string(REGEX REPLACE "(${hex_row})" "\\1\n   " probe_hex "${probe_hex}")
+        string(REGEX REPLACE "(${hex_byte})" " 0x\\1," probe_bytes "${probe_hex}")
+        string(STRIP "${probe_bytes}" probe_bytes)
+        string(CONCAT header "#pragma once\n\n"
+                "static const unsigned char netdata_${probe}_elf[] __attribute__((aligned(8))) = {\n"
+                "    ${probe_bytes}\n};\n")
+        # Preserve the header timestamp for C test builds when its contents match.
+        string(SHA256 digest "${header}")
+        set(existing_digest "")
+        if(EXISTS "${probe_header}")
+            file(SHA256 "${probe_header}" existing_digest)
+        endif()
+        if(NOT existing_digest STREQUAL digest)
+            file(WRITE "${probe_header}.tmp" "${header}")
+            file(RENAME "${probe_header}.tmp" "${probe_header}")
+        endif()
+        file(RENAME "${probe_object}.tmp" "${probe_object}")
+        string(APPEND native_digests "${digest}")
+    endforeach()
+    set(probe_goarch "GOARCH=@EBPF_DEV_GO_ARCH@")
+else()
+    file(SHA256 "@ebpf-co-re_SOURCE_DIR@/cachestat.skel.h" digest)
+    string(APPEND native_digests "${digest}")
+endif()
+
+# cgo does not track headers or archives outside its package directory.
+foreach(input IN ITEMS
+        "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/bpf_object.h"
+        "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/percpu_array.h"
+        "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/latency/buckets.h"
+        "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidmap/layout.h"
+        "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidmap/maps.h"
+        "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidring/maps.h"
+        "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/process/scope_reader.h"
+        "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/posixshm/snapshot_header.h"
+        "@EBPF_DEV_LIBBPF@")
+    file(SHA256 "${input}" digest)
+    string(APPEND native_digests "${digest}")
+endforeach()
+string(SHA256 inputs_hash "${native_digests}")
+execute_process(
+        COMMAND "@CMAKE_COMMAND@" -E env
+                "GOROOT=@GO_ROOT@" "CC=@CMAKE_C_COMPILER@" CGO_ENABLED=1 ${probe_goarch}
+                "CGO_CFLAGS=@EBPF_DEV_INCLUDE_FLAGS@ -DNETDATA_EBPF_INPUTS=h${inputs_hash}"
+                "CGO_LDFLAGS='@EBPF_DEV_LIBBPF@' @EBPF_DEV_ELF_FLAGS@ @EBPF_DEV_ZLIB_FLAGS@ @EBPF_DEV_RT_FLAGS@"
+                "@GO_EXECUTABLE@" build -buildvcs=false -tags netdata_ebpf_libbpf
+                -ldflags "@GO_LDFLAGS@" -o "@CMAKE_BINARY_DIR@/ebpf-dev.plugin" ./cmd/ebpfplugin
+        RESULT_VARIABLE build_status)
+if(NOT build_status EQUAL 0)
+    message(FATAL_ERROR "Building ebpf-dev.plugin failed (${build_status})")
+endif()

@@ -39,9 +39,6 @@ This collector only supports collecting metrics from a single instance of this i
 
 No instance discovery is required. The module runs by default, and its chart-family options default to `auto`, creating the applicable charts when their proc sources are available without waiting for a non-zero sample.
 
-#### Limits
-
-The default configuration for this integration does not impose any limits on data collection.
 
 #### Performance Impact
 
@@ -97,17 +94,17 @@ The following alerts are available:
 
 | Alert name  | On metric | Description |
 |:------------|:----------|:------------|
-| [ 1m_tcp_syn_queue_drops ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_listen.conf) | ip.tcp_syn_queue | average number of SYN requests was dropped due to the full TCP SYN queue over the last minute (SYN cookies were not enabled) |
-| [ 1m_tcp_syn_queue_cookies ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_listen.conf) | ip.tcp_syn_queue | average number of sent SYN cookies due to the full TCP SYN queue over the last minute |
-| [ 1m_tcp_accept_queue_overflows ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_listen.conf) | ip.tcp_accept_queue | average number of overflows in the TCP accept queue over the last minute |
-| [ 1m_tcp_accept_queue_drops ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_listen.conf) | ip.tcp_accept_queue | average number of dropped packets in the TCP accept queue over the last minute |
-| [ tcp_connections ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_conn.conf) | ip.tcpsock | TCP connections utilization |
+| [ tcp_connections ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_conn.conf) | ip.tcpsock | IPv4 TCP connections utilization |
+| [ 1m_tcp_accept_queue_overflows ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_listen.conf) | ip.tcp_accept_queue | Average number of overflows in the TCP accept queue over the last minute |
+| [ 1m_tcp_accept_queue_drops ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_listen.conf) | ip.tcp_accept_queue | Average number of dropped packets in the TCP accept queue over the last minute |
+| [ 1m_tcp_syn_queue_drops ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_listen.conf) | ip.tcp_syn_queue | Average number of SYN requests was dropped due to the full TCP SYN queue over the last minute (SYN cookies were not enabled) |
+| [ 1m_tcp_syn_queue_cookies ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_listen.conf) | ip.tcp_syn_queue | Average number of sent SYN cookies due to the full TCP SYN queue over the last minute |
 | [ 1m_ip_tcp_resets_sent ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_resets.conf) | ip.tcphandshake | average number of sent TCP RESETS over the last minute |
-| [ 10s_ip_tcp_resets_sent ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_resets.conf) | ip.tcphandshake | average number of sent TCP RESETS over the last 10 seconds. This can indicate a port scan, or that a service running on this host has crashed. Netdata will not send a clear notification for this alarm. |
-| [ 1m_ip_tcp_resets_received ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_resets.conf) | ip.tcphandshake | average number of received TCP RESETS over the last minute |
-| [ 10s_ip_tcp_resets_received ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_resets.conf) | ip.tcphandshake | average number of received TCP RESETS over the last 10 seconds. This can be an indication that a service this host needs has crashed. Netdata will not send a clear notification for this alarm. |
-| [ 1m_ipv4_udp_receive_buffer_errors ](https://github.com/netdata/netdata/blob/master/src/health/health.d/udp_errors.conf) | ipv4.udperrors | average number of UDP receive buffer errors over the last minute |
-| [ 1m_ipv4_udp_send_buffer_errors ](https://github.com/netdata/netdata/blob/master/src/health/health.d/udp_errors.conf) | ipv4.udperrors | average number of UDP send buffer errors over the last minute |
+| [ 10s_ip_tcp_resets_sent ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_resets.conf) | ip.tcphandshake | Average number of sent TCP RESETS over the last 10 seconds. This can indicate a port scan, or that a service running on this host has crashed. Netdata will not send a clear notification for this alarm. |
+| [ 1m_ip_tcp_resets_received ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_resets.conf) | ip.tcphandshake | average number of failed TCP connection attempts over the last minute |
+| [ 10s_ip_tcp_resets_received ](https://github.com/netdata/netdata/blob/master/src/health/health.d/tcp_resets.conf) | ip.tcphandshake | average number of failed TCP connection attempts (reset or timed out before being established) over the last 10 seconds. This can be an indication that a service this host needs is down or unreachable. Netdata will not send a clear notification for this alarm. |
+| [ 1m_ipv4_udp_receive_buffer_errors ](https://github.com/netdata/netdata/blob/master/src/health/health.d/udp_errors.conf) | ipv4.udperrors | Average number of UDP receive buffer errors over the last minute |
+| [ 1m_ipv4_udp_send_buffer_errors ](https://github.com/netdata/netdata/blob/master/src/health/health.d/udp_errors.conf) | ipv4.udperrors | Average number of UDP send buffer errors over the last minute |
 
 
 
@@ -155,7 +152,7 @@ Metrics:
 | ipv4.udppackets | IPv4 UDP Packets | received, sent | packets/s |
 | ipv4.udperrors | IPv4 UDP Errors | RcvbufErrors, SndbufErrors, InErrors, NoPorts, InCsumErrors, IgnoredMulti | events/s |
 | ipv4.udplite | IPv4 UDPLite Packets | received, sent | packets/s |
-| ipv4.udplite_errors | IPv4 UDPLite Errors | RcvbufErrors, SndbufErrors, InErrors, NoPorts, InCsumErrors, IgnoredMulti | packets/s |
+| ipv4.udplite_errors | IPv4 UDPLite Errors | RcvbufErrors, SndbufErrors, InErrors, NoPorts, InCsumErrors, IgnoredMulti | events/s |
 | ipv4.ecnpkts | IPv4 ECN Statistics | CEP, NoECTP, ECTP0, ECTP1 | packets/s |
 | ipv4.fragsin | IPv4 Fragments Reassembly | ok, failed, all | packets/s |
 | ipv4.fragsout | IPv4 Fragments Sent | ok, failed, created | packets/s |
@@ -181,3 +178,59 @@ Metrics:
 | ipv6.ect | IPv6 ECT Packets | InNoECTPkts, InECT1Pkts, InECT0Pkts, InCEPkts | packets/s |
 | ipv6.fragsin | IPv6 Fragments Reassembly | ok, failed, timeout, all | packets/s |
 | ipv6.fragsout | IPv6 Fragments Sent | ok, failed, all | packets/s |
+
+
+
+## Live Data
+
+Use live protocol counters to check whether TCP or UDP traffic is reaching the host and where errors occur.
+
+### Network Protocols
+
+`network-protocols` shows activity in the network namespace of PID 1 on the monitored host.
+Check TCP opens, resets and retransmissions, or compare UDP receive errors with datagrams sent to a closed port.
+
+
+| Aspect | Description |
+|:-------|:------------|
+| Name | `Network-protocols` |
+| Require Cloud | yes |
+| Performance | Reads cached samples of kernel counters. Collection cost is independent of the number of open sockets. |
+| Security | Available to signed-in members of the Agent's Netdata Cloud Space. |
+| Availability | Linux with `proc.plugin` enabled and access to the monitored host's PID 1 network counters. If `hidepid` blocks these reads, data requests return HTTP 503 while `info` remains available. |
+
+#### Prerequisites
+
+##### Check access to the monitored host's protocol counters
+
+Verify that the Agent user can read `/proc/1/net/snmp` on the monitored host and `/proc/1/net/snmp6`
+for combined IPv4 and IPv6 UDP rates. For a containerized Agent, check these files under the host prefix.
+A procfs mount with `hidepid=1`, `hidepid=2` or `hidepid=invisible` can block access even when the network charts work.
+If policy permits, grant access through the group specified by the mount's `gid=` option.
+
+
+
+#### Parameters
+
+This function has no parameters.
+
+#### Returns
+
+One row per transport. A zero rate means the Agent measured no activity. A blank cell means the counter
+does not apply or the measurement is unavailable. Rates need two comparable samples.
+
+
+| Column | Type | Unit | Visibility | Description |
+|:-------|:-----|:-----|:-----------|:------------|
+| Transport | string |  |  | TCP or UDP. |
+| Family | string |  |  | IP coverage reported by the Agent (`IPv4`, `IPv4+IPv6` or `Unknown`). |
+| Received | float | segments/datagrams/s |  | TCP segments received or UDP datagrams delivered to applications. |
+| Sent | float | segments/datagrams/s |  | TCP segments or UDP datagrams sent. |
+| Errors | float | errors/s |  | TCP or UDP receive errors. UDP datagrams with no listening port are counted separately. |
+| ConnActive | float | opens/s |  | Active TCP opens, including attempts that later fail. |
+| ConnEstablished | integer | connections |  | Local TCP endpoints in `ESTABLISHED` or `CLOSE_WAIT`. A loopback connection can count twice. |
+| ConnPassive | float | opens/s |  | Passive TCP opens, which can precede acceptance by the application. |
+| ConnReset | float | resets/s |  | TCP endpoints moving directly from `ESTABLISHED` or `CLOSE_WAIT` to `CLOSE`. |
+| SegsTotal | float | segments/s |  | Sum of received and sent TCP segment rates. |
+| SegsRetransmitted | float | segments/s |  | TCP segments retransmitted. |
+| DatagramsNoPort | float | datagrams/s |  | UDP datagrams received on a port with no listener. |

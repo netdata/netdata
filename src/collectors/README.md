@@ -31,10 +31,10 @@ This section outlines the required privileges and how they are configured in dif
 | perf.plugin            | CAP_PERFMON                                     | setuid root                                         |
 | slabinfo.plugin        | CAP_DAC_READ_SEARCH                             | setuid root                                         |
 | go.d.plugin            | CAP_DAC_READ_SEARCH, CAP_NET_ADMIN, CAP_NET_RAW | setuid root                                         |
+| wmi.plugin             | CAP_NET_RAW (no setuid fallback)                | setuid root in the Docker image; none elsewhere (the Windows service runs as LocalSystem) |
 | freeipmi.plugin        | setuid root                                     | setuid root                                         |
 | nfacct.plugin          | setuid root                                     | setuid root                                         |
 | xenstat.plugin         | setuid root                                     | setuid root                                         |
-| ioping                 | setuid root                                     | setuid root                                         |
 | ebpf.plugin            | setuid root                                     | setuid root                                         |
 | cgroup-network         | setuid root                                     | setuid root                                         |
 | local-listeners        | setuid root                                     | setuid root                                         |

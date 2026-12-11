@@ -6,234 +6,226 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
-	"errors"
 	"fmt"
-	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth/sqladapter"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
 
-func init() {
-	collectorapi.Register("postgres", collectorapi.Creator{
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
+// Creator registers the postgres collector. Every job writes plan history to history, and the Plan History Function
+// reads it.
+func Creator(history *PlanHistory) collectorapi.Creator {
+	if history == nil {
+		panic("postgres Creator requires a non-nil plan history")
+	}
+	return collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2: func() collectorapi.CollectorV2 {
+			c := New()
+			c.planHistory = history
+			return c
+		},
 		Config:          func() any { return &Config{} },
-		SharedFunctions: pgMethods,
-		MethodHandler:   pgFunctionHandler,
-	})
+		SharedFunctions: pgfunc.Methods,
+		AgentFunctions: func() []funcapi.FunctionConfig {
+			return []funcapi.FunctionConfig{pgfunc.PlanHistoryFunctionConfig(history.Available)}
+		},
+		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+			if job == nil { // Agent Functions run without a job.
+				return pgfunc.NewPlanHistoryHandler(history.root)
+			}
+			return functionHandler(job)
+		},
+	}
+}
+
+func functionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+	c, ok := job.Collector().(*Collector)
+	if !ok {
+		return nil
+	}
+	return c.funcRouter
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
+	meter := store.Write().SnapshotMeter("")
 	return &Collector{
 		Config: Config{
 			Timeout:            confopt.Duration(time.Second * 2),
 			DSN:                "postgres://postgres:postgres@127.0.0.1:5432/postgres",
 			XactTimeHistogram:  []float64{.1, .5, 1, 2.5, 5, 10},
 			QueryTimeHistogram: []float64{.1, .5, 1, 2.5, 5, 10},
-			// charts: 20 x table, 4 x index.
+			// charts: 23 per table, 4 per index.
 			// https://discord.com/channels/847502280503590932/1022693928874549368
-			MaxDBTables:  50,
-			MaxDBIndexes: 250,
-			Functions: FunctionsConfig{
-				TopQueries: TopQueriesConfig{
+			MaxDBTables:   50,
+			MaxDBIndexes:  250,
+			MaxStatements: 10,
+			Functions: pgfunc.FunctionsConfig{
+				TopQueries: pgfunc.TopQueriesConfig{
 					Limit: 500,
 				},
 			},
 		},
-		charts:  baseCharts.Copy(),
-		dbConns: make(map[string]*dbConn),
-		mx: &pgMetrics{
+		store:         store,
+		meter:         meter,
+		serverInst:    newServerInstruments(meter),
+		stmtInst:      newStatementInstruments(meter),
+		stmts:         newStatementStats(),
+		queries:       newQueryStatus(),
+		now:           time.Now,
+		functionConns: functionConns{turn: make(chan struct{}, 1)},
+		secondaryDBs:  make(map[string]*secondaryDB),
+		mx: &collectedMetrics{
 			dbs:       make(map[string]*dbMetrics),
-			indexes:   make(map[string]*indexMetrics),
-			tables:    make(map[string]*tableMetrics),
+			indexes:   make(map[indexKey]*indexMetrics),
+			tables:    make(map[tableKey]*tableMetrics),
 			replApps:  make(map[string]*replStandbyAppMetrics),
 			replSlots: make(map[string]*replSlotMetrics),
 		},
-		recheckSettingsEvery:              time.Minute * 30,
-		doSlowEvery:                       time.Minute * 5,
-		addXactQueryRunningTimeChartsOnce: &sync.Once{},
-		addWALFilesChartsOnce:             &sync.Once{},
 	}
 }
 
-type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty" json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	DSN                string           `yaml:"dsn" json:"dsn"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	CloudAuth          cloudauth.Config `yaml:"cloud_auth" json:"cloud_auth"`
-	DBSelector         string           `yaml:"collect_databases_matching,omitempty" json:"collect_databases_matching"`
-	XactTimeHistogram  []float64        `yaml:"transaction_time_histogram,omitempty" json:"transaction_time_histogram"`
-	QueryTimeHistogram []float64        `yaml:"query_time_histogram,omitempty" json:"query_time_histogram"`
-	MaxDBTables        int64            `yaml:"max_db_tables" json:"max_db_tables"`
-	MaxDBIndexes       int64            `yaml:"max_db_indexes" json:"max_db_indexes"`
-	Functions          FunctionsConfig  `yaml:"functions,omitempty" json:"functions"`
+type Collector struct {
+	collectorapi.Base
+	Config `yaml:",inline" json:""`
+
+	store      metrix.CollectorStore
+	meter      metrix.SnapshotMeter
+	serverInst *serverInstruments
+	stmtInst   *statementInstruments
+
+	// db serves metrics: collect opens it (a failed open or ping is retried next cycle) and keeps it until
+	// Cleanup. Functions get their connections through functionConns.
+	db            *sql.DB
+	functionConns functionConns
+	secondaryDBs  map[string]*secondaryDB
+	relations     map[*sql.DB]*databaseRelations
+
+	server          serverInfo
+	dbSelector      matcher.Matcher
+	slowQueriesTime time.Time
+
+	azureTokenProvider *cloudauth.TokenProvider
+
+	mx      *collectedMetrics
+	stmts   statementStats
+	queries queryStatus
+	now     func() time.Time
+
+	funcRouter funcapi.MethodHandler
+
+	// planHistory receives plan history events; nil in tests that construct the collector directly.
+	planHistory *PlanHistory
+	// capture is nil unless functions.query_plan.history turns plan capture on.
+	capture *planCaptureLoop
 }
-
-type FunctionsConfig struct {
-	TopQueries TopQueriesConfig `yaml:"top_queries,omitempty" json:"top_queries"`
-}
-
-type TopQueriesConfig struct {
-	Disabled bool             `yaml:"disabled" json:"disabled"`
-	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty" json:"limit"`
-}
-
-func (c Config) topQueriesTimeout() time.Duration {
-	if c.Functions.TopQueries.Timeout == 0 {
-		return c.Timeout.Duration()
-	}
-	return c.Functions.TopQueries.Timeout.Duration()
-}
-
-func (c Config) topQueriesLimit() int {
-	if c.Functions.TopQueries.Limit <= 0 {
-		return 500
-	}
-	return c.Functions.TopQueries.Limit
-}
-
-type (
-	Collector struct {
-		collectorapi.Base
-		Config `yaml:",inline" json:""`
-
-		charts                            *collectorapi.Charts
-		addXactQueryRunningTimeChartsOnce *sync.Once
-		addWALFilesChartsOnce             *sync.Once
-
-		db      *sql.DB
-		dbConns map[string]*dbConn
-
-		superUser               *bool
-		canExecutePgLsDir       *bool
-		pgIsInRecovery          *bool
-		pgVersion               int
-		pgStatStatementsAvail   bool            // cached positive result only
-		pgStatStatementsColumns map[string]bool // cached column names from pg_stat_statements
-		pgStatMonitorAvail      bool            // cached positive result only
-		pgStatMonitorColumns    map[string]bool // cached column names from pg_stat_monitor
-		queryStatsSource        string          // "pg_stat_monitor" or "pg_stat_statements" (auto-detected)
-		pgStatStatementsMu      sync.RWMutex    // protects pgStatStatements*/pgStatMonitor* fields for concurrent access
-		dbSr                    matcher.Matcher
-		recheckSettingsTime     time.Time
-		recheckSettingsEvery    time.Duration
-		doSlowTime              time.Time
-		doSlowEvery             time.Duration
-
-		azureTokenProvider *cloudauth.TokenProvider
-
-		mx *pgMetrics
-
-		funcRouter *funcRouter
-	}
-	dbConn struct {
-		db         *sql.DB
-		connStr    string
-		connErrors int
-	}
-)
 
 func (c *Collector) Configuration() any {
 	return c.Config
 }
 
 func (c *Collector) Init(context.Context) error {
-	err := c.validateConfig()
-	if err != nil {
+	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("config validation: %v", err)
 	}
-	if err := c.CloudAuth.Validate(); err != nil {
-		return fmt.Errorf("config validation: %v", err)
-	}
-	if c.CloudAuth.IsEnabled() {
-		cred, err := c.CloudAuth.NewCredential()
-		if err != nil {
-			return fmt.Errorf("config validation: creating cloud auth credential: %v", err)
-		}
-		provider, err := cloudauth.NewTokenProvider(
-			cred,
-			[]string{sqladapter.AzurePostgreSQLAADScope},
-			cloudauth.DefaultTokenRefreshMargin,
-		)
-		if err != nil {
-			return fmt.Errorf("config validation: creating cloud auth token provider: %v", err)
-		}
-		c.azureTokenProvider = provider
+	if err := c.initCloudAuth(); err != nil {
+		return err
 	}
 
 	sr, err := c.initDBSelector()
 	if err != nil {
 		return fmt.Errorf("config validation: %v", err)
 	}
-	c.dbSr = sr
+	c.dbSelector = sr
 
-	c.mx.xactTimeHist = oldmetrix.NewHistogramWithRangeBuckets(c.XactTimeHistogram)
-	c.mx.queryTimeHist = oldmetrix.NewHistogramWithRangeBuckets(c.QueryTimeHistogram)
+	c.mx.xactTimeHist = newRunningTimeHistogram(c.XactTimeHistogram)
+	c.mx.queryTimeHist = newRunningTimeHistogram(c.QueryTimeHistogram)
 
-	c.funcRouter = newFuncRouter(c)
-
-	return nil
-}
-
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
+	functionPool, err := c.newConnectionPool()
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
+	c.functionConns.setPool(functionPool)
+
+	router := pgfunc.NewRouter(functionDeps{collector: c}, pgfunc.Config{
+		Functions: c.Functions,
+		Timeout:   c.Timeout.Duration(),
+	})
+	c.funcRouter = router
+	c.capture = c.initPlanCapture(router)
+
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
+// Check runs a full collection without writing the metric store, so autodetection fails on the same errors as
+// collection does: the connection and the server facts must work, a collection query that fails on its own is
+// skipped. It skips the pg_stat_statements snapshot: the first Collect takes the baseline.
+func (c *Collector) Check(context.Context) error {
+	return c.collect()
 }
 
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
+func (c *Collector) Collect(context.Context) error {
+	if err := c.collect(); err != nil {
+		return err
 	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
+	c.collectStatements(c.now())
+	c.writeMetrics()
+	return nil
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
 func (c *Collector) Cleanup(ctx context.Context) {
 	if c.funcRouter != nil {
 		c.funcRouter.Cleanup(ctx)
 	}
+	if err := c.functionConns.close(); err != nil {
+		c.Warningf("cleanup: error closing the PostgreSQL Function connection: %v", err)
+	}
 	if c.db == nil {
 		return
 	}
+	c.retireDatabaseRelations(c.db)
 	if err := c.db.Close(); err != nil {
-		c.Warningf("cleanup: error on closing the Postgres database [%s]: %v", c.DSN, err)
+		c.Warningf("cleanup: error closing the primary PostgreSQL connection: %v", err)
 	}
 	c.db = nil
 
-	for dbname, conn := range c.dbConns {
-		delete(c.dbConns, dbname)
-		if conn.connStr != "" {
-			stdlib.UnregisterConnConfig(conn.connStr)
-		}
-		if conn.db != nil {
-			_ = conn.db.Close()
+	c.relations = nil
+	for dbname, conn := range c.secondaryDBs {
+		c.removeSecondaryDatabase(dbname, conn)
+	}
+}
+
+// Run captures plans for plan history when the job turns it on: one round after each statement ranking, away from
+// metrics collection. Without capture it only waits for shutdown.
+func (c *Collector) Run(ctx context.Context, ready func()) error {
+	ready()
+	if c.capture == nil {
+		<-ctx.Done()
+		return nil
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case stmts := <-c.capture.queue:
+			c.captureRound(ctx, stmts)
 		}
 	}
 }

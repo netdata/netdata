@@ -22,7 +22,7 @@ Module: otel
 
 ## Overview
 
-Receive OpenTelemetry metrics, logs, and traces from an OpenTelemetry Collector over OTLP/gRPC or OTLP/HTTP. The plugin converts supported metrics into Netdata charts, indexes logs for exploration in the Logs tab, and indexes traces for exploration in the Traces tab.
+Receive OpenTelemetry metrics, logs, and traces from an OpenTelemetry Collector over OTLP/gRPC or OTLP/HTTP. The plugin converts supported metrics into Netdata charts, indexes logs for exploration in the Logs tab, and indexes traces for exploration in the Traces tab. It also builds a service map from the received spans (the `topology:tracing` Function).
 
 The plugin accepts gauges, sums, explicit-bucket histograms, and summaries. It does not currently ingest exponential histograms. Monotonic cumulative and delta sums are rate-normalized; non-monotonic cumulative sums behave as gauges.
 
@@ -61,7 +61,7 @@ The plugin starts automatically and listens on `127.0.0.1:4317` for OTLP/gRPC co
 
 #### Limits
 
-Each export request is limited to 4 MiB, both as received and after decompression. The plugin rejects a larger request as a whole. Each export request can create at most 100 new charts by default. This is a per-request throttle, not a total cardinality limit. By default, log timestamps are accepted from up to 24 hours in the past through 10 minutes in the future; records without a timestamp use their arrival time. A span is accepted when it started no more than 24 hours ago and ends no more than 10 minutes in the future. Log and trace retention are each bounded by whichever limit is reached first: retained file count, retained indexed-data size, or age.
+Each export request is limited to 4 MiB, both as received and after decompression. The plugin rejects a larger request as a whole. The plugin also rejects as a whole a request with so many records that the plugin cannot store them together: the log records of one service in the request, or all the spans of the request, are more than 32 MiB after the plugin prepares them. Only a request of hundreds of thousands of records that are almost empty is that large. Each export request can create at most 100 new charts by default. This is a per-request throttle, not a total cardinality limit. By default, log timestamps are accepted from up to 24 hours in the past through 10 minutes in the future; records without a timestamp use their arrival time. A span is accepted when it started no more than 24 hours ago and ends no more than 10 minutes in the future. Log and trace retention are each bounded by whichever limit is reached first: retained file count, retained indexed-data size, or age.
 
 
 #### Performance Impact
@@ -95,7 +95,7 @@ The absolute paths shown below are the defaults for standard Linux packages. The
 
 Environment overrides use the `NETDATA_OTEL_CFG_` prefix. Names are the uppercase option path with dots replaced by underscores. For example, `receivers.otlp.protocols.grpc.tls.cert_file` becomes `NETDATA_OTEL_CFG_RECEIVERS_OTLP_PROTOCOLS_GRPC_TLS_CERT_FILE`, and `receivers.otlp.protocols.http.enabled` becomes `NETDATA_OTEL_CFG_RECEIVERS_OTLP_PROTOCOLS_HTTP_ENABLED`. For the `default` rotation and retention entries, omit the `default` path segment: `logs.retention.default.max_age` becomes `NETDATA_OTEL_CFG_LOGS_RETENTION_MAX_AGE`, and `traces.retention.default.max_age` becomes `NETDATA_OTEL_CFG_TRACES_RETENTION_MAX_AGE`.
 
-Configuration is strict. Unknown YAML fields, unknown `NETDATA_OTEL_CFG_*` variables, malformed values, and the former experimental schema prevent the plugin from starting. The effective configuration is logged at startup; `remote_storage.uri` is redacted in that log.
+The plugin ignores an option in `otel.yaml` and a `NETDATA_OTEL_CFG_*` variable that it does not know, and logs a warning that names it. This includes a misspelled name and the removed `logs` options of the previous `otel.yaml` layout. An ignored option keeps its default value, so check the Agent journal after you change the configuration. A malformed value or a combination of values that is not valid prevents the plugin from starting. The effective configuration is logged at startup; `remote_storage.uri` is redacted in that log.
 
 In a YAML file, an option set to `null` keeps its current value. To turn a listener on or off, set its `enabled` option. The OTLP/gRPC listener is on and the OTLP/HTTP listener is off by default. At least one of the two listeners must stay enabled.
 
@@ -118,26 +118,26 @@ Older files configure the OTLP/gRPC listener in an `endpoint:` section: `endpoin
 | receivers.otlp.protocols.http.tls.cert_file | Path to the server TLS certificate for the OTLP/HTTP listener. Set it together with `receivers.otlp.protocols.http.tls.key_file`. |  | no |
 | receivers.otlp.protocols.http.tls.key_file | Path to the server TLS private key for the OTLP/HTTP listener. Set it together with `receivers.otlp.protocols.http.tls.cert_file`. |  | no |
 | [receivers.otlp.protocols.http.tls.client_ca_file](#option-receivers-otlp-protocols-http-tls-client-ca-file) | Path to a CA certificate used to verify client certificates on the OTLP/HTTP listener. |  | no |
+| [auth.enabled](#option-auth-enabled) | Require each sender to set its tenant name in the `X-Scope-OrgID` header. Applies to logs and traces. | no | no |
 | [metrics.chart_configs_dir](#option-metrics-chart-configs-dir) | Directory containing user metric mapping YAML files. | /etc/netdata/otel.d/v1/metrics | no |
 | [metrics.interval_secs](#option-metrics-interval-secs) | Default Netdata chart update interval in seconds. | 10 | no |
 | metrics.grace_period_secs | Time after the last data point before the plugin begins filling chart gaps. | 60 | no |
-| metrics.expiry_duration_secs | Time without data after which a chart is removed. | 900 | no |
+| [metrics.expiry_duration_secs](#option-metrics-expiry-duration-secs) | Time without data after which a chart is removed. | 900 | no |
 | [metrics.max_new_charts_per_request](#option-metrics-max-new-charts-per-request) | Maximum number of new charts one OTLP export request can create. | 100 | no |
 | [base_dir](#option-base-dir) | Absolute root directory for locally stored OpenTelemetry logs and traces. | /var/log/netdata/otel/v2 | no |
+| logs.rotation.default.max_file_size | File size at which incoming logs start a new file. The plugin reads a value of 0 as "not set". It then logs a warning when it starts and uses the default value. For a tenant, it uses the value of the `default` entry. | 25MB | no |
+| logs.rotation.default.max_entries | Entry count at which incoming logs start a new file. The plugin reads a value of 0 as "not set". It then logs a warning when it starts and uses the default value. For a tenant, it uses the value of the `default` entry. | 50000 | no |
+| logs.retention.default.max_files | Maximum number of stored log files. | 100000 | no |
+| [logs.retention.default.max_total_size](#option-logs-retention-default-max-total-size) | Maximum total size of stored log files. | 1GB | no |
+| logs.retention.default.max_age | Maximum age of stored log files. | 7 days | no |
+| traces.rotation.default.max_file_size | File size at which incoming spans start a new file. The plugin reads a value of 0 as "not set". It then logs a warning when it starts and uses the default value. For a tenant, it uses the value of the `default` entry. | 25MB | no |
+| traces.rotation.default.max_entries | Span count at which incoming spans start a new file. The plugin reads a value of 0 as "not set". It then logs a warning when it starts and uses the default value. For a tenant, it uses the value of the `default` entry. | 50000 | no |
+| traces.retention.default.max_files | Maximum number of stored trace files. | 100000 | no |
+| [traces.retention.default.max_total_size](#option-traces-retention-default-max-total-size) | Maximum total size of stored trace files. | 1GB | no |
+| traces.retention.default.max_age | Maximum age of stored trace files, measured on the start time of the newest span in each file. | 7 days | no |
 | [remote_storage.enabled](#option-remote-storage-enabled) | Upload retained OpenTelemetry logs and traces to configured remote object storage. | no | no |
 | [remote_storage.uri](#option-remote-storage-uri) | Remote storage URI. Supported schemes are `fs` and `s3`. | fs:///var/log/netdata/otel/v2/remote | no |
 | remote_storage.read_cache_max_size | Maximum size of the local download cache, shared by logs and traces, for data fetched back from remote storage during queries. | 1GB | no |
-| [auth.enabled](#option-auth-enabled) | Require the `X-Scope-OrgID` header (gRPC metadata or HTTP header) to select a log or trace tenant. | no | no |
-| logs.rotation.default.max_file_size | Write-ahead log file size that triggers rotation. | 25MB | no |
-| logs.rotation.default.max_entries | Write-ahead log entry count that triggers rotation. | 50000 | no |
-| logs.retention.default.max_files | Maximum retained indexed-file count. | 100000 | no |
-| [logs.retention.default.max_total_size](#option-logs-retention-default-max-total-size) | Maximum retained indexed-data size. | 1GB | no |
-| logs.retention.default.max_age | Maximum retained indexed-file age. | 7 days | no |
-| traces.rotation.default.max_file_size | Trace write-ahead log file size that triggers rotation. | 25MB | no |
-| traces.rotation.default.max_entries | Trace write-ahead log span count that triggers rotation. | 50000 | no |
-| traces.retention.default.max_files | Maximum retained indexed trace-file count. | 100000 | no |
-| [traces.retention.default.max_total_size](#option-traces-retention-default-max-total-size) | Maximum retained indexed trace-data size. | 1GB | no |
-| traces.retention.default.max_age | Maximum retained indexed trace-file age, measured on the start time of its newest span. | 7 days | no |
 
 <a id="option-receivers-otlp-protocols-grpc-endpoint"></a>
 ##### receivers.otlp.protocols.grpc.endpoint
@@ -163,6 +163,12 @@ The default IPv4 loopback address accepts only local senders. To accept remote s
 Setting a CA certificate enables mutual TLS and therefore also requires the server certificate and key. Clients must present a certificate signed by this CA.
 
 
+<a id="option-auth-enabled"></a>
+##### auth.enabled
+
+Tenants keep the logs and traces of different senders apart, and the `logs` and `traces` sections can set rotation and retention limits per tenant. Metrics do not use tenants. When enabled, the plugin rejects logs and traces without this header. When disabled, the plugin ignores the header and keeps all logs and traces in one `default` tenant. The header does not prove who the sender is: use TLS or mutual TLS and network access controls to limit which senders can connect.
+
+
 <a id="option-metrics-chart-configs-dir"></a>
 ##### metrics.chart_configs_dir
 
@@ -175,46 +181,50 @@ User mappings take priority over the stock mappings compiled into the plugin. Fi
 Timing must satisfy `0 < interval <= 3600`, `interval < grace`, and `grace <= expiry`. Because the stock configuration explicitly sets all three values, set compatible values together when changing the global timing. An invalid resolved timing configuration logs a warning and falls back to the plugin's hardcoded chart defaults.
 
 
+<a id="option-metrics-expiry-duration-secs"></a>
+##### metrics.expiry_duration_secs
+
+The plugin also rejects a metric data point when its timestamp is further from the current time than the expiry of its chart, in the past or in the future. The expiry of a chart is this value, unless a per-metric mapping gives the chart a longer grace period.
+
+
 <a id="option-metrics-max-new-charts-per-request"></a>
 ##### metrics.max_new_charts_per_request
 
-This limits a single request's cardinality burst. It does not cap the total number of charts that successive requests can create.
+This limits a single request's cardinality burst. It does not cap the total number of charts that successive requests can create. The plugin reads a value of 0 as "not set". It then logs a warning when it starts and uses 100.
 
 
 <a id="option-base-dir"></a>
 ##### base_dir
 
-Retention limits govern retained indexed files. Write-ahead logs, catalogs, and the download cache for offloaded data (in the `remote-read` subdirectory under your configured base directory) can make total usage below this directory exceed the `retention.*.max_total_size` limits.
+The retention limits count only the stored log and trace files. Total disk use under this directory can be higher, because it also holds:
+
+- the files that hold incoming data (limited by the `rotation` options),
+- catalog files that list the stored files,
+- the download cache for remote storage (the `remote-read` subdirectory, limited by `remote_storage.read_cache_max_size`).
+
+
+<a id="option-logs-retention-default-max-total-size"></a>
+##### logs.retention.default.max_total_size
+
+This limit counts only the stored log files. Other files under `base_dir` also use disk space; see `base_dir`.
+
+
+<a id="option-traces-retention-default-max-total-size"></a>
+##### traces.retention.default.max_total_size
+
+This limit counts only the stored trace files. Other files under `base_dir` also use disk space; see `base_dir`.
 
 
 <a id="option-remote-storage-enabled"></a>
 ##### remote_storage.enabled
 
-Sealed indexed files are uploaded in addition to being kept under local retention. When a query needs a remotely cataloged file that is no longer local, the plugin downloads it into the bounded download cache shared by logs and traces. Each download may take 30 seconds plus one second per MiB, at most 5 minutes; a file that takes longer or cannot be served is left out (traces report the answer as partial). A query needing more data than the cache holds fails with a message to narrow its time range.
+The plugin uploads the stored log and trace files, and also keeps them on local disk under the retention limits. When a query needs a file that retention has deleted from local disk, the plugin downloads it from remote storage into a download cache shared by logs and traces. The plugin waits at most 30 seconds plus one second per MiB for each download, and never more than 5 minutes. A file that takes longer, or that the plugin cannot download, is left out of the answer (traces mark the answer as partial). A query that needs more data than the cache can hold fails with a message to narrow its time range.
 
 
 <a id="option-remote-storage-uri"></a>
 ##### remote_storage.uri
 
 Put non-secret backend options in the query string. Never put credentials in this file or URI. For S3, use the standard AWS environment, credentials file, or instance-role mechanisms available to the Netdata service account.
-
-
-<a id="option-auth-enabled"></a>
-##### auth.enabled
-
-This is tenant selection, not credential authentication. When disabled, all logs and traces belong to the `default` tenant. When enabled, trust the header only behind TLS or mutual TLS and suitable network controls. Metrics are not tenant-scoped.
-
-
-<a id="option-logs-retention-default-max-total-size"></a>
-##### logs.retention.default.max_total_size
-
-This is not a cap on all plugin disk use. Write-ahead logs, catalogs, and cache are additional.
-
-
-<a id="option-traces-retention-default-max-total-size"></a>
-##### traces.retention.default.max_total_size
-
-This is not a cap on all plugin disk use. Write-ahead logs, catalogs, and cache are additional.
 
 
 
@@ -317,7 +327,85 @@ There are no alerts configured by default for this integration.
 
 ## Metrics
 
+Metrics grouped by *scope*.
+
+The scope defines the instance that the metric belongs to. An instance is uniquely identified by a set of labels.
+
 Metrics are created dynamically from supported OpenTelemetry data. The exact charts depend on the received metric names, attributes, instrumentation scopes, and mapping rules.
+
+The plugin also makes charts about the data it receives, listed below. These charts count the records of an export when the plugin accepts the export, even when it rejects some of its records. When the plugin cannot store the records of an export of logs or spans (a storage error), the records show as `failed`, and the sender sends them again. An export that fails more than one time counts each time. A request that the plugin rejects as a whole because it is too large is on no dimension: the sender gets the error. An export that a stop of the Agent cuts is also on no dimension. An export that fails for another reason does not show on these charts.
+
+The plugin has two worker processes: the ingestor receives the data and writes it, and the ledger indexes it. The ingestor tells the ledger about each file it creates, syncs, and closes. `netdata.otel.wal_events_queued` shows how many of these messages wait to be sent. The number is near zero when the ledger keeps up. When it grows, the ledger is slower than the ingestor, and the memory of the ingestor grows with it.
+
+The charts of the index files (`netdata.otel.index_files`, `netdata.otel.index_size`) are totals of all tenants, and the plugin updates them every 30 seconds. `netdata.otel.tenants` shows how many tenants these totals cover: each tenant has its own files and its own retention limits, so the disk that the plugin needs grows with the number of tenants. The plugin keeps a tenant in this number after the data of the tenant expires. The retention limits are per tenant: compare the totals with the limits that you configured.
+
+Three charts exist only when `remote_storage.enabled` is `true`. `netdata.otel.index_files_waiting_for_remote` shows the files that are over a retention limit while remote storage did not confirm their catalog entry yet. Such files stay on the local disk, so the disk can hold more than the limits while remote storage is unreachable. `netdata.otel.uploads` and `netdata.otel.uploads_finished` count the uploads of index files and of catalog files together. An upload is `in_progress` from the moment the plugin starts it until it ends; the plugin runs a few uploads at the same time and the others wait for their turn. An upload that fails shows as `failed` each time it fails, and as `waiting_for_retry` until the plugin tries it again.
+
+The plugin also makes charts for each service, from the traces and the logs that it receives: requests, failed requests and request durations from traces, and log records by severity from logs. A service is the `service.namespace` and `service.name` resource attributes, kept apart by tenant and deployment environment. The contexts of these charts start with `otel.derived_metrics.`. These charts have no settings. They count as follows:
+
+- A request is a span that starts a trace, or a span of kind SERVER or CONSUMER. A request failed when its span status is ERROR. A request counts at the time it ends.
+- Spans sampled with an OpenTelemetry sampling threshold (`ot=th` in the trace state) count for the number of spans that they represent.
+- A log record counts at its time (its own time, else its observed time, else the time it arrived), in the severity range of its severity number. A record without a severity number counts as `unspecified`, also when it has a severity text. The sender or the OpenTelemetry Collector must set the severity number.
+- The average request duration is the mean duration of the requests that ended in each second. Over a longer time, the chart shows the mean of these per-second values. This is not the mean duration of all the requests in that time.
+- The charts count only the spans and the log records that the plugin stores. When an SDK or a Collector drops spans by sampling and does not write a sampling threshold, the request rates are lower than the real rates, and the share of failed requests can change.
+- The charts show data with a delay of 10 seconds, so that data that arrives late still counts in the correct second. Data that arrives later than that counts in the oldest second that is still open, and data with a time in the future counts in the current second. The "Adjusted log records" and "Adjusted requests" charts show this data as `late` and `future`.
+
+At most 500 services have their own charts, for traces and for logs separately. The records of more services go to one shared overflow chart set. When a service sends no data for 15 minutes, its charts are removed and its place becomes free. The "Services with derived metrics" and "Expired services" charts count the overflow chart set as one service. The "Adjusted log records" and "Adjusted requests" charts show its data as `overflowed`. Such a record or request can also count as `late` or `future`. The "Adjusted requests" chart counts each stored request span as one, also when a sampling threshold makes it count for more on the request charts.
+
+
+
+### Per OpenTelemetry instance
+
+The plugin itself, with charts of the metric data points, log records and spans that it receives, of the per-service charts that it makes from logs and traces, of the indexing operations that make stored logs and traces searchable, of the files that it keeps on the local disk, and of its uploads to remote storage.
+
+This scope has no labels.
+
+Metrics:
+
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| netdata.otel.metric_data_points | Metric data points received | accepted, rejected | data points/s |
+| netdata.otel.log_records | Log records received | accepted, rejected, failed | records/s |
+| netdata.otel.spans | Spans received | accepted, rejected, failed | spans/s |
+| netdata.otel.wal_events_queued | WAL file events waiting to be sent to the ledger | events | events |
+| netdata.otel.derived_services | Services with derived metrics | logs, traces | services |
+| netdata.otel.derived_expired_services | Expired services | logs, traces | services/s |
+| netdata.otel.derived_adjusted_log_records | Adjusted log records | late, future, overflowed | records/s |
+| netdata.otel.derived_adjusted_requests | Adjusted requests | late, future, overflowed | requests/s |
+| netdata.otel.indexing_operations | Indexing operations | running, waiting | operations |
+| netdata.otel.indexing_operations_oldest_wait | Longest wait of a waiting indexing operation | wait | seconds |
+| netdata.otel.indexing_operations_finished | Finished indexing operations | succeeded, failed | operations/s |
+| netdata.otel.index_files | Local index files | logs, traces | files |
+| netdata.otel.index_size | Local index size | logs, traces | bytes |
+| netdata.otel.tenants | Tenants | logs, traces | tenants |
+| netdata.otel.index_files_waiting_for_remote | Index files waiting for remote storage | logs, traces | files |
+| netdata.otel.uploads | Uploads to remote storage | in_progress, waiting_for_retry | operations |
+| netdata.otel.uploads_finished | Finished uploads to remote storage | succeeded, failed | operations/s |
+
+
+### Per service
+
+One service, identified by its resource attributes and tenant.
+
+Labels:
+
+| Label      | Description     |
+|:-----------|:----------------|
+| resource.attributes.service.name | The `service.name` resource attribute, or `unknown_service` when it is not set. Not present on the overflow chart set. |
+| resource.attributes.service.namespace | The `service.namespace` resource attribute. Not present when it is not set, and not on the overflow chart set. |
+| resource.attributes.deployment.environment.name | The `deployment.environment.name` resource attribute, or the older `deployment.environment`. Not present when neither is set, and not on the overflow chart set. |
+| tenant | The tenant of the sender (`default` when tenant authentication is disabled). Not present on the overflow chart set. |
+| otel.metric.overflow | Set to `true` only on the chart set that holds the services over the limit of 500 services. |
+
+Metrics:
+
+| Metric | Description | Dimensions | Unit |
+|:------|:------------|:----------|:----|
+| otel.derived_metrics.log_records | Log records | fatal, error, warn, info, debug, trace, unspecified | records/s |
+| otel.derived_metrics.requests | Requests | success, error | requests/s |
+| otel.derived_metrics.request_duration_avg | Request duration average | avg | seconds |
+| otel.derived_metrics.request_duration_max | Request duration maximum | max | seconds |
+| otel.derived_metrics.request_duration_histogram | Request duration histogram | 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10, +Inf | requests/s |
 
 
 
@@ -361,11 +449,34 @@ When several Agents share one network namespace and only one needs to receive OT
 ```
 
 
+#### configuration: `/etc/netdata/otel.yaml`: `logs.compresion_enabled` is not a known option, ignoring it
+
+**When**
+
+Logged as a warning in the Agent journal at startup by `otel-plugin`, one time for each such option. The plugin starts and ingests data. For a `NETDATA_OTEL_CFG_*` variable, the message has `environment` in place of the file path and names the variable.
+
+
+**Cause**
+
+The user `otel.yaml` sets an option that the plugin does not know, or the environment of the Agent has a `NETDATA_OTEL_CFG_*` variable that the plugin does not know. The usual sources are a misspelled name, an option at the wrong level of the file, and an option of another plugin version. The plugin ignores the option, so the option that you intended to set keeps its default value.
+
+
+**Fix**
+
+Compare the name and its position with the stock file: run `edit-config otel.yaml`, or see the options above. Correct or remove the option or the variable, then restart the Netdata Agent. For the removed `logs` options of the previous `otel.yaml` layout, the plugin also logs a migration guide that maps each option to its replacement.
+
+:::caution
+
+A misspelled TLS or retention option is ignored like any other. For example, with `client_ca_fle` in place of `client_ca_file` the listener starts without client certificate verification. After each change to `otel.yaml` or to the variables, confirm that the Agent journal has no such warning.
+
+:::
+
+
 ### Other Problems
 
 #### The plugin does not start
 
-Check the Agent journal for `otel-plugin` configuration errors. User YAML and `NETDATA_OTEL_CFG_*` variables are validated strictly, so a typo or an option from the former experimental schema stops startup. For a source install, confirm that a compatible Rust toolchain is available; Linux installs using `netdata-installer.sh` also require `--enable-plugin-otel`.
+Check the Agent journal for `otel-plugin` configuration errors. A malformed value in `otel.yaml` or in a `NETDATA_OTEL_CFG_*` variable, or a combination of values that is not valid, stops startup. An option or a variable that the plugin does not know does not stop startup. For a source install, confirm that a compatible Rust toolchain is available; Linux installs using `netdata-installer.sh` also require `--enable-plugin-otel`.
 
 
 #### The endpoint is reachable but no data appears
@@ -375,12 +486,24 @@ A successful TCP connection proves only that something is listening. Check that 
 
 #### A metric does not create the expected chart
 
-Exponential histograms are not currently ingested. For other supported metrics, inspect the Agent journal for rejected user mapping files and verify the metric name, instrumentation scope, and `dimension_attribute_key`. The resulting chart context is `otel.<metric-name>`.
+Exponential histograms are not currently ingested. The chart `netdata.otel.metric_data_points` shows the data points that reached a chart on its `accepted` dimension and the data points that the plugin dropped on its `rejected` dimension. A data point without a value is on neither, and so is a gauge or sum data point whose value is not a finite number (NaN, infinity). A histogram or summary data point with such a number in its sum, minimum, maximum or a quantile is charted without that number. For other supported metrics, inspect the Agent journal for rejected user mapping files and verify the metric name, instrumentation scope, and `dimension_attribute_key`. The resulting chart context is `otel.<metric-name>`.
 
 
 #### Large exports are rejected
 
-The plugin rejects an export request larger than 4 MiB as a whole, and the Collector drops that batch. Make the batches smaller. On the exporter, cap them by size with `sending_queue: { batch: { sizer: bytes, max_size: 3000000 } }`. Alternatively, lower `send_batch_max_size` on the `batch` processor; it counts items (spans, data points, log records), not bytes.
+The plugin rejects an export request larger than 4 MiB as a whole, and the Collector drops that batch. The plugin also rejects a request of hundreds of thousands of log records or spans that are almost empty (the answer is `InvalidArgument` or HTTP 400, and its message gives the number of records). In the two cases, make the batches smaller. On the exporter, cap them by size with `sending_queue: { batch: { sizer: bytes, max_size: 3000000 } }`. Alternatively, lower `send_batch_max_size` on the `batch` processor; it counts items (spans, data points, log records), not bytes.
+
+
+#### The Collector reports `Unavailable` or HTTP 503 for logs or traces
+
+The plugin could not store the data: its disk is full, or a write to its disk failed. It answers `UNAVAILABLE` (HTTP 503) with `WAL write error`, `WAL sync error` or `WAL writer creation failed`, and the Agent journal has an error from `otel-plugin/ingestor`. The Collector keeps the batch and sends it again, so no data is lost while its retry settings allow it. The charts `netdata.otel.log_records` and `netdata.otel.spans` show these records on their `failed` dimension. Make room on the disk that holds `base_dir`, or repair it. One failure can refuse more than one batch of the same tenant, and a refused batch can be on the disk in part or in full. When the Collector sends such a batch again, the plugin stores it again, so some records can appear two times. Delivery is at least once: see [OTLP ingestion](https://github.com/netdata/netdata/blob/master/docs/opentelemetry/otlp-ingestion.md#delivery-is-at-least-once) for all the causes of copies.
+
+A different case has the same look in the Collector's log: the Agent stopped or restarted. When it stops, the plugin first answers the exports that are in progress, for up to half a second. An export that it could not answer in that time usually ends with a closed connection and no answer; in rare cases the answer is `UNAVAILABLE` with `the plugin is stopping`. The same happens to an export in progress when the Agent or the host stops suddenly. Exports that come while the plugin is down get a refused connection. This is not a disk problem, and these records are not on the `failed` dimension. The plugin can have the records of an export that was cut on its disk already. When the Collector sends the batch again after the restart, the plugin stores it again, so these records can appear two times.
+
+
+#### Some exported metric data points are missing
+
+The plugin rejects a metric data point when its timestamp is further from the current time than the expiry of its chart (`metrics.expiry_duration_secs`, 15 minutes by default), in the past or in the future. The chart `netdata.otel.metric_data_points` shows these data points on its `rejected` dimension, and the plugin logs a warning in the Agent journal. Check the clock of the host that produced the metrics. The plugin also rejects a data point when the name of its metric or of its dimension is longer than 255 bytes, and when its chart already has 4,096 dimensions. For a histogram or a summary, the plugin leaves out the buckets or quantiles that do not fit and does not reject the data point. A chart keeps at most 1,024 labels. When the attributes of a metric give more labels, the plugin leaves out the rest.
 
 
 #### Some exported logs are missing
@@ -393,6 +516,8 @@ By default, the plugin rejects log records timestamped more than 24 hours in the
 By default, the plugin rejects a span that started more than 24 hours ago or ends more than 10 minutes in the future; a span without an end time is judged by its start. The Collector logs a `Partial success response` warning for rejected spans, and the plugin logs a warning in the Agent journal. Check the clock of the instrumented application's host, how old the backfilled spans are, the Collector log, and the Agent journal.
 
 
-#### Logs from the former experimental plugin are not visible
+#### Logs written by the previous OpenTelemetry plugin are not visible
 
-A former-schema `otel.yaml` stops the current plugin and prints a migration guide. Replace it with a partial configuration based on the current stock file. The legacy `logs.journal_dir` key is accepted only to locate the former plugin's read-only journals; it is not part of the current storage layout.
+The plugin does not show the logs that the previous OpenTelemetry plugin stored. The journal files of the previous plugin stay on the disk, by default in `/var/log/netdata/otel/v1`. The current plugin does not read them and does not delete them. Delete that directory when you do not need the files. You can also delete `/var/cache/netdata/otel-legacy-logs`, if it is there.
+
+The plugin ignores a removed `logs` option from the previous `otel.yaml` layout and uses its default values for logs storage. It logs a warning with a migration guide in the Agent journal. Replace the removed options with a partial configuration based on the current stock file.

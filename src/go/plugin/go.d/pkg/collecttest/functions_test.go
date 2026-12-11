@@ -5,6 +5,7 @@ package collecttest
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -197,6 +198,25 @@ func TestCheckMetadataFunctionsMatch(t *testing.T) {
 				return f
 			}()},
 		},
+		"accepted parameter documented": {
+			documented: documented(func(f *MetadataFunction) {
+				f.Parameters = append(f.Parameters, MetadataFunctionParameter{ID: "after", Name: "After", Type: "integer"})
+			}),
+			implemented: []ImplementedFunction{func() ImplementedFunction {
+				f := testImplementedFunction()
+				f.AcceptedParams = []string{"after"}
+				return f
+			}()},
+		},
+		"accepted parameter not documented": {
+			documented: []MetadataFunction{testDocumentedFunction()},
+			implemented: []ImplementedFunction{func() ImplementedFunction {
+				f := testImplementedFunction()
+				f.AcceptedParams = []string{"after"}
+				return f
+			}()},
+			wantErr: "inventory: parameter after accepted but not documented",
+		},
 		"job selector name drift": {
 			documented: documented(func(f *MetadataFunction) {
 				p := jobParam
@@ -233,6 +253,13 @@ func TestCheckMetadataFunctionsMatch(t *testing.T) {
 type testFunctionHandler struct {
 	params  []funcapi.ParamConfig
 	columns []funcapi.ColumnMeta
+}
+
+// testRawFunctionHandler answers raw requests with the same table.
+type testRawFunctionHandler struct{ testFunctionHandler }
+
+func (h testRawFunctionHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	return h.Handle(ctx, req.Method, nil)
 }
 
 func (h testFunctionHandler) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) {
@@ -306,4 +333,92 @@ modules:
 	extra := append(methods, funcapi.FunctionConfig{ID: "logs"})
 	err = CheckMetadataDocumentsFunctions([]byte(metadata), MetadataFunctionsCheck{Methods: extra, Handler: handler})
 	require.ErrorContains(t, err, "logs: implemented but not documented")
+
+	// Raw-request columns are compared only on request, through HandleRaw.
+	raw := []funcapi.FunctionConfig{{ID: "inventory", RawRequest: true, RequiredParams: testImplementedFunction().Parameters}}
+	rawHandler := testRawFunctionHandler{noDynamic}
+	require.NoError(t, CheckMetadataDocumentsFunctions([]byte(metadata), MetadataFunctionsCheck{Methods: raw, Handler: rawHandler, RawTables: true}))
+	rawHandler.columns = rawHandler.columns[1:]
+	require.NoError(t, CheckMetadataDocumentsFunctions([]byte(metadata), MetadataFunctionsCheck{Methods: raw, Handler: rawHandler}))
+	err = CheckMetadataDocumentsFunctions([]byte(metadata), MetadataFunctionsCheck{Methods: raw, Handler: rawHandler, RawTables: true})
+	require.ErrorContains(t, err, "inventory: 3 columns documented, 2 returned")
+	err = CheckMetadataDocumentsFunctions([]byte(metadata), MetadataFunctionsCheck{Methods: raw, Handler: noDynamic, RawTables: true})
+	require.ErrorContains(t, err, "inventory: raw-request method without a raw handler")
+}
+
+func TestImplementedFunctionAppliesMethodTimeout(t *testing.T) {
+	var deadlines []time.Time
+	handler := timeoutFunctionHandler{
+		testFunctionHandler: testFunctionHandler{
+			params:  testImplementedFunction().Parameters,
+			columns: []funcapi.ColumnMeta{{Name: "Key", Type: funcapi.FieldTypeString, UniqueKey: true}},
+		},
+		deadlines: &deadlines,
+	}
+
+	_, err := implementedFunction(context.Background(), funcapi.FunctionConfig{ID: "inventory"},
+		MetadataFunctionsCheck{Handler: handler})
+	require.NoError(t, err)
+
+	require.Len(t, deadlines, 2, "MethodParams and Handle")
+	assert.WithinDuration(t, time.Now().Add(time.Minute), deadlines[0], 10*time.Second)
+	assert.Equal(t, deadlines[0], deadlines[1], "one deadline for the request, as in the framework")
+}
+
+func TestImplementedFunctionStopsWhenTheMethodTimeoutPassesDuringParameters(t *testing.T) {
+	var handled bool
+	handler := stalledParamsHandler{
+		testFunctionHandler: testFunctionHandler{
+			params:  testImplementedFunction().Parameters,
+			columns: []funcapi.ColumnMeta{{Name: "Key", Type: funcapi.FieldTypeString, UniqueKey: true}},
+		},
+		handled: &handled,
+	}
+
+	_, err := implementedFunction(context.Background(), funcapi.FunctionConfig{ID: "inventory"},
+		MetadataFunctionsCheck{Handler: handler})
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.False(t, handled, "as in the framework, Handle does not run after the method's timeout passed")
+}
+
+// stalledParamsHandler has a short method timeout and a MethodParams that returns only after it passed.
+type stalledParamsHandler struct {
+	testFunctionHandler
+	handled *bool
+}
+
+func (stalledParamsHandler) MethodTimeout(string) time.Duration { return 10 * time.Millisecond }
+
+func (stalledParamsHandler) MethodParams(ctx context.Context, _ string) ([]funcapi.ParamConfig, error) {
+	<-ctx.Done()
+	return nil, nil
+}
+
+func (h stalledParamsHandler) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	*h.handled = true
+	return h.testFunctionHandler.Handle(ctx, method, params)
+}
+
+// timeoutFunctionHandler declares a one-minute request timeout and records the deadline each call sees.
+type timeoutFunctionHandler struct {
+	testFunctionHandler
+	deadlines *[]time.Time
+}
+
+func (timeoutFunctionHandler) MethodTimeout(string) time.Duration { return time.Minute }
+
+func (h timeoutFunctionHandler) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
+	h.record(ctx)
+	return h.testFunctionHandler.MethodParams(ctx, method)
+}
+
+func (h timeoutFunctionHandler) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	h.record(ctx)
+	return h.testFunctionHandler.Handle(ctx, method, params)
+}
+
+func (h timeoutFunctionHandler) record(ctx context.Context) {
+	deadline, _ := ctx.Deadline()
+	*h.deadlines = append(*h.deadlines, deadline)
 }

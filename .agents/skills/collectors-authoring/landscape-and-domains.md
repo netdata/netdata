@@ -19,26 +19,28 @@ which data type it produces, or how the closest existing collectors in its domai
 | `freebsd.plugin` / `macos.plugin` | C | platform-specific | `src/collectors/{freebsd,macos}.plugin/` | OS analogs of `proc.plugin` |
 | `statsd.plugin` (internal) | C | All | `src/collectors/statsd.plugin/` | StatsD ingestion + synthetic_charts |
 | `log2journal` | C | Linux | `src/collectors/log2journal/` | Parse application logs into the systemd journal |
-| Niche C plugins | C | various | `src/collectors/<name>.plugin/` | freeipmi, nfacct, tc, xenstat, debugfs, diskspace, slabinfo, idlejitter, timex, cups, ioping, perf |
+| Niche C plugins | C | various | `src/collectors/<name>.plugin/` | freeipmi, nfacct, tc, xenstat, debugfs, diskspace, slabinfo, idlejitter, timex, cups, perf |
 | `go.d.plugin` | Go (no CGO) | All | `src/go/plugin/go.d/` | Application integrations |
 | `ibm.d.plugin` | Go + CGO | Linux, IBM i | `src/go/plugin/ibm.d/modules/` | IBM workloads (DB2, IBM i / AS-400, IBM MQ, WebSphere) |
 | `scripts.d.plugin` | Go (no CGO) | All | `src/go/plugin/scripts.d/` | Nagios-compatible check scripts (`nagios` module) |
 | `statsd.plugin` (Go) | Go (no CGO) | All | `src/go/plugin/statsd/` | **Experimental**, opt-in (`ENABLE_PLUGIN_STATSD`): StatsD UDP/TCP ingestion (`listen` module) |
+| `ha.plugin` | Go (no CGO) | All | `src/go/plugin/ha/` | **Experimental**, opt-in (`ENABLE_PLUGIN_HA`): high availability groups (`group` module); not a collector |
 | `netflow-plugin` | Rust | Linux | `src/crates/netflow-plugin/` | NetFlow v5/v9, IPFIX, sFlow |
+| `otelcol.plugin` | Go (no CGO) | Linux | `src/go/plugin/otelcol/`, `src/go/otel-collector/` | Opt-in (`[plugins] otelcol` in `netdata.conf`): runs one bundled OpenTelemetry Collector per enabled `pipeline` job, using the native pipeline file that job selects |
 | `otel-plugin` | Rust | Linux | `src/crates/otel-plugin/` | OpenTelemetry metrics + logs ingestion (logs queryable via the `otel-logs` Function) |
-| `charts.d.plugin` / `python.d.plugin` | Bash / Python | All | `src/collectors/{charts,python}.d.plugin/` | **Legacy** — do not add new modules |
+| `charts.d.plugin` / `python.d.plugin` | Bash / Python | All but Windows | `src/collectors/{charts,python}.d.plugin/` | **Legacy** — do not add new modules |
 
 Path conventions: internal C plugins → `src/collectors/<name>.plugin/`; Go orchestrators →
-`src/go/plugin/{go.d,ibm.d,scripts.d,statsd}/` with entry points in `src/go/cmd/` (`godplugin`, `ibmdplugin`,
-`scriptsdplugin`, `statsdplugin`); Rust plugins → `src/crates/<name>/`.
+`src/go/plugin/{go.d,ibm.d,scripts.d,statsd,ha}/` with entry points in `src/go/cmd/` (`godplugin`, `ibmdplugin`,
+`scriptsdplugin`, `statsdplugin`, `haplugin`); Rust plugins → `src/crates/<name>/`.
 
 ## ibm.d, Rust SDK, internal C, PLUGINSD
 
 - **ibm.d** (CGO, IBM-vendor workloads) — use the ibm.d framework with `go generate` after touching `contexts.yaml`. See
   `src/go/plugin/ibm.d/AGENTS.md`. Don't reach for ibm.d for non-IBM CGO needs — the framework is shaped around vendor
   drivers; CGO outside the IBM ecosystem is a design discussion.
-- **Rust SDK** at `src/crates/netdata-plugin/` — modules `bridge/`, `protocol/`, `rt/`, `charts-derive/`, `schema/`,
-  `types/`, `error/`. Documentation lives in `lib.rs` doc-comments — there is no README. New Rust crates go into the
+- **Rust SDK** at `src/crates/netdata-plugin/` — modules `protocol/`, `rt/`, `metrics/` (charts), `schema/`, `types/`,
+  `error/`. Documentation lives in `lib.rs` doc-comments — there is no README. New Rust crates go into the
   `src/crates/Cargo.toml` workspace. Reference impl: `src/crates/netflow-plugin/`. When to call
   `PluginRuntime::run()` at startup: its doc-comment and `src/plugins.d/README.md#operation`.
 - **Internal C plugins** — mirror an adjacent collector under `src/collectors/<name>.plugin/`; reuse `src/libnetdata/`.
@@ -51,11 +53,13 @@ Path conventions: internal C plugins → `src/collectors/<name>.plugin/`; Go orc
 ## Build / dev loop
 
 - go.d unit tests: `cd src/go && go test ./plugin/go.d/collector/<name>/...`
-- Single-module dev run: `timeout 15s go run ./cmd/godplugin -m <name> -d`
-  from `src/go`; success means the module registers, starts a job, and keeps
-  running until the timeout stops it.
+- Single-module dev run: `timeout 15s go run ./cmd/godplugin -m <name> -d` from `src/go`. On a host with an installed
+  Agent pass `-c <config-dir>`; success criteria and why:
+  `src/go/plugin/go.d/docs/how-to-write-a-collector.md#validate-locally`.
 - Rust: `cargo test -p <crate>`
 - Whole-project install: `./netdata-installer.sh`
+- For the developer-only eBPF host in the shared Go framework, use
+  `src/go/plugin/ebpf/README.md` for its source-installer option and startup check.
 - ebpfgo (`src/collectors/ebpf.plugin/ebpfgo.plugin`) compiles in **two** configurations and you must
   validate both; a passing run in one proves nothing about the other:
   - The CO-RE code is gated on `__has_include("<name>.skel.h")` inside an outer
@@ -121,12 +125,13 @@ historical diff proves today's kernel attachment path. The failure classes below
   `cgroups.plugin` cannot see the collector's config, so anything that changes which charts they may
   create has to travel as an `EBPFGO_SHM_FLAG_*` bit — see `EBPFGO_SHM_FLAG_FD_ERRORS`. A new bit in the
   existing header `flags` word is not a layout change and needs no `_vN` segment rename.
-- **Match the chart algorithm, not the previous module you ported.** The row's `ct` gate makes both
-  shapes possible, so pick per module: dcstat's C charts were `absolute`, so its Go port publishes
-  interval totals; cachestat's and fd's are `incremental`, so their ports publish per-interval deltas
-  and the *consumer* accumulates them into monotonic totals
+- **Match the chart algorithm to the module.** The C dcstat charts use `absolute`, so the Go port publishes
+  interval totals. The cachestat and fd charts use `incremental`. Their ports publish per-interval
+  deltas and the *consumer* accumulates them into monotonic totals
   (`apps_ebpf_accumulate_cachestat` / `apps_ebpf_accumulate_fd`). Getting this backwards silently
-  rescales every existing chart.
+  rescales every existing chart. The shipped base cachestat probe sets `ct` when it creates a PID
+  entry. To recognize a repeated v6 cachestat row, compare `ct` and the cumulative counters at both
+  ends of the interval with the last consumed sample, including after a missing row.
 - **Retain the `enum ebpf_pids_index` slot.** It indexes the legacy ebpf.plugin SHM `threads` bitmask,
   so renumbering changes what every surviving module's bit means. Delete the struct field, keep the slot.
 - **Resolve attach targets in candidate order**, using `ebpf_kallsyms.go` (`selectKallsymsPrefix` for a
@@ -227,7 +232,7 @@ don't open private sockets, don't poll log files.
 Both client and server roles exist in C, Go, and Rust:
 
 - C: `src/libnetdata/netipc/`
-- Go: `src/go/pkg/netipc/`
+- Go: module `github.com/netdata/plugin-ipc/src/go`, packages under `pkg/netipc/` (a module dependency, not vendored)
 - Rust: `src/crates/netipc/`
 
 `cgroups.plugin` (`src/collectors/cgroups.plugin/cgroup-netipc.c`) is a real example of a netipc server offering cgroup
@@ -244,8 +249,12 @@ DB collectors often pair metrics (uptime, connections, query rates, replication 
 
 - **MySQL** (`src/go/plugin/go.d/collector/mysql/`) — metrics + `mysqlfunc/top_queries.go` + processlist via
   `collect_process_list.go`.
-- **PostgreSQL** (`src/go/plugin/go.d/collector/postgres/`) — metrics + `func_top_queries.go` +
-  `func_running_queries.go`, dispatched through `func_router.go`.
+- **PostgreSQL** (`src/go/plugin/go.d/collector/postgres/`) — metrics + `pgfunc/top_queries.go` +
+  `pgfunc/running_queries.go` behind `pgfunc.Deps`, on their own connection pool (the metrics connection when the
+  server refuses a second one). `pgfunc/query_plan_session.go` is the reference for EXPLAIN of statement text from a
+  statistics view. It runs on a connection of its own per request, in a read-only transaction with statement and
+  lock timeouts. A lexical gate admits read statements only. The server also enforces a single statement through
+  the extended protocol, because the simple protocol runs every statement in the text.
 - MongoDB / Redis are metrics-only today, but the same Function pattern fits if the use case demands it.
 
 Before adding a query Function, decide whether it is in scope for the current

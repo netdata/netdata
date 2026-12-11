@@ -74,15 +74,12 @@ if(ENABLE_PLUGIN_EBPF)
             COMPONENT plugin-ebpf
             DESTINATION ${PLUGINS_DEST})
 
-    # GLOB_RECURSE descends into subdirectories, so netipc/*.go covers
-    # protocol/, service/, and transport/ even though no .go files exist at
-    # netipc/'s root level. Keep fixed workspace and module files out of the
-    # recursive glob so CMake does not scan their parent trees on every build.
+    # Keep fixed workspace and module files out of the recursive glob so CMake
+    # does not scan their parent trees on every build.
     file(GLOB_RECURSE EBPF_GO_PLUGIN_FILES CONFIGURE_DEPENDS
             "${CMAKE_SOURCE_DIR}/src/collectors/ebpf.plugin/ebpfgo.plugin/*.go"
             "${CMAKE_SOURCE_DIR}/src/collectors/ebpf.plugin/ebpfgo.plugin/*.c"
             "${CMAKE_SOURCE_DIR}/src/collectors/ebpf.plugin/ebpfgo.plugin/*.h"
-            "${CMAKE_SOURCE_DIR}/src/go/pkg/netipc/*.go"
             "${CMAKE_SOURCE_DIR}/src/go/pkg/netdataapi/*.go")
     # go.work is optional; watch its exact path so appearance or removal regenerates the graph.
     file(GLOB EBPF_GO_WORKSPACE_FILE CONFIGURE_DEPENDS LIST_DIRECTORIES false
@@ -106,8 +103,19 @@ if(ENABLE_PLUGIN_EBPF)
     string(APPEND EBPF_GO_CGO_CFLAGS " -I${CMAKE_SOURCE_DIR}/src/collectors/ebpf.plugin")
     string(APPEND EBPF_GO_CGO_CFLAGS " -I${ebpf-co-re_SOURCE_DIR}")
     string(STRIP "${EBPF_GO_CGO_CFLAGS}" EBPF_GO_CGO_CFLAGS)
-    set(EBPF_GO_CGO_LDFLAGS
-            "-L${libbpf_SOURCE_DIR}/usr/${EBPF_GO_LIBBPF_LIB_DIR} -lbpf -lelf -lz")
+    set(EBPF_GO_LDFLAGS
+            "-X 'main.netdataPluginsDir=${PLUGINS_DIR}' -X 'main.netdataUserConfigDir=${CONFIG_DIR}' -X 'main.netdataStockConfigDir=${LIBCONFIG_DIR}'")
+    if(STATIC_BUILD)
+        # go build does not see CMAKE_EXE_LINKER_FLAGS: ask its external linker for a static
+        # binary, and link libelf with its private dependencies (zstd in the static builder).
+        list(JOIN ELF_STATIC_LDFLAGS " " EBPF_GO_ELF_LDFLAGS)
+        set(EBPF_GO_CGO_LDFLAGS
+                "-L${libbpf_SOURCE_DIR}/usr/${EBPF_GO_LIBBPF_LIB_DIR} -lbpf ${EBPF_GO_ELF_LDFLAGS} -lz")
+        string(APPEND EBPF_GO_LDFLAGS " -linkmode=external -extldflags=-static")
+    else()
+        set(EBPF_GO_CGO_LDFLAGS
+                "-L${libbpf_SOURCE_DIR}/usr/${EBPF_GO_LIBBPF_LIB_DIR} -lbpf -lelf -lz")
+    endif()
     if(HAVE_LIBRT)
         string(APPEND EBPF_GO_CGO_LDFLAGS " -lrt")
     endif()
@@ -122,6 +130,7 @@ if(ENABLE_PLUGIN_EBPF)
                         CGO_LDFLAGS=${EBPF_GO_CGO_LDFLAGS}
                         GOPROXY=https://proxy.golang.org,direct
                         "${GO_EXECUTABLE}" build -buildvcs=false
+                        -ldflags "${EBPF_GO_LDFLAGS}"
                         -tags netdata_ebpf_libbpf
                         -o "${CMAKE_BINARY_DIR}/ebpf-go.plugin"
                         "."
@@ -175,4 +184,63 @@ if(ENABLE_PLUGIN_EBPF)
     if(ENABLE_LEGACY_EBPF_PROGRAMS)
         netdata_install_legacy_ebpf_code()
     endif()
+endif()
+
+if(ENABLE_PLUGIN_EBPF_DEV)
+    get_target_property(EBPF_DEV_LIBBPF libbpf_library IMPORTED_LOCATION)
+    set(EBPF_DEV_NATIVE_INCLUDE_DIRS "${NETDATA_LIBBPF_INCLUDE_DIRECTORIES}")
+    # pkg-config can leave system include directories empty.
+    list(FILTER EBPF_DEV_NATIVE_INCLUDE_DIRS EXCLUDE REGEX "^$")
+    set(EBPF_DEV_CGO_INCLUDE_DIRS "${EBPF_DEV_NATIVE_INCLUDE_DIRS}")
+    set(EBPF_DEV_DEPENDENCIES libbpf)
+    set(EBPF_DEV_INCLUDE_FLAGS "")
+    if(CPU_X86_64 OR CPU_ARM64)
+        if(CPU_X86_64)
+            set(EBPF_DEV_BPF_ARCH x86)
+            set(EBPF_DEV_GO_ARCH amd64)
+        else()
+            set(EBPF_DEV_BPF_ARCH arm64)
+            set(EBPF_DEV_GO_ARCH arm64)
+        endif()
+        find_program(EBPF_DEV_CLANG clang)
+        if(NOT EBPF_DEV_CLANG)
+            message(FATAL_ERROR "The development eBPF plugin requires a BPF-capable clang to build its native probes.")
+        endif()
+        set(EBPF_DEV_PROBE_DIR "${CMAKE_BINARY_DIR}/ebpf-dev-probes")
+        set(EBPF_DEV_PROBES cachestat dcstat disk dns fd filesystem irq mdflush oomkill process shm socket swap syscalls tcpoutcome vfs)
+        foreach(probe IN LISTS EBPF_DEV_PROBES)
+            list(APPEND EBPF_DEV_PROBE_OUTPUTS "${EBPF_DEV_PROBE_DIR}/${probe}.bpf.o" "${EBPF_DEV_PROBE_DIR}/netdata_${probe}.elf.h")
+        endforeach()
+        list(PREPEND EBPF_DEV_CGO_INCLUDE_DIRS "${EBPF_DEV_PROBE_DIR}")
+    else()
+        list(APPEND EBPF_DEV_CGO_INCLUDE_DIRS "${ebpf-co-re_SOURCE_DIR}")
+        list(APPEND EBPF_DEV_DEPENDENCIES ebpf-co-re)
+    endif()
+    foreach(dir IN LISTS EBPF_DEV_CGO_INCLUDE_DIRS)
+        string(APPEND EBPF_DEV_INCLUDE_FLAGS " '-I${dir}'")
+    endforeach()
+    list(JOIN ELF_LDFLAGS " " EBPF_DEV_ELF_FLAGS)
+    list(JOIN ZLIB_LDFLAGS " " EBPF_DEV_ZLIB_FLAGS)
+    set(EBPF_DEV_RT_FLAGS "")
+    if(HAVE_LIBRT)
+        set(EBPF_DEV_RT_FLAGS "-lrt")
+    endif()
+    configure_file(packaging/cmake/build-ebpf-dev.cmake.in build-ebpf-dev.cmake @ONLY)
+    # Go tracks the command's actual Go, C, header and embedded inputs.
+    add_custom_target(ebpf-dev-plugin ALL
+            COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/build-ebpf-dev.cmake"
+            BYPRODUCTS "${CMAKE_BINARY_DIR}/ebpf-dev.plugin" ${EBPF_DEV_PROBE_OUTPUTS}
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/src/go"
+            VERBATIM)
+    add_dependencies(ebpf-dev-plugin ${EBPF_DEV_DEPENDENCIES})
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.5")
+        set(EBPF_DEV_INSTALL_DEPENDS BUILD_DEPENDS ebpf-dev-plugin)
+    endif()
+    install(PROGRAMS "${CMAKE_BINARY_DIR}/ebpf-dev.plugin" ${EBPF_DEV_INSTALL_DEPENDS}
+            COMPONENT plugin-ebpf-dev DESTINATION ${PLUGINS_DEST})
+    install(FILES src/go/plugin/ebpf/config/ebpf-dev.conf
+            COMPONENT plugin-ebpf-dev DESTINATION ${LIBCONFIG_DEST})
+    install(DIRECTORY src/go/plugin/ebpf/config/health.d
+            COMPONENT plugin-ebpf-dev DESTINATION ${LIBCONFIG_DEST}
+            FILES_MATCHING PATTERN "*.conf")
 endif()

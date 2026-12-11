@@ -1,0 +1,90 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "High availability group configuration.",
+    "type": "object",
+    "properties": {
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 1
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry starting the group when it fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
+      "listen": {
+        "title": "Listen address",
+        "description": "IP address and port of the group's peer listener, UDP and TCP, for example 0.0.0.0:7950. Empty: no network; this Agent is the group's only member.",
+        "type": "string"
+      },
+      "advertise": {
+        "title": "Advertise address",
+        "description": "IP address and port peers use to reach this Agent, when it differs from the listen address.",
+        "type": "string"
+      },
+      "peers": {
+        "title": "Peers",
+        "description": "Members to join and rejoin, as host or host:port; the port defaults to the listen port. Every member can carry the same list: its own address is skipped. Name the address each member advertises, as the Address column of its own row in ha-status shows it; another address of that member shows it as an extra failed peer. Requires a listen address.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "title": "Peer",
+          "type": "string"
+        },
+        "uniqueItems": true
+      },
+      "key": {
+        "title": "Group key",
+        "description": "Shared key of the group: the base64 encoding of 32 random bytes, the same on every member. Required with a listen address. Use a secret reference such as ${store:...} or ${file:...}.",
+        "type": "string"
+      },
+      "hold_down": {
+        "title": "Hold-down",
+        "description": "How long no active member must be visible before this member takes over, in seconds. While a higher-ranked member also waits to take over, this member waits up to twice as long. Use the same value on every member.",
+        "type": "number",
+        "minimum": 2,
+        "maximum": 600,
+        "default": 10
+      },
+      "failure_timeout": {
+        "title": "Failure timeout",
+        "description": "Longest time this member takes to declare a silent member failed, in seconds.",
+        "type": "number",
+        "minimum": 2,
+        "maximum": 60,
+        "default": 5
+      }
+    }
+  },
+  "uiSchema": {
+    "autodetection_retry": {
+      "ui:help": "A group fails to start when its state file under the Agent's library directory cannot be read or written, for example when the disk is full or the file is damaged, or when another group uses its listen port."
+    },
+    "listen": {
+      "ui:placeholder": "0.0.0.0:7950",
+      "ui:help": "There is no default port. Open the port, UDP and TCP, between the members only. Two groups on one Agent cannot use the same port."
+    },
+    "advertise": {
+      "ui:placeholder": "192.0.2.10:7950",
+      "ui:help": "Set it when the listen address is a wildcard on a host with several addresses or with only public addresses, or behind address translation."
+    },
+    "key": {
+      "ui:widget": "password",
+      "ui:help": "Generate one with `openssl rand -base64 32`. Every message between members is encrypted and authenticated with it; a member with another key, or of another group, is refused. A key typed here is stored in the job's configuration in plain text; a secret reference is stored as the reference."
+    },
+    "hold_down": {
+      "ui:help": "A failed active member is replaced within the failure timeout plus the hold-down, plus one exchange of advertisements between members and the time to save the takeover to disk, usually milliseconds. A longer hold-down rides out longer network glitches without moving the active role."
+    },
+    "failure_timeout": {
+      "ui:help": "A silent member stays alive in the status until it is declared failed. A shorter timeout detects failures sooner and probes more often."
+    }
+  }
+}

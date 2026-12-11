@@ -14,9 +14,13 @@ type FunctionConfig struct {
 	Name         string   // Display name (e.g., "Top Queries")
 	UpdateEvery  int      // Default UI refresh interval
 	Help         string   // Description for UI
-	RequireCloud bool     // Indicates whether the method requires cloud connection
 	Tags         string   // Function tags for registration; empty defaults to "top"
 	ResponseType string   // Response schema type; empty defaults to "table" when dispatched
+
+	RequireSameSpace  bool // Requires a signed-in member of the Agent's Space.
+	RequireCloud      bool // Requires same-Space membership and sensitive-data access.
+	RequireCommercial bool // Implies RequireCloud and also requires a commercial Space.
+
 	// Available gates publication of agent/process-backed Functions. Nil means available.
 	// Process providers are rechecked on the process tick even without jobs;
 	// collector AgentFunctions are rechecked while their module has scheduled jobs.
@@ -30,6 +34,10 @@ type FunctionConfig struct {
 	// scoped info calls HandleRaw, which supplies domain RequiredParams.
 	// Requires RawRequest. RawResponse still bypasses managed serialization.
 	ManagedInfo bool
+	// DynamicInfo calls MethodParams for structured info on a bound method.
+	// Without a running available job, job-backed methods retain static info.
+	// Unselected shared-job info remains static. Not valid with RawRequest.
+	DynamicInfo bool
 	// HasHistory advertises time-range support in managed info and data responses.
 	HasHistory bool
 	// AcceptedParams advertises inputs in addition to required selector IDs.
@@ -70,6 +78,10 @@ type FunctionResponse struct {
 
 	// Optional dynamic required params (override FunctionConfig.RequiredParams)
 	RequiredParams []ParamConfig
+
+	// RowLinks are actions offered on every row of a data response; info responses never carry them.
+	// Ignored with RawResponse: a raw producer writes row_links into its own envelope.
+	RowLinks []RowLink
 
 	// Chart configuration for visualization (embedded for JSON compatibility)
 	ChartingConfig

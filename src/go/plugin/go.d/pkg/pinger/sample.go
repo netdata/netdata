@@ -9,8 +9,14 @@ type Sample struct {
 
 	PacketsSent int64
 	PacketsRecv int64
+	// LocalMTUErrors counts echo writes rejected as too large by the local socket.
+	LocalMTUErrors int64
 
 	PacketLossPct float64
+
+	// RTTs holds one round-trip time per first echo reply, in arrival order.
+	// Duplicate replies and replies after the probe timeout are not included.
+	RTTs []time.Duration
 
 	RTT    RTTSummary
 	Jitter JitterSummary

@@ -188,8 +188,8 @@ The following options can be defined globally: update_every, autodetection_retry
 | **SNMPv3** | [usm_users](#option-snmpv3-usm-users) | SNMPv3 USM users with auth and privacy protocols. | [] | no |
 |  | engine_id_whitelist | Static SNMPv3 engine IDs accepted for v3 Trap PDUs (hex strings). Required when v3 is enabled and `dynamic_engine_id_discovery` is disabled. | [] | no |
 |  | local_engine_id | Receiver-local SNMPv3 engine ID for v3 INFORM authentication (hex string, 5-32 bytes). When omitted, Netdata generates and persists a stable per-job value. |  | no |
-|  | dynamic_engine_id_discovery | When enabled, the listener discovers v3 Trap sender engine IDs at runtime and hot-registers new (engineID, username) pairs after the retry authenticates and decodes a v3 Trap. Static `engine_id_whitelist` must be empty. | no | no |
-|  | dynamic_engine_id_max_pairs | Maximum in-memory dynamic (engineID, username) pairs per job. 0 or unset uses the default of 4096. | 4096 | no |
+|  | dynamic_engine_id_discovery | When enabled, the listener learns v3 Trap sender engine IDs at runtime, one (engineID, username) pair at a time, from the first unreportable v3 Trap a configured user of that name accepts. Static `engine_id_whitelist` must be empty. | no | no |
+|  | dynamic_engine_id_max_pairs | Maximum in-memory dynamic (engineID, username) pairs per job. 0 or unset uses the default of 4096. Past it, a trap from an unlearned engine counts as `unknown_engine_id`, and one of a new user name at a learned engine as `usm_failures`. | 4096 | no |
 | **Enrichment** | reverse_dns | Optional source-IP PTR annotation emitted as `TRAP_REVERSE_DNS`. Disabled by default and not used for authoritative identity. | enabled: false | no |
 | **Security** | [source](#option-security-source) | Source-attribution controls for forwarded traps. UDP peer is authoritative unless the peer matches an explicit trusted relay CIDR. | trusted_relays: [] | no |
 |  | allowlist | Pre-decode source-IP CIDR allowlist. Empty accepts IPv4 and IPv6 from all sources. | source_cidrs: ["0.0.0.0/0", "::/0"] | no |
@@ -197,7 +197,7 @@ The following options can be defined globally: update_every, autodetection_retry
 | **Deduplication** | [dedup](#option-deduplication-dedup) | Optional per-job trap deduplication. Disabled by default. |  | no |
 | **Direct journal** | [journal](#option-direct-journal-journal) | Direct local journal storage for received traps. Enabled by default for explicit jobs. | enabled: true | no |
 | **OTLP export** | [otlp](#option-otlp-export-otlp) | Optional backend that exports traps as OTLP/gRPC LogRecords. Disabled by default. |  | no |
-| **Retention** | [retention](#option-retention-retention) | Per-job direct journal retention and rotation policy. Ignored when `journal.enabled` is `false`. |  | no |
+| **Retention** | [retention](#option-retention-retention) | Retention and rotation for the job's current machine-ID chain. Journals from previous machine IDs remain readable. Ignored when `journal.enabled` is `false`. |  | no |
 | **Overrides** | [overrides](#option-overrides-overrides) | Per-OID category, severity, and label overrides on top of profile defaults. | [] | no |
 | **Profile metrics** | [profile_metrics](#option-profile-metrics-profile-metrics) | Enable and select trap-to-metric rules defined by loaded trap profiles. | enabled: false | no |
 | **Virtual node** | vnode | Associates this trap listener job with a Virtual Node. |  | no |
@@ -275,8 +275,8 @@ Each user has:
 <a id="option-retention-retention"></a>
 ##### retention
 
-- `max_size`: Maximum total bytes across all journal files (default `10GB`). Set `null` to disable size-based eviction.
-- `max_duration`: Maximum age of the oldest journal file before deletion (default `null`, age-based eviction disabled).
+- `max_size`: Maximum total bytes in the current machine-ID chain. Omit the value or use `null` or an empty string to keep the 10 GB default.
+- `max_duration`: Maximum age of journal files in the current machine-ID chain. The default `null` disables age-based eviction.
 - `rotation_size`: Maximum size of a single journal file before rotation (default `null` = auto, `max_size/20` clamped 5MB-200MB).
 - `rotation_duration`: Maximum age of a single journal file before rotation (default `null`, time-based rotation disabled). Set a duration such as `24h` to enable time-based rotation.
 
@@ -421,8 +421,8 @@ jobs:
 ###### Dynamic engine ID discovery
 
 For environments where v3 sender engine IDs are not known in advance.
-The listener discovers them at runtime from raw SNMPv3 context and hot-registers
-new (engineID, username) pairs after the first successful authentication and decode.
+The listener learns them at runtime, one (engineID, username) pair at a time,
+from the first v3 Trap that a configured user of that name accepts.
 The USM user omits `engine_id`; the whitelist must be empty.
 
 
@@ -523,26 +523,26 @@ The following alerts are available:
 
 | Alert name  | On metric | Description |
 |:------------|:----------|:------------|
-| [ snmp_trap_emergency_events ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.severity | The SNMP trap listener is receiving emergency-severity traps. |
-| [ snmp_trap_alert_events ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.severity | The SNMP trap listener is receiving alert-severity traps that require immediate attention on the sending device. |
-| [ snmp_trap_critical_events ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.severity | The SNMP trap listener is receiving critical-severity traps. |
-| [ snmp_trap_error_events ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.severity | The SNMP trap listener is receiving error-severity traps at high rate. |
-| [ snmp_trap_warning_event_storm ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.severity | The SNMP trap listener is receiving warning-severity traps at storm-level rate. |
-| [ snmp_trap_decode_errors ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener has decode errors. |
-| [ snmp_trap_template_unresolved ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener received traps whose profile templates referenced missing varbinds or fields. |
-| [ snmp_trap_malformed_pdus ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener is receiving structurally invalid trap PDUs. |
-| [ snmp_trap_allowlist_drops ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener is dropping traps because the sender IP is outside the configured allowlist. |
-| [ snmp_trap_rate_limited ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener is receiving traps above the configured per-source rate limit. |
-| [ snmp_trap_auth_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener has authentication failures. |
-| [ snmp_trap_usm_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener has USM failures. |
-| [ snmp_trap_unknown_engine_id ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener is receiving v3 traps from engine IDs outside the static whitelist, or first-time dynamic engine ID registrations when dynamic discovery is enabled. |
-| [ snmp_trap_inform_response_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener failed to send INFORM acknowledgements back to senders. |
-| [ snmp_trap_binary_encoded_fields ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener wrote structured fields with binary journal encoding. |
-| [ snmp_trap_profile_load_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener failed to load trap profiles. |
-| [ snmp_trap_journal_write_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener failed to write traps to the systemd-journal. |
-| [ snmp_trap_otlp_export_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener failed to export traps through OTLP. |
-| [ snmp_trap_listener_read_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener failed to read UDP packets from a bound socket. |
-| [ snmp_trap_high_dedup_suppression ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.dedup_suppressed | The SNMP trap listener is suppressing a high volume of duplicate traps. |
+| [ snmp_trap_emergency_events ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.severity | The SNMP trap listener ${label:job_name} is receiving emergency-severity traps. At least one device reports a system-unusable state. |
+| [ snmp_trap_alert_events ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.severity | The SNMP trap listener ${label:job_name} is receiving alert-severity traps that require immediate attention on the sending device. |
+| [ snmp_trap_critical_events ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.severity | The SNMP trap listener ${label:job_name} is receiving critical-severity traps. |
+| [ snmp_trap_error_events ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.severity | The SNMP trap listener ${label:job_name} is receiving error-severity traps at high rate. |
+| [ snmp_trap_warning_event_storm ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.severity | The SNMP trap listener ${label:job_name} is receiving warning-severity traps at storm-level rate. |
+| [ snmp_trap_decode_errors ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} has decode errors. Check that SNMP versions, communities, and USM users match sender configuration. |
+| [ snmp_trap_template_unresolved ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} received traps whose profile templates referenced missing varbinds or fields. |
+| [ snmp_trap_malformed_pdus ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} is receiving structurally invalid trap PDUs. |
+| [ snmp_trap_allowlist_drops ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} is dropping traps because the sender IP is outside the configured allowlist. |
+| [ snmp_trap_rate_limited ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} is receiving traps above the configured per-source rate limit. |
+| [ snmp_trap_auth_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} has authentication failures. Verify sender communities or SNMPv3 user configuration. |
+| [ snmp_trap_usm_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} has USM failures. Verify auth and privacy protocols and keys match the sender USM configuration. |
+| [ snmp_trap_unknown_engine_id ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} is receiving v3 traps from engine IDs outside the static whitelist. In dynamic_engine_id_discovery mode, the first accepted (engineID, username) pair increments this once as visibility; repeated or rejected increments usually mean cap exhaustion, invalid sender state, or an unauthorized sender. |
+| [ snmp_trap_inform_response_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} failed to send INFORM acknowledgements back to senders. |
+| [ snmp_trap_binary_encoded_fields ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} wrote structured fields with binary journal encoding before writing to the journal. Check profile labels and rendered varbind values for control characters, unsupported field names, or oversized values. |
+| [ snmp_trap_profile_load_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} failed to load trap profiles. Check custom profile YAML syntax and profile directories, then restart or recreate the job after correcting them. |
+| [ snmp_trap_journal_write_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} failed to write traps to the systemd-journal. Check disk space and filesystem permissions at the per-job journal directory. |
+| [ snmp_trap_otlp_export_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} failed to export traps through OTLP. Check the configured OTLP endpoint, credentials, and network path. |
+| [ snmp_trap_listener_read_failures ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.errors | The SNMP trap listener ${label:job_name} failed to read UDP packets from a bound socket. Check for operating-system socket errors or listener lifecycle problems. |
+| [ snmp_trap_high_dedup_suppression ](https://github.com/netdata/netdata/blob/master/src/health/health.d/snmp_traps.conf) | snmp.trap.dedup_suppressed | The SNMP trap listener ${label:job_name} is suppressing a high volume of duplicate traps. Consider checking whether a trap storm is in progress. |
 
 
 
@@ -688,15 +688,29 @@ In dynamic mode, the first accepted `(engineID, username)` pair increments this 
 operator visibility. Repeated or rejected increments usually indicate cap exhaustion,
 invalid sender state, or an unauthorized sender.
 
+An INFORM must name the job's local engine ID (`local_engine_id`); one naming another engine
+ID counts here. Senders learn the local engine ID from the Report the job sends to an engine ID
+discovery request; each such request also counts here once, as RFC 3414's
+`usmStatsUnknownEngineIDs` does, and writes a decode-error entry.
+
 
 #### USM authentication failures
 
 Check that the USM user's `auth_proto`, `auth_key`, `priv_proto`, and `priv_key` match the
 sender device's configuration. Verify engine ID matches. Use Netdata secret references for keys.
 
+After a job restart, each sender's first authenticated INFORM counts once in `usm_failures`:
+the job's engine boots rise at every start, the INFORM falls outside the time window, and the
+sender resynchronizes from the Report it gets.
+
+Authenticated traps are checked against their sender engine's latest message: a trap with fewer
+engine boots, or more than 150 seconds behind it (a replay included), counts in `usm_failures`.
+Devices that share an engine ID and credentials (cloned hosts), or that do not raise their engine
+boots at a restart, lose traps this way until the job restarts; give each device its own engine ID.
+
 
 #### journal retention eating disk space
 
-The default direct journal retention uses size-based eviction (`max_size: 10GB`) with no time-based age limit.
+The default direct journal retention evicts by size (10 GB) within the job's current machine-ID chain. Files from previous machine IDs remain readable. The default has no time-based age limit.
 For high-trap environments, reduce `max_size` or enable `max_duration` to age-out old entries.
 OTLP-only jobs can set `journal.enabled: false`; they do not create local journal files and do not appear as sources in the local logs Function.

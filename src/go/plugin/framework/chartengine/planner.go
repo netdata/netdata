@@ -114,34 +114,45 @@ type dimensionSortKey struct {
 }
 
 type dimBuildEntry struct {
-	seenSeq      uint64
-	observations uint64
-	value        metrix.SampleValue
+	seenSeq uint64
+	sampleReduction
 	dimensionState
 	journalToken uint64
 }
 
 func (e *dimBuildEntry) aggregate(value metrix.SampleValue) {
-	if e.aggregation == program.AggregationSum {
-		e.value += value
-		return
-	}
-	e.aggregateNonSum(value)
+	e.add(e.aggregation, value)
 }
 
-func (e *dimBuildEntry) aggregateNonSum(value metrix.SampleValue) {
-	switch e.aggregation {
+// sampleReduction is the value of several series reduced into one dimension or
+// chart variable during one build. It starts from the first observation with
+// observations set to 1.
+type sampleReduction struct {
+	value        metrix.SampleValue
+	observations uint64
+}
+
+func (r *sampleReduction) add(aggregation program.Aggregation, value metrix.SampleValue) {
+	if aggregation == program.AggregationSum {
+		r.value += value
+		return
+	}
+	r.addNonSum(aggregation, value)
+}
+
+func (r *sampleReduction) addNonSum(aggregation program.Aggregation, value metrix.SampleValue) {
+	switch aggregation {
 	case program.AggregationMin:
-		if math.IsNaN(e.value) || (!math.IsNaN(value) && value < e.value) {
-			e.value = value
+		if math.IsNaN(r.value) || (!math.IsNaN(value) && value < r.value) {
+			r.value = value
 		}
 	case program.AggregationMax:
-		if math.IsNaN(e.value) || (!math.IsNaN(value) && value > e.value) {
-			e.value = value
+		if math.IsNaN(r.value) || (!math.IsNaN(value) && value > r.value) {
+			r.value = value
 		}
 	case program.AggregationAvg:
-		e.observations++
-		e.value = runningAverage(e.value, value, e.observations)
+		r.observations++
+		r.value = runningAverage(r.value, value, r.observations)
 	}
 }
 
@@ -169,12 +180,13 @@ func runningAverage(current, value metrix.SampleValue, observations uint64) metr
 }
 
 type chartState struct {
-	templateID   string
-	chartID      string
-	meta         program.ChartMeta
-	lifecycle    program.LifecyclePolicy
-	labelTracker chartLabelTracker
-	entries      map[string]*dimBuildEntry
+	templateID     string
+	chartID        string
+	meta           program.ChartMeta
+	lifecycle      program.LifecyclePolicy
+	labelTracker   chartLabelTracker
+	deferredLabels bool
+	entries        map[string]*dimBuildEntry
 	// entriesOwner is the materialized chart whose scratch map entries is, if any.
 	entriesOwner    *materializedChartState
 	unownedDeletes  int // cap deletions from entries while it has no owner
@@ -184,6 +196,7 @@ type chartState struct {
 
 type planBuildContext struct {
 	out               *Plan
+	updateBuffer      *updateBuffer
 	reader            metrix.Reader
 	collectMeta       metrix.CollectMeta
 	buildCycle        uint64
@@ -191,6 +204,8 @@ type planBuildContext struct {
 	cache             *routeCache
 	routeCacheEnabled bool
 	routeObserver     func(PlanRouteDiagnostic)
+	outputLimit       int
+	overLimitEntry    *dimBuildEntry
 	index             matchIndex
 	flat              metrix.Reader
 
@@ -200,8 +215,12 @@ type planBuildContext struct {
 	// owned by their materialized template.
 	chartOwnerOverrides map[string]string
 	// chartStates and values back per-build chart state and update values; both
-	// are sized from the previous build and fall back to ordinary allocation.
-	chartStates      []chartState
+	// fit the previous build and fall back to ordinary allocation. chartsByID,
+	// chartStates and chartIDs are engine scratch given back when the build ends;
+	// values leaves the build in the plan.
+	chartStates []chartState
+	// chartIDs lists the observed charts in materialization order.
+	chartIDs         []string
 	values           []UpdateDimensionValue
 	materialized     *materializedState
 	materializedByID map[string]*materializedChartState
@@ -210,7 +229,28 @@ type planBuildContext struct {
 	scan             planSeriesScan
 	collisions       chartIDCollisions
 
+	// variables holds this build's chart variable values, created on the first
+	// variable route; variableValues backs the update actions' variable windows.
+	variables      map[variableKey]variableBuildEntry
+	variableValues []UpdateVariableValue
+	// variableHints are the previous build's sizes of variables and variableValues.
+	variableHints [2]int
+
 	planRouteStats
+}
+
+// variableKey identifies one declared variable of one chart instance as routed
+// by one template; only the template that owns the chart attaches its values.
+type variableKey struct {
+	chartID    string
+	templateID string
+	index      int
+}
+
+type variableBuildEntry struct {
+	sampleReduction
+	// attached is tracked only for route diagnostics.
+	attached bool
 }
 
 type flattenedReadChecker interface {
@@ -231,6 +271,7 @@ func (e *Engine) buildPlan(
 	reader metrix.Reader,
 	retired map[string]*materializedChartState,
 	journal *planJournal,
+	buffer *updateBuffer,
 ) (Plan, materializedState, bool, error) {
 	out := Plan{
 		Actions:            make([]EngineAction, 0, e.state.hints.actions),
@@ -281,6 +322,13 @@ func (e *Engine) buildPlan(
 	}
 	ctx.retired = retired
 	ctx.journal = journal
+	ctx.updateBuffer = buffer
+	var candidateChartCount int
+	// Chart scratch is not reachable from the plan or the staged state, so it goes back
+	// on every exit, a panic included.
+	defer func() {
+		e.state.scratch.releaseCharts(ctx.chartsByID, ctx.chartStates, ctx.chartIDs, candidateChartCount)
+	}()
 	phaseStartedAt = time.Now()
 	if err := validateBuildReaderForInferredDimensions(ctx.index, reader); err != nil {
 		sample.phaseValidateSeconds = time.Since(phaseStartedAt).Seconds()
@@ -311,6 +359,8 @@ func (e *Engine) buildPlan(
 	}
 
 	phaseStartedAt = time.Now()
+	candidateChartCount = len(ctx.chartsByID)
+	journal.contextCounts = ctx.enforceContextLimit(e.state.cfg.maxOutputSeriesPerContext)
 	removeByCapDims, removeByCapCharts := enforceLifecycleCapsWithObserver(
 		ctx.collectMeta.LastSuccessSeq,
 		ctx.chartsByID,
@@ -365,10 +415,11 @@ func (e *Engine) buildPlan(
 	sample.actionRemoveChart = actionCounts.actionRemoveChart
 	sample.buildSuccess = true
 	e.warnChartIDCollisions(ctx)
-	e.state.hints.chartsByID = len(ctx.chartsByID)
 	e.state.hints.seenInfer = len(ctx.seenInfer)
 	e.state.hints.actions = len(out.Actions)
 	e.state.hints.values = len(ctx.values)
+	e.state.hints.variables = len(ctx.variables)
+	e.state.hints.variableValues = len(ctx.variableValues)
 
 	return out, staged, true, nil
 }
@@ -416,7 +467,13 @@ func (e *Engine) preparePlanBuildContext(
 		index = buildMatchIndex(prog.Charts())
 		e.state.matchIndex = index
 	}
-	chartsCap := max(e.state.hints.chartsByID, len(materialized.charts))
+	chartsByID, chartStates, chartIDs, chartHint := e.state.scratch.takeCharts()
+	if chartsByID == nil {
+		chartsByID = make(map[string]*chartState, chartHint)
+	}
+	if cap(chartStates) < chartHint {
+		chartStates = make([]chartState, 0, chartHint)
+	}
 	var seenInfer map[inferredDimensionKey]struct{}
 	if hint := e.state.hints.seenInfer; hint > 0 {
 		seenInfer = make(map[inferredDimensionKey]struct{}, hint)
@@ -430,14 +487,17 @@ func (e *Engine) preparePlanBuildContext(
 		cache:             cache,
 		routeCacheEnabled: e.state.cfg.routeObserver == nil,
 		routeObserver:     e.state.templateSet.diagnosticObserver(e.state.cfg.routeObserver),
+		outputLimit:       e.state.cfg.maxOutputSeriesPerContext,
 		index:             index,
 		flat:              reader,
 		seenInfer:         seenInfer,
-		chartsByID:        make(map[string]*chartState, chartsCap),
-		chartStates:       make([]chartState, 0, e.state.hints.chartsByID),
+		chartsByID:        chartsByID,
+		chartStates:       chartStates,
+		chartIDs:          chartIDs,
 		values:            make([]UpdateDimensionValue, 0, e.state.hints.values),
 		materialized:      materialized,
 		materializedByID:  materialized.charts,
+		variableHints:     [2]int{e.state.hints.variables, e.state.hints.variableValues},
 	}, nil
 }
 
@@ -609,9 +669,33 @@ func (ctx *planBuildContext) visitPlanSeries(
 	}
 
 	for _, route := range routes {
+		if route.Variable {
+			// Label replay walks the same snapshot again; values were taken in the scan.
+			if !ctx.scan.replayLabels {
+				ctx.accumulateVariable(route, v)
+			}
+			continue
+		}
 		if ctx.scan.replayLabels {
 			chart := ctx.chartsByID[route.ChartID]
-			if chart == nil || chart.templateID != route.ChartTemplateID || !chart.labelTracker.needsReplay() {
+			if chart == nil || chart.templateID != route.ChartTemplateID {
+				continue
+			}
+			if chart.deferredLabels {
+				if chart.labelTracker.observeMembership(identity, route.DimensionKeyLabel) {
+					policy := labelPolicyForTemplate(ctx.index, chart.templateID, route.Autogen)
+					if policy == nil {
+						ctx.scan.err = fmt.Errorf("chartengine: missing label policy for chart template %q", chart.templateID)
+						return
+					}
+					if err := chart.labelTracker.observeDuringScan(policy, labels, route.DimensionKeyLabel); err != nil {
+						ctx.scan.err = err
+						return
+					}
+				}
+				continue
+			}
+			if !chart.labelTracker.needsReplay() {
 				continue
 			}
 			if err := chart.labelTracker.observeReplay(labels, route.DimensionKeyLabel); err != nil {
@@ -628,6 +712,28 @@ func (ctx *planBuildContext) visitPlanSeries(
 	}
 }
 
+// accumulateVariable reduces one series value into its chart variable. Variables
+// never create charts, claim chart IDs or affect labels and lifecycle; the value
+// is attached at materialization if the chart is updated and owned by the
+// variable's template.
+func (ctx *planBuildContext) accumulateVariable(route routeBinding, value metrix.SampleValue) {
+	if ctx.variables == nil {
+		ctx.variables = make(map[variableKey]variableBuildEntry, ctx.variableHints[0])
+	}
+	key := variableKey{
+		chartID:    route.ChartID,
+		templateID: route.ChartTemplateID,
+		index:      route.DimensionIndex,
+	}
+	entry, ok := ctx.variables[key]
+	if ok {
+		entry.add(route.Aggregation, value)
+	} else {
+		entry.value, entry.observations = value, 1
+	}
+	ctx.variables[key] = entry
+}
+
 // newChartState returns zeroed chart state from the build block while it has room.
 func (ctx *planBuildContext) newChartState() *chartState {
 	if len(ctx.chartStates) < cap(ctx.chartStates) {
@@ -635,6 +741,18 @@ func (ctx *planBuildContext) newChartState() *chartState {
 		return &ctx.chartStates[len(ctx.chartStates)-1]
 	}
 	return new(chartState)
+}
+
+// Fresh build-owned maps need no rollback records. Borrowed published caches do.
+func (cs *chartState) putBuildEntry(j *planJournal, name string, entry *dimBuildEntry) {
+	if cs.entriesOwner != nil {
+		j.putEntry(cs.entries, name, entry)
+		return
+	}
+	if j != nil {
+		entry.journalToken = j.token
+	}
+	cs.entries[name] = entry
 }
 
 // adoptedScratchEntries returns the scratch map the chart takes from this build: a map
@@ -773,6 +891,7 @@ func (ctx *planBuildContext) accumulateRoute(
 			meta:            route.Meta,
 			lifecycle:       route.Lifecycle,
 			labelTracker:    newChartLabelTracker(previousPresentation),
+			deferredLabels:  ctx.outputLimit > 0 && previousPresentation == nil,
 			entries:         entries,
 			entriesOwner:    entriesOwner,
 			currentBuildSeq: ctx.buildCycle,
@@ -785,45 +904,54 @@ func (ctx *planBuildContext) accumulateRoute(
 	sortKey := histogramBucketDimensionSortKey(route, seriesMeta, labels)
 
 	entry, exists := cs.entries[route.DimensionName]
-	if !exists {
-		entry = &dimBuildEntry{}
-		ctx.journal.putEntry(cs.entries, route.DimensionName, entry)
-	} else {
-		ctx.journal.touchEntry(entry)
-	}
-	if entry.seenSeq != cs.currentBuildSeq {
-		entry.seenSeq = cs.currentBuildSeq
-		entry.observations = 1
-		entry.value = value
-		entry.dimensionState = dimensionState{
-			hidden:      route.Hidden,
-			float:       route.Float,
-			static:      route.Static,
-			order:       route.DimensionIndex,
-			sortKey:     sortKey,
-			aggregation: route.Aggregation,
-			algorithm:   compactDimensionAlgorithm(route.Algorithm),
-			multiplier:  route.Multiplier,
-			divisor:     route.Divisor,
-		}
+	observed := exists && entry.seenSeq == cs.currentBuildSeq
+	if !observed {
 		cs.observedCount++
-	} else {
-		if entry.hidden != route.Hidden {
-			// First-observed hidden flag wins within one build; conflicting routes are ignored.
-		}
-		if entry.float != route.Float {
-			// First-observed float flag wins within one build; conflicting routes are ignored.
-		}
-		entry.aggregate(value)
 	}
-
-	if cs.labelTracker.observeMembership(identity, route.DimensionKeyLabel) {
-		policy := labelPolicyForTemplate(index, route.ChartTemplateID, route.Autogen)
-		if policy == nil {
-			return fmt.Errorf("chartengine: route references unknown chart template %q", route.ChartTemplateID)
+	// Once this chart alone exceeds the budget it cannot survive in its context.
+	// Keep exact distinct identities, but stop allocating values and reconciling
+	// labels that will be discarded. Ownership replacement creates a fresh chart.
+	if ctx.outputLimit > 0 && cs.observedCount > ctx.outputLimit {
+		if !observed {
+			if ctx.overLimitEntry == nil {
+				ctx.overLimitEntry = &dimBuildEntry{seenSeq: cs.currentBuildSeq}
+			}
+			cs.putBuildEntry(ctx.journal, route.DimensionName, ctx.overLimitEntry)
 		}
-		if err := cs.labelTracker.observeDuringScan(policy, labels, route.DimensionKeyLabel); err != nil {
-			return err
+	} else {
+		if !exists {
+			entry = &dimBuildEntry{}
+			cs.putBuildEntry(ctx.journal, route.DimensionName, entry)
+		} else {
+			ctx.journal.touchEntry(entry)
+		}
+		if !observed {
+			entry.seenSeq = cs.currentBuildSeq
+			entry.observations = 1
+			entry.value = value
+			entry.dimensionState = dimensionState{
+				hidden:      route.Hidden,
+				float:       route.Float,
+				static:      route.Static,
+				order:       route.DimensionIndex,
+				sortKey:     sortKey,
+				aggregation: route.Aggregation,
+				algorithm:   compactDimensionAlgorithm(route.Algorithm),
+				multiplier:  route.Multiplier,
+				divisor:     route.Divisor,
+			}
+		} else {
+			// First-observed dimension options win conflicting routes in one build.
+			entry.aggregate(value)
+		}
+		if !cs.deferredLabels && cs.labelTracker.observeMembership(identity, route.DimensionKeyLabel) {
+			policy := labelPolicyForTemplate(index, route.ChartTemplateID, route.Autogen)
+			if policy == nil {
+				return fmt.Errorf("chartengine: route references unknown chart template %q", route.ChartTemplateID)
+			}
+			if err := cs.labelTracker.observeDuringScan(policy, labels, route.DimensionKeyLabel); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -895,7 +1023,7 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 		return err
 	}
 
-	chartIDs := make([]string, 0, len(ctx.chartsByID))
+	chartIDs := slices.Grow(ctx.chartIDs[:0], len(ctx.chartsByID))
 	for chartID, cs := range ctx.chartsByID {
 		if cs.observedCount == 0 {
 			continue
@@ -903,6 +1031,11 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 		chartIDs = append(chartIDs, chartID)
 	}
 	sort.Strings(chartIDs)
+	ctx.chartIDs = chartIDs
+	if b := ctx.updateBuffer; b != nil {
+		// Exactly one update per observed chart. Allocate before taking slot addresses.
+		*b = slices.Grow((*b)[:0], len(chartIDs))
+	}
 
 	for _, chartID := range chartIDs {
 		cs := ctx.chartsByID[chartID]
@@ -925,6 +1058,10 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 			cs.meta,
 			cs.lifecycle,
 		)
+		if chartCreated && ctx.index.hasVariables() {
+			// A chart created in this build is discarded as a whole on rollback.
+			matChart.variableNames = ctx.index.templateVariableNames(cs.templateID)
+		}
 		previousPresentation := matChart.presentation
 		membershipChanged := cs.labelTracker.changed()
 		if membershipChanged {
@@ -941,6 +1078,7 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 						ChartID:         cs.chartID,
 						Meta:            cs.meta,
 						Labels:          chartLabels,
+						Variables:       ctx.createdChartVariables(cs.chartID, matChart),
 					})
 				} else {
 					ctx.out.Actions = append(ctx.out.Actions, UpdateChartLabelsAction{
@@ -963,6 +1101,7 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 				ChartID:         cs.chartID,
 				Meta:            cs.meta,
 				Labels:          maps.Clone(previous.presentation.labelValues),
+				Variables:       ctx.createdChartVariables(cs.chartID, matChart),
 			})
 		}
 		ctx.journal.setChartSeen(matChart, ctx.collectMeta.LastSuccessSeq)
@@ -1024,20 +1163,155 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 		}
 		// Each chart owns a capacity-limited window of the build's value block.
 		ctx.values = values
-		ctx.out.Actions = append(ctx.out.Actions, UpdateChartAction{
+		update := UpdateChartAction{
 			ChartID: cs.chartID,
 			Values:  values[start:len(values):len(values)],
-		})
+		}
+		if ctx.index.hasVariables() {
+			update.Variables = ctx.chartVariableValues(cs)
+		}
+		if b := ctx.updateBuffer; b != nil {
+			*b = append(*b, bufferedUpdate{Action: update})
+			ctx.out.Actions = append(ctx.out.Actions, &(*b)[len(*b)-1])
+		} else {
+			ctx.out.Actions = append(ctx.out.Actions, update)
+		}
 		matChart.storeScratchEntries(ctx.journal, cs.adoptedScratchEntries(), cs.entriesOwner)
 		matChart.pruneScratchEntries(ctx.journal, cs.currentBuildSeq)
 	}
+	ctx.observeUnboundVariables()
 	return nil
+}
+
+// chartVariableValues returns, in declaration order, the values of the chart's
+// declared variables that received series in this build, as a
+// capacity-limited window of the build's variable value block.
+func (ctx *planBuildContext) chartVariableValues(cs *chartState) []UpdateVariableValue {
+	if len(ctx.variables) == 0 {
+		return nil
+	}
+	declared := ctx.index.templateVariables(cs.templateID)
+	if len(declared) == 0 {
+		return nil
+	}
+	start := len(ctx.variableValues)
+	for i := range declared {
+		key := variableKey{
+			chartID:    cs.chartID,
+			templateID: cs.templateID,
+			index:      i,
+		}
+		entry, ok := ctx.variables[key]
+		if !ok {
+			continue
+		}
+		variable := &declared[i]
+		if ctx.variableValues == nil {
+			ctx.variableValues = make([]UpdateVariableValue, 0, max(ctx.variableHints[1], len(declared)))
+		}
+		ctx.variableValues = append(ctx.variableValues, UpdateVariableValue{
+			Name:  variable.Name,
+			Value: entry.value,
+		})
+		if ctx.routeObserver != nil {
+			entry.attached = true
+			ctx.variables[key] = entry
+			ctx.observeRouteDiagnostic(PlanRouteDiagnostic{
+				Decision:        PlanRouteVariableAccepted,
+				ChartTemplateID: cs.templateID,
+				ChartID:         cs.chartID,
+				VariableIndex:   i,
+				VariableName:    variable.Name,
+				Context:         cs.meta.Context,
+				Aggregation:     diagnosticAggregation(variable.Aggregation),
+			})
+		}
+	}
+	end := len(ctx.variableValues)
+	if end == start {
+		return nil
+	}
+	return ctx.variableValues[start:end:end]
+}
+
+// observeUnboundVariables reports the resolved variable values that no updated
+// chart took. It runs only with a route observer.
+func (ctx *planBuildContext) observeUnboundVariables() {
+	if ctx.routeObserver == nil || len(ctx.variables) == 0 {
+		return
+	}
+	keys := make([]variableKey, 0, len(ctx.variables))
+	for key, entry := range ctx.variables {
+		if !entry.attached {
+			keys = append(keys, key)
+		}
+	}
+	slices.SortFunc(keys, func(a, b variableKey) int {
+		return cmp.Or(
+			cmp.Compare(a.chartID, b.chartID),
+			cmp.Compare(a.templateID, b.templateID),
+			cmp.Compare(a.index, b.index),
+		)
+	})
+	for _, key := range keys {
+		reason := PlanRouteReasonVariableChartNotUpdated
+		if owner, ok := ctx.chartOwner(key.chartID); ok && owner != key.templateID {
+			reason = PlanRouteReasonVariableChartOtherOwner
+		}
+		name := ""
+		if declared := ctx.index.templateVariables(key.templateID); key.index < len(declared) {
+			name = declared[key.index].Name
+		}
+		ctx.observeRouteDiagnostic(PlanRouteDiagnostic{
+			Decision:        PlanRouteVariableUnbound,
+			Reason:          reason,
+			ChartTemplateID: key.templateID,
+			ChartID:         key.chartID,
+			VariableIndex:   key.index,
+			VariableName:    name,
+			Context:         ctx.index.chartsByID[key.templateID].Meta.Context,
+		})
+	}
+}
+
+// createdChartVariables returns the variable names a newly created chart defines
+// as unknown: its template's names, then the names a retired previous definition
+// of the same chart ID declared and this template does not.
+func (ctx *planBuildContext) createdChartVariables(chartID string, chart *materializedChartState) []string {
+	names := chart.variableNames
+	previous := ctx.retired[chartID]
+	if previous == nil || len(previous.variableNames) == 0 {
+		return names
+	}
+	var out []string
+	for _, name := range previous.variableNames {
+		if slices.Contains(names, name) {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(names)
+		}
+		out = append(out, name)
+	}
+	if out == nil {
+		return names
+	}
+	return out
 }
 
 func (e *Engine) reconcileChangedChartLabels(ctx *planBuildContext) error {
 	needsReplay := false
 	for _, chart := range ctx.chartsByID {
-		if chart == nil || chart.observedCount == 0 || !chart.labelTracker.finishMembership() {
+		if chart == nil || chart.observedCount == 0 {
+			continue
+		}
+		// New candidates may be omitted. Build their labels only after admission;
+		// published charts retain ordinary membership detection and cached labels.
+		if chart.deferredLabels {
+			needsReplay = true
+			continue
+		}
+		if !chart.labelTracker.finishMembership() {
 			continue
 		}
 		if chart.labelTracker.needsReplay() {

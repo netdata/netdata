@@ -491,7 +491,7 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
         client->promql_operation_id = request.operation.id;
         if(client->promql_operation_hook)
             client->promql_operation_hook(client->promql_operation_hook_data, request.operation.id);
-        request.gzip = client->response.zoutput && !web_client_check_conn_webrtc(client);
+        request.gzip = client->response.zoutput;
         request.context = (PROMQL_PROVIDER_CONTEXT){.scope = client->promql_scoped ? PROMQL_HOST_GUID : PROMQL_FLEET,
             .host = client->promql_scoped ? client->promql_host_guid : NULL, .backing_directory = request.directory};
 #ifdef NETDATA_PROMQL_QUALIFICATION

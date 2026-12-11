@@ -158,8 +158,7 @@ Netdata decodes **409 trap definitions** from Rad Data Communications Ltd across
 
 ### Coverage by MIB
 
-<details>
-<summary>37 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>37 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

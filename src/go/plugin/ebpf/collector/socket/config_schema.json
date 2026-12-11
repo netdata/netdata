@@ -1,0 +1,30 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Socket collector configuration.",
+    "type": "object",
+    "properties": {
+      "update_every": {
+        "title": "Update every",
+        "description": "Time in seconds between samples of the enabled socket collection modes. The default is 10 seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 4294967295,
+        "default": 10
+      },
+      "collect_pids": {
+        "title": "Collect per-process activity",
+        "description": "Publish per-process TCP and UDP activity for cgroup and service charts and the network-connections Function using kernel hooks that report completed TCP transfers. Enable this option, outbound TCP outcomes or both to start the job.",
+        "type": "boolean",
+        "default": false
+      },
+      "collect_tcp_outcomes": {
+        "title": "Collect outbound TCP outcomes",
+        "description": "Publish node-wide outbound TCP connection outcomes and retain recent failure details for callers with sensitive-data access. This mode is off by default and can run independently of per-process activity.",
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "uiSchema": {}
+}

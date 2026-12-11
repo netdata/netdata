@@ -29,10 +29,14 @@ endfunction()
 function(netdata_bundle_libbpf)
     _need_legacy_libbpf(USE_LEGACY_LIBBPF)
 
+    if(USE_LEGACY_LIBBPF AND ENABLE_PLUGIN_EBPF_DEV)
+        message(FATAL_ERROR "The development eBPF plugin requires the modern bundled libbpf for its CO-RE probes.")
+    endif()
+
     if(USE_LEGACY_LIBBPF)
         set(_libbpf_tag 673424c56127bb556e64095f41fd60c26f9083ec) # v0.0.9_netdata-1
     else()
-        set(_libbpf_tag f5dcbae736e5d7f83a35718e01be1a8e3010fa39) # v1.7.0.0p_netdata
+        set(_libbpf_tag 85c0d575a447651bbeb8e2376eacd64c30dce9a6) # v1.8.0.0p_netdata
     endif()
 
     if(STATIC_BUILD)

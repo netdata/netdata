@@ -63,7 +63,7 @@
       },
       "timeout": {
         "title": "Timeout",
-        "description": "Maximum time allowed for one check execution, in seconds. If the check exceeds this limit, the job state becomes `timeout`.",
+        "description": "Maximum time allowed for one check execution, in seconds. If the check exceeds this limit, Netdata ends the check and every process it started, and the job state becomes `timeout`.",
         "type": "number",
         "minimum": 1,
         "default": 5

@@ -20,7 +20,8 @@ typedef enum __attribute__((packed)) {
     HTTP_VALIDATION_MALFORMED_URL,
     HTTP_VALIDATION_INCOMPLETE,
     HTTP_VALIDATION_REDIRECT,
-    HTTP_VALIDATION_URI_TOO_LONG
+    HTTP_VALIDATION_URI_TOO_LONG,
+    HTTP_VALIDATION_MALFORMED_HEADER,
 } HTTP_VALIDATION;
 
 typedef enum __attribute__((packed)) {
@@ -46,7 +47,6 @@ typedef enum __attribute__((packed)) {
     WEB_CLIENT_FLAG_CONN_TCP                = (1 << 11), // the client is using a TCP socket
     WEB_CLIENT_FLAG_CONN_UNIX               = (1 << 12), // the client is using a UNIX socket
     WEB_CLIENT_FLAG_CONN_CLOUD              = (1 << 13), // the client is using Netdata Cloud
-    WEB_CLIENT_FLAG_CONN_WEBRTC             = (1 << 14), // the client is using WebRTC
 
     // streaming and websocket
     WEB_CLIENT_FLAG_DONT_CLOSE_SOCKET       = (1 << 15), // don't close the socket when cleaning up
@@ -125,8 +125,7 @@ typedef enum __attribute__((packed)) {
 #define web_client_check_conn_unix(w) web_client_flag_check(w, WEB_CLIENT_FLAG_CONN_UNIX)
 #define web_client_check_conn_tcp(w) web_client_flag_check(w, WEB_CLIENT_FLAG_CONN_TCP)
 #define web_client_check_conn_cloud(w) web_client_flag_check(w, WEB_CLIENT_FLAG_CONN_CLOUD)
-#define web_client_check_conn_webrtc(w) web_client_flag_check(w, WEB_CLIENT_FLAG_CONN_WEBRTC)
-#define web_client_flags_clear_conn(w) web_client_flag_clear(w, WEB_CLIENT_FLAG_CONN_TCP | WEB_CLIENT_FLAG_CONN_UNIX | WEB_CLIENT_FLAG_CONN_CLOUD | WEB_CLIENT_FLAG_CONN_WEBRTC)
+#define web_client_flags_clear_conn(w) web_client_flag_clear(w, WEB_CLIENT_FLAG_CONN_TCP | WEB_CLIENT_FLAG_CONN_UNIX | WEB_CLIENT_FLAG_CONN_CLOUD)
 
 #define web_client_is_websocket(w) web_client_flag_check(w, WEB_CLIENT_FLAG_WEBSOCKET_CLIENT)
 #define web_client_set_websocket(w) web_client_flag_set(w, WEB_CLIENT_FLAG_WEBSOCKET_CLIENT)
@@ -142,7 +141,6 @@ void web_client_set_permissions(struct web_client *w, HTTP_ACCESS access, HTTP_U
 void web_client_set_conn_tcp(struct web_client *w);
 void web_client_set_conn_unix(struct web_client *w);
 void web_client_set_conn_cloud(struct web_client *w);
-void web_client_set_conn_webrtc(struct web_client *w);
 
 #define NETDATA_WEB_RESPONSE_ZLIB_CHUNK_SIZE 16384
 
@@ -255,6 +253,7 @@ struct web_client {
 
     struct {
         nd_uuid_t bearer_token;
+        char registry_person_guid[UUID_STR_LEN]; // the netdata_registry_id cookie (if sent)
     } auth;
 
     struct {                            // A callback to check if the query should be interrupted / stopped
@@ -309,7 +308,7 @@ void web_client_free(struct web_client *w);
 #include "web/api/web_api_v2.h"
 #include "database/rrd.h"
 
-bool web_client_decode_path_and_query_string(struct web_client *w, const char *path_and_query_string);
+HTTP_VALIDATION web_client_decode_path_and_query_string(struct web_client *w, const char *path_and_query_string);
 void web_client_trim_url_decode_buffer_for_cache(struct web_client *w);
 int web_client_api_request(RRDHOST *host, struct web_client *w, char *url_path_fragment);
 int web_client_api_request_with_node_selection(RRDHOST *host, struct web_client *w, char *decoded_url_path);

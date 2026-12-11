@@ -5,14 +5,15 @@ Requirement language follows the root `AGENTS.md` definitions.
 This guide is for migrating an existing go.d collector from framework V1 to framework V2. It is not the starting point
 for a new collector; use `src/go/plugin/go.d/docs/how-to-write-a-collector.md` for new work.
 
-V1 collectors are public integrations. A migration MUST preserve their existing user-visible contracts unless the user
-explicitly approves a breaking change.
+V1 collectors are public integrations. A migration MUST preserve contexts, dimension names and the other contracts
+listed below. Chart IDs and dimension IDs MAY adopt the V2 naming model under "Chart And Dimension IDs"; this does not
+require a separate breaking-change approval.
 
 ## Core Rule
 
 A V1-to-V2 migration is compatibility work first. The clean end state is a V2 collector that behaves like the old
-collector from the user's point of view, with the old public contracts preserved and the internal collection path moved
-to `collectorapi.CollectorV2` and `metrix.CollectorStore`.
+collector from the user's point of view, with the required compatibility contracts preserved and collection moved to
+`collectorapi.CollectorV2` and `metrix.CollectorStore`.
 
 Do not combine a compatibility migration with new enrichment, new topology, new host scopes, config expansion, chart
 redesign, or framework changes unless that work is required for the migration itself. If the migration reveals useful
@@ -43,14 +44,14 @@ Create a compatibility manifest before implementation. The manifest can live in 
    - stock `.conf`;
    - DYNCFG behavior.
 4. Metric/chart contract.
-   - chart IDs;
+   - old and new chart IDs (record changes; equality is not required);
    - contexts;
-   - dimension IDs and names;
+   - old and new dimension IDs, and preserved dimension names;
    - algorithms;
    - units;
    - title, family, type, priority, multiplier, divisor, hidden, and float flags;
    - labels;
-   - chart variables (`Vars`) -- STOP if present; see `Chart Variables` before implementation;
+   - chart variables (`Vars`): names, value sources and the alerts reading them; see `Chart Variables`;
    - dynamic chart/instance generation rules;
    - chart lifecycle and obsoletion timing.
 5. Integration artifacts.
@@ -79,8 +80,7 @@ A V2 migration MUST replace the V1 collection path:
 - `ChartTemplateYAML()` returns embedded `charts.yaml`; the static provider workflow below remains recommended
   for compatibility migrations. Runtime membership changes may instead use the native provider under
   `src/go/plugin/framework/chartengine/README.md#named-active-template-sets`;
-- if the compatibility manifest contains V1 chart `Vars`, the migration stops until the `Chart Variables` decision path
-  is resolved;
+- V1 chart `Vars` become chart-template `variables` under `Chart Variables`;
 - `Collect(ctx)` returns `error` and writes observations to `metrix`;
 - the completed migration removes the V1 `Collect() map[string]int64` output path and any runtime bridge from V1 maps
   into V2 `metrix`.
@@ -96,7 +96,7 @@ Temporary V1 logic can be useful while developing the migration. For example, te
 exists for the migration.
 
 Do not invent an unreviewed local snapshot format when the comparison needs compiled chart identity that the framework
-does not expose. If the migration needs reusable chart-identity or alert-variable comparison helpers, treat that as a
+does not expose. If the migration needs reusable chart-identity comparison helpers, treat that as a
 framework/test-helper prerequisite and follow `src/go/plugin/framework/docs/changing-framework-code.md` before relying
 on it.
 
@@ -131,8 +131,7 @@ Unless the user approves a breaking change, the migration MUST preserve:
 - module name and job identity;
 - config field names and defaults;
 - chart contexts;
-- chart IDs;
-- dimension IDs and names;
+- dimension names;
 - dimension algorithms;
 - chart title, family, type, priority, units, multiplier, divisor, hidden, and float flags;
 - chart variable semantics used by health alerts;
@@ -142,6 +141,29 @@ Unless the user approves a breaking change, the migration MUST preserve:
 - service-discovery behavior;
 - vnode behavior;
 - user-facing lifecycle behavior.
+
+### Chart And Dimension IDs
+
+- Chart IDs and dimension IDs MAY change to the normal V2 representation. Preserve chart contexts and dimension names;
+  do not add framework features or collector-local compatibility code solely to retain V1 IDs.
+- Distinguish V1 internal metric keys from emitted IDs. The V1 renderer uses `dim.Name` as the wire ID when nonempty,
+  otherwise `dim.ID` (`jobruntime/job_v1_render.go`). For example, internal ID `cert_depth0_expiry` with name `expiry`
+  already emits wire ID/name `expiry`; V2 preserves both by using dimension name `expiry`.
+- V2 uses the dimension name as both its wire ID and display name. Preserve the name V1 emitted: `dim.Name`, or
+  `dim.ID` when `dim.Name` was empty, because V1 then emitted the ID itself. A `dim.ID` that V1 never emitted is an
+  internal map key with no compatibility requirement.
+- Prefer derived chart IDs and instance labels. Record representative old/new IDs in the migration manifest and
+  report the change; preserving contexts/names does not promise continuity for ID-addressed history or consumers.
+- Charts with instance labels render as the base chart ID plus `_` and the sanitized label values, so two base IDs
+  collide when one starts with the other followed by `_`: base `load` for UPS `usage_x` and base `load_usage` for
+  UPS `x` both render `load_usage_x`. Choose base IDs where none starts with another followed by `_`. Test such
+  entities together and assert that each has every expected context: chart coverage alone misses a route that lost
+  the collision.
+- Search for literal and dynamically constructed references to the old IDs. Update affected in-repository consumers,
+  examples and tests to use the new IDs or preserved contexts/names. Alert behavior and measurement semantics MUST
+  remain compatible; this permission does not authorize dropping an alert dependency.
+- If the user specifically requires literal ID continuity, investigate support and resolve any framework prerequisite
+  before implementation. Do not silently substitute the normal V2 ID policy for that request.
 
 If an existing collector has an accidental bug or inconsistent artifact, record it separately. Fix it in the migration
 only when preserving the bug would make the V2 collector incorrect or untestable; otherwise split the fix into its own
@@ -171,7 +193,9 @@ clearer.
 
 - `Init(ctx)` MUST perform setup and validation only. It MUST NOT collect the full metric set just to initialize state.
 - `Check(ctx)` SHOULD be a cheap probe when the upstream API supports one. If V1 used full collection for autodetection,
-  preserve the user-visible result while making the V2 path as light as the source allows.
+  preserve the user-visible result while making the V2 path as light as the source allows. If V1 discovers chart
+  capabilities or labels during the probe, retain that information for the first scheduled collection. Test a reading
+  that is present during detection and unavailable on the first poll.
 - `Collect(ctx)` MUST write observations to `metrix` and return an error only when the cycle should abort. Fail-soft
   partial collection must be deliberate, tested, and logged without per-cycle spam.
 - `Cleanup(ctx)` MUST preserve existing cleanup behavior and release any V2 Function or client resources added by the
@@ -189,26 +213,37 @@ Use typed `metrix` instruments and `charts.yaml`.
 - Put multipliers, divisors, hidden flags, float formatting, `instances`, and `label_promotion` in `charts.yaml`, not ad
   hoc runtime chart code.
 - Preserve V1 dimension algorithms exactly unless the old algorithm was wrong and the user approves the change.
+- V2 templates accept only `absolute` and `incremental` (`charttpl/validate.go`). A V1 dimension using
+  `percentage-of-incremental-row` or `percentage-of-absolute-row` has no V2 equivalent: record it in the manifest and
+  decide with the user between computing the percentages in the collector with the Agent's formula (sent as `absolute`
+  float gauges, as `postgres.db_transactions_ratio` does) and adding the algorithm to the framework first.
+- A native V2 histogram renders a heatmap with one incrementing range per upper bound. Its dimensions use the numeric
+  bounds in the source unit (for example `0.1` for seconds) and `+Inf`. If this changes a V1 chart's presentation or
+  dimension names, record the approved change in the parity test, as the `postgres` duration charts do. When the V1
+  chart type and bound names must be preserved, use a counter per range and declare the corresponding dimensions.
 
 When adding labels during migration, verify they are bounded and do not alter chart identity unexpectedly. Labels that
 improve filtering are acceptable only when they do not break existing chart/dimension contracts.
 
 ### Chart Variables
 
-V1 `collectorapi.Chart.Vars` have no direct `charts.yaml` / `charttpl` support today. Some shipped health alerts depend
-on those variables.
+V1 `collectorapi.Chart.Vars` map to chart-template `variables`
+(`src/go/plugin/framework/charttpl/README.md#7-variables`). Shipped health alerts read them, so the migration MUST keep
+every variable an alert reads:
 
-If the V1 collector uses `Vars`, the migration MUST NOT silently drop them. Choose one of these paths before
-implementation:
+- **Name.** The V1 wire name (`Var.Name`, or `Var.ID` when the name is empty) becomes the variable `name` unchanged.
+- **Value source.** The V1 map key becomes a gauge written every cycle and selected by the variable's `selector`. A
+  per-instance variable's gauge carries the chart's instance identity labels, the way V1 formatted the chart's instance
+  into the variable ID. A configuration value, such as a threshold, is also written as a gauge every cycle.
+- **Unit.** Variables are sent unscaled, so the gauge is written in the unit the alert expects, as V1 collectors already
+  wrote it into their maps.
+- **Initial value.** V1 defines a new chart's variables with `Var.Value` (usually 0); V2 defines them as `nan` (unknown)
+  until the first value arrives in the same or a later cycle. An alert that depends on the V1 initial value MUST be
+  recorded in the compatibility manifest and decided with the user.
+- **Missing values.** Both send nothing for a cycle without the value; the Agent keeps the last one.
 
-- add clean framework support by following `src/go/plugin/framework/docs/changing-framework-code.md`;
-- preserve the alert semantics through an approved equivalent design;
-- get explicit user approval for a breaking alert change and update health, metadata, generated docs, and release notes
-  accordingly.
-
-Until one of those paths is approved, migrating a collector that uses chart variables is blocked. Known V1 go.d
-collectors using chart variables at the time of writing include `postgres`, `cockroachdb`, `hdfs`, `puppet`, `scaleio`,
-`whoisquery`, and `zookeeper`.
+Known V1 go.d collectors using chart variables at the time of writing are `postgres`, `cockroachdb`, `hdfs`, `puppet`,
+`scaleio`, `whoisquery`, and `zookeeper`.
 
 ### Obsoletion Timing
 
@@ -224,8 +259,8 @@ timing changes, document the behavioral change and get approval when it affects 
 V1 collectors often build chart IDs with `fmt.Sprintf`. V2 templates derive contexts from `context_namespace`, group
 context namespaces, and chart context leaves. V2 autogen also has `engine.autogen.max_type_id_len` behavior.
 
-The migration MUST prove that generated chart IDs, contexts, and dimensions match the old public contract, or explicitly
-record and approve any difference.
+The migration MUST prove that contexts and dimension names match the old contract, including dynamically generated
+instances. Chart and dimension IDs follow "Chart And Dimension IDs"; changed IDs alone are not a migration blocker.
 
 ## Config Rules
 
@@ -256,73 +291,73 @@ Host scopes, Functions, and topology are product design choices, not automatic m
 
 Migration tests MUST prove compatibility and V2 behavior.
 
-Current shared helpers can prove schema validation, template compilation, and fixture chart coverage. They do not prove
-full V1-to-V2 chart identity parity, and they do not prove alert variables unless the migration records the variable
-source explicitly.
+Current shared helpers can prove schema validation, template compilation, fixture chart coverage including chart
+variables, and that alert expressions read only documented dimensions or template chart variables. They do not prove
+full V1-to-V2 chart identity parity.
 
 The non-negotiable minimum is alert-observable parity. The migration MUST prove that health alert `on:` contexts,
 referenced dimensions, referenced variables, and dimension algorithms/units used by alerts still resolve after
-migration. This is provable today with chart-template checks plus manual alert-variable review.
+migration, which the chart-template and health-alert checks below prove, and that the chart variables alerts read keep
+their V1 values, which the [parity manifest](#parity-manifest-recipe) proves: a variable that resolves but is written in
+another unit still breaks its alerts.
 
-Exhaustive compiled chart-identity parity is broader: title, family, type, priority, multiplier, divisor, hidden, float
+Compiled presentation compatibility is broader: title, family, type, priority, multiplier, divisor, hidden, float
 flags, label promotion, and lifecycle policy. If existing exported helpers cannot observe those fields, either add a
 framework `collecttest` helper under `src/go/plugin/framework/docs/changing-framework-code.md`, or record a manual
-comparison recipe with exact fields and evidence. Do not claim exhaustive chart identity parity without one of those
-paths.
+comparison recipe with exact fields and evidence. Do not claim exhaustive presentation compatibility without one of
+those paths.
 
 At minimum:
 
 - config YAML/JSON serialization compatibility;
 - `Init`, `Check`, `Collect`, and `Cleanup` lifecycle coverage;
 - metric-store cycle behavior, including `BeginCycle`, successful commit, and abort on expected hard collection errors;
-- alert-observable parity for chart contexts, dimension IDs/names, algorithms, units, and variables used by health
+- alert-observable parity for chart contexts, dimension names, algorithms, units, and variables used by health
   alerts;
 - chart template schema/decode/validate/compile coverage;
-- chart coverage for fixture data expected to materialize all dimensions;
+- chart coverage for fixture data expected to materialize all dimensions and chart variables;
 - health alert compatibility when alerts exist: each alert `on:` context must exist in the compiled template, and every
-  variable referenced by alert calculations must still be provided by a dimension, variable-equivalent design, or
+  variable referenced by alert calculations must still be provided by a dimension, a template chart variable, or an
   approved alert change;
 - generated integration artifact consistency when metadata changes;
 - host-scope tests if scopes/vnodes are preserved or introduced.
 
-`collecttest.AssertChartCoverage` is not a replacement for chart-identity parity. It verifies that emitted series and
-the template agree; it can still pass when both writer and template were renamed consistently.
+`collecttest.AssertChartCoverage` is not a replacement for compatibility checks. It verifies that emitted series and
+the template agree; it can still pass when both writer and template renamed a required context or dimension name.
 
-Exhaustive chart-identity parity is required before claiming full compatibility. If the migration lacks a shared helper
-or recorded manual comparison recipe for the compiled fields listed above, claim only the narrower compatibility that
-was actually proven.
+Check the compiled fields listed above before claiming presentation compatibility. Compare contexts, dimension names,
+values and instance labels independently of chart/dimension IDs. If the migration lacks evidence for a field, claim
+only the compatibility actually proven; changed IDs permitted by this guide do not require literal identity parity.
 
-Until a shared alert-variable helper exists, use a manual grep/review pass for alert variables:
-
-```bash
-rg -n "\\$[A-Za-z_][A-Za-z0-9_]*" src/health/health.d/<collector>.conf
-rg -n "Vars:" src/go/plugin/go.d/collector/<collector> -g '*.go'
-```
-
-Every referenced variable must still be supplied by a dimension, variable-equivalent design, or approved alert change.
+Alert variables are checked by `collecttest.AssertHealthAlertsMatchMetadataWith` with
+`HealthAlertsCheck{ChartTemplate: <charts.yaml>}`: every variable an alert's `calc`, `warn` or `crit` reads must be a
+documented dimension, a built-in, an alert name, a qualified reference, or a variable the template declares on the
+alert's chart. `collecttest.AssertChartCoverage` then proves the fixture sends every declared variable that has series.
+Every V1 `Vars` entry an alert reads must still be supplied by a template variable or an approved alert change.
 
 Prefer table-driven tests using `map[string]struct{}` keyed by case name when cases share setup and assertion shape.
 
 ### Parity manifest recipe
 
-When chart-identity parity needs the compiled fields above and no shared helper observes them, this is a concrete form
+When compatibility checks need the compiled fields above and no shared helper observes them, this is a concrete form
 of that "manual comparison recipe": prove context/dimension/value parity by rendering BOTH collectors into one manifest
 shape, without depending on chart-ID string equality.
 
 1. Freeze the V1 output as a golden manifest. For representative fixtures, run the V1 `Collect()` + `Charts()` and
-   serialize, per chart: context, type, family, units, priority, and per dimension the name, algorithm, and de-scaled
-   value (the V1 `map[string]int64` value divided by the dimension `Div`). Commit the goldens under `testdata/`.
+   serialize, per chart: context, identifying labels, type, family, units, priority, per dimension the name,
+   algorithm, and de-scaled value (the V1 `map[string]int64` value divided by the dimension `Div`), and per chart
+   variable the name and value (the map value of its `Var.ID`). Commit the goldens under `testdata/`.
 2. Render the V2 path into the same shape. Load the collector's LIVE `ChartTemplateYAML()` into a real `chartengine`,
    run a cycle through the real `Collect()` and `metrix` store, plan against the store, and read the plan's
-   create/update actions into the same per-chart structure.
+   create/update actions, including `UpdateChartAction.Variables`, into the same per-chart structure.
 3. Compare structurally with a float tolerance. V1 truncates `value*Div` to `int64` while V2 stores the true float, so
    compare values within a tolerance (for example `1e-3`), not for exact equality. Assert that context, family, units,
-   dimension names, and dimension algorithms match.
+   dimension names, dimension algorithms, and chart variable names and values match.
 
-Compare chart IDs too when the migration preserves them (the default). Omit only chart-ID equality when the user
-approved a breaking chart-ID change -- then the preserved contract is the context, and chart-ID-keyed alert examples in
-`src/health/REFERENCE.md` must be updated. A gap (NaN or absent value) MUST fail the comparison loudly; never silently
-map it to 0.
+Match chart instances by context and their identifying labels, and dimensions by display name. Compare literal IDs
+only when their continuity is an explicit migration requirement. Review ID-addressed examples and alert references,
+including `src/health/REFERENCE.md`, and update affected references. A gap (NaN or absent value) MUST fail a comparison
+expecting a measured value; never silently map it to 0.
 
 The render MUST go through the collector's LIVE `ChartTemplateYAML()` and store, not a separately rebuilt template -- a
 test that rebuilds the template can pass even when the shipped `ChartTemplateYAML()` is wrong.
@@ -340,8 +375,8 @@ timeout 15s go run ./cmd/godplugin -m <name> -d
 
 For the load-verification command, success means the module is registered, a job starts, and the command keeps running
 until the timeout stops it. Treat `unknown module`, `no jobs started`, config-load errors, or an immediate exit before
-the timeout as failures. Use `-c <config-dir>` when the migrated test config lives outside the normal go.d config search
-path.
+the timeout as failures. For when to pass `-c <config-dir>`, see
+[Validate Locally](how-to-write-a-collector.md#validate-locally).
 
 Also run framework or integration checks when the migration touches those contracts:
 
@@ -358,7 +393,8 @@ Prefer small coherent commits:
 
 1. Add missing compatibility tests, if needed.
 2. Move registration and collection path to V2.
-3. Convert charts to `charts.yaml` while preserving chart identity.
+3. Convert charts to `charts.yaml` while preserving contexts, dimension names and the other contracts in "What Must
+   Stay Stable".
 4. Update synchronized integration artifacts.
 5. Add follow-up enrichment only in a separate batch.
 
@@ -367,7 +403,8 @@ before implementing collector-local glue.
 
 ## Anti-Patterns
 
-- Rewriting chart IDs, contexts, or dimensions only because the V2 template makes a new name easier.
+- Rewriting contexts or dimension names only because the V2 template makes a new name easier.
+- Blocking a normal migration or expanding framework scope solely to preserve V1 chart or dimension IDs.
 - Adding labels, host scopes, topology, or Functions in the same commit as the compatibility migration without a product
   decision.
 - Shipping a V1-to-bridge-to-V2 runtime path after the V2 store is in place.

@@ -73,6 +73,12 @@ const (
 )
 
 const (
+	prioPVCRequestedStorage = 50800 + iota
+	prioPVCCapacity
+	prioPVCCapacityShortfall
+)
+
+const (
 	labelKeyPrefix = "k8s_"
 	//labelKeyLabelPrefix      = labelKeyPrefix + "label_"
 	//labelKeyAnnotationPrefix = labelKeyPrefix + "annotation_"
@@ -90,6 +96,7 @@ const (
 	labelKeyQoSClass       = labelKeyPrefix + "qos_class"
 	labelKeyDeploymentName = labelKeyPrefix + "deployment_name"
 	labelKeyCronJobName    = labelKeyPrefix + "cronjob_name"
+	labelKeyPVCName        = labelKeyPrefix + "pvc_name"
 )
 
 var baseCharts = collectorapi.Charts{
@@ -156,6 +163,12 @@ var cronJobChartsTmpl = collectorapi.Charts{
 	cronJobLastScheduleTimeAgoChartTmpl.Copy(),
 	cronJobSuspendStatusChartTmpl.Copy(),
 	cronJobAgeChartTmpl.Copy(),
+}
+
+var pvcChartsTmpl = collectorapi.Charts{
+	pvcRequestedStorageChartTmpl.Copy(),
+	pvcCapacityChartTmpl.Copy(),
+	pvcCapacityShortfallChartTmpl.Copy(),
 }
 
 var (
@@ -464,8 +477,7 @@ func (c *Collector) addNodeCharts(ns *nodeState) {
 }
 
 func (c *Collector) removeNodeCharts(ns *nodeState) {
-	prefix := fmt.Sprintf("node_%s", replaceDots(ns.id()))
-	c.removeCharts(prefix)
+	c.removeCharts("node", ns.id())
 }
 
 var (
@@ -656,9 +668,8 @@ func (c *Collector) addPodCharts(ps *podState) {
 }
 
 func (c *Collector) updatePodChartsNodeLabel(ps *podState) {
-	prefix := fmt.Sprintf("pod_%s", replaceDots(ps.id()))
 	for _, c := range *c.Charts() {
-		if strings.HasPrefix(c.ID, prefix) {
+		if isObjectChart(c.ID, "pod", ps.id()) {
 			updateNodeLabel(c, ps.nodeName)
 			c.MarkNotCreated()
 		}
@@ -675,8 +686,7 @@ func updateNodeLabel(c *collectorapi.Chart, nodeName string) {
 }
 
 func (c *Collector) removePodCharts(ps *podState) {
-	prefix := fmt.Sprintf("pod_%s", replaceDots(ps.id()))
-	c.removeCharts(prefix)
+	c.removeCharts("pod", ps.id())
 }
 
 var (
@@ -848,8 +858,7 @@ func (c *Collector) addDeploymentCharts(rs *deploymentState) {
 }
 
 func (c *Collector) removeDeploymentCharts(st *deploymentState) {
-	prefix := fmt.Sprintf("deployment_%s", replaceDots(st.id()))
-	c.removeCharts(prefix)
+	c.removeCharts("deployment", st.id())
 }
 
 var (
@@ -980,17 +989,91 @@ func (c *Collector) addCronJobCharts(st *cronJobState) {
 }
 
 func (c *Collector) removeCronJobCharts(st *cronJobState) {
-	prefix := fmt.Sprintf("cronjob_%s", replaceDots(st.id()))
-	c.removeCharts(prefix)
+	c.removeCharts("cronjob", st.id())
 }
 
-func (c *Collector) removeCharts(prefix string) {
+var (
+	pvcRequestedStorageChartTmpl = collectorapi.Chart{
+		IDSep:    true,
+		ID:       "pvc_%s.requested_storage",
+		Title:    "PVC Requested Storage",
+		Units:    "B",
+		Fam:      "pvc",
+		Ctx:      "k8s_state.pvc_requested_storage",
+		Priority: prioPVCRequestedStorage,
+		Dims: collectorapi.Dims{
+			{ID: "pvc_%s_requested", Name: "requested"},
+		},
+	}
+	pvcCapacityChartTmpl = collectorapi.Chart{
+		IDSep:    true,
+		ID:       "pvc_%s.capacity",
+		Title:    "PVC Capacity",
+		Units:    "B",
+		Fam:      "pvc",
+		Ctx:      "k8s_state.pvc_capacity",
+		Priority: prioPVCCapacity,
+		Dims: collectorapi.Dims{
+			{ID: "pvc_%s_capacity", Name: "capacity"},
+		},
+	}
+	pvcCapacityShortfallChartTmpl = collectorapi.Chart{
+		IDSep:    true,
+		ID:       "pvc_%s.capacity_shortfall",
+		Title:    "PVC Capacity Shortfall",
+		Units:    "B",
+		Fam:      "pvc",
+		Ctx:      "k8s_state.pvc_capacity_shortfall",
+		Priority: prioPVCCapacityShortfall,
+		Dims: collectorapi.Dims{
+			{ID: "pvc_%s_capacity_shortfall", Name: "shortfall"},
+		},
+	}
+)
+
+func (c *Collector) addPVCCharts(ps *pvcState) {
+	charts := pvcChartsTmpl.Copy()
+
+	for _, chart := range *charts {
+		chart.ID = fmt.Sprintf(chart.ID, ps.chartID())
+		chart.Labels = []collectorapi.Label{
+			{Key: labelKeyClusterID, Value: c.kubeClusterID, Source: collectorapi.LabelSourceK8s},
+			{Key: labelKeyClusterName, Value: c.kubeClusterName, Source: collectorapi.LabelSourceK8s},
+			{Key: labelKeyNamespace, Value: ps.namespace, Source: collectorapi.LabelSourceK8s},
+			{Key: labelKeyPVCName, Value: ps.name, Source: collectorapi.LabelSourceK8s},
+		}
+		for _, d := range chart.Dims {
+			d.ID = fmt.Sprintf(d.ID, ps.id())
+		}
+	}
+
+	if err := c.Charts().Add(*charts...); err != nil {
+		c.Warning(err)
+	}
+}
+
+func (c *Collector) removePVCCharts(ps *pvcState) {
+	// chartID has no dots, so replaceDots in isObjectChart leaves it unchanged.
+	c.removeCharts("pvc", ps.chartID())
+}
+
+func (c *Collector) removeCharts(kind, id string) {
 	for _, c := range *c.Charts() {
-		if strings.HasPrefix(c.ID, prefix) {
+		if isObjectChart(c.ID, kind, id) {
 			c.MarkRemove()
 			c.MarkNotCreated()
 		}
 	}
+}
+
+// isObjectChart reports whether chartID belongs to the object: "<kind>_<id>.<chart>", or for pods also
+// "pod_<id>_container_<name>.<chart>". The end marker keeps "x-1" from matching the charts of "x-10".
+func isObjectChart(chartID, kind, id string) bool {
+	prefix := kind + "_" + replaceDots(id)
+	if strings.HasPrefix(chartID, prefix+".") {
+		return true
+	}
+	return kind == "pod" && strings.HasPrefix(chartID, prefix+"_container_")
 }
 
 var discoveryStatusChart = collectorapi.Chart{

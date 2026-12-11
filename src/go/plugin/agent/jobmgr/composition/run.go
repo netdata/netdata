@@ -15,12 +15,14 @@ import (
 	functionadapter "github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/functions"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/joboutput"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/ownershipgate"
 	secretadapter "github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/secrets"
 	secretconfig "github.com/netdata/netdata/go/plugins/plugin/agent/secrets"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/runtimecomp"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
@@ -31,26 +33,33 @@ type runJobServices struct {
 	Defaults          confgroup.Registry        // per-module config defaults
 	Runtime           runtimecomp.Service       // runtime service dependency
 	InitialVnodes     map[string]*vnodes.Config // file-configured vnodes
+	Ownership         *ownershipgate.Gate       // high availability gate (optional)
+	// wrapOwnership decorates the run's gate; tests use it to check the
+	// gate against the job records.
+	wrapOwnership func(joboutput.OwnershipGate) joboutput.OwnershipGate
 }
 
 type runGenerationConfig struct {
-	Generation       uint64                    // this run's generation number
-	ShutdownTimeout  time.Duration             // per-run shutdown budget
-	Diagnostics      jobmgr.DiagnosticObserver // process-wide operational log sink
-	UIDs             *lifecycle.UIDLedger      // process-lifetime UID ledger
-	Publication      *hostoutput.Publisher
-	Frames           *lifecycle.FrameOwner        // the one frame writer
-	CleanupOutput    *joboutput.CleanupOutputGate // process-lifetime accepted-cleanup output
-	ProcessFunctions []funcapi.ProcessFunctionProvider
-	Modules          collectorapi.Registry  // collector module registry
-	Jobs             runJobServices         // job services
-	Secrets          *SecretsConfig         // secret services
-	Discovery        runDiscoveryServices   // discovery services
-	SecretEpoch      *processSecretEpoch    // process-owned Store epoch for this run
-	Attempts         *containment.Authority // process-owned opaque-work authority
+	DependencySources []DependencySource
+	Generation        uint64                    // this run's generation number
+	ShutdownTimeout   time.Duration             // per-run shutdown budget
+	Diagnostics       jobmgr.DiagnosticObserver // process-wide operational log sink
+	UIDs              *lifecycle.UIDLedger      // process-lifetime UID ledger
+	Publication       *hostoutput.Publisher
+	Frames            *lifecycle.FrameOwner        // the one frame writer
+	CleanupOutput     *joboutput.CleanupOutputGate // process-lifetime accepted-cleanup output
+	ProcessFunctions  []funcapi.ProcessFunctionProvider
+	Modules           collectorapi.Registry  // collector module registry
+	Jobs              runJobServices         // job services
+	Secrets           *SecretsConfig         // secret services
+	Discovery         runDiscoveryServices   // discovery services
+	SecretEpoch       *processSecretEpoch    // process-owned Store epoch for this run
+	Attempts          *containment.Authority // process-owned opaque-work authority
 }
 
 type runGeneration struct {
+	dependencySources   []DependencySource
+	subscriptions       *dependencySubscriptions
 	publication         *hostoutput.Publisher
 	vnodeConfig         *agentdiscovery.VNodeConfiguration
 	diagnostics         jobmgr.DiagnosticObserver      // operational log sink
@@ -237,6 +246,9 @@ func newRunGeneration(
 		config.Diagnostics,
 		config.Modules,
 		config.ProcessFunctions,
+		funcapi.ProcessFunctionContext{
+			LookupVnodeGUID: vnodeConfig.LookupGUID,
+		},
 		config.Frames,
 		initialRoutes...,
 	)
@@ -257,21 +269,33 @@ func newRunGeneration(
 		return nil, err
 	}
 	functionJobs := functions.jobLifecycle()
+	var ownership joboutput.OwnershipGate
+	var ownershipRun *ownershipgate.Run
+	if config.Jobs.Ownership != nil {
+		ownershipRun = config.Jobs.Ownership.NewRun()
+		ownership = ownershipRun
+		if config.Jobs.wrapOwnership != nil {
+			ownership = config.Jobs.wrapOwnership(ownership)
+		}
+	}
 	jobs, err := joboutput.NewFactory(joboutput.FactoryConfig{
-		Epoch:           config.Generation,
-		PluginName:      config.Jobs.PluginName,
-		Attempts:        config.Attempts,
-		Modules:         config.Modules,
-		Frames:          config.Frames,
-		CleanupOutput:   config.CleanupOutput,
-		ConfigModules:   configModules,
-		Runtime:         config.Jobs.Runtime,
-		Publication:     config.Publication,
-		Vnode:           vnodeConfig.Lookup,
-		HandlerStager:   functionJobs,
-		HandlerAttacher: functionJobs,
-		Scheduler:       scheduler,
-		Observer:        metrics,
+		Epoch:            config.Generation,
+		PluginName:       config.Jobs.PluginName,
+		CollectionOffset: jobruntime.CollectionOffset,
+		Attempts:         config.Attempts,
+		Modules:          config.Modules,
+		Frames:           config.Frames,
+		CleanupOutput:    config.CleanupOutput,
+		ConfigModules:    configModules,
+		Runtime:          config.Jobs.Runtime,
+		Publication:      config.Publication,
+		Vnode:            vnodeConfig.Lookup,
+		VnodeOwnership:   vnodeConfig.Ownership,
+		HandlerStager:    functionJobs,
+		HandlerAttacher:  functionJobs,
+		Scheduler:        scheduler,
+		Observer:         metrics,
+		Ownership:        ownership,
 	})
 	if err != nil {
 		return nil, err
@@ -296,12 +320,17 @@ func newRunGeneration(
 	if err := dynCfgBinding.bind(dynCfgJobs); err != nil {
 		return nil, err
 	}
+	if ownershipRun != nil {
+		ownershipRun.Bind(dynCfgJobs)
+	}
 	if dependencies != nil {
 		dependencies.SetActivationEnabled(dynCfgJobs.ActivationEnabled)
 	}
 	vnodeBinding.dependencyChanged = func(name string) {
 		dynCfgJobs.NotifyDependencyChanged("vnode", name)
 	}
+	vnodeBinding.ownership = dynCfgJobs
+	subscriptions := &dependencySubscriptions{}
 	kernel, err := jobmgr.NewCommandKernel(
 		run,
 		config.UIDs,
@@ -310,6 +339,7 @@ func newRunGeneration(
 		lifecycle.RealClock{},
 		functions,
 		joinedRunFinalizer{
+			subscriptions:       subscriptions,
 			jobs:                dynCfgJobs,
 			functions:           functions,
 			secrets:             secretController,
@@ -344,6 +374,8 @@ func newRunGeneration(
 		}
 	}
 	return &runGeneration{
+		dependencySources:   config.DependencySources,
+		subscriptions:       subscriptions,
 		publication:         config.Publication,
 		vnodeConfig:         vnodeConfig,
 		diagnostics:         config.Diagnostics,
@@ -412,6 +444,9 @@ func (rg *runGeneration) startWithRunContext(
 		rg.run.Dirty(err)
 		rg.Stop()
 		return err
+	}
+	if err := rg.subscriptions.bind(rg.dependencySources, rg.dyncfg.NotifyDependencyChanged); err != nil {
+		return rg.stopAfterStartFailure(startupCtx, err)
 	}
 	if err := rg.functions.Activate(); err != nil {
 		rg.run.Dirty(err)
@@ -535,6 +570,7 @@ func (rmr *runMetricsRegistration) release() error {
 }
 
 type joinedRunFinalizer struct {
+	subscriptions       *dependencySubscriptions
 	jobs                *joboutput.DynCfgJobController
 	functions           *FunctionAssembly
 	secrets             *secretadapter.Controller
@@ -546,7 +582,7 @@ func (jrf joinedRunFinalizer) FinalizeRun(ctx context.Context, generation uint64
 		return errors.New("jobmgr composition: incomplete run finalizer")
 	}
 	jrf.jobs.FinalizeJobConfigLifecycles()
-	result := errors.Join(jrf.metricsRegistration.release(), jrf.functions.FinalizeRun(ctx, generation))
+	result := errors.Join(jrf.subscriptions.close(), jrf.metricsRegistration.release(), jrf.functions.FinalizeRun(ctx, generation))
 	if jrf.secrets != nil {
 		result = errors.Join(result, jrf.secrets.CloseProjection())
 	}

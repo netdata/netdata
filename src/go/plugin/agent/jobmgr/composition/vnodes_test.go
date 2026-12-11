@@ -61,6 +61,17 @@ func TestVNodeBindingPreparesUpdates(t *testing.T) {
 			wantMutation: true,
 			wantHostname: "changed",
 		},
+		"ha without stale_after": {
+			args:       []string{"go.d:vnode:db", string(dyncfg.CommandUpdate)},
+			payload:    `{"hostname":"db","guid":"` + testVNodeGUID + `","ha":{"enabled":true}}`,
+			wantStatus: 400,
+		},
+		"ha with stale_after": {
+			args:         []string{"go.d:vnode:db", string(dyncfg.CommandUpdate)},
+			payload:      `{"hostname":"db","guid":"` + testVNodeGUID + `","stale_after":"60s","ha":{"enabled":true}}`,
+			wantMutation: true,
+			wantHostname: "db",
+		},
 	}
 
 	for name, test := range tests {

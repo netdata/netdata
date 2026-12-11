@@ -1,0 +1,16 @@
+HashAggregate
+  Group Key: o.status
+  CTE c
+    ->  HashAggregate
+          Group Key: p3_orders.customer
+          ->  Seq Scan on p3_orders
+  InitPlan 2
+    ->  Aggregate
+          ->  Seq Scan on p3_orders p3_orders_1
+                Filter: (status = 'open'::text)
+  ->  Hash Join
+        Hash Cond: (o.customer = c.customer)
+        ->  Seq Scan on p3_orders o
+              Filter: ((id)::numeric > (InitPlan 2).col1)
+        ->  Hash
+              ->  CTE Scan on c

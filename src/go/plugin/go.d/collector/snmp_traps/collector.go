@@ -23,10 +23,13 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store    metrix.CollectorStore
-	services *pluginServices
-	job      *jobruntime.Job
+	store         metrix.CollectorStore
+	services      *pluginServices
+	job           *jobruntime.Job
+	commitCatalog func()
 }
+
+var _ collectorapi.CollectorV2Runner = (*Collector)(nil)
 
 func (c *Collector) Configuration() any {
 	return c.Config
@@ -45,23 +48,40 @@ func (c *Collector) Init(ctx context.Context) error {
 
 	manager, commitCatalog := c.services.catalogCandidate()
 	job := jobruntime.New(validated.runtime, c.services.dependencies(c, manager))
-	if err := job.Start(ctx, func() {
-		c.Versions = append([]string(nil), validated.versions...)
-		commitCatalog()
-		c.job = job
-	}); err != nil {
-		switch jobruntime.KindOf(err) {
-		case jobruntime.ErrorConfig:
-			return collectorapi.PermanentError(err)
-		default:
-			return collectorapi.TemporaryError(err)
-		}
+	if err := job.Prepare(ctx); err != nil {
+		return lifecycleError(err)
 	}
+	c.Versions = append([]string(nil), validated.versions...)
+	c.job = job
+	c.commitCatalog = commitCatalog
 	return nil
 }
 
 func (c *Collector) Check(context.Context) error {
+	if c.job == nil {
+		return errors.New("trap collector not initialized")
+	}
 	return nil
+}
+
+func (c *Collector) Run(ctx context.Context, ready func()) error {
+	if c.job == nil {
+		return collectorapi.PermanentError(errors.New("trap collector not initialized"))
+	}
+	if err := c.job.Start(ctx); err != nil {
+		return lifecycleError(err)
+	}
+	c.commitCatalog()
+	ready()
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func lifecycleError(err error) error {
+	if jobruntime.KindOf(err) == jobruntime.ErrorConfig {
+		return collectorapi.PermanentError(err)
+	}
+	return collectorapi.TemporaryError(err)
 }
 
 func (c *Collector) Collect(context.Context) error {
@@ -77,6 +97,7 @@ func (c *Collector) Cleanup(context.Context) {
 	}
 	c.job.Cleanup()
 	c.job = nil
+	c.commitCatalog = nil
 }
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }

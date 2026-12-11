@@ -26,10 +26,6 @@
 #define ENV64BIT 1
 #endif
 
-#ifdef HAVE_LIBDATACHANNEL
-#define ENABLE_WEBRTC 1
-#endif
-
 #define STRINGIFY(x) #x
 #define TOSTRING(x) STRINGIFY(x)
 
@@ -76,21 +72,21 @@
 #define UNUSED(x) (void)(x)
 
 #if defined(__GNUC__) && !defined(FSANITIZE_ADDRESS)
-#define UNUSED_FUNCTION(x) __attribute__((unused)) UNUSED_##x
 #define ALWAYS_INLINE_ONLY __attribute__((always_inline))
 #define ALWAYS_INLINE inline __attribute__((always_inline))
 #define ALWAYS_INLINE_HOT inline __attribute__((hot, always_inline))
 #define ALWAYS_INLINE_HOT_FLATTEN inline __attribute__((hot, always_inline, flatten))
 #define NOT_INLINE_HOT __attribute__((hot))
 #define NEVER_INLINE __attribute__((noinline))
+#define NEVER_INLINE_COLD __attribute__((noinline, cold))
 #else
-#define UNUSED_FUNCTION(x) UNUSED_##x
 #define ALWAYS_INLINE_ONLY
 #define ALWAYS_INLINE inline
 #define ALWAYS_INLINE_HOT inline
 #define ALWAYS_INLINE_HOT_FLATTEN inline
 #define NOT_INLINE_HOT
 #define NEVER_INLINE
+#define NEVER_INLINE_COLD
 #endif
 
 #define ABS(x) (((x) < 0)? (-(x)) : (x))

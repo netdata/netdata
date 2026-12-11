@@ -142,7 +142,7 @@ void netdata_conf_dbengine_init(const char *hostname) {
     // out of memory protection and use all ram for caches
 
     dbengine_out_of_memory_protection = 0; // will be calculated below
-    OS_SYSTEM_MEMORY sm = os_system_memory(true);
+    OS_SYSTEM_MEMORY sm = os_system_memory();
     if(OS_SYSTEM_MEMORY_OK(sm) && sm.ram_total_bytes > sm.ram_available_bytes) {
         // calculate the default out of memory protection size
         uint64_t keep_free = sm.ram_total_bytes / 10;
@@ -223,21 +223,37 @@ void netdata_conf_dbengine_init(const char *hostname) {
     default_backfill = get_dbengine_backfill(RRD_BACKFILL_NEW);
     char dbengineconfig[200 + 1];
 
-    size_t grouping_iterations = nd_profile.update_every;
     storage_tiers_grouping_iterations[0] = nd_profile.update_every;
 
+    // The update every of the last tier of a chart collected at the default update every must fit in INT32_MAX
+    // seconds (see rrdset_tier_update_every_s(): a tier that does not fit gets no data), so the grouping of the
+    // last tier is capped. Every tier after the current one keeps room for its minimum of 2 iterations.
+    long long grouping_max = INT32_MAX / nd_profile.update_every;
+    long long grouping = 1;
+
     for (size_t tier = 1; tier < nd_profile.storage_tiers; tier++) {
-        grouping_iterations = storage_tiers_grouping_iterations[tier];
         snprintfz(dbengineconfig, sizeof(dbengineconfig) - 1, "dbengine tier %zu update every iterations", tier);
-        grouping_iterations = inicfg_get_number(&netdata_config, CONFIG_SECTION_DB, dbengineconfig, grouping_iterations);
-        if(grouping_iterations < 2) {
-            grouping_iterations = 2;
-            inicfg_set_number(&netdata_config, CONFIG_SECTION_DB, dbengineconfig, grouping_iterations);
+        long long iterations = inicfg_get_number(&netdata_config, CONFIG_SECTION_DB, dbengineconfig, (long long)storage_tiers_grouping_iterations[tier]);
+        if(iterations < 2) {
+            iterations = 2;
+            inicfg_set_number(&netdata_config, CONFIG_SECTION_DB, dbengineconfig, iterations);
             nd_log(NDLS_DAEMON, NDLP_WARNING,
                    "DBENGINE on '%s': 'dbegnine tier %zu update every iterations' cannot be less than 2. Assuming 2.",
                    hostname, tier);
         }
-        storage_tiers_grouping_iterations[tier] = grouping_iterations;
+
+        long long iterations_max = grouping_max / (grouping * (1LL << (nd_profile.storage_tiers - 1 - tier)));
+        if(iterations > iterations_max) {
+            nd_log(NDLS_DAEMON, NDLP_WARNING,
+                   "DBENGINE on '%s': 'dbengine tier %zu update every iterations' = %lld is too big for "
+                   "the update every of %d seconds and %zu tiers. Assuming %lld.",
+                   hostname, tier, iterations, (int)nd_profile.update_every, nd_profile.storage_tiers, iterations_max);
+            iterations = iterations_max;
+            inicfg_set_number(&netdata_config, CONFIG_SECTION_DB, dbengineconfig, iterations);
+        }
+
+        storage_tiers_grouping_iterations[tier] = (size_t)iterations;
+        grouping *= iterations;
     }
 
     default_multidb_disk_quota_mb = (int) inicfg_get_size_mb(&netdata_config, CONFIG_SECTION_DB, "dbengine tier 0 retention size", RRDENG_DEFAULT_TIER_DISK_SPACE_MB);
@@ -267,6 +283,11 @@ void netdata_conf_dbengine_init(const char *hostname) {
         else
             snprintfz(dbenginepath, FILENAME_MAX, "%s/dbengine-tier%zu", netdata_configured_cache_dir, tier);
 
+        // a tier counts as created only when rrdeng_init() runs for it and succeeds
+        tiers_init[tier].tier = tier;
+        tiers_init[tier].ret = -1;
+        strncpyz(tiers_init[tier].path, dbenginepath, FILENAME_MAX);
+
         int ret = mkdir(dbenginepath, 0775);
         if (ret != 0 && errno != EEXIST) {
             nd_log(NDLS_DAEMON, NDLP_CRIT, "DBENGINE on '%s': cannot create directory '%s'", hostname, dbenginepath);
@@ -283,10 +304,7 @@ void netdata_conf_dbengine_init(const char *hostname) {
             dbengineconfig, new_dbengine_defaults ? storage_tiers_retention_time_s[tier] : 0);
 
         tiers_init[tier].disk_space_mb = (int) disk_space_mb;
-        tiers_init[tier].tier = tier;
         tiers_init[tier].retention_seconds = (size_t) storage_tiers_retention_time_s[tier];
-        strncpyz(tiers_init[tier].path, dbenginepath, FILENAME_MAX);
-        tiers_init[tier].ret = 0;
 
         if(parallel_initialization) {
             char tag[NETDATA_THREAD_TAG_MAX + 1];
@@ -358,7 +376,7 @@ void netdata_conf_section_db(void) {
     if(nd_profile.update_every > UPDATE_EVERY_MAX) {
         nd_log(NDLS_DAEMON, NDLP_WARNING,
                "Data collection frequency in netdata.conf ([" CONFIG_SECTION_DB "].update every), changed from %d to %d",
-               (int)nd_profile.update_every, UPDATE_EVERY_MIN);
+               (int)nd_profile.update_every, UPDATE_EVERY_MAX);
         nd_profile.update_every = UPDATE_EVERY_MAX;
         inicfg_set_duration_seconds(&netdata_config, CONFIG_SECTION_DB, "update every", nd_profile.update_every);
     }
@@ -408,12 +426,11 @@ void netdata_conf_section_db(void) {
         struct dirent *de;
         while ((de = readdir(dir))) {
             // Validate the name exactly as dbengine generates and scans it
-            // ("datafile-<tier>-<fileno>.ndf"), using the same sscanf template as
-            // scan_data_files(). Requiring both numeric fields to parse means an
-            // unrelated *.ndf entry is not mistaken for persisted data.
-            unsigned int df_tier, df_fileno;
-            if (sscanf(de->d_name, DATAFILE_PREFIX RRDENG_FILE_NUMBER_SCAN_TMPL DATAFILE_EXTENSION,
-                       &df_tier, &df_fileno) == 2) {
+            // ("datafile-1-<fileno>.ndf"), with the same check as scan_data_files(),
+            // so an unrelated *.ndf entry or a copy such as *.ndf.bak is not
+            // mistaken for persisted data.
+            unsigned df_fileno;
+            if (datafile_name_parse(de->d_name, &df_fileno)) {
                 dbengine_datafiles_present = true;
                 break;
             }

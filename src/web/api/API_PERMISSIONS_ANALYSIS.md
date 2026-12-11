@@ -1,13 +1,13 @@
 # Netdata API Permissions and Access Control Analysis
 
 **Verified:** 2026-07-16
-**Purpose:** Document the route ACL and `HTTP_ACCESS` requirements for the 73
+**Purpose:** Document the route ACL and `HTTP_ACCESS` requirements for the 71
 API route registrations in a normal production DBEngine build with PromQL enabled.
 
-The count covers 27 v3, 17 v2, and 29 v1 route-table entries. The v1
+The count covers 26 v3, 16 v2, and 29 v1 route-table entries. The v1
 `dbengine_stats` entry is compiled only with `ENABLE_DBENGINE`; without it the
-inventory is 67 because the five PromQL entries are also disabled. With DBEngine enabled but PromQL disabled,
-the inventory is 68. The PromQL additions were checked against the native dispatcher on 2026-10-12. Root routes and the `/host/<id>/...` and `/node/<id>/...`
+inventory is 65 because the five PromQL entries are also disabled. With DBEngine enabled but PromQL disabled,
+the inventory is 66. The PromQL additions were checked against the native dispatcher on 2026-10-12. Root routes and the `/host/<id>/...` and `/node/<id>/...`
 aliases are dispatch paths, not additional API registrations.
 
 ## Permission System Overview
@@ -21,7 +21,6 @@ Controls the transport/source and feature category accepted by a route:
   callback-local checks still apply where present
 - `HTTP_ACL_API` - Via HTTP/HTTPS web server (TCP port 19999)
 - `HTTP_ACL_ACLK` - **Via ACLK only** (Netdata Cloud connection)
-- `HTTP_ACL_WEBRTC` - Via WebRTC connection
 - `HTTP_ACL_METRICS` - Metrics data access category
 - `HTTP_ACL_FUNCTIONS` - Functions execution category
 - `HTTP_ACL_NODES` - Node information category
@@ -65,7 +64,7 @@ and `HTTP_USER_ROLE_ANY`.
 
 ---
 
-## V3 APIs (27 total) - CURRENT/LATEST
+## V3 APIs (26 total) - CURRENT/LATEST
 
 ### Anonymous-data APIs
 
@@ -92,7 +91,7 @@ earlier transport/connection gates also apply.
 | `/api/v3/function` | `HTTP_ACL_FUNCTIONS` | `ANONYMOUS_DATA` | Execute function (permissions checked per-function) |
 | `/api/v3/functions` | `HTTP_ACL_FUNCTIONS` | `ANONYMOUS_DATA` | List functions |
 | `/api/v3/config` | `HTTP_ACL_DYNCFG` | `ANONYMOUS_DATA` | Dynamic configuration (read/write permissions checked per-action) |
-| `/api/v3/settings` | `HTTP_ACL_DASHBOARD` | `ANONYMOUS_DATA` | User settings (GET/PUT) |
+| `/api/v3/settings` | `HTTP_ACL_DASHBOARD` | `ANONYMOUS_DATA` | Agent-wide dashboard settings, one shared `default` object (GET/PUT) |
 
 ### Per-route ACL bypass entries
 
@@ -115,7 +114,6 @@ These require `HTTP_ACL_ACLK` - **ONLY accessible via Netdata Cloud (ACLK)**:
 
 | API | ACL | Access | Requirements | Description |
 |-----|-----|--------|--------------|-------------|
-| `/api/v3/rtc_offer` | `HTTP_ACL_ACLK \| ACL_DEV_OPEN_ACCESS` | `SIGNED_ID` + `SAME_SPACE` | Exact access mask shown | WebRTC connection establishment |
 | `/api/v3/bearer_protection` | `HTTP_ACL_ACLK \| ACL_DEV_OPEN_ACCESS` | `SIGNED_ID` + `SAME_SPACE` + `VIEW_AGENT_CONFIG` + `EDIT_AGENT_CONFIG` | Exact access mask shown | Enable/disable bearer protection |
 | `/api/v3/bearer_get_token` | `HTTP_ACL_ACLK \| ACL_DEV_OPEN_ACCESS` | `SIGNED_ID` + `SAME_SPACE` | Exact access mask shown | Generate bearer token |
 
@@ -124,7 +122,7 @@ These require `HTTP_ACL_ACLK` - **ONLY accessible via Netdata Cloud (ACLK)**:
 
 ---
 
-## V2 APIs (17 total) - DEPRECATED
+## V2 APIs (16 total) - DEPRECATED
 
 ### V2 anonymous-data APIs
 
@@ -154,7 +152,6 @@ These require `HTTP_ACL_ACLK` - **ONLY accessible via Netdata Cloud (ACLK)**:
 
 | API | ACL | Access |
 |-----|-----|--------|
-| `/api/v2/rtc_offer` | `HTTP_ACL_ACLK \| ACL_DEV_OPEN_ACCESS` | `SIGNED_ID` + `SAME_SPACE` |
 | `/api/v2/bearer_protection` | `HTTP_ACL_ACLK \| ACL_DEV_OPEN_ACCESS` | `SIGNED_ID` + `SAME_SPACE` + `VIEW_AGENT_CONFIG` + `EDIT_AGENT_CONFIG` |
 | `/api/v2/bearer_get_token` | `HTTP_ACL_ACLK \| ACL_DEV_OPEN_ACCESS` | `SIGNED_ID` + `SAME_SPACE` |
 
@@ -224,10 +221,10 @@ access columns. The ACL count is for a production build, where
 
 | Version | Routes | `NOCHECK` ACL | `ANONYMOUS_DATA` access | `NONE` access | Signed ACLK access |
 |---------|-------:|--------------:|------------------------:|--------------:|-------------------:|
-| v3 | 27 | 6 | 20 | 4 | 3 |
-| v2 | 17 | 3 | 13 | 1 | 3 |
+| v3 | 26 | 6 | 20 | 4 | 2 |
+| v2 | 16 | 3 | 13 | 1 | 2 |
 | v1 | 29 | 0 | 27 | 2 | 0 |
-| **Total** | **73** | **9** | **60** | **7** | **6** |
+| **Total** | **71** | **9** | **60** | **7** | **4** |
 
 The nine `NOCHECK` routes split as follows:
 
@@ -256,9 +253,6 @@ require no generic access bit, while four are protected by bearer mode.
 - ACLK requests enter through `http_api_v2()` and
   `web_client_api_request_with_node_selection()` with ACLK-derived ACL and
   Cloud authentication headers.
-- WebRTC requests enter through `webrtc_execute_api_request()` and the same
-  node-selection dispatcher with WebRTC ACLs. WebRTC is an optional build
-  feature and is disabled by default.
 - `/host/<id>/api/...` and `/node/<id>/api/...` select a host and re-enter the
   same API dispatcher. They do not add route registrations or skip route
   authorization.
@@ -305,19 +299,19 @@ For direct HTTP, the relevant source configuration is:
 The direct HTTP coarse admission check requires at least one recognized web
 feature before API dispatch. A `NOCHECK` route skips its own route-table feature
 comparison after that point; it does not bypass global connection admission,
-port ACLs, or coarse admission. ACLK and WebRTC construct their ACLs separately
-and do not use the direct-client IP allowlist path.
+port ACLs, or coarse admission. ACLK constructs its ACLs separately
+and does not use the direct-client IP allowlist path.
 
 ### Bearer protection
 
 Bearer protection affects all 55 routes requiring
 `HTTP_ACCESS_ANONYMOUS_DATA`, including four of the nine `NOCHECK` routes. An
-unauthenticated direct or WebRTC request has no access bits while protection is
+unauthenticated direct request has no access bits while protection is
 enabled and fails those routes. A valid bearer token supplies its stored role
 and access mask; authorization still depends on the mask.
 
 The seven `HTTP_ACCESS_NONE` routes do not acquire a generic bearer requirement.
-The six signed ACLK registrations require their exact signed/same-space/config
+The four signed ACLK registrations require their exact signed/same-space/config
 access masks and, in production builds, the ACLK route ACL.
 
 ## Guidance for Endpoint Documentation

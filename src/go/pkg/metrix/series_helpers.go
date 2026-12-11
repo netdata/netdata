@@ -7,7 +7,15 @@ import (
 )
 
 func newCommittedSeries(key, name, hostScopeKey string, hostScope HostScope, labels []Label, labelsKey string, desc *instrumentDescriptor) *committedSeries {
-	return &committedSeries{
+	var series *committedSeries
+	if desc != nil && !isScalarKind(desc.kind) {
+		block := &seriesWithAggregates{}
+		series = &block.series
+		series.seriesAggregates = &block.aggregates
+	} else {
+		series = &committedSeries{seriesAggregates: noSeriesAggregates}
+	}
+	series.seriesIdentity = &seriesIdentity{
 		id:           SeriesID(key),
 		hash64:       seriesIDHash(SeriesID(key)),
 		key:          key,
@@ -16,9 +24,10 @@ func newCommittedSeries(key, name, hostScopeKey string, hostScope HostScope, lab
 		hostScope:    cloneHostScope(hostScope),
 		labels:       append([]Label(nil), labels...),
 		labelsKey:    labelsKey,
-		desc:         desc,
-		meta:         baseSeriesMeta(desc),
 	}
+	series.desc = desc
+	series.meta = baseSeriesMeta(desc)
+	return series
 }
 
 type committedSeriesCloneKind uint8
@@ -74,26 +83,62 @@ func getOrCreateCommitHistogramSeries(old, next *readSnapshot, key, name, hostSc
 	return series
 }
 
-func refreshCommittedHostScopes(old, next *readSnapshot, scopes map[string]HostScope) {
-	if len(scopes) == 0 {
-		return
+// refreshCommittedHostScopes gives every series of a host scope written this cycle that
+// scope's metadata. A series created this cycle already carries it, so only series of a
+// written scope that is not settled, or whose metadata changed, need the walk over all series;
+// otherwise the commit costs O(written scopes).
+//
+// The walk leaves every series of one scope with the same metadata: a written scope's series
+// are refreshed, and series of an unwritten scope keep what the last commit writing it gave
+// them all. So the walk can rebuild the settled scopes from the series it visits: it returns
+// them for the caller to install once next is published, or nil when no walk was needed.
+func (c *storeCore) refreshCommittedHostScopes(
+	old, next *readSnapshot,
+	scopes map[string]HostScope,
+) map[string]HostScope {
+	if c.hostScopesSettled(scopes) {
+		return nil
 	}
+	settled := make(map[string]HostScope, len(c.settledHostScopes)+len(scopes))
 	for key, series := range next.series {
-		scope, ok := scopes[series.hostScopeKey]
-		if !ok || hostScopeEqual(series.hostScope, scope) {
+		scope, written := scopes[series.hostScopeKey]
+		if !written {
+			if _, ok := settled[series.hostScopeKey]; !ok {
+				settled[series.hostScopeKey] = cloneHostScope(series.hostScope)
+			}
+			continue
+		}
+		if hostScopeEqual(series.hostScope, scope) {
 			continue
 		}
 		series = ensureCommitSeriesMutable(old, next, key)
 		if series == nil {
 			continue
 		}
-		series.hostScope = cloneHostScope(scope)
+		// Published generations share the identity: replace it, never edit it.
+		identity := *series.seriesIdentity
+		identity.hostScope = cloneHostScope(scope)
+		series.seriesIdentity = &identity
 	}
+	for key, scope := range scopes {
+		settled[key] = cloneHostScope(scope)
+	}
+	return settled
 }
 
-func markSeriesSeen(series *committedSeries, attemptSeq, successSeq uint64) {
-	series.meta.LastSeenSuccessSeq = attemptSeq
-	series.lastSeenSuccessCycle = successSeq
+// hostScopesSettled reports whether every written scope is settled with its written metadata.
+func (c *storeCore) hostScopesSettled(scopes map[string]HostScope) bool {
+	for key, scope := range scopes {
+		settled, ok := c.settledHostScopes[key]
+		if !ok || !hostScopeEqual(settled, scope) {
+			return false
+		}
+	}
+	return true
+}
+
+func markSeriesSeen(series *committedSeries, successSeq uint64) {
+	series.meta.LastSeenSuccessSeq = successSeq
 }
 
 // makeSeriesKey joins host scope, metric name, and canonical label key into one stable identity key.
@@ -118,7 +163,7 @@ func cloneCommittedSeries(s *committedSeries) *committedSeries {
 	if len(s.histogramPreviousCumulative) > 0 {
 		cp.histogramPreviousCumulative = append([]SampleValue(nil), s.histogramPreviousCumulative...)
 	}
-	return &cp
+	return cp
 }
 
 func cloneCommittedSeriesForKind(s *committedSeries, kind committedSeriesCloneKind) *committedSeries {
@@ -128,8 +173,7 @@ func cloneCommittedSeriesForKind(s *committedSeries, kind committedSeriesCloneKi
 	case committedSeriesCloneHistogramMutation:
 		return cloneCommittedSeriesForHistogramMutation(s)
 	case committedSeriesCloneSummaryOverwrite:
-		cp := cloneCommittedSeriesBaseWithoutQuantiles(s)
-		return &cp
+		return cloneCommittedSeriesBaseWithoutQuantiles(s)
 	default:
 		return cloneCommittedSeries(s)
 	}
@@ -140,9 +184,11 @@ func cloneCommittedSeriesForHistogramOverwrite(s *committedSeries) *committedSer
 		return cloneCommittedSeries(s)
 	}
 	cp := cloneCommittedSeriesBase(s)
-	cp.histogramCumulative = nil
-	cp.histogramPreviousCumulative = nil
-	return &cp
+	if cp.seriesAggregates != noSeriesAggregates {
+		cp.histogramCumulative = nil
+		cp.histogramPreviousCumulative = nil
+	}
+	return cp
 }
 
 func cloneCommittedSeriesForHistogramMutation(s *committedSeries) *committedSeries {
@@ -150,29 +196,38 @@ func cloneCommittedSeriesForHistogramMutation(s *committedSeries) *committedSeri
 		return cloneCommittedSeries(s)
 	}
 	cp := cloneCommittedSeriesBase(s)
-	if len(s.histogramCumulative) > 0 {
-		cp.histogramCumulative = append([]SampleValue(nil), s.histogramCumulative...)
+	if cp.seriesAggregates != noSeriesAggregates {
+		if len(s.histogramCumulative) > 0 {
+			cp.histogramCumulative = append([]SampleValue(nil), s.histogramCumulative...)
+		}
+		cp.histogramPreviousCumulative = nil
 	}
-	cp.histogramPreviousCumulative = nil
-	return &cp
+	return cp
 }
 
-func cloneCommittedSeriesBase(s *committedSeries) committedSeries {
+func cloneCommittedSeriesBase(s *committedSeries) *committedSeries {
 	return cloneCommittedSeriesBaseWith(s, true)
 }
 
 // cloneCommittedSeriesBaseWithoutQuantiles clones s for a write that replaces its
 // summary quantiles. The published source is never modified.
-func cloneCommittedSeriesBaseWithoutQuantiles(s *committedSeries) committedSeries {
+func cloneCommittedSeriesBaseWithoutQuantiles(s *committedSeries) *committedSeries {
 	return cloneCommittedSeriesBaseWith(s, false)
 }
 
-func cloneCommittedSeriesBaseWith(s *committedSeries, copyQuantiles bool) committedSeries {
-	cp := *s
+// cloneCommittedSeriesBaseWith shares the immutable identity (key, labels, host scope) of s,
+// and the read-only noSeriesAggregates when s holds it. Private aggregates are never shared:
+// the clone gets its own copy, allocated with it.
+func cloneCommittedSeriesBaseWith(s *committedSeries, copyQuantiles bool) *committedSeries {
+	if s.seriesAggregates == noSeriesAggregates {
+		cp := *s
+		ensureSeriesMeta(cp.desc, &cp.meta)
+		return &cp
+	}
+	block := &seriesWithAggregates{series: *s, aggregates: *s.seriesAggregates}
+	cp := &block.series
+	cp.seriesAggregates = &block.aggregates
 	ensureSeriesMeta(cp.desc, &cp.meta)
-	cp.hostScope = cloneHostScope(s.hostScope)
-	// cp.labels intentionally reuses the original immutable label slice.
-	// Label identity is part of the series key and is never mutated after publish.
 	if s.stateSetValues != nil {
 		cp.stateSetValues = cloneStateMap(s.stateSetValues)
 	}

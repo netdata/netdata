@@ -5,7 +5,6 @@
 #include "database/rrddim-collection.h"
 #include "daemon/config/netdata-conf-directories.h"
 #include "aclk/mqtt_websockets/mqtt_ng.h"
-#include "web/rtc/webrtc.h"
 
 #define PROVIDER_BASE ((time_t)1700002800)
 
@@ -16,7 +15,6 @@ int promql_api_fixture(void);
 int promql_description_sort_fixture(netdata_promql_engine_t *engine);
 #endif
 int promql_aclk_source_fixture(netdata_promql_engine_t *engine);
-int promql_rtc_frame_fixture(void);
 int promql_operations_fixture(netdata_promql_engine_t *engine);
 int promql_metadata_reference_fixture(netdata_promql_engine_t *engine, RRDSET *chart, RRDDIM *dimension);
 
@@ -1150,11 +1148,8 @@ int promql_live_provider_fixture(void) {
         errors += promql_api_fixture();
         errors += mqtt_ng_source_unittest();
         errors += promql_aclk_source_fixture(engine);
-        errors += promql_rtc_frame_fixture();
 #ifdef NETDATA_INTERNAL_CHECKS
         errors += promql_description_sort_fixture(engine);
-        const char *peer_fixture = getenv("PROMQL_RTC_PEER_FIXTURE");
-        if(peer_fixture && !strcmp(peer_fixture, "1")) errors += webrtc_promql_peer_fixture();
 #endif
         netdata_promql_selector_t *selector = NULL;
         netdata_promql_report_t *report = NULL;

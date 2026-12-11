@@ -34,11 +34,16 @@ set(DAEMON_FILES
         src/daemon/libuv_workers.h
         src/daemon/pulse/pulse.c
         src/daemon/pulse/pulse.h
-        src/daemon/analytics.c
-        src/daemon/analytics.h
+        src/daemon/api-v1-info-fields.c
+        src/daemon/api-v1-info-fields.h
+        src/daemon/telemetry-optout.c
+        src/daemon/telemetry-optout.h
+        src/daemon/timezone.c
+        src/daemon/timezone.h
         src/daemon/main.c
         src/daemon/main.h
         src/daemon/environment.c
+        src/daemon/system-info.c
         src/daemon/win_system-info.c
         src/daemon/win_system-info.h
         src/daemon/signal-handler.c
@@ -128,8 +133,6 @@ set(DAEMON_FILES
         src/daemon/pulse/pulse-parents.h
         src/daemon/status-file.c
         src/daemon/status-file.h
-        src/daemon/config/netdata-conf-ssl.c
-        src/daemon/config/netdata-conf-ssl.h
         src/daemon/machine-guid.c
         src/daemon/machine-guid.h
         src/daemon/status-file-dedup.c
@@ -205,7 +208,6 @@ set(API_PLUGIN_FILES
         src/web/api/v2/api_v2_alert_config.c
         src/web/api/v2/api_v2_contexts.c
         src/web/api/v2/api_v2_claim.c
-        src/web/api/v2/api_v2_webrtc.c
         src/web/api/v3/api_v3_calls.h
         src/web/api/v3/api_v3_settings.c
         src/web/api/functions/functions.c
@@ -257,6 +259,13 @@ set(API_PLUGIN_FILES
         src/web/api/queries/extremes/extremes.h
         src/web/api/queries/latest/latest.c
         src/web/api/queries/latest/latest.h
+        src/web/api/queries/tg-expression.h
+        src/web/api/queries/percentage_of_time/percentage_of_time.c
+        src/web/api/queries/percentage_of_time/percentage_of_time.h
+        src/web/api/queries/number_of_flaps/number_of_flaps.c
+        src/web/api/queries/number_of_flaps/number_of_flaps.h
+        src/web/api/queries/number_of_times/number_of_times.c
+        src/web/api/queries/number_of_times/number_of_times.h
         src/web/api/queries/weights.c
         src/web/api/queries/weights-ranking.h
         src/web/api/queries/weights.h
@@ -287,8 +296,6 @@ set(API_PLUGIN_FILES
         src/web/api/formatters/charts2json.h
         src/web/api/formatters/rrdset2json.c
         src/web/api/formatters/rrdset2json.h
-        src/web/rtc/webrtc.c
-        src/web/rtc/webrtc.h
         src/web/api/functions/function-bearer_get_token.c
         src/web/api/functions/function-bearer_get_token.h
         src/web/api/v3/api_v3_me.c
@@ -362,6 +369,7 @@ set(INTERNAL_COLLECTORS_FILES
         src/collectors/common-contexts/power-supply.h
         src/collectors/common-contexts/hw-sensors.h
         src/collectors/common-contexts/hw-sensors-function.h
+        src/collectors/common-contexts/network-interfaces-function.h
 )
 
 set(PLUGINSD_PLUGIN_FILES
@@ -371,6 +379,8 @@ set(PLUGINSD_PLUGIN_FILES
         src/plugins.d/pluginsd_dyncfg.h
         src/plugins.d/pluginsd_functions.c
         src/plugins.d/pluginsd_functions-unittest.c
+        src/plugins.d/pluginsd_vnodes-unittest.c
+        src/plugins.d/pluginsd_sample_times-unittest.c
         src/plugins.d/pluginsd_functions.h
         src/plugins.d/pluginsd_internals.c
         src/plugins.d/pluginsd_internals.h
@@ -743,6 +753,7 @@ set(FREEBSD_PLUGIN_FILES
         src/collectors/freebsd.plugin/freebsd_devstat.c
         src/collectors/freebsd.plugin/freebsd_kstat_zfs.c
         src/collectors/freebsd.plugin/freebsd_ipfw.c
+        src/collectors/freebsd.plugin/freebsd_acpi_battery.c
         src/collectors/proc.plugin/zfs_common.c
         src/collectors/proc.plugin/zfs_common.h
 )
@@ -752,11 +763,12 @@ set(WINDOWS_PLUGIN_FILES
         src/collectors/windows.plugin/windows_plugin.h
         src/collectors/windows.plugin/GetSystemUptime.c
         src/collectors/windows.plugin/GetSystemRAM.c
-        src/collectors/windows.plugin/GetSystemCPU.c
         src/collectors/windows.plugin/GetPowerSupply.c
         src/collectors/windows.plugin/GetServicesStatus.c
         src/collectors/windows.plugin/GetSensors.c
         src/collectors/windows.plugin/GetHardwareInfo.c
+        src/collectors/windows.plugin/GetPrinters.c
+        src/collectors/windows.plugin/GetFSRMQuota.c
         src/collectors/windows.plugin/perflib-adcs.c
         src/collectors/windows.plugin/perflib-adfs.c
         src/collectors/windows.plugin/perflib-rrd.c
@@ -768,16 +780,21 @@ set(WINDOWS_PLUGIN_FILES
         src/collectors/windows.plugin/perflib-objects.c
         src/collectors/windows.plugin/perflib-network.c
         src/collectors/windows.plugin/perflib-smb.c
+        src/collectors/windows.plugin/perflib-smb-client.c
         src/collectors/windows.plugin/perflib-terminal-services.c
         src/collectors/windows.plugin/perflib-dns.c
         src/collectors/windows.plugin/perflib-netframework.c
         src/collectors/windows.plugin/perflib-memory.c
         src/collectors/windows.plugin/perflib-processes.c
         src/collectors/windows.plugin/perflib-web-service.c
+        src/collectors/windows.plugin/perflib-iis-extra.c
         src/collectors/windows.plugin/perflib-hyperv.c
         src/collectors/windows.plugin/perflib-exchange.c
+        src/collectors/windows.plugin/perflib-msmq.c
         src/collectors/windows.plugin/perflib-numa.c
         src/collectors/windows.plugin/perflib-asp.c
+        src/collectors/windows.plugin/perflib-pagefile.c
+        src/collectors/windows.plugin/perflib-nps.c
 )
 
 set(PROC_PLUGIN_FILES
@@ -798,6 +815,9 @@ set(PROC_PLUGIN_FILES
         src/collectors/proc.plugin/proc_net_wireless.c
         src/collectors/proc.plugin/proc_net_ip_vs_stats.c
         src/collectors/proc.plugin/proc_net_netstat.c
+        src/collectors/proc.plugin/proc_net_protocols.c
+        src/collectors/proc.plugin/proc_net_protocols.h
+        src/collectors/proc.plugin/proc_net_protocols_function.c
         src/collectors/proc.plugin/proc_net_rpc_nfs.c
         src/collectors/proc.plugin/proc_net_rpc_nfsd.c
         src/collectors/proc.plugin/proc_net_sctp_snmp.c

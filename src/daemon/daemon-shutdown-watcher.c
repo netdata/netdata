@@ -119,7 +119,6 @@ void watcher_main(void *arg)
 {
     UNUSED(arg);
 
-    netdata_log_debug(D_SYSTEM, "Watcher thread started");
 
     // wait until the agent starts the shutdown process
     completion_wait_for(&shutdown_begin_completion);
@@ -127,7 +126,6 @@ void watcher_main(void *arg)
 
     usec_t shutdown_start_time = now_monotonic_usec();
 
-    watcher_wait_for_step(WATCHER_STEP_ID_CLOSE_WEBRTC_CONNECTIONS, shutdown_start_time);
     watcher_wait_for_step(
         WATCHER_STEP_ID_DISABLE_MAINTENANCE_NEW_QUERIES_NEW_WEB_REQUESTS_NEW_STREAMING_CONNECTIONS, shutdown_start_time);
     watcher_wait_for_step(WATCHER_STEP_ID_STOP_MAINTENANCE_THREAD, shutdown_start_time);
@@ -150,6 +148,7 @@ void watcher_main(void *arg)
     watcher_wait_for_step(WATCHER_STEP_ID_CLOSE_SQL_DATABASES, shutdown_start_time);
     watcher_wait_for_step(WATCHER_STEP_ID_REMOVE_PID_FILE, shutdown_start_time);
     watcher_wait_for_step(WATCHER_STEP_ID_FREE_OPENSSL_STRUCTURES, shutdown_start_time);
+    watcher_wait_for_step(WATCHER_STEP_ID_STOP_SYSTEM_MEMORY_SAMPLER, shutdown_start_time);
 
     completion_wait_for(&shutdown_end_completion);
     usec_t shutdown_end_time = now_monotonic_usec();
@@ -161,13 +160,13 @@ void watcher_main(void *arg)
     netdata_log_info("Shutdown process ended in %s", shutdown_timing);
 
     daemon_status_file_shutdown_step(NULL, buffer_tostring(steps_timings));
+    daemon_status_file_set_shutdown_duration_ut(shutdown_duration);
     daemon_status_file_update_status(DAEMON_STATUS_EXITED);
 }
 
 void watcher_thread_start() {
     watcher_steps = callocz(WATCHER_STEP_ID_MAX, sizeof(watcher_step_t));
 
-    watcher_steps[WATCHER_STEP_ID_CLOSE_WEBRTC_CONNECTIONS].msg = "close webrtc connections";
     watcher_steps[WATCHER_STEP_ID_DISABLE_MAINTENANCE_NEW_QUERIES_NEW_WEB_REQUESTS_NEW_STREAMING_CONNECTIONS]
         .msg = "disable maintenance, new queries, new web requests, new streaming connections and aclk";
     watcher_steps[WATCHER_STEP_ID_STOP_MAINTENANCE_THREAD].msg = "stop maintenance thread";
@@ -192,6 +191,7 @@ void watcher_thread_start() {
     watcher_steps[WATCHER_STEP_ID_CLOSE_SQL_DATABASES].msg = "close SQL databases";
     watcher_steps[WATCHER_STEP_ID_REMOVE_PID_FILE].msg = "remove pid file";
     watcher_steps[WATCHER_STEP_ID_FREE_OPENSSL_STRUCTURES].msg = "free openssl structures";
+    watcher_steps[WATCHER_STEP_ID_STOP_SYSTEM_MEMORY_SAMPLER].msg = "stop system memory sampler";
 
     for (size_t i = 0; i != WATCHER_STEP_ID_MAX; i++) {
         completion_init(&watcher_steps[i].p);

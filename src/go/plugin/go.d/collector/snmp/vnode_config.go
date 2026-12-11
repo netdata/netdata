@@ -37,6 +37,14 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 }
 
 func (c *Config) UnmarshalYAML(unmarshal func(any) error) error {
+	return unmarshalLegacyVnode(unmarshal, (*plainConfig)(c))
+}
+
+// unmarshalLegacyVnode decodes a configuration into a type without its own
+// YAML decoder, moving a legacy inline vnode object into local_vnode first.
+// The job configuration and its target identity share it, so both read the
+// same vnode.
+func unmarshalLegacyVnode(unmarshal func(any) error, into any) error {
 	var fields map[string]any
 	if err := unmarshal(&fields); err != nil {
 		return err
@@ -52,9 +60,9 @@ func (c *Config) UnmarshalYAML(unmarshal func(any) error) error {
 		if err != nil {
 			return err
 		}
-		return yaml.Unmarshal(normalized, (*plainConfig)(c))
+		return yaml.Unmarshal(normalized, into)
 	case nil, string:
-		return unmarshal((*plainConfig)(c))
+		return unmarshal(into)
 	default:
 		return errors.New("vnode must be a name or a legacy inline object")
 	}
@@ -66,8 +74,11 @@ func (c *Collector) SetConfiguredVnode(v vnodes.VirtualNode) {
 	}
 	// Runtime transfers ownership and calls this only at lifecycle boundaries.
 	c.configuredVnode = &v
-	if c.initialized && c.sysInfo != nil {
-		c.registerDeviceState(c.sysInfo, nil)
+	// A state that is not published yet (new, suspended or just rebuilt) takes
+	// this snapshot with its first publication, so no partial identity is
+	// registered here.
+	if c.devicePublished {
+		c.registerDeviceState(c.sysInfo, c.preparedProfileMetadata())
 	}
 }
 

@@ -278,6 +278,20 @@ lifetime and reuse profile. It still uses the same deterministic reader indexes 
 
 ### Host-scope reads and metadata
 
+Vec handles are cached by scope key and metric label values. A lookup with
+changed host metadata replaces the cached immutable handle without changing
+series identity or adding a cache key per metadata revision. Identical normalized
+metadata reuses the existing handle. Previously returned handles retain their
+original metadata: obtain a handle from the current `WithHostScope` view after
+metadata changes. Writing old and new metadata for one scope in the same
+collector cycle remains a conflict.
+
+The cache retains instrument pointers and reads metadata from each immutable
+instrument, without copying a `HostScope` into every cache entry. Cache entries
+live for the vector's lifetime, so performance checks must include cache
+population or retained heap: steady-state allocations per lookup do not capture
+the storage cost of existing entries.
+
 - `Read()` selects the default host scope; `ReadHostScope(key)` selects one explicit scope.
 - `HostScopes()` returns every scope present in the snapshot, independent of the reader's active scope. Returned
   metadata is defensively cloned.
@@ -437,7 +451,13 @@ Eviction and drop activity is exposed as cumulative counters on the per-snapshot
 | --- | --- |
 | `EvictedDescriptors` | Descriptors removed by the universe sweep (idle past grace). |
 | `DroppedNames` | Names dropped for a cycle as ambiguous multi-kind conflicts. |
-| `LastAttemptSeq` / `LastAttemptStatus` / `LastSuccessSeq` | Last cycle attempt sequence, status, and last success. |
+| `LastAttemptSeq` / `LastAttemptStatus` | Sequence number and status of the most recent collection attempt. |
+| `LastSuccessSeq` | Number of successful collector commits, including empty collections. Failed attempts preserve this count. |
+
+On a collector store, `SeriesMeta.LastSeenSuccessSeq` identifies the successful commit that last wrote the series.
+For example, after a success, a failure, and another success, the latest attempt is 3 and the latest success is 2.
+Counter deltas still require consecutive attempts. On a runtime store, both snapshot sequences and each series' stamp
+use the runtime write sequence.
 
 ## Usage Snippets
 
@@ -509,10 +529,12 @@ For a complete collector integration pattern (cycle management, error handling),
 | Area | Implementation pattern |
 |------|------------------------|
 | Snapshot publish | Read snapshots are immutable and atomically swapped. |
-| Collector commit | Staged frame → descriptor resolution → retention → single canonical pass → publish, all success-path; abort discards staged state. The frame allocates a staging map on the first write of its kind. |
+| Collector commit | Staged frame → descriptor resolution → host scope refresh → retention → single canonical pass → publish, all success-path; abort discards staged state. The host scope refresh walks all series only when a written scope is new or its metadata changed (the store keeps the metadata each scope's series hold); the canonical pass does its per-name work once per descriptor. The frame allocates a staging map on the first write of its kind. The next cycle reuses the emptied frame, its maps, and its gauge/counter entry slabs unless the peak is at least 1024 staged entries and the current cycle staged less than a quarter of it. Entry counts include writes for ambiguous names that commit drops. |
+| Collector scalar write | A gauge or counter handle written without call-site labels resolves its labels and series key once and keeps its staged entry for the cycle: a repeated write is one store, and a warm store allocates nothing per write. |
 | Descriptor resolution | Observed authorities per name are grouped in a value-typed map sized by the cycle's writes; the first authority is inline and further ones are fingerprint-indexed (no cap); one canonical descriptor per accepted name. |
 | Descriptor eviction | One O(descriptor-universe) sweep at commit, after retention; `instrumentZeroSince` tracks idle-since on the successful-commit clock. |
 | Runtime commit | Overlay/compaction strategy with its own retention pruning; a single-write overlay holds its series inline, and a batch publishes one overlay for all its writes. |
-| Collector read projection | One failure-safe lazy flattened projection per exact published snapshot; concurrent first users synchronize on one complete build. |
-| Iteration | Immutable per-scope name indexes and pre-sorted names; scoped traversal is independent of foreign-scope series. |
+| Collector read projection | One failure-safe lazy flattened view per exact published snapshot; concurrent first users synchronize on one complete build. A snapshot holding only gauge and counter series is its own flattened view (same series, collect meta and index); any other snapshot gets a flattened projection. |
+| Iteration | Immutable per-scope name indexes and pre-sorted names; scoped traversal is independent of foreign-scope series. A collector snapshot's index is built lazily by its first reader, starting from the scalar order of the snapshot it replaced if a reader built that one: the order is reused when it names every scalar series of the new snapshot at its sort position (one key lookup per entry, no allocation), otherwise the series are sorted. The hint is dropped once the index is built. |
 | Identity | Canonical metric+labels key with a stable `SeriesIdentity` hash. |
+| Committed series layout | A series keeps its ID, key, name, labels and host scope in an immutable identity that every committed generation of the series shares, so a commit's clone of a written series copies only its values; a host scope refresh gives the series a new identity. Histogram, summary, StateSet and MeasureSet state lives in a separate aggregates value: gauge and counter series share one read-only empty value, and a non-scalar series owns its own, copied into every clone in the clone's allocation. |

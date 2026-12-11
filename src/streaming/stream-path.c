@@ -293,9 +293,11 @@ void stream_path_parent_disconnected(RRDHOST *host) {
 
     size_t cleared = 0;
     size_t used = host->stream.path.used;
+    bool found_self = false;
     for (size_t i = 0; i < used; i++) {
         STREAM_PATH *p = &host->stream.path.array[i];
         if(UUIDeq(localhost->host_id, p->host_id)) {
+            found_self = true;
             host->stream.path.used = i + 1;
 
             for(size_t j = i + 1; j < used ;j++) {
@@ -305,6 +307,13 @@ void stream_path_parent_disconnected(RRDHOST *host) {
 
             break;
         }
+    }
+
+    if(!found_self && host == localhost) {
+        // our own entry is not stored (e.g. the parent sent its chain before it received ours);
+        // localhost has nothing downstream, so every stored entry is upstream of us
+        cleared = used;
+        rrdhost_stream_path_clear_unsafe(host, false);
     }
 
     rw_spinlock_write_unlock(&host->stream.path.spinlock);
@@ -515,6 +524,75 @@ void rrdhost_stream_path_init(RRDHOST *host) {
     rw_spinlock_init(&host->stream.path.spinlock);
 }
 
+#define STREAM_PATH_UNITTEST_ENTRY(host_id, hops)                                                                      \
+    "{\"hostname\":\"h-" hops "\",\"host_id\":\"" host_id "\","                                                       \
+    "\"node_id\":\"00000000-0000-0000-0000-000000000000\","                                                            \
+    "\"claim_id\":\"00000000-0000-0000-0000-000000000000\","                                                           \
+    "\"hops\":" hops ",\"since\":1,\"first_time_t\":1,\"start_time\":1,\"shutdown_time\":1,"                           \
+    "\"capabilities\":[\"V1\"]}"
+
+#define STREAM_PATH_UNITTEST_SELF "22222222-2222-2222-2222-222222222222"
+#define STREAM_PATH_UNITTEST_PARENT "33333333-3333-3333-3333-333333333333"
+
+// the parent disconnected from localhost: nothing upstream may survive in its stored path,
+// whether or not the stored path already contains localhost's own entry
+static int stream_path_parent_disconnected_unittest(void) {
+    struct {
+        const char *name;
+        const char *json;
+        uint16_t stored;
+        uint16_t expected_used;
+    } tests[] = {
+        {"stored path has our entry",
+         "{\"streaming_path\":[" STREAM_PATH_UNITTEST_ENTRY(STREAM_PATH_UNITTEST_SELF, "0") ","
+         STREAM_PATH_UNITTEST_ENTRY(STREAM_PATH_UNITTEST_PARENT, "1") "]}",
+         2, 1},
+        {"parent sent its chain before ours",
+         "{\"streaming_path\":[" STREAM_PATH_UNITTEST_ENTRY(STREAM_PATH_UNITTEST_PARENT, "1") "]}",
+         1, 0},
+    };
+
+    int failed = 0;
+    RRDHOST *saved_localhost = localhost;
+    RRDHOST host = {.hostname = string_strdupz("test-localhost")};
+    uuid_parse(STREAM_PATH_UNITTEST_SELF, host.host_id.uuid);
+    rrdhost_stream_path_init(&host);
+    localhost = &host;
+
+    for (size_t i = 0; i < _countof(tests); i++) {
+        // from_parent = true: as stored from our parent's echo, nothing is sent upstream
+        stream_path_set_from_json(&host, tests[i].json, true);
+        if (host.stream.path.used != tests[i].stored) {
+            fprintf(stderr, "FAILED: parent disconnected, %s: fixture stored %u entries, expected %u\n",
+                    tests[i].name, (unsigned)host.stream.path.used, (unsigned)tests[i].stored);
+            failed++;
+            rrdhost_stream_path_clear(&host, true);
+            continue;
+        }
+
+        stream_path_parent_disconnected(&host);
+
+        bool ok = host.stream.path.used == tests[i].expected_used;
+        for (uint16_t j = 0; ok && j < host.stream.path.used; j++)
+            ok = UUIDeq(host.stream.path.array[j].host_id, host.host_id);
+
+        if (!ok) {
+            fprintf(stderr, "FAILED: parent disconnected, %s: %u entries left, expected %u (ours only)\n",
+                    tests[i].name, (unsigned)host.stream.path.used, (unsigned)tests[i].expected_used);
+            failed++;
+        }
+        rrdhost_stream_path_clear(&host, true);
+    }
+
+    localhost = saved_localhost;
+    string_freez(host.hostname);
+
+    if (!failed)
+        fprintf(stderr, "All %zu stream path parent-disconnect tests passed.\n", _countof(tests));
+
+    return failed;
+}
+
 int stream_path_json_unittest(void)
 {
     char time_t_max_str[32];
@@ -691,6 +769,8 @@ int stream_path_json_unittest(void)
 
     if (!failed)
         fprintf(stderr, "All %zu stream path JSON scalar tests and cardinality checks passed.\n", _countof(tests));
+
+    failed += stream_path_parent_disconnected_unittest();
 
     return failed;
 }

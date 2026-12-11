@@ -158,8 +158,7 @@ Netdata decodes **203 trap definitions** from Zhone Technologies Inc across **32
 
 ### Coverage by MIB
 
-<details>
-<summary>32 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>32 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

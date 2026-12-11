@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -47,9 +46,7 @@ func New() *Collector {
 		store:            metrix.NewCollectorStore(),
 		newS3Client:      s3client.New,
 		registryUniqueID: pluginconfig.RegistryUniqueID,
-		journalRoot: resolveJournalRoot(
-			pluginconfig.VarLibDir(), buildinfo.VarLibDir, buildinfo.DefaultVarLibDir,
-		),
+		journalRoot:      filepath.Join(pluginconfig.StateDir(), "s3check"),
 	}
 	c.metrics = newMetricRenderer(c.store)
 	return c
@@ -141,14 +138,3 @@ func (c *Collector) Cleanup(context.Context) {
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
 func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
-
-func resolveJournalRoot(runtimeVarLibDir, compiledVarLibDir, defaultVarLibDir string) string {
-	varLibDir := strings.TrimSpace(runtimeVarLibDir)
-	if varLibDir == "" {
-		varLibDir = strings.TrimSpace(compiledVarLibDir)
-	}
-	if varLibDir == "" {
-		varLibDir = strings.TrimSpace(defaultVarLibDir)
-	}
-	return filepath.Join(filepath.Clean(varLibDir), "s3check")
-}

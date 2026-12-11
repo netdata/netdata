@@ -6,13 +6,17 @@ modules:
       module_name: upsd
       monitored_instance:
         name: UPS (NUT)
-        link: ""
+        link: https://networkupstools.org/
         icon_filename: plug-circle-bolt.svg
         categories:
           - data-collection.hardware-and-sensors
       keywords:
         - ups
         - nut
+        - network ups tools
+        - upsd
+        - upsc
+        - uninterruptible power supply
       related_resources:
         integrations:
           list: []
@@ -21,8 +25,13 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Uninterruptible Power Supplies by polling the UPS daemon using the NUT network protocol.
-        method_description: ""
+          Monitor UPSs through Network UPS Tools (NUT): load, output power, status flags, battery charge and runtime, and input and output voltage.
+
+          One job covers every UPS that the NUT daemon (`upsd`) serves. Each UPS gets its own charts, labeled with its NUT name, model, manufacturer, and serial number. Besides the status flags (online, on battery, low battery, replace battery, overload, and others), the charts cover UPS temperature, battery voltage, and input and output current and frequency, plus the nominal values the UPS declares for them.
+        method_description: |
+          The collector connects to `upsd` over TCP, port 3493 by default, and speaks the NUT network protocol. On every collection it sends `LIST UPS` to find the UPSs the daemon serves, then `LIST VAR` for each of them. The connection stays open between collections.
+
+          When `username` and `password` are both set, it sends them with `USERNAME` and `PASSWORD` after connecting. `upsd` serves UPS variables without credentials, so both are optional. The collector only reads: it never sets variables or sends instant commands.
       supported_platforms:
         include: []
         exclude: []
@@ -31,14 +40,27 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically:
+
+            - The `net_listeners` discoverer matches a process listening on TCP port 3493, or whose command name is `upsd`, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
         limits:
           description: ""
         performance_impact:
           description: ""
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Allow remote connections to upsd
+            description: |
+              Needed only when Netdata runs on another host than `upsd`. While `upsd.conf` (often `/etc/nut/upsd.conf`) has no `LISTEN` line, `upsd` listens on the loopback address only; once it has one, `upsd` listens only on the listed addresses. Add the address Netdata connects to, keep the loopback address so local clients such as `upsmon` still connect, then restart `upsd`:
+
+              ```text
+              LISTEN 127.0.0.1 3493
+              LISTEN 192.0.2.10 3493
+              ```
+
+              If the NUT client tools are installed on the Netdata host, `upsc -l 192.0.2.10` lists the UPSs the daemon serves.
       configuration:
         file:
           name: go.d/upsd.conf
@@ -49,41 +71,38 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection frequency.
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Recheck interval in seconds. Zero means no recheck will be scheduled.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: address
-              description: UPS daemon address in IP:PORT format.
+              description: Address of the NUT `upsd` daemon, as `host:port`.
               default_value: 127.0.0.1:3493
               required: true
               group: Target
             - name: timeout
-              description: Connection/read/write timeout in seconds. The timeout includes name resolution, if required.
+              description: Connection and read/write timeout, in seconds.
               default_value: 2
               required: false
               group: Target
-
             - name: username
-              description: Username for authentication.
+              description: User from `upsd.users` to identify as, set together with `password`. `upsd` serves UPS data without credentials, so both can stay empty.
               default_value: ""
               required: false
               group: Auth
             - name: password
-              description: Password for authentication.
+              description: Password of the `username` user.
               default_value: ""
               required: false
               group: Auth
-
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
               group: Virtual Node
@@ -93,61 +112,78 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: Reads every UPS served by the local `upsd`.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:3493
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-                
-                Collecting metrics from local and remote instances.
+              description: Reads a local and a remote `upsd`. Job names must be unique.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:3493
-                
+
                   - name: remote
-                    address: 203.0.113.0:3493
+                    address: 192.0.2.10:3493
     troubleshooting:
-      problems:
-        list: []
-    alerts:
-      - name: upsd_10min_ups_load
-        metric: upsd.ups_load
-        info: "UPS ${label:ups_name} average load over the last 10 minutes"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/upsd.conf
-      - name: upsd_ups_battery_charge
-        metric: upsd.ups_battery_charge
-        info: "UPS ${label:ups_name} average battery charge over the last minute"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/upsd.conf
-      - name: upsd_ups_last_collected_secs
-        metric: upsd.ups_load
-        info: "UPS ${label:ups_name} number of seconds since the last successful data collection"
-        link: https://github.com/netdata/netdata/blob/master/src/health/health.d/upsd.conf
+      errors:
+        list:
+          - error: "socket.Connect: dial tcp `host:port`: connect: connection refused"
+            cause: Nothing listens on `address`. `upsd` is not running there, or it listens on other addresses only (by default the loopback address).
+            fix: Start `upsd` and check that `address` names an address it listens on. For a remote daemon, add a `LISTEN` line to its `upsd.conf` (see Prerequisites).
+          - error: "socket.Connect: dial tcp `host:port`: i/o timeout"
+            cause: The Netdata host cannot reach `address` within `timeout`. A firewall drops the connection, or the host is down or unreachable.
+            fix: Allow TCP port 3493 from the Netdata host to the `upsd` host, and check that `address` is correct.
+          - error: "socket.Connect: dial tcp: lookup `host` on `dns-server`: no such host"
+            cause: The host name in `address` does not resolve on the Netdata host.
+            fix: Correct the host name, or use the IP address of the `upsd` host.
+          - error: "upsd command error: DATA-STALE (cmd: 'LIST VAR `ups_name`')"
+            cause: The NUT driver of `ups_name` no longer gets fresh data from the UPS. One UPS in this state fails the whole collection, so the charts of every UPS on this `upsd` stop updating and the `upsd_ups_last_collected_secs` alert raises for UPSs with a load chart.
+            fix: On the NUT host, check the UPS with `upsc ups_name`, then its cable or network link, and restart its driver with `systemctl restart nut-driver@ups_name` on systemd hosts with NUT 2.8 (`nut-driver` on NUT 2.7), or with `upsdrvctl stop ups_name` and then `upsdrvctl start ups_name`.
+          - error: "upsd command error: DRIVER-NOT-CONNECTED (cmd: 'LIST VAR `ups_name`')"
+            cause: The NUT driver of `ups_name` is not running, so `upsd` has no data for it. One UPS in this state fails the whole collection, so the charts of every UPS on this `upsd` stop updating and the `upsd_ups_last_collected_secs` alert raises for UPSs with a load chart.
+            fix: On the NUT host, start the driver with `systemctl start nut-driver@ups_name` on systemd hosts with NUT 2.8 (`nut-driver` on NUT 2.7), or with `upsdrvctl start ups_name`, and check its section in `ups.conf` if it does not stay up.
+          - error: no metrics collected
+            cause: "None of the UPSs `upsd` lists reports a status or any reading, or, when the job starts, `upsd` lists no UPS at all."
+            fix: On the NUT host, `upsc -l` lists the UPSs `upsd` serves and `upsc ups_name` shows the variables of one. Define the UPS in `ups.conf` if it is missing, and check its driver if it reports no variables.
+          - error: The UPS load usage (power output) chart shows only gaps
+            cause: The UPS reports its load (`ups.load`) but neither its output power (`ups.realpower`) nor its rated power (`ups.realpower.nominal`), so the output power cannot be computed.
+            fix: |
+              Set the rated power of the UPS, in watts, in its `ups.conf` section and restart its driver:
+
+              ```text
+              [ups_name]
+                  driver = usbhid-ups
+                  port = auto
+                  override.ups.realpower.nominal = 900
+              ```
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        A chart appears when its UPS first reports the variable behind it; the status, battery charge, and battery runtime charts exist for every UPS. A reading the UPS stops reporting leaves a gap, not a zero. When a UPS leaves the `upsd` list, its charts are removed.
+
+        - Output power is the `ups.realpower` the UPS reports. Without it, the collector computes it from the load percentage (`ups.load`) and the rated power (`ups.realpower.nominal`).
+        - The status chart has one dimension per NUT status flag (`ups.status`): 1 while the flag is set, 0 otherwise. Any flag the collector does not know sets `other` to 1.
       availability: []
       scopes:
-        - name: ups
-          description: These metrics refer to the UPS unit.
+        - name: UPS
+          description: One UPS that `upsd` serves.
           labels:
             - name: ups_name
-              description: UPS name.
+              description: Name of the UPS in NUT, as defined in `ups.conf` (for example `rack1`).
             - name: battery_type
-              description: Battery type (chemistry). "battery.type" variable value.
+              description: Battery chemistry, from the `battery.type` variable (for example `PbAc`).
             - name: device_model
-              description: Device model. "device.mode" variable value.
+              description: Device model, from the `device.model` variable.
             - name: device_serial
-              description: Device serial number. "device.serial" variable value.
+              description: Device serial number, from the `device.serial` variable.
             - name: device_manufacturer
-              description: Device manufacturer. "device.mfr" variable value.
+              description: Device manufacturer, from the `device.mfr` variable.
             - name: device_type
-              description: Device type (ups, pdu, scd, psu, ats). "device.type" variable value.
+              description: Device type (`ups`, `pdu`, `scd`, `psu`, or `ats`), from the `device.type` variable.
           metrics:
             - name: upsd.ups_load
               description: UPS load

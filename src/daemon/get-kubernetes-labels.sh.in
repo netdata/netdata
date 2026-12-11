@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 me="$(basename "${0}")"
 
 # Checks if netdata is running in a kubernetes pod and fetches:
@@ -14,7 +14,7 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
-TOKEN="$(< /var/run/secrets/kubernetes.io/serviceaccount/token)"
+TOKEN="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)"
 HEADER="Authorization: Bearer $TOKEN"
 HOST="$KUBERNETES_SERVICE_HOST:$KUBERNETES_PORT_443_TCP_PORT"
 
@@ -30,12 +30,12 @@ if ! KUBE_SYSTEM_NS_DATA=$(curl --fail -sSk -H "$HEADER" "$URL" 2>&1); then
   exit 1
 fi
 
-if ! POD_LABELS=$(jq -r '.metadata.labels' <<< "$POD_DATA" | grep ':' | tr -d '," ' 2>&1); then
+if ! POD_LABELS=$(printf '%s\n' "$POD_DATA" | jq -r '.metadata.labels' | grep ':' | tr -d '," ' 2>&1); then
   echo >&2 "${me}: error on 'jq' parse pod data: ${POD_LABELS}."
   exit 1
 fi
 
-if ! KUBE_SYSTEM_NS_UID=$(jq -r '.metadata.uid' <<< "$KUBE_SYSTEM_NS_DATA" 2>&1); then
+if ! KUBE_SYSTEM_NS_UID=$(printf '%s\n' "$KUBE_SYSTEM_NS_DATA" | jq -r '.metadata.uid' 2>&1); then
   echo >&2 "${me}: error on 'jq' parse kube_system_ns: ${KUBE_SYSTEM_NS_UID}."
   exit 1
 fi
@@ -52,8 +52,8 @@ if id=$(curl --fail -s -m 5 --noproxy "*" -H "$GCP_META_HEADER" "$GCP_META_URL/p
   [ -n "$id" ] && [ -n "$loc" ] && [ -n "$name" ] && GKE_CLUSTER_NAME="gke_${id}_${loc}_${name}"
 fi
 
-[ -n "$GKE_CLUSTER_NAME" ] && LABELS+="\nk8s_cluster_name:$GKE_CLUSTER_NAME"
+[ -n "$GKE_CLUSTER_NAME" ] && LABELS="$LABELS\nk8s_cluster_name:$GKE_CLUSTER_NAME"
 
-echo -e "$LABELS"
+printf '%b\n' "$LABELS"
 
 exit 0

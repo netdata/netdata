@@ -16,8 +16,9 @@ present".
 
 Three top-level fields decide how you read everything else:
 
-- `agent_api_reachable` false means the whole runtime area is a single marker file, not evidence of
-  a dead agent. See `./false-signals.md`.
+- `agent_api_reachable` false means the API captures in the runtime area are replaced by a single marker
+  file (a `netdatacli` capture such as `dyncfg-tree.json` can still be there), not evidence of a dead
+  agent. See `./false-signals.md#the-runtime-area-being-empty`.
 - `is_container` true changes where logs live and which host facts are visible.
 - `tool_version` ending in `-windows` means the Windows implementation produced this bundle, so the
   POSIX-only rows below are absent by construction, not by failure.
@@ -148,7 +149,8 @@ There is no updater log and no coredump metadata on Windows.
 
 | Path | Holds | Notes |
 |---|---|---|
-| `status-file.json` | The daemon status file: last exit reason and cause, signal, fault address, a fatal object with file/function/line/message/errno, stack traces, restart and crash counts, plus database, memory and disk state | The single most valuable crash artifact. POSIX picks the newest of several trusted locations and excludes shared temporary directories; Windows reads one fixed path |
+| `status-file.json` | The daemon status file: last exit reason and cause, signal, fault address, a fatal object with file/function/line/message/errno, stack traces, restart and crash counts, plus database, memory and disk state | The single most valuable crash artifact. POSIX picks the newest non-empty copy among several trusted locations and excludes shared temporary directories; Windows picks the newest non-empty copy of the state and cache directories |
+| `status-progress.json` | The shutdown progress record: the status file format, saved without fsync at each shutdown step | Usable only under the rules below |
 | `state-tree.txt` | POSIX: aggregate file count and byte total only, because a state filename can itself be a live credential. Windows: a listing with bearer-token filenames withheld and counted | The POSIX form is strictly stricter |
 | `cloud-state.txt` / `claimed-id.txt` | The claim id only. POSIX captures a listing plus the id; Windows copies the id file | The claim token and private key are never collected |
 | `db-disk-usage.txt` | Per-tier disk usage and database file sizes. POSIX additionally reports corruption sentinels | Read against the effective config, not against expectations |
@@ -158,19 +160,33 @@ There is no updater log and no coredump metadata on Windows.
 | `snmp-diagnostics-status.txt` | Always present; states whether SNMP evidence was requested and what happened | Hand SNMP questions to `triage-snmp-diagnostics` |
 | `snmp-diagnostics/` | The opt-in, **unsanitized** SNMP store | Owned by `triage-snmp-diagnostics` |
 
+**Shutdown progress record (`status-progress.json`).**
+
+- Holds the last shutdown step the shutdown watcher recorded. Of the shutdown saves, `status-file.json` keeps only
+  the first one (made before any step), then the final `exited` save or a crash, fatal or timeout record.
+- Use it instead of `status-file.json` only when all of these hold - the agent applies the same rule at startup:
+  - both records parse;
+  - their `ephemeral_id` values are equal and non-zero;
+  - the status file is not `exited`;
+  - the status file has no `EXIT_REASON_ABNORMAL` bit (e.g. crash, fatal, out of memory, shutdown timeout).
+- The agent tries to remove it at the next start and ignores a failed delete; the `ephemeral_id` check rejects a
+  copy left behind.
+- After a power loss it may be missing, older or unparsable. Empty copies are not collected.
+- Agents that predate this file keep the step in `status-file.json`.
+
 **go.d job state is not in this area.** go.d stopped writing job state to disk when its job manager
-moved to a single-owner command kernel; it now lives in the dynamic configuration tree, captured in
-the runtime area. A bundle taken while the API was down therefore carries no go.d job state at all.
-Older bundles may contain a `go.d-job-statuses.json` path whose contents are actually python.d state
-- treat that path in any older bundle as python.d, not go.d.
+moved to a single-owner command kernel; it now lives in the dynamic configuration tree, captured in the
+runtime area. A bundle taken while the API was down carries go.d job state only if its `netdatacli`
+capture succeeded. Older bundles may contain a `go.d-job-statuses.json` path whose contents are
+actually python.d state - treat that path in any older bundle as python.d, not go.d.
 
 ## `07-runtime/` - live agent state
 
 The API captures here are present only when the agent's API answered; otherwise a single marker file
-replaces them, and its own text lists three causes - see `./false-signals.md`. The binary-derived
-captures are the exception: build information and the build cache run the binary rather than the API,
-so they survive a dead daemon and are the fallback identity evidence when everything else here is
-missing.
+replaces them (the `netdatacli` captures do not depend on the API and can still be present), and its
+own text lists three causes - see `./false-signals.md`. The binary-derived captures are the exception:
+build information and the build cache run the binary rather than the API, so they survive a dead daemon
+and are the fallback identity evidence when everything else here is missing.
 
 | Path | Holds |
 |---|---|
@@ -179,7 +195,7 @@ missing.
 | `stream-info.json`, `aclk.json` | Streaming and cloud-connection diagnostics |
 | `alerts-active.json`, `alerts-all.json` | Current alert state - a snapshot, never a history |
 | `functions.json` | Which plugins expose what |
-| `dyncfg-tree.json` | **The authoritative collector job state**: every go.d and scripts.d job with its status (`accepted`, `running`, `failed`, `disabled`, `orphan`, `incomplete`, `none`), plus service discovery, vnodes, secret stores and alert prototypes. Added by the collector change that removed the dead on-disk job-state file, so bundles produced before it do not carry this path |
+| `dyncfg-tree.json` | **The authoritative collector job state**: every go.d and scripts.d job with its status (`accepted`, `running`, `failed`, `disabled`, `orphan`, `incomplete`, `standby`, `none`; `standby` means enabled but collected by another Agent, not a fault), plus service discovery, vnodes, secret stores and alert prototypes. Added by the collector change that removed the dead on-disk job-state file, so bundles produced before it do not carry this path. Read the manifest origin: `netdatacli dyncfg-tree` (`netdatacli.exe dyncfg-tree` on Windows; the local command pipe, answered as a member of the agent's Space) is preferred; `/api/v3/config?action=tree` is the fallback for older agents, or for a bundle run without access to the command pipe (not as root, the `netdata` user or a member of the `netdata` group; on Windows, not from an elevated Administrator shell). The CLI capture does not need the API, so this file can sit next to `AGENT-WAS-DOWN.txt`; when both sources fail with the API down, only that marker explains the absence. Agents that require a signed-in Space member to list the tree refuse that fallback, and older bundle scripts only had the API, so the file can hold the failure marker - not evidence that no jobs exist |
 | `ml-info.json` | Machine-learning status only; model state is never collected |
 | `self-cpu.csv`, `self-memory.csv`, `self-api-clients.csv` | The agent's own bounded resource windows |
 | `buildinfo.txt`, `buildinfo.json` | Required by the bug template; **works with the daemon down**, because it runs the binary |

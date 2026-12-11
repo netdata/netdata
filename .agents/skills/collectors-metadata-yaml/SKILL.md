@@ -46,8 +46,8 @@ Facts every rule below relies on (`integrations/templates/overview/collector.md`
   headings as-is.
 - Field text is Markdown rendered by Docusaurus on Learn. Paragraphs, lists, tables, inline code, fenced code, links,
   and `:::` admonitions (`note`, `tip`, `caution`) pass through the generator untouched.
-- Some empty fields are not empty on the page. `auto_detection`, `limits`, and `performance_impact` render a template
-  placeholder sentence that asserts something about the collector (see `overview.md`). An empty field is a claim.
+- Empty `auto_detection` and `performance_impact` fields render placeholder claims (see `overview.md`). Collector
+  pages omit the Limits section when its description is empty; this does not assert that collection is unlimited.
 - The first sentence of `metrics_description` supplies the catalog row. Page meta descriptions have separate
   override-first resolution and length rules in `integrations-lifecycle/description-authoring.md`.
 - Generated pages under `integrations/` and the `README.md` symlink are outputs. Fix the source; never edit them.
@@ -85,7 +85,7 @@ Facts every rule below relies on (`integrations/templates/overview/collector.md`
 | Setup | `prerequisites`, `configuration.file`, `configuration.options` (rows, `detailed_description`, groups), `configuration.examples` | `setup.md` |
 | Troubleshooting | `troubleshooting.errors` (the known-errors catalog), legacy `troubleshooting.problems` | `troubleshooting.md` |
 | Metrics | `metrics.scopes`, labels, metric `description` and `unit`, `dynamic_context_prefixes`, `availability` | `metrics.md` |
-| Alerts, meta, Functions | `alerts`, `meta.monitored_instance`, categories, keywords, icon, `related_resources`, `info_provided_to_referring_integrations`, `functions` (the Live Data section) | `alerts-and-meta.md` |
+| Alerts, meta, Functions | `alerts`, `excluded_alerts`, `meta.monitored_instance`, categories, keywords, icon, `related_resources`, `info_provided_to_referring_integrations`, `functions` (the Live Data section) | `alerts-and-meta.md` |
 
 ## Depth Boundary
 
@@ -125,6 +125,15 @@ Field text travels through the generator into MDX. Check these common rendering 
 - Balance backticks. Use ASCII quotes in executable examples; prose typography is not a universal MDX error.
 - Tables need a header separator row and the same number of cells on every row; an admonition needs its closing
   `:::` on its own line.
+- A collapsible block is raw HTML: `<details>` (or `<details open>`) and `<summary>TEXT</summary>` each start a line,
+  together or on consecutive lines, the summary ending its line, and `</details>` alone on a later line indented like
+  its `<details>`; blank lines around the content as in Markdown. TEXT is plain text: no HTML, code spans, bold, links
+  or entities (the dashboard shows it verbatim, in bold). The generator turns the block into the dashboard's
+  collapsible and keeps HTML on Learn; any other shape fails `gen_integrations.py`. Fold only detail a reader can skip,
+  such as an audit table, and keep the field readable without it.
+- Any other HTML tag shows as literal text in the dashboard: write Markdown (a code span, not `<code>`). The `<br/>`
+  line breaks of a Function's `performance`, `security` and `availability` table cells stay hidden only because the
+  dashboard does not render Functions (`integrations-lifecycle/in-app-contract.md`).
 - `test_collector_metadata` checks selected prose keys for common Markdown patterns and missing service-discovery
   claims, with explicit exceptions. It does not compile MDX or verify editorial quality and factual truth. Learn-side
   parsing and ingest rules belong to `.agents/skills/docs-learn-site-structure/mdx-rules.md`.
@@ -142,8 +151,9 @@ complete the validation and preview before committing:
    reader stopping after its first paragraph.
 3. No field is over-scoped: no headings, at most two or three bold captions, at most one admonition, no glossary
    before the reader knows what the collector does. Apply the explicit cost carve-out in `overview.md` when relevant.
-4. Empty `auto_detection`, `limits`, or `performance_impact` only where the placeholder sentence is true. A collector
-   covered by a service-discovery rule, or with a cardinality cap or a metered API, fills them.
+4. Empty `auto_detection` or `performance_impact` only where the placeholder sentence is true. Document actionable
+   operator limits explicitly even though an empty limits field renders nothing. A collector covered by a
+   service-discovery rule, or with a cardinality cap or a metered API, fills the corresponding field.
 5. No irrelevant implementation mechanics; unfamiliar operator terms defined at first use; no developer links
    (`ARCHITECTURE.md`, source code). The test is per sentence, not per field: ask what the operator does differently
    for having read it. "Nothing" means it belongs to another field, to `ARCHITECTURE.md`, or nowhere — see the worked
@@ -152,7 +162,8 @@ complete the validation and preview before committing:
 6. Statements verified against the code, not against the previous prose: permissions, defaults, what is created or
    deleted, limits, addresses probed.
 7. Markdown safety items above; for authorized changes run
-   `python3 -m unittest integrations.tests.test_collector_metadata` (selected mechanical checks) and the pipeline
-   validation in `integrations-lifecycle/description-authoring.md`
+   `python3 -m unittest integrations.tests.test_collector_metadata integrations.tests.test_health_alerts` (selected
+   mechanical checks; the second fails when a stock alert loses its owner or a listed or excluded alert name is
+   invalid) and the pipeline validation in `integrations-lifecycle/description-authoring.md`
    (`gen_docs_integrations.py --check`, `test_descriptions`).
 8. Generated hunks under `integrations/` are not part of the commit; the post-merge regeneration owns them.

@@ -115,29 +115,48 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
                                CRATES ${_WORKSPACE_CRATES})
     endif()
 
+    # Cargo links the Rust executables through the bare compiler driver, so CMAKE_EXE_LINKER_FLAGS never reach those
+    # links. When the build asks for the Cortex-A53 erratum workarounds (static aarch64), have the linker apply them to
+    # the Rust code too: 843419 and 835769 can both be fixed at link time, and rustc has no -mfix-cortex-a53-* flags.
+    # 8-byte function alignment stops ld.bfd's 843419 fix stubs from shifting code it has already scanned.
+    set(_nd_rust_link_flags "")
+    if(CMAKE_EXE_LINKER_FLAGS MATCHES "--fix-cortex-a53-843419")
+        list(APPEND _nd_rust_link_flags "-Clink-arg=-Wl,--fix-cortex-a53-835769" "-Clink-arg=-Wl,--fix-cortex-a53-843419")
+        list(APPEND _nd_rust_link_flags "-Cllvm-args=-align-all-functions=3")
+    endif()
+
+    # Cargo release-profile overrides, applied to every Rust plugin below. The
+    # workspace release profile (src/crates/Cargo.toml) uses fat LTO with one
+    # codegen unit.
+    set(_nd_rust_release_env "")
+    if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      # On 32-bit targets that profile makes rustc-LLVM exhaust the ~3 GB process
+      # address space during codegen ("rustc-LLVM ERROR: out of memory"), so the
+      # whole dependency graph is built without LTO and debuginfo.
+      set(_nd_rust_release_env
+              "CARGO_PROFILE_RELEASE_DEBUG=0"
+              "CARGO_PROFILE_RELEASE_LTO=off"
+              "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8")
+    elseif(NOT USE_LTO AND NETDATA_PACKAGE_KIND STREQUAL "bundle")
+      # A build that asked for no LTO builds otel-plugin and netflow-plugin
+      # without it too: fat LTO is a several-minute single-core step on every
+      # clean build and Rust rebuild. src/crates/jf keeps its own profile.
+      # Native packages keep the workspace profile even with USE_LTO off
+      # (openSUSE RPMs disable C/C++ LTO only).
+      set(_nd_rust_release_env
+              "CARGO_PROFILE_RELEASE_LTO=off"
+              "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16")
+    endif()
+
     if(ENABLE_PLUGIN_OTEL)
       if(STATIC_BUILD)
-        corrosion_add_target_rustflags(otel-plugin --cfg=tracing_unstable "-C" "target-feature=+crt-static")
+        corrosion_add_target_rustflags(otel-plugin --cfg=tracing_unstable "-C" "target-feature=+crt-static" ${_nd_rust_link_flags})
       else()
-        corrosion_add_target_rustflags(otel-plugin --cfg=tracing_unstable)
+        corrosion_add_target_rustflags(otel-plugin --cfg=tracing_unstable ${_nd_rust_link_flags})
       endif()
 
-      # The workspace release profile propagates fat LTO, single-codegen-unit,
-      # and debuginfo settings through the whole dependency graph. On 32-bit
-      # targets that makes rustc-LLVM exhaust the ~3 GB process address space
-      # during codegen ("rustc-LLVM ERROR: out of memory"). Override Cargo's
-      # release profile so the otel-plugin build stays within budget.
-      if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        # The `io-uring` crate (a transitive dependency) provides no prebuilt
-        # bindings for 32-bit arches. The dependency is compile-time only -
-        # foyer's io-uring engine is never used - so its arch check is safe
-        # to skip.
-        corrosion_add_target_rustflags(otel-plugin --cfg=io_uring_skip_arch_check)
-        corrosion_set_env_vars(
-                otel-plugin
-                "CARGO_PROFILE_RELEASE_DEBUG=0"
-                "CARGO_PROFILE_RELEASE_LTO=off"
-                "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8")
+      if(_nd_rust_release_env)
+        corrosion_set_env_vars(otel-plugin ${_nd_rust_release_env})
       endif()
     endif()
 
@@ -146,24 +165,14 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
       set(NETFLOW_PLUGIN_ENV_VARS
               "NETDATA_BUILD_CACHE_DIR=${CACHE_DIR}"
               "NETDATA_BUILD_LIB_DIR=${VARLIB_DIR}"
-              "NETDATA_BUILD_STOCK_DATA_DIR=${STOCK_DATA_DIR}")
-
-      # The io-uring situation from the otel-plugin block above applies here
-      # too: compile-time-only dependency, no prebuilt 32-bit bindings.
-      if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        list(APPEND NETFLOW_PLUGIN_RUSTFLAGS --cfg=io_uring_skip_arch_check)
-        # The workspace release profile still propagates fat LTO, single-codegen-unit,
-        # and debuginfo settings through Rust dependencies on 32-bit builds. Override
-        # Cargo's release profile too so the entire dependency graph stays linkable.
-        list(APPEND NETFLOW_PLUGIN_ENV_VARS
-                "CARGO_PROFILE_RELEASE_DEBUG=0"
-                "CARGO_PROFILE_RELEASE_LTO=off"
-                "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8")
-      endif()
+              "NETDATA_BUILD_STOCK_DATA_DIR=${STOCK_DATA_DIR}"
+              ${_nd_rust_release_env})
 
       if(STATIC_BUILD)
         list(APPEND NETFLOW_PLUGIN_RUSTFLAGS "-C" "target-feature=+crt-static")
       endif()
+
+      list(APPEND NETFLOW_PLUGIN_RUSTFLAGS ${_nd_rust_link_flags})
 
       if(NETFLOW_PLUGIN_RUSTFLAGS)
         corrosion_add_target_rustflags(netflow-plugin ${NETFLOW_PLUGIN_RUSTFLAGS})
@@ -171,4 +180,7 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
 
       corrosion_set_env_vars(netflow-plugin ${NETFLOW_PLUGIN_ENV_VARS})
     endif()
+
+    unset(_nd_rust_release_env)
+    unset(_nd_rust_link_flags)
 endif()

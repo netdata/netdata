@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	secretresolver "github.com/netdata/netdata/go/plugins/plugin/agent/secrets/resolver"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 )
 
 var (
@@ -26,9 +29,40 @@ type autoDetectionFailure struct {
 	cause              error
 	retry              bool
 	retryAfter         int
+	notBefore          time.Time
 	class              collectorapi.LifecycleErrorClass // collector classification of the failure
 	runtime            bool                             // Run startup failed after the incumbent was stopped
+	afterReady         bool                             // readiness occurred even if Running was not yet published
 	jobConfigLifecycle collectorapi.JobConfigLifecycleSnapshot
+	// built records the sharing of the constructed job that failed, so the
+	// failure still resolves its ownership claim.
+	built  bool
+	shared bool
+	unit   ownershipunit.Unit
+	node   *nodeHolding
+}
+
+// resolveOwnership records the sharing of the constructed job that failed.
+func (f *autoDetectionFailure) resolveOwnership(job ConstructedJob) {
+	f.unit, f.shared = job.OwnershipUnit()
+	f.node = job.nodeHolding
+	f.built = true
+}
+
+// ownership is what the failed build resolved about sharing and its node. It
+// never passed the node rule: its node only lets the claim keep the node it
+// already holds when the two are the same.
+func (f *autoDetectionFailure) ownership(config confgroup.Config) ownershipResolution {
+	if !f.built {
+		return ownershipResolution{}
+	}
+	return ownershipResolution{
+		known:  true,
+		shared: f.shared,
+		unit:   f.unit,
+		config: config,
+		node:   f.node,
+	}
 }
 
 // keepsFailedStockListed reports whether a failed plain stock job stays listed
@@ -127,6 +161,18 @@ type ConstructedJob struct {
 	jobConfigIdentity  collectorapi.JobConfigIdentity
 	jobConfigLifecycle collectorapi.JobConfigLifecycle
 	jobConfigSnapshot  collectorapi.JobConfigLifecycleSnapshot
+	ownershipUnit      *ownershipunit.Unit // set only for a job shared for high availability
+	nodeHolding        *nodeHolding        // the node the job writes, for the node rule; nil when none
+}
+
+// OwnershipUnit returns the ownership unit of a job shared for high
+// availability. It is fixed when the job is constructed from its
+// configuration; ok is false for a job that is not shared.
+func (c ConstructedJob) OwnershipUnit() (ownershipunit.Unit, bool) {
+	if c.ownershipUnit == nil {
+		return ownershipunit.Unit{}, false
+	}
+	return *c.ownershipUnit, true
 }
 
 // constructedJobAttachment reports whether process ownership transferred even
@@ -141,13 +187,14 @@ type PreparedJob struct {
 }
 
 type preparedJobState struct {
-	mu          sync.Mutex                // guards consumed
-	consumed    bool                      // the prepared job has been taken (accept/dispose/reject)
-	id          string                    // job full name
-	generation  uint64                    // job generation this candidate targets
-	constructed ConstructedJob            // the assembled but not-yet-started job
-	permit      lifecycle.LongLivedPermit // long-lived permit held until accepted or disposed
-	owner       *stagedJobOwner           // process owner for staged candidates
+	continuation candidateWorkToken
+	mu           sync.Mutex                // guards consumed
+	consumed     bool                      // the prepared job has been taken (accept/dispose/reject)
+	id           string                    // job full name
+	generation   uint64                    // job generation this candidate targets
+	constructed  ConstructedJob            // the assembled but not-yet-started job
+	permit       lifecycle.LongLivedPermit // long-lived permit held until accepted or disposed
+	owner        *stagedJobOwner           // process owner for staged candidates
 }
 
 func prepareCandidateJob(
@@ -294,6 +341,7 @@ func (pj PreparedJob) Accept(ctx context.Context, generation uint64) (*JobGenera
 	}
 	state.constructed = accepted
 	return &JobGeneration{
+		continuation: state.continuation,
 		ID:           state.id,
 		Generation:   state.generation,
 		resources:    state.constructed,
@@ -388,6 +436,7 @@ func autoDetectionFailureFor(constructed ConstructedJob, err error) *autoDetecti
 	failure := &autoDetectionFailure{
 		diagnosticFailure: jobConfigFailure(err, "autodetection"),
 		cause:             err,
+		notBefore:         collectorapi.RetryNotBefore(err),
 	}
 	if constructed.retryAutoDetection != nil {
 		failure.retry = constructed.retryAutoDetection()
@@ -403,6 +452,7 @@ func autoDetectionFailureFor(constructed ConstructedJob, err error) *autoDetecti
 }
 
 type JobGeneration struct {
+	continuation   candidateWorkToken
 	opMu           sync.Mutex                // serializes bounded initiation, publication and retirement
 	resources      ConstructedJob            // the constructed job this generation owns
 	permit         lifecycle.LongLivedPermit // long-lived permit backing the generation
@@ -565,7 +615,9 @@ func (jg *JobGeneration) StartupResult() error {
 		if failure.AfterReady() {
 			stage = "runtime"
 		}
-		return &runtimeStartupFailure{failure: runtimeFailureFor(jg.resources, failure, stage)}
+		return &runtimeStartupFailure{
+			failure: runtimeFailureFor(jg.resources, failure, stage),
+		}
 	}
 	if err := run.StartupErr(); err != nil {
 		return err
@@ -574,7 +626,9 @@ func (jg *JobGeneration) StartupResult() error {
 		// Complete clears Running under the settlement lock before recording
 		// its failure. Re-read through that lock before interpreting the cut.
 		if failure := run.Failure(); failure != nil {
-			return &runtimeStartupFailure{failure: runtimeFailureFor(jg.resources, failure, "runtime")}
+			return &runtimeStartupFailure{
+				failure: runtimeFailureFor(jg.resources, failure, "runtime"),
+			}
 		}
 		if cause := context.Cause(run.Context()); cause != nil {
 			return cause

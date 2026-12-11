@@ -1,0 +1,15 @@
+version: v1
+context_namespace: system
+groups:
+  - family: synchronization (eBPF)
+    metrics: [sync_calls]
+    charts:
+      - title: Synchronization syscall rate
+        context: sync_calls
+        units: calls/s
+        priority: 21300
+        instances:
+          by_labels: [syscall]
+        dimensions:
+          - selector: sync_calls
+            name: calls

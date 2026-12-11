@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,14 +23,12 @@ import (
 type runtimeComponentState struct {
 	spec        componentSpec
 	engine      *chartengine.Engine
-	prev        time.Time
-	knownCharts map[string]chartengine.ChartMeta
+	knownCharts chartemit.EmittedCharts
 }
 
 type runtimePreparedEmission struct {
 	attempt         chartengine.PlanAttempt
-	nextPrev        time.Time
-	nextKnownCharts map[string]chartengine.ChartMeta
+	nextKnownCharts chartemit.EmittedCharts
 }
 
 type runtimeTickCommitStep struct {
@@ -173,7 +170,7 @@ func (j *runtimeMetricsJob) runOnce(clock int) {
 
 	specs := j.registry.snapshot()
 	seen := make(map[string]struct{}, len(specs))
-	now := time.Now()
+	sample := netdataapi.NewSampleTime(time.Now())
 	var commit runtimeTickCommit
 
 	for _, spec := range specs {
@@ -183,7 +180,7 @@ func (j *runtimeMetricsJob) runOnce(clock int) {
 			continue
 		}
 
-		step, buf, ok := j.prepareComponentStep(spec, now)
+		step, buf, ok := j.prepareComponentStep(spec, sample)
 		if !ok {
 			continue
 		}
@@ -255,7 +252,7 @@ func (j *runtimeMetricsJob) finalizeComponent(name string) {
 	if spec == nil {
 		return
 	}
-	step, buf, ok := j.prepareComponentStep(*spec, time.Now())
+	step, buf, ok := j.prepareComponentStep(*spec, netdataapi.NewSampleTime(time.Now()))
 	if !ok {
 		return
 	}
@@ -301,24 +298,25 @@ func (j *runtimeMetricsJob) newComponentState(spec componentSpec) (*runtimeCompo
 	}
 
 	state := &runtimeComponentState{
-		spec:        spec,
-		engine:      engine,
-		knownCharts: make(map[string]chartengine.ChartMeta),
+		spec:   spec,
+		engine: engine,
 	}
 	return state, nil
 }
 
-func (j *runtimeMetricsJob) prepareComponentStep(spec componentSpec, now time.Time) (runtimeTickCommitStep, *bytes.Buffer, bool) {
+func (j *runtimeMetricsJob) prepareComponentStep(
+	spec componentSpec,
+	sample netdataapi.SampleTime,
+) (runtimeTickCommitStep, *bytes.Buffer, bool) {
 	current := j.components[spec.Name]
 	if current != nil && current.spec.Generation == spec.Generation {
-		emission, buf, ok := j.prepareEmissionToBuffer(current, now)
+		emission, buf, ok := j.prepareEmissionToBuffer(current, sample)
 		if !ok {
 			return runtimeTickCommitStep{}, nil, false
 		}
 		return runtimeTickCommitStep{
 			attempt: emission.attempt,
 			finalize: func() {
-				current.prev = emission.nextPrev
 				current.knownCharts = emission.nextKnownCharts
 			},
 		}, buf, true
@@ -336,14 +334,13 @@ func (j *runtimeMetricsJob) prepareComponentStep(spec componentSpec, now time.Ti
 		j.Warningf("runtime metrics component %q obsolete emit failed: %v", spec.Name, err)
 		return runtimeTickCommitStep{}, nil, false
 	}
-	emission, ok := j.prepareEmission(api, next, now)
+	emission, ok := j.prepareEmission(api, next, sample)
 	if !ok {
 		return runtimeTickCommitStep{}, nil, false
 	}
 	return runtimeTickCommitStep{
 		attempt: emission.attempt,
 		finalize: func() {
-			next.prev = emission.nextPrev
 			next.knownCharts = emission.nextKnownCharts
 			j.components[spec.Name] = next
 		},
@@ -368,17 +365,24 @@ func (j *runtimeMetricsJob) prepareRemovalStep(name string, state *runtimeCompon
 	}, &buf, true
 }
 
-func (j *runtimeMetricsJob) prepareEmissionToBuffer(state *runtimeComponentState, now time.Time) (runtimePreparedEmission, *bytes.Buffer, bool) {
+func (j *runtimeMetricsJob) prepareEmissionToBuffer(
+	state *runtimeComponentState,
+	sample netdataapi.SampleTime,
+) (runtimePreparedEmission, *bytes.Buffer, bool) {
 	var buf bytes.Buffer
 	api := netdataapi.New(&buf)
-	emission, ok := j.prepareEmission(api, state, now)
+	emission, ok := j.prepareEmission(api, state, sample)
 	if !ok {
 		return runtimePreparedEmission{}, nil, false
 	}
 	return emission, &buf, true
 }
 
-func (j *runtimeMetricsJob) prepareEmission(api *netdataapi.API, state *runtimeComponentState, now time.Time) (runtimePreparedEmission, bool) {
+func (j *runtimeMetricsJob) prepareEmission(
+	api *netdataapi.API,
+	state *runtimeComponentState,
+	sample netdataapi.SampleTime,
+) (runtimePreparedEmission, bool) {
 	if state == nil {
 		return runtimePreparedEmission{}, false
 	}
@@ -392,17 +396,19 @@ func (j *runtimeMetricsJob) prepareEmission(api *netdataapi.API, state *runtimeC
 
 	plan := attempt.Plan()
 	env := cloneEmitEnv(state.spec.EmitEnv)
-	env.MSSinceLast = calcRuntimeSinceLast(now, state.prev)
+	env.CollectedAt = sample
 	if err := chartemit.ApplyPlan(api, plan, env); err != nil {
 		attempt.Abort()
 		j.Warningf("runtime metrics component %q apply plan failed: %v", state.spec.Name, err)
 		return runtimePreparedEmission{}, false
 	}
 
+	// The attempt may still be aborted, so record into a copy the commit installs.
+	nextKnownCharts := maps.Clone(state.knownCharts)
+	nextKnownCharts.Record(plan)
 	return runtimePreparedEmission{
 		attempt:         attempt,
-		nextPrev:        now,
-		nextKnownCharts: applyEffectiveChartSet(state.knownCharts, plan),
+		nextKnownCharts: nextKnownCharts,
 	}, true
 }
 
@@ -411,63 +417,5 @@ func (j *runtimeMetricsJob) emitComponentObsolete(api *netdataapi.API, state *ru
 		return nil
 	}
 
-	chartIDs := make([]string, 0, len(state.knownCharts))
-	for chartID := range state.knownCharts {
-		chartIDs = append(chartIDs, chartID)
-	}
-	sort.Strings(chartIDs)
-
-	actions := make([]chartengine.EngineAction, 0, len(chartIDs))
-	for _, chartID := range chartIDs {
-		meta := state.knownCharts[chartID]
-		actions = append(actions, chartengine.RemoveChartAction{
-			ChartID: chartID,
-			Meta:    meta,
-		})
-	}
-
-	env := cloneEmitEnv(state.spec.EmitEnv)
-	env.MSSinceLast = 0
-	return chartemit.ApplyPlan(api, chartengine.Plan{Actions: actions}, env)
-}
-
-func applyEffectiveChartSet(known map[string]chartengine.ChartMeta, plan chartengine.Plan) map[string]chartengine.ChartMeta {
-	out := maps.Clone(known)
-	if out == nil {
-		out = make(map[string]chartengine.ChartMeta)
-	}
-
-	createCharts := make(map[string]chartengine.ChartMeta)
-	dimensionOnlyCharts := make(map[string]chartengine.ChartMeta)
-	for _, action := range plan.Actions {
-		switch v := action.(type) {
-		case chartengine.CreateChartAction:
-			createCharts[v.ChartID] = v.Meta
-		case chartengine.CreateDimensionAction:
-			if _, ok := createCharts[v.ChartID]; ok {
-				continue
-			}
-			if _, ok := dimensionOnlyCharts[v.ChartID]; !ok {
-				dimensionOnlyCharts[v.ChartID] = v.ChartMeta
-			}
-		case chartengine.RemoveChartAction:
-			delete(out, v.ChartID)
-		}
-	}
-	maps.Copy(out, createCharts)
-	for chartID, meta := range dimensionOnlyCharts {
-		if _, ok := out[chartID]; ok {
-			continue
-		}
-		out[chartID] = meta
-	}
-	return out
-}
-
-func calcRuntimeSinceLast(cur, prev time.Time) int {
-	if prev.IsZero() {
-		return 0
-	}
-	// Keep parity with module.Job calcSinceLastRun() units.
-	return int((cur.UnixNano() - prev.UnixNano()) / 1000)
+	return chartemit.ApplyPlan(api, state.knownCharts.ObsoletePlan(), cloneEmitEnv(state.spec.EmitEnv))
 }

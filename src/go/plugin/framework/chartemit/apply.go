@@ -13,6 +13,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/internal/chartbatch"
 )
 
 // ErrTypeIDBudgetExceeded identifies an emitted type/chart ID that cannot fit
@@ -27,11 +28,13 @@ const (
 	maxTypeIDLen            = 1200
 )
 
+type bufferedUpdate = chartbatch.Update[UpdateChartAction, chartengine.ActionKind]
+
 type normalizedActions struct {
 	createCharts     map[string]CreateChartAction
 	createDimsByID   map[string][]CreateDimensionAction
 	updateLabels     []UpdateChartLabelsAction
-	updateCharts     []UpdateChartAction
+	hasUpdates       bool
 	removeDimensions []RemoveDimensionAction
 	removeCharts     []RemoveChartAction
 }
@@ -49,6 +52,9 @@ type dimensionEmission struct {
 type definitionVisitor interface {
 	visitChart(chartID string, meta chartengine.ChartMeta, labels map[string]string, emitLabels, obsolete bool)
 	visitDimension(chartID string, dim dimensionEmission)
+	// visitVariablePresets follows a created chart's dimensions; it defines the
+	// chart variables as unknown (nan) while CHART still scopes the commands.
+	visitVariablePresets(chartID string, names []string)
 }
 
 type emissionDefinitionVisitor struct {
@@ -74,6 +80,12 @@ func (v emissionDefinitionVisitor) visitDimension(_ string, dim dimensionEmissio
 	emitDimension(v.api, dim)
 }
 
+func (v emissionDefinitionVisitor) visitVariablePresets(_ string, names []string) {
+	for _, name := range names {
+		v.api.VARIABLE(name, math.NaN())
+	}
+}
+
 // ApplyPlan emits chartengine actions to the Netdata wire API.
 func ApplyPlan(api *netdataapi.API, plan Plan, env EmitEnv) error {
 	if api == nil {
@@ -85,9 +97,12 @@ func ApplyPlan(api *netdataapi.API, plan Plan, env EmitEnv) error {
 	if env.UpdateEvery <= 0 {
 		env.UpdateEvery = 1
 	}
-	normalized := normalizeActions(plan.Actions)
-	if err := validateTypeIDBudget(env.TypeID, normalized); err != nil {
+	if err := validateTypeIDBudget(env.TypeID, plan.Actions); err != nil {
 		return err
+	}
+	normalized := normalizeActions(plan.Actions)
+	if normalized.hasUpdates && env.CollectedAt.IsZero() {
+		return fmt.Errorf("chartemit: emit env collection time is required for chart updates")
 	}
 	if !hasEmissions(normalized) {
 		return nil
@@ -101,7 +116,9 @@ func ApplyPlan(api *netdataapi.API, plan Plan, env EmitEnv) error {
 	}
 	visitCreatePhase(visitor, normalized)
 	visitLabelUpdatePhase(visitor, normalized.updateLabels)
-	emitUpdatePhase(api, env, normalized.updateCharts)
+	if normalized.hasUpdates {
+		emitUpdatePhase(api, env, plan.Actions)
+	}
 	visitRemovePhase(visitor, normalized)
 	return nil
 }
@@ -117,7 +134,7 @@ func hasEmissions(actions normalizedActions) bool {
 	return len(actions.createCharts) > 0 ||
 		len(actions.createDimsByID) > 0 ||
 		len(actions.updateLabels) > 0 ||
-		len(actions.updateCharts) > 0 ||
+		actions.hasUpdates ||
 		len(actions.removeDimensions) > 0 ||
 		len(actions.removeCharts) > 0
 }
@@ -140,37 +157,47 @@ func emitHostSelection(api *netdataapi.API, env EmitEnv) error {
 	return nil
 }
 
-func validateTypeIDBudget(typeID string, actions normalizedActions) error {
+// validateTypeIDBudget rejects a plan whose emitted type.id would exceed the wire
+// limit. When several charts exceed it, the error names the chart of the first such
+// action in plan order.
+func validateTypeIDBudget(typeID string, actions []EngineAction) error {
 	typeID = sanitizeWireID(typeID)
 	if typeID == "" {
 		return fmt.Errorf("chartemit: emit env type_id is required")
 	}
-	seen := make(map[string]struct{})
-	for chartID := range actions.createCharts {
-		seen[chartID] = struct{}{}
-	}
-	for chartID := range actions.createDimsByID {
-		seen[chartID] = struct{}{}
-	}
-	for _, update := range actions.updateLabels {
-		seen[update.ChartID] = struct{}{}
-	}
-	for _, update := range actions.updateCharts {
-		seen[update.ChartID] = struct{}{}
-	}
-	for _, removeDim := range actions.removeDimensions {
-		seen[removeDim.ChartID] = struct{}{}
-	}
-	for _, removeChart := range actions.removeCharts {
-		seen[removeChart.ChartID] = struct{}{}
-	}
-	for chartID := range seen {
-		id := sanitizeWireID(chartID)
-		if len(typeID)+1+len(id) > maxTypeIDLen {
+	budget := maxTypeIDLen - len(typeID) - 1
+	for _, action := range actions {
+		chartID, ok := emittedChartID(action)
+		// Sanitizing never lengthens an ID, so an ID within the budget raw needs no sanitizing.
+		if !ok || len(chartID) <= budget {
+			continue
+		}
+		if id := sanitizeWireID(chartID); len(id) > budget {
 			return fmt.Errorf("%w (%d): %s.%s", ErrTypeIDBudgetExceeded, maxTypeIDLen, typeID, id)
 		}
 	}
 	return nil
+}
+
+// emittedChartID returns the chart ID of an action normalizeActions keeps.
+func emittedChartID(action EngineAction) (string, bool) {
+	switch v := action.(type) {
+	case CreateChartAction:
+		return v.ChartID, true
+	case CreateDimensionAction:
+		return v.ChartID, true
+	case UpdateChartLabelsAction:
+		return v.ChartID, true
+	case UpdateChartAction:
+		return v.ChartID, true
+	case *bufferedUpdate:
+		return v.Action.ChartID, true
+	case RemoveDimensionAction:
+		return v.ChartID, true
+	case RemoveChartAction:
+		return v.ChartID, true
+	}
+	return "", false
 }
 
 func normalizeActions(actions []EngineAction) normalizedActions {
@@ -189,8 +216,9 @@ func normalizeActions(actions []EngineAction) normalizedActions {
 			out.createDimsByID[v.ChartID] = append(out.createDimsByID[v.ChartID], v)
 		case UpdateChartLabelsAction:
 			out.updateLabels = append(out.updateLabels, v)
-		case UpdateChartAction:
-			out.updateCharts = append(out.updateCharts, v)
+		case UpdateChartAction, *bufferedUpdate:
+			// Updates are emitted in plan order, directly from the original action list.
+			out.hasUpdates = true
 		case RemoveDimensionAction:
 			out.removeDimensions = append(out.removeDimensions, v)
 		case RemoveChartAction:
@@ -219,6 +247,9 @@ func visitCreatePhase[V definitionVisitor](visitor V, actions normalizedActions)
 				Multiplier: dim.Multiplier,
 				Divisor:    dim.Divisor,
 			})
+		}
+		if len(createChart.Variables) > 0 {
+			visitor.visitVariablePresets(chartID, createChart.Variables)
 		}
 		// Mark dimensions as emitted alongside explicit chart-create path.
 		delete(actions.createDimsByID, chartID)
@@ -262,9 +293,18 @@ func visitLabelUpdatePhase[V definitionVisitor](visitor V, updates []UpdateChart
 	}
 }
 
-func emitUpdatePhase(api *netdataapi.API, env EmitEnv, updates []UpdateChartAction) {
-	for _, update := range updates {
-		api.BEGIN(sanitizeWireID(env.TypeID), sanitizeWireID(update.ChartID), env.MSSinceLast)
+func emitUpdatePhase(api *netdataapi.API, env EmitEnv, actions []EngineAction) {
+	for _, action := range actions {
+		var update UpdateChartAction
+		switch a := action.(type) {
+		case UpdateChartAction:
+			update = a
+		case *bufferedUpdate:
+			update = a.Action
+		default:
+			continue
+		}
+		api.BEGIN(sanitizeWireID(env.TypeID), sanitizeWireID(update.ChartID))
 		for _, dim := range update.Values {
 			if dim.IsEmpty {
 				api.SETEMPTY(sanitizeWireID(dim.Name))
@@ -282,7 +322,11 @@ func emitUpdatePhase(api *netdataapi.API, env EmitEnv, updates []UpdateChartActi
 			}
 			api.SET(sanitizeWireID(dim.Name), dim.Int64)
 		}
-		api.END()
+		// Variable names are validated by the chart template; a non-finite value is sent as nan.
+		for _, variable := range update.Variables {
+			api.VARIABLE(variable.Name, variable.Value)
+		}
+		api.ENDTimed(env.CollectedAt)
 	}
 }
 

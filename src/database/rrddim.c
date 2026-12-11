@@ -40,13 +40,25 @@ static void *rrddim_alloc_db(size_t entries) {
     return callocz(entries, sizeof(storage_number));
 }
 
+// The update every to open the collect handle of a tier with. A tier whose update every does not fit
+// (rrdset_tier_update_every_s() == 0) stores nothing for the chart (store_metric_at_tier()), but it still gets a
+// handle, with the update every of a chart collected every second, so the handle never has a step of 0.
+static uint32_t rrddim_tier_handle_update_every_s(RRDSET *st, size_t tier) {
+    uint32_t tier_update_every = rrdset_tier_update_every_s(st, tier);
+    return tier_update_every ? tier_update_every : st->rrdhost->db[tier].tier_grouping;
+}
+
 static void rrddim_reinitialize_collection(RRDDIM *rd) {
     RRDSET *st = rd->rrdset;
 
     for(size_t tier = 0; tier < nd_profile.storage_tiers; tier++) {
+        // published under the same lock that finalizes it (rrddim_free), so a reader holding the tier
+        // spinlock (storage_engine_store_page_time_to_close_s() callers) sees either NULL or a live handle
+        spinlock_lock(&rd->tiers[tier].spinlock);
         if (!rd->tiers[tier].sch)
             rd->tiers[tier].sch =
-                storage_metric_store_init(rd->tiers[tier].seb, rd->tiers[tier].smh, st->rrdhost->db[tier].tier_grouping * st->update_every, rd->rrdset->smg[tier]);
+                storage_metric_store_init(rd->tiers[tier].seb, rd->tiers[tier].smh, rrddim_tier_handle_update_every_s(st, tier), rd->rrdset->smg[tier]);
+        spinlock_unlock(&rd->tiers[tier].spinlock);
     }
 }
 
@@ -132,7 +144,7 @@ static void rrddim_insert_callback(const DICTIONARY_ITEM *item __maybe_unused, v
         size_t initialized = 0;
         for (size_t tier = 0; tier < nd_profile.storage_tiers; tier++) {
             if (rd->tiers[tier].smh) {
-                uint32_t tier_update_every = st->rrdhost->db[tier].tier_grouping * st->update_every;
+                uint32_t tier_update_every = rrddim_tier_handle_update_every_s(st, tier);
 
                 rd->tiers[tier].last_completed_point_flush_modulo = rrddim_collection_modulo(st, tier_update_every);
 
@@ -211,7 +223,6 @@ static void rrddim_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, v
 
     ml_dimension_delete(rd);
 
-    netdata_log_debug(D_RRD_CALLS, "rrddim_free() %s.%s", rrdset_name(st), rrddim_name(rd));
 
     // finalize collection first (tears down tier collect handles); its return
     // means "the db still has retention for this dimension".
@@ -367,7 +378,6 @@ static inline const DICTIONARY_ITEM *rrddim_index_find_and_acquire(RRDSET *st, c
 // RRDDIM - find a dimension
 
 inline RRDDIM *rrddim_find(RRDSET *st, const char *id, bool include_obsolete) {
-    netdata_log_debug(D_RRD_CALLS, "rrddim_find() for chart %s, dimension %s", rrdset_name(st), id);
 
     const DICTIONARY_ITEM *rd_item = rrddim_index_find_and_acquire(st, id);
     RRDDIM *rd = dictionary_acquired_item_value(rd_item);
@@ -384,7 +394,6 @@ inline RRDDIM *rrddim_find(RRDSET *st, const char *id, bool include_obsolete) {
 }
 
 inline RRDDIM_ACQUIRED *rrddim_find_and_acquire(RRDSET *st, const char *id, bool include_obsolete) {
-    netdata_log_debug(D_RRD_CALLS, "rrddim_find_and_acquire() for chart %s, dimension %s", rrdset_name(st), id);
 
     RRDDIM_ACQUIRED *rda = (RRDDIM_ACQUIRED *)dictionary_get_and_acquire_item(st->rrddim_root_index, id);
     if(rda) {
@@ -422,7 +431,6 @@ inline int rrddim_reset_name(RRDSET *st __maybe_unused, RRDDIM *rd, const char *
     if(unlikely(!name || !*name || !strcmp(rrddim_name(rd), name)))
         return 0;
 
-    netdata_log_debug(D_RRD_CALLS, "rrddim_reset_name() from %s.%s to %s.%s", rrdset_name(st), rrddim_name(rd), rrdset_name(st), name);
 
     STRING *old = rd->name;
     rd->name = rrd_string_strdupz(name);
@@ -437,7 +445,6 @@ inline int rrddim_set_algorithm(RRDSET *st, RRDDIM *rd, RRD_ALGORITHM algorithm)
     if(unlikely(rd->algorithm == algorithm))
         return 0;
 
-    netdata_log_debug(D_RRD_CALLS, "Updating algorithm of dimension '%s/%s' from %s to %s", rrdset_id(st), rrddim_name(rd), rrd_algorithm_name(rd->algorithm), rrd_algorithm_name(algorithm));
     rd->algorithm = algorithm;
     rrddim_metadata_updated(rd);
     rrdset_flag_set(st, RRDSET_FLAG_HOMOGENEOUS_CHECK);
@@ -449,8 +456,6 @@ inline int rrddim_set_multiplier(RRDSET *st, RRDDIM *rd, int32_t multiplier) {
     if(unlikely(rd->multiplier == multiplier))
         return 0;
 
-    netdata_log_debug(D_RRD_CALLS, "Updating multiplier of dimension '%s/%s' from %d to %d",
-          rrdset_id(st), rrddim_name(rd), rd->multiplier, multiplier);
     rd->multiplier = multiplier;
     rrddim_metadata_updated(rd);
     rrdset_flag_set(st, RRDSET_FLAG_HOMOGENEOUS_CHECK);
@@ -464,8 +469,6 @@ inline int rrddim_set_divisor(RRDSET *st, RRDDIM *rd, int32_t divisor) {
     if(unlikely(rd->divisor == divisor))
         return 0;
 
-    netdata_log_debug(D_RRD_CALLS, "Updating divisor of dimension '%s/%s' from %d to %d",
-          rrdset_id(st), rrddim_name(rd), rd->divisor, divisor);
     rd->divisor = divisor;
     rrddim_metadata_updated(rd);
     rrdset_flag_set(st, RRDSET_FLAG_HOMOGENEOUS_CHECK);
@@ -538,6 +541,13 @@ RRDDIM *rrddim_add_custom(RRDSET *st
     RRD_DB_MODE memory_mode
                           ) {
 
+    // The dimension index refuses an insert without a name, so the loop below
+    // would report it as index destruction. Name the real fault instead, as
+    // rrdset_create_custom() does for a chart without an id.
+    if(unlikely(!id || !*id))
+        fatal("RRDDIM: cannot add a dimension without an id to chart '%s' on host '%s' (name '%s').",
+              rrdset_id(st), rrdhost_hostname(st->rrdhost), (name && *name) ? name : "<unset>");
+
     RRDDIM *rd = NULL;
     while(!rd) {
         const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(st->rrddim_root_index, id);
@@ -569,7 +579,7 @@ RRDDIM *rrddim_add_custom(RRDSET *st
         rd = dictionary_set_advanced(st->rrddim_root_index, tmp.id, -1, NULL, rrddim_size(), &tmp);
 
         if(unlikely(!rd))
-            // The index refused the insert, which only happens once
+            // With a valid id, the index refuses the insert only once
             // rrddim_index_destroy() has destroyed it - and that runs from
             // rrdset_free(), i.e. this chart is already being freed. Retrying
             // can never succeed: the loop above would spin at 100% CPU forever
@@ -598,7 +608,6 @@ void rrddim_free(RRDSET *st, RRDDIM *rd) {
 // RRDDIM - set dimension options
 
 int rrddim_hide(RRDSET *st, const char *id) {
-    netdata_log_debug(D_RRD_CALLS, "rrddim_hide() for chart %s, dimension %s", rrdset_name(st), id);
 
     RRDHOST *host = st->rrdhost;
 
@@ -619,7 +628,6 @@ int rrddim_hide(RRDSET *st, const char *id) {
 }
 
 int rrddim_unhide(RRDSET *st, const char *id) {
-    netdata_log_debug(D_RRD_CALLS, "rrddim_unhide() for chart %s, dimension %s", rrdset_name(st), id);
 
     RRDHOST *host = st->rrdhost;
     RRDDIM *rd = rrddim_find(st, id, true);
@@ -651,7 +659,6 @@ inline void rrddim_is_obsolete___safe_from_collector_thread(RRDSET *st, RRDDIM *
     if(unlikely(rrddim_flag_check(rd, RRDDIM_FLAG_OBSOLETE)))
         return;
 
-    netdata_log_debug(D_RRD_CALLS, "rrddim_is_obsolete___safe_from_collector_thread() for chart %s, dimension %s", rrdset_name(st), rrddim_name(rd));
 
     rrddim_flag_set(rd, RRDDIM_FLAG_OBSOLETE);
     rrdset_flag_set(st, RRDSET_FLAG_OBSOLETE_DIMENSIONS);
@@ -676,7 +683,6 @@ inline void rrddim_isnot_obsolete___safe_from_collector_thread(RRDSET *st __mayb
     if(likely(!rrddim_flag_check(rd, RRDDIM_FLAG_OBSOLETE)))
         return;
 
-    netdata_log_debug(D_RRD_CALLS, "rrddim_isnot_obsolete___safe_from_collector_thread() for chart %s, dimension %s", rrdset_name(st), rrddim_name(rd));
 
     rrddim_flag_clear(rd, RRDDIM_FLAG_OBSOLETE);
     rrddim_reinitialize_collection(rd);
@@ -718,7 +724,6 @@ NETDATA_DOUBLE rrddim_set_by_pointer_double(RRDSET *st, RRDDIM *rd, NETDATA_DOUB
 }
 
 collected_number rrddim_timed_set_by_pointer(RRDSET *st __maybe_unused, RRDDIM *rd, struct timeval collected_time, collected_number value) {
-    netdata_log_debug(D_RRD_CALLS, "rrddim_set_by_pointer() for chart %s, dimension %s, value " COLLECTED_NUMBER_FORMAT, rrdset_name(st), rrddim_name(rd), value);
 
     rd->collector.last_collected_time = collected_time;
     if(rrddim_is_float(rd))

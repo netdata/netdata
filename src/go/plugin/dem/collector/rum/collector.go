@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// Package rum implements the rum module, one job per monitored site. The job owns the site's aggregator, history
+// writer and optional OTLP exports, admits the site's route to the RUM registry while it runs, and publishes the
+// site's metrics.
 package rum
 
 import (
@@ -16,6 +19,7 @@ import (
 	rumhistory "github.com/netdata/netdata/go/plugins/plugin/dem/rum/history"
 	rumregistry "github.com/netdata/netdata/go/plugins/plugin/dem/rum/registry"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
 
 //go:embed charts.yaml
@@ -25,22 +29,27 @@ var charts string
 var schema string
 
 type Config struct {
-	UpdateEvery int              `yaml:"update_every,omitempty" json:"update_every"`
-	Window      confopt.Duration `yaml:"window"                 json:"window"`
+	Vnode       string               `yaml:"vnode,omitempty"        json:"vnode,omitempty"`
+	UpdateEvery int                  `yaml:"update_every,omitempty" json:"update_every"`
+	Window      confopt.LongDuration `yaml:"window"                 json:"window"`
 	config.Site `yaml:",inline" json:""`
 }
+
 type Dependencies struct {
 	Registry *rumregistry.Registry
 	History  *rumhistory.Store
 }
+
 type Collector struct {
 	collectorapi.Base
 	Config     `yaml:",inline" json:""`
 	deps       Dependencies
 	store      metrix.CollectorStore
 	aggregator *aggregate.Aggregator
+	transport  *transportCounters
 	redactor   *redact.Redactor
 	metrics    collectorMetrics
+	vnodeGUID  string
 }
 
 func Creator(deps Dependencies) collectorapi.Creator {
@@ -54,10 +63,11 @@ func Creator(deps Dependencies) collectorapi.Creator {
 		StoreFirst:      true,
 	}
 }
+
 func New(deps Dependencies) *Collector {
 	return &Collector{
 		Config: Config{
-			Window: confopt.Duration(5 * time.Minute),
+			Window: confopt.LongDuration(5 * time.Minute),
 			Site: config.Site{
 				PageGroups: 20,
 				Countries:  20,
@@ -68,11 +78,13 @@ func New(deps Dependencies) *Collector {
 		store: metrix.NewCollectorStore(),
 	}
 }
+
 func (c *Collector) Configuration() any {
-	config := c.Config
-	config.Site = config.Site.Effective()
-	return config
+	cfg := c.Config
+	cfg.Site = cfg.Site.Effective()
+	return cfg
 }
+
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 func (c *Collector) ChartTemplateYAML() string          { return charts }
 
@@ -84,3 +96,11 @@ func (c *Collector) Check(context.Context) error {
 }
 
 func (c *Collector) Cleanup(context.Context) {}
+
+// SetConfiguredVnode adopts framework-resolved identity without changing the authored reference.
+func (c *Collector) SetConfiguredVnode(v vnodes.VirtualNode) {
+	c.vnodeGUID, _ = vnodes.ConfiguredGUIDKey(v.GUID)
+	if c.aggregator != nil {
+		c.aggregator.SetVnodeGUID(c.vnodeGUID)
+	}
+}
