@@ -10,6 +10,24 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
+pub(super) struct Clock {
+    pub(super) parent: Grid,
+    pub(super) offset_ns: i64,
+    pub(super) fixed: bool,
+}
+
+impl Clock {
+    pub(super) fn end(self, time: i64) -> i64 {
+        let tick = if self.fixed {
+            self.parent.start_ms
+        } else {
+            time
+        };
+        tick.wrapping_sub(self.offset_ns / 1_000_000)
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Average {
     pub(super) node: NodeId,
     pub(super) root: SeriesRoot,
@@ -18,7 +36,8 @@ pub(super) struct Average {
     pub(super) parameter_nodes: [Option<NodeId>; 2],
     pub(super) schedule: WindowSchedule,
     pub(super) ring_capacity: usize,
-    pub(super) first: i64,
+    pub(super) inner: Grid,
+    pub(super) clock: Clock,
     pub(super) last: i64,
 }
 
@@ -37,6 +56,11 @@ impl TypedRow {
     }
 }
 
+enum InnerValue {
+    OutsideWindow,
+    Member(i64, ValueParts),
+}
+
 pub(super) struct SubqueryState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
@@ -48,13 +72,14 @@ where
     next_inner: i64,
     ring_capacity: Option<usize>,
     outer_width_ms: i64,
+    clock: Clock,
     bare: bool,
     delayed: bool,
     rows: AccountedVec<TypedRow>,
     bindings: AccountedVec<usize>,
     identities: crate::position_index::PositionIndex,
     hashes: AccountedVec<u64>,
-    values: AccountedVec<Option<(i64, ValueParts)>>,
+    values: AccountedVec<Option<InnerValue>>,
     output: Option<super::graph::TickVector>,
 }
 
@@ -91,6 +116,7 @@ where
             next_inner: spec.inner.start_ms,
             ring_capacity: spec.ring_capacity,
             outer_width_ms: spec.outer_width_ms,
+            clock: spec.clock,
             bare: spec.bare,
             delayed: compiled.options.delayed_name_removal,
             child: AccountedBox::new(
@@ -193,6 +219,7 @@ where
         &mut self,
         inner_time: i64,
         outer_time: i64,
+        retain: bool,
         vector: &super::graph::TickVector,
         run: &mut FoldRun<'_>,
         row: &mut crate::streaming::Row,
@@ -206,6 +233,11 @@ where
                 )
                 .into());
             }
+            if !retain {
+                // The matrix still checks duplicate rows on producer ticks after its fixed end.
+                self.values[binding] = Some(InnerValue::OutsideWindow);
+                continue;
+            }
             let mut value = OwnedValue::from_sample_checked(
                 sample.value.as_ref(),
                 run.control,
@@ -214,7 +246,7 @@ where
             )?;
             value.clear_subquery_reset_hint();
             let float_samples = crate::statistics::hold_float(run.account, value.as_ref());
-            self.values[binding] = Some((
+            self.values[binding] = Some(InnerValue::Member(
                 sample.source_start_time_ms,
                 ValueParts {
                     value,
@@ -225,9 +257,15 @@ where
         // A disjoint outer window can start beyond the next unproduced inner tick.
         let retain_from = (outer_time - self.outer_width_ms + 1).min(inner_time.saturating_add(1));
         for (ordinal, typed) in self.rows.iter_mut().enumerate() {
-            let (start, value) = self.values[ordinal]
-                .take()
-                .map_or((0, None), |(start, value)| (start, Some(value)));
+            let value = self.values[ordinal].take();
+            if !retain {
+                continue;
+            }
+            let (start, value) = match value {
+                Some(InnerValue::Member(start, value)) => (start, Some(value)),
+                None => (0, None),
+                Some(InnerValue::OutsideWindow) => unreachable!("membership checked at this tick"),
+            };
             typed.input.produce(inner_time, start, value, row)?;
             if retain_from > self.inner.start_ms {
                 crate::streaming::Vector::release(&mut typed.input, retain_from, row)?;
@@ -242,7 +280,15 @@ where
         run: &mut FoldRun<'_>,
         row: &mut crate::streaming::Row,
     ) -> Result<(), ExecutionError> {
-        while self.next_inner <= outer_time && self.next_inner <= self.inner.end_ms {
+        let edge = self.clock.end(outer_time);
+        // Go finishes the producer even when a fixed window consumes only its prefix.
+        // Later child errors and annotations still belong to this matrix argument.
+        let through = if !self.bare && self.clock.fixed {
+            self.inner.end_ms
+        } else {
+            edge.min(self.inner.end_ms)
+        };
+        while self.next_inner <= through {
             let inner_time = self.next_inner;
             let result = self.child.evaluate_tick(inner_time, row);
             let notes = self.child.merge_notes(run);
@@ -260,7 +306,7 @@ where
                 )?);
                 Ok(())
             } else {
-                self.stage(inner_time, outer_time, &vector, run, row)
+                self.stage(inner_time, edge, inner_time <= edge, &vector, run, row)
             };
             self.child.restore_output(owner, vector);
             result?;
@@ -360,15 +406,25 @@ impl ComputedWindowState {
             )
             .into());
         };
-        let scan = plan.series_scan();
+        let physical = source.clock.end(time);
+        let at = source.clock;
+        let scan = MovingScan {
+            ticks: TimeBounds {
+                start_ms: at.end(at.parent.start_ms),
+                end_ms: at.end(plan.last),
+            },
+            ..plan.series_scan()
+        };
         let mut output = self.output.take().expect("computed window output");
         output.samples.clear();
         for (ordinal, typed) in source.rows().iter_mut().enumerate() {
             if plan.statistics_only && typed.decoder.is_none() {
                 typed.decoder = Some(crate::histogram_stats::StatisticsDecoder::default());
             }
-            scan.advance_tick(&mut typed.input, time, &mut typed.decoder, row)?;
-            let next = time.checked_add(plan.schedule.step_ms);
+            scan.advance_tick(&mut typed.input, physical, &mut typed.decoder, row)?;
+            let next = (!at.fixed)
+                .then(|| physical.checked_add(plan.schedule.step_ms))
+                .flatten();
             let released = next.and_then(|next| {
                 typed
                     .input
@@ -378,7 +434,8 @@ impl ComputedWindowState {
             let (mut result, units, release_from) = scan.evaluate_tick(
                 operator,
                 &mut typed.input,
-                time,
+                physical,
+                Some((time, at.offset_ns)),
                 released,
                 row,
                 run.control,
@@ -454,19 +511,21 @@ impl ComputedWindowState {
             unreachable!("numeric computed window")
         };
         let window = numeric::at_time(window, time, &mut self.operands, run.control, run.account)?;
+        let clock = source.clock;
+        let physical = clock.end(time);
         let mut output = self.output.take().expect("computed numeric output");
         output.samples.clear();
         for (ordinal, typed) in source.rows().iter_mut().enumerate() {
             let range = TimeBounds {
-                start_ms: (time - plan.schedule.width + 1).max(typed.input.bounds().start_ms),
-                end_ms: time.min(typed.input.bounds().end_ms),
+                start_ms: (physical - plan.schedule.width + 1).max(typed.input.bounds().start_ms),
+                end_ms: physical.min(typed.input.bounds().end_ms),
             };
             if range.start_ms > range.end_ms {
                 continue;
             }
             let grid = Grid {
-                start_ms: plan.first,
-                end_ms: time,
+                start_ms: clock.end(clock.parent.start_ms),
+                end_ms: physical,
                 interval_ms: plan.schedule.step_ms,
             };
             let (mut result, units) = numeric::ranked_window(
@@ -518,10 +577,11 @@ impl ComputedWindowState {
                     typed.drop_name || plan.operator.labels() != LabelProjection::All;
                 output.samples.push(sample);
             }
-            let next = time.checked_add(plan.schedule.step_ms);
-            if let Some(scanned) = typed.input.scanned_to() {
-                let through =
-                    next.map_or(scanned, |next| (next - plan.schedule.width).min(scanned));
+            let next = (!clock.fixed)
+                .then(|| physical.checked_add(plan.schedule.step_ms))
+                .flatten();
+            if let (Some(next), Some(scanned)) = (next, typed.input.scanned_to()) {
+                let through = (next - plan.schedule.width).min(scanned);
                 if typed
                     .input
                     .keep_from()

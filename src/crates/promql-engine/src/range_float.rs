@@ -41,6 +41,16 @@ impl From<RateWindow> for RateInput {
     }
 }
 impl RateInput {
+    pub(crate) fn for_subquery(window: RateWindow, request_ms: i64, offset_ns: i64) -> Self {
+        Self {
+            window,
+            range_start_ms: request_ms
+                .wrapping_sub(window.range_ns.wrapping_add(offset_ns) / 1_000_000),
+            range_end_ms: request_ms.wrapping_sub(offset_ns / 1_000_000),
+            data_bounds: None,
+        }
+    }
+
     pub(crate) fn bounds(self) -> Option<TimeBounds> {
         let mut bounds = TimeBounds {
             start_ms: self.window.start_ms.checked_add(1)?,

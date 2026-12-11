@@ -2809,6 +2809,56 @@ fn dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings() {
 }
 
 #[test]
+fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for (expression, values, units) in [
+        (
+            "sum_over_time(counter_total[2s:1s] @ 3 offset 1s)",
+            [3., 3., 3.],
+            6,
+        ),
+        (
+            "sum_over_time(counter_total[2s:1s] offset 1s)",
+            [1., 3., 5.],
+            5,
+        ),
+        (
+            "quantile_over_time(scalar(q), counter_total[3s:1s] @ 3)",
+            [1., 2., 3.],
+            12,
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 2);
+        provider.filter_selectors = true;
+        provider.series[1].labels[0].1 = b"q".to_vec();
+        provider.series[1].source.sample = |i| Sample {
+            time_ms: (i as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float((i as f64 - 1.) / 2.),
+        };
+        let (answer, cost) = collect(&query, &provider, range(2000, 4000, 1000), true);
+        // The fixed sum always sees 1 and 2. The moving sums see [1], [1,2], [2,3].
+        // The three quantiles use the same [1,2,3], with q from the request at 2s, 3s and 4s.
+        assert_eq!(answer.series.len(), 1, "{expression}");
+        let points: Vec<_> = (2..=4)
+            .zip(values)
+            .map(|(s, v): (i64, f64)| (s * 1000, v.to_bits()))
+            .collect();
+        assert_eq!(floats(&answer.series[0]), points, "{expression}");
+        assert_eq!(
+            cost.statistics.samples.total_queryable_samples, units,
+            "{expression}"
+        );
+        drop((answer, query));
+        cost.assert_memory_released();
+    }
+}
+
+#[test]
 fn subquery_quantile_warnings_use_the_inner_request_clock() {
     let control = Control::default();
     let engine = Engine::default();

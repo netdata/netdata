@@ -376,6 +376,22 @@ impl<'p> Prepared<'p> {
         }
     }
 
+    pub(crate) fn subquery_offset(
+        &self,
+        node: NodeId,
+        modifiers: &SelectorModifiers,
+        parent_start_ms: i64,
+    ) -> i64 {
+        match self.timestamp(node, modifiers) {
+            Some(timestamp) => self.offset(node, modifiers.original_offset).wrapping_add(
+                parent_start_ms
+                    .wrapping_sub(timestamp)
+                    .wrapping_mul(1_000_000),
+            ),
+            None => self.adjusted_offset(node, modifiers, parent_start_ms),
+        }
+    }
+
     /// A fixed direct clock overrides the evaluation offset. Storage still uses the original offset.
     pub(crate) fn selector_lookup_offset(
         &self,

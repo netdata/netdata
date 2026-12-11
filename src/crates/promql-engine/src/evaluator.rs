@@ -1778,19 +1778,9 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
                 self.account,
             )?;
             let fixed = self.prepared.timestamp(argument, modifiers);
-            let offset_ns = if let Some(timestamp) = fixed {
+            let offset_ns =
                 self.prepared
-                    .offset(argument, modifiers.original_offset)
-                    .wrapping_add(
-                        self.options
-                            .start_ms
-                            .wrapping_sub(timestamp)
-                            .wrapping_mul(1_000_000),
-                    )
-            } else {
-                self.prepared
-                    .adjusted_offset(argument, modifiers, self.options.start_ms)
-            };
+                    .subquery_offset(argument, modifiers, self.options.start_ms);
             let filter = if matches!(&self.expression.arena[node].expression,
                 Expr::Call { function: Some(function), .. } if function.name == "absent_over_time")
             {

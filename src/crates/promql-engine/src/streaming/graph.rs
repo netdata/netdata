@@ -386,6 +386,7 @@ pub(super) struct SubquerySpec<'q> {
     pub(super) inner: Grid,
     pub(super) ring_capacity: Option<usize>,
     pub(super) outer_width_ms: i64,
+    pub(super) clock: subquery::Clock,
     pub(super) bare: bool,
 }
 
@@ -2442,6 +2443,11 @@ impl<'q> Graph<'q> {
                 inner,
                 ring_capacity: None,
                 outer_width_ms: 0,
+                clock: subquery::Clock {
+                    parent: inner,
+                    offset_ns: 0,
+                    fixed: false,
+                },
                 bare: true,
             }),
         )
@@ -2494,11 +2500,7 @@ impl<'q> Graph<'q> {
         root_ast: NodeId,
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
-        let inner = Grid {
-            start_ms: child.root_plan.first,
-            end_ms: child.root_plan.last,
-            interval_ms: child.root_plan.schedule.step_ms,
-        };
+        let inner = average.inner;
         let operator = Operator::moving(
             average.function,
             average.parameters,
@@ -2506,7 +2508,7 @@ impl<'q> Graph<'q> {
             true,
             false,
         );
-        let grid = Grid::from(prepared.evaluator_header());
+        let grid = average.clock.parent;
         let parent = Plan {
             selector: child.root_plan.selector,
             argument: average.node,
@@ -2518,11 +2520,16 @@ impl<'q> Graph<'q> {
             maps: AccountedVec::new(account, MemoryKind::Workspace),
             parameter_nodes: average.parameter_nodes,
             aggregate: None,
-            fixed: None,
+            fixed: (average.clock.fixed && prepared.flags().invariants[average.node.0]).then(
+                || FixedRaw {
+                    lookup_ms: average.clock.end(grid.start_ms),
+                    copies: grid.steps().expect("validated parent grid"),
+                },
+            ),
             subquery: None,
             map_grid: grid,
             schedule: average.schedule,
-            first: average.first,
+            first: grid.start_ms,
             last: average.last,
         };
         Self::raw(
@@ -2540,6 +2547,7 @@ impl<'q> Graph<'q> {
                 inner,
                 ring_capacity: Some(average.ring_capacity),
                 outer_width_ms: average.schedule.width,
+                clock: average.clock,
                 bare: false,
             }),
         )

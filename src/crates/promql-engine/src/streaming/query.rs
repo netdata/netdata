@@ -484,19 +484,10 @@ impl Plan {
             if let Expr::Subquery {
                 expression,
                 range,
-                range_expression,
                 modifiers,
-                step_expression,
                 ..
             } = &arena[arg].expression
             {
-                if range_expression.is_some()
-                    || step_expression.is_some()
-                    || modifiers.original_offset_expression.is_some()
-                    || !plain_time(modifiers, modifiers.original_offset)
-                {
-                    return Err(unsupported().into());
-                }
                 let count = match range_function {
                     RangeFunction::Numeric(kind) => kind.parameters(),
                     _ => 0,
@@ -526,7 +517,21 @@ impl Plan {
                     }
                     parameter_nodes[index] = Some(id);
                 }
-                let (schedule, last) = window_schedule(grid, *range, 0).ok_or_else(unsupported)?;
+                let range_ns = prepared.range(arg, *range);
+                let (schedule, last) =
+                    window_schedule(grid, range_ns, 0).ok_or_else(unsupported)?;
+                let clock = subquery::Clock {
+                    parent: grid,
+                    offset_ns: prepared.subquery_offset(arg, modifiers, grid.start_ms),
+                    fixed: prepared.timestamp(arg, modifiers).is_some(),
+                };
+                if clock
+                    .end(grid.start_ms)
+                    .checked_sub(schedule.width)
+                    .is_none()
+                {
+                    return Err(unsupported().into());
+                }
                 inner_grid = prepared.subquery_scope(arg, control, account)?;
                 let ring_capacity = computed_ring_capacity(schedule.width, inner_grid.interval_ms)
                     .ok_or_else(unsupported)?;
@@ -540,7 +545,8 @@ impl Plan {
                     function: range_function,
                     parameters: values,
                     parameter_nodes,
-                    first: grid.start_ms,
+                    inner: inner_grid,
+                    clock,
                     last,
                     schedule,
                     ring_capacity,
@@ -1293,26 +1299,9 @@ fn prepare_bare_subquery<'q>(
     control: &Control,
     account: &'q QueryAccounting,
 ) -> Result<graph::Graph<'q>, ExecutionError> {
-    let Expr::Subquery {
-        expression,
-        range_expression,
-        step_expression,
-        modifiers,
-        ..
-    } = &query.expression.arena[node].expression
-    else {
+    let Expr::Subquery { expression, .. } = &query.expression.arena[node].expression else {
         unreachable!("bare subquery")
     };
-    if range_expression.is_some()
-        || step_expression.is_some()
-        || modifiers.original_offset_expression.is_some()
-        || !plain_time(modifiers, modifiers.original_offset)
-    {
-        return Err(EvaluationError::Unsupported(
-            "streaming evaluator does not cover this subquery",
-        )
-        .into());
-    }
     let inner = prepared.subquery_scope(node, control, account)?;
     let expression = query
         .expression

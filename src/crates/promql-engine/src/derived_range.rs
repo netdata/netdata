@@ -78,23 +78,16 @@ impl Input {
     }
     fn rate_input(self) -> RateInput {
         let window = self.window();
-        RateInput {
-            window: RateWindow {
+        RateInput::for_subquery(
+            RateWindow {
                 start_ms: window.end_ms.wrapping_sub(window.range_ms),
                 end_ms: window.end_ms,
                 range_ns: self.range_ns,
                 start_timestamps: self.options.start_timestamps,
             },
-            range_start_ms: self
-                .options
-                .time_ms
-                .wrapping_sub(self.range_ns.wrapping_add(self.offset_ns) / 1_000_000),
-            range_end_ms: self
-                .options
-                .time_ms
-                .wrapping_sub(self.offset_ns / 1_000_000),
-            data_bounds: None,
-        }
+            self.options.time_ms,
+            self.offset_ns,
+        )
     }
     fn drops_name(self) -> bool {
         match self.function {
