@@ -990,6 +990,13 @@ impl MapState {
                     floats += 1;
                 }
             }
+            for sample in &mut input.samples[floats..] {
+                if let TickValue::Selected(point) = &mut sample.value
+                    && let Some(point) = point.take()
+                {
+                    resume(sample.ordinal, point)?;
+                }
+            }
             input.samples.truncate(floats);
             crate::go_sort::try_sort_by_with(
                 &mut input.samples,
@@ -1131,11 +1138,15 @@ impl ConversionState {
     }
 
     fn to_scalar(&mut self, input: &TickVector) -> f64 {
-        if input.samples.len() != 1 {
-            return f64::from_bits(0x7ff8_0000_0000_0001);
-        }
-        match input.samples[0].value.as_ref() {
-            SampleValueRef::Float(value) => value,
+        let mut floats = input
+            .samples
+            .iter()
+            .filter_map(|sample| match sample.value.as_ref() {
+                SampleValueRef::Float(value) => Some(value),
+                _ => None,
+            });
+        match (floats.next(), floats.next()) {
+            (Some(value), None) => value,
             _ => f64::from_bits(0x7ff8_0000_0000_0001),
         }
     }

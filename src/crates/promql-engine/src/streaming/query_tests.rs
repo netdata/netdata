@@ -6734,6 +6734,55 @@ fn computed_window_absence_uses_the_union_of_inner_points() {
 }
 
 #[test]
+fn vector_sort_warns_on_its_local_clock() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let provider = FixtureProvider::new(2, 1, 1);
+    for (expression, request, notes) in [
+        ("sort(counter_total @ 1)", range(1000, 3000, 1000), 0),
+        ("sort(counter_total)", range(1000, 3000, 1000), 1),
+        (
+            "sum_over_time((sort(counter_total))[3s:1s])",
+            QueryRequest::Instant { time_ms: 3000 },
+            1,
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let (answer, _) = collect(&query, &provider, request, true);
+        assert_eq!(
+            answer
+                .annotations
+                .iter()
+                .filter(|n| n.kind == AnnotationKind::SortInRangeQuery)
+                .count(),
+            notes,
+            "{expression}"
+        );
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn vector_sort_credits_histograms_held_for_the_next_lookup() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut provider = FixtureProvider::new(1, 1, 1);
+    provider.series[0].source.sample = native_counter;
+    let query = engine
+        .compile(b"sort(counter_total)", EngineOptions::default(), &control)
+        .unwrap();
+    let (answer, work) = collect(&query, &provider, range(1000, 2000, 1000), true);
+    assert!(answer.series.is_empty());
+    // Each lookup selects the same header-only 11-unit histogram before sort discards it.
+    assert_eq!(work.statistics.samples.total_queryable_samples, 22);
+    assert_eq!(work.statistics.samples.samples_read, 11);
+    drop((answer, query));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
     let q = Engine::default()
         .compile(

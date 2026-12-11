@@ -880,10 +880,12 @@ where
             }
         }
         for node in self.nodes {
-            if matches!(node.operation, Operation::Map(MapOperator::Sort(_)))
-                && self.run.scope.prepared.evaluator_header().start_ms
-                    != self.run.scope.prepared.evaluator_header().end_ms
-            {
+            if !matches!(node.operation, Operation::Map(MapOperator::Sort(_))) {
+                continue;
+            }
+            let prepared = self.run.scope.prepared;
+            let header = prepared.scope_header(node.ast, prepared.evaluator_header());
+            if header.start_ms != header.end_ms {
                 self.run.notes.add(
                     AnnotationKind::SortInRangeQuery,
                     b"",

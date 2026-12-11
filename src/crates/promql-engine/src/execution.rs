@@ -34001,16 +34001,20 @@ mod tests {
                         let query = engine
                             .compile(expression, options(delayed), &control)
                             .unwrap();
-                        let (result, _) = query
-                            .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
-                            .unwrap();
-                        let value = result.scalar.unwrap().1;
-                        if let Some(expected) = expected {
-                            assert_eq!(value, expected);
-                        } else {
-                            assert!(value.is_nan());
+                        let request = QueryRequest::Instant { time_ms: 1000 };
+                        for report in [
+                            query.collect_reported(&provider, request, &control),
+                            query.collect_streaming_reported(&provider, request, &control),
+                        ] {
+                            let result = report.result.unwrap();
+                            let value = result.scalar.unwrap().1;
+                            if let Some(expected) = expected {
+                                assert_eq!(value, expected);
+                            } else {
+                                assert!(value.is_nan());
+                            }
+                            assert!(result.annotations.is_empty());
                         }
-                        assert!(result.annotations.is_empty());
                     }
                 }
             }
