@@ -693,7 +693,7 @@ static bool perflib_chart_dims_fit(const struct perflib_chart *c, const char *ty
 // Creates the chart and its dimensions on first use (dimensions, then the label, so the label precedes the first
 // rrdset_done()), then writes the dimensions marked in set[]: values[] (typed dimensions write their counter). The
 // rest stay unset, so rrdset_done() stores a gap for them; an incremental one restarts its rate when its counter is
-// back. Every dimension is created, set or not, except that a
+// back (missed[d]: its previous read failed). Every dimension is created, set or not, except that a
 // typed dimension takes its algorithm from its counter type: the chart is not created (NULL) until all its typed
 // counters were read in one collection. The caller completes the sample.
 static RRDSET *perflib_chart_write(
@@ -708,6 +708,7 @@ static RRDSET *perflib_chart_write(
     const char *label_value,
     const collected_number *values,
     const bool *set,
+    const bool *missed,
     int update_every,
     bool *created)
 {
@@ -749,11 +750,11 @@ static RRDSET *perflib_chart_write(
         if (!set[d])
             continue;
 
-        // A counter read again after a failed read (perflib leaves the failed sample, now previous, empty): the
-        // dimension's last value is from before its gap, so restart its rate, as rrdset_restart_rates() does for a
-        // chart, instead of putting the whole missed delta into one point. Its first value back is the new baseline.
+        // A counter read again after a failed read: the dimension's last value is from before its gap, so restart its
+        // rate, as rrdset_restart_rates() does for a chart, instead of putting the whole missed delta into one point.
+        // Its first value back is the new baseline.
         RRDDIM *r = *rd[d];
-        if (!hook && !*created && cd[d]->previous.CounterType == 0 &&
+        if (!hook && !*created && missed[d] &&
             (r->algorithm == RRD_ALGORITHM_INCREMENTAL || r->algorithm == RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL))
             r->collector.counter = 0;
 
@@ -797,9 +798,11 @@ void perflib_charts_collect(
         if (!perflib_chart_dims_fit(c, type))
             continue;
 
-        bool dim_set[PERFLIB_CHART_MAX_DIMS];
-        for (size_t d = 0; d < c->dim_count; d++)
+        bool dim_set[PERFLIB_CHART_MAX_DIMS], missed[PERFLIB_CHART_MAX_DIMS];
+        for (size_t d = 0; d < c->dim_count; d++) {
+            missed[d] = !c->dims[d].cd.updated; // the previous read's outcome, before this read replaces it
             dim_set[d] = c->dims[d].cd.key && read(pDataBlock, pObjectType, &c->dims[d].cd);
+        }
 
         bool all;
         if (!perflib_chart_dims_read(c, dim_set, &all))
@@ -824,7 +827,20 @@ void perflib_charts_collect(
 
         bool created;
         RRDSET *st = perflib_chart_write(
-            c, &c->st, rd, cd, type, c->id, module, NULL, NULL, values, dim_set, update_every, &created);
+            c,
+            &c->st,
+            rd,
+            cd,
+            type,
+            c->id,
+            module,
+            NULL,
+            NULL,
+            values,
+            dim_set,
+            missed,
+            update_every,
+            &created);
         if (st)
             rrdset_done(st);
     }
@@ -878,8 +894,9 @@ RRDSET *perflib_instance_chart_update(
         first += set->charts[i].dim_count;
     COUNTER_DATA *counters = &state->cd[first];
 
-    bool dim_set[PERFLIB_CHART_MAX_DIMS];
+    bool dim_set[PERFLIB_CHART_MAX_DIMS], missed[PERFLIB_CHART_MAX_DIMS];
     for (size_t d = 0; d < c->dim_count; d++) {
+        missed[d] = !counters[d].updated; // the previous read's outcome, before this read replaces it
         if (!counters[d].key)
             dim_set[d] = false;
         else if (set->read)
@@ -921,6 +938,7 @@ RRDSET *perflib_instance_chart_update(
         label_value,
         values,
         dim_set,
+        missed,
         update_every,
         created);
 }
@@ -985,7 +1003,8 @@ static void perflib_rrd_ut_set_missing(const char *a, const char *b, const char 
     perflib_rrd_ut_missing[3] = NULL;
 }
 
-// Keys starting with "typed" read as PERF_COUNTER_COUNTER (incremental), the rest as PERF_COUNTER_RAWCOUNT.
+// Keys starting with "typed" read as PERF_COUNTER_COUNTER (incremental), "hex" as PERF_COUNTER_RAWCOUNT_HEX (type 0),
+// the rest as PERF_COUNTER_RAWCOUNT.
 static bool perflib_rrd_ut_read(
     PERF_DATA_BLOCK *pDataBlock __maybe_unused,
     PERF_OBJECT_TYPE *pObjectType __maybe_unused,
@@ -1001,7 +1020,9 @@ static bool perflib_rrd_ut_read(
     }
 
     cd->current = (RAW_DATA){
-        .CounterType = strncmp(cd->key, "typed", 5) == 0 ? PERF_COUNTER_COUNTER : PERF_COUNTER_RAWCOUNT,
+        .CounterType = strncmp(cd->key, "typed", 5) == 0 ? PERF_COUNTER_COUNTER :
+                       strncmp(cd->key, "hex", 3) == 0   ? PERF_COUNTER_RAWCOUNT_HEX :
+                                                           PERF_COUNTER_RAWCOUNT,
         .Data = perflib_rrd_ut_data,
     };
     cd->updated = true;
@@ -1074,7 +1095,8 @@ static struct perflib_chart perflib_rrd_ut_charts[] = {
         .chart_type = RRDSET_TYPE_LINE,
         PERFLIB_DIMS(
             PERFLIB_DIM("rate a", "a", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-            PERFLIB_DIM("rate b", "b", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+            PERFLIB_DIM("rate b", "b", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+            PERFLIB_DIM("hex c", "c", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
     },
 };
 
@@ -1093,7 +1115,10 @@ static const struct perflib_chart perflib_rrd_ut_instance_charts[] = {
 };
 
 static const struct perflib_instance_chart_set perflib_rrd_ut_instance_set = PERFLIB_INSTANCE_CHART_SET(
-    perflib_rrd_ut_instance_charts, .type = "perflib_rrd_ut", .module = "PerflibRrdTest", .read = perflib_rrd_ut_instance_read);
+    perflib_rrd_ut_instance_charts,
+    .type = "perflib_rrd_ut",
+    .module = "PerflibRrdTest",
+    .read = perflib_rrd_ut_instance_read);
 
 static int perflib_rrd_ut_check(bool ok, const char *what)
 {
@@ -1187,6 +1212,9 @@ int perflib_rrd_unittest(void)
     errors += perflib_rrd_ut_check(perflib_rrd_ut_hook_calls == 3, "3: hook called and failed");
     errors += perflib_rrd_ut_check_chart("3", typed, 3, 2, 3);
     errors += perflib_rrd_ut_check_chart("3", rate, 4, 4, 1);
+    errors += perflib_rrd_ut_check(
+        rate->dims[2].rd && rate->dims[2].rd->collector.counter == 4,
+        "3: a counter of type 0 read every time does not restart its rate");
 
     // per instance: the same rule through perflib_instance_chart_update()
     struct perflib_instance_charts state = {0};

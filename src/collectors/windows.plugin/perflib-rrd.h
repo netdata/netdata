@@ -133,11 +133,11 @@ struct perflib_chart {
 
 // Updates the charts in order. Every keyed counter is read (so each recovers on its own). Without a value hook, the
 // dimensions whose counter was read are set and the rest stay unset, so rrdset_done() stores a gap for them only;
-// the chart is skipped when none was read. An incremental dimension whose counter is back after a failed read restarts
-// its rate: its first value back is a new baseline, so the delta it missed is not charted as one point. With a value hook, the chart is updated only when all its keyed counters
-// were read and the hook succeeded; otherwise nothing is published for it this collection. Charts and all their
-// dimensions are created on their first update, which waits until every typed dimension's counter was read (its
-// counter type picks the algorithm).
+// the chart is skipped when none was read. An incremental dimension whose counter is back after a failed read
+// restarts its rate: its first value back is a new baseline, so the delta it missed is not charted as one point.
+// With a value hook, the chart is updated only when all its keyed counters were read and the hook succeeded;
+// otherwise nothing is published for it this collection. Charts and all their dimensions are created on their first
+// update, which waits until every typed dimension's counter was read (its counter type picks the algorithm).
 void perflib_charts_collect(
     struct perflib_chart *charts,
     size_t count,
