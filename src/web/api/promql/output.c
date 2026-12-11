@@ -426,7 +426,7 @@ static uint32_t compare_series(void *context, uint64_t left, uint64_t right,
 typedef struct { uint64_t offset; size_t length; } POINT_WINDOW;
 
 static const uint8_t *chain_bytes(PROMQL_OUTPUT *output, POINT_WINDOW *window, uint64_t offset,
-                                  size_t length, bool read_ahead, PROMQL_READ_FRAME *frame) {
+                                  size_t length, size_t read_ahead, PROMQL_READ_FRAME *frame) {
     uint64_t total = promql_body_length(output->records);
     if(length > PROMQL_BODY_WINDOW || offset > total || length > total - offset) {
         output->failure = EINVAL;
@@ -434,7 +434,7 @@ static const uint8_t *chain_bytes(PROMQL_OUTPUT *output, POINT_WINDOW *window, u
     }
     if(length > window->length || offset < window->offset ||
        offset - window->offset > window->length - length) {
-        size_t count = read_ahead ? (size_t)MIN(total - offset, (uint64_t)PROMQL_BODY_WINDOW) : length;
+        size_t count = (size_t)MIN(total - offset, MAX(length, read_ahead));
         if(!promql_body_read(output->records, offset, output->window, count, frame, &output->failure)) return NULL;
         window->offset = offset;
         window->length = count;
@@ -541,22 +541,43 @@ static uint32_t final_identity(void *context, uint64_t id, uint64_t canonical,
     return NETDATA_PROMQL_OK;
 }
 
-static bool write_chain(PROMQL_OUTPUT *output, POINT_CHAIN chain, bool matrix, PROMQL_READ_FRAME *frame) {
+static bool write_chain(PROMQL_OUTPUT *output, POINT_CHAIN chain, bool matrix, bool floats, PROMQL_READ_FRAME *frame) {
     // Other output phases reuse the same scratch bytes, so reader state belongs to this chain only.
     POINT_WINDOW window = {0};
     // One series of one value kind has no other point chain interleaved in its records.
-    bool read_ahead = output->count == 1 &&
-        (!output->series[0].floats.count || !output->series[0].histograms.count);
+    size_t read_ahead = output->count == 1 &&
+        (!output->series[0].floats.count || !output->series[0].histograms.count) ? PROMQL_BODY_WINDOW : 0;
+    size_t next_header = read_ahead;
     uint64_t position = chain.first;
     if(matrix && !promql_json_text(output->body, "[", frame, &output->failure)) return false;
     for(uint64_t i = 0; i < chain.count; i++) {
         POINT_RECORD record;
         if(position == NO_RECORD) return false;
-        const uint8_t *bytes = chain_bytes(output, &window, position, sizeof(record), read_ahead, frame);
+        const uint8_t *bytes = chain_bytes(output, &window, position, sizeof(record), next_header, frame);
         if(!bytes) return false;
         memcpy(&record, bytes, sizeof(record));
-        if(i && !promql_json_text(output->body, ",", frame, &output->failure)) return false;
+        // Float text lengths tend to repeat. A short local hint avoids reading whole gaps.
+        if(floats && !read_ahead)
+            next_header = record.length <= 64 ? sizeof(record) + (size_t)record.length : 0;
         uint64_t offset = position + sizeof(record);
+        size_t payload = (size_t)(offset - window.offset);
+        if(floats && record.length <= window.length - payload) {
+            uint8_t *data = output->window + payload;
+            size_t length = (size_t)record.length;
+            if(i) {
+                --data;
+                length++;
+                uint8_t saved = *data;
+                *data = ',';
+                bool ok = promql_body_append(output->body, data, length, frame, &output->failure);
+                *data = saved;
+                if(!ok) return false;
+            }
+            else if(!promql_body_append(output->body, data, length, frame, &output->failure)) return false;
+            position = record.next;
+            continue;
+        }
+        if(i && !promql_json_text(output->body, ",", frame, &output->failure)) return false;
         while(record.length) {
             size_t count = (size_t)MIN(record.length, (uint64_t)PROMQL_BODY_WINDOW);
             if(offset >= window.offset && offset - window.offset < window.length)
@@ -659,10 +680,10 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
                 copy_blob(output, output->records, series->metric, series->metric_length, output->body, &frame);
             if(valid && series->floats.count)
                 valid = promql_json_text(output->body, type == NETDATA_PROMQL_TYPE_MATRIX ? ",\"values\":" : ",\"value\":", &frame, &output->failure) &&
-                    write_chain(output, series->floats, type == NETDATA_PROMQL_TYPE_MATRIX, &frame);
+                    write_chain(output, series->floats, type == NETDATA_PROMQL_TYPE_MATRIX, true, &frame);
             if(valid && series->histograms.count)
                 valid = promql_json_text(output->body, type == NETDATA_PROMQL_TYPE_MATRIX ? ",\"histograms\":" : ",\"histogram\":", &frame, &output->failure) &&
-                    write_chain(output, series->histograms, type == NETDATA_PROMQL_TYPE_MATRIX, &frame);
+                    write_chain(output, series->histograms, type == NETDATA_PROMQL_TYPE_MATRIX, false, &frame);
             valid = valid && promql_json_text(output->body, "}", &frame, &output->failure);
         }
         valid = valid && promql_json_text(output->body, "]", &frame, &output->failure);

@@ -28,7 +28,7 @@ def main():
         raise RuntimeError("unexpected fixture ownership or permissions")
     source = REPO / "src/web/api/promql"
     names = ("output.c", "output.h", "body.c", "body.h", "backing.c", "backing.h",
-             "json.c", "json.h", "keys.h", "notes.h")
+             "json.c", "json.h", "keys.h", "notes.h", "provider.h", "qualification.h")
     output_source = args.output_source.resolve(strict=True) if args.output_source else source / "output.c"
     if not output_source.is_file() or not output_source.is_relative_to(REPO):
         raise RuntimeError("output source must be a file within this repository")

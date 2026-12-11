@@ -18,6 +18,7 @@
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define __maybe_unused __attribute__((unused))
+#define RRD_STORAGE_TIERS 5
 typedef struct {
     const netdata_promql_callback_control_t *control;
     const netdata_promql_accounting_context_t *account;

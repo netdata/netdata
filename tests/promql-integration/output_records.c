@@ -188,8 +188,9 @@ static int run_case(const char *directory, CASE test, bool legacy) {
     bool success = true;
     for(unsigned stream = 0; success && stream < test.streams; stream++) {
         memset(output.window, 0xa5, PROMQL_BODY_WINDOW);
+        bool floats = !(test.histogram && stream == test.streams - 1);
         success = (!stream || promql_json_text(output.body, "|", &frame, &output.failure)) &&
-                  write_chain(&output, chains[stream], test.matrix, &frame);
+                  write_chain(&output, chains[stream], test.matrix, floats, &frame);
     }
     clock_gettime(CLOCK_MONOTONIC, &finish);
     uint64_t nanos = (uint64_t)(finish.tv_sec - start.tv_sec) * UINT64_C(1000000000) + finish.tv_nsec - start.tv_nsec;
@@ -226,6 +227,12 @@ static int run_case(const char *directory, CASE test, bool legacy) {
     if(test.fault == 15 || test.fault == 17) {
         bound = acquired_bytes <= test.count * 32;
         errors += !bound;
+    }
+    if(!strcmp(test.name, "interleaved-floats")) {
+        // One 32-byte header and value per record. Each first payload and the file seam
+        // can require one extra read.
+        bound = acquired <= test.count + test.streams + 1 && acquired_bytes <= test.count * 32;
+        if(!legacy) errors += !bound;
     }
     if(test.histogram && test.streams == 1 && test.count == 1 && output.records->file)
         errors += acquired_bytes > output.records->file->length;
