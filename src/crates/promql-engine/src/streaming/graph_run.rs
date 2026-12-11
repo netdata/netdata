@@ -1113,18 +1113,20 @@ where
                     Operation::Map(MapOperator::Value(Map::Labels(_)))
                 ));
         let mut invariant_mixed = false;
-        let mut publication = (merge_output
-            || histogram_root
-            || computed_window
-            || group_cleanup
-            || (delayed
-                && matches!(
+        let delayed_publication = delayed
+            && (Graph::maps_computed_window(self.nodes, self.root)
+                || matches!(
                     self.nodes[self.root].operation,
                     Operation::Binary
                         | Operation::Subquery
                         | Operation::Info
                         | Operation::Map(MapOperator::Sort(_))
-                )))
+                ));
+        let mut publication = (merge_output
+            || histogram_root
+            || computed_window
+            || group_cleanup
+            || delayed_publication)
         .then(|| Publication::new(self.run.account));
         let mut cleanup_duplicate = false;
         let ordinal_major = self.fixed

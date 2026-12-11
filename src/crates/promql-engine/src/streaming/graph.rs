@@ -3291,6 +3291,16 @@ impl<'q> Graph<'q> {
         Ok(rows)
     }
 
+    fn maps_computed_window(nodes: &[Node<'_>], mut index: usize) -> bool {
+        while matches!(
+            nodes[index].operation,
+            Operation::Map(MapOperator::Value(_) | MapOperator::Sort(_))
+        ) {
+            index = nodes[index].children[0];
+        }
+        matches!(&nodes[index].operation, Operation::Window(spec) if spec.computed)
+    }
+
     fn rebind_map<Q>(
         nodes: &[Node<'_>],
         inputs: &mut [RuntimeState<'_, '_, '_, Q>],
@@ -3384,8 +3394,12 @@ impl<'q> Graph<'q> {
             });
             return Ok(());
         }
+        // A label call above a computed matrix can still read or replace a marked metric name.
+        let defer_cleanup =
+            compiled.options.delayed_name_removal && Self::maps_computed_window(nodes, index);
         if matches!(nodes[index].operation, Operation::Map(MapOperator::Sort(_)))
-            || (label_operation.is_none() && nodes[index].projection == nodes[input].projection)
+            || (label_operation.is_none()
+                && (defer_cleanup || nodes[index].projection == nodes[input].projection))
         {
             state.labels.get_or_insert(MapLabels::Forward);
             return Ok(());
@@ -3412,6 +3426,7 @@ impl<'q> Graph<'q> {
                     state.record_name_write(ordinal, account);
                 }
                 match nodes[index].projection {
+                    _ if defer_cleanup => {}
                     LabelProjection::DropReserved if rewrote_name => {
                         output.retain_labels_checked(account, control, |label| {
                             Ok::<_, Interrupted>(
