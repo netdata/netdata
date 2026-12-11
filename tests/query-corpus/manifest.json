@@ -1837,14 +1837,16 @@
   },
   {
     "name": "CASE-048/fold-view-range",
-    "proves": "after a cardinality fold the reported min/max (v1 jsonwrap min/max, v2/v3 view.min/max) equal the extrema of every value the reduced result returns, the \"remaining N dimensions\" row sums included, hidden columns counted as in unfolded results",
+    "proves": "after a cardinality fold the reported min/max (v1 jsonwrap min/max, v2/v3 view.min/max) equal the extrema of every value the reduced result returns, the \"remaining N dimensions\" row sums included, hidden columns counted as in unfolded results, and are null when the reduced result returns no value",
     "components": [
       "v1-sum",
       "v2-sum",
       "v3-sum",
       "v1-percentage",
       "v3-shrinking",
-      "v3-hidden-zero"
+      "v3-hidden-zero",
+      "v1-empty-window",
+      "v3-empty-window"
     ]
   },
   {

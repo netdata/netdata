@@ -67,10 +67,9 @@ static void rrdr_cardinality_update_view_min_max(RRDR *r) {
         }
     }
 
-    if(found) {
-        r->view.min = min;
-        r->view.max = max;
-    }
+    // no finite value cell: NAN, reported as null, instead of the pre-fold range
+    r->view.min = min;
+    r->view.max = max;
 }
 
 // the all-zero fallback of group-by finalization ran on the dimensions before

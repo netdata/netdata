@@ -672,6 +672,18 @@ const char *aclk_cloud_base_url = NULL;
  *          >0 - exit_initiated
  */
 #define CLOUD_BASE_URL_READ_RETRY 30
+#ifndef ACLK_DISABLE_CHALLENGE
+// the MQTT credentials from the OTP exchange: heap-owned, the password wiped
+static void aclk_otp_credentials_free(char **client_id, char **username, char **password)
+{
+    freez(*client_id);
+    *client_id = NULL;
+    freez(*username);
+    *username = NULL;
+    aclk_sensitive_free(password);
+}
+#endif
+
 static int aclk_attempt_to_connect(mqtt_wss_client client)
 {
     https_client_resp_t rc;
@@ -764,13 +776,17 @@ static int aclk_attempt_to_connect(mqtt_wss_client client)
             continue;
         }
 
-        rc = aclk_get_mqtt_otp(aclk_private_key, (char **)&mqtt_conn_params.clientid, (char **)&mqtt_conn_params.username, (char **)&mqtt_conn_params.password, &auth_url, &fallback_ipv4);
+        char *otp_client_id = NULL, *otp_username = NULL, *otp_password = NULL;
+        rc = aclk_get_mqtt_otp(aclk_private_key, &otp_client_id, &otp_username, &otp_password, &auth_url, &fallback_ipv4);
         url_t_destroy(&auth_url);
         if (rc != HTTPS_CLIENT_RESP_OK) {
             aclk_status_set((ACLK_STATUS)rc);
             error_report("ACLK: error passing Challenge/Response to get OTP");
             continue;
         }
+        mqtt_conn_params.clientid = otp_client_id;
+        mqtt_conn_params.username = otp_username;
+        mqtt_conn_params.password = otp_password;
 
         // aclk_get_topic moved here as during OTP we
         // generate the topic cache
@@ -779,6 +795,7 @@ static int aclk_attempt_to_connect(mqtt_wss_client client)
         if (!mqtt_conn_params.will_topic) {
             aclk_status_set(ACLK_STATUS_NO_LWT_TOPIC);
             error_report("ACLK: couldn't get LWT topic. Will not send LWT.");
+            aclk_otp_credentials_free(&otp_client_id, &otp_username, &otp_password);
             continue;
         }
 
@@ -787,6 +804,7 @@ static int aclk_attempt_to_connect(mqtt_wss_client client)
         if (trp < 0) {
             aclk_status_set(ACLK_STATUS_INVALID_ENV_TRANSPORT_IDX);
             error_report("ACLK: cloud /env endpoint didn't return any transport usable by this agent.");
+            aclk_otp_credentials_free(&otp_client_id, &otp_username, &otp_password);
             continue;
         }
 
@@ -795,6 +813,7 @@ static int aclk_attempt_to_connect(mqtt_wss_client client)
             aclk_status_set(ACLK_STATUS_INVALID_ENV_TRANSPORT_URL);
             error_report("ACLK: failed to parse target URL for /env trp idx %d \"%s\"", trp, aclk_env->transports[trp]->endpoint);
             url_t_destroy(&mqtt_url);
+            aclk_otp_credentials_free(&otp_client_id, &otp_username, &otp_password);
             continue;
         }
 #endif
@@ -822,9 +841,7 @@ static int aclk_attempt_to_connect(mqtt_wss_client client)
         int mqtt_rc = mqtt_wss_connect(client, mqtt_url.host, mqtt_url.port, &mqtt_conn_params, ssl_flags, &proxy_conf, &fallback_ipv4, &mqtt_service_rc);
         url_t_destroy(&mqtt_url);
 
-        freez((char*)mqtt_conn_params.clientid);
-        freez((char*)mqtt_conn_params.password);
-        freez((char*)mqtt_conn_params.username);
+        aclk_otp_credentials_free(&otp_client_id, &otp_username, &otp_password);
 #endif
 
         freez((char*)mqtt_conn_params.will_msg);

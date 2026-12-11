@@ -21,7 +21,9 @@ import (
 // describe the reduced result, not the dimensions before the fold:
 //
 //   - the overall min/max covers every value returned, the remaining column
-//     included (and hidden columns too, as for unfolded results);
+//     included (and hidden columns too, as for unfolded results); a reduced
+//     result with no value at all has no range (null), whatever the range
+//     before the fold was;
 //   - options=nonzero hides the remaining column when every one of its row
 //     sums is zero, as it does for every other column;
 //   - options=nonzero never hides every column: when no exposed column of
@@ -36,7 +38,7 @@ func TestCase048CardinalityFoldRangeNonzero(t *testing.T) {
 		contractNonzero  = "CASE-048/fold-remaining-nonzero"
 		contractNotEmpty = "CASE-048/fold-nonzero-never-empty"
 	)
-	rangeScopes := []string{"v1-sum", "v2-sum", "v3-sum", "v1-percentage", "v3-shrinking", "v3-hidden-zero"}
+	rangeScopes := []string{"v1-sum", "v2-sum", "v3-sum", "v1-percentage", "v3-shrinking", "v3-hidden-zero", "v1-empty-window", "v3-empty-window"}
 	nonzeroScopes := []string{"zero-tail", "signed-cancel", "signed-cancel-raw"}
 	notEmptyScopes := []string{"limit-1-cancel", "tie-cancel"}
 	for _, c := range rangeScopes {
@@ -63,7 +65,8 @@ func TestCase048CardinalityFoldRangeNonzero(t *testing.T) {
 		}
 	}
 
-	push := func(t *testing.T, name string, guidN int, s series) (host, context string) {
+	// empty (nil for none) selects the rows stored as empty slots
+	pushWithGaps := func(t *testing.T, name string, guidN int, s series, empty func(i int) bool) (host, context string) {
 		t.Helper()
 		host, context = "case048-"+name, "fixture.case048_"+name
 		ch := fixture.Chart{
@@ -78,7 +81,11 @@ func TestCase048CardinalityFoldRangeNonzero(t *testing.T) {
 		for _, id := range ids {
 			d := fixture.Dimension{ID: id}
 			for i := 1; i <= rows; i++ {
-				d.Points = append(d.Points, fixture.Point{T: fixture.T0 + int64(i), Collected: strconv.Itoa(s[id](i)), Flags: stream.FlagNotAnomalous})
+				p := fixture.Point{T: fixture.T0 + int64(i), Collected: strconv.Itoa(s[id](i)), Flags: stream.FlagNotAnomalous}
+				if empty != nil && empty(i) {
+					p.Collected, p.Flags = "", stream.FlagEmpty
+				}
+				d.Points = append(d.Points, p)
 			}
 			ch.Dimensions = append(ch.Dimensions, d)
 		}
@@ -87,6 +94,10 @@ func TestCase048CardinalityFoldRangeNonzero(t *testing.T) {
 			t.Fatal(err)
 		}
 		return host, context
+	}
+	push := func(t *testing.T, name string, guidN int, s series) (host, context string) {
+		t.Helper()
+		return pushWithGaps(t, name, guidN, s, nil)
 	}
 
 	type result struct {
@@ -123,9 +134,9 @@ func TestCase048CardinalityFoldRangeNonzero(t *testing.T) {
 	}
 
 	// v1: classic json with jsonwrap
-	queryV1 := func(t *testing.T, host, context string, limit int, options string) result {
+	queryV1Doc := func(t *testing.T, host, context string, after, before, points int64, limit int, options string) map[string]any {
 		t.Helper()
-		params := daemon.DataParams(context, fixture.T0, fixture.T0+rows, rows)
+		params := daemon.DataParams(context, after, before, points)
 		for _, key := range []string{"scope_contexts", "time_group", "time_group_options", "group_by", "aggregation"} {
 			params.Del(key)
 		}
@@ -138,6 +149,11 @@ func TestCase048CardinalityFoldRangeNonzero(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		return doc
+	}
+	queryV1 := func(t *testing.T, host, context string, limit int, options string) result {
+		t.Helper()
+		doc := queryV1Doc(t, host, context, fixture.T0, fixture.T0+rows, rows, limit, options)
 		var res result
 		res.ids = case048Strings(t, doc["dimension_ids"], "dimension_ids")
 		res.min, res.max = case048Number(t, doc["min"], "min"), case048Number(t, doc["max"], "max")
@@ -201,6 +217,43 @@ func TestCase048CardinalityFoldRangeNonzero(t *testing.T) {
 		got := queryV1(t, sumHost, sumContext, 2, "percentage")
 		assertIDs(t, got, "d6", "remaining 5 dimensions")
 		assertRange(t, got, 600.0/21, 1500.0/21)
+	})
+
+	// d1..d3 collect 1..3, but rows 6..15 are stored as empty slots: a
+	// window inside the gap has every dimension and no value. The fold at
+	// limit 2 leaves no value cell, so the result has no range (null)
+	gapHost, gapContext := pushWithGaps(t, "gap", 13406, series{
+		"d1": constant(1), "d2": constant(2), "d3": constant(3),
+	}, func(i int) bool { return i >= 6 && i <= 15 })
+	assertNoRange := func(t *testing.T, min, max any, ids []string) {
+		t.Helper()
+		if min != nil || max != nil {
+			t.Errorf("range [%v, %v], want [null, null]: no value is returned (columns %q)", min, max, ids)
+		}
+	}
+	t.Run("v1-empty-window", func(t *testing.T) {
+		trackContractComponent(t, contractRange, "v1-empty-window")
+		doc := queryV1Doc(t, gapHost, gapContext, fixture.T0+7, fixture.T0+14, 8, 2, "")
+		ids := case048Strings(t, doc["dimension_ids"], "dimension_ids")
+		assertNoRange(t, doc["min"], doc["max"], ids)
+	})
+	t.Run("v3-empty-window", func(t *testing.T) {
+		trackContractComponent(t, contractRange, "v3-empty-window")
+		params := daemon.DataParams(gapContext, fixture.T0+7, fixture.T0+14, 8)
+		params.Set("cardinality_limit", "2")
+		doc, err := td.HostJSON(gapHost, "api/v3/data", params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, ok := doc["view"].(map[string]any)
+		if !ok {
+			t.Fatalf("view: not an object")
+		}
+		dims, ok := view["dimensions"].(map[string]any)
+		if !ok {
+			t.Fatalf("view.dimensions: not an object")
+		}
+		assertNoRange(t, view["min"], view["max"], case048Strings(t, dims["ids"], "view.dimensions.ids"))
 	})
 
 	// a=10, b=-9, c=8: contributions 10 > 9 > 8, a kept, b+c = -1 per row.
