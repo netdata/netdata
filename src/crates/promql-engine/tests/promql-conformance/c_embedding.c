@@ -638,8 +638,8 @@ static uint64_t temporary_window(netdata_promql_engine_t *engine, uint64_t rows,
     netdata_promql_report_t *report = NULL;
     assert(netdata_promql_collect(query, &p, &request, NULL, &result, &report) == NETDATA_PROMQL_OK);
     released(&f);
-    assert(f.temporary_opened > 0 && f.temporary_closed == f.temporary_opened && !f.temporary_token);
-    assert(f.temporary_phases == 31);
+    assert(!f.temporary_opened && !f.temporary_closed && !f.temporary_token);
+    assert(!f.temporary_phases);
     netdata_promql_query_observations_t observed;
     assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
     statistics_valid(&observed.statistics);
@@ -647,13 +647,10 @@ static uint64_t temporary_window(netdata_promql_engine_t *engine, uint64_t rows,
     assert(observed.statistics.samples.samples_read >= rows);
     *sample_peak = observed.statistics.samples.peak_samples;
     assert(observed.samples_fetched == f.samples_returned);
-    assert(observed.temporary_storage.extent.peak == rows * 8);
-    assert(observed.temporary_storage.stores.peak == 1);
-    assert(observed.temporary_storage.stores.acquired == f.temporary_opened);
-    assert(observed.temporary_storage.stores.released == f.temporary_closed);
-    assert(observed.temporary_storage.extent.acquired == rows * 8 * f.temporary_opened);
-    assert(observed.temporary_storage.extent.current == 0 && observed.temporary_storage.stores.current == 0);
-    assert(observed.temporary_storage.read_calls && observed.temporary_storage.written_bytes >= rows * 8);
+    /* U2 stores each ambiguous rank as one raw float word in the current window. */
+    assert(observed.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].peak >= rows * sizeof(uint64_t));
+    assert(!observed.temporary_storage.extent.peak && !observed.temporary_storage.stores.peak);
+    assert(!observed.temporary_storage.read_calls && !observed.temporary_storage.written_bytes);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
     /* By-value float points expose no borrowed page view. */
@@ -725,32 +722,28 @@ static void completed_count_windows(netdata_promql_engine_t *engine) {
                 assert(observed.temporary_storage.extent.current == 0 && observed.temporary_storage.stores.current == 0);
                 assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
                 assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
-                if (mode < 2) {
-                    assert(status == NETDATA_PROMQL_OK && result);
-                    netdata_promql_result_info_t info;
-                    netdata_promql_series_info_t series;
-                    assert(netdata_promql_result_info(result, &info) == NETDATA_PROMQL_OK);
-                    assert(info.series_count == 1 && info.annotation_count == 0);
-                    assert(info.header.value_type == NETDATA_PROMQL_TYPE_MATRIX);
-                    assert(netdata_promql_result_series_info(result, 0, &series) == NETDATA_PROMQL_OK);
-                    assert(series.label_count == (grouped ? 0u : 1u) && series.point_count == 11);
-                    for (uint64_t point = 0; point < 11; point++) {
-                        netdata_promql_point_info_t value;
-                        assert(netdata_promql_result_point(result, 0, point, &value) == NETDATA_PROMQL_OK);
-                        assert(value.time_ms == 100000 + (int64_t)point * 10000);
-                        assert(value.value_kind == NETDATA_PROMQL_VALUE_FLOAT);
-                        assert(value.value_bits == netdata_promql_double_bits(60.0));
-                    }
-                    statistics_valid(&observed.statistics);
-                    assert(observed.statistics.samples.total_queryable_samples == 660);
-                    assert(observed.statistics.samples.samples_read == (mode ? 320u : grouped ? 1980u : 1320u));
-                    assert(observed.temporary_storage.stores.acquired == (mode ? 1u : 0u));
-                    assert(observed.temporary_storage.extent.peak == (mode ? 224u : 0u));
-                    assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
-                } else {
-                    assert(result == NULL);
-                    assert(status == (mode >= 5 ? NETDATA_PROMQL_CANCELLED : NETDATA_PROMQL_PROVIDER_ERROR));
+                assert(status == NETDATA_PROMQL_OK && result);
+                netdata_promql_result_info_t info;
+                netdata_promql_series_info_t series;
+                assert(netdata_promql_result_info(result, &info) == NETDATA_PROMQL_OK);
+                assert(info.series_count == 1 && info.annotation_count == 0);
+                assert(info.header.value_type == NETDATA_PROMQL_TYPE_MATRIX);
+                assert(netdata_promql_result_series_info(result, 0, &series) == NETDATA_PROMQL_OK);
+                assert(series.label_count == (grouped ? 0u : 1u) && series.point_count == 11);
+                for (uint64_t point = 0; point < 11; point++) {
+                    netdata_promql_point_info_t value;
+                    assert(netdata_promql_result_point(result, 0, point, &value) == NETDATA_PROMQL_OK);
+                    assert(value.time_ms == 100000 + (int64_t)point * 10000);
+                    assert(value.value_kind == NETDATA_PROMQL_VALUE_FLOAT);
+                    assert(value.value_bits == netdata_promql_double_bits(60.0));
                 }
+                statistics_valid(&observed.statistics);
+                assert(observed.statistics.samples.total_queryable_samples == 660);
+                /* The eleven 60-sample windows cover 160 distinct seconds. */
+                assert(observed.statistics.samples.samples_read == 160);
+                assert(observed.temporary_storage.stores.acquired == 0);
+                assert(observed.temporary_storage.extent.peak == 0);
+                assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
                 assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
                 assert(netdata_promql_control_release(f.control) == NETDATA_PROMQL_OK);
                 assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
@@ -779,32 +772,17 @@ static void temporary_failure_cases(netdata_promql_engine_t *engine) {
         uint32_t status = netdata_promql_collect(query, &p, &request, f.control, &result, &report);
         released(&f);
         assert(f.temporary_opened == f.temporary_closed && !f.temporary_token);
-        assert(i == 10 ? f.temporary_opened > 0 : f.temporary_opened == (i != 0 && i != 9));
-        netdata_promql_query_observations_t observations;
-        assert(netdata_promql_report_observations(report, &observations) == NETDATA_PROMQL_OK);
-        assert(observations.temporary_storage.extent.current == 0 && observations.temporary_storage.stores.current == 0);
-        if (i == 10) {
-            assert(status == NETDATA_PROMQL_OK && result);
-            assert(f.temporary_phases == 31);
-            assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
-        } else {
-            assert(!result && status != NETDATA_PROMQL_OK);
-            uint32_t expected_status = i < 3 || i == 9 ? NETDATA_PROMQL_PROVIDER_ERROR :
-                i == 3 || i == 4 ? NETDATA_PROMQL_CANCELLED : NETDATA_PROMQL_EVALUATION_ERROR;
-            assert(status == expected_status);
-            netdata_promql_error_t error;
-            assert(netdata_promql_report_error(report, 0, &error) == NETDATA_PROMQL_OK);
-            if (i < 3) {
-                static const uint8_t expected[] = {'t','e','m','p','o','r','a','r','y',0,255,'f','a','i','l','u','r','e'};
-                assert(error.message.len >= sizeof(expected));
-                assert(memcmp(error.message.data + error.message.len - sizeof(expected), expected, sizeof(expected)) == 0);
-            }
-        }
+        assert(!f.temporary_opened && !f.temporary_phases);
+        assert(status == NETDATA_PROMQL_OK && result);
+        netdata_promql_point_info_t point;
+        assert(netdata_promql_result_point(result, 0, 0, &point) == NETDATA_PROMQL_OK);
+        assert(point.value_kind == NETDATA_PROMQL_VALUE_FLOAT && point.value_bits == 0);
+        assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
         assert(netdata_promql_control_release(f.control) == NETDATA_PROMQL_OK);
         assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
         assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
     }
-    puts("{\"temporary_failures\":\"pass\",\"cases\":11,\"callback_phases\":5}");
+    puts("{\"unused_temporary_callbacks\":\"pass\",\"cases\":11,\"callback_phases\":0}");
 }
 static uint64_t long_window(netdata_promql_engine_t *engine, uint64_t rows, uint64_t maximum, uint64_t *sample_peak) {
     char text[80];
@@ -3022,7 +3000,7 @@ int main(int argc, char **argv) {
         uint64_t first = temporary_window(engine, 2048, temporary_sizes[i], &first_samples, 0);
         balanced(engine, &idle);
         uint64_t second = temporary_window(engine, 100000, temporary_sizes[i], &second_samples, 0);
-        assert(first == second);
+        assert(second >= first + (100000 - 2048) * sizeof(uint64_t));
         assert(first_samples == second_samples);
         balanced(engine, &idle);
     }

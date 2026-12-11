@@ -261,13 +261,7 @@ where
         if let Some(selection) = selection_labels.as_mut()
             && run.range_failure.is_none()
         {
-            selection.preflight(
-                scope.prepared,
-                catalog,
-                plan.selector,
-                control,
-                account,
-            )?;
+            selection.preflight(scope.prepared, catalog, plan.selector, control, account)?;
         }
         let mut states = AccountedVec::new(account, MemoryKind::Workspace);
         let mut effects = AccountedVec::new(account, MemoryKind::Workspace);
@@ -314,9 +308,7 @@ where
                             membership_nodes.push(Some(membership));
                         }
                         Operation::Window(spec)
-                            if !spec.computed
-                                && spec.smooth.is_none()
-                                && !grouped_leaf =>
+                            if !spec.computed && spec.smooth.is_none() && !grouped_leaf =>
                         {
                             let operator = spec.member_operator();
                             let (selected, membership) =
@@ -375,7 +367,11 @@ where
                                             && !spec.plan.statistics_only
                                             && !plan.statistics_only
                                             && run.map_effects.is_empty()
-                                            && nodes.iter().filter(|parent| parent.children.contains(&input)).count() == 1 =>
+                                            && nodes
+                                                .iter()
+                                                .filter(|parent| parent.children.contains(&input))
+                                                .count()
+                                                == 1 =>
                                     {
                                         let (descriptors, selected, membership) = plan.prepare_group_members::<group::RawSelector<group::FoldSeed>, Q>(
                                             nodes[index].ast, &roster, &mut run, (),
@@ -608,10 +604,7 @@ where
                             tables,
                         )?),
                         Operation::Absence(argument) => RuntimeState::Absence(AbsenceState::new(
-                            *argument,
-                            compiled,
-                            control,
-                            account,
+                            *argument, compiled, control, account,
                         )?),
                         Operation::Scalar(plan) => RuntimeState::Scalar(plan.clone()),
                         Operation::ToScalar | Operation::ToVector => {
@@ -707,12 +700,31 @@ where
                     for (index, state) in states.iter_mut().enumerate() {
                         match state {
                             RuntimeState::Selector(_) | RuntimeState::AggregateSelector(_) => {
-                                let physical = nodes[index].operation.storage_input().expect("selector leaf");
+                                let physical = nodes[index]
+                                    .operation
+                                    .storage_input()
+                                    .expect("selector leaf");
                                 let metadata = nodes[index].metadata.expect("selector metadata");
-                                let membership = membership_nodes[metadata].as_ref().expect("selector membership table");
+                                let membership = membership_nodes[metadata]
+                                    .as_ref()
+                                    .expect("selector membership table");
                                 match state {
-                                    RuntimeState::Selector(state) => state.open_readers(physical, &roster, scope.data_bounds, account, membership, &mut run)?,
-                                    RuntimeState::AggregateSelector(state) => state.open_readers(physical, &roster, scope.data_bounds, account, membership, &mut run)?,
+                                    RuntimeState::Selector(state) => state.open_readers(
+                                        physical,
+                                        &roster,
+                                        scope.data_bounds,
+                                        account,
+                                        membership,
+                                        &mut run,
+                                    )?,
+                                    RuntimeState::AggregateSelector(state) => state.open_readers(
+                                        physical,
+                                        &roster,
+                                        scope.data_bounds,
+                                        account,
+                                        membership,
+                                        &mut run,
+                                    )?,
                                     _ => unreachable!("selector reader"),
                                 }
                             }
@@ -732,8 +744,9 @@ where
                                     start_ms: if physical.schedule.width == 0 {
                                         scope.data_bounds.start_ms
                                     } else {
-                                        (physical.source_ticks().start_ms - physical.schedule.width + 1)
-                                            .max(scope.data_bounds.start_ms)
+                                        (physical.source_ticks().start_ms - physical.schedule.width
+                                            + 1)
+                                        .max(scope.data_bounds.start_ms)
                                     },
                                     end_ms: scope.data_bounds.end_ms,
                                 };
@@ -1109,7 +1122,11 @@ where
                     }
                     RuntimeState::Map(state) => {
                         if state.encoding_failed {
-                            return Err(crate::label_encoding::too_long(self.run.control, self.run.account)?.into());
+                            return Err(crate::label_encoding::too_long(
+                                self.run.control,
+                                self.run.account,
+                            )?
+                            .into());
                         }
                         if state.duplicate {
                             return Err(EvaluationError::Invalid(
@@ -1490,7 +1507,7 @@ where
                             )
                             .map_err(|error| ExecutionError::output(error, self.run.account))?;
                         } else {
-                            scheduled_output::emit_point(
+                            emit_series_point(
                                 sink,
                                 0,
                                 &[],
@@ -1599,7 +1616,7 @@ where
                                 )?,
                             )
                         };
-                        scheduled_output::emit_point(
+                        emit_series_point(
                             sink,
                             series_id,
                             &labels,
@@ -1617,11 +1634,15 @@ where
                 })();
                 self.states[owner].restore_output(vector);
                 publish
-            })().and_then(|()| {
-                self.states.iter_mut().find_map(|state| match state {
-                    RuntimeState::Clock(state) => state.take_failure(),
-                    _ => None,
-                }).map_or(Ok(()), Err)
+            })()
+            .and_then(|()| {
+                self.states
+                    .iter_mut()
+                    .find_map(|state| match state {
+                        RuntimeState::Clock(state) => state.take_failure(),
+                        _ => None,
+                    })
+                    .map_or(Ok(()), Err)
             });
             self.sync_resources();
             row.end();
@@ -1656,7 +1677,7 @@ where
                             self.run.control,
                             self.run.account,
                         )?;
-                        scheduled_output::emit_point(
+                        emit_series_point(
                             sink,
                             sample.ordinal,
                             &labels,

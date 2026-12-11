@@ -101,7 +101,6 @@ pub(crate) struct Prepared<'p> {
     durations: Option<AccountedVec<[i64; 3]>>,
     request_flags: Option<crate::evaluator_order::EvaluationFlags>,
     pub(crate) scopes: Option<crate::query_scopes::Scopes>,
-    pub(crate) range_folds: crate::range_cache::Folds,
 }
 impl<'p> Prepared<'p> {
     #[cfg(any(test, feature = "fixtures"))]
@@ -255,7 +254,6 @@ impl<'p> Prepared<'p> {
             durations,
             request_flags: None,
             scopes: None,
-            range_folds: crate::range_cache::Folds::new(account),
         };
         if has_info {
             result.request_flags = Some(crate::evaluator_order::evaluation_flags(

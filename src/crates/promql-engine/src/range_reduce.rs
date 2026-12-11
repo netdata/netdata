@@ -955,6 +955,7 @@ pub(crate) fn finish_count<S: Series>(
     Ok(result)
 }
 
+#[cfg(test)]
 pub(crate) fn fold<S: Series>(
     series: &S,
     bounds: impl Into<Option<TimeBounds>>,
@@ -1964,14 +1965,13 @@ mod tests {
                 next_calls: 0,
             })
         }
-    fn vector_cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Vector<'_>, StorageError> {
-        crate::storage::legacy_vector_cursor(self, bounds, control)
-    }
-
+        fn vector_cursor(
+            &self,
+            bounds: TimeBounds,
+            control: &Control,
+        ) -> Result<Self::Vector<'_>, StorageError> {
+            crate::storage::legacy_vector_cursor(self, bounds, control)
+        }
     }
     impl SampleCursor for AverageCursor<'_> {
         type Owner = crate::storage::TrackResources;
@@ -2673,14 +2673,13 @@ mod tests {
                     self.second.cursor(bounds, control)
                 }
             }
-    fn vector_cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Vector<'_>, StorageError> {
-        crate::storage::legacy_vector_cursor(self, bounds, control)
-    }
-
+            fn vector_cursor(
+                &self,
+                bounds: TimeBounds,
+                control: &Control,
+            ) -> Result<Self::Vector<'_>, StorageError> {
+                crate::storage::legacy_vector_cursor(self, bounds, control)
+            }
         }
         for page in [1, 17, 1024] {
             for count in [0, 2] {

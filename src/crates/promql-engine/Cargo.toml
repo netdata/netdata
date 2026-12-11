@@ -19,6 +19,9 @@ regex-automata = "=0.4.16"
 regex-syntax = "=0.8.11"
 serde_json = { version = "=1.0.151", optional = true }
 
+[dev-dependencies]
+serde_json = "=1.0.151"
+
 [lib]
 path = "src/lib.rs"
 crate-type = ["rlib", "staticlib"]

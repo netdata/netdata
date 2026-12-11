@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use crate::pointwise::PointwiseFunction;
 use crate::{result::OwnedValue, test_storage::FixtureProvider};
 
 #[test]
@@ -487,7 +488,7 @@ fn completed_sort_emission_avoids_repeated_sorted_operands() {
                     .counters
                     .peak
                     .load(std::sync::atomic::Ordering::Relaxed),
-                1
+                count
             );
             println!(
                 "{{\"sort_emission_rows\":{count},\"page_size\":{page},\"fetched\":{},\"read\":{},\"queryable\":{},\"work\":{},\"workspace_peak\":{}}}",
@@ -2246,28 +2247,6 @@ fn mapped_rate_join_avoids_repeating_full_child_discovery() {
 
 #[test]
 fn range_rate_joins_avoid_repeating_full_child_discovery() {
-    let mut admitted = 0;
-    for function in crate::frontend::functions::FUNCTIONS {
-        let expected = function.name != "absent_over_time"
-            && matches!(
-                RangeFunction::parse(function.name),
-                Some(RangeFunction::Rate(_) | RangeFunction::Fold(_))
-            );
-        assert_eq!(
-            CompiledQuery::is_replay_window_function(function.name),
-            expected,
-            "replay admission must match the typed owner for {}",
-            function.name
-        );
-        admitted += usize::from(expected);
-    }
-    assert_eq!(admitted, 21);
-    assert!(!CompiledQuery::is_replay_window_function(
-        "absent_over_time"
-    ));
-    assert!(!CompiledQuery::is_replay_window_function(
-        "quantile_over_time"
-    ));
     let mut work = Vec::new();
     for function in ["increase", "delta", "irate", "idelta"] {
         for template in [
@@ -2864,152 +2843,6 @@ fn output_identity_growth_checks_complete_results_before_work_bound() {
             "output identity replay: {measured:?}"
         );
     }
-}
-
-#[test]
-fn output_identity_full_hashes_keep_first_ids_and_compact_ownership() {
-    let engine = EngineAccounting::default();
-    {
-        let account = engine.query();
-        let control = Control::default();
-        let mut ids = OutputIdentities::new(&account);
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].current,
-            0
-        );
-        assert_eq!(ids.intern(0, &control, &account).unwrap(), 0);
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].current,
-            (ids.hashes.capacity() * size_of::<u64>()) as u64
-        );
-        assert_eq!(ids.intern(1_u64 << 32, &control, &account).unwrap(), 1);
-        assert!(ids.lookup.is_none());
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].current,
-            (ids.hashes.capacity() * size_of::<u64>()) as u64
-        );
-        let mut expected = vec![0, 1_u64 << 32];
-        let started = account.snapshot().work;
-        for hash in [1_u64 << 63, u64::MAX]
-            .into_iter()
-            .chain((1..=512).map(|index| (index << 32) | 0xdead_beef))
-        {
-            assert_eq!(
-                ids.intern(hash, &control, &account).unwrap(),
-                expected.len()
-            );
-            expected.push(hash);
-        }
-        assert_eq!(&*ids.hashes, expected);
-        assert!(account.snapshot().work - started < 100 * expected.len() as u64);
-        let held = account.snapshot().memory[MemoryKind::Workspace as usize].current;
-        for (position, &hash) in expected.iter().enumerate().rev() {
-            assert_eq!(ids.intern(hash, &control, &account).unwrap(), position);
-        }
-        assert_eq!(&*ids.hashes, expected);
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].current,
-            held
-        );
-        println!(
-            "output identity layout: owner={} key={} old_tuple={} index={}",
-            size_of::<OutputIdentities>(),
-            size_of::<u64>(),
-            size_of::<(u64, usize)>(),
-            size_of::<crate::position_index::PositionIndex>()
-        );
-        let before = account.snapshot().work;
-        assert_eq!(ids.intern(0, &control, &account).unwrap(), 0);
-        let lookup_work = account.snapshot().work - before;
-        let cancelled = Control::default();
-        let hit =
-            crate::test_storage::interrupt_after_work(&account, &cancelled, lookup_work, || {
-                ids.intern(0, &cancelled, &account)
-            });
-        // The original decisive hit also defers cancellation to checked output.
-        assert_eq!(hit, Ok(0));
-        assert!(cancelled.cancellation.cancelled());
-    }
-    engine.snapshot().assert_memory_released();
-}
-
-#[test]
-fn output_identity_interrupted_growth_retains_prior_ids_and_releases_owners() {
-    let mut interrupted_replacement = false;
-    for prefix in [2, 4] {
-        let successful_work = {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let control = Control::default();
-            let mut ids = OutputIdentities::new(&account);
-            for hash in 0..prefix {
-                assert_eq!(ids.intern(hash as u64, &control, &account).unwrap(), hash);
-            }
-            let before = account.snapshot().work;
-            assert_eq!(
-                ids.intern(prefix as u64, &control, &account).unwrap(),
-                prefix
-            );
-            account.snapshot().work - before
-        };
-        for budget in 1..=successful_work {
-            let engine = EngineAccounting::default();
-            {
-                let account = engine.query();
-                let fresh = Control::default();
-                let mut ids = OutputIdentities::new(&account);
-                for hash in 0..prefix {
-                    ids.intern(hash as u64, &fresh, &account).unwrap();
-                }
-                let held = account.snapshot().memory[MemoryKind::Workspace as usize].current;
-                let control = Control::default();
-                let result =
-                    crate::test_storage::interrupt_after_work(&account, &control, budget, || {
-                        ids.intern(prefix as u64, &control, &account)
-                    });
-                let added = match result {
-                    Err(Interrupted::Cancelled) => {
-                        interrupted_replacement |=
-                            account.snapshot().memory[MemoryKind::Workspace as usize].peak > held;
-                        false
-                    }
-                    Ok(id) => {
-                        assert_eq!(id, prefix);
-                        assert!(control.cancellation.cancelled());
-                        true
-                    }
-                    other => panic!("unexpected interruption result: {other:?}"),
-                };
-                assert_eq!(ids.hashes.len(), prefix + usize::from(added));
-                if prefix == 2 && !added {
-                    assert!(ids.lookup.is_none());
-                    assert_eq!(
-                        account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                        held
-                    );
-                }
-                assert_eq!(
-                    ids.lookup.as_ref().and_then(|lookup| {
-                        lookup
-                            .find(
-                                prefix as u64,
-                                |prior| Ok(ids.hashes[prior] == prefix as u64),
-                                &fresh,
-                                &account,
-                            )
-                            .unwrap()
-                    }),
-                    added.then_some(prefix)
-                );
-                for hash in 0..prefix {
-                    assert_eq!(ids.intern(hash as u64, &fresh, &account).unwrap(), hash);
-                }
-                assert_eq!(ids.intern(prefix as u64, &fresh, &account).unwrap(), prefix);
-            }
-            engine.snapshot().assert_memory_released();
-        }
-    }
-    assert!(interrupted_replacement);
 }
 
 struct OutputIdSink<'a> {

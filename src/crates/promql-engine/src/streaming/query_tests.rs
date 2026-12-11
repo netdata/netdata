@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+#[path = "query_test_reference.rs"]
+mod reference;
 use crate::{
     result::{OutputChunk, OwnedValue},
     test_storage::FixtureProvider,
@@ -19,16 +21,11 @@ fn collect(
     q: &CompiledQuery,
     p: &FixtureProvider,
     request: QueryRequest,
-    private: bool,
 ) -> (CollectedResult, QueryObservations) {
     let control = Control::default();
     let output = EngineAccounting::default().query();
     let mut sink = Collector::new(&output);
-    let report = if private {
-        q.execute_streaming_reported(p, request, &control, &mut sink)
-    } else {
-        q.execute_reported(p, request, &control, &mut sink)
-    };
+    let report = q.execute_reported(p, request, &control, &mut sink);
     report.result.unwrap();
     p.assert_closed();
     (sink.take().unwrap(), report.observations)
@@ -43,24 +40,10 @@ fn collect_with_account(
     QueryObservations,
     crate::accounting::QueryAccounting,
 ) {
-    collect_with_driver(q, p, request, Driver::Streaming)
-}
-
-fn collect_with_driver(
-    q: &CompiledQuery,
-    p: &FixtureProvider,
-    request: QueryRequest,
-    driver: Driver,
-) -> (
-    CollectedResult,
-    QueryObservations,
-    crate::accounting::QueryAccounting,
-) {
     let control = Control::default();
     let output = EngineAccounting::default().query();
     let mut sink = Collector::new(&output);
-    let report =
-        q.execute_request_reported_in(p, request.into(), &control, &mut sink, &output, driver);
+    let report = q.execute_request_reported_in(p, request.into(), &control, &mut sink, &output);
     report.result.unwrap();
     p.assert_closed();
     (sink.take().unwrap(), report.observations, output)
@@ -207,7 +190,7 @@ fn interleaved_label_calls_observe_each_window_and_selector_map_projection() {
                     .compile(expression.as_bytes(), options, &control)
                     .unwrap();
                 let provider = FixtureProvider::new(3, 1, 1);
-                let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000), true);
+                let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
                 let [row] = &answer.series[..] else {
                     panic!("expected one series")
                 };
@@ -255,7 +238,7 @@ fn label_maps_around_a_fixed_window_timestamp_keep_the_request_clock() {
             )
             .unwrap();
         let provider = FixtureProvider::new(4, 1, 1);
-        let (answer, cost) = collect(&query, &provider, range(1500, 3500, 1000), true);
+        let (answer, cost) = collect(&query, &provider, range(1500, 3500, 1000));
         let [row] = &answer.series[..] else {
             panic!("expected one row");
         };
@@ -349,12 +332,8 @@ fn moving_source_timestamps_publish_the_complete_rewritten_row_on_every_callback
             .unwrap();
         let provider = FixtureProvider::new(4, 1, 2);
         let mut sink = Sink::default();
-        let report = query.execute_streaming_reported(
-            &provider,
-            range(1500, 3500, 1000),
-            &control,
-            &mut sink,
-        );
+        let report =
+            query.execute_reported(&provider, range(1500, 3500, 1000), &control, &mut sink);
         report.result.unwrap();
         let expected = [1500, 2500, 3500]
             .into_iter()
@@ -413,7 +392,7 @@ fn nested_histogram_notes_use_the_metric_name_at_each_label_call() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = nan_histogram;
-        let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000), true);
+        let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000));
         assert!(answer.series.is_empty());
         assert_eq!(answer.annotations.len(), 2);
         for (kind, metric, position) in [
@@ -470,7 +449,7 @@ fn unary_window_maps_preserve_zero_bits_and_negate_native_histograms() {
             .unwrap();
         let mut provider = FixtureProvider::new(2, 1, 1);
         provider.series[0].source.sample = sample;
-        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000), true);
+        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
         let [row] = &answer.series[..] else {
             panic!("expected one series")
         };
@@ -533,8 +512,7 @@ fn moving_windows_read_only_as_far_as_the_final_tick_requires() {
             let mut provider = FixtureProvider::new(count, 1, 1);
             provider.series[0].source.sample = samples;
             provider.series[0].source.fail_position = Some(fail_page);
-            let report =
-                query.collect_streaming_reported(&provider, range(300_000, end, 60_000), &control);
+            let report = query.collect_reported(&provider, range(300_000, end, 60_000), &control);
             if succeeds {
                 let answer = report.result.unwrap();
                 let last = answer.series[0].points.last().unwrap();
@@ -588,24 +566,20 @@ fn moving_histogram_headers_use_the_original_buckets_for_reset_detection() {
             let query = engine
                 .compile(expression.as_bytes(), EngineOptions::default(), &control)
                 .unwrap();
-            for private in [false, true] {
-                let mut provider = FixtureProvider::new(2, 1, 1);
-                provider.series[0].source.sample = sample;
-                let (answer, work) = collect(&query, &provider, range(3000, 5000, 1000), private);
-                let [row] = &answer.series[..] else {
-                    panic!("expected one productive series");
-                };
-                assert_eq!(
-                    floats(row),
-                    [(3000, expected.to_bits()), (4000, expected.to_bits())]
-                );
-                let stats = work.statistics.samples;
-                assert_eq!(stats.total_queryable_samples, 55);
-                if private {
-                    // The samples at 2s and 3s each contribute one bucket-free header.
-                    assert_eq!(stats.samples_read, 22);
-                }
-            }
+            let mut provider = FixtureProvider::new(2, 1, 1);
+            provider.series[0].source.sample = sample;
+            let (answer, work) = collect(&query, &provider, range(3000, 5000, 1000));
+            let [row] = &answer.series[..] else {
+                panic!("expected one productive series");
+            };
+            assert_eq!(
+                floats(row),
+                [(3000, expected.to_bits()), (4000, expected.to_bits())]
+            );
+            let stats = work.statistics.samples;
+            assert_eq!(stats.total_queryable_samples, 55);
+            // The samples at 2s and 3s each contribute one bucket-free header.
+            assert_eq!(stats.samples_read, 22);
         }
     }
     engine.accounting.snapshot().assert_memory_released();
@@ -645,7 +619,7 @@ fn histogram_replay_keeps_the_forward_cursor_after_an_exact_stale_endpoint() {
     provider.series[0].source.sample = sample;
     // The point contract carries this through forward delivery; the temporary page bridge may
     // still position its shared decoder, so the assertion lives in the delivered values below.
-    let (answer, work) = collect(&query, &provider, range(9000, 10000, 1000), true);
+    let (answer, work) = collect(&query, &provider, range(9000, 10000, 1000));
     assert_eq!(
         floats(&answer.series[0]),
         [(9000, 14_f64.to_bits()), (10000, 21_f64.to_bits())]
@@ -690,7 +664,7 @@ fn moving_header_replay_keeps_the_first_members_inferred_reset() {
         for first in [7000, 8000] {
             let mut provider = FixtureProvider::new(3, 1, 1);
             provider.series[0].source.sample = sample;
-            let (answer, work) = collect(&query, &provider, range(first, 8000, 1000), true);
+            let (answer, work) = collect(&query, &provider, range(first, 8000, 1000));
             let steps = if first == 7000 { 2 } else { 1 };
             assert_eq!(answer.series.len(), 1);
             let expected: Vec<_> = (0..steps)
@@ -756,44 +730,40 @@ fn moving_sum_and_average_replay_only_the_histogram_suffix_after_a_float() {
             )
             .unwrap();
         for page_size in [1, 4] {
-            for private in [false, true] {
-                let mut provider = FixtureProvider::new(6, page_size, 1);
-                provider.series[0].source.sample = sample;
-                let (answer, _) = collect(&query, &provider, range(2000, 6000, 1000), private);
-                let [row] = &answer.series[..] else {
-                    panic!("expected one series")
-                };
-                let [histogram, float] = &row.points[..] else {
-                    panic!("expected two pure windows")
-                };
-                assert_eq!((histogram.time_ms, float.time_ms), (4000, 6000));
-                let OwnedValue::Histogram(value) = &histogram.value else {
-                    panic!("expected histogram")
-                };
-                assert_eq!(value.as_ref().count.to_bits(), hist_value.to_bits());
-                assert_eq!(value.as_ref().sum.to_bits(), hist_value.to_bits());
-                assert!(
-                    matches!(float.value, OwnedValue::Float(v) if v.to_bits() == float_value.to_bits())
-                );
-                assert_eq!(
-                    answer
-                        .annotations
-                        .iter()
-                        .map(|note| note.kind)
-                        .collect::<Vec<_>>(),
-                    [AnnotationKind::MixedFloatsHistograms]
-                );
-                if private {
-                    assert_eq!(
-                        provider.series[0]
-                            .source
-                            .counters
-                            .opened
-                            .load(Ordering::Relaxed),
-                        1
-                    );
-                }
-            }
+            let mut provider = FixtureProvider::new(6, page_size, 1);
+            provider.series[0].source.sample = sample;
+            let (answer, _) = collect(&query, &provider, range(2000, 6000, 1000));
+            let [row] = &answer.series[..] else {
+                panic!("expected one series")
+            };
+            let [histogram, float] = &row.points[..] else {
+                panic!("expected two pure windows")
+            };
+            assert_eq!((histogram.time_ms, float.time_ms), (4000, 6000));
+            let OwnedValue::Histogram(value) = &histogram.value else {
+                panic!("expected histogram")
+            };
+            assert_eq!(value.as_ref().count.to_bits(), hist_value.to_bits());
+            assert_eq!(value.as_ref().sum.to_bits(), hist_value.to_bits());
+            assert!(
+                matches!(float.value, OwnedValue::Float(v) if v.to_bits() == float_value.to_bits())
+            );
+            assert_eq!(
+                answer
+                    .annotations
+                    .iter()
+                    .map(|note| note.kind)
+                    .collect::<Vec<_>>(),
+                [AnnotationKind::MixedFloatsHistograms]
+            );
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                1
+            );
         }
     }
     engine.accounting.snapshot().assert_memory_released();
@@ -831,38 +801,36 @@ fn float_windows_drain_before_histograms_beyond_a_gap() {
         .unwrap();
     // No sample lands on a tick. The last float window ends at 3 s, before the next live sample.
     for page_size in [1, 4, 17] {
-        for private in [false, true] {
-            let mut provider = FixtureProvider::new(6, page_size, 1);
-            provider.series[0].source.sample = sample;
-            let (answer, work) = collect(&query, &provider, range(2000, 12000, 1000), private);
-            let [series] = &answer.series[..] else {
-                panic!("expected one series");
-            };
-            let actual: Vec<_> = series
-                .points
-                .iter()
-                .map(|point| {
-                    let (histogram, sum) = match &point.value {
-                        OwnedValue::Float(value) => (false, *value),
-                        OwnedValue::Histogram(value) => (true, value.as_ref().sum),
-                    };
-                    (point.time_ms, histogram, sum)
-                })
-                .collect();
-            assert_eq!(
-                actual,
-                [
-                    (2000, false, 6.),
-                    (3000, false, 4.),
-                    (7000, true, 3.),
-                    (8000, true, 8.),
-                    (9000, true, 5.),
-                    (12000, true, 7.),
-                ]
-            );
-            assert!(answer.annotations.is_empty());
-            work.assert_memory_released();
-        }
+        let mut provider = FixtureProvider::new(6, page_size, 1);
+        provider.series[0].source.sample = sample;
+        let (answer, work) = collect(&query, &provider, range(2000, 12000, 1000));
+        let [series] = &answer.series[..] else {
+            panic!("expected one series");
+        };
+        let actual: Vec<_> = series
+            .points
+            .iter()
+            .map(|point| {
+                let (histogram, sum) = match &point.value {
+                    OwnedValue::Float(value) => (false, *value),
+                    OwnedValue::Histogram(value) => (true, value.as_ref().sum),
+                };
+                (point.time_ms, histogram, sum)
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (2000, false, 6.),
+                (3000, false, 4.),
+                (7000, true, 3.),
+                (8000, true, 8.),
+                (9000, true, 5.),
+                (12000, true, 7.),
+            ]
+        );
+        assert!(answer.annotations.is_empty());
+        work.assert_memory_released();
     }
 }
 
@@ -897,32 +865,28 @@ fn moving_histogram_rates_apply_resets_after_subtraction_in_source_order() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         for page_size in [1, 17] {
-            for private in [false, true] {
-                let mut provider = FixtureProvider::new(4, page_size, 1);
-                provider.series[0].source.sample = sample;
-                let (answer, _) = collect(&query, &provider, range(4000, 5000, 1000), private);
-                let [series] = &answer.series[..] else {
-                    panic!("expected one series")
+            let mut provider = FixtureProvider::new(4, page_size, 1);
+            provider.series[0].source.sample = sample;
+            let (answer, _) = collect(&query, &provider, range(4000, 5000, 1000));
+            let [series] = &answer.series[..] else {
+                panic!("expected one series")
+            };
+            assert_eq!(series.points.len(), 2);
+            for (point, want) in series.points.iter().zip(expected) {
+                let OwnedValue::Histogram(histogram) = &point.value else {
+                    panic!("expected histogram at {}", point.time_ms);
                 };
-                assert_eq!(series.points.len(), 2);
-                for (point, want) in series.points.iter().zip(expected) {
-                    let OwnedValue::Histogram(histogram) = &point.value else {
-                        panic!("expected histogram at {}", point.time_ms);
-                    };
-                    assert_eq!(histogram.as_ref().count.to_bits(), want.to_bits());
-                    assert_eq!(histogram.as_ref().sum.to_bits(), want.to_bits());
-                }
-                if private {
-                    assert_eq!(
-                        provider.series[0]
-                            .source
-                            .counters
-                            .opened
-                            .load(Ordering::Relaxed),
-                        1
-                    );
-                }
+                assert_eq!(histogram.as_ref().count.to_bits(), want.to_bits());
+                assert_eq!(histogram.as_ref().sum.to_bits(), want.to_bits());
             }
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                1
+            );
         }
     }
     engine.accounting.snapshot().assert_memory_released();
@@ -968,7 +932,7 @@ fn moving_instant_rates_require_two_members_in_each_window_and_use_the_last_pair
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = sample;
-        let (answer, _) = collect(&query, &provider, range(3000, 7000, 2000), true);
+        let (answer, _) = collect(&query, &provider, range(3000, 7000, 2000));
         let [row] = &answer.series[..] else {
             panic!("expected one productive series")
         };
@@ -1028,7 +992,7 @@ fn moving_float_and_scalar_maps_preserve_the_source_start_rate() {
                 .unwrap();
             let mut provider = FixtureProvider::new(1, 1, 1);
             provider.series[0].source.sample = singleton;
-            let (answer, cost) = collect(&query, &provider, range(2000, 5000, 1000), true);
+            let (answer, cost) = collect(&query, &provider, range(2000, 5000, 1000));
             let actual: Vec<_> = answer.series.iter().flat_map(floats).collect();
             let expected: Vec<_> = if start_timestamps {
                 [2000, 3000]
@@ -1080,37 +1044,33 @@ fn moving_rate_uses_a_single_source_start_only_inside_the_window() {
         )
         .unwrap();
     for typed in [false, true] {
-        for streaming in [false, true] {
-            let mut provider = FixtureProvider::new(1, 1, 1);
-            provider.series[0].source.sample = if typed { histogram } else { singleton };
-            let (answer, _) = collect(&query, &provider, range(2000, 5000, 1000), streaming);
-            let points = &answer.series[0].points;
-            assert_eq!(
-                points.iter().map(|p| p.time_ms).collect::<Vec<_>>(),
-                [2000, 3000]
-            );
-            for point in points.iter() {
-                match &point.value {
-                    OwnedValue::Float(value) if !typed => assert_eq!(*value, 2.),
-                    OwnedValue::Histogram(value) if typed => {
-                        assert_eq!(value.as_ref().count, 2.);
-                        assert_eq!(value.as_ref().sum, 4.);
-                    }
-                    _ => panic!("unexpected rate output"),
+        let mut provider = FixtureProvider::new(1, 1, 1);
+        provider.series[0].source.sample = if typed { histogram } else { singleton };
+        let (answer, _) = collect(&query, &provider, range(2000, 5000, 1000));
+        let points = &answer.series[0].points;
+        assert_eq!(
+            points.iter().map(|p| p.time_ms).collect::<Vec<_>>(),
+            [2000, 3000]
+        );
+        for point in points.iter() {
+            match &point.value {
+                OwnedValue::Float(value) if !typed => assert_eq!(*value, 2.),
+                OwnedValue::Histogram(value) if typed => {
+                    assert_eq!(value.as_ref().count, 2.);
+                    assert_eq!(value.as_ref().sum, 4.);
                 }
-            }
-            assert!(answer.annotations.iter().next().is_none());
-            if streaming {
-                assert_eq!(
-                    provider.series[0]
-                        .source
-                        .counters
-                        .opened
-                        .load(Ordering::Relaxed),
-                    1
-                );
+                _ => panic!("unexpected rate output"),
             }
         }
+        assert!(answer.annotations.iter().next().is_none());
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            1
+        );
     }
     drop(query);
     engine.accounting.snapshot().assert_memory_released();
@@ -1153,7 +1113,7 @@ fn moving_histogram_resets_use_the_hint_and_the_enabled_start_timestamp() {
             .unwrap();
         let mut provider = FixtureProvider::new(3, 1, 1);
         provider.series[0].source.sample = histogram;
-        let (result, _) = collect(&query, &provider, range(2000, 5000, 1000), true);
+        let (result, _) = collect(&query, &provider, range(2000, 5000, 1000));
         assert_eq!(
             floats(&result.series[0]),
             [2000, 3000, 4000, 5000]
@@ -1190,12 +1150,8 @@ fn a_completed_moving_tick_keeps_its_memberships_when_the_next_read_fails() {
         provider.series[0].source.fail_position = Some(3);
         let output = EngineAccounting::default().query();
         let mut sink = Collector::new(&output);
-        let report = query.execute_streaming_reported(
-            &provider,
-            range(2000, 4000, 1000),
-            &control,
-            &mut sink,
-        );
+        let report =
+            query.execute_reported(&provider, range(2000, 4000, 1000), &control, &mut sink);
         assert!(matches!(report.result, Err(ExecutionError::Evaluation(
             EvaluationError::Storage(StorageError::Provider(ref message))
         )) if message.as_ref() == b"injected page failure"));
@@ -1246,13 +1202,8 @@ fn a_stored_window_counts_completed_members_and_stages_only_productive_values() 
             provider.series[0].source.sample = mixed;
             provider.series[1].source.fail_page = fail_second.then_some(0);
             let account = EngineAccounting::default().query();
-            let report = query.collect_request_reported_in(
-                &provider,
-                request.into(),
-                &control,
-                &account,
-                Driver::Streaming,
-            );
+            let report =
+                query.collect_request_reported_in(&provider, request.into(), &control, &account);
             let counts = &provider.series[0].source.counters;
             assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
             assert_eq!(counts.peak.load(Ordering::Relaxed), 1);
@@ -1317,7 +1268,7 @@ fn computed_clock_maps_preserve_the_fixed_child_and_the_request_ticks() {
             .compile(expression.as_bytes(), options, &Control::default())
             .unwrap();
         let provider = FixtureProvider::new(5, 1, 1);
-        let (answer, cost) = collect(&query, &provider, range(1500, 3500, 1000), true);
+        let (answer, cost) = collect(&query, &provider, range(1500, 3500, 1000));
         assert!(answer.annotations.is_empty(), "{expression}");
         if productive {
             assert_eq!(answer.series.len(), 1);
@@ -1375,7 +1326,6 @@ fn a_fixed_prediction_fits_at_each_request_tick_on_one_reader() {
         range(8192, 11000, 1237).into(),
         &control,
         &account,
-        Driver::Streaming,
     );
     let answer = report.result.as_ref().unwrap();
     assert_eq!(answer.series.len(), 1);
@@ -1417,7 +1367,7 @@ fn a_fixed_prediction_fits_at_each_request_tick_on_one_reader() {
             .unwrap();
         let mut provider = FixtureProvider::new(3, 1, 1);
         provider.series[0].source.sample = sample;
-        let (answer, cost) = collect(&query, &provider, range(8192, 11000, 1237), true);
+        let (answer, cost) = collect(&query, &provider, range(8192, 11000, 1237));
         assert!(answer.annotations.is_empty(), "{expression}");
         assert_eq!(answer.series.len(), 1, "{expression}");
         assert_eq!(floats(&answer.series[0]), expected, "{expression}");
@@ -1464,7 +1414,6 @@ fn a_fixed_histogram_sum_replays_one_handle_and_publishes_once_per_tick() {
         range(6000, 9000, 1000).into(),
         &control,
         &account,
-        Driver::Streaming,
     );
     let answer = report.result.as_ref().unwrap();
     assert_eq!(answer.series.len(), 2);
@@ -1549,7 +1498,7 @@ fn histogram_count_over_rate_preserves_bucket_resets_before_projection() {
         let mut provider = FixtureProvider::new(6, 1, 2);
         provider.series[0].source.sample = sample::<true>;
         provider.series[1].source.sample = sample::<false>;
-        let (answer, work) = collect(&query, &provider, request, true);
+        let (answer, work) = collect(&query, &provider, request);
         assert_eq!(answer.series.len(), 2);
         for (row, expected) in answer.series.iter().zip([4.0_f64, 3.0]) {
             assert_eq!(row.points.len(), ticks);
@@ -1582,8 +1531,7 @@ fn assert_overlapping_window_rows(
     provisional: usize,
 ) {
     let mut sink = Transaction::default();
-    let report =
-        query.execute_streaming_reported(provider, request, &Control::default(), &mut sink);
+    let report = query.execute_reported(provider, request, &Control::default(), &mut sink);
     assert!(matches!(
         report.result,
         Err(ExecutionError::Evaluation(EvaluationError::Invalid(
@@ -1626,7 +1574,7 @@ fn moving_windows_check_productive_output_labels_across_metric_names() {
             if colliding {
                 assert_overlapping_window_rows(&query, &provider, request, 0);
             } else {
-                let (answer, cost) = collect(&query, &provider, request, true);
+                let (answer, cost) = collect(&query, &provider, request);
                 assert!(answer.annotations.is_empty());
                 assert_eq!(answer.series.len(), 2);
                 for (ordinal, row) in answer.series.iter().enumerate() {
@@ -1694,7 +1642,7 @@ fn label_calls_see_the_range_result_before_delayed_name_removal() {
             }
             let request = range(2000, 4000, 1000);
             if delayed {
-                let (answer, cost) = collect(&query, &provider, request, true);
+                let (answer, cost) = collect(&query, &provider, request);
                 assert!(answer.annotations.is_empty());
                 assert_eq!(answer.series.len(), 2);
                 for (series, name) in answer.series.iter().zip([b"a_total", b"b_total"]) {
@@ -1765,7 +1713,7 @@ fn prepared_range_supplies_the_provider_bounds_and_the_moving_window() {
         data: FixtureProvider::new(10, 1, 1),
         bounds: Default::default(),
     };
-    let report = query.collect_streaming_reported(&provider, range(6000, 10000, 2000), &control);
+    let report = query.collect_reported(&provider, range(6000, 10000, 2000), &control);
     let answer = report.result.unwrap();
     let bounds = provider.bounds.get().unwrap();
     assert_eq!((bounds.start_ms, bounds.end_ms), (1, 10000));
@@ -1808,7 +1756,7 @@ fn computed_absence_uses_productive_values_and_keeps_child_memberships() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let provider = FixtureProvider::new(4, 1, 1);
-        let (answer, cost) = collect(&query, &provider, range(1000, 4000, 1000), true);
+        let (answer, cost) = collect(&query, &provider, range(1000, 4000, 1000));
         assert_eq!(answer.series.len(), 1, "{expression}");
         let row = &answer.series[0];
         assert!(row.labels.0.is_empty(), "{expression}");
@@ -1839,12 +1787,8 @@ fn instant_absence_publishes_without_a_tick_major_range() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let provider = FixtureProvider::new(1, 1, 1);
-        let (answer, observations) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 5000 },
-            true,
-        );
+        let (answer, observations) =
+            collect(&query, &provider, QueryRequest::Instant { time_ms: 5000 });
         assert_eq!(answer.series.len(), 1, "{expression}");
         assert!(answer.series[0].labels.0.is_empty(), "{expression}");
         assert_eq!(
@@ -1873,13 +1817,13 @@ fn absence_finishes_every_series_before_publishing_a_gap() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         let request = range(1000, 4000, 1000);
-        let (answer, _) = collect(&query, &provider, request, true);
+        let (answer, _) = collect(&query, &provider, request);
         assert!(answer.series.is_empty());
         drop(answer);
         provider.series[1].source.fail_page = Some(2);
         let output = EngineAccounting::default().query();
         let mut sink = Collector::new(&output);
-        let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+        let report = query.execute_reported(&provider, request, &control, &mut sink);
         assert!(matches!(report.result, Err(ExecutionError::Evaluation(
             EvaluationError::Storage(StorageError::Provider(ref error))
         )) if &error[..] == b"injected page failure"));
@@ -1940,7 +1884,7 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = histogram;
-        let (answer, work) = collect(&query, &provider, range(2000, 4000, 1000), true);
+        let (answer, work) = collect(&query, &provider, range(2000, 4000, 1000));
         assert_eq!(
             floats(&answer.series[0]),
             [2000, 3000, 4000].map(|t| (t, expected.to_bits()))
@@ -1968,8 +1912,7 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
         let query = engine.compile(expression, options, &control).unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         provider.series[0].source.sample = histogram;
-        let (reference, baseline) = collect(&query, &provider, ticks, false);
-        let (answer, work) = collect(&query, &provider, ticks, true);
+        let (answer, work) = collect(&query, &provider, ticks);
         let [row] = &answer.series[..] else {
             panic!("expected the member with histogram samples");
         };
@@ -1980,13 +1923,8 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
         assert_eq!(answer.annotations.len(), 1);
         let note = answer.annotations.get(0).expect("missing bucket label");
         assert_eq!(note.kind, AnnotationKind::BadBucketLabel);
-        let expected = reference.annotations.iter().next().unwrap();
-        assert_eq!((note.message, note.span), (expected.message, expected.span));
-        assert_eq!(
-            work.statistics.samples.total_queryable_samples,
-            baseline.statistics.samples.total_queryable_samples
-        );
-        drop((answer, reference, query));
+        reference::check(&query, None, &answer, &work);
+        drop((answer, query));
         engine.accounting.snapshot().assert_memory_released();
     }
 
@@ -1998,7 +1936,7 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
         )
         .unwrap();
     let provider = FixtureProvider::new(0, 1, 0);
-    let (answer, work) = collect(&query, &provider, range(2000, 4000, 1000), true);
+    let (answer, work) = collect(&query, &provider, range(2000, 4000, 1000));
     assert!(answer.series.is_empty());
     assert_eq!(
         answer
@@ -2038,13 +1976,8 @@ fn terminal_window_profiles_keep_catalog_and_sample_error_order() {
             }
             provider.series[1].source.fail_page = Some(0);
             let account = EngineAccounting::default().query();
-            let report = query.collect_request_reported_in(
-                &provider,
-                request.into(),
-                &control,
-                &account,
-                Driver::Streaming,
-            );
+            let report =
+                query.collect_request_reported_in(&provider, request.into(), &control, &account);
             let err = report.result.as_ref().unwrap_err();
             let opened = provider.series[0]
                 .source
@@ -2090,36 +2023,33 @@ fn rejected_range_modifier_precedes_storage_expansion() {
             &control,
         )
         .unwrap();
-    for driver in [Driver::Current, Driver::Streaming] {
-        let mut provider = FixtureProvider::new(4, 1, 1);
-        provider.series[0].source.fail_page = Some(0);
-        let account = EngineAccounting::default().query();
-        let report = query.collect_request_reported_in(
-            &provider,
-            range(3000, 5000, 1000).into(),
-            &control,
-            &account,
-            driver,
-        );
-        assert!(
-            matches!(&report.result,
-                Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
-                if &message[..] == b"smoothed modifier can only be used with: delta, increase, rate - not with predict_linear"),
-            "{:?}",
-            report.result.as_ref().err()
-        );
-        let samples = report.observations.statistics.samples;
-        assert_eq!(
-            (samples.samples_read, samples.total_queryable_samples),
-            (0, 0)
-        );
-        assert_eq!(report.observations.output_samples, 0);
-        assert_eq!(provider.counts.selections_opened.load(Ordering::Relaxed), 1);
-        assert_eq!(provider.counts.series_opened.load(Ordering::Relaxed), 0);
-        provider.assert_closed();
-        drop(report);
-        account.snapshot().assert_memory_released();
-    }
+    let mut provider = FixtureProvider::new(4, 1, 1);
+    provider.series[0].source.fail_page = Some(0);
+    let account = EngineAccounting::default().query();
+    let report = query.collect_request_reported_in(
+        &provider,
+        range(3000, 5000, 1000).into(),
+        &control,
+        &account,
+    );
+    assert!(
+        matches!(&report.result,
+            Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
+            if &message[..] == b"smoothed modifier can only be used with: delta, increase, rate - not with predict_linear"),
+        "{:?}",
+        report.result.as_ref().err()
+    );
+    let samples = report.observations.statistics.samples;
+    assert_eq!(
+        (samples.samples_read, samples.total_queryable_samples),
+        (0, 0)
+    );
+    assert_eq!(report.observations.output_samples, 0);
+    assert_eq!(provider.counts.selections_opened.load(Ordering::Relaxed), 1);
+    assert_eq!(provider.counts.series_opened.load(Ordering::Relaxed), 0);
+    provider.assert_closed();
+    drop(report);
+    account.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -2138,18 +2068,39 @@ fn fractional_offsets_keep_physical_membership_and_rate_extrapolation_distinct()
     // combined duration and offset for extrapolation, separately from membership.
     for (expression, values) in [
         ("sum(counter_total offset -0.0015)", [7., 11., 30.]),
-        ("min_over_time(counter_total[0.0025] offset 0.0005)", [20., 7., 7.]),
-        ("delta(counter_total[0.0025] offset 0.0005)", [4.5, -24., 6.]),
-        ("delta(counter_total[0.00225] offset -0.00075)", [3., -16., 4.]),
+        (
+            "min_over_time(counter_total[0.0025] offset 0.0005)",
+            [20., 7., 7.],
+        ),
+        (
+            "delta(counter_total[0.0025] offset 0.0005)",
+            [4.5, -24., 6.],
+        ),
+        (
+            "delta(counter_total[0.00225] offset -0.00075)",
+            [3., -16., 4.],
+        ),
         ("absent_over_time(counter_total[0.0005])", [1., 1., 1.]),
     ] {
-        let query = engine.compile(expression.as_bytes(), EngineOptions::default(), &Control::default()).unwrap();
-        for (request, count) in [(QueryRequest::Instant { time_ms: 1000 }, 1),
-                                 (range(1000, 1002, 1), 3)] {
-            let (answer, _) = collect(&query, &provider, request, true);
+        let query = engine
+            .compile(
+                expression.as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
+        for (request, count) in [
+            (QueryRequest::Instant { time_ms: 1000 }, 1),
+            (range(1000, 1002, 1), 3),
+        ] {
+            let (answer, _) = collect(&query, &provider, request);
             assert_eq!(answer.series.len(), 1, "{expression}");
-            let expected: Vec<_> = values.into_iter().take(count).enumerate()
-                .map(|(i, v): (usize, f64)| (1000 + i as i64, v.to_bits())).collect();
+            let expected: Vec<_> = values
+                .into_iter()
+                .take(count)
+                .enumerate()
+                .map(|(i, v): (usize, f64)| (1000 + i as i64, v.to_bits()))
+                .collect();
             assert_eq!(floats(&answer.series[0]), expected, "{expression}");
         }
     }
@@ -2182,13 +2133,19 @@ fn fractional_anchored_and_smoothed_calls_share_physical_membership_and_arithmet
     ] {
         for fixed in [false, true] {
             let at = if fixed { " @ 1" } else { "" };
-            let expression = format!("{function}(counter_total[0.0025] {modifier} offset 0.0005{at})");
-            let query = engine.compile(expression.as_bytes(), options, &Control::default()).unwrap();
-            let (answer, _) = collect(&query, &provider, range(1000, 1002, 1), true);
+            let expression =
+                format!("{function}(counter_total[0.0025] {modifier} offset 0.0005{at})");
+            let query = engine
+                .compile(expression.as_bytes(), options, &Control::default())
+                .unwrap();
+            let (answer, _) = collect(&query, &provider, range(1000, 1002, 1));
             let expected = if fixed { [expected[0]; 3] } else { expected };
             assert_eq!(answer.series.len(), 1);
-            let points: Vec<_> = expected.into_iter().enumerate()
-                .map(|(i, value)| (1000 + i as i64, value.to_bits())).collect();
+            let points: Vec<_> = expected
+                .into_iter()
+                .enumerate()
+                .map(|(i, value)| (1000 + i as i64, value.to_bits()))
+                .collect();
             assert_eq!(floats(&answer.series[0]), points, "{expression}");
         }
     }
@@ -2211,12 +2168,20 @@ fn moving_matrix_counts_its_first_live_point_once_across_overlapping_windows() {
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
     options.lookback_ms = 2;
-    let query = engine.compile(b"delta(counter_total[0.0025] anchored offset 0.0005)",
-        options, &Control::default()).unwrap();
-    let (_, observations) = collect(&query, &provider, range(1000, 1002, 1), true);
+    let query = engine
+        .compile(
+            b"delta(counter_total[0.0025] anchored offset 0.0005)",
+            options,
+            &Control::default(),
+        )
+        .unwrap();
+    let (_, observations) = collect(&query, &provider, range(1000, 1002, 1));
     // The widened windows contain {999}, {999, 1001}, then all three points.
     let samples = observations.statistics.samples;
-    assert_eq!((samples.total_queryable_samples, samples.samples_read), (6, 3));
+    assert_eq!(
+        (samples.total_queryable_samples, samples.samples_read),
+        (6, 3)
+    );
     drop(query);
     engine.accounting.snapshot().assert_memory_released();
 }
@@ -2265,7 +2230,6 @@ fn smoothing_factor_errors_follow_member_order_across_ticks() {
             range(4000, 6000, 1000).into(),
             &control,
             &account,
-            Driver::Streaming,
         );
         assert!(
             matches!(&report.result,
@@ -2342,7 +2306,6 @@ fn smoothing_fault_priority_follows_matrix_and_scalar_argument_phases() {
                     &control,
                     &mut sink,
                     &account,
-                    Driver::Streaming,
                 );
                 let matrix_wins = setup != "ok" && (computed || !factor_fails);
                 let error = report.result.as_ref().unwrap_err();
@@ -2430,7 +2393,6 @@ fn smoothing_computed_matrix_order_and_late_producer_error() {
                 range(2000, 5000, 1000).into(),
                 &control,
                 &account,
-                Driver::Streaming,
             );
             let ending = format!("{first_invalid}.000000");
             assert!(
@@ -2481,7 +2443,6 @@ fn smoothing_computed_matrix_order_and_late_producer_error() {
         &control,
         &mut sink,
         &account,
-        Driver::Streaming,
     );
     assert!(
         matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(message))))
@@ -2536,7 +2497,6 @@ fn smoothing_fixed_matrix_and_terminal_argument_precedence() {
             &control,
             &mut sink,
             &account,
-            Driver::Streaming,
         );
         assert!(
             matches!(&report.result,
@@ -2576,13 +2536,7 @@ fn failed_single_window_arithmetic_keeps_reads_and_stops_before_the_next_member(
     provider.series[1].source.fail_page = Some(0);
     let request = QueryRequest::Instant { time_ms: 4000 };
     let account = EngineAccounting::default().query();
-    let report = query.collect_request_reported_in(
-        &provider,
-        request.into(),
-        &control,
-        &account,
-        Driver::Streaming,
-    );
+    let report = query.collect_request_reported_in(&provider, request.into(), &control, &account);
     assert!(matches!(&report.result,
         Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
         if message.starts_with(b"invalid smoothing factor")));
@@ -2619,7 +2573,7 @@ fn median_counts_overlap_once_per_window_and_opens_one_cursor_per_series() {
             start_time_ms: 0,
             value: SampleValue::Float(i as f64 + 1.),
         };
-        let (actual, stats) = collect(&compiled, &provider, range(4000, 12000, step), true);
+        let (actual, stats) = collect(&compiled, &provider, range(4000, 12000, step));
         assert_eq!(
             floats(&actual.series[0]),
             (4000..=12000)
@@ -2665,13 +2619,8 @@ fn moving_literal_filters_keep_source_ticks_memberships_and_rate_info() {
             row.labels[0].1 = b"m".to_vec();
         }
         let account = EngineAccounting::default().query();
-        let report = query.collect_request_reported_in(
-            &provider,
-            request.into(),
-            &control,
-            &account,
-            Driver::Streaming,
-        );
+        let report =
+            query.collect_request_reported_in(&provider, request.into(), &control, &account);
         let answer = report.result.as_ref().unwrap();
         assert_eq!(answer.series.len(), rows);
         for series in &answer.series {
@@ -2726,11 +2675,9 @@ fn parsed_range_folds_and_maps_account_replay() {
         let q = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
-        let (reference, reference_stats) =
-            collect(&q, &FixtureProvider::new(1_210, 17, 2), request, false);
         for page_size in [1, 17, 1024] {
             let p = FixtureProvider::new(1_210, page_size, 2);
-            let (answer, stats) = collect(&q, &p, request, true);
+            let (answer, stats) = collect(&q, &p, request);
             assert_eq!(answer.series.len(), 2);
             assert!(answer.annotations.is_empty());
             assert_eq!(
@@ -2758,7 +2705,6 @@ fn parsed_range_folds_and_maps_account_replay() {
                     .map(|t| (t * 1000, if avg { t as f64 - 149.5 } else { 1. }.to_bits()))
                     .collect();
                 assert_eq!(floats(row), expected);
-                assert_eq!(floats(row), floats(&reference.series[index]));
             }
             let counts = &p.series[0].source.counters;
             assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
@@ -2770,10 +2716,6 @@ fn parsed_range_folds_and_maps_account_replay() {
                 if avg { 24_600 } else { 49_200 }
             );
             assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 1);
-            assert_eq!(
-                stats.statistics.samples.total_queryable_samples,
-                reference_stats.statistics.samples.total_queryable_samples
-            );
             stats.assert_memory_released();
         }
         assert!(
@@ -2793,7 +2735,7 @@ fn wider_steps_reduce_average_fold_work_on_the_same_source_span() {
         )
         .unwrap();
     let p = FixtureProvider::new(1_210, 17, 2);
-    let (answer, _) = collect(&q, &p, range(600_000, 1_200_000, 60_000), true);
+    let (answer, _) = collect(&q, &p, range(600_000, 1_200_000, 60_000));
     assert_eq!(answer.series[0].points.len(), 11);
     assert_eq!(p.counts.folds.load(Ordering::Relaxed), 6600);
     assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 1);
@@ -2850,7 +2792,7 @@ fn overlapping_executions_of_one_compiled_query_keep_their_own_driver_and_grid()
         };
         let pending = scope.spawn(move || {
             query
-                .collect_streaming_reported(&p, range(4000, 6000, 1000), &Control::default())
+                .collect_reported(&p, range(4000, 6000, 1000), &Control::default())
                 .result
                 .unwrap()
         });
@@ -2896,7 +2838,7 @@ fn labels_with_the_same_delimited_hash_keep_their_distinct_rows() {
         )
         .unwrap();
     let request = range(4000, 9000, 1000);
-    let (answer, cost) = collect(&q, &p, request, true);
+    let (answer, cost) = collect(&q, &p, request);
     assert_eq!(answer.series.len(), 2);
     assert!(answer.annotations.is_empty());
     // Range matrices sort by labels. For label a, the shorter prefix value sorts first.
@@ -2957,32 +2899,12 @@ fn parsed_rate_preserves_reset_order_gaps_and_non_counter_info() {
         p.series[0].source.sample = sparse_counter;
         p
     };
-    let (reference, expected_stats) = collect(&q, &provider(1), request, false);
     for size in [1, 17, 1024] {
-        let (answer, stats) = collect(&q, &provider(size), request, true);
+        let (answer, stats) = collect(&q, &provider(size), request);
         let points = floats(&answer.series[0]);
         assert_eq!(points[0], (4000, (1.0f64 / 3.0).to_bits()));
         assert!(points.iter().all(|(t, _)| *t < 8000));
-        assert_eq!(points, floats(&reference.series[0]));
-        assert!(!answer.annotations.is_empty());
-        let fields = |n: crate::annotations::AnnotationRef<'_>| {
-            (
-                n.kind,
-                n.severity,
-                n.raw_message.to_vec(),
-                n.message.to_vec(),
-                n.span,
-                n.occurrences,
-            )
-        };
-        assert_eq!(
-            answer.annotations.iter().map(fields).collect::<Vec<_>>(),
-            reference.annotations.iter().map(fields).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            stats.statistics.samples.total_queryable_samples,
-            expected_stats.statistics.samples.total_queryable_samples
-        );
+        reference::check(&q, None, &answer, &stats);
     }
 }
 
@@ -3026,33 +2948,29 @@ fn moving_scalar_left_trim_keeps_the_winning_input_kind_at_each_tick() {
         let query = engine
             .compile(expression.as_bytes(), options, &Control::default())
             .unwrap();
-        for private in [false, true] {
-            let mut provider = FixtureProvider::new(4, 1, members);
-            for series in &mut provider.series {
-                series.source.sample = alternating;
-            }
-            let (answer, _) = collect(&query, &provider, range(1000, 4000, 1000), private);
-            assert!(answer.series.is_empty(), "{expression}");
-            let mut kinds: Vec<_> = answer
-                .annotations
-                .iter()
-                .filter_map(|note| {
-                    let span = note.span?;
-                    match note.kind {
-                        AnnotationKind::IncompatibleBinaryTypes {
-                            left_histogram: false,
-                            operator: TokenKind::TRIM_LOWER,
-                            right_histogram,
-                        } if span.start == 0 && span.end == expression.len() => {
-                            Some(right_histogram)
-                        }
-                        _ => None,
-                    }
-                })
-                .collect();
-            kinds.sort_unstable();
-            assert_eq!(kinds, expected, "{expression}");
+        let mut provider = FixtureProvider::new(4, 1, members);
+        for series in &mut provider.series {
+            series.source.sample = alternating;
         }
+        let (answer, _) = collect(&query, &provider, range(1000, 4000, 1000));
+        assert!(answer.series.is_empty(), "{expression}");
+        let mut kinds: Vec<_> = answer
+            .annotations
+            .iter()
+            .filter_map(|note| {
+                let span = note.span?;
+                match note.kind {
+                    AnnotationKind::IncompatibleBinaryTypes {
+                        left_histogram: false,
+                        operator: TokenKind::TRIM_LOWER,
+                        right_histogram,
+                    } if span.start == 0 && span.end == expression.len() => Some(right_histogram),
+                    _ => None,
+                }
+            })
+            .collect();
+        kinds.sort_unstable();
+        assert_eq!(kinds, expected, "{expression}");
         drop(query);
         engine.accounting.snapshot().assert_memory_released();
     }
@@ -3093,44 +3011,42 @@ fn nested_scalar_maps_keep_the_diagnostic_from_each_productive_input_type() {
         let q = engine
             .compile(expression.as_bytes(), options, &Control::default())
             .unwrap();
-        for private in [false, true] {
-            let mut provider = FixtureProvider::new(4, 1, 2);
-            provider.series[0].source.sample = histogram;
-            let (answer, _) = collect(&q, &provider, request, private);
-            assert!(answer.series.is_empty());
-            let mut notes: Vec<_> = answer
-                .annotations
-                .iter()
-                .map(|note| {
-                    let span = note.span.unwrap();
-                    (span.start, span.end, note.kind)
-                })
-                .collect();
-            notes.sort_by_key(|note| note.0);
-            assert_eq!(
-                notes,
-                [
-                    (
-                        0,
-                        expression.len(),
-                        AnnotationKind::IncompatibleBinaryTypes {
-                            left_histogram: false,
-                            operator: TokenKind::TRIM_UPPER,
-                            right_histogram: false,
-                        }
-                    ),
-                    (
-                        1,
-                        expression.rfind(')').unwrap(),
-                        AnnotationKind::IncompatibleBinaryTypes {
-                            left_histogram: true,
-                            operator: TokenKind::ADD,
-                            right_histogram: false,
-                        }
-                    ),
-                ]
-            );
-        }
+        let mut provider = FixtureProvider::new(4, 1, 2);
+        provider.series[0].source.sample = histogram;
+        let (answer, _) = collect(&q, &provider, request);
+        assert!(answer.series.is_empty());
+        let mut notes: Vec<_> = answer
+            .annotations
+            .iter()
+            .map(|note| {
+                let span = note.span.unwrap();
+                (span.start, span.end, note.kind)
+            })
+            .collect();
+        notes.sort_by_key(|note| note.0);
+        assert_eq!(
+            notes,
+            [
+                (
+                    0,
+                    expression.len(),
+                    AnnotationKind::IncompatibleBinaryTypes {
+                        left_histogram: false,
+                        operator: TokenKind::TRIM_UPPER,
+                        right_histogram: false,
+                    }
+                ),
+                (
+                    1,
+                    expression.rfind(')').unwrap(),
+                    AnnotationKind::IncompatibleBinaryTypes {
+                        left_histogram: true,
+                        operator: TokenKind::ADD,
+                        right_histogram: false,
+                    }
+                ),
+            ]
+        );
         drop(q);
         engine.accounting.snapshot().assert_memory_released();
     }
@@ -3160,7 +3076,7 @@ fn scalar_parameters_match_literals_on_selector_and_window_clocks() {
                     .compile(source.as_bytes(), EngineOptions::default(), &control)
                     .unwrap();
                 let provider = FixtureProvider::new(4, 1, 1);
-                let (answer, cost) = collect(&query, &provider, request, true);
+                let (answer, cost) = collect(&query, &provider, request);
                 assert!(answer.annotations.is_empty());
                 assert_eq!(answer.series.len(), 1);
                 (
@@ -3196,25 +3112,8 @@ fn source_free_scalar_operands_use_the_owning_request_tick() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let request = range(2000, 4000, 1000);
-        let (expected, baseline) = collect(&query, &FixtureProvider::new(5, 1, 1), request, false);
-        let (actual, observed) = collect(&query, &FixtureProvider::new(5, 1, 1), request, true);
-        assert_eq!(actual.series.len(), expected.series.len(), "{expression}");
-        for (actual, expected) in actual.series.iter().zip(&expected.series) {
-            assert_eq!(floats(actual), floats(expected), "{expression}");
-            assert_eq!(actual.labels.0.len(), expected.labels.0.len());
-            for (actual, expected) in actual.labels.0.iter().zip(&expected.labels.0) {
-                assert_eq!(
-                    (&actual.name, &actual.value),
-                    (&expected.name, &expected.value)
-                );
-            }
-        }
-        assert!(actual.annotations.is_empty(), "{expression}");
-        assert_eq!(
-            observed.statistics.samples.total_queryable_samples,
-            baseline.statistics.samples.total_queryable_samples,
-            "{expression}"
-        );
+        let (actual, observed) = collect(&query, &FixtureProvider::new(5, 1, 1), request);
+        reference::check(&query, None, &actual, &observed);
     }
     engine.accounting.snapshot().assert_memory_released();
 }
@@ -3231,20 +3130,12 @@ fn dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings() {
         )
         .unwrap();
     let request = range(2000, 4000, 1000);
-    let (expected, _) = collect(&query, &FixtureProvider::new(0, 1, 0), request, false);
-    let (actual, observed) = collect(&query, &FixtureProvider::new(0, 1, 0), request, true);
+    let (actual, observed) = collect(&query, &FixtureProvider::new(0, 1, 0), request);
     assert!(actual.series.is_empty());
     assert_eq!(actual.annotations.len(), 3);
-    assert_eq!(actual.annotations.len(), expected.annotations.len());
-    for (actual, expected) in actual.annotations.iter().zip(expected.annotations.iter()) {
-        assert_eq!(actual.kind, AnnotationKind::InvalidQuantile);
-        assert_eq!(
-            (actual.message, actual.span),
-            (expected.message, expected.span)
-        );
-    }
+    reference::check(&query, None, &actual, &observed);
     assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
-    drop((actual, expected, query, observed));
+    drop((actual, query, observed));
     engine.accounting.snapshot().assert_memory_released();
 }
 
@@ -3274,12 +3165,7 @@ fn nested_subqueries_use_each_producers_aligned_grid() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let provider = FixtureProvider::new(4, 1, 1);
-        let (answer, cost) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 3000 },
-            true,
-        );
+        let (answer, cost) = collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
         // The outer window counts two sums, regardless of how many binary operands produced them.
         assert_eq!(
             floats(&answer.series[0]),
@@ -3324,7 +3210,7 @@ fn parent_maps_consume_the_value_emitted_by_the_computed_range() {
         if histogram {
             provider.series[0].source.sample = zero_histogram;
         }
-        let (answer, cost) = collect(&query, &provider, range(2000, 4000, 1000), true);
+        let (answer, cost) = collect(&query, &provider, range(2000, 4000, 1000));
         let points: Vec<_> = (2..=4)
             .zip(expected)
             .map(|(s, v): (i64, f64)| (s * 1000, v.to_bits()))
@@ -3365,7 +3251,6 @@ fn mapped_computed_windows_expose_the_name_until_delayed_cleanup() {
                 &query,
                 &FixtureProvider::new(3, 1, 1),
                 range(2000, 3000, 1000),
-                true,
             );
             let [series] = &answer.series[..] else {
                 panic!("one productive window")
@@ -3409,12 +3294,7 @@ fn direct_timestamp_inside_a_fixed_subquery_uses_the_selector_reference() {
         start_time_ms: 0,
         value: SampleValue::Float(1.0),
     };
-    let (answer, cost) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, cost) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     // The inner timestamp reads the point at 999s once. The outer timestamp stamps ticks 1s through 10s.
     assert_eq!(floats(&answer.series[0]), [(1000, 55.0_f64.to_bits())]);
     let stats = cost.statistics.samples;
@@ -3446,12 +3326,7 @@ fn computed_ranges_consume_stored_window_values_and_empty_windows() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.filter_selectors = true;
-        let (answer, cost) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 3000 },
-            true,
-        );
+        let (answer, cost) = collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
         // The inner last returns 2 at 2s and 3 at 3s. The missing rate produces no inner members.
         if let Some(value) = value {
             assert_eq!(answer.series.len(), 1, "{expression}");
@@ -3490,7 +3365,6 @@ fn an_empty_aligned_subquery_opens_its_input_without_reading_a_point() {
             &query,
             &provider,
             QueryRequest::Instant { time_ms: 720_000 },
-            true,
         );
         assert!(answer.series.is_empty(), "{expression}");
         assert_eq!(cost.statistics.samples.total_queryable_samples, 0);
@@ -3539,7 +3413,7 @@ fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
             start_time_ms: 0,
             value: SampleValue::Float((i as f64 - 1.) / 2.),
         };
-        let (answer, cost) = collect(&query, &provider, range(2000, 4000, 1000), true);
+        let (answer, cost) = collect(&query, &provider, range(2000, 4000, 1000));
         // The fixed sum always sees 1 and 2. The moving sums see [1], [1,2], [2,3].
         // The three quantiles use the same [1,2,3], with q from the request at 2s, 3s and 4s.
         assert_eq!(answer.series.len(), 1, "{expression}");
@@ -3569,17 +3443,10 @@ fn subquery_quantile_warnings_use_the_inner_request_clock() {
         )
         .unwrap();
     let request = range(10_000, 14_000, 2_000);
-    let (expected, _) = collect(&query, &FixtureProvider::new(0, 1, 0), request, false);
-    let (actual, _) = collect(&query, &FixtureProvider::new(0, 1, 0), request, true);
-    assert_eq!(expected.annotations.len(), 8);
+    let (actual, observed) = collect(&query, &FixtureProvider::new(0, 1, 0), request);
     assert_eq!(actual.annotations.len(), 8);
-    for (actual, expected) in actual.annotations.iter().zip(expected.annotations.iter()) {
-        assert_eq!(
-            (actual.message, actual.span),
-            (expected.message, expected.span)
-        );
-    }
-    drop((actual, expected, query));
+    reference::check(&query, None, &actual, &observed);
+    drop((actual, query));
     engine.accounting.snapshot().assert_memory_released();
 }
 
@@ -3612,7 +3479,7 @@ fn computed_quantile_evaluates_vector_sourced_scalar_arithmetic_on_the_parent_ti
             start_time_ms: 0,
             value: SampleValue::Float(i as f64 / 2. - 1.),
         };
-        let (answer, cost) = collect(&query, &provider, range(1000, 3000, 1000), true);
+        let (answer, cost) = collect(&query, &provider, range(1000, 3000, 1000));
         if expr.contains("missing[") {
             assert!(answer.series.is_empty());
         } else {
@@ -3663,7 +3530,7 @@ fn vector_sourced_scalar_uses_one_value_per_tick_for_maps_rules_and_windows() {
         provider.filter_selectors = true;
         provider.series[1].labels[0].1 = b"arg".to_vec();
         provider.series[1].source.sample = parameter;
-        let (answer, cost) = collect(&query, &provider, range(1000, 3000, 1000), true);
+        let (answer, cost) = collect(&query, &provider, range(1000, 3000, 1000));
         assert_eq!(answer.series.len(), 1, "{expression}");
         let expected: Vec<_> = (1..=3)
             .zip(values)
@@ -3687,7 +3554,10 @@ fn scalar_argument_faults_follow_the_written_operand_order() {
     let control = Control::default();
     for (expression, first) in [
         ("topk(scalar(arg), counter_total)", 1),
-        ("topk(scalar(arg) + scalar(counter_total), counter_total)", 1),
+        (
+            "topk(scalar(arg) + scalar(counter_total), counter_total)",
+            1,
+        ),
         ("topk(scalar(counter_total) + scalar(arg), arg)", 0),
         ("quantile_over_time(scalar(arg), counter_total[2s])", 1),
         ("scalar(arg) * counter_total", 1),
@@ -3706,7 +3576,7 @@ fn scalar_argument_faults_follow_the_written_operand_order() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(
+        let report = query.execute_reported(
             &provider,
             QueryRequest::Instant { time_ms: 2000 },
             &control,
@@ -3743,7 +3613,7 @@ fn scalar_vector_time_adds_the_request_seconds() {
         )
         .unwrap();
     let provider = FixtureProvider::new(4, 1, 1);
-    let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000), true);
+    let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000));
     // The counter equals elapsed seconds. time() contributes those seconds again.
     assert_eq!(answer.series.len(), 1);
     assert_eq!(
@@ -3768,7 +3638,7 @@ fn sum_consumes_absence_once_after_all_window_members() {
         .unwrap();
     for members in [0, 2] {
         let provider = FixtureProvider::new(4, 1, members);
-        let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000), true);
+        let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000));
         if members == 0 {
             assert_eq!(answer.series.len(), 1);
             assert_eq!(
@@ -3801,7 +3671,7 @@ fn scalar_trim_error_follows_its_argument_position() {
             series.source.fail_acquisition = Some(1);
             series.source.failure_message = Some(b"body");
         }
-        let report = query.collect_streaming_reported(&provider, range(2000, 4000, 1000), &control);
+        let report = query.collect_reported(&provider, range(2000, 4000, 1000), &control);
         if body_error {
             assert!(
                 matches!(&report.result,
@@ -3839,7 +3709,7 @@ fn literal_map_parameters_apply_after_the_window_is_evaluated() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let provider = FixtureProvider::new(5, 1, 1);
-        let (answer, stats) = collect(&query, &provider, range(2000, 5000, 1000), true);
+        let (answer, stats) = collect(&query, &provider, range(2000, 5000, 1000));
         let actual: Vec<_> = answer.series.iter().flat_map(floats).collect();
         let points: Vec<_> = (2_i64..)
             .zip(expected.iter().copied())
@@ -3898,7 +3768,7 @@ fn extended_selectors_preserve_the_value_and_source_clocks() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = sample;
-        let (result, observed) = collect(&query, &provider, range(5000, 6000, 1000), true);
+        let (result, observed) = collect(&query, &provider, range(5000, 6000, 1000));
         assert_eq!(
             floats(&result.series[0]),
             [(5000, first.to_bits()), (6000, second.to_bits())],
@@ -3998,38 +3868,34 @@ fn moving_smoothed_selectors_share_float_brackets_and_publish_on_the_request_clo
             &Control::default(),
         )
         .unwrap();
-    for private in [false, true] {
-        let mut provider = FixtureProvider::new(7, 1, 1);
-        provider.series[0].source.sample = sample;
-        let (result, observed) = collect(&query, &provider, range(4000, 6000, 500), private);
-        assert_eq!(
-            floats(&result.series[0]),
-            [
-                (4000, 6.0_f64),
-                (4500, 8.),
-                (5000, 12.),
-                (5500, 16.),
-                (6000, 24.)
-            ]
-            .map(|(time, value)| (time, value.to_bits()))
-        );
-        assert!(result.annotations.is_empty());
-        if private {
-            assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
-            // Four live inputs at 4.5, 5.5, 6.5 and 7.5 seconds bracket the centers.
-            assert_eq!(observed.statistics.samples.samples_read, 4);
-            assert_eq!(
-                provider.series[0]
-                    .source
-                    .counters
-                    .opened
-                    .load(Ordering::Relaxed),
-                1
-            );
-        }
-        drop(result);
-        observed.assert_memory_released();
-    }
+    let mut provider = FixtureProvider::new(7, 1, 1);
+    provider.series[0].source.sample = sample;
+    let (result, observed) = collect(&query, &provider, range(4000, 6000, 500));
+    assert_eq!(
+        floats(&result.series[0]),
+        [
+            (4000, 6.0_f64),
+            (4500, 8.),
+            (5000, 12.),
+            (5500, 16.),
+            (6000, 24.)
+        ]
+        .map(|(time, value)| (time, value.to_bits()))
+    );
+    assert!(result.annotations.is_empty());
+    assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
+    // Four live inputs at 4.5, 5.5, 6.5 and 7.5 seconds bracket the centers.
+    assert_eq!(observed.statistics.samples.samples_read, 4);
+    assert_eq!(
+        provider.series[0]
+            .source
+            .counters
+            .opened
+            .load(Ordering::Relaxed),
+        1
+    );
+    drop(result);
+    observed.assert_memory_released();
 }
 
 #[test]
@@ -4073,7 +3939,7 @@ fn smoothed_selector_interpolates_once_on_its_source_clock() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = sample;
-        let (result, observed) = collect(&query, &provider, request, true);
+        let (result, observed) = collect(&query, &provider, request);
         let points = times
             .into_iter()
             .map(|t| (t, expected.to_bits()))
@@ -4136,36 +4002,32 @@ fn stored_extended_rates_keep_boundary_resets_in_reference_order() {
                 let compiled = Engine::default()
                     .compile(expression.as_bytes(), options, &control)
                     .unwrap();
-                for private in [false, true] {
-                    let mut data = FixtureProvider::new(6, 1, 1);
-                    data.series[0].source.sample = sample;
-                    let (result, observed) = collect(&compiled, &data, request, private);
-                    assert_eq!(result.series.len(), 1);
-                    let results = floats(&result.series[0]);
-                    assert_eq!(results.len(), ticks as usize);
-                    assert!(
-                        results.iter().all(|(_, bits)| *bits == value.to_bits()),
-                        "{expression}: {results:?}"
-                    );
-                    assert!(result.annotations.is_empty());
-                    assert_eq!(
-                        observed.statistics.samples.total_queryable_samples,
-                        members * ticks
-                    );
-                    if private {
-                        assert_eq!(observed.statistics.samples.samples_read, members);
-                        assert_eq!(
-                            data.series[0]
-                                .source
-                                .counters
-                                .opened
-                                .load(Ordering::Relaxed),
-                            1
-                        );
-                    }
-                    drop(result);
-                    observed.assert_memory_released();
-                }
+                let mut data = FixtureProvider::new(6, 1, 1);
+                data.series[0].source.sample = sample;
+                let (result, observed) = collect(&compiled, &data, request);
+                assert_eq!(result.series.len(), 1);
+                let results = floats(&result.series[0]);
+                assert_eq!(results.len(), ticks as usize);
+                assert!(
+                    results.iter().all(|(_, bits)| *bits == value.to_bits()),
+                    "{expression}: {results:?}"
+                );
+                assert!(result.annotations.is_empty());
+                assert_eq!(
+                    observed.statistics.samples.total_queryable_samples,
+                    members * ticks
+                );
+                assert_eq!(observed.statistics.samples.samples_read, members);
+                assert_eq!(
+                    data.series[0]
+                        .source
+                        .counters
+                        .opened
+                        .load(Ordering::Relaxed),
+                    1
+                );
+                drop(result);
+                observed.assert_memory_released();
             }
         }
     }
@@ -4202,34 +4064,30 @@ fn moving_smoothed_rates_complete_on_the_widened_clock_and_share_a_bracket() {
     let compiled = Engine::default()
         .compile(b"increase(counter_total[2s] smoothed)", options, &control)
         .unwrap();
-    for private in [false, true] {
-        let mut provider = FixtureProvider::new(10, 1, 1);
-        provider.series[0].source.sample = sample;
-        let (answer, work) = collect(&compiled, &provider, range(8000, 10500, 2500), private);
-        // The sample at 8200 is the first tick's right bracket and the second tick's left bracket.
-        assert_eq!(
-            floats(&answer.series[0]),
-            [
-                (8000, 0x4021_1555_5555_5555),
-                (10500, 0x4022_9249_2492_4924)
-            ]
-        );
-        assert_eq!(work.statistics.samples.total_queryable_samples, 12);
-        if private {
-            // The two widened windows cover every input from 5700 through 11500 ms.
-            assert_eq!(work.statistics.samples.samples_read, 10);
-            assert_eq!(
-                provider.series[0]
-                    .source
-                    .counters
-                    .opened
-                    .load(Ordering::Relaxed),
-                1
-            );
-        }
-        drop(answer);
-        work.assert_memory_released();
-    }
+    let mut provider = FixtureProvider::new(10, 1, 1);
+    provider.series[0].source.sample = sample;
+    let (answer, work) = collect(&compiled, &provider, range(8000, 10500, 2500));
+    // The sample at 8200 is the first tick's right bracket and the second tick's left bracket.
+    assert_eq!(
+        floats(&answer.series[0]),
+        [
+            (8000, 0x4021_1555_5555_5555),
+            (10500, 0x4022_9249_2492_4924)
+        ]
+    );
+    assert_eq!(work.statistics.samples.total_queryable_samples, 12);
+    // The two widened windows cover every input from 5700 through 11500 ms.
+    assert_eq!(work.statistics.samples.samples_read, 10);
+    assert_eq!(
+        provider.series[0]
+            .source
+            .counters
+            .opened
+            .load(Ordering::Relaxed),
+        1
+    );
+    drop(answer);
+    work.assert_memory_released();
 }
 
 #[test]
@@ -4243,14 +4101,9 @@ fn anchored_windows_do_not_publish_before_the_first_sample() {
         .unwrap();
     let provider = FixtureProvider::new(3, 17, 1);
     let request = range(0, 5000, 1000);
-    let (expected, reference) = collect(&query, &provider, request, false);
-    let (answer, observations) = collect(&query, &provider, request, true);
-    assert_eq!(answer.series.len(), expected.series.len());
-    for (actual, expected) in answer.series.iter().zip(&expected.series) {
-        assert_eq!(floats(actual), floats(expected));
-    }
+    let (answer, observations) = collect(&query, &provider, request);
+    reference::check(&query, None, &answer, &observations);
     observations.assert_memory_released();
-    reference.assert_memory_released();
     provider.assert_closed();
 }
 
@@ -4293,33 +4146,29 @@ fn moving_anchored_transitions_expire_a_shared_predecessor_at_each_ticks_left_ed
                     &Control::default(),
                 )
                 .unwrap();
-            for private in [false, true] {
-                let mut provider = FixtureProvider::new(3, 1, 1);
-                provider.series[0].source.sample = sample;
-                let (answer, cost) = collect(&query, &provider, range(4000, last, 1000), private);
-                assert_eq!(
-                    floats(&answer.series[0]),
-                    expected
-                        .iter()
-                        .map(|(t, v)| (*t, v.to_bits()))
-                        .collect::<Vec<_>>()
-                );
-                assert_eq!(cost.statistics.samples.total_queryable_samples, units);
-                if private {
-                    // The live predecessor at 0s and the interior at 4s are each read once.
-                    assert_eq!(cost.statistics.samples.samples_read, 2);
-                    assert_eq!(
-                        provider.series[0]
-                            .source
-                            .counters
-                            .opened
-                            .load(Ordering::Relaxed),
-                        1
-                    );
-                }
-                drop(answer);
-                cost.assert_memory_released();
-            }
+            let mut provider = FixtureProvider::new(3, 1, 1);
+            provider.series[0].source.sample = sample;
+            let (answer, cost) = collect(&query, &provider, range(4000, last, 1000));
+            assert_eq!(
+                floats(&answer.series[0]),
+                expected
+                    .iter()
+                    .map(|(t, v)| (*t, v.to_bits()))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(cost.statistics.samples.total_queryable_samples, units);
+            // The live predecessor at 0s and the interior at 4s are each read once.
+            assert_eq!(cost.statistics.samples.samples_read, 2);
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                1
+            );
+            drop(answer);
+            cost.assert_memory_released();
         }
     }
 }
@@ -4362,38 +4211,34 @@ fn anchored_transitions_count_the_widened_matrix_and_compare_only_its_last_basel
                 )
                 .unwrap();
             for (count, members, productive) in [(7, 6, true), (4, 3, false)] {
-                for private in [false, true] {
-                    let mut data = FixtureProvider::new(count, 1, 1);
-                    data.series[0].source.sample = sample;
-                    let (result, observed) = collect(&query, &data, request, private);
-                    assert_eq!(result.series.len(), usize::from(productive));
-                    if productive {
-                        assert_eq!(result.series[0].points.len(), ticks);
-                        assert!(
-                            floats(&result.series[0])
-                                .iter()
-                                .all(|(_, bits)| *bits == expected.to_bits())
-                        );
-                    }
-                    assert!(result.annotations.is_empty());
-                    assert_eq!(
-                        observed.statistics.samples.total_queryable_samples,
-                        members * ticks as u64
+                let mut data = FixtureProvider::new(count, 1, 1);
+                data.series[0].source.sample = sample;
+                let (result, observed) = collect(&query, &data, request);
+                assert_eq!(result.series.len(), usize::from(productive));
+                if productive {
+                    assert_eq!(result.series[0].points.len(), ticks);
+                    assert!(
+                        floats(&result.series[0])
+                            .iter()
+                            .all(|(_, bits)| *bits == expected.to_bits())
                     );
-                    if private {
-                        assert_eq!(observed.statistics.samples.samples_read, members);
-                        assert_eq!(
-                            data.series[0]
-                                .source
-                                .counters
-                                .opened
-                                .load(Ordering::Relaxed),
-                            1
-                        );
-                    }
-                    drop(result);
-                    observed.assert_memory_released();
                 }
+                assert!(result.annotations.is_empty());
+                assert_eq!(
+                    observed.statistics.samples.total_queryable_samples,
+                    members * ticks as u64
+                );
+                assert_eq!(observed.statistics.samples.samples_read, members);
+                assert_eq!(
+                    data.series[0]
+                        .source
+                        .counters
+                        .opened
+                        .load(Ordering::Relaxed),
+                    1
+                );
+                drop(result);
+                observed.assert_memory_released();
             }
         }
     }
@@ -4449,48 +4294,44 @@ fn moving_timestamp_folds_keep_sample_times_across_types_and_ties() {
                 &control,
             )
             .unwrap();
-        for private in [false, true] {
-            let mut provider = FixtureProvider::new(8, 1, 1);
-            provider.series[0].source.sample = sample;
-            let (answer, obs) = collect(&query, &provider, range(-3000, 4000, 1000), private);
-            let want: Vec<_> = expected
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, v)| v.map(|s| ((i as i64 - 3) * 1000, (s as f64).to_bits())))
-                .collect();
-            assert_eq!(floats(&answer.series[0]), want, "{name}");
-            assert!(
-                !answer.series[0]
-                    .labels
-                    .0
-                    .iter()
-                    .any(|label| &*label.name == b"__name__")
-            );
-            assert_eq!(
-                answer
-                    .annotations
-                    .iter()
-                    .map(|note| note.kind)
-                    .collect::<Vec<_>>(),
-                if mixed_note {
-                    vec![AnnotationKind::HistogramIgnoredInMixedRange]
-                } else {
-                    vec![]
-                }
-            );
-            assert_eq!(obs.statistics.samples.total_queryable_samples, 53, "{name}");
-            if private {
-                assert_eq!(obs.statistics.samples.samples_read, 27);
-                assert_eq!(
-                    provider.series[0]
-                        .source
-                        .counters
-                        .opened
-                        .load(Ordering::Relaxed),
-                    1
-                );
+        let mut provider = FixtureProvider::new(8, 1, 1);
+        provider.series[0].source.sample = sample;
+        let (answer, obs) = collect(&query, &provider, range(-3000, 4000, 1000));
+        let want: Vec<_> = expected
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.map(|s| ((i as i64 - 3) * 1000, (s as f64).to_bits())))
+            .collect();
+        assert_eq!(floats(&answer.series[0]), want, "{name}");
+        assert!(
+            !answer.series[0]
+                .labels
+                .0
+                .iter()
+                .any(|label| &*label.name == b"__name__")
+        );
+        assert_eq!(
+            answer
+                .annotations
+                .iter()
+                .map(|note| note.kind)
+                .collect::<Vec<_>>(),
+            if mixed_note {
+                vec![AnnotationKind::HistogramIgnoredInMixedRange]
+            } else {
+                vec![]
             }
-        }
+        );
+        assert_eq!(obs.statistics.samples.total_queryable_samples, 53, "{name}");
+        assert_eq!(obs.statistics.samples.samples_read, 27);
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            1
+        );
     }
 }
 
@@ -4533,7 +4374,6 @@ fn moving_first_shares_a_selected_histogram_until_its_last_window_closes() {
         range(2000, 5000, 1000).into(),
         &control,
         &account,
-        Driver::Streaming,
     );
     let answer = report.result.as_ref().unwrap();
     assert!(answer.annotations.is_empty());
@@ -4599,7 +4439,6 @@ fn moving_last_owns_the_selected_histogram_across_ticks() {
             range(2000, 5000, 1000).into(),
             &control,
             &account,
-            Driver::Streaming,
         );
         let answer = report.result.as_ref().unwrap();
         let points = &answer.series[0].points;
@@ -4664,7 +4503,6 @@ fn mixed_moving_float_reductions_credit_histogram_only_ticks() {
             range(2000, 6000, 1000).into(),
             &control,
             &account,
-            Driver::Streaming,
         );
         let answer = report.result.as_ref().unwrap();
         let points: Vec<_> = [2000, 3000, 5000, 6000]
@@ -4731,7 +4569,7 @@ fn moving_counts_keep_cardinality_and_histogram_weight_across_windows() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 1);
         provider.series[0].source.sample = sample;
-        let (answer, stats) = collect(&query, &provider, range(2000, 7000, 1000), true);
+        let (answer, stats) = collect(&query, &provider, range(2000, 7000, 1000));
         let expected: Vec<_> = (2_i64..=6)
             .zip(values)
             .map(|(s, value): (_, f64)| (s * 1000, value.to_bits()))
@@ -4786,7 +4624,7 @@ fn singletons_and_stale_points_have_separate_membership_and_read_counts() {
             .unwrap();
         let mut p = FixtureProvider::new(7, 1, 1);
         p.series[0].source.sample = counter;
-        let (answer, stats) = collect(&q, &p, range(1000, 7000, 1000), true);
+        let (answer, stats) = collect(&q, &p, range(1000, 7000, 1000));
         let samples = stats.statistics.samples;
         assert_eq!(
             (samples.total_queryable_samples, samples.samples_read),
@@ -4851,12 +4689,8 @@ fn grouped_raw_selector_without_preserves_labels_and_sum() {
         )
         .unwrap();
     let provider = FixtureProvider::new(4, 1, 2);
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 4000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
     assert_eq!(answer.series.len(), 1);
     assert_eq!(floats(&answer.series[0]), [(4000, 8f64.to_bits())]);
     assert!(
@@ -4886,12 +4720,8 @@ fn grouped_raw_selector_by_name_preserves_the_metric_label() {
         )
         .unwrap();
     let provider = FixtureProvider::new(4, 1, 2);
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 4000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
     assert_eq!(answer.series.len(), 1);
     assert_eq!(floats(&answer.series[0]), [(4000, 8f64.to_bits())]);
     assert!(
@@ -4921,12 +4751,8 @@ fn grouped_raw_selector_groups_on_explicit_metadata() {
             .push((b"__unit__".to_vec(), b"request".to_vec()));
         series.labels.sort_by(|a, b| a.0.cmp(&b.0));
     }
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 4000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
     assert_eq!(answer.series.len(), 1);
     assert_eq!(floats(&answer.series[0]), [(4000, 8f64.to_bits())]);
     for (name, value) in [(b"__type__", b"counter"), (b"__unit__", b"request")] {
@@ -4951,12 +4777,8 @@ fn grouped_raw_selector_admits_a_label_only_matcher() {
         )
         .unwrap();
     let provider = FixtureProvider::new(4, 1, 2);
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 4000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
     assert_eq!(answer.series.len(), 1);
     assert!(answer.series[0].labels.0.is_empty());
     assert_eq!(floats(&answer.series[0]), [(4000, 8f64.to_bits())]);
@@ -4982,7 +4804,7 @@ fn grouped_raw_selector_mixed_input_publishes_the_go_warning() {
     let output = EngineAccounting::default();
     let output_query = output.query();
     let mut sink = Collector::new(&output_query);
-    let report = query.execute_streaming_reported(
+    let report = query.execute_reported(
         &provider,
         QueryRequest::Instant { time_ms: 1000 },
         &Control::default(),
@@ -5039,7 +4861,7 @@ fn a_raw_sum_retains_one_groups_buckets_when_all_members_carry() {
         for series in &mut provider.series {
             series.source.sample = histogram::<N>;
         }
-        let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000), true);
+        let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000));
         assert_eq!(answer.series.len(), 1);
         assert_eq!(answer.series[0].points.len(), 3);
         for point in &answer.series[0].points {
@@ -5088,12 +4910,8 @@ fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
         provider.series[0].source.fail_seek_ms = Some(1000);
         provider.series[0].source.failure_message = Some(b"injected replay failure");
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(
-            &provider,
-            range(1000, 2000, 1000),
-            &control,
-            &mut sink,
-        );
+        let report =
+            query.execute_reported(&provider, range(1000, 2000, 1000), &control, &mut sink);
         assert!(
             matches!(report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(ref message)))) if message.as_ref() == b"injected replay failure"),
             "page {page}, outcome {:?}, provisional {}",
@@ -5103,7 +4921,10 @@ fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
         assert_eq!((sink.points, sink.commits, sink.aborts), (1, 0, 1));
         assert!(report.annotations.is_empty());
         provider.assert_closed();
-        assert_eq!(report.observations.memory[MemoryKind::BorrowedView as usize].current, 0);
+        assert_eq!(
+            report.observations.memory[MemoryKind::BorrowedView as usize].current,
+            0
+        );
         drop(report);
 
         // A stale marker terminates the first run. A later exact hit starts a fresh one.
@@ -5118,7 +4939,7 @@ fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
             _ => histogram(1),
         };
         stale.series[0].source.fail_seek_ms = Some(1000);
-        let (answer, observations) = collect(&query, &stale, range(1000, 4000, 1000), true);
+        let (answer, observations) = collect(&query, &stale, range(1000, 4000, 1000));
         assert_eq!(
             answer.series[0]
                 .points
@@ -5154,7 +4975,7 @@ fn grouped_raw_selector_typed_sum_preserves_the_histogram() {
                 ..Default::default()
             }),
         };
-        let (answer, observations) = collect(&query, &provider, range(1000, 5000, 1000), true);
+        let (answer, observations) = collect(&query, &provider, range(1000, 5000, 1000));
         assert_eq!(answer.series.len(), 1, "page {page}");
         assert_eq!(answer.series[0].points.len(), 5, "page {page}");
         for (index, point) in answer.series[0].points.iter().enumerate() {
@@ -5196,12 +5017,8 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
                     .push((b"__unit__".to_vec(), b"requests".to_vec()));
                 series.labels.sort_by(|a, b| a.0.cmp(&b.0));
             }
-            let (answer, observations) = collect(
-                &query,
-                &provider,
-                QueryRequest::Instant { time_ms: 4000 },
-                true,
-            );
+            let (answer, observations) =
+                collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
             assert_eq!(answer.series.len(), 1, "{expression}");
             assert_eq!(
                 floats(&answer.series[0]),
@@ -5218,7 +5035,7 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let provider = FixtureProvider::new(4, 17, 2);
-        let (answer, observations) = collect(&query, &provider, range(3000, 5000, 1000), true);
+        let (answer, observations) = collect(&query, &provider, range(3000, 5000, 1000));
         assert_eq!(answer.series.len(), 1);
         assert_eq!(
             floats(&answer.series[0]),
@@ -5227,7 +5044,7 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
         assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
         let short_provider = FixtureProvider::new(4, 17, 2);
         let (short_answer, short_observations) =
-            collect(&query, &short_provider, range(3000, 3000, 1000), true);
+            collect(&query, &short_provider, range(3000, 3000, 1000));
         assert_eq!(floats(&short_answer.series[0]), [(3000, value.to_bits())]);
         assert_eq!(
             short_observations
@@ -5263,12 +5080,8 @@ fn raw_count_and_group_preserve_mixed_membership_and_failure_order() {
             start_time_ms: 0,
             value: SampleValue::FloatHistogram(Default::default()),
         };
-        let (answer, observations) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 1000 },
-            true,
-        );
+        let (answer, observations) =
+            collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let expected: f64 = if operator == "count" { 2.0 } else { 1.0 };
         assert_eq!(floats(&answer.series[0]), [(1000, expected.to_bits())]);
         assert!(answer.annotations.is_empty());
@@ -5293,12 +5106,8 @@ fn raw_count_and_group_preserve_mixed_membership_and_failure_order() {
                 };
                 provider.series[failing].source.fail_page = Some(0);
                 let mut sink = Transaction::default();
-                let report = query.execute_streaming_reported(
-                    &provider,
-                    range(1000, 2000, 1000),
-                    &control,
-                    &mut sink,
-                );
+                let report =
+                    query.execute_reported(&provider, range(1000, 2000, 1000), &control, &mut sink);
                 let expected = if failing == 0 {
                     b"count/group member a".as_slice()
                 } else {
@@ -5331,12 +5140,8 @@ fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         provider.series[1].source.sample = doubled_counter;
-        let (answer, observations) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 4000 },
-            true,
-        );
+        let (answer, observations) =
+            collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
         assert_eq!(
             floats(&answer.series[0]),
             [(4000, moving_expected.to_bits())],
@@ -5350,12 +5155,8 @@ fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
             for (series, nan) in provider.series.iter_mut().zip([first_nan, second_nan]) {
                 series.source.sample = if nan { nan_counter } else { two_counter };
             }
-            let (answer, observations) = collect(
-                &query,
-                &provider,
-                QueryRequest::Instant { time_ms: 1000 },
-                true,
-            );
+            let (answer, observations) =
+                collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
             let expected = if first_nan && second_nan {
                 f64::NAN.to_bits()
             } else {
@@ -5372,7 +5173,7 @@ fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 17, 2);
         provider.series[1].source.sample = doubled_counter;
-        let (answer, observations) = collect(&query, &provider, range(3000, 5000, 1000), true);
+        let (answer, observations) = collect(&query, &provider, range(3000, 5000, 1000));
         assert_eq!(
             floats(&answer.series[0]),
             [3000, 4000, 5000].map(|time| (time, fixed_expected.to_bits())),
@@ -5398,12 +5199,8 @@ fn raw_stddev_and_stdvar_cover_moving_fixed_and_nonfinite_values() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
         provider.series[1].source.sample = doubled_counter;
-        let (answer, observations) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 4000 },
-            true,
-        );
+        let (answer, observations) =
+            collect(&query, &provider, QueryRequest::Instant { time_ms: 4000 });
         assert_eq!(
             floats(&answer.series[0]),
             [(4000, moving_expected.to_bits())],
@@ -5415,12 +5212,8 @@ fn raw_stddev_and_stdvar_cover_moving_fixed_and_nonfinite_values() {
         let mut provider = FixtureProvider::new(1, 1, 2);
         provider.series[0].source.sample = nan_counter;
         provider.series[1].source.sample = two_counter;
-        let (answer, observations) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 1000 },
-            true,
-        );
+        let (answer, observations) =
+            collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let [(time, value)] = floats(&answer.series[0])[..] else {
             panic!("expected one spread result")
         };
@@ -5435,7 +5228,7 @@ fn raw_stddev_and_stdvar_cover_moving_fixed_and_nonfinite_values() {
             .unwrap();
         let mut provider = FixtureProvider::new(4, 17, 2);
         provider.series[1].source.sample = doubled_counter;
-        let (answer, observations) = collect(&query, &provider, range(3000, 5000, 1000), true);
+        let (answer, observations) = collect(&query, &provider, range(3000, 5000, 1000));
         assert_eq!(
             floats(&answer.series[0]),
             [3000, 4000, 5000].map(|time| (time, fixed_expected.to_bits())),
@@ -5534,7 +5327,7 @@ fn general_map_dynamic_scalar_children_and_native_parameters() {
         } else {
             range(1000, 3000, 1000)
         };
-        let (answer, observations) = collect(&query, &provider, request, true);
+        let (answer, observations) = collect(&query, &provider, request);
         let expected: [f64; 3] = if fixed {
             [4.0, 5.0, 6.0]
         } else {
@@ -5568,17 +5361,13 @@ fn general_map_dynamic_scalar_children_and_native_parameters() {
         .unwrap();
     let mut provider = FixtureProvider::new(2, 1, 1);
     provider.series[0].source.sample = native_counter;
-    let (expected, _) = collect(&query, &provider, range(1000, 2000, 1000), false);
     let (answer, _, output) = collect_with_account(&query, &provider, range(1000, 2000, 1000));
     assert_eq!(answer.series.len(), 1);
-    let expected_values = floats(&expected.series[0]);
     let values = floats(&answer.series[0]);
     assert_eq!(values.len(), 2);
     assert_eq!(values[0], (1000, f64::NEG_INFINITY.to_bits()));
-    assert_eq!(values[1].1, 0.0f64.to_bits());
-    assert_eq!(values, expected_values);
+    assert_eq!(values[1], (2000, 0.0f64.to_bits()));
     assert!(!answer.annotations.is_empty());
-    drop(expected);
     drop(answer);
     output.snapshot().assert_memory_released();
     provider.assert_closed();
@@ -5594,7 +5383,7 @@ fn general_map_repeats_lookback_value_at_range_end() {
         .compile(b"abs(counter_total)", EngineOptions::default(), &control)
         .unwrap();
     let provider = FixtureProvider::new(3, 17, 2);
-    let (answer, observations) = collect(&query, &provider, range(2000, 3500, 500), true);
+    let (answer, observations) = collect(&query, &provider, range(2000, 3500, 500));
     assert_eq!(answer.series.len(), 2);
     for series in &answer.series {
         assert_eq!(
@@ -5624,12 +5413,8 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
     assert!(
         answer.series[0]
@@ -5651,12 +5436,8 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 1);
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
     assert!(
         answer.series[0]
@@ -5692,7 +5473,7 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         start_time_ms: 0,
         value: SampleValue::Float(1.0),
     };
-    let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000), true);
+    let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000));
     let times: Vec<_> = answer
         .series
         .iter()
@@ -5711,12 +5492,8 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
             .unwrap();
         let mut provider = FixtureProvider::new(1, 1, 2);
         provider.series[1].source.sample = two_counter;
-        let (answer, observations) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 1000 },
-            true,
-        );
+        let (answer, observations) =
+            collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let expected: &[(usize, f64)] = if descending {
             &[(1, 2.0), (0, 1.0)]
         } else {
@@ -5782,12 +5559,8 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let provider = FixtureProvider::new(1, 1, 2);
-        let (answer, observations) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 1000 },
-            true,
-        );
+        let (answer, observations) =
+            collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let Some((time, value)) = answer.scalar else {
             panic!("missing scalar result")
         };
@@ -5807,7 +5580,7 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
-    let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000), true);
+    let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000));
     assert_eq!(
         floats(&answer.series[0]),
         [(1000, 2f64.to_bits()), (2000, 2f64.to_bits())]
@@ -5865,7 +5638,7 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
             } else {
                 QueryRequest::Instant { time_ms: 1000 }
             };
-            let (answer, observations) = collect(&query, &provider, request, true);
+            let (answer, observations) = collect(&query, &provider, request);
             let expected: Vec<_> = if fixed {
                 [2000, 3000, 4000]
                     .map(|time| (time, expected.to_bits()))
@@ -5888,7 +5661,7 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let provider = FixtureProvider::new(3, 17, 2);
-        let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000), true);
+        let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000));
         let mut values: Vec<_> = answer
             .series
             .iter()
@@ -5944,12 +5717,8 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
             )
             .unwrap();
         let provider = FixtureProvider::new(1, 1, 2);
-        let (answer, observations) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 1000 },
-            true,
-        );
+        let (answer, observations) =
+            collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let maximum: f64 = answer
             .series
             .iter()
@@ -5976,12 +5745,8 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
         .unwrap();
     let mut provider = FixtureProvider::new(1, 1, 2);
     provider.series[1].source.sample = two_counter;
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     let mut values: Vec<_> = answer
         .series
         .iter()
@@ -6024,12 +5789,8 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
         .expect("job label")
         .1
         .clear();
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert!(answer.series[0].labels.0.is_empty());
     drop(answer);
     observations.assert_memory_released();
@@ -6063,7 +5824,7 @@ fn ranking_validates_the_complete_parameter_series_after_required_body_reads() {
         // With a one-point page, page index 2 contains the required sample at 3s.
         provider.series[0].source.fail_position = fault_page;
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+        let report = query.execute_reported(&provider, request, &control, &mut sink);
         let message = match &report.result {
             Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
                 if fault_page.is_none() =>
@@ -6095,7 +5856,7 @@ fn general_aggregate_selection_reads_body_before_parameter_errors() {
         let mut provider = FixtureProvider::new(1, 1, 2);
         provider.series[1].source.fail_open = true;
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(
+        let report = query.execute_reported(
             &provider,
             QueryRequest::Instant { time_ms: 1000 },
             &control,
@@ -6130,25 +5891,9 @@ fn general_aggregate_window_inputs_include_typed_pending_values() {
             .unwrap();
         let provider = FixtureProvider::new(24, 2, 3);
         let request = range(4000, 8000, 1000);
-        let (expected, reference) = collect(&query, &provider, request, false);
-        let (answer, observations) = collect(&query, &provider, request, true);
-        let normalize = |answer: &CollectedResult| {
-            let mut rows: Vec<_> = answer
-                .series
-                .iter()
-                .map(|series| (format!("{:?}", series.labels), floats(series)))
-                .collect();
-            rows.sort_by(|a, b| a.0.cmp(&b.0));
-            rows
-        };
-        assert_eq!(normalize(&answer), normalize(&expected), "{expression}");
-        assert_eq!(
-            observations.statistics.samples.total_queryable_samples,
-            reference.statistics.samples.total_queryable_samples,
-            "{expression}"
-        );
+        let (answer, observations) = collect(&query, &provider, request);
+        reference::check(&query, None, &answer, &observations);
         observations.assert_memory_released();
-        reference.assert_memory_released();
         provider.assert_closed();
     }
 
@@ -6163,12 +5908,8 @@ fn general_aggregate_window_inputs_include_typed_pending_values() {
     for series in &mut provider.series {
         series.source.sample = native_counter;
     }
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 2000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 2000 });
     let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
         panic!("native grouped last_over_time")
     };
@@ -6193,7 +5934,7 @@ fn general_aggregate_rebinds_generated_and_histogram_parent_identities() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let provider = FixtureProvider::new(3, 17, 1);
-        let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000), true);
+        let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000));
         let points: Vec<_> = answer
             .series
             .iter()
@@ -6234,20 +5975,9 @@ fn general_aggregate_rebinds_generated_and_histogram_parent_identities() {
             series.source.sample = native_counter;
         }
         let request = QueryRequest::Instant { time_ms: 1000 };
-        let (expected, reference) = collect(&query, &provider, request, false);
-        let (answer, observations) = collect(&query, &provider, request, true);
-        let normalize = |result: &CollectedResult| {
-            let mut rows: Vec<_> = result
-                .series
-                .iter()
-                .map(|series| (format!("{:?}", series.labels), floats(series)))
-                .collect();
-            rows.sort_by(|a, b| a.0.cmp(&b.0));
-            rows
-        };
-        assert_eq!(normalize(&answer), normalize(&expected), "{expression}");
+        let (answer, observations) = collect(&query, &provider, request);
+        reference::check(&query, None, &answer, &observations);
         observations.assert_memory_released();
-        reference.assert_memory_released();
         provider.assert_closed();
     }
     engine.accounting.snapshot().assert_memory_released();
@@ -6266,12 +5996,8 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
         )
         .unwrap();
     let provider = FixtureProvider::new(3, 17, 2);
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
     observations.assert_memory_released();
     provider.assert_closed();
@@ -6285,7 +6011,7 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
         )
         .unwrap();
     let provider = FixtureProvider::new(3, 17, 2);
-    let (answer, observations) = collect(&query, &provider, range(2000, 4000, 1000), true);
+    let (answer, observations) = collect(&query, &provider, range(2000, 4000, 1000));
     assert_eq!(
         floats(&answer.series[0]),
         [
@@ -6316,7 +6042,7 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
     for series in &mut provider.series {
         series.source.sample = late_counter;
     }
-    let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000), true);
+    let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000));
     assert_eq!(floats(&answer.series[0]), [(2000, 2f64.to_bits())]);
     observations.assert_memory_released();
     provider.assert_closed();
@@ -6330,12 +6056,8 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
         )
         .unwrap();
     let provider = FixtureProvider::new(3, 17, 2);
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
     observations.assert_memory_released();
     provider.assert_closed();
@@ -6361,7 +6083,7 @@ fn computed_aggregate_map_parents_grow_collision_tables() {
         } else {
             QueryRequest::Instant { time_ms: 1000 }
         };
-        let (answer, observations) = collect(&query, &provider, request, true);
+        let (answer, observations) = collect(&query, &provider, request);
         let bits = (-51f64).to_bits();
         let expected = if fixed {
             vec![(2000, bits), (3000, bits)]
@@ -6379,15 +6101,6 @@ fn computed_aggregate_map_parents_grow_collision_tables() {
 fn count_values_subquery_allocates_fixed_rings_on_first_appearance() {
     let control = Control::default();
     let engine = Engine::default();
-    let normalize = |result: &CollectedResult| {
-        let mut rows: Vec<_> = result
-            .series
-            .iter()
-            .map(|series| (format!("{:?}", series.labels), floats(series)))
-            .collect();
-        rows.sort_by(|a, b| a.0.cmp(&b.0));
-        rows
-    };
     for modifier in ["", " @ 4"] {
         let expression =
             format!("avg_over_time((count_values(\"value\",counter_total{modifier}))[4s:1s])");
@@ -6396,17 +6109,10 @@ fn count_values_subquery_allocates_fixed_rings_on_first_appearance() {
             .unwrap();
         let provider = FixtureProvider::new(8, 17, 1);
         let request = range(4000, 8000, 1000);
-        let (expected, reference) = collect(&query, &provider, request, false);
-        let (answer, observations) = collect(&query, &provider, request, true);
+        let (answer, observations) = collect(&query, &provider, request);
         assert!(!answer.series.is_empty(), "{expression}");
-        assert_eq!(normalize(&answer), normalize(&expected), "{expression}");
-        assert_eq!(
-            observations.statistics.samples.total_queryable_samples,
-            reference.statistics.samples.total_queryable_samples,
-            "{expression}"
-        );
+        reference::check(&query, None, &answer, &observations);
         observations.assert_memory_released();
-        reference.assert_memory_released();
         provider.assert_closed();
     }
 
@@ -6425,7 +6131,7 @@ fn count_values_subquery_allocates_fixed_rings_on_first_appearance() {
         .expect("metric name")
         .1 = b"other_total".to_vec();
     let mut sink = Transaction::default();
-    let report = query.execute_streaming_reported(
+    let report = query.execute_reported(
         &provider,
         QueryRequest::Instant { time_ms: 1000 },
         &control,
@@ -6479,7 +6185,7 @@ fn raw_outer_arithmetic_composes_selector_aggregate_and_map_nodes() {
             } else {
                 range(1000, 3000, 1000)
             };
-            let (answer, observations) = collect(&query, &provider, request, true);
+            let (answer, observations) = collect(&query, &provider, request);
             assert_eq!(answer.series.len(), 1, "{expression}");
             let expected: Vec<_> = if fixed {
                 [2000, 3000, 4000]
@@ -6511,7 +6217,7 @@ fn raw_outer_arithmetic_composes_selector_aggregate_and_map_nodes() {
         } else {
             range(1000, 3000, 1000)
         };
-        let (answer, observations) = collect(&query, &provider, request, true);
+        let (answer, observations) = collect(&query, &provider, request);
         if fixed {
             assert!(answer.series.is_empty(), "{expression}");
         } else {
@@ -6540,12 +6246,8 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 1);
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, (-1f64).to_bits())]);
     assert!(
         answer.series[0]
@@ -6567,12 +6269,8 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 1);
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
     assert!(
         answer.series[0]
@@ -6594,12 +6292,8 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 1);
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
     assert!(
         answer.series[0]
@@ -6630,12 +6324,8 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
             ..Default::default()
         }),
     };
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
         panic!("expected native negation")
     };
@@ -6662,12 +6352,8 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
         .expect("instance label")
         .1
         .clear();
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
     assert!(
         answer.series[0]
@@ -6703,7 +6389,7 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
         .expect("metric name")
         .1 = b"other_total".to_vec();
     let mut sink = Transaction::default();
-    let report = query.execute_streaming_reported(
+    let report = query.execute_reported(
         &provider,
         QueryRequest::Instant { time_ms: 1000 },
         &control,
@@ -6734,7 +6420,7 @@ fn raw_count_and_group_empty_and_disappearing_membership() {
                 .compile(expression.as_bytes(), EngineOptions::default(), &control)
                 .unwrap();
             let provider = FixtureProvider::new(0, 1, 2);
-            let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000), true);
+            let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000));
             assert!(answer.series.is_empty(), "{expression}");
             assert_eq!(observations.statistics.samples.total_queryable_samples, 0);
             assert_eq!(observations.statistics.samples.samples_read, 0);
@@ -6764,7 +6450,7 @@ fn raw_count_and_group_empty_and_disappearing_membership() {
             start_time_ms: 0,
             value: SampleValue::Float(1.0),
         };
-        let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000), true);
+        let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000));
         assert_eq!(answer.series.len(), 2, "{expression}");
         assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
         assert_eq!(floats(&answer.series[1]), [(4000, 1f64.to_bits())]);
@@ -6796,7 +6482,7 @@ fn raw_count_and_group_report_only_coincident_duplicate_groups() {
             .1
             .clear();
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(
+        let report = query.execute_reported(
             &provider,
             QueryRequest::Instant { time_ms: 1000 },
             &control,
@@ -6844,7 +6530,7 @@ fn raw_count_and_group_report_only_coincident_duplicate_groups() {
         start_time_ms: 0,
         value: SampleValue::Float(1.0),
     };
-    let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000), true);
+    let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000));
     let times: Vec<_> = answer
         .series
         .iter()
@@ -6883,7 +6569,7 @@ fn raw_histogram_count_and_sum_use_composable_map_nodes() {
             } else {
                 range(1000, 3000, 1000)
             };
-            let (answer, observations) = collect(&query, &provider, request, true);
+            let (answer, observations) = collect(&query, &provider, request);
             assert_eq!(answer.series.len(), 1, "{expression}");
             let expected: Vec<_> = if fixed {
                 [2000, 3000, 4000]
@@ -6929,7 +6615,7 @@ fn raw_histogram_count_and_sum_use_composable_map_nodes() {
         } else {
             range(1000, 3000, 1000)
         };
-        let (answer, observations) = collect(&query, &provider, request, true);
+        let (answer, observations) = collect(&query, &provider, request);
         assert!(answer.series.is_empty(), "{expression}");
         assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
         observations.assert_memory_released();
@@ -6987,7 +6673,7 @@ fn direct_label_merges_and_negation_join_disjoint_points_and_finish_the_child_on
             };
             let mut disjoint = members(1);
             disjoint.series[1].source.sample = |i| doubled_counter(i + 1);
-            let (answer, obs) = collect(&query, &disjoint, range(1000, 2000, 1000), true);
+            let (answer, obs) = collect(&query, &disjoint, range(1000, 2000, 1000));
             let [series] = &answer.series[..] else {
                 panic!("both inputs have the same output labels")
             };
@@ -7006,12 +6692,8 @@ fn direct_label_merges_and_negation_join_disjoint_points_and_finish_the_child_on
                     overlap.series[1].source.fail_position = Some(2);
                 }
                 let mut sink = Transaction::default();
-                let report = query.execute_streaming_reported(
-                    &overlap,
-                    range(1000, 3000, 1000),
-                    &control,
-                    &mut sink,
-                );
+                let report =
+                    query.execute_reported(&overlap, range(1000, 3000, 1000), &control, &mut sink);
                 if fault {
                     assert!(
                         matches!(report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(ref error)))) if &error[..] == b"injected page failure"),
@@ -7072,12 +6754,8 @@ fn instant_info_uses_source_time_and_preserves_or_drops_the_base_name() {
             }
             provider.series[2].source.sample = |i| doubled_counter(i + 1);
             let time = if name { 900_000 } else { 2000 };
-            let (answer, observations) = collect(
-                &query,
-                &provider,
-                QueryRequest::Instant { time_ms: time },
-                true,
-            );
+            let (answer, observations) =
+                collect(&query, &provider, QueryRequest::Instant { time_ms: time });
             let [series] = &answer.series[..] else {
                 panic!("one productive base series")
             };
@@ -7133,7 +6811,7 @@ fn range_info_keeps_a_carried_base_and_credits_the_selected_candidates() {
     let query = engine
         .compile(b"info(metric)", options, &Control::default())
         .unwrap();
-    let (answer, cost) = collect(&query, &provider, range(1000, 3000, 1000), true);
+    let (answer, cost) = collect(&query, &provider, range(1000, 3000, 1000));
     assert_eq!(answer.series.len(), 2);
     for series in &answer.series {
         let version = series
@@ -7190,12 +6868,8 @@ fn range_info_checks_candidate_errors_against_the_completed_base() {
             provider.series[2].source.sample = native_counter;
             provider.series[2].source.fail_open = open_fault;
             let mut sink = Transaction::default();
-            let report = query.execute_streaming_reported(
-                &provider,
-                range(1000, 2000, 1000),
-                &control,
-                &mut sink,
-            );
+            let report =
+                query.execute_reported(&provider, range(1000, 2000, 1000), &control, &mut sink);
             if late_base {
                 if open_fault {
                     assert!(
@@ -7256,8 +6930,7 @@ fn range_info_builds_identifying_patterns_before_charging_candidates() {
     }
     provider.series[1].source.sample = native_counter;
     let mut sink = Transaction::default();
-    let report =
-        query.execute_streaming_reported(&provider, range(1000, 2000, 1000), &control, &mut sink);
+    let report = query.execute_reported(&provider, range(1000, 2000, 1000), &control, &mut sink);
     // infoIdentifyingMatcherSets quotes '+' before compiling the whole sorted pattern.
     assert!(
         matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Regex(message))) if &message[..] == b"error parsing regexp: invalid UTF-8: `\xff\\+`"),
@@ -7307,7 +6980,7 @@ fn instant_info_reads_all_candidates_before_reporting_a_timestamp_conflict() {
             provider.series[3].source.sample = native_counter;
         }
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(
+        let report = query.execute_reported(
             &provider,
             QueryRequest::Instant { time_ms: 1000 },
             &control,
@@ -7361,12 +7034,7 @@ fn aggregate_groups_the_enriched_instant_row() {
         let query = engine
             .compile(expr.as_bytes(), opts, &Control::default())
             .unwrap();
-        let (answer, cost) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 1000 },
-            true,
-        );
+        let (answer, cost) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
         let [series] = &answer.series[..] else {
             panic!("one base value")
         };
@@ -7424,12 +7092,7 @@ fn instant_info_uses_the_absent_rows_identifying_labels_and_reference_time() {
         provider.series[0]
             .labels
             .push((b"version".to_vec(), b"new".to_vec()));
-        let (answer, cost) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 0 },
-            true,
-        );
+        let (answer, cost) = collect(&query, &provider, QueryRequest::Instant { time_ms: 0 });
         let [series] = &answer.series[..] else {
             panic!("absent produces one row")
         };
@@ -7474,7 +7137,7 @@ fn histogram_graph_root_projects_native_labels_and_joins_disjoint_ticks() {
         }
         provider.series[0].source.sample = zero_histogram;
         provider.series[1].source.sample = |i| zero_histogram(i + 1);
-        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000), true);
+        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
         // All four observations are zero, so the full interval contains the entire population.
         let [row] = &answer.series[..] else {
             panic!("disjoint points with the same final labels form one row");
@@ -7489,12 +7152,8 @@ fn histogram_graph_root_projects_native_labels_and_joins_disjoint_ticks() {
         drop(answer);
         provider.series[1].source.sample = zero_histogram;
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(
-            &provider,
-            range(1000, 2000, 1000),
-            &control,
-            &mut sink,
-        );
+        let report =
+            query.execute_reported(&provider, range(1000, 2000, 1000), &control, &mut sink);
         assert!(matches!(
             report.result,
             Err(ExecutionError::Evaluation(EvaluationError::Invalid(
@@ -7536,12 +7195,8 @@ fn histogram_graph_root_plural_collision_yields_to_a_later_required_read() {
             provider.series[0].source.fail_position = Some(2);
         }
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(
-            &provider,
-            range(1000, 3000, 1000),
-            &control,
-            &mut sink,
-        );
+        let report =
+            query.execute_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
         if source_fails {
             assert!(
                 matches!(report.result, Err(ExecutionError::Evaluation(
@@ -7603,7 +7258,7 @@ fn histogram_graph_classic_monotonicity_counts_shared_callbacks() {
         let query = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
-        let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000), true);
+        let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000));
         // Corrected buckets are 2n, 2n, 4n. Both calls select the first bound.
         assert_eq!(
             floats(&answer.series[0]),
@@ -7699,7 +7354,7 @@ fn general_map_classic_and_plural_histogram_calls() {
             } else {
                 range(1000, 3000, 1000)
             };
-            let (answer, observations) = collect(&query, &provider, request, true);
+            let (answer, observations) = collect(&query, &provider, request);
             assert_eq!(answer.series.len(), 1, "{expression}");
             let times = if fixed {
                 [2000, 3000, 4000]
@@ -7731,12 +7386,8 @@ fn general_map_classic_and_plural_histogram_calls() {
         )
         .unwrap();
     let provider = classic_histogram();
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(answer.series.len(), 2);
     for (quantile, expected) in [("0.25", 1.0_f64), ("0.75", 2.0_f64)] {
         let series = answer
@@ -7963,7 +7614,7 @@ fn a_delayed_sum_uses_the_contributors_to_its_last_emitted_tick() {
             // At 1 s only the raw ten exists. At 2 s the two rate samples rise by three per
             // second. At 3 s the raw lane goes stale. Go assigns the final group's mark
             // from its last emitted tick (engine.go aggregation), including on earlier points.
-            let (answer, _) = collect(&query, &provider, request, true);
+            let (answer, _) = collect(&query, &provider, request);
             assert_eq!(answer.series.len(), 1, "{expression}");
             assert_eq!(
                 answer.series[0].labels.0.is_empty(),
@@ -8009,12 +7660,8 @@ fn a_sink_without_final_identity_receives_no_provisional_points_for_a_changing_n
             )
             .unwrap();
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(
-            &provider,
-            range(1000, 3000, 1000),
-            &control,
-            &mut sink,
-        );
+        let report =
+            query.execute_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
         if needs_identity {
             assert!(matches!(
                 report.result,
@@ -8061,7 +7708,7 @@ fn filters_and_sets_inherit_the_completed_aggregate_name() {
                 &control,
             )
             .unwrap();
-        let (answer, _) = collect(&q, &provider, range(1000, 2000, 1000), true);
+        let (answer, _) = collect(&q, &provider, range(1000, 2000, 1000));
         // Only the raw 10 survives the parent at 1s. The inner group gains a
         // marked rate at 2s, so Go drops its name for both points of that group.
         assert_eq!(answer.series.len(), 1, "{expr}");
@@ -8135,7 +7782,7 @@ fn a_label_merge_applies_its_new_representative_to_the_current_subquery_tick() {
         }
         provider.series[0].source.sample = if live { future } else { stale };
         provider.series[1].source.sample = preceding;
-        let (answer, _) = collect(&q, &provider, range(1000, 8000, 1000), true);
+        let (answer, _) = collect(&q, &provider, range(1000, 8000, 1000));
         assert_eq!(answer.series.len(), 1);
         assert!(answer.series[0].labels.0.is_empty());
         // At 8s the first ordinal is known. Its successful empty-name write cleared
@@ -8147,7 +7794,7 @@ fn a_label_merge_applies_its_new_representative_to_the_current_subquery_tick() {
         );
         // With delayed removal, B still has its working metric name inside the
         // subquery. AND must keep both distinct left-hand keys until root cleanup.
-        let (answer, _) = collect(&delayed, &provider, range(1000, 8000, 1000), true);
+        let (answer, _) = collect(&delayed, &provider, range(1000, 8000, 1000));
         assert_eq!(answer.series.len(), if live { 2 } else { 1 });
         for row in &answer.series {
             if row.labels.0.iter().any(|label| &*label.name == b"__type__") {
@@ -8169,7 +7816,10 @@ fn a_label_merge_applies_its_new_representative_to_the_current_subquery_tick() {
 #[test]
 fn oversized_label_calls_preserve_the_other_members_dense_ordinals() {
     fn stale(i: usize) -> Sample {
-        Sample { value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)), ..crate::test_storage::counter(i) }
+        Sample {
+            value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
+            ..crate::test_storage::counter(i)
+        }
     }
     let engine = Engine::default();
     let control = Control::default();
@@ -8178,12 +7828,29 @@ fn oversized_label_calls_preserve_the_other_members_dense_ordinals() {
     for (i, series) in provider.series.iter_mut().enumerate() {
         let bad = matches!(i, 0 | 3);
         series.labels.retain(|(label, _)| label == b"__name__");
-        series.labels.push((b"job".to_vec(), if bad { b"a".to_vec() } else { b"z".to_vec() }));
+        series.labels.push((
+            b"job".to_vec(),
+            if bad { b"a".to_vec() } else { b"z".to_vec() },
+        ));
         if i >= 3 {
-            series.labels.push((b"le".to_vec(), if i == 5 { b"+Inf".to_vec() } else { b"1".to_vec() }));
+            series.labels.push((
+                b"le".to_vec(),
+                if i == 5 {
+                    b"+Inf".to_vec()
+                } else {
+                    b"1".to_vec()
+                },
+            ));
         }
         if i != 2 {
-            series.labels.push((b"part".to_vec(), if bad { b"123456789".to_vec() } else { b"s".to_vec() }));
+            series.labels.push((
+                b"part".to_vec(),
+                if bad {
+                    b"123456789".to_vec()
+                } else {
+                    b"s".to_vec()
+                },
+            ));
         }
     }
     for (source, outer, value) in [
@@ -8199,23 +7866,41 @@ fn oversized_label_calls_preserve_the_other_members_dense_ordinals() {
         for _ in 0..21 {
             child = format!(r#"label_join({child}, "part", "", "part", "part")"#);
         }
-        let query = outer.replace('$', &format!(r#"label_replace({child}, "part", "", "", "")"#));
-        let query = engine.compile(query.as_bytes(), EngineOptions::default(), &control).unwrap();
+        let query = outer.replace(
+            '$',
+            &format!(r#"label_replace({child}, "part", "", "", "")"#),
+        );
+        let query = engine
+            .compile(query.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
         for live in [false, true] {
             for i in [0, 3] {
-                provider.series[i].source.sample = if live { crate::test_storage::counter } else { stale };
+                provider.series[i].source.sample = if live {
+                    crate::test_storage::counter
+                } else {
+                    stale
+                };
             }
             let account = EngineAccounting::default().query();
             let mut sink = Collector::new(&account);
-            let report = query.execute_streaming_reported(&provider, range(1000, 1000, 1000), &control, &mut sink);
+            let report =
+                query.execute_reported(&provider, range(1000, 1000, 1000), &control, &mut sink);
             if live {
-                assert!(matches!(report.result, Err(ExecutionError::Evaluation(ref error))
-                    if crate::label_encoding::is_too_long(error)), "{outer}: {:?}", report.result);
+                assert!(
+                    matches!(report.result, Err(ExecutionError::Evaluation(ref error))
+                    if crate::label_encoding::is_too_long(error)),
+                    "{outer}: {:?}",
+                    report.result
+                );
             } else {
                 report.result.unwrap();
                 let answer = sink.take().unwrap();
                 assert_eq!(answer.series.len(), 1, "{outer}");
-                assert_eq!(floats(&answer.series[0]), [(1000, value.to_bits())], "{outer}");
+                assert_eq!(
+                    floats(&answer.series[0]),
+                    [(1000, value.to_bits())],
+                    "{outer}"
+                );
             }
             provider.assert_closed();
         }
@@ -8250,7 +7935,7 @@ fn label_merge_checks_float_and_histogram_overlap_in_their_own_lanes() {
         ] {
             // Prometheus merges each lane separately (engine.go:4375–4398).
             // A matrix keeps both. Converting the one-step matrix to a vector picks the histogram.
-            let (answer, _) = collect(&query, &provider, request, true);
+            let (answer, _) = collect(&query, &provider, request);
             let [series] = &*answer.series else {
                 panic!("both inputs rewrite to the same key")
             };
@@ -8329,7 +8014,7 @@ fn label_merge_keeps_the_first_productive_inputs_name_mark() {
         let mut provider = FixtureProvider::new(2, 1, 2);
         provider.series[0].source.sample = if live { first } else { stale };
         provider.series[1].source.sample = second;
-        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000), true);
+        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
         // Go merges the full equal label sets at label_join, before root cleanup.
         // When ordinal 0 participates at 2s its successful name write keeps the
         // merged name, including on ordinal 1's earlier point (engine.go:4375).
@@ -8346,7 +8031,7 @@ fn label_merge_keeps_the_first_productive_inputs_name_mark() {
         }
         assert_eq!(floats(row), expected);
         // The parent filter drops 2, after the child has chosen its representative.
-        let (filtered, _) = collect(&filtered, &provider, range(1000, 2000, 1000), true);
+        let (filtered, _) = collect(&filtered, &provider, range(1000, 2000, 1000));
         let [row] = &*filtered.series else {
             panic!("only the 1 at the first tick survives")
         };
@@ -8372,7 +8057,7 @@ fn check_fixed_group_window(request: QueryRequest, times: &[i64]) {
         )
         .unwrap();
     let provider = FixtureProvider::new(4, 1, 1);
-    let (answer, cost) = collect(&query, &provider, request, true);
+    let (answer, cost) = collect(&query, &provider, request);
     // At @4 the interval (1s, 4s] contains 2, 3, 4. The counter rises by one per second.
     assert_eq!(answer.series.len(), 1);
     assert!(answer.series[0].labels.0.is_empty());
@@ -8458,7 +8143,7 @@ fn grouped_rate_checks_the_inner_labels_before_delayed_cleanup() {
                 assert_overlapping_window_rows(&query, &provider, request, 0);
                 continue;
             }
-            let (answer, cost) = collect(&query, &provider, request, true);
+            let (answer, cost) = collect(&query, &provider, request);
             // The input counter slopes are 1 and 2. Both the sum and its rolling mean are 3.
             assert_eq!(answer.series.len(), 1);
             let series = &answer.series[0];
@@ -8557,7 +8242,7 @@ fn grouped_rate_cleans_distinct_groups_only_after_aggregation() {
         let request = range(2_000, 4_000, 1_000);
         let provider = rates_with_distinct_units(4);
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+        let report = query.execute_reported(&provider, request, &control, &mut sink);
         // Both units are group keys; removing them after aggregation leaves overlapping points.
         assert!(
             matches!(
@@ -8574,7 +8259,7 @@ fn grouped_rate_cleans_distinct_groups_only_after_aggregation() {
 
         let mut provider = rates_with_distinct_units(2);
         provider.series[1].source.sample = |i| doubled_counter(i + 2);
-        let (answer, cost) = collect(&query, &provider, request, true);
+        let (answer, cost) = collect(&query, &provider, request);
         // Each group now has a pair at a different tick. Delayed cleanup joins both points.
         assert_eq!(answer.series.len(), 1);
         assert!(answer.series[0].labels.0.is_empty());
@@ -8652,7 +8337,7 @@ fn binary_offsets_bind_each_lookup_and_publish_on_the_request_tick() {
                 value: SampleValue::Float([1.0, 3.0][i]),
             }
         };
-        let (answer, cost) = collect(&query, &provider, range(5000, 6000, 1000), true);
+        let (answer, cost) = collect(&query, &provider, range(5000, 6000, 1000));
         if stale {
             assert!(answer.series.is_empty());
         } else {
@@ -8829,7 +8514,7 @@ fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
             } else {
                 range(1000, 3000, 1000)
             };
-            let (answer, observations) = collect(&query, &provider, request, true);
+            let (answer, observations) = collect(&query, &provider, request);
             assert_eq!(answer.series.len(), 1, "{expression}");
             assert!(answer.series[0].labels.0.is_empty(), "{expression}");
             let expected = if fixed {
@@ -8861,7 +8546,7 @@ fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
         } else {
             range(1000, 3000, 1000)
         };
-        let (answer, observations) = collect(&query, &provider, request, true);
+        let (answer, observations) = collect(&query, &provider, request);
         assert!(answer.series.is_empty(), "{expression}");
         assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
         observations.assert_memory_released();
@@ -8889,7 +8574,7 @@ fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
         start_time_ms: 0,
         value: SampleValue::Float(1.0),
     };
-    let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000), true);
+    let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000));
     assert_eq!(answer.series.len(), 1);
     assert_eq!(
         floats(&answer.series[0]),
@@ -8920,7 +8605,7 @@ fn grouped_raw_selector_resumes_sparse_future_pages() {
                 value: SampleValue::Float((index + 1) as f64),
             };
         }
-        let (answer, observations) = collect(&query, &provider, range(1000, 6000, 1000), true);
+        let (answer, observations) = collect(&query, &provider, range(1000, 6000, 1000));
         assert_eq!(answer.series.len(), 1, "page {page}");
         assert_eq!(
             floats(&answer.series[0]),
@@ -8970,7 +8655,7 @@ fn grouped_raw_selector_failure_drains_every_remaining_tick() {
             provider.series[1].source.fail_page = Some(0);
         }
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(
+        let report = query.execute_reported(
             &provider,
             range(2000, 4000, 1000),
             &Control::default(),
@@ -9054,7 +8739,7 @@ fn grouped_member_failures_keep_roster_order_and_replay_is_accounted() {
                     }
                 }
                 let mut sink = Transaction::default();
-                let report = query.execute_streaming_reported(
+                let report = query.execute_reported(
                     &provider,
                     range(2000, 6250, 1000),
                     &Control::default(),
@@ -9135,7 +8820,7 @@ fn grouped_open_failure_arbitrates_an_earlier_required_read() {
         )
         .unwrap();
     let mut sink = Transaction::default();
-    let report = query.execute_streaming_reported(
+    let report = query.execute_reported(
         &provider,
         range(2000, 6250, 1000),
         &Control::default(),
@@ -9180,15 +8865,10 @@ fn grouped_rate_uses_one_cursor_per_member_and_releases_a_short_member() {
             p.series[2].source.count = 0;
             p
         };
-        let (want, reference) = collect(&q, &p(), request, false);
         let source = p();
-        let (got, observed) = collect(&q, &source, request, true);
+        let (got, observed) = collect(&q, &source, request);
         assert_eq!(got.series.len(), 1);
-        assert_eq!(floats(&got.series[0]), floats(&want.series[0]));
-        assert_eq!(
-            observed.statistics.samples.total_queryable_samples,
-            reference.statistics.samples.total_queryable_samples
-        );
+        reference::check(&q, None, &got, &observed);
         let counts = &source.series[0].source.counters;
         assert_eq!(counts.opened.load(Ordering::Relaxed), 3);
         // Delivered points are counted once and must not depend on the provider page size.
@@ -9217,11 +8897,11 @@ fn cancellation_after_provisional_group_output_closes_the_whole_roster() {
         ..Default::default()
     };
     let request = range(4_000, 20_000, 1_000);
-    let report = q.execute_streaming_reported(&s, request, &control, &mut sink);
+    let report = q.execute_reported(&s, request, &control, &mut sink);
     assert!(report.result.is_err());
     assert_eq!((sink.points, sink.commits, sink.aborts), (1, 0, 1));
     s.assert_closed();
-    assert_eq!(collect(&q, &s, request, true).0.series[0].points.len(), 17);
+    assert_eq!(collect(&q, &s, request).0.series[0].points.len(), 17);
 }
 
 fn grouped_clock_fixture(page_size: usize) -> FixtureProvider {
@@ -9291,7 +8971,7 @@ fn computed_range_checks_its_own_output_hash_after_grouping() {
                 (b"z".to_vec(), vec![b'a' + i as u8]),
             ];
         }
-        let (answer, cost) = collect(&query, &provider, request, true);
+        let (answer, cost) = collect(&query, &provider, request);
         assert!(answer.annotations.is_empty());
         assert_eq!(answer.series.len(), 2);
         for value in crate::test_storage::FULL_LABEL_HASH_COLLISION_VALUES {
@@ -9345,7 +9025,7 @@ fn computed_window_ring_releases_only_produced_inner_ticks() {
         time_ms: i as i64 * 10_000,
         ..crate::test_storage::counter(i)
     };
-    let (answer, work) = collect(&query, &provider, range(-50_000, 70_000, 60_000), true);
+    let (answer, work) = collect(&query, &provider, range(-50_000, 70_000, 60_000));
     // At 10s the inner grid contributes 1, 1 and 2. At 70s ten inner ticks each contribute 2.
     assert_eq!(
         floats(&answer.series[0]),
@@ -9408,15 +9088,17 @@ fn subquery_ring_covers_a_fractional_window_across_the_epoch() {
         start_time_ms: 0,
         value: SampleValue::Float(1.0),
     };
-    let (answer, work) = collect(&query, &provider, range(-3_000, 1_000, 500), true);
+    let (answer, work) = collect(&query, &provider, range(-3_000, 1_000, 500));
     // The open 2.5-second window holds three whole seconds at integer ends and two at half seconds.
     assert_eq!(answer.series.len(), 1);
-    assert!(floats(&answer.series[0]).into_iter().eq(
-        [3.0_f64, 2.0, 3.0, 2.0, 3.0, 2.0, 3.0, 2.0, 3.0]
+    assert!(
+        floats(&answer.series[0])
             .into_iter()
-            .enumerate()
-            .map(|(i, v)| (-3_000 + i as i64 * 500, v.to_bits()))
-    ));
+            .eq([3.0_f64, 2.0, 3.0, 2.0, 3.0, 2.0, 3.0, 2.0, 3.0]
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| (-3_000 + i as i64 * 500, v.to_bits())))
+    );
     assert_eq!(work.statistics.samples.total_queryable_samples, 23);
     drop((answer, query));
     engine.accounting.snapshot().assert_memory_released();
@@ -9438,7 +9120,7 @@ fn disjoint_subquery_releases_gap_ticks_before_each_five_second_window() {
         time_ms: index as i64 * 10_000,
         ..crate::test_storage::counter(index)
     };
-    let (answer, work) = collect(&query, &provider, range(0, 120_000, 60_000), true);
+    let (answer, work) = collect(&query, &provider, range(0, 120_000, 60_000));
     // At 0 only the first sample exists. Each later (T-5s,T] has five lookups of 2.
     assert_eq!(
         floats(&answer.series[0]),
@@ -9486,12 +9168,7 @@ fn computed_window_histogram_hints_describe_the_sampled_subquery() {
             &control,
         )
         .unwrap();
-    let (answer, _) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 10_000 },
-        true,
-    );
+    let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 10_000 });
     // The subquery selects 109, 6, 15 and misses the raw reset at 5s. The corrected increase is 15 * (10/6).
     let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
         panic!("native increase")
@@ -9523,12 +9200,7 @@ fn computed_window_histogram_hints_describe_the_sampled_subquery() {
             let query = engine
                 .compile(expr.as_bytes(), EngineOptions::default(), &control)
                 .unwrap();
-            let (answer, _) = collect(
-                &query,
-                &provider,
-                QueryRequest::Instant { time_ms: 1000 },
-                true,
-            );
+            let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
             let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
                 panic!("native subquery")
             };
@@ -9565,7 +9237,7 @@ fn direct_window_absence_scans_all_members_with_equal_projected_labels() {
                     &control,
                 )
                 .unwrap();
-            let (answer, work) = collect(&query, &provider, range(1000, 3000, 1000), true);
+            let (answer, work) = collect(&query, &provider, range(1000, 3000, 1000));
             if fixed {
                 assert!(answer.series.is_empty());
             } else {
@@ -9603,12 +9275,7 @@ fn computed_window_absence_uses_the_union_of_inner_points() {
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
     for (tick, missing) in [(5000, true), (1000, false)] {
-        let (answer, _) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: tick },
-            true,
-        );
+        let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: tick });
         if missing {
             assert_eq!(answer.series.len(), 1);
             assert!(answer.series[0].labels.0.is_empty());
@@ -9768,7 +9435,7 @@ fn vector_sort_warns_on_its_local_clock() {
         let query = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
-        let (answer, _) = collect(&query, &provider, request, true);
+        let (answer, _) = collect(&query, &provider, request);
         assert_eq!(
             answer
                 .annotations
@@ -9791,7 +9458,7 @@ fn vector_sort_credits_histograms_held_for_the_next_lookup() {
     let query = engine
         .compile(b"sort(counter_total)", EngineOptions::default(), &control)
         .unwrap();
-    let (answer, work) = collect(&query, &provider, range(1000, 2000, 1000), true);
+    let (answer, work) = collect(&query, &provider, range(1000, 2000, 1000));
     assert!(answer.series.is_empty());
     // Each lookup selects the same header-only 11-unit histogram before sort discards it.
     assert_eq!(work.statistics.samples.total_queryable_samples, 22);
@@ -9947,14 +9614,20 @@ fn histogram_window_rate_groups_classic_buckets_at_every_clock() {
         // Cumulative rates at the three bounds have ratio 1:3:4. Rank 2 is halfway from 1 to 2.
         for (expr, value) in [
             (format!("histogram_quantile(.5,{rate})"), 1.5_f64),
-            (format!("histogram_quantile(.5,sum by (job,le)({rate}))"), 1.5_f64),
-            (format!("histogram_quantile(.5,avg by (job,le)({rate}))"), 1.5_f64),
+            (
+                format!("histogram_quantile(.5,sum by (job,le)({rate}))"),
+                1.5_f64,
+            ),
+            (
+                format!("histogram_quantile(.5,avg by (job,le)({rate}))"),
+                1.5_f64,
+            ),
             (format!("histogram_fraction(1,3,{rate})"), 0.5_f64),
         ] {
             let query = engine
                 .compile(expr.as_bytes(), EngineOptions::default(), &control)
                 .unwrap();
-            let (answer, _) = collect(&query, &provider, request, true);
+            let (answer, _) = collect(&query, &provider, request);
             assert!(answer.annotations.is_empty(), "{expr}");
             let [row] = &answer.series[..] else {
                 panic!("expected one combined bucket series for {expr}")
@@ -10015,12 +9688,8 @@ fn histogram_group_statistics_decode_each_series_before_aggregation() {
             .compile(expr.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         for (time, value, notes) in [(300_000, last, 1), (30_000, first, 0)] {
-            let (answer, work) = collect(
-                &query,
-                &provider,
-                QueryRequest::Instant { time_ms: time },
-                true,
-            );
+            let (answer, work) =
+                collect(&query, &provider, QueryRequest::Instant { time_ms: time });
             assert_eq!(
                 floats(&answer.series[0]),
                 [(time, value.to_bits())],
@@ -10087,12 +9756,7 @@ fn histogram_binary_operands_keep_their_own_decoding_mode() {
         let query = engine
             .compile(expr.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
-        let (answer, work) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 60_000 },
-            true,
-        );
+        let (answer, work) = collect(&query, &provider, QueryRequest::Instant { time_ms: 60_000 });
         assert_eq!(
             floats(&answer.series[0]),
             [(60_000, value.to_bits())],
@@ -10126,16 +9790,10 @@ fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
         (8000, &points[1..], 3, [22, 25, 44], 7),
     ] {
         let request = range(first, 12000, 3000);
-        let (reference, reference_stats) = collect(&q, &grouped_clock_fixture(2), request, false);
-        assert_eq!(floats(&reference.series[0]), want);
-        assert_eq!(
-            reference_stats.statistics.samples.total_queryable_samples,
-            total
-        );
         // R1 replays retained inner windows; larger pages include more physical positions.
         for (size, returned) in [1, 2, 1024].into_iter().zip(returned) {
             let p = grouped_clock_fixture(size);
-            let (answer, stats) = collect(&q, &p, request, true);
+            let (answer, stats) = collect(&q, &p, request);
             assert_eq!(answer.series.len(), 1);
             assert_eq!(floats(&answer.series[0]), want);
             assert_eq!(stats.statistics.samples.total_queryable_samples, total);
@@ -10152,7 +9810,7 @@ fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
         cancel_on_chunk: Some(control.cancellation.clone()),
         ..Default::default()
     };
-    let report = q.execute_streaming_reported(&p, range(5000, 12000, 3000), &control, &mut sink);
+    let report = q.execute_reported(&p, range(5000, 12000, 3000), &control, &mut sink);
     assert!(report.result.is_err());
     assert_eq!((sink.commits, sink.aborts, sink.points), (0, 1, 1));
     p.assert_closed();
@@ -10171,7 +9829,7 @@ fn extending_the_subquery_clock_keeps_the_same_live_workspace() {
     for end in [900_000, 5_400_000] {
         let p = FixtureProvider::new(5_500, 17, 3);
         let mut sink = Transaction::default();
-        let report = q.execute_streaming_reported(
+        let report = q.execute_reported(
             &p,
             range(600_000, end, 15_000),
             &Control::default(),
@@ -10207,8 +9865,7 @@ fn a_final_point_is_delivered_after_the_stored_cursor_closes() {
         require_closed: Some(p.series[0].source.counters.clone()),
         ..Default::default()
     };
-    let report =
-        q.execute_streaming_reported(&p, range(8000, 8000, 1000), &Control::default(), &mut sink);
+    let report = q.execute_reported(&p, range(8000, 8000, 1000), &Control::default(), &mut sink);
     report.result.unwrap();
     assert_eq!((sink.points, sink.commits, sink.aborts), (1, 1, 0));
     p.assert_closed();
@@ -10231,7 +9888,7 @@ fn graph_composes_sort_absence_and_scalar_over_storage() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let mut sink = Transaction::default();
-        q.execute_streaming_reported(&p, range(4000, 10_000, 1000), &control, &mut sink)
+        q.execute_reported(&p, range(4000, 10_000, 1000), &control, &mut sink)
             .result
             .unwrap();
         assert_eq!(
@@ -10259,12 +9916,8 @@ fn projected_alias_error_waits_for_the_range_input() {
             provider.series[1].source.fail_page = Some(3);
         }
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(
-            &provider,
-            range(1000, 6000, 1000),
-            &control,
-            &mut sink,
-        );
+        let report =
+            query.execute_reported(&provider, range(1000, 6000, 1000), &control, &mut sink);
         match report.result {
             Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(
                 message,
@@ -10294,7 +9947,7 @@ fn sparse_rate_aborts_late_failures_once() {
             &control,
         )
         .unwrap();
-    let (answer, cost) = collect(&fold, &p, range(4000, 40_000, 10_000), true);
+    let (answer, cost) = collect(&fold, &p, range(4000, 40_000, 10_000));
     let [row] = &answer.series[..] else {
         panic!("expected one sparse output row");
     };
@@ -10329,7 +9982,7 @@ fn sparse_rate_aborts_late_failures_once() {
         )
         .unwrap();
     let mut sink = Transaction::default();
-    let report = q.execute_streaming_reported(&p, request, &control, &mut sink);
+    let report = q.execute_reported(&p, request, &control, &mut sink);
     assert!(
         matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(message)))) if &message[..] == b"injected page failure")
     );
@@ -10365,7 +10018,7 @@ fn fixed_child_credits_precede_delayed_duplicate_cleanup() {
             let mut provider = binary_provider(1, 1, &[b"a", b"b"]);
             provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
             let mut sink = Transaction::default();
-            let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+            let report = query.execute_reported(&provider, request, &control, &mut sink);
             assert!(
                 matches!(
                     report.result,
@@ -10416,7 +10069,7 @@ fn binary_matching_failure_consumes_both_operand_matrices() {
                 provider.series[2].source.sample = ends_stale;
             }
             let mut sink = Transaction::default();
-            let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+            let report = query.execute_reported(&provider, request, &control, &mut sink);
             match &report.result {
                 Err(ExecutionError::Evaluation(EvaluationError::Runtime(message))) if duplicate_right =>
                     assert!(message.ends_with(b"many-to-many matching not allowed: matching labels must be unique on one side")),
@@ -10441,12 +10094,8 @@ fn binary_matching_failure_consumes_both_operand_matrices() {
         let mut provider = binary_provider(3, 1, &[b"lhs", b"lhs", b"rhs"]);
         provider.series[2].source.fail_position = Some(2);
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(
-            &provider,
-            range(1000, 3000, 1000),
-            &control,
-            &mut sink,
-        );
+        let report =
+            query.execute_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
         assert!(
             matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(
             StorageError::Provider(message)
@@ -10474,7 +10123,7 @@ fn subquery_producers_without_matched_rows_contribute_no_outer_memberships() {
         let mut provider = binary_provider(2, 1, &[b"lhs", b"lhs", b"rhs"]);
         provider.filter_selectors = true;
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(
+        let report = query.execute_reported(
             &provider,
             QueryRequest::Instant { time_ms: 2000 },
             &control,
@@ -10550,7 +10199,7 @@ fn set_matching_uses_full_delayed_labels_and_the_first_productive_mark() {
         let query = engine
             .compile(expression.as_bytes(), options, &control)
             .unwrap();
-        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000), true);
+        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000));
         assert_eq!(answer.series.len(), 1, "{expression}");
         let result = &answer.series[0];
         for field in [b"__name__".as_slice(), b"__type__", b"__unit__"] {
@@ -10609,12 +10258,7 @@ fn delayed_root_wrappers_preserve_the_selected_members_name_mark() {
         let query = engine
             .compile(expression.as_bytes(), options, &control)
             .unwrap();
-        let (answer, _) = collect(
-            &query,
-            &provider,
-            QueryRequest::Instant { time_ms: 2000 },
-            true,
-        );
+        let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 2000 });
         assert_eq!(answer.series.len(), 1, "{expression}");
         let row = &answer.series[0];
         let labels: Vec<_> = row
@@ -10688,7 +10332,7 @@ fn delayed_set_publication_merges_float_and_histogram_lanes() {
                 &control,
             )
             .unwrap();
-        let (answer, _) = collect(&query, &provider, request, true);
+        let (answer, _) = collect(&query, &provider, request);
         assert_eq!(answer.series.len(), 1);
         let series = &answer.series[0];
         assert_eq!(series.labels.0.len(), 1);
@@ -10749,7 +10393,7 @@ fn histogram_pointwise_identity_checks_only_productive_members() {
             provider.series[0].source.sample = zero_histogram;
             provider.series[1].source.sample = zero_histogram;
             let mut sink = Transaction::default();
-            let report = query.execute_streaming_reported(
+            let report = query.execute_reported(
                 &provider,
                 QueryRequest::Instant { time_ms: 1000 },
                 &control,
@@ -10768,12 +10412,7 @@ fn histogram_pointwise_identity_checks_only_productive_members() {
             assert_eq!((sink.commits, sink.aborts), (0, 1));
             provider.assert_closed();
             provider.series[1].source.sample = crate::test_storage::counter;
-            let (answer, _) = collect(
-                &query,
-                &provider,
-                QueryRequest::Instant { time_ms: 1000 },
-                true,
-            );
+            let (answer, _) = collect(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
             assert_eq!(answer.series.len(), 1);
             // Only A has a histogram. The trim removes all of its zero-bucket mass.
             let expected: f64 = if expression.starts_with("abs(") {
@@ -10821,7 +10460,7 @@ fn computed_range_identity_is_checked_after_the_outer_window() {
             .unwrap();
         let request = range(4000, 6000, 1000);
         if delayed {
-            let (answer, _) = collect(&query, &provider, request, true);
+            let (answer, _) = collect(&query, &provider, request);
             assert_eq!(answer.series.len(), 1);
             assert_eq!(answer.series[0].labels.0.len(), 1);
             assert_eq!(&answer.series[0].labels.0[0].name[..], b"job");
@@ -10836,7 +10475,7 @@ fn computed_range_identity_is_checked_after_the_outer_window() {
         } else {
             // The matrix function checks all productive projected series, including disjoint ones.
             let mut sink = Transaction::default();
-            let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+            let report = query.execute_reported(&provider, request, &control, &mut sink);
             assert!(
                 matches!(
                     report.result,
@@ -10867,98 +10506,18 @@ fn binary_provider(count: usize, page: usize, names: &[&[u8]]) -> FixtureProvide
     provider
 }
 
-fn binary_value(value: &OwnedValue) -> String {
-    match value {
-        OwnedValue::Float(value) => format!("float:{:016x}", value.to_bits()),
-        OwnedValue::Histogram(value) => {
-            let value = value.as_ref();
-            let buckets = |values: Option<&[f64]>| {
-                values.map(|values| {
-                    values
-                        .iter()
-                        .map(|value| value.to_bits())
-                        .collect::<Vec<_>>()
-                })
-            };
-            format!(
-                "histogram:{:?}",
-                (
-                    value.reset_hint,
-                    value.schema,
-                    value.zero_threshold.to_bits(),
-                    value.zero_count.to_bits(),
-                    value.count.to_bits(),
-                    value.sum.to_bits(),
-                    value.positive_spans,
-                    value.negative_spans,
-                    buckets(value.positive_buckets),
-                    buckets(value.negative_buckets),
-                    buckets(value.custom_values),
-                )
-            )
-        }
-    }
-}
-
-fn binary_shape(answer: &CollectedResult) -> (Vec<(String, String)>, Vec<String>) {
-    let mut rows: Vec<_> = answer
-        .series
-        .iter()
-        .map(|series| {
-            let labels: Vec<_> = series
-                .labels
-                .0
-                .iter()
-                .map(|label| (&*label.name, &*label.value))
-                .collect();
-            let points: Vec<_> = series
-                .points
-                .iter()
-                .map(|point| (point.time_ms, binary_value(&point.value)))
-                .collect();
-            (format!("{:?}", labels), format!("{:?}", points))
-        })
-        .collect();
-    rows.sort_by(|left, right| left.0.cmp(&right.0));
-    let notes = answer
-        .annotations
-        .iter()
-        .map(|note| {
-            format!(
-                "{:?}",
-                (
-                    note.kind,
-                    note.severity,
-                    note.span,
-                    &note.raw_message,
-                    &note.message,
-                    note.occurrences,
-                )
-            )
-        })
-        .collect();
-    (rows, notes)
-}
-
+/// Compare with the pinned fixture and check the execution releases its account.
 fn assert_binary_matches_reference(
     query: &CompiledQuery,
     provider: &FixtureProvider,
     request: QueryRequest,
-) -> (QueryObservations, QueryObservations) {
-    let (expected, reference, reference_account) =
-        collect_with_driver(query, provider, request, Driver::Current);
-    let (answer, observations, account) =
-        collect_with_driver(query, provider, request, Driver::Streaming);
-    assert_eq!(binary_shape(&answer), binary_shape(&expected));
-    assert_eq!(
-        observations.statistics.samples.total_queryable_samples,
-        reference.statistics.samples.total_queryable_samples
-    );
+    fixture: Option<&str>,
+) -> QueryObservations {
+    let (answer, observations, account) = collect_with_account(query, provider, request);
+    reference::check(query, fixture, &answer, &observations);
     drop(answer);
-    drop(expected);
     account.snapshot().assert_memory_released();
-    reference_account.snapshot().assert_memory_released();
-    (observations, reference)
+    observations
 }
 
 #[test]
@@ -10975,7 +10534,7 @@ fn vector_binary_arithmetic_comparisons_and_parent_composition() {
             &control,
         )
         .unwrap();
-    let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000), true);
+    let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000));
     assert_eq!(
         floats(&answer.series[0]),
         [
@@ -11007,7 +10566,7 @@ fn vector_binary_arithmetic_comparisons_and_parent_composition() {
         let query = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
-        assert_binary_matches_reference(&query, &provider, range(1000, 3000, 1000));
+        assert_binary_matches_reference(&query, &provider, range(1000, 3000, 1000), None);
     }
     for delayed in [false, true] {
         for expression in [
@@ -11024,7 +10583,7 @@ fn vector_binary_arithmetic_comparisons_and_parent_composition() {
                     &control,
                 )
                 .unwrap();
-            let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000), true);
+            let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000));
             assert_eq!(answer.series.len(), 1, "{expression}");
             assert!(
                 answer.series[0]
@@ -11036,7 +10595,7 @@ fn vector_binary_arithmetic_comparisons_and_parent_composition() {
             );
             drop(answer);
             observations.assert_memory_released();
-            assert_binary_matches_reference(&query, &provider, range(1000, 3000, 1000));
+            assert_binary_matches_reference(&query, &provider, range(1000, 3000, 1000), None);
         }
     }
     provider.assert_closed();
@@ -11059,7 +10618,12 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
         let query = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
-        assert_binary_matches_reference(&query, &sets, QueryRequest::Instant { time_ms: 3000 });
+        assert_binary_matches_reference(
+            &query,
+            &sets,
+            QueryRequest::Instant { time_ms: 3000 },
+            None,
+        );
     }
 
     let mut left_many = binary_provider(3, 17, &[b"left", b"left", b"right"]);
@@ -11074,12 +10638,8 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
         let query = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
-        let (answer, observations) = collect(
-            &query,
-            &left_many,
-            QueryRequest::Instant { time_ms: 3000 },
-            true,
-        );
+        let (answer, observations) =
+            collect(&query, &left_many, QueryRequest::Instant { time_ms: 3000 });
         assert_eq!(answer.series.len(), 2, "{expression}");
         assert!(answer.series.iter().all(|series| {
             floats(series) == [(3000, 9f64.to_bits())]
@@ -11096,6 +10656,7 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
             &query,
             &left_many,
             QueryRequest::Instant { time_ms: 3000 },
+            None,
         );
     }
 
@@ -11109,12 +10670,8 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
             &control,
         )
         .unwrap();
-    let (answer, observations) = collect(
-        &query,
-        &right_many,
-        QueryRequest::Instant { time_ms: 3000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &right_many, QueryRequest::Instant { time_ms: 3000 });
     assert_eq!(answer.series.len(), 2);
     assert!(answer.series.iter().all(|series| {
         floats(series) == [(3000, 9f64.to_bits())]
@@ -11126,7 +10683,12 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
     }));
     drop(answer);
     observations.assert_memory_released();
-    assert_binary_matches_reference(&query, &right_many, QueryRequest::Instant { time_ms: 3000 });
+    assert_binary_matches_reference(
+        &query,
+        &right_many,
+        QueryRequest::Instant { time_ms: 3000 },
+        None,
+    );
     drop(query);
 
     let options = EngineOptions {
@@ -11144,16 +10706,17 @@ fn vector_binary_set_matching_grouping_and_fill_forms() {
         let query = engine
             .compile(expression.as_bytes(), options, &control)
             .unwrap();
-        let (answer, observations) = collect(
-            &query,
-            &fills,
-            QueryRequest::Instant { time_ms: 3000 },
-            true,
-        );
+        let (answer, observations) =
+            collect(&query, &fills, QueryRequest::Instant { time_ms: 3000 });
         assert_eq!(answer.series.len(), 2, "{expression}");
         drop(answer);
         observations.assert_memory_released();
-        assert_binary_matches_reference(&query, &fills, QueryRequest::Instant { time_ms: 3000 });
+        assert_binary_matches_reference(
+            &query,
+            &fills,
+            QueryRequest::Instant { time_ms: 3000 },
+            None,
+        );
     }
     engine.accounting.snapshot().assert_memory_released();
 }
@@ -11174,12 +10737,8 @@ fn vector_binary_native_histogram_arithmetic_and_diagnostics() {
             &control,
         )
         .unwrap();
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 3000 },
-        true,
-    );
+    let (answer, observations) =
+        collect(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
     let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
         panic!("expected native arithmetic")
     };
@@ -11187,10 +10746,20 @@ fn vector_binary_native_histogram_arithmetic_and_diagnostics() {
     assert_eq!(value.as_ref().sum.to_bits(), 12f64.to_bits());
     drop(answer);
     observations.assert_memory_released();
-    assert_binary_matches_reference(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
+    assert_binary_matches_reference(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 3000 },
+        Some("native"),
+    );
 
     provider.series[1].source.sample = crate::test_storage::counter;
-    assert_binary_matches_reference(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
+    assert_binary_matches_reference(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 3000 },
+        Some("mixed"),
+    );
     let (answer, _observations, account) =
         collect_with_account(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
     assert!(answer.series.is_empty());
@@ -11230,7 +10799,7 @@ fn vector_binary_fixed_moving_clocks_and_generated_identity_growth() {
         for page in [1, 17, 1024] {
             let mut provider = binary_provider(5, page, &[b"left", b"right"]);
             provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
-            let (answer, observations) = collect(&query, &provider, request, true);
+            let (answer, observations) = collect(&query, &provider, request);
             let points = floats(&answer.series[0]);
             assert_eq!(
                 points
@@ -11242,7 +10811,7 @@ fn vector_binary_fixed_moving_clocks_and_generated_identity_growth() {
             );
             drop(answer);
             observations.assert_memory_released();
-            let (observations, _) = assert_binary_matches_reference(&query, &provider, request);
+            let observations = assert_binary_matches_reference(&query, &provider, request, None);
             fetched.push(observations.statistics.samples.samples_read);
         }
         assert!(
@@ -11260,7 +10829,7 @@ fn vector_binary_fixed_moving_clocks_and_generated_identity_growth() {
         .unwrap();
     for page in [1, 17, 1024] {
         let provider = binary_provider(3, page, &[b"left", b"right"]);
-        let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000), true);
+        let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000));
         assert_eq!(
             floats(&answer.series[0]),
             [
@@ -11271,7 +10840,7 @@ fn vector_binary_fixed_moving_clocks_and_generated_identity_growth() {
         );
         drop(answer);
         observations.assert_memory_released();
-        assert_binary_matches_reference(&query, &provider, range(1000, 3000, 1000));
+        assert_binary_matches_reference(&query, &provider, range(1000, 3000, 1000), None);
     }
     drop(query);
     engine.accounting.snapshot().assert_memory_released();
@@ -11291,7 +10860,7 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
         )
         .unwrap();
     let mut sink = Transaction::default();
-    let report = query.execute_streaming_reported(
+    let report = query.execute_reported(
         &duplicates,
         QueryRequest::Instant { time_ms: 3000 },
         &control,
@@ -11321,7 +10890,7 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
         )
         .unwrap();
     let mut sink = Transaction::default();
-    let report = query.execute_streaming_reported(
+    let report = query.execute_reported(
         &delayed,
         QueryRequest::Instant { time_ms: 3000 },
         &control,
@@ -11361,12 +10930,8 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
             )
             .unwrap();
         let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(
-            &provider,
-            range(1000, 3000, 1000),
-            &control,
-            &mut sink,
-        );
+        let report =
+            query.execute_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
         assert!(matches!(
             &report.result,
             Err(ExecutionError::Evaluation(EvaluationError::Storage(
@@ -11392,13 +10957,12 @@ fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
         cancel_on_chunk: Some(cancel.cancellation.clone()),
         ..Default::default()
     };
-    let report =
-        query.execute_streaming_reported(&provider, range(1000, 3000, 1000), &cancel, &mut sink);
+    let report = query.execute_reported(&provider, range(1000, 3000, 1000), &cancel, &mut sink);
     assert!(report.result.is_err());
     assert_eq!((sink.points, sink.commits, sink.aborts), (1, 0, 1));
     provider.assert_closed();
     report.assert_retained_callback_error_memory();
-    let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000), true);
+    let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000));
     assert_eq!(answer.series[0].points.len(), 3);
     drop(answer);
     observations.assert_memory_released();
@@ -11425,7 +10989,7 @@ fn vector_binary_right_failure_preserves_the_combined_logical_prefix() {
         .compile(b"sum by(job)(right)", EngineOptions::default(), &control)
         .unwrap();
     let mut right_sink = Transaction::default();
-    let right_report = right_query.execute_streaming_reported(
+    let right_report = right_query.execute_reported(
         &provider,
         range(1000, 5000, 1000),
         &control,
@@ -11453,8 +11017,7 @@ fn vector_binary_right_failure_preserves_the_combined_logical_prefix() {
     drop(right_report);
     drop(right_query);
     let mut sink = Transaction::default();
-    let report =
-        query.execute_streaming_reported(&provider, range(1000, 5000, 1000), &control, &mut sink);
+    let report = query.execute_reported(&provider, range(1000, 5000, 1000), &control, &mut sink);
     assert!(matches!(
         &report.result,
         Err(ExecutionError::Evaluation(EvaluationError::Storage(
@@ -11541,7 +11104,7 @@ mod selection_tests {
             for row in &mut provider.series {
                 row.labels.push((b"padding".to_vec(), vec![b'x'; width]));
             }
-            let report = query.collect_streaming_reported(
+            let report = query.collect_reported(
                 &provider,
                 QueryRequest::Instant { time_ms: 1000 },
                 &control,
@@ -11573,7 +11136,7 @@ mod selection_tests {
                 .compile(expression.as_bytes(), EngineOptions::default(), &control)
                 .unwrap();
             let provider = FixtureProvider::new(8, 1, 2);
-            let report = query.collect_streaming_reported(
+            let report = query.collect_reported(
                 &provider,
                 QueryRequest::Range {
                     start_ms: 3000,
@@ -11635,7 +11198,7 @@ mod selection_tests {
                 .unwrap();
             let provider = FixtureProvider::new(8, 1, 2);
             let output = query
-                .collect_streaming_reported(&provider, request, &control)
+                .collect_reported(&provider, request, &control)
                 .result
                 .unwrap();
             assert_eq!(output.series.len(), 2);
@@ -11685,7 +11248,7 @@ mod selection_tests {
         };
         let provider = FixtureProvider::new(8, 1, 2);
         let mut sink = Sink::default();
-        let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+        let report = query.execute_reported(&provider, request, &control, &mut sink);
         report.result.unwrap();
         assert!(sink.committed);
         let row = [6000, 6750, 7500, 8250].map(|t| (t, 1.0_f64.to_bits()));
@@ -11735,7 +11298,7 @@ mod selection_tests {
                 ..counter(index)
             };
             let mut sink = Sink::default();
-            let report = query.execute_streaming_reported(
+            let report = query.execute_reported(
                 &provider,
                 QueryRequest::Range {
                     start_ms: 8200,
@@ -11802,7 +11365,7 @@ mod selection_tests {
                 };
             }
             let mut sink = Sink::default();
-            let report = query.execute_streaming_reported(
+            let report = query.execute_reported(
                 &provider,
                 QueryRequest::Range {
                     start_ms: ticks[0],
@@ -11856,7 +11419,7 @@ mod selection_tests {
             let mut provider = FixtureProvider::new(16, 16, 1);
             provider.series[0].source.fail_page = Some(fail_page);
             let mut sink = Sink::default();
-            let report = query.execute_streaming_reported(
+            let report = query.execute_reported(
                 &provider,
                 QueryRequest::Instant { time_ms: 15_000 },
                 &control,
@@ -11910,7 +11473,7 @@ mod selection_tests {
             let mut provider = FixtureProvider::new(5, 1, 1);
             provider.series[0].source.sample = sample;
             let mut sink = Sink::default();
-            let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+            let report = query.execute_reported(&provider, request, &control, &mut sink);
             report.result.unwrap();
             assert_eq!(
                 sink.points,
@@ -11960,7 +11523,10 @@ mod selection_tests {
                 ..counter(i)
             }
         }
-        struct HistogramSink { first: i64, points: i64 }
+        struct HistogramSink {
+            first: i64,
+            points: i64,
+        }
         impl OutputSink for HistogramSink {
             fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
                 Ok(())
@@ -11995,13 +11561,16 @@ mod selection_tests {
             provider.series[0].source.sample = histogram;
             // The chosen sample is exact. A fault on the following page must remain unreachable.
             provider.series[0].source.fail_page = Some(1);
-            let mut sink = HistogramSink { first: 9000, points: 0 };
+            let mut sink = HistogramSink {
+                first: 9000,
+                points: 0,
+            };
             let request = QueryRequest::Range {
                 start_ms: 9000,
                 end_ms: 9000 + (ticks - 1) * 1000,
                 step_ms: 1000,
             };
-            let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+            let report = query.execute_reported(&provider, request, &control, &mut sink);
             report.result.unwrap();
             assert_eq!(sink.points, ticks);
             let samples = report.observations.statistics.samples;
@@ -12020,17 +11589,35 @@ mod selection_tests {
         assert_eq!(peaks[0], peaks[1]);
 
         // The same disk point is exact at 1s, within lookback at 2s and expired at 3s.
-        let moving = Engine::default().compile(
-            b"counter_total", EngineOptions { lookback_ms: 1500, ..EngineOptions::default() }, &control
-        ).unwrap();
+        let moving = Engine::default()
+            .compile(
+                b"counter_total",
+                EngineOptions {
+                    lookback_ms: 1500,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
         let mut provider = FixtureProvider::new(1, 1, 1);
         provider.series[0].source.sample = histogram;
-        let mut sink = HistogramSink { first: 1000, points: 0 };
-        let report = moving.execute_streaming_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
+        let mut sink = HistogramSink {
+            first: 1000,
+            points: 0,
+        };
+        let report =
+            moving.execute_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
         report.result.unwrap();
         assert_eq!(sink.points, 2);
         let samples = report.observations.statistics.samples;
-        assert_eq!((samples.samples_read, samples.total_queryable_samples, samples.peak_samples), (13, 26, 13));
+        assert_eq!(
+            (
+                samples.samples_read,
+                samples.total_queryable_samples,
+                samples.peak_samples
+            ),
+            (13, 26, 13)
+        );
         provider.assert_closed();
         report.observations.assert_memory_released();
     }
@@ -12079,7 +11666,7 @@ mod selection_tests {
                 };
             }
             let mut sink = Sink::default();
-            let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+            let report = query.execute_reported(&provider, request, &control, &mut sink);
             // The hash indexes candidates. Distinct projected label bytes keep separate identities.
             report.result.unwrap();
             assert_eq!(sink.points, [(1000, 2.0_f64.to_bits()); 2]);
@@ -12132,8 +11719,7 @@ mod selection_tests {
                         ];
                     }
                     let mut sink = Sink::default();
-                    let report =
-                        query.execute_streaming_reported(&provider, request, &control, &mut sink);
+                    let report = query.execute_reported(&provider, request, &control, &mut sink);
                     if identical_input {
                         assert!(matches!(
                             report.result,
@@ -12159,8 +11745,7 @@ mod selection_tests {
                         ..counter(i)
                     };
                     let mut sink = Sink::default();
-                    let report =
-                        query.execute_streaming_reported(&provider, request, &control, &mut sink);
+                    let report = query.execute_reported(&provider, request, &control, &mut sink);
                     report.result.unwrap();
                     assert_eq!(sink.points, [(1000, 1.0_f64.to_bits())]);
                     assert!(sink.committed && !sink.aborted);
@@ -12188,7 +11773,7 @@ mod selection_tests {
             provider.series[1].labels = provider.series[0].labels.clone();
             provider.series[2].source.fail_page = Some(0);
             let mut sink = Sink::default();
-            let report = query.execute_streaming_reported(
+            let report = query.execute_reported(
                 &provider,
                 QueryRequest::Instant { time_ms: 1000 },
                 &control,
@@ -12225,7 +11810,7 @@ mod selection_tests {
             let mut provider = FixtureProvider::new(4, 1, 1);
             provider.series[0].source.fail_page = Some(2);
             let mut sink = Sink::default();
-            let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+            let report = query.execute_reported(&provider, request, &control, &mut sink);
             assert!(matches!(
                 report.result,
                 Err(ExecutionError::Evaluation(EvaluationError::Storage(
@@ -12274,7 +11859,7 @@ mod selection_tests {
             row.source.fail_page = Some(fail_page);
         }
         let mut sink = Sink::default();
-        let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+        let report = query.execute_reported(&provider, request, &control, &mut sink);
         assert!(matches!(
             report.result,
             Err(ExecutionError::Evaluation(EvaluationError::Storage(
@@ -12319,7 +11904,7 @@ mod selection_tests {
             row.source.fail_page = Some(3);
         }
         let mut sink = Sink::default();
-        let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+        let report = query.execute_reported(&provider, request, &control, &mut sink);
         report.result.unwrap();
         assert!(sink.committed);
         assert!(!sink.aborted);
@@ -12366,7 +11951,7 @@ mod selection_tests {
                 .unwrap();
             let mut provider = FixtureProvider::new(4, 1, 1);
             provider.series[0].source.fail_page = Some(4);
-            let report = query.collect_streaming_reported(&provider, request, &control);
+            let report = query.collect_reported(&provider, request, &control);
             let result = report.result.unwrap();
             assert_eq!(result.series.len(), 1);
             assert_eq!(result.series[0].points.len(), 4);
@@ -12398,7 +11983,7 @@ mod selection_tests {
         for page_size in [1, 17, 1024] {
             let mut provider = FixtureProvider::new(4, page_size, 1);
             provider.series[0].source.sample = sample;
-            let report = query.collect_streaming_reported(
+            let report = query.collect_reported(
                 &provider,
                 QueryRequest::Range {
                     start_ms: 1000,
@@ -12464,7 +12049,7 @@ mod selection_tests {
                 if let Some(i) = failed_member {
                     provider.series[i].source.fail_page = Some(2);
                 }
-                let report = query.collect_streaming_reported(
+                let report = query.collect_reported(
                     &provider,
                     QueryRequest::Range {
                         start_ms: 1000,

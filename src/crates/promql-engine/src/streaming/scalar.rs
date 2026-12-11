@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Scalar arithmetic over the query clock and scalar values supplied by the graph.
 
-use super::{CompiledQuery, EvaluationScope, ExecutionError, scheduled_output};
+use super::{CompiledQuery, EvaluationScope, ExecutionError, emit_series_point};
 use crate::{
     accounting::{AccountedVec, MemoryKind, QueryAccounting},
     evaluator::scalar_binary,
@@ -424,7 +424,7 @@ impl<'p> ScalarPlan<'p> {
                     ValueType::Scalar => sink
                         .chunk_checked(OutputChunk::Scalar { time_ms, value }, control, account)
                         .map_err(|error| ExecutionError::output(error, account))?,
-                    _ => scheduled_output::emit_point(
+                    _ => emit_series_point(
                         sink,
                         0,
                         &[],
@@ -690,7 +690,7 @@ fn arithmetic(operator: TokenKind) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        execution::{Driver, Engine, EngineOptions, PreciseQueryRequest, QueryRequest, Timestamp},
+        execution::{Engine, EngineOptions, PreciseQueryRequest, QueryRequest, Timestamp},
         frontend::ast::ParserOptions,
         query_time::Request,
         result::{CollectedResult, ResultSeries},
@@ -723,7 +723,6 @@ mod tests {
             request.into(),
             &control,
             &query.execution_accounting(),
-            Driver::Streaming,
         );
         provider.assert_closed();
         assert_eq!(provider.counts.scopes_opened.load(Ordering::Relaxed), 1);
@@ -906,7 +905,6 @@ mod tests {
                 request,
                 &control,
                 &query.execution_accounting(),
-                Driver::Streaming,
             );
             let error = report.result.unwrap_err();
             assert!(matches!(

@@ -208,6 +208,7 @@ impl Step {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn evaluate<S: Series>(
     series: &S,
     input: impl Into<NumericRangeInput>,
@@ -227,7 +228,7 @@ pub(crate) fn evaluate<S: Series>(
             }
             crate::temporal_quantile::Pass::Replay => {}
             crate::temporal_quantile::Pass::Backing(_) => {
-                unreachable!("frozen MAD retains its rank-only path")
+                unreachable!("rank-only test does not request backing")
             }
         }
         input.matrix = input.matrix.map(|window| window.with_progress(progress));
@@ -497,14 +498,13 @@ mod tests {
                 seek_ms: self.seek_ms,
             })
         }
-    fn vector_cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Vector<'_>, StorageError> {
-        crate::storage::legacy_vector_cursor(self, bounds, control)
-    }
-
+        fn vector_cursor(
+            &self,
+            bounds: TimeBounds,
+            control: &Control,
+        ) -> Result<Self::Vector<'_>, StorageError> {
+            crate::storage::legacy_vector_cursor(self, bounds, control)
+        }
     }
 
     #[test]

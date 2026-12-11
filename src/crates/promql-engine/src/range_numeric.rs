@@ -356,72 +356,6 @@ impl NumericStep {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn evaluate<S: Series, Q: crate::storage::QueryProvider>(
-    query: &Q,
-    series: &S,
-    input: impl Into<NumericRangeInput>,
-    function: NumericRangeFunction,
-    parameters: [f64; 2],
-    time_ms: i64,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<NumericRangeOutput, NumericRangeError> {
-    let input = input.into();
-    if function == NumericRangeFunction::Mad {
-        return crate::mad::evaluate(series, input, control, account).map_err(Into::into);
-    }
-    if function == NumericRangeFunction::Quantile {
-        return crate::temporal_quantile::evaluate(
-            query,
-            series,
-            input,
-            parameters[0],
-            control,
-            account,
-        );
-    }
-    let mut step = NumericStep::new(function, parameters, time_ms, account);
-    let progress = if matches!(
-        function,
-        NumericRangeFunction::Deriv | NumericRangeFunction::PredictLinear
-    ) && let Some(window) = input
-        .matrix
-        .filter(|window| window.can_reuse_acquisition(input.bounds))
-    {
-        let acquisition = crate::matrix_reader::probe::<_, StorageError>(
-            series,
-            input.bounds,
-            window,
-            control,
-            account,
-            |sample| step.receive(sample, control, account),
-        )?;
-        let progress = if acquisition.populated && acquisition.histograms_allocated {
-            crate::matrix_reader::consume::<_, StorageError>(
-                series,
-                input.bounds,
-                window.with_progress(Some(acquisition.progress)),
-                control,
-                account,
-                crate::matrix_reader::ignore_sample::<StorageError>,
-            )?
-            .progress
-        } else {
-            account.samples_read(acquisition.progress.sample_units);
-            acquisition.progress
-        };
-        Some(progress)
-    } else {
-        scan(series, input, control, account, |sample| {
-            step.receive(sample, control, account)
-        })?
-    };
-    let mut output = step.finish(account)?;
-    output.progress = progress;
-    Ok(output)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,6 +367,58 @@ mod tests {
         value::{Sample, SampleValue},
     };
     use std::sync::atomic::Ordering;
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate<S: Series>(
+        series: &S,
+        input: impl Into<NumericRangeInput>,
+        function: NumericRangeFunction,
+        parameters: [f64; 2],
+        time_ms: i64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<NumericRangeOutput, NumericRangeError> {
+        let input = input.into();
+        let mut step = NumericStep::new(function, parameters, time_ms, account);
+        let progress = if matches!(
+            function,
+            NumericRangeFunction::Deriv | NumericRangeFunction::PredictLinear
+        ) && let Some(window) = input
+            .matrix
+            .filter(|window| window.can_reuse_acquisition(input.bounds))
+        {
+            let acquisition = crate::matrix_reader::probe::<_, StorageError>(
+                series,
+                input.bounds,
+                window,
+                control,
+                account,
+                |sample| step.receive(sample, control, account),
+            )?;
+            let progress = if acquisition.populated && acquisition.histograms_allocated {
+                crate::matrix_reader::consume::<_, StorageError>(
+                    series,
+                    input.bounds,
+                    window.with_progress(Some(acquisition.progress)),
+                    control,
+                    account,
+                    crate::matrix_reader::ignore_sample::<StorageError>,
+                )?
+                .progress
+            } else {
+                account.samples_read(acquisition.progress.sample_units);
+                acquisition.progress
+            };
+            Some(progress)
+        } else {
+            scan(series, input, control, account, |sample| {
+                step.receive(sample, control, account)
+            })?
+        };
+        let mut output = step.finish(account)?;
+        output.progress = progress;
+        Ok(output)
+    }
 
     #[test]
     fn streamed_numeric_initialization_preserves_u32_rollover() {
@@ -568,7 +554,6 @@ mod tests {
                     let account = EngineAccounting::default().query();
                     let source = GeneratedSeries::new(count, page, sample);
                     let result = evaluate(
-                        &crate::test_storage::NoTemporary,
                         &source,
                         acquisition_input(bounds),
                         function,
@@ -626,7 +611,6 @@ mod tests {
                 let account = EngineAccounting::default().query();
                 let source = GeneratedSeries::new(3, 1, acquisition_linear);
                 let result = evaluate(
-                    &crate::test_storage::NoTemporary,
                     &source,
                     input,
                     function,
@@ -679,7 +663,6 @@ mod tests {
                     source.fail_page = Some(if mode == 0 { 0 } else { 2 });
                 }
                 let result = evaluate(
-                    &crate::test_storage::NoTemporary,
                     &source,
                     acquisition_input(TimeBounds {
                         start_ms: 1,
@@ -722,7 +705,6 @@ mod tests {
                 let account = EngineAccounting::default().query();
                 let source = GeneratedSeries::new(2048, page, acquisition_linear);
                 let completed = evaluate(
-                    &crate::test_storage::NoTemporary,
                     &source,
                     acquisition_input(TimeBounds {
                         start_ms: 1,
@@ -751,7 +733,6 @@ mod tests {
                     completed_work / 2,
                     || {
                         evaluate(
-                            &crate::test_storage::NoTemporary,
                             &source,
                             acquisition_input(TimeBounds {
                                 start_ms: 1,
@@ -809,7 +790,6 @@ mod tests {
                 NumericRangeFunction::PredictLinear,
             ] {
                 let result = evaluate(
-                    &crate::test_storage::NoTemporary,
                     &source,
                     TimeBounds {
                         start_ms: -10_000,
@@ -861,7 +841,6 @@ mod tests {
                             [15.0, 0.0]
                         };
                         let result = evaluate(
-                            &crate::test_storage::NoTemporary,
                             &source,
                             if matrix {
                                 acquisition_input(window(count))
@@ -959,7 +938,6 @@ mod tests {
             let account = EngineAccounting::default().query();
             let source = GeneratedSeries::new(4, page, changing);
             let result = evaluate(
-                &crate::test_storage::NoTemporary,
                 &source,
                 window(4),
                 NumericRangeFunction::Smoothing,
@@ -973,7 +951,6 @@ mod tests {
             assert_eq!(result.value, Some(7.375));
             let source = GeneratedSeries::new(2, page, changing);
             let result = evaluate(
-                &crate::test_storage::NoTemporary,
                 &source,
                 window(2),
                 NumericRangeFunction::Smoothing,
@@ -991,7 +968,6 @@ mod tests {
             ] {
                 let source = GeneratedSeries::new(2, page, mixed);
                 let result = evaluate(
-                    &crate::test_storage::NoTemporary,
                     &source,
                     window(2),
                     function,
@@ -1008,7 +984,6 @@ mod tests {
                 );
                 let source = GeneratedSeries::new(2, page, histogram);
                 let result = evaluate(
-                    &crate::test_storage::NoTemporary,
                     &source,
                     window(2),
                     function,
@@ -1046,7 +1021,6 @@ mod tests {
                 let source = GeneratedSeries::new(count, page, stale);
                 assert!(
                     evaluate(
-                        &crate::test_storage::NoTemporary,
                         &source,
                         window(2),
                         NumericRangeFunction::Smoothing,
@@ -1062,7 +1036,6 @@ mod tests {
             }
             let source = GeneratedSeries::new(1, page, constant);
             let error = evaluate(
-                &crate::test_storage::NoTemporary,
                 &source,
                 window(2),
                 NumericRangeFunction::Smoothing,
@@ -1092,7 +1065,6 @@ mod tests {
             source.fail_page = Some(1);
             assert!(matches!(
                 evaluate(
-                    &crate::test_storage::NoTemporary,
                     &source,
                     window(page + 1),
                     NumericRangeFunction::Smoothing,
@@ -1107,7 +1079,6 @@ mod tests {
             control.cancellation.cancel();
             assert!(matches!(
                 evaluate(
-                    &crate::test_storage::NoTemporary,
                     &source,
                     window(2),
                     NumericRangeFunction::Deriv,

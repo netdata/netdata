@@ -82,6 +82,7 @@ impl RateOutput {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn evaluate<S: Series>(
     series: &S,
     input: impl Into<RateInput>,
@@ -2456,14 +2457,13 @@ mod tests {
                 next_calls: 0,
             })
         }
-    fn vector_cursor(
-        &self,
-        bounds: TimeBounds,
-        control: &Control,
-    ) -> Result<Self::Vector<'_>, StorageError> {
-        crate::storage::legacy_vector_cursor(self, bounds, control)
-    }
-
+        fn vector_cursor(
+            &self,
+            bounds: TimeBounds,
+            control: &Control,
+        ) -> Result<Self::Vector<'_>, StorageError> {
+            crate::storage::legacy_vector_cursor(self, bounds, control)
+        }
     }
     impl SampleCursor for AcquisitionCursor<'_> {
         type Owner = crate::storage::TrackResources;

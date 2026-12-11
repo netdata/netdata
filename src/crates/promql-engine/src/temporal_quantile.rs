@@ -5,9 +5,9 @@ use crate::{
     annotations::AnnotationKind,
     histogram_work::HistogramWork,
     numerical::quiet_nan,
-    range_numeric::{NumericRangeError, NumericRangeInput, NumericRangeOutput, scan},
+    range_numeric::NumericRangeOutput,
     range_quantile_rank::{NAN_KEY, Plan, Selector, ZERO_KEY, ordered_key, ordered_value},
-    storage::{Control, QueryProvider, Series, StorageError},
+    storage::{Control, StorageError},
     temporal_quantile_sort::all_nan_ordinal,
     value::{SampleRef, SampleValueRef},
 };
@@ -318,74 +318,64 @@ impl Step {
     }
 }
 
-pub(crate) fn evaluate<S: Series, Q: QueryProvider>(
-    query: &Q,
-    series: &S,
-    input: NumericRangeInput,
-    quantile: f64,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<NumericRangeOutput, NumericRangeError> {
-    let mut input = input;
-    let mut step = Step::new(quantile, account);
-    loop {
-        let progress = scan(series, input, control, account, |sample| {
-            step.receive(sample, control, account)
-        })?;
-        match step.finish_pass(control, account)? {
-            Pass::Complete(mut output) => {
-                output.progress = progress;
-                return Ok(output);
-            }
-            Pass::Backing(backing) => {
-                input.matrix = input.matrix.map(|window| window.with_progress(progress));
-                let mut final_progress = None;
-                let value = crate::temporary_float_bits::quantile(
-                    query,
-                    backing.count,
-                    backing.plan,
-                    control,
-                    account,
-                    |writer| {
-                        final_progress = scan(series, input, control, account, |sample| {
-                            if let SampleValueRef::Float(value) = sample.value
-                                && !sample.value.is_stale()
-                            {
-                                writer.push(value.to_bits())?;
-                            }
-                            Ok(())
-                        })?;
-                        Ok::<_, NumericRangeError>(())
-                    },
-                )?;
-                let mut output = step.backed_output(value, account);
-                output.progress = final_progress;
-                return Ok(output);
-            }
-            Pass::Replay => (),
-        }
-        input.matrix = input.matrix.map(|window| window.with_progress(progress));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         accounting::{EngineAccounting, MemoryKind},
+        evaluator::EvaluationError,
+        execution::{Engine, EngineOptions, ExecutionError, QueryRequest},
         histogram::FloatHistogram,
-        storage::{Interrupted, TimeBounds},
-        test_storage::{GeneratedSeries, counter},
+        storage::Interrupted,
+        test_storage::{FixtureProvider, counter},
         value::{STALE_NAN_BITS, Sample, SampleValue},
     };
     use std::sync::atomic::Ordering;
 
-    fn window(count: usize) -> NumericRangeInput {
-        TimeBounds {
-            start_ms: 0,
-            end_ms: count as i64 * 1000,
+    fn check_quantile(
+        count: usize,
+        page: usize,
+        sample: fn(usize) -> Sample,
+        q: f64,
+        fail_position: Option<usize>,
+        cancelled: bool,
+        check: impl FnOnce(&crate::execution::ExecutionReport<crate::result::CollectedResult>),
+    ) {
+        let engine = Engine::default();
+        let control = Control::default();
+        let expression = format!("quantile_over_time({q},counter_total[{count}s])");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(count, page, 1);
+        provider.series[0].source.sample = sample;
+        provider.series[0].source.fail_position = fail_position;
+        if cancelled {
+            control.cancellation.cancel();
         }
-        .into()
+        let report = query.collect_reported(
+            &provider,
+            QueryRequest::Instant {
+                time_ms: count as i64 * 1000,
+            },
+            &control,
+        );
+        check(&report);
+        drop((report, query));
+        provider.assert_closed();
+        engine.accounting.snapshot().assert_memory_released();
+    }
+
+    fn value_bits(result: &crate::result::CollectedResult) -> Option<u64> {
+        if result.series.is_empty() {
+            return None;
+        }
+        assert_eq!(result.series.len(), 1);
+        assert_eq!(result.series[0].points.len(), 1);
+        let crate::result::OwnedValue::Float(value) = result.series[0].points[0].value else {
+            panic!("expected quantile")
+        };
+        Some(value.to_bits())
     }
     fn nan(index: usize) -> Sample {
         Sample {
@@ -533,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_ambiguous_history_uses_flat_ram_and_provider_owned_extent() {
+    fn generated_ambiguous_history_uses_accounted_window_ram() {
         use crate::{
             execution::{Engine, QueryRequest},
             test_storage::FixtureProvider,
@@ -543,7 +533,6 @@ mod tests {
         }
         for computed in [false, true] {
             for page in [1, 17, 1024] {
-                let mut previous = None;
                 for count in [2048, 100_000] {
                     let engine = Engine::default();
                     let expression = if computed {
@@ -593,22 +582,13 @@ mod tests {
                         count as u64
                     );
                     assert!(snapshot.statistics.samples.samples_read <= snapshot.samples_fetched);
-                    let peaks = [
-                        MemoryKind::Workspace,
-                        MemoryKind::ProviderHeld,
-                        MemoryKind::BorrowedView,
-                    ]
-                    .map(|kind| snapshot.memory[kind as usize].peak);
-                    if let Some(previous) = previous {
-                        assert_eq!(peaks, previous);
-                    }
-                    previous = Some(peaks);
-                    assert_eq!(snapshot.temporary_storage.extent.peak, count as u64 * 8);
-                    assert_eq!(snapshot.temporary_storage.extent.current, 0);
-                    assert_eq!(snapshot.temporary_storage.stores.peak, 1);
-                    assert_eq!(snapshot.temporary_storage.stores.current, 0);
-                    assert!(snapshot.temporary_storage.read_calls > 0);
-                    assert!(snapshot.temporary_storage.written_bytes >= count as u64 * 8);
+                    // U2 budgets one word for every member of an ambiguous current window.
+                    assert!(
+                        snapshot.memory[MemoryKind::Workspace as usize].peak >= count as u64 * 8
+                    );
+                    assert_eq!(snapshot.temporary_storage.extent.peak, 0);
+                    assert_eq!(snapshot.temporary_storage.stores.peak, 0);
+                    assert_eq!(snapshot.temporary_storage.written_bytes, 0);
                     let counters = &provider.series[0].source.counters;
                     if computed {
                         assert_eq!(
@@ -673,28 +653,11 @@ mod tests {
         for page in [1, 17, 1024] {
             for (sample, count, expected) in cases {
                 for (q, bits) in [0.0, 0.5, 1.0].into_iter().zip(expected) {
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
-                    let source = GeneratedSeries::new(count, page, sample);
-                    let output = evaluate(
-                        &crate::test_storage::NoTemporary,
-                        &source,
-                        window(count),
-                        q,
-                        &Control::default(),
-                        &account,
-                    )
-                    .unwrap();
-                    assert_eq!(output.value.unwrap().to_bits(), bits, "q{q}/page{page}");
-                    assert!(!output.invalid_quantile);
-                    assert_eq!(output.annotation, None);
-                    assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                    assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
-                    account.snapshot().assert_memory_released();
-                    drop(output);
-                    assert_eq!(account.current_samples(), 0);
-                    drop(account);
-                    engine.snapshot().assert_memory_released();
+                    check_quantile(count, page, sample, q, None, false, |report| {
+                        let answer = report.result.as_ref().unwrap();
+                        assert_eq!(value_bits(answer), Some(bits), "q{q}/page{page}");
+                        assert!(answer.annotations.is_empty());
+                    });
                 }
             }
         }
@@ -702,88 +665,47 @@ mod tests {
 
     #[test]
     fn long_rank_and_origin_replays_keep_one_page_and_constant_memory() {
-        type SourceCase = (fn(usize) -> Sample, f64, [u64; 2], [u64; 2]);
+        type SourceCase = (fn(usize) -> Sample, f64, [u64; 2]);
         let cases: [SourceCase; 6] = [
-            (
-                counter,
-                0.5,
-                [1024.5f64.to_bits(), 50_000.5f64.to_bits()],
-                [8, 9],
-            ),
+            (counter, 0.5, [1024.5f64.to_bits(), 50_000.5f64.to_bits()]),
             (
                 crate::test_storage::adjacent_counter,
                 0.5,
                 [1.0f64.to_bits(); 2],
-                [3; 2],
             ),
             // A value at every nibble preserves genuine sixteen-pass rank coverage.
-            (crate::test_storage::prefix_ladder, 0.0, [0; 2], [17; 2]),
-            (
-                crate::test_storage::two_classes,
-                0.5,
-                [1.5f64.to_bits(); 2],
-                [3; 2],
-            ),
+            (crate::test_storage::prefix_ladder, 0.0, [0; 2]),
+            (crate::test_storage::two_classes, 0.5, [1.5f64.to_bits(); 2]),
             // The terminal source sort origins are separately pinned by the inverse-sort controls.
-            (
-                nan,
-                1.0,
-                [0x7ff8_0000_0000_03fc, 0x7ff8_0000_0000_c34c],
-                [2; 2],
-            ),
-            (zero, 1.0, [0, 0], [2; 2]),
+            (nan, 1.0, [0x7ff8_0000_0000_03fc, 0x7ff8_0000_0000_c34c]),
+            (zero, 1.0, [0, 0]),
         ];
         for page in [1, 17, 1024] {
-            for (sample, q, expected, passes) in cases {
+            for (sample, q, expected) in cases {
                 let mut previous = None;
-                for ((count, bits), passes) in [2048, 100_000].into_iter().zip(expected).zip(passes)
-                {
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
-                    let source = GeneratedSeries::new(count, page, sample);
-                    let result = evaluate(
-                        &crate::test_storage::NoTemporary,
-                        &source,
-                        window(count),
-                        q,
-                        &Control::default(),
-                        &account,
-                    )
-                    .unwrap();
-                    assert_eq!(
-                        result.value.unwrap().to_bits(),
-                        bits,
-                        "count{count}/page{page}"
-                    );
-                    assert!(!result.invalid_quantile);
-                    assert_eq!(result.annotation, None);
-                    let snapshot = account.snapshot();
-                    let peaks = [
-                        MemoryKind::Workspace,
-                        MemoryKind::ProviderHeld,
-                        MemoryKind::BorrowedView,
-                    ]
-                    .map(|kind| snapshot.memory[kind as usize].peak);
-                    if let Some(previous) = previous {
-                        assert_eq!(peaks, previous);
-                    }
-                    previous = Some(peaks);
-                    assert_eq!(snapshot.samples_fetched, passes * count as u64);
-                    assert_eq!(
-                        source.counters.opened.load(Ordering::Relaxed),
-                        passes as usize
-                    );
-                    assert_eq!(
-                        source.counters.closed.load(Ordering::Relaxed),
-                        passes as usize
-                    );
-                    assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
-                    assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                    snapshot.assert_memory_released();
-                    drop(result);
-                    assert_eq!(account.current_samples(), 0);
-                    drop(account);
-                    engine.snapshot().assert_memory_released();
+                for (count, bits) in [2048, 100_000].into_iter().zip(expected) {
+                    check_quantile(count, page, sample, q, None, false, |report| {
+                        let answer = report.result.as_ref().unwrap();
+                        assert_eq!(value_bits(answer), Some(bits), "count{count}/page{page}");
+                        assert!(answer.annotations.is_empty());
+                        let metrics = &report.observations;
+                        assert_eq!(
+                            metrics.statistics.samples.total_queryable_samples,
+                            count as u64
+                        );
+                        assert_eq!(metrics.temporary_storage.stores.peak, 0);
+                        // Only the active rank counters and one source page are needed.
+                        let peaks = [
+                            MemoryKind::Workspace,
+                            MemoryKind::ProviderHeld,
+                            MemoryKind::BorrowedView,
+                        ]
+                        .map(|kind| metrics.memory[kind as usize].peak);
+                        if let Some(previous) = previous {
+                            assert_eq!(peaks, previous);
+                        }
+                        previous = Some(peaks);
+                    });
                 }
             }
         }
@@ -799,31 +721,24 @@ mod tests {
                 (stale, false, false),
             ] {
                 for q in [-1.0, 2.0, SOURCE_NAN] {
-                    let engine = EngineAccounting::default();
-                    let account = engine.query();
-                    let source = GeneratedSeries::new(3, page, sample);
-                    let output = evaluate(
-                        &crate::test_storage::NoTemporary,
-                        &source,
-                        window(3),
-                        q,
-                        &Control::default(),
-                        &account,
-                    )
-                    .unwrap();
-                    assert_eq!(output.invalid_quantile, has_floats);
-                    assert_eq!(output.value.is_some(), has_floats);
-                    assert_eq!(
-                        output.annotation,
-                        has_mixed.then_some(AnnotationKind::HistogramIgnoredInMixedRange)
-                    );
-                    assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
-                    assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-                    account.snapshot().assert_memory_released();
-                    drop(output);
-                    assert_eq!(account.current_samples(), 0);
-                    drop(account);
-                    engine.snapshot().assert_memory_released();
+                    check_quantile(3, page, sample, q, None, false, |report| {
+                        let answer = report.result.as_ref().unwrap();
+                        assert_eq!(value_bits(answer).is_some(), has_floats);
+                        assert_eq!(
+                            answer
+                                .annotations
+                                .iter()
+                                .any(|n| n.kind == AnnotationKind::InvalidQuantile),
+                            has_floats
+                        );
+                        assert_eq!(
+                            answer
+                                .annotations
+                                .iter()
+                                .any(|n| n.kind == AnnotationKind::HistogramIgnoredInMixedRange),
+                            has_mixed
+                        );
+                    });
                 }
             }
         }
@@ -832,48 +747,22 @@ mod tests {
     #[test]
     fn invalid_quantile_does_not_hide_late_provider_failure_or_cancellation() {
         for page in [1, 17, 1024] {
-            let engine = EngineAccounting::default();
-            let account = engine.query();
-            let mut source = GeneratedSeries::new(page + 1, page, nan);
-            source.fail_page = Some(1);
-            let result = evaluate(
-                &crate::test_storage::NoTemporary,
-                &source,
-                window(page + 1),
-                -1.0,
-                &Control::default(),
-                &account,
-            );
-            assert!(matches!(
-                result,
-                Err(NumericRangeError::Storage(StorageError::Provider(_)))
-            ));
-            drop(result);
-            let control = Control::default();
-            control.cancellation.cancel();
-            let result = evaluate(
-                &crate::test_storage::NoTemporary,
-                &source,
-                window(page + 1),
-                SOURCE_NAN,
-                &control,
-                &account,
-            );
-            assert!(matches!(
-                result,
-                Err(NumericRangeError::Storage(StorageError::Interrupted(
-                    Interrupted::Cancelled
-                )))
-            ));
-            assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-            assert_eq!(
-                source.counters.opened.load(Ordering::Relaxed),
-                source.counters.closed.load(Ordering::Relaxed)
-            );
-            drop(result);
-            account.snapshot().assert_memory_released();
-            drop(account);
-            engine.snapshot().assert_memory_released();
+            check_quantile(page + 1, page, nan, -1.0, Some(1), false, |report| {
+                assert!(matches!(
+                    report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                        StorageError::Provider(_)
+                    )))
+                ));
+            });
+            check_quantile(page + 1, page, nan, SOURCE_NAN, None, true, |report| {
+                assert!(matches!(
+                    report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Interrupted(
+                        Interrupted::Cancelled
+                    )))
+                ));
+            });
         }
     }
 }

@@ -523,53 +523,59 @@ impl<'q> SelectionLabels<'q> {
         if !self.calls.is_empty() {
             let context = AllocationContext::new(account, MemoryKind::Workspace);
             let mut failed = None;
-            let collision = catalog.with_roster(selector, |roster| -> Result<bool, ExecutionError> {
-                let mut hashes = AccountedVec::new(account, MemoryKind::Workspace);
-                for (ordinal, member) in roster.iter().enumerate() {
-                    let mut label_depth = 0;
-                    let mut check = 0;
-                    let result = labels::rewrite_prepared(
-                        &self.maps,
-                        &self.calls,
-                        self.child,
-                        self.delayed,
-                        self.root_cleanup,
-                        &member.value,
-                        |depth| label_depth = depth,
-                        control,
-                        account,
-                        |row| {
-                            if roster.len() > 1 {
-                                if hashes.len() == check {
-                                    hashes.push(AccountedVec::with_capacity_in(
-                                        roster.len(), Some(&context),
-                                    ));
+            let collision =
+                catalog.with_roster(selector, |roster| -> Result<bool, ExecutionError> {
+                    let mut hashes = AccountedVec::new(account, MemoryKind::Workspace);
+                    for (ordinal, member) in roster.iter().enumerate() {
+                        let mut label_depth = 0;
+                        let mut check = 0;
+                        let result = labels::rewrite_prepared(
+                            &self.maps,
+                            &self.calls,
+                            self.child,
+                            self.delayed,
+                            self.root_cleanup,
+                            &member.value,
+                            |depth| label_depth = depth,
+                            control,
+                            account,
+                            |row| {
+                                if roster.len() > 1 {
+                                    if hashes.len() == check {
+                                        hashes.push(AccountedVec::with_capacity_in(
+                                            roster.len(),
+                                            Some(&context),
+                                        ));
+                                    }
+                                    hashes[check]
+                                        .push(crate::label_hash::full(row, control, account)?);
+                                    check += 1;
                                 }
-                                hashes[check].push(crate::label_hash::full(row, control, account)?);
-                                check += 1;
+                                Ok(())
+                            },
+                        );
+                        match result {
+                            Err(error) if crate::label_encoding::is_too_long(&error) => {
+                                let rows = failed.get_or_insert_with(|| {
+                                    AccountedBox::new(
+                                        AccountedVec::new_in(Some(&context)),
+                                        &context,
+                                    )
+                                });
+                                rows.push((ordinal, label_depth));
                             }
-                            Ok(())
-                        },
-                    );
-                    match result {
-                        Err(error) if crate::label_encoding::is_too_long(&error) => {
-                            let rows = failed.get_or_insert_with(|| {
-                                AccountedBox::new(AccountedVec::new_in(Some(&context)), &context)
-                            });
-                            rows.push((ordinal, label_depth));
-                        }
-                        other => {
-                            other?;
+                            other => {
+                                other?;
+                            }
                         }
                     }
-                }
-                for keys in hashes {
-                    if !MergeGuard::new(keys, control, account)?.is_empty() {
-                        return Ok(true);
+                    for keys in hashes {
+                        if !MergeGuard::new(keys, control, account)?.is_empty() {
+                            return Ok(true);
+                        }
                     }
-                }
-                Ok(false)
-            })?;
+                    Ok(false)
+                })?;
             self.encoding_failures = failed;
             if let Some(clock) = &mut self.selector_clock {
                 clock.productive_collisions = collision && self.maps.len() != 1;
@@ -688,15 +694,19 @@ pub(super) enum DirectKind {
 
 impl SelectorSpec {
     fn raw(plan: Plan, source_clock: bool) -> Self {
-        let direct = plan.fixed.filter(|_| source_clock).map(|fixed| DirectSpec {
-            schedule: crate::streaming::selector::SelectorSchedule {
-                start_ms: fixed.lookup_ms,
-                end_ms: fixed.lookup_ms,
-                step_ms: plan.schedule.step_ms,
-                lookback_ms: plan.schedule.width,
-            },
-            offset_ms: 0,
-            kind: DirectKind::Clock,
+        // A direct timestamp consumes one lookup per member even below an aggregate.
+        let direct = source_clock.then(|| {
+            let ticks = plan.source_ticks();
+            DirectSpec {
+                schedule: crate::streaming::selector::SelectorSchedule {
+                    start_ms: ticks.start_ms,
+                    end_ms: ticks.end_ms,
+                    step_ms: plan.schedule.step_ms,
+                    lookback_ms: plan.schedule.width,
+                },
+                offset_ms: -plan.source_shift_ms(),
+                kind: DirectKind::Clock,
+            }
         });
         Self { plan, direct }
     }
@@ -1158,7 +1168,11 @@ impl CollisionState {
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
         let mut hashes = AccountedVec::with_capacity_in(count, Some(&workspace));
         for ordinal in 0..count {
-            hashes.push(if available(ordinal) { hash(ordinal)? } else { 0 });
+            hashes.push(if available(ordinal) {
+                hash(ordinal)?
+            } else {
+                0
+            });
         }
         let mut by_ordinal = AccountedVec::new(account, MemoryKind::Workspace);
         if appendable {
@@ -1436,7 +1450,9 @@ impl MapState {
     }
 
     fn excludes(&self, ordinal: usize) -> bool {
-        self.unavailable.as_ref().is_some_and(|rows| rows.binary_search(&ordinal).is_ok())
+        self.unavailable
+            .as_ref()
+            .is_some_and(|rows| rows.binary_search(&ordinal).is_ok())
     }
 
     fn names(&mut self, account: &QueryAccounting) -> &mut MapNames {
@@ -2978,9 +2994,10 @@ impl<'q> Graph<'q> {
             Operation::Subquery
         } else {
             match plan.operator {
-                Operator::Raw => {
-                    Operation::Selector(SelectorSpec::raw(plan, query.timestamp_selectors[selector.0]))
-                }
+                Operator::Raw => Operation::Selector(SelectorSpec::raw(
+                    plan,
+                    query.timestamp_selectors[selector.0],
+                )),
                 Operator::Window(_) => {
                     Operation::Window(WindowSpec::window(plan, query, prepared, account))
                 }
@@ -3664,8 +3681,13 @@ impl<'q> Graph<'q> {
                 let Produced::Vector(owner) = input.expect("map input") else {
                     unreachable!("map requires vector input")
                 };
-                if state.unavailable.is_some() && (state.encoding_failed
-                    || inputs[owner].output().samples.iter().any(|sample| state.excludes(sample.ordinal)))
+                if state.unavailable.is_some()
+                    && (state.encoding_failed
+                        || inputs[owner]
+                            .output()
+                            .samples
+                            .iter()
+                            .any(|sample| state.excludes(sample.ordinal)))
                 {
                     state.encoding_failed = true;
                     // Keep the child running so a later storage failure retains precedence.
@@ -4123,7 +4145,9 @@ impl<'q> Graph<'q> {
         let mut rows = AccountedVec::with_capacity_in(count - start, Some(&workspace));
         for ordinal in start..count {
             if !Self::available(nodes, states, input, ordinal) {
-                rows.push(crate::evaluator_roster::Descriptor::unavailable(ordinal, account));
+                rows.push(crate::evaluator_roster::Descriptor::unavailable(
+                    ordinal, account,
+                ));
                 continue;
             }
             let row_drop_name = drop_name
@@ -4190,7 +4214,9 @@ impl<'q> Graph<'q> {
             let count = Self::cardinality(nodes, inputs, input);
             for ordinal in state.input_names.len()..count {
                 if !Self::available(nodes, inputs, input, ordinal) {
-                    state.input_names.push(AccountedVec::new(account, MemoryKind::Workspace));
+                    state
+                        .input_names
+                        .push(AccountedVec::new(account, MemoryKind::Workspace));
                     continue;
                 }
                 let labels = Self::labels(
@@ -4224,7 +4250,9 @@ impl<'q> Graph<'q> {
                 for ordinal in previous..len {
                     if !state.excludes(ordinal)
                         && Self::available(nodes, inputs, input, ordinal)
-                        && selection.rewrite(depth, &roster[ordinal].value, control, account)?.1
+                        && selection
+                            .rewrite(depth, &roster[ordinal].value, control, account)?
+                            .1
                     {
                         state.record_name_write(ordinal, account);
                     }
@@ -4346,22 +4374,32 @@ impl<'q> Graph<'q> {
         let hash = |ordinal| {
             crate::label_hash::full(&labels[ordinal], control, account).map_err(Into::into)
         };
-        let available = |ordinal| !state.excludes(ordinal)
-            && Self::available(nodes, inputs, input, ordinal);
+        let available =
+            |ordinal| !state.excludes(ordinal) && Self::available(nodes, inputs, input, ordinal);
         let same = |left: usize, right: usize| labels[left].same(&labels[right]);
         let collisions = if let Some(mut collisions) = previous_collisions {
             if start != count {
                 collisions.append_available(
-                    count, available, hash, |a, b| Ok(same(a, b)), control, account,
+                    count,
+                    available,
+                    hash,
+                    |a, b| Ok(same(a, b)),
+                    control,
+                    account,
                 )?;
             }
             collisions
         } else {
-            let appendable = nodes[input].dynamic
-                || matches!(inputs[input], RuntimeState::ComputedAggregate(_));
+            let appendable =
+                nodes[input].dynamic || matches!(inputs[input], RuntimeState::ComputedAggregate(_));
             CollisionState::new_with_growth(
-                labels.len(), appendable, available, hash,
-                |left, right| Ok(same(left, right)), control, account,
+                labels.len(),
+                appendable,
+                available,
+                hash,
+                |left, right| Ok(same(left, right)),
+                control,
+                account,
             )?
         };
         state.labels = Some(MapLabels::Owned { labels, collisions });

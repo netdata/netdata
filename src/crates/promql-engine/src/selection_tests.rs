@@ -261,7 +261,6 @@ impl Series for Handle<'_> {
     ) -> Result<Self::Vector<'_>, StorageError> {
         crate::storage::legacy_vector_cursor(self, bounds, control)
     }
-
 }
 impl Drop for Handle<'_> {
     fn drop(&mut self) {
@@ -379,7 +378,7 @@ fn range_info_preserves_selection_warning_order_with_an_empty_info_roster() {
             };
             source.notes.push((1, Severity::Warning, raw.to_vec()));
             let query = engine.compile(expr.as_bytes(), options, &control).unwrap();
-            let report = query.collect_streaming_reported(&source, request(), &control);
+            let report = query.collect_reported(&source, request(), &control);
             assert!(report.result.is_ok(), "{:?}", report.result);
             let notes: Vec<_> = report
                 .annotations

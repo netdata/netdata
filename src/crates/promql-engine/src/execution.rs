@@ -9,13 +9,8 @@ use crate::{
         QueryAccounting, QueryObservations,
     },
     annotations::{AnnotationBuilder, Annotations},
-    evaluator::{
-        EvaluationError, EvaluationMetadata, EvaluationOptions, Machine, PointwiseFunction,
-        drop_reserved, remember_unique_kind,
-    },
-    evaluator_roster::{
-        Descriptor, DescriptorIndex, HeadSummary, MergeGuard, PointCounts, Rosters, StepKinds,
-    },
+    evaluator::{EvaluationError, EvaluationOptions},
+    evaluator_roster::MergeGuard,
     frontend::{
         ast::{Expr, NodeId, ParseError, ParsedExpression, ParserOptions, ValueType},
         parser,
@@ -39,23 +34,31 @@ use crate::{
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use tokens::TokenKind;
 
-#[path = "forward_range.rs"]
-mod forward_range;
-
-#[path = "scheduled_output.rs"]
-mod scheduled_output;
+fn emit_series_point<S: OutputSink>(
+    sink: &mut S,
+    series_id: usize,
+    labels: &[crate::storage::LabelRef<'_>],
+    point: SampleRef<'_>,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<(), ExecutionError> {
+    sink.chunk_checked(
+        OutputChunk::Series {
+            series_id,
+            labels,
+            points: &[point],
+        },
+        control,
+        account,
+    )
+    .map_err(|error| ExecutionError::output(error, account))
+}
 
 #[path = "streaming/query.rs"]
 mod streaming_query;
 
 #[path = "streaming/scalar.rs"]
 mod streaming_scalar;
-
-#[derive(Clone, Copy)]
-pub(crate) enum Driver {
-    Current,
-    Streaming,
-}
 
 #[cfg(test)]
 #[path = "lookup_tests.rs"]
@@ -419,14 +422,7 @@ impl CompiledQuery {
         sink: &mut S,
         account: &QueryAccounting,
     ) -> ExecutionReport<()> {
-        self.execute_request_reported_in(
-            provider,
-            request.into(),
-            control,
-            sink,
-            account,
-            Driver::Current,
-        )
+        self.execute_request_reported_in(provider, request.into(), control, sink, account)
     }
     pub fn execute_precise<P: Provider, S: OutputSink>(
         &self,
@@ -456,36 +452,9 @@ impl CompiledQuery {
         sink: &mut S,
         account: &QueryAccounting,
     ) -> ExecutionReport<()> {
-        self.execute_request_reported_in(
-            provider,
-            request.into(),
-            control,
-            sink,
-            account,
-            Driver::Current,
-        )
+        self.execute_request_reported_in(provider, request.into(), control, sink, account)
     }
 
-    /// Select the private evaluator for this entire execution of an immutable compiled query.
-    #[cfg(any(test, feature = "qualification"))]
-    #[doc(hidden)]
-    pub fn execute_streaming_reported<P: Provider, S: OutputSink>(
-        &self,
-        provider: &P,
-        request: QueryRequest,
-        control: &Control,
-        sink: &mut S,
-    ) -> ExecutionReport<()> {
-        let account = self.execution_accounting();
-        self.execute_request_reported_in(
-            provider,
-            request.into(),
-            control,
-            sink,
-            &account,
-            Driver::Streaming,
-        )
-    }
     pub(crate) fn execute_request_reported_in<P: Provider, S: OutputSink>(
         &self,
         provider: &P,
@@ -493,19 +462,10 @@ impl CompiledQuery {
         control: &Control,
         sink: &mut S,
         account: &QueryAccounting,
-        driver: Driver,
     ) -> ExecutionReport<()> {
         let mut annotations = Annotations::default();
         let result = self
-            .execute_accounted(
-                provider,
-                request,
-                control,
-                sink,
-                account,
-                &mut annotations,
-                driver,
-            )
+            .execute_accounted(provider, request, control, sink, account, &mut annotations)
             .map(|_| ());
         if matches!(&result, Err(ExecutionError::Internal)) {
             annotations = Annotations::default();
@@ -541,13 +501,7 @@ impl CompiledQuery {
         control: &Control,
         account: &QueryAccounting,
     ) -> ExecutionReport<CollectedResult> {
-        self.collect_request_reported_in(
-            provider,
-            request.into(),
-            control,
-            account,
-            Driver::Current,
-        )
+        self.collect_request_reported_in(provider, request.into(), control, account)
     }
     pub fn collect_precise<P: Provider>(
         &self,
@@ -574,56 +528,15 @@ impl CompiledQuery {
         control: &Control,
         account: &QueryAccounting,
     ) -> ExecutionReport<CollectedResult> {
-        self.collect_request_reported_in(
-            provider,
-            request.into(),
-            control,
-            account,
-            Driver::Current,
-        )
+        self.collect_request_reported_in(provider, request.into(), control, account)
     }
 
-    #[cfg(any(test, feature = "qualification"))]
-    #[doc(hidden)]
-    pub fn collect_streaming_reported<P: Provider>(
-        &self,
-        provider: &P,
-        request: QueryRequest,
-        control: &Control,
-    ) -> ExecutionReport<CollectedResult> {
-        let account = self.execution_accounting();
-        self.collect_request_reported_in(
-            provider,
-            request.into(),
-            control,
-            &account,
-            Driver::Streaming,
-        )
-    }
-    #[cfg(any(test, feature = "qualification"))]
-    #[doc(hidden)]
-    pub fn collect_streaming_precise_reported<P: Provider>(
-        &self,
-        provider: &P,
-        request: PreciseQueryRequest,
-        control: &Control,
-    ) -> ExecutionReport<CollectedResult> {
-        let account = self.execution_accounting();
-        self.collect_request_reported_in(
-            provider,
-            request.into(),
-            control,
-            &account,
-            Driver::Streaming,
-        )
-    }
     fn collect_request_reported_in<P: Provider>(
         &self,
         provider: &P,
         request: TimedRequest,
         control: &Control,
         account: &QueryAccounting,
-        driver: Driver,
     ) -> ExecutionReport<CollectedResult> {
         let mut collector = Collector::new(account);
         let mut annotations = Annotations::default();
@@ -635,7 +548,6 @@ impl CompiledQuery {
                 &mut collector,
                 account,
                 &mut annotations,
-                driver,
             )
             .map(|_| {
                 collector
@@ -660,7 +572,6 @@ impl CompiledQuery {
         sink: &mut S,
         account: &QueryAccounting,
         annotations: &mut Annotations,
-        driver: Driver,
     ) -> Result<QueryObservations, ExecutionError> {
         let control_observation = control.observe(account);
         let observation = account.execution();
@@ -686,12 +597,7 @@ impl CompiledQuery {
                 control,
                 account,
             )?;
-            let streaming = match driver {
-                Driver::Current => None,
-                Driver::Streaming => Some(streaming_query::PreparedQuery::prepare(
-                    self, &prepared, control, account,
-                )?),
-            };
+            let plan = streaming_query::PreparedQuery::prepare(self, &prepared, control, account)?;
             sink.begin_checked(prepared.header, control, account)
                 .map_err(|error| ExecutionError::output(error, account))?;
             {
@@ -715,20 +621,7 @@ impl CompiledQuery {
                     prepared: &prepared,
                     data_bounds,
                 };
-                match driver {
-                    Driver::Current => {
-                        self.evaluate(&catalog, scope, control, account, sink, annotations)
-                    }
-                    Driver::Streaming => streaming.expect("prepared streaming request").run(
-                        self,
-                        &catalog,
-                        scope,
-                        control,
-                        account,
-                        sink,
-                        annotations,
-                    ),
-                }?;
+                plan.run(self, &catalog, scope, control, account, sink, annotations)?;
                 drop(evaluation_phase);
             }
             control.check().map_err(EvaluationError::from)?;
@@ -827,368 +720,20 @@ impl CompiledQuery {
             }
         }
     }
-    fn evaluate<Q: QueryProvider, S: OutputSink>(
-        &self,
-        catalog: &Catalog<'_, Q>,
-        scope: EvaluationScope<'_>,
+    fn grouping_drops_metadata(
+        grouping: Option<&[AccountedVec<u8>]>,
+        without: bool,
         control: &Control,
         account: &QueryAccounting,
-        sink: &mut S,
-        annotations: &mut Annotations,
-    ) -> Result<(), ExecutionError> {
-        let EvaluationScope {
-            prepared,
-            data_bounds,
-        } = scope;
-        let header = prepared.header;
-        let evaluator_header = prepared.evaluator_header();
-        if prepared
-            .activate(evaluator_header, control, account)?
-            .is_none()
-        {
-            return Ok(());
-        }
-        let root = self
-            .expression
-            .arena
-            .unparenthesized(self.expression.root, control, account)?;
-        if let Expr::String(value) = &self.expression.arena[root].expression {
-            sink.chunk_checked(
-                OutputChunk::String {
-                    time_ms: header.start_ms,
-                    value,
-                },
-                control,
-                account,
-            )
-            .map_err(|error| ExecutionError::output(error, account))?;
-            account.output(1);
-            return Ok(());
-        }
-        let root_type = self.expression.arena[self.expression.root].value_type;
-        if root_type == ValueType::Matrix {
-            return self.evaluate_matrix(catalog, scope, control, account, sink, annotations);
-        }
-        if self.try_forward_range(catalog, scope, root, control, account, sink, annotations)? {
-            return Ok(());
-        }
-        let mut rosters = self.prepare_rosters(
-            catalog,
-            prepared,
-            data_bounds,
-            control,
-            account,
-            annotations,
-        )?;
-        let same_header = |other: OutputHeader| {
-            other.value_type == evaluator_header.value_type
-                && other.start_ms == evaluator_header.start_ms
-                && other.end_ms == evaluator_header.end_ms
-                && other.step_ms == evaluator_header.step_ms
-        };
-        let retained = if header.value_type == ValueType::Vector
-            && header.start_ms == header.end_ms
-            && header.step_ms == 0
-            && !rosters.descriptors(self.expression.root).is_empty()
-            && matches!(&self.expression.arena[self.expression.root].expression,
-                Expr::Call { function: Some(function), .. }
-                if matches!(RangeFunction::parse(function.name), Some(RangeFunction::Numeric(_))))
-            && same_header(prepared.source_header(self.expression.root, evaluator_header))
-            && same_header(prepared.scope_header(self.expression.root, evaluator_header))
-        {
-            crate::evaluator::range_selector(
-                &self.expression,
-                prepared,
-                self.expression.root,
-                control,
-                account,
-            )?
-            .map(|selector| (self.expression.root, selector))
-        } else {
-            None
-        };
-        if let Some((owner, selector)) = retained {
-            prepared
-                .range_folds
-                .retain_numeric(owner, selector, control, account)?;
-        } else {
-            prepared.range_folds.clear(control, account)?;
-        }
-        *annotations = rosters
-            .take_annotations(self.expression.root)
-            .expect("completed root diagnostics")
-            .finish();
-        if root_type == ValueType::Vector && rosters.descriptors(self.expression.root).is_empty() {
-            return Ok(());
-        }
-        if header.step_ms == 0
-            && root_type == ValueType::Vector
-            && let Some(cohorts) = self.instant_cohorts(&rosters, control, account)?
-        {
-            let (descriptors, sources) = cohorts.ordered(NodeId(0)).expect("typed instant cohorts");
-            for (series_id, descriptor) in descriptors.iter().enumerate() {
-                let mut machine = Machine::new(
-                    catalog,
-                    &self.expression,
-                    self.expression.root,
-                    self.evaluation_options(evaluator_header, header.start_ms, prepared),
-                    control,
-                    account,
-                    EvaluationMetadata {
-                        prepared,
-                        rosters: &rosters,
-
-                        timestamp_selectors: &self.timestamp_selectors,
-                        data_bounds,
-                        annotations: None,
-                        binary_preparation: None,
-                        histogram_preparation: None,
-                        info_preparation: None,
-                        count_preparation: None,
-                    },
-                );
-                machine.restrict(&sources[descriptor.sources.clone()]);
-                let mut selected = None;
-                while let Some(sample) = machine.next()? {
-                    // Public instant conversion prefers the histogram list over the float list.
-                    if selected
-                        .as_ref()
-                        .is_none_or(|value: &crate::statistics::ValueParts| {
-                            value.kind_bit() == 1 && sample.value.kind_bit() == 2
-                        })
-                    {
-                        selected = Some(sample.into_parts());
-                    }
-                }
-                if let Some(value) = selected {
-                    sink.chunk_checked(
-                        OutputChunk::Series {
-                            series_id,
-                            labels: &descriptor.labels.views_checked(account, control)?,
-                            points: &[SampleRef {
-                                time_ms: header.start_ms,
-                                start_time_ms: 0,
-                                value: value.as_ref(),
-                            }],
-                        },
-                        control,
-                        account,
-                    )
-                    .map_err(|error| ExecutionError::output(error, account))?;
-                    account.output(1);
-                }
-            }
-            return Ok(());
-        }
-        let merge_root = self.options.delayed_name_removal
-            || matches!(
-                self.expression.arena[root].expression,
-                Expr::Unary {
-                    operator: TokenKind::SUB,
-                    ..
-                }
-            );
-        let mut hashes = AccountedVec::new(account, MemoryKind::Workspace);
-        if self.options.delayed_name_removal {
-            for descriptor in rosters.descriptors(self.expression.root) {
-                let mut labels =
-                    descriptor
-                        .labels
-                        .copy_checked(account, MemoryKind::Workspace, control)?;
-                if descriptor.drop_name {
-                    drop_reserved(&mut labels, false, account, control)?;
-                }
-                hashes.push(crate::label_hash::full(&labels, control, account)?);
+    ) -> Result<bool, Interrupted> {
+        for name in [b"__name__".as_slice(), b"__type__", b"__unit__"] {
+            if crate::binary_labels::keep_name(name, grouping, without, control, account)? {
+                return Ok(false);
             }
         }
-        let cleanup_guard = MergeGuard::new(hashes, control, account)?;
-        if self.try_scheduled_output(
-            catalog,
-            scheduled_output::FinalSchedule {
-                scope,
-                rosters: &rosters,
-                merge_root,
-                cleanup_guard: &cleanup_guard,
-            },
-            control,
-            account,
-            sink,
-        )? {
-            return Ok(());
-        }
-        let mut identities = merge_root.then(|| OutputIdentities::new(account));
-        self.certify_pair_replay(
-            self.expression.root,
-            header,
-            evaluator_header,
-            false,
-            false,
-            prepared,
-            &mut rosters,
-            control,
-            account,
-        )?;
-        let mut traversal = crate::query_scopes::Traversal::new(
-            evaluator_header.into(),
-            !prepared.flags().boundaries[self.expression.root.0]
-                && self.helper_shortcut(self.expression.root, control, account)?,
-        );
-        while let Some((time_ms, step_index)) = traversal.current() {
-            let options = self.evaluation_options(
-                OutputHeader {
-                    step_ms: evaluator_header.step_ms,
-                    ..header
-                },
-                time_ms,
-                prepared,
-            );
-            let mut machine = Machine::new(
-                catalog,
-                &self.expression,
-                self.expression.root,
-                options,
-                control,
-                account,
-                EvaluationMetadata {
-                    prepared,
-                    rosters: &rosters,
-
-                    timestamp_selectors: &self.timestamp_selectors,
-                    data_bounds,
-                    annotations: None,
-                    binary_preparation: None,
-                    histogram_preparation: None,
-                    info_preparation: None,
-                    count_preparation: None,
-                },
-            );
-            machine.set_step_index(step_index);
-            let mut seen = crate::evaluator::UniqueKinds::new(account);
-            while let Some(mut sample) = machine.next()? {
-                control.check().map_err(EvaluationError::from)?;
-                if sample.drop_name && self.options.delayed_name_removal {
-                    sample.labels.drop_reserved(false, account, control)?;
-                }
-                if self.options.delayed_name_removal
-                    && cleanup_guard.checks(
-                        crate::label_hash::full(&sample.labels, control, account)?,
-                        control,
-                        account,
-                    )?
-                {
-                    remember_unique_kind(
-                        &mut seen,
-                        &sample.labels,
-                        sample.value.kind_bit(),
-                        account,
-                        control,
-                    )?;
-                }
-                let labels = sample.labels.views_checked(account, control)?;
-                let series_id = if merge_root {
-                    let hash = crate::label_hash::full(&sample.labels, control, account)?;
-                    identities
-                        .as_mut()
-                        .expect("generic output identities")
-                        .intern(hash, control, account)?
-                } else {
-                    sample.ordinal
-                };
-                let point = SampleRef {
-                    time_ms,
-                    start_time_ms: 0,
-                    value: sample.value.as_ref(),
-                };
-                if root_type == ValueType::Scalar && header.step_ms == 0 {
-                    let crate::result::OwnedValue::Float(value) = sample.value else {
-                        unreachable!("scalar output")
-                    };
-                    sink.chunk_checked(OutputChunk::Scalar { time_ms, value }, control, account)
-                        .map_err(|error| ExecutionError::output(error, account))?;
-                } else {
-                    scheduled_output::emit_point(
-                        sink, series_id, &labels, point, control, account,
-                    )?;
-                }
-                account.output(1);
-            }
-            traversal.advance();
-        }
-        Ok(())
+        Ok(true)
     }
 
-    fn instant_cohorts(
-        &self,
-        rosters: &Rosters,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<Rosters>, EvaluationError> {
-        let root_descriptors = rosters.descriptors(self.expression.root);
-        control.check()?;
-        let mut kinds = 0;
-        let mut single_heads = true;
-        for descriptor in root_descriptors {
-            control.check()?;
-            account.work(1);
-            kinds |= descriptor.kinds;
-            single_heads &= !descriptor.heads.multiple();
-        }
-        control.check()?;
-        if single_heads && (kinds != 3 || !self.options.delayed_name_removal) {
-            return Ok(None);
-        }
-        let mut descriptors = AccountedVec::<Descriptor>::new(account, MemoryKind::Workspace);
-        let mut aliases = false;
-        for source in root_descriptors {
-            control.check()?;
-            account.work(1);
-            let mut labels = source
-                .labels
-                .copy_checked(account, MemoryKind::Workspace, control)?;
-            if source.drop_name && self.options.delayed_name_removal {
-                drop_reserved(&mut labels, false, account, control)?;
-            }
-            let hash = crate::label_hash::full(&labels, control, account)?;
-            if self.options.delayed_name_removal {
-                for prior in &*descriptors {
-                    control.check()?;
-                    account.work(1);
-                    if prior.hash != hash {
-                        continue;
-                    }
-                    aliases = true;
-                    if prior.kinds & source.kinds != 0
-                        || prior.heads.repeated_kind()
-                        || source.heads.repeated_kind()
-                    {
-                        return Err(EvaluationError::Invalid(
-                            "vector cannot contain metrics with the same labelset",
-                        ));
-                    }
-                }
-            }
-            descriptors.push(Descriptor {
-                labels,
-                hash,
-                ordinal: source.ordinal,
-                first_order: source.ordinal,
-                drop_name: source.drop_name,
-                sources: 0..0,
-                kinds: source.kinds,
-                heads: source.heads,
-            });
-        }
-        if !aliases && single_heads {
-            return Ok(None);
-        }
-        let mut cohorts = Rosters::new(account, 1, control)?;
-        if aliases {
-            cohorts.ordered_output(NodeId(0), descriptors, control, account)?;
-        } else {
-            cohorts.output(NodeId(0), descriptors, control, account)?;
-        }
-        Ok(Some(cohorts))
-    }
     fn evaluation_options(
         &self,
         header: OutputHeader,
@@ -1204,4579 +749,6 @@ impl CompiledQuery {
             start_timestamps: self.options.start_timestamps,
             delayed_name_removal: self.options.delayed_name_removal,
         }
-    }
-
-    fn direct_clock_selector(
-        &self,
-        node: NodeId,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<NodeId>, Interrupted> {
-        let Expr::Call {
-            function: Some(function),
-            arguments,
-        } = &self.expression.arena[node].expression
-        else {
-            return Ok(None);
-        };
-        if !matches!(function.name, "timestamp" | "start_timestamp") {
-            return Ok(None);
-        }
-        let argument =
-            self.preprocessing
-                .child(&self.expression, node, arguments[0], control, account)?;
-        Ok(matches!(
-            self.expression.arena[argument].expression,
-            Expr::Selector(_)
-        )
-        .then_some(argument))
-    }
-
-    fn helper_shortcut(
-        &self,
-        mut node: NodeId,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
-        loop {
-            control.check()?;
-            account.work(1);
-            control.check()?;
-            match &self.expression.arena[node].expression {
-                Expr::Paren(child)
-                | Expr::Unary {
-                    expression: child, ..
-                } => node = *child,
-                Expr::Call { arguments, .. }
-                    if label_functions::is_label_call(&self.expression.arena[node].expression) =>
-                {
-                    node = self.preprocessing.child(
-                        &self.expression,
-                        node,
-                        arguments[0],
-                        control,
-                        account,
-                    )?;
-                }
-                Expr::Call {
-                    function: Some(function),
-                    ..
-                } => {
-                    return Ok(
-                        function.name != "info" && !function.arguments.contains(&ValueType::Matrix)
-                    );
-                }
-                Expr::Aggregate { operator, .. } => {
-                    return Ok(*operator == TokenKind::COUNT_VALUES
-                        || crate::topk::is_selection(&self.expression.arena[node].expression));
-                }
-                Expr::Number { .. } | Expr::Binary { .. } => return Ok(true),
-                _ => return Ok(false),
-            }
-        }
-    }
-
-    fn finish_invariant(
-        &self,
-        call: (NodeId, OutputHeader),
-        prepared: &Prepared,
-        rosters: &Rosters,
-        sample_units: u64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<i64>, EvaluationError> {
-        let (node, source_header) = call;
-        if !prepared.flags().boundaries[node.0] {
-            return Ok(None);
-        }
-        let mut traversal = crate::query_scopes::Traversal::new(source_header.into(), false);
-        let progress = crate::statistics::PrimaryProgress::new(
-            account,
-            rosters.published_samples(),
-            rosters.publishes_statistics(node),
-        );
-        let mut copies = 0_i64;
-        while let Some((_, index)) = traversal.current() {
-            control.check()?;
-            account.work(1);
-            progress.add(sample_units);
-            prepared.statistics_index(node, index, control, account)?;
-            copies = copies.wrapping_add(1);
-            traversal.advance();
-        }
-        prepared.statistics_index(node, 0, control, account)?;
-        if self.expression.arena[node].value_type != ValueType::Matrix
-            && crate::evaluator_roster::has_multiple(rosters.descriptors(node), control, account)?
-        {
-            return Err(EvaluationError::Invalid("unexpected number of samples"));
-        }
-        Ok(Some(copies))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn certify_pair_replay(
-        &self,
-        node: NodeId,
-        shape_header: OutputHeader,
-        header: OutputHeader,
-        prefix: bool,
-        delayed_pair_proven: bool,
-        prepared: &Prepared,
-        rosters: &mut Rosters,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        // Final root Matrix children drain through Done; nested demand retains its separate gate.
-        if (!prefix || rosters.replay_grid_matches(node, header, prepared))
-            && let Some((left, right, matching)) =
-                (if !prefix && node == self.expression.root || delayed_pair_proven {
-                    self.binary_pair_children(node, shape_header)
-                } else {
-                    self.binary_replay_children(node, shape_header)
-                })
-            && [node, left, right].into_iter().all(|node| {
-                !prepared.flags().invariants[node.0]
-                    && !prepared.flags().boundaries[node.0]
-                    && rosters.matrix(node).is_none()
-            })
-        {
-            let selectors = [
-                self.binary_replay_operand(left, header, prepared, rosters, control, account)?,
-                self.binary_replay_operand(right, header, prepared, rosters, control, account)?,
-            ];
-            if let [Some(left_selector), Some(right_selector)] = selectors {
-                let lookback_ms = prepared.lookback_ms(self.options.lookback_ms);
-                let grid = header.into();
-                let supported = [left_selector, right_selector].into_iter().all(|selector| {
-                    let Expr::Selector(value) = &self.expression.arena[selector].expression else {
-                        unreachable!("resolved binary selector")
-                    };
-                    crate::evaluator::supports_selector_schedule(
-                        selector,
-                        value,
-                        prepared,
-                        self.timestamp_selectors[selector.0],
-                        lookback_ms,
-                        grid,
-                    )
-                });
-                if supported {
-                    if prefix {
-                        rosters.certify_binary_prefix(
-                            node,
-                            matching.cardinality,
-                            control,
-                            account,
-                        )?;
-                    } else {
-                        rosters.certify_binary_replay(
-                            node,
-                            matching.cardinality,
-                            control,
-                            account,
-                        )?;
-                    }
-                }
-            }
-        }
-        if prefix {
-            rosters.discard_pair_candidate(node);
-        }
-        Ok(())
-    }
-
-    fn binary_replay_children(
-        &self,
-        node: NodeId,
-        header: OutputHeader,
-    ) -> Option<(NodeId, NodeId, &crate::frontend::ast::VectorMatching)> {
-        if self.options.delayed_name_removal {
-            return None;
-        }
-        self.binary_pair_children(node, header)
-    }
-
-    fn delayed_root_groups(
-        &self,
-        header: OutputHeader,
-        prepared: &Prepared,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<[NodeId; 2]>, Interrupted> {
-        let root = self.expression.root;
-        if !self.options.delayed_name_removal
-            || prepared.flags().invariants[root.0]
-            || prepared.flags().boundaries[root.0]
-        {
-            return Ok(None);
-        }
-        let Some((left, right, _)) = self.binary_pair_children(root, header) else {
-            return Ok(None);
-        };
-        let mut groups = [left, right];
-        for node in &mut groups {
-            *node =
-                prepared
-                    .preprocessing
-                    .child(&self.expression, root, *node, control, account)?;
-            loop {
-                control.check()?;
-                account.work(1);
-                if prepared.flags().invariants[node.0] || prepared.flags().boundaries[node.0] {
-                    return Ok(None);
-                }
-                let Expr::Paren(child) = self.expression.arena[*node].expression else {
-                    break;
-                };
-                *node = prepared.preprocessing.child(
-                    &self.expression,
-                    *node,
-                    child,
-                    control,
-                    account,
-                )?;
-            }
-            let Expr::Aggregate {
-                operator,
-                expression: Some(child),
-                parameter: None,
-                grouping,
-                without,
-            } = &self.expression.arena[*node].expression
-            else {
-                return Ok(None);
-            };
-            if !crate::aggregation::ordinary(*operator)
-                || !Self::grouping_drops_metadata(grouping.as_deref(), *without, control, account)?
-            {
-                return Ok(None);
-            }
-            let child =
-                prepared
-                    .preprocessing
-                    .child(&self.expression, *node, *child, control, account)?;
-            let Expr::Selector(selector) = &self.expression.arena[child].expression else {
-                return Ok(None);
-            };
-            if prepared.flags().invariants[child.0]
-                || prepared.flags().boundaries[child.0]
-                || crate::query_scopes::Grid::from(prepared.source_header(child, header))
-                    != header.into()
-                || crate::query_scopes::Grid::from(prepared.scope_header(child, header))
-                    != header.into()
-                || !crate::evaluator::supports_selector_schedule(
-                    child,
-                    selector,
-                    prepared,
-                    self.timestamp_selectors[child.0],
-                    prepared.lookback_ms(self.options.lookback_ms),
-                    header.into(),
-                )
-            {
-                return Ok(None);
-            }
-        }
-        Ok(Some(groups))
-    }
-
-    fn binary_pair_children(
-        &self,
-        node: NodeId,
-        header: OutputHeader,
-    ) -> Option<(NodeId, NodeId, &crate::frontend::ast::VectorMatching)> {
-        let Expr::Binary {
-            left,
-            right,
-            operator,
-            matching: Some(matching),
-            ..
-        } = &self.expression.arena[node].expression
-        else {
-            return None;
-        };
-        let cardinality = match matching.cardinality {
-            crate::frontend::ast::Cardinality::OneToOne => true,
-            crate::frontend::ast::Cardinality::ManyToOne
-            | crate::frontend::ast::Cardinality::OneToMany => header.step_ms > 0,
-            crate::frontend::ast::Cardinality::ManyToMany => false,
-        };
-        (cardinality
-            && matching.fill_left.is_none()
-            && matching.fill_right.is_none()
-            && (operator.is_comparison()
-                || matches!(
-                    operator,
-                    TokenKind::ADD
-                        | TokenKind::SUB
-                        | TokenKind::MUL
-                        | TokenKind::DIV
-                        | TokenKind::MOD
-                        | TokenKind::POW
-                        | TokenKind::ATAN2
-                )))
-        .then_some((*left, *right, matching))
-    }
-
-    fn binary_replay_target(
-        &self,
-        header: OutputHeader,
-        prepared: &Prepared,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<NodeId>, Interrupted> {
-        let mut node = self.expression.root;
-        loop {
-            control.check()?;
-            account.work(1);
-            if prepared.flags().invariants[node.0] || prepared.flags().boundaries[node.0] {
-                return Ok(None);
-            }
-            if let Some((left, right, _)) = self.binary_replay_children(node, header) {
-                return Ok([left, right]
-                    .into_iter()
-                    .all(|child| {
-                        !prepared.flags().invariants[child.0]
-                            && !prepared.flags().boundaries[child.0]
-                    })
-                    .then_some(node));
-            }
-            let grid = crate::query_scopes::Grid::from(header);
-            if crate::query_scopes::Grid::from(prepared.source_header(node, header)) != grid
-                || crate::query_scopes::Grid::from(prepared.scope_header(node, header)) != grid
-            {
-                return Ok(None);
-            }
-            let Some(child) = self.binary_replay_map_child(node, prepared, control, account)?
-            else {
-                return Ok(None);
-            };
-            node = child;
-        }
-    }
-
-    fn binary_replay_map_child(
-        &self,
-        node: NodeId,
-        prepared: &Prepared,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<NodeId>, Interrupted> {
-        if let Expr::Call {
-            function: Some(function),
-            ..
-        } = &self.expression.arena[node].expression
-            && !matches!(
-                PointwiseFunction::parse(function.name),
-                Some(PointwiseFunction::Float(..))
-            )
-        {
-            return Ok(None);
-        }
-        let Some(child) = crate::scheduled_expression::vector_child(
-            &self.expression,
-            prepared,
-            node,
-            control,
-            account,
-        )?
-        else {
-            return Ok(None);
-        };
-        Ok(
-            crate::scheduled_expression::pure_map(&self.expression, node, control, account)?
-                .then_some(child),
-        )
-    }
-
-    fn grouping_drops_metadata(
-        grouping: Option<&[AccountedVec<u8>]>,
-        without: bool,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
-        for name in [b"__name__".as_slice(), b"__type__", b"__unit__"] {
-            if crate::binary_labels::keep_name(name, grouping, without, control, account)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    fn grouped_interval_child(
-        &self,
-        mut node: NodeId,
-        allow_selector: bool,
-        allow_delayed: bool,
-        prepared: &Prepared,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<NodeId>, Interrupted> {
-        if self.options.delayed_name_removal && !allow_delayed {
-            return Ok(None);
-        }
-        loop {
-            control.check()?;
-            account.work(1);
-            if prepared.flags().invariants[node.0] || prepared.flags().boundaries[node.0] {
-                return Ok(None);
-            }
-            match &self.expression.arena[node].expression {
-                Expr::Paren(child) => {
-                    node = prepared.preprocessing.child(
-                        &self.expression,
-                        node,
-                        *child,
-                        control,
-                        account,
-                    )?;
-                }
-                Expr::Aggregate {
-                    operator,
-                    expression: Some(child),
-                    parameter: None,
-                    grouping,
-                    without,
-                } if crate::aggregation::ordinary(*operator) => {
-                    // Deferred cleanup must not change a certified group's identity.
-                    if self.options.delayed_name_removal
-                        && !Self::grouping_drops_metadata(
-                            grouping.as_deref(),
-                            *without,
-                            control,
-                            account,
-                        )?
-                    {
-                        return Ok(None);
-                    }
-                    let child = prepared.preprocessing.child(
-                        &self.expression,
-                        node,
-                        *child,
-                        control,
-                        account,
-                    )?;
-                    let eligible = (allow_selector
-                        && matches!(self.expression.arena[child].expression, Expr::Selector(_)))
-                        || matches!(&self.expression.arena[child].expression,
-                            Expr::Call { function: Some(function), arguments, .. }
-                                if matches!(function.name, "rate" | "increase" | "delta") && arguments.len() == 1
-                                    && matches!(self.expression.arena[arguments[0]].expression, Expr::Matrix { .. }));
-                    return Ok(eligible.then_some(child));
-                }
-                _ => return Ok(None),
-            }
-        }
-    }
-
-    fn projected_grouped_interval_child(
-        &self,
-        mut node: NodeId,
-        prepared: &Prepared,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<NodeId>, Interrupted> {
-        loop {
-            control.check()?;
-            account.work(1);
-            if prepared.flags().invariants[node.0] || prepared.flags().boundaries[node.0] {
-                return Ok(None);
-            }
-            match &self.expression.arena[node].expression {
-                Expr::Paren(child) => {
-                    node = prepared.preprocessing.child(
-                        &self.expression,
-                        node,
-                        *child,
-                        control,
-                        account,
-                    )?;
-                }
-                Expr::Call { arguments, .. }
-                    if label_functions::is_label_call(&self.expression.arena[node].expression) =>
-                {
-                    let child = prepared.preprocessing.child(
-                        &self.expression,
-                        node,
-                        arguments[0],
-                        control,
-                        account,
-                    )?;
-                    return Ok(self
-                        .grouped_interval_child(child, true, false, prepared, control, account)?
-                        .map(|_| child));
-                }
-                _ => return Ok(None),
-            }
-        }
-    }
-
-    fn nested_grouped_interval_child(
-        &self,
-        mut node: NodeId,
-        prepared: &Prepared,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<NodeId>, Interrupted> {
-        let mut outer = true;
-        loop {
-            control.check()?;
-            account.work(1);
-            if prepared.flags().invariants[node.0] || prepared.flags().boundaries[node.0] {
-                return Ok(None);
-            }
-            match &self.expression.arena[node].expression {
-                Expr::Paren(child) => {
-                    node = prepared.preprocessing.child(
-                        &self.expression,
-                        node,
-                        *child,
-                        control,
-                        account,
-                    )?;
-                }
-                Expr::Aggregate {
-                    operator,
-                    expression: Some(child),
-                    parameter: None,
-                    grouping,
-                    without,
-                } if outer && crate::aggregation::ordinary(*operator) => {
-                    if self.options.delayed_name_removal
-                        && !Self::grouping_drops_metadata(
-                            grouping.as_deref(),
-                            *without,
-                            control,
-                            account,
-                        )?
-                    {
-                        return Ok(None);
-                    }
-                    outer = false;
-                    node = prepared.preprocessing.child(
-                        &self.expression,
-                        node,
-                        *child,
-                        control,
-                        account,
-                    )?;
-                }
-                _ if !outer => {
-                    return Ok(self
-                        .grouped_interval_child(node, true, true, prepared, control, account)?
-                        .map(|_| node));
-                }
-                _ => return Ok(None),
-            }
-        }
-    }
-
-    fn grouped_ratio_children<const ALLOW_DELAYED: bool>(
-        &self,
-        mut node: NodeId,
-        prepared: &Prepared,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<[NodeId; 2]>, Interrupted> {
-        if self.options.delayed_name_removal && !ALLOW_DELAYED {
-            return Ok(None);
-        }
-        loop {
-            control.check()?;
-            account.work(1);
-            if prepared.flags().invariants[node.0] || prepared.flags().boundaries[node.0] {
-                return Ok(None);
-            }
-            if let Expr::Paren(child) = self.expression.arena[node].expression {
-                node = prepared.preprocessing.child(
-                    &self.expression,
-                    node,
-                    child,
-                    control,
-                    account,
-                )?;
-                continue;
-            }
-            let Some(mut pair) =
-                crate::scheduled_expression::unique_ratio_operands(&self.expression, node)
-            else {
-                return Ok(None);
-            };
-            for child in &mut pair {
-                *child = prepared.preprocessing.child(
-                    &self.expression,
-                    node,
-                    *child,
-                    control,
-                    account,
-                )?;
-                if self
-                    .grouped_interval_child(
-                        *child,
-                        false,
-                        ALLOW_DELAYED,
-                        prepared,
-                        control,
-                        account,
-                    )?
-                    .is_none()
-                {
-                    return Ok(None);
-                }
-            }
-            return Ok(Some(pair));
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn delayed_grouped_pair(
-        &self,
-        node: NodeId,
-        header: OutputHeader,
-        prepared: &Prepared,
-        rosters: &Rosters,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
-        let Some(pair) = self.grouped_ratio_children::<true>(node, prepared, control, account)?
-        else {
-            return Ok(false);
-        };
-        for mut child in pair {
-            loop {
-                control.check()?;
-                account.work(1);
-                if prepared.flags().invariants[child.0]
-                    || prepared.flags().boundaries[child.0]
-                    || rosters.matrix(child).is_some()
-                    || !rosters.replay_grid_matches(child, header, prepared)
-                {
-                    return Ok(false);
-                }
-                if let Expr::Paren(next) = self.expression.arena[child].expression {
-                    child = prepared.preprocessing.child(
-                        &self.expression,
-                        child,
-                        next,
-                        control,
-                        account,
-                    )?;
-                } else {
-                    if !rosters
-                        .group_replay(child)
-                        .is_some_and(|plan| plan.supports_interval())
-                    {
-                        return Ok(false);
-                    }
-                    break;
-                }
-            }
-        }
-        Ok(true)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn delayed_raw_pair(
-        &self,
-        node: NodeId,
-        header: OutputHeader,
-        prepared: &Prepared,
-        rosters: &Rosters,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
-        let grid = crate::query_scopes::Grid::from(header);
-        if header.start_ms >= header.end_ms || !grid.forward_without_wrap() {
-            return Ok(false);
-        }
-        let root = self.expression.root;
-        let Expr::Aggregate {
-            operator,
-            expression: Some(child),
-            parameter: None,
-            grouping,
-            without,
-        } = &self.expression.arena[root].expression
-        else {
-            return Ok(false);
-        };
-        if *child != node || !crate::aggregation::ordinary(*operator) {
-            return Ok(false);
-        }
-        let Some((left, right, matching)) = self.binary_pair_children(node, header) else {
-            return Ok(false);
-        };
-        if matching.cardinality != crate::frontend::ast::Cardinality::OneToOne
-            || matches!(self.expression.arena[node].expression,
-                Expr::Binary { operator, .. } if operator.is_comparison())
-            || ![left, right]
-                .into_iter()
-                .all(|child| matches!(self.expression.arena[child].expression, Expr::Selector(_)))
-            || ![root, node, left, right].into_iter().all(|child| {
-                !prepared.flags().invariants[child.0]
-                    && !prepared.flags().boundaries[child.0]
-                    && rosters.matrix(child).is_none()
-                    && crate::query_scopes::Grid::from(prepared.source_header(child, header))
-                        == grid
-                    && crate::query_scopes::Grid::from(prepared.scope_header(child, header)) == grid
-            })
-        {
-            return Ok(false);
-        }
-        // Only the immediate consumer may discard the delayed result metadata.
-        Self::grouping_drops_metadata(grouping.as_deref(), *without, control, account)
-    }
-
-    fn grouped_map_child(
-        &self,
-        mut node: NodeId,
-        prepared: &Prepared,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<NodeId>, Interrupted> {
-        if self.options.delayed_name_removal {
-            return Ok(None);
-        }
-        loop {
-            control.check()?;
-            account.work(1);
-            if prepared.flags().invariants[node.0] || prepared.flags().boundaries[node.0] {
-                return Ok(None);
-            }
-            if let Expr::Paren(child) = self.expression.arena[node].expression {
-                node = prepared.preprocessing.child(
-                    &self.expression,
-                    node,
-                    child,
-                    control,
-                    account,
-                )?;
-                continue;
-            }
-            let Some(child) = crate::scheduled_expression::fixed_map_vector(
-                &self.expression,
-                prepared,
-                node,
-                control,
-                account,
-            )?
-            else {
-                return Ok(None);
-            };
-            if self
-                .grouped_interval_child(child, true, false, prepared, control, account)?
-                .is_some()
-                || self
-                    .grouped_ratio_children::<false>(child, prepared, control, account)?
-                    .is_some()
-            {
-                return Ok(Some(child));
-            }
-            let Some((edge, group)) = crate::scheduled_expression::unary_float_group(
-                &self.expression,
-                prepared,
-                node,
-                control,
-                account,
-                |_| true,
-            )?
-            else {
-                return Ok(None);
-            };
-            return Ok(self
-                .grouped_interval_child(group, true, false, prepared, control, account)?
-                .is_some()
-                .then_some(edge));
-        }
-    }
-
-    fn grouped_histogram_child(
-        &self,
-        mut node: NodeId,
-        prepared: &Prepared,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<NodeId>, Interrupted> {
-        if self.options.delayed_name_removal {
-            return Ok(None);
-        }
-        loop {
-            control.check()?;
-            account.work(1);
-            if prepared.flags().invariants[node.0] || prepared.flags().boundaries[node.0] {
-                return Ok(None);
-            }
-            if let Expr::Paren(child) = self.expression.arena[node].expression {
-                node = prepared.preprocessing.child(
-                    &self.expression,
-                    node,
-                    child,
-                    control,
-                    account,
-                )?;
-                continue;
-            }
-            let Some(child) =
-                crate::scheduled_expression::fixed_quantile_vector(&self.expression, node)
-            else {
-                return Ok(None);
-            };
-            let child =
-                prepared
-                    .preprocessing
-                    .child(&self.expression, node, child, control, account)?;
-            return Ok(self
-                .grouped_interval_child(child, false, false, prepared, control, account)?
-                .map(|_| child));
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn group_replay_selector(
-        &self,
-        node: NodeId,
-        header: OutputHeader,
-        mut demanded: bool,
-        prepared: &Prepared,
-        rosters: &Rosters,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<NodeId>, Interrupted> {
-        if !demanded {
-            let Some(join) = self.binary_replay_target(header, prepared, control, account)? else {
-                return Ok(None);
-            };
-            let (left, right, _) = self
-                .binary_replay_children(join, header)
-                .expect("resolved join");
-            'operands: for mut current in [left, right] {
-                loop {
-                    control.check()?;
-                    account.work(1);
-                    if prepared.flags().invariants[current.0]
-                        || prepared.flags().boundaries[current.0]
-                    {
-                        break;
-                    }
-                    if current == node {
-                        demanded = true;
-                        break 'operands;
-                    }
-                    current = if let Expr::Aggregate {
-                        operator,
-                        expression: Some(child),
-                        parameter: None,
-                        ..
-                    } = &self.expression.arena[current].expression
-                        && crate::aggregation::ordinary(*operator)
-                    {
-                        prepared.preprocessing.child(
-                            &self.expression,
-                            current,
-                            *child,
-                            control,
-                            account,
-                        )?
-                    } else if let Some(child) =
-                        self.binary_replay_map_child(current, prepared, control, account)?
-                    {
-                        child
-                    } else {
-                        break;
-                    };
-                }
-            }
-        }
-        if !demanded {
-            return Ok(None);
-        }
-        let Expr::Aggregate {
-            operator,
-            expression: Some(child),
-            parameter: None,
-            ..
-        } = &self.expression.arena[node].expression
-        else {
-            return Ok(None);
-        };
-        if !crate::aggregation::ordinary(*operator) {
-            return Ok(None);
-        }
-        let mut child =
-            prepared
-                .preprocessing
-                .child(&self.expression, node, *child, control, account)?;
-        if prepared.flags().invariants[node.0]
-            && header.start_ms == header.end_ms
-            && let Expr::Call {
-                function: Some(function),
-                arguments,
-            } = &self.expression.arena[child].expression
-            && function.name == "abs"
-            && arguments.len() == 1
-            && rosters.replay_grid_matches(child, header, prepared)
-        {
-            child = prepared.preprocessing.child(
-                &self.expression,
-                child,
-                arguments[0],
-                control,
-                account,
-            )?;
-        }
-        let mut selector =
-            self.binary_replay_operand(child, header, prepared, rosters, control, account)?;
-        if selector.is_none()
-            && !prepared.flags().invariants[node.0]
-            && !prepared.flags().boundaries[node.0]
-            && !prepared.flags().invariants[child.0]
-            && !prepared.flags().boundaries[child.0]
-            && rosters.replay_grid_matches(child, header, prepared)
-            && let Some(leaf) = self.direct_clock_selector(child, control, account)?
-            && rosters.scheduled_selector(child) == Some(leaf)
-            && !prepared.flags().invariants[leaf.0]
-            && !prepared.flags().boundaries[leaf.0]
-            && crate::query_scopes::Grid::from(prepared.source_header(leaf, header))
-                == header.into()
-            && crate::query_scopes::Grid::from(prepared.scope_header(leaf, header)) == header.into()
-        {
-            // Direct clock preparation owns this source's schedule without a separate raw producer.
-            selector = Some(leaf);
-        }
-        let Some(selector) = selector else {
-            return Ok(None);
-        };
-        let Expr::Selector(value) = &self.expression.arena[selector].expression else {
-            unreachable!("resolved grouped selector")
-        };
-        Ok(crate::evaluator::supports_selector_schedule(
-            selector,
-            value,
-            prepared,
-            self.timestamp_selectors[selector.0],
-            prepared.lookback_ms(self.options.lookback_ms),
-            header.into(),
-        )
-        .then_some(selector))
-    }
-
-    fn is_replay_window_function(name: &str) -> bool {
-        // Preserve the established rate short circuit before the full range dispatcher.
-        name == "rate"
-            || match RangeFunction::parse(name) {
-                Some(RangeFunction::Rate(_)) => true,
-                // Absence produces a global synthetic row, not one row per input series.
-                Some(RangeFunction::Fold(_)) => name != "absent_over_time",
-                _ => false,
-            }
-    }
-
-    fn binary_replay_operand(
-        &self,
-        mut node: NodeId,
-        header: OutputHeader,
-        prepared: &Prepared,
-        rosters: &Rosters,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<NodeId>, Interrupted> {
-        if let Some(selector) = self.binary_replay_selector(node, header, prepared, rosters) {
-            return Ok(Some(selector));
-        }
-        loop {
-            control.check()?;
-            account.work(1);
-            if prepared.flags().invariants[node.0]
-                || prepared.flags().boundaries[node.0]
-                || rosters.matrix(node).is_some()
-                || !rosters.replay_grid_matches(node, header, prepared)
-            {
-                return Ok(None);
-            }
-            if let Some(selector) = rosters.group_selector(node) {
-                // A group resolves a supported leaf without promising one raw point per result.
-                return Ok(Some(selector));
-            }
-            if let Expr::Call {
-                function: Some(function),
-                ..
-            } = &self.expression.arena[node].expression
-                && Self::is_replay_window_function(function.name)
-            {
-                return Ok(self.binary_replay_selector(node, header, prepared, rosters));
-            }
-            let Some(child) = self.binary_replay_map_child(node, prepared, control, account)?
-            else {
-                return Ok(None);
-            };
-            // Pair replay still evaluates this operand; no raw-point marker is granted.
-            node = child;
-        }
-    }
-
-    fn binary_replay_selector(
-        &self,
-        node: NodeId,
-        header: OutputHeader,
-        prepared: &Prepared,
-        rosters: &Rosters,
-    ) -> Option<NodeId> {
-        if let Expr::Selector(selector) = &self.expression.arena[node].expression {
-            return (!selector.smoothed).then_some(node);
-        }
-        let grid = crate::query_scopes::Grid::from(header);
-        let same_grid = |node| rosters.replay_grid_matches(node, header, prepared);
-        // The earned marker proves the vector path, scalar arguments and projected uniqueness.
-        if let Some(selector) = rosters.scheduled_selector(node) {
-            return (matches!(
-                self.expression.arena[selector].expression,
-                Expr::Selector(_)
-            ) && same_grid(node)
-                && same_grid(selector))
-            .then_some(selector);
-        }
-        let Expr::Call {
-            function: Some(function),
-            arguments,
-            ..
-        } = &self.expression.arena[node].expression
-        else {
-            return None;
-        };
-        if !Self::is_replay_window_function(function.name) || arguments.len() != 1 {
-            return None;
-        }
-        let matrix = arguments[0];
-        let Expr::Matrix {
-            selector, range, ..
-        } = self.expression.arena[matrix].expression
-        else {
-            return None;
-        };
-        let Expr::Selector(leaf) = &self.expression.arena[selector].expression else {
-            return None;
-        };
-        if leaf.smoothed
-            || leaf.anchored
-            || prepared.flags().invariants[selector.0]
-            || prepared.timestamp(selector, &leaf.modifiers).is_some()
-        {
-            return None;
-        }
-        if !same_grid(node) {
-            return None;
-        }
-        let range_ns = prepared.range(matrix, range);
-        if range_ns / 1_000_000 <= 0 {
-            return None;
-        }
-        let offset_ns = prepared.adjusted_offset(selector, &leaf.modifiers, grid.start_ms);
-        let combined_ns = range_ns.checked_add(offset_ns)?;
-        // Physical selection and extrapolation round different nanosecond expressions.
-        for time_ms in [grid.start_ms, grid.end_ms] {
-            let lookup = time_ms.checked_sub(offset_ns / 1_000_000)?;
-            lookup.checked_sub(range_ns / 1_000_000)?;
-            time_ms.checked_sub(combined_ns / 1_000_000)?;
-        }
-        Some(selector)
-    }
-
-    fn grouped_set_discovery_child(
-        &self,
-        mut node: NodeId,
-        header: OutputHeader,
-        prepared: &Prepared,
-        rosters: &Rosters,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
-        let fixed = prepared.flags().invariants[node.0];
-        let mut grid = crate::query_scopes::Grid::from(header);
-        let mut ranked = false;
-        let mut grouped = false;
-        let mut counted = false;
-        let mut mapped = false;
-        let mut collapsed = false;
-        loop {
-            control.check()?;
-            account.work(1);
-            if prepared.flags().invariants[node.0] != fixed
-                || rosters.matrix(node).is_some()
-                || rosters
-                    .producer_clock(node)
-                    .is_none_or(|clock| clock.grid != grid)
-                || crate::query_scopes::Grid::from(prepared.source_header(node, header)) != grid
-            {
-                return Ok(false);
-            }
-            if prepared.flags().boundaries[node.0] {
-                if !fixed || collapsed {
-                    return Ok(false);
-                }
-                grid.end_ms = grid.start_ms;
-                collapsed = true;
-            }
-            if crate::query_scopes::Grid::from(prepared.scope_header(node, header)) != grid {
-                return Ok(false);
-            }
-            let child = match &self.expression.arena[node].expression {
-                Expr::Paren(child) => *child,
-                Expr::Aggregate {
-                    operator: TokenKind::TOPK,
-                    expression: Some(child),
-                    parameter: Some(parameter),
-                    ..
-                } if fixed
-                    && !ranked
-                    && !grouped
-                    && matches!(
-                        self.expression.arena[*parameter].expression,
-                        Expr::Number { .. }
-                    ) =>
-                {
-                    ranked = true;
-                    *child
-                }
-                Expr::Aggregate {
-                    operator: TokenKind::SUM,
-                    expression: Some(child),
-                    parameter: None,
-                    ..
-                } if !grouped => {
-                    grouped = true;
-                    *child
-                }
-                Expr::Aggregate {
-                    operator: TokenKind::COUNT,
-                    expression: Some(child),
-                    parameter: None,
-                    ..
-                } if !fixed && !ranked && !grouped => {
-                    grouped = true;
-                    counted = true;
-                    *child
-                }
-                Expr::Call {
-                    function: Some(function),
-                    arguments,
-                } if grouped
-                    && !counted
-                    && !mapped
-                    && function.name == "abs"
-                    && arguments.len() == 1 =>
-                {
-                    mapped = true;
-                    arguments[0]
-                }
-                Expr::Call {
-                    function: Some(function),
-                    ..
-                } if counted
-                    && !collapsed
-                    && grid.steps().is_ok_and(|steps| steps > 1)
-                    && function.name == "count_over_time" =>
-                {
-                    // Reuse completed membership; selected counts still read their original inputs.
-                    return Ok(self
-                        .binary_replay_selector(node, header, prepared, rosters)
-                        .is_some());
-                }
-                Expr::Selector(selector) if grouped => {
-                    // Reuse discovery, never the selected values or their provider reads.
-                    return Ok(!selector.smoothed
-                        && !selector.anchored
-                        && selector.modifiers.original_offset == 0
-                        && selector.modifiers.original_offset_expression.is_none()
-                        && prepared.timestamp(node, &selector.modifiers).is_some() == fixed
-                        && collapsed == fixed);
-                }
-                _ => return Ok(false),
-            };
-            node = prepared
-                .preprocessing
-                .child(&self.expression, node, child, control, account)?;
-        }
-    }
-
-    fn set_discovery_child(
-        &self,
-        mut node: NodeId,
-        header: OutputHeader,
-        prepared: &Prepared,
-        rosters: &Rosters,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, Interrupted> {
-        let mut head = node;
-        while let Expr::Paren(child) = self.expression.arena[head].expression {
-            control.check()?;
-            account.work(1);
-            head = prepared
-                .preprocessing
-                .child(&self.expression, head, child, control, account)?;
-        }
-        if matches!(
-            self.expression.arena[head].expression,
-            Expr::Aggregate {
-                operator: TokenKind::SUM | TokenKind::TOPK | TokenKind::COUNT,
-                ..
-            }
-        ) {
-            return self
-                .grouped_set_discovery_child(node, header, prepared, rosters, control, account);
-        }
-        let grid = crate::query_scopes::Grid::from(header);
-        let mut allow_window = grid.steps().is_ok_and(|steps| steps > 1);
-        let mut allow_comparison = allow_window;
-        let mut terminal_only = false;
-        loop {
-            control.check()?;
-            account.work(1);
-            if prepared.flags().invariants[node.0]
-                || prepared.flags().boundaries[node.0]
-                || rosters.matrix(node).is_some()
-                || rosters
-                    .producer_clock(node)
-                    .is_none_or(|clock| clock.grid != grid)
-                || crate::query_scopes::Grid::from(prepared.source_header(node, header)) != grid
-                || crate::query_scopes::Grid::from(prepared.scope_header(node, header)) != grid
-            {
-                return Ok(false);
-            }
-            let child = match &self.expression.arena[node].expression {
-                Expr::Selector(selector) => {
-                    return Ok(!selector.smoothed && !selector.anchored);
-                }
-                Expr::Paren(child) => *child,
-                Expr::Call { arguments, .. }
-                    if !terminal_only
-                        && label_functions::is_label_call(
-                            &self.expression.arena[node].expression,
-                        ) =>
-                {
-                    allow_comparison = false;
-                    allow_window = false;
-                    arguments[0]
-                }
-                Expr::Call {
-                    function: Some(function),
-                    ..
-                } if allow_window && Self::is_replay_window_function(function.name) => {
-                    // Membership is reused; selected values still evaluate the original window.
-                    return Ok(self
-                        .binary_replay_selector(node, header, prepared, rosters)
-                        .is_some());
-                }
-                Expr::Binary { operator, .. } if allow_comparison && operator.is_comparison() => {
-                    let Some(child) = crate::scheduled_expression::fixed_map_vector(
-                        &self.expression,
-                        prepared,
-                        node,
-                        control,
-                        account,
-                    )?
-                    else {
-                        return Ok(false);
-                    };
-                    // A single comparison may resolve only a selector or ordinary window terminal.
-                    allow_comparison = false;
-                    terminal_only = true;
-                    node = child;
-                    continue;
-                }
-                Expr::Binary { operator, .. } if !terminal_only && operator.is_set() => {
-                    return Ok(rosters
-                        .binary(node)
-                        .is_some_and(|plan| plan.has_set_discovery()));
-                }
-                _ => return Ok(false),
-            };
-            node = prepared
-                .preprocessing
-                .child(&self.expression, node, child, control, account)?;
-        }
-    }
-
-    fn matrix_clock(
-        &self,
-        node: NodeId,
-        header: OutputHeader,
-        prepared: &Prepared,
-        rosters: &Rosters,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<crate::matrix_heads::Clock, Interrupted> {
-        if !prepared.flags().boundaries[node.0] {
-            let child = match &self.expression.arena[node].expression {
-                Expr::Paren(child)
-                | Expr::Unary {
-                    expression: child, ..
-                } => Some(*child),
-                Expr::Call { arguments, .. }
-                    if label_functions::is_label_call(&self.expression.arena[node].expression) =>
-                {
-                    Some(arguments[0])
-                }
-                _ => None,
-            };
-            if let Some(child) = child {
-                let child = prepared.preprocessing.child(
-                    &self.expression,
-                    node,
-                    child,
-                    control,
-                    account,
-                )?;
-                if let Some(clock) = rosters.producer_clock(child) {
-                    return Ok(clock);
-                }
-            }
-        }
-        Ok(crate::matrix_heads::Clock {
-            grid: prepared.source_header(node, header).into(),
-            shortcut: !prepared.flags().boundaries[node.0]
-                && self.helper_shortcut(node, control, account)?,
-        })
-    }
-
-    fn certify_ordered_emission<Q: QueryProvider>(
-        &self,
-        node: NodeId,
-        catalog: &Catalog<'_, Q>,
-        prepared: &Prepared,
-        rosters: &mut Rosters,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        let header = prepared.header;
-        let evaluator_header = prepared.evaluator_header();
-        if header.step_ms <= 0
-            || header.start_ms >= header.end_ms
-            || rosters.descriptors(node).len() < 2
-        {
-            return Ok(());
-        }
-        let selector = match &self.expression.arena[node].expression {
-            Expr::Call { arguments, .. } => arguments[0],
-            Expr::Aggregate {
-                expression: Some(child),
-                ..
-            } => *child,
-            _ => unreachable!("typed ordered operation"),
-        };
-        let same_header = |other: OutputHeader| {
-            other.value_type == evaluator_header.value_type
-                && other.start_ms == evaluator_header.start_ms
-                && other.end_ms == evaluator_header.end_ms
-                && other.step_ms == evaluator_header.step_ms
-        };
-        if let Expr::Selector(value) = &self.expression.arena[selector].expression
-            && !value.anchored
-            && !value.smoothed
-            && value.modifiers.original_offset == 0
-            && value.modifiers.offset == 0
-            && value.modifiers.original_offset_expression.is_none()
-            && value.modifiers.timestamp.is_none()
-            && value.modifiers.start_or_end.is_none()
-            && prepared
-                .preprocessing
-                .child(&self.expression, node, selector, control, account)?
-                == selector
-            && [node, selector].into_iter().all(|node| {
-                !prepared.flags().invariants[node.0]
-                    && !prepared.flags().boundaries[node.0]
-                    && rosters.matrix(node).is_none()
-                    && same_header(prepared.source_header(node, evaluator_header))
-                    && same_header(prepared.scope_header(node, evaluator_header))
-                    && rosters
-                        .producer_clock(node)
-                        .is_some_and(|clock| clock.grid == evaluator_header.into())
-            })
-            && crate::evaluator::supports_selector_schedule(
-                selector,
-                value,
-                prepared,
-                self.timestamp_selectors[selector.0],
-                prepared.lookback_ms(self.options.lookback_ms),
-                evaluator_header.into(),
-            )
-        {
-            rosters.certify_ordered_emit(
-                node,
-                selector,
-                catalog.len(selector),
-                control,
-                account,
-            )?;
-        }
-        Ok(())
-    }
-
-    fn literal_range_child(
-        &self,
-        node: NodeId,
-        prepared: &Prepared,
-        rosters: &Rosters,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<NodeId>, Interrupted> {
-        let request = prepared.header;
-        if node != self.expression.root
-            || request.value_type != ValueType::Vector
-            || request.start_ms != request.end_ms
-            || request.step_ms != 0
-        {
-            return Ok(None);
-        }
-        let Expr::Binary {
-            operator,
-            left,
-            right,
-            return_bool,
-            ..
-        } = &self.expression.arena[node].expression
-        else {
-            return Ok(None);
-        };
-        if !(*return_bool && operator.is_comparison())
-            && !crate::binary_value::changes_metadata(*operator)
-        {
-            return Ok(None);
-        }
-        let child = if matches!(self.expression.arena[*left].expression, Expr::Number { .. }) {
-            *right
-        } else if matches!(
-            self.expression.arena[*right].expression,
-            Expr::Number { .. }
-        ) {
-            *left
-        } else {
-            return Ok(None);
-        };
-        let child =
-            prepared
-                .preprocessing
-                .child(&self.expression, node, child, control, account)?;
-        let Expr::Call {
-            function: Some(function),
-            arguments,
-        } = &self.expression.arena[child].expression
-        else {
-            return Ok(None);
-        };
-        if !matches!(
-            function.name,
-            "rate"
-                | "increase"
-                | "sum_over_time"
-                | "avg_over_time"
-                | "count_over_time"
-                | "min_over_time"
-                | "max_over_time"
-                | "changes"
-                | "resets"
-                | "deriv"
-        ) {
-            return Ok(None);
-        }
-        // Reject ineligible argument shapes before charged preprocessing.
-        if matches!(function.name, "changes" | "resets" | "deriv")
-            && !matches!(
-                self.expression.arena[arguments[0]].expression,
-                Expr::Matrix { .. }
-            )
-        {
-            return Ok(None);
-        }
-        let Some((_, argument)) =
-            crate::evaluator::matrix_argument(&self.expression, prepared, child, control, account)?
-        else {
-            return Ok(None);
-        };
-        let Expr::Matrix { selector, .. } = self.expression.arena[argument].expression else {
-            return Ok(None);
-        };
-        let Expr::Selector(selector) = &self.expression.arena[selector].expression else {
-            unreachable!("typed matrix selector")
-        };
-        let modifiers = &selector.modifiers;
-        if selector.anchored
-            || selector.smoothed
-            || modifiers.original_offset != 0
-            || modifiers.offset != 0
-            || modifiers.original_offset_expression.is_some()
-            || modifiers.timestamp.is_some()
-            || modifiers.start_or_end.is_some()
-            || rosters.ordered(child).is_some()
-        {
-            return Ok(None);
-        }
-        let header = prepared.evaluator_header();
-        let grid = crate::query_scopes::Grid::from(header);
-        for current in [node, child] {
-            if prepared.flags().invariants[current.0]
-                || prepared.flags().boundaries[current.0]
-                || crate::query_scopes::Grid::from(prepared.source_header(current, header)) != grid
-                || crate::query_scopes::Grid::from(prepared.scope_header(current, header)) != grid
-            {
-                return Ok(None);
-            }
-        }
-        if rosters
-            .producer_clock(child)
-            .is_none_or(|clock| clock.grid != grid)
-        {
-            return Ok(None);
-        }
-        if matches!(function.name, "sum_over_time" | "avg_over_time")
-            && rosters
-                .descriptors(child)
-                .first()
-                .is_some_and(|descriptor| descriptor.kinds != 1)
-        {
-            return Ok(None);
-        }
-        for descriptor in rosters.descriptors(child) {
-            control.check()?;
-            account.work(1);
-            if descriptor.kinds != 1
-                || descriptor.heads.multiple()
-                || descriptor.heads.sorted()
-                || !descriptor.sources.is_empty()
-            {
-                return Ok(None);
-            }
-        }
-        control.check()?;
-        Ok(Some(child))
-    }
-
-    fn literal_filter_child(&self, prepared: &Prepared) -> Option<(NodeId, NodeId)> {
-        let request = prepared.header;
-        if request.value_type != ValueType::Vector
-            || request.start_ms != request.end_ms
-            || request.step_ms != 0
-        {
-            return None;
-        }
-        let root = self.expression.root;
-        let Expr::Binary {
-            operator,
-            left,
-            right,
-            return_bool: false,
-            matching: None,
-        } = &self.expression.arena[root].expression
-        else {
-            return None;
-        };
-        if !operator.is_comparison() {
-            return None;
-        }
-        let (child, literal) =
-            if matches!(self.expression.arena[*left].expression, Expr::Number { .. }) {
-                (*right, *left)
-            } else if matches!(
-                self.expression.arena[*right].expression,
-                Expr::Number { .. }
-            ) {
-                (*left, *right)
-            } else {
-                return None;
-            };
-        let Expr::Call {
-            function: Some(function),
-            arguments,
-        } = &self.expression.arena[child].expression
-        else {
-            return None;
-        };
-        if !matches!(function.name, "rate" | "increase") {
-            return None;
-        }
-        let Expr::Matrix { selector, .. } = &self.expression.arena[arguments[0]].expression else {
-            return None;
-        };
-        let Expr::Selector(selector) = &self.expression.arena[*selector].expression else {
-            return None;
-        };
-        let modifiers = &selector.modifiers;
-        if selector.anchored
-            || selector.smoothed
-            || modifiers.original_offset != 0
-            || modifiers.offset != 0
-            || modifiers.original_offset_expression.is_some()
-            || modifiers.timestamp.is_some()
-            || modifiers.start_or_end.is_some()
-        {
-            return None;
-        }
-        let header = prepared.evaluator_header();
-        let grid = crate::query_scopes::Grid::from(header);
-        for current in [root, child] {
-            if prepared.flags().invariants[current.0]
-                || prepared.flags().boundaries[current.0]
-                || crate::query_scopes::Grid::from(prepared.source_header(current, header)) != grid
-                || crate::query_scopes::Grid::from(prepared.scope_header(current, header)) != grid
-            {
-                return None;
-            }
-        }
-        Some((child, literal))
-    }
-
-    fn prepare_rosters<Q: QueryProvider>(
-        &self,
-        catalog: &Catalog<'_, Q>,
-        prepared: &Prepared,
-        data_bounds: TimeBounds,
-        control: &Control,
-        account: &QueryAccounting,
-        failure_annotations: &mut Annotations,
-    ) -> Result<Rosters, EvaluationError> {
-        let _inner_phase = account.phase(crate::statistics::Phase::Inner);
-        #[derive(Clone, Copy)]
-        enum Demand {
-            None,
-            Contributors,
-            FixedRankContributors,
-            SubqueryContributors,
-            GroupedSubquery,
-            ScalarResult,
-        }
-        enum Task<'a> {
-            Visit(NodeId, OutputHeader, bool, Demand),
-            Finish(NodeId, OutputHeader, Demand),
-            LabelFinish(NodeId, OutputHeader, AccountedBox<LabelOperation<'a>>),
-            AggregateParameter(NodeId, OutputHeader),
-        }
-        let mut rosters = Rosters::new(account, self.expression.arena.nodes.len(), control)?;
-        rosters.set_result_node(self.expression.root);
-        let mut computed_selectors = AccountedVec::new(account, MemoryKind::Workspace);
-        for (index, expression_node) in self.expression.arena.nodes.iter().enumerate() {
-            control.check()?;
-            account.work(1);
-            let Expr::Aggregate {
-                operator,
-                expression: Some(child),
-                parameter: None,
-                ..
-            } = &expression_node.expression
-            else {
-                continue;
-            };
-            if !crate::aggregation::ordinary(*operator) {
-                continue;
-            }
-            let mut child = prepared.preprocessing.child(
-                &self.expression,
-                NodeId(index),
-                *child,
-                control,
-                account,
-            )?;
-            loop {
-                control.check()?;
-                account.work(1);
-                if matches!(self.expression.arena[child].expression, Expr::Selector(_)) {
-                    computed_selectors.push(child);
-                    break;
-                }
-                let Some(next) = crate::scheduled_expression::vector_child(
-                    &self.expression,
-                    prepared,
-                    child,
-                    control,
-                    account,
-                )?
-                else {
-                    break;
-                };
-                child = next;
-            }
-        }
-        let mut tasks = AccountedVec::new(account, MemoryKind::Workspace);
-        tasks.push(Task::Visit(
-            self.expression.root,
-            prepared.evaluator_header(),
-            true,
-            Demand::None,
-        ));
-        let literal_filter = self.literal_filter_child(prepared);
-        let mut literal_filter_complete = false;
-        // Only this raw edge can reach the delayed pair proof's charged inspection.
-        let delayed_raw_target = match &self.expression.arena[self.expression.root].expression {
-            Expr::Aggregate {
-                operator,
-                expression: Some(child),
-                parameter: None,
-                ..
-            } if self.options.delayed_name_removal && crate::aggregation::ordinary(*operator) => {
-                Some(*child)
-            }
-            _ => None,
-        };
-        while let Some(task) = tasks.pop() {
-            control.check()?;
-            account.work(1);
-            let (node, mut header) = match &task {
-                Task::Visit(node, header, _, _)
-                | Task::Finish(node, header, _)
-                | Task::AggregateParameter(node, header)
-                | Task::LabelFinish(node, header, _) => (*node, *header),
-            };
-            let expression = &self.expression.arena[node].expression;
-            if matches!(task, Task::AggregateParameter(..)) {
-                let Expr::Aggregate {
-                    parameter: Some(parameter),
-                    operator,
-                    ..
-                } = expression
-                else {
-                    unreachable!("typed aggregate parameter")
-                };
-                let parameter = prepared.preprocessing.child(
-                    &self.expression,
-                    node,
-                    *parameter,
-                    control,
-                    account,
-                )?;
-                let constant = match &self.expression.arena[parameter].expression {
-                    Expr::Number { .. } => true,
-                    Expr::Call {
-                        function: Some(function),
-                        ..
-                    } => prepared.context.scalar(function.name).is_some(),
-                    _ => false,
-                };
-                let mut summary = crate::topk::Parameters::new(constant);
-                let shape = rosters.scalar(parameter).ok_or(EvaluationError::Invalid(
-                    "completed aggregate parameter shape is missing",
-                ))?;
-                let scalar_header = shape.grid.header(header);
-                prepared.range_folds.clear(control, account)?;
-                for step_index in 0..shape.floats {
-                    control.check()?;
-                    account.work(1);
-                    let time_ms = shape
-                        .grid
-                        .start_ms
-                        .wrapping_add(shape.grid.interval_ms.wrapping_mul(step_index));
-                    let mut machine = Machine::new(
-                        catalog,
-                        &self.expression,
-                        parameter,
-                        self.evaluation_options(scalar_header, time_ms, prepared),
-                        control,
-                        account,
-                        EvaluationMetadata {
-                            prepared,
-                            rosters: &rosters,
-                            timestamp_selectors: &self.timestamp_selectors,
-                            data_bounds,
-                            annotations: None,
-                            binary_preparation: None,
-                            histogram_preparation: None,
-                            info_preparation: None,
-                            count_preparation: None,
-                        },
-                    );
-                    machine.set_step_index(step_index);
-                    while let Some(sample) = machine.next()? {
-                        let crate::result::OwnedValue::Float(value) = sample.value else {
-                            unreachable!("typed scalar aggregate parameter")
-                        };
-                        summary.push(value, account);
-                    }
-                    if constant {
-                        break;
-                    }
-                }
-                rosters.prepare_aggregate_parameter(node, *operator, summary, account);
-                continue;
-            }
-            if let Task::Visit(_, _, primary, demand) = task {
-                rosters.set_statistics_role(node, primary);
-                let child_primary = primary && !prepared.flags().boundaries[node.0];
-                let grid = crate::query_scopes::Grid::from(header);
-                let contributor_clock = !prepared.flags().invariants[node.0]
-                    && !prepared.flags().boundaries[node.0]
-                    && crate::query_scopes::Grid::from(prepared.source_header(node, header))
-                        == grid
-                    && crate::query_scopes::Grid::from(prepared.scope_header(node, header)) == grid;
-                let fixed_contributor_clock = matches!(demand, Demand::FixedRankContributors)
-                    && prepared.flags().invariants[node.0]
-                    && !prepared.flags().boundaries[node.0]
-                    && header.start_ms == header.end_ms
-                    && matches!(
-                        expression,
-                        Expr::Aggregate {
-                            operator: TokenKind::SUM,
-                            ..
-                        }
-                    )
-                    && crate::query_scopes::Grid::from(prepared.source_header(node, header))
-                        == grid
-                    && crate::query_scopes::Grid::from(prepared.scope_header(node, header)) == grid;
-                let contributor_demand = matches!(
-                    demand,
-                    Demand::Contributors | Demand::FixedRankContributors | Demand::GroupedSubquery
-                ) && (contributor_clock || fixed_contributor_clock);
-                let scalar_result = matches!(demand, Demand::ScalarResult) && contributor_clock;
-                header = prepared.source_header(node, header);
-                if prepared.activate(header, control, account)?.is_none() {
-                    if self.expression.arena[node].value_type == ValueType::Scalar {
-                        rosters.prepare_scalar(
-                            node,
-                            crate::evaluator_roster::ScalarShape {
-                                rows: 0,
-                                floats: 0,
-                                grid: header.into(),
-                            },
-                            account,
-                        );
-                    }
-                    rosters.output(
-                        node,
-                        AccountedVec::new(account, MemoryKind::Workspace),
-                        control,
-                        account,
-                    )?;
-                    if self.expression.arena[node].value_type != ValueType::Matrix {
-                        rosters.prepare_matrix(
-                            node,
-                            self.matrix_clock(node, header, prepared, &rosters, control, account)?,
-                            prepared.flags().boundaries[node.0],
-                            control,
-                            account,
-                        )?;
-                    }
-                    rosters.annotations(node, AnnotationBuilder::new(account));
-                    continue;
-                }
-                header = prepared.scope_header(node, header);
-                if header.end_ms < header.start_ms {
-                    rosters.output(
-                        node,
-                        AccountedVec::new(account, MemoryKind::Workspace),
-                        control,
-                        account,
-                    )?;
-                    rosters.annotations(node, AnnotationBuilder::new(account));
-                    continue;
-                }
-                if prepared.flags().boundaries[node.0] {
-                    header.end_ms = header.start_ms;
-                }
-                if matches!(expression, Expr::Matrix { .. }) {
-                    if header.start_ms != header.end_ms {
-                        return Err(EvaluationError::Runtime(crate::binary_labels::formatted(
-                            format_args!("cannot do range evaluation of matrix selector"),
-                            control,
-                            account,
-                        )?));
-                    }
-                    let progress = crate::statistics::PrimaryProgress::new(
-                        account,
-                        rosters.published_samples(),
-                        child_primary,
-                    );
-                    let (notes, sample_units) = self.visit_raw_matrix(
-                        (
-                            node,
-                            header,
-                            EvaluationScope {
-                                prepared,
-                                data_bounds,
-                            },
-                            &progress,
-                        ),
-                        catalog,
-                        control,
-                        account,
-                        failure_annotations,
-                        |_, _, _, _| Ok::<_, EvaluationError>(()),
-                    )?;
-                    rosters.finish_statistics(node, sample_units, 0, account);
-                    rosters.annotations(node, notes);
-                    continue;
-                }
-                if let Expr::Subquery {
-                    expression: child, ..
-                } = expression
-                {
-                    let grid = prepared.subquery_scope(node, control, account)?;
-                    tasks.push(Task::Finish(node, header, Demand::None));
-                    tasks.push(Task::Visit(
-                        prepared.preprocessing.child(
-                            &self.expression,
-                            node,
-                            *child,
-                            control,
-                            account,
-                        )?,
-                        grid.header(header),
-                        false,
-                        if matches!(demand, Demand::SubqueryContributors) {
-                            Demand::GroupedSubquery
-                        } else {
-                            Demand::None
-                        },
-                    ));
-                    continue;
-                }
-                if crate::topk::has_step_parameter(expression) {
-                    let Expr::Aggregate {
-                        parameter: Some(parameter),
-                        expression: Some(child),
-                        ..
-                    } = expression
-                    else {
-                        unreachable!("typed numeric aggregate operands")
-                    };
-                    tasks.push(Task::Finish(node, header, Demand::None));
-                    tasks.push(Task::Visit(
-                        prepared.preprocessing.child(
-                            &self.expression,
-                            node,
-                            *child,
-                            control,
-                            account,
-                        )?,
-                        header,
-                        child_primary,
-                        // Fixed ranking owns a distinct collapsed-clock contributor demand.
-                        if prepared.flags().invariants[node.0]
-                            && matches!(
-                                expression,
-                                Expr::Aggregate {
-                                    operator: TokenKind::TOPK,
-                                    ..
-                                }
-                            )
-                            && matches!(
-                                self.expression.arena[*parameter].expression,
-                                Expr::Number { .. }
-                            )
-                        {
-                            Demand::FixedRankContributors
-                        } else {
-                            Demand::Contributors
-                        },
-                    ));
-                    tasks.push(Task::AggregateParameter(node, header));
-                    tasks.push(Task::Visit(
-                        prepared.preprocessing.child(
-                            &self.expression,
-                            node,
-                            *parameter,
-                            control,
-                            account,
-                        )?,
-                        header,
-                        child_primary,
-                        Demand::None,
-                    ));
-                    continue;
-                }
-                if crate::count_values::is_count(expression) {
-                    let plan = crate::count_values::Plan::prepare(
-                        &self.expression,
-                        node,
-                        prepared,
-                        control,
-                        account,
-                    )?;
-                    rosters.prepare_count(node, plan, account);
-                }
-                if label_functions::is_label_call(expression) {
-                    let operation = LabelOperation::prepare(
-                        &self.expression,
-                        node,
-                        prepared,
-                        account,
-                        control,
-                    )?;
-                    tasks.push(Task::LabelFinish(node, header, operation));
-                    let Expr::Call { arguments, .. } = expression else {
-                        unreachable!()
-                    };
-                    let grouped = contributor_demand
-                        && matches!(demand, Demand::GroupedSubquery)
-                        && self
-                            .projected_grouped_interval_child(node, prepared, control, account)?
-                            .is_some();
-                    tasks.push(Task::Visit(
-                        prepared.preprocessing.child(
-                            &self.expression,
-                            node,
-                            arguments[0],
-                            control,
-                            account,
-                        )?,
-                        header,
-                        child_primary,
-                        // Projected rows repeatedly select groups at this consumer's clock.
-                        if grouped {
-                            Demand::GroupedSubquery
-                        } else {
-                            Demand::Contributors
-                        },
-                    ));
-                    continue;
-                }
-                tasks.push(Task::Finish(
-                    node,
-                    header,
-                    if contributor_demand && matches!(demand, Demand::GroupedSubquery) {
-                        Demand::GroupedSubquery
-                    } else if contributor_demand
-                        || scalar_result && crate::aggregation::global_ordinary(expression)
-                    {
-                        Demand::Contributors
-                    } else {
-                        Demand::None
-                    },
-                ));
-                if self
-                    .direct_clock_selector(node, control, account)?
-                    .is_none()
-                {
-                    let consumed = self.consumed_subquery(node, prepared, control, account)?;
-                    let subquery_contributors = if let Some(subquery) = consumed
-                        && let Expr::Subquery {
-                            expression: child, ..
-                        } = self.expression.arena[subquery].expression
-                    {
-                        let child = prepared.preprocessing.child(
-                            &self.expression,
-                            subquery,
-                            child,
-                            control,
-                            account,
-                        )?;
-                        self.grouped_interval_child(child, true, true, prepared, control, account)?
-                            .is_some()
-                            || self
-                                .projected_grouped_interval_child(
-                                    child, prepared, control, account,
-                                )?
-                                .is_some()
-                            || self
-                                .nested_grouped_interval_child(child, prepared, control, account)?
-                                .is_some()
-                            || self
-                                .grouped_ratio_children::<true>(child, prepared, control, account)?
-                                .is_some()
-                            || self
-                                .grouped_histogram_child(child, prepared, control, account)?
-                                .is_some()
-                            || self
-                                .grouped_map_child(child, prepared, control, account)?
-                                .is_some()
-                    } else {
-                        false
-                    };
-                    // Scalar-result provenance stops at its aggregate; it needs no member lists.
-                    let scalar_child = match expression {
-                        Expr::Binary { left, right, .. }
-                            if contributor_clock && header.start_ms < header.end_ms =>
-                        {
-                            match (
-                                self.expression.arena[*left].value_type,
-                                self.expression.arena[*right].value_type,
-                            ) {
-                                (ValueType::Scalar, ValueType::Vector) => Some(*left),
-                                (ValueType::Vector, ValueType::Scalar) => Some(*right),
-                                (ValueType::Scalar, ValueType::Scalar) if scalar_result => {
-                                    crate::scheduled_expression::literal_scalar_child(
-                                        &self.expression,
-                                        prepared,
-                                        node,
-                                        control,
-                                        account,
-                                    )?
-                                    .map(|(child, _)| child)
-                                }
-                                _ => None,
-                            }
-                        }
-                        Expr::Paren(child) if scalar_result => Some(*child),
-                        Expr::Call {
-                            function: Some(function),
-                            arguments,
-                        } if scalar_result && function.name == "scalar" => Some(arguments[0]),
-                        _ => None,
-                    };
-                    let scalar_child = scalar_child
-                        .map(|child| {
-                            prepared.preprocessing.child(
-                                &self.expression,
-                                node,
-                                child,
-                                control,
-                                account,
-                            )
-                        })
-                        .transpose()?;
-                    // Histograms and ordered maps select grouped outputs repeatedly within their own clock.
-                    let contributor_child = if let Expr::Call {
-                        function: Some(function),
-                        arguments,
-                        ..
-                    } = expression
-                        && let Some(function) =
-                            crate::histogram_call::Function::parse(function.name)
-                    {
-                        Some(prepared.preprocessing.child(
-                            &self.expression,
-                            node,
-                            arguments[function.vector_argument()],
-                            control,
-                            account,
-                        )?)
-                    } else if contributor_clock
-                        && header.start_ms != header.end_ms
-                        && matches!(
-                            expression,
-                            Expr::Call { function: Some(function), .. }
-                                if matches!(PointwiseFunction::parse(function.name),
-                                    Some(PointwiseFunction::HistogramSum
-                                        | PointwiseFunction::HistogramCount
-                                        | PointwiseFunction::HistogramAvg
-                                        | PointwiseFunction::HistogramStdVar
-                                        | PointwiseFunction::HistogramStdDev))
-                        )
-                    {
-                        crate::scheduled_expression::vector_child(
-                            &self.expression,
-                            prepared,
-                            node,
-                            control,
-                            account,
-                        )?
-                    } else if contributor_demand
-                        || contributor_clock
-                            && header.start_ms != header.end_ms
-                            && self.expression.arena[node].value_type == ValueType::Vector
-                            && matches!(expression, Expr::Binary { .. } | Expr::Call { .. })
-                    {
-                        if let Expr::Aggregate {
-                            operator,
-                            expression: Some(child),
-                            parameter: None,
-                            ..
-                        } = expression
-                            && crate::aggregation::ordinary(*operator)
-                        {
-                            Some(prepared.preprocessing.child(
-                                &self.expression,
-                                node,
-                                *child,
-                                control,
-                                account,
-                            )?)
-                        } else {
-                            self.binary_replay_map_child(node, prepared, control, account)?
-                        }
-                    } else {
-                        None
-                    };
-                    let contributor_pair = if node == self.expression.root
-                        && contributor_clock
-                        && let Expr::Binary {
-                            operator: TokenKind::LAND,
-                            left,
-                            right,
-                            ..
-                        } = expression
-                        && matches!(
-                            self.expression.arena[*left].expression,
-                            Expr::Aggregate {
-                                operator: TokenKind::SUM,
-                                parameter: None,
-                                ..
-                            }
-                        )
-                        && prepared.flags().invariants[right.0]
-                        && let Expr::Aggregate {
-                            operator: TokenKind::TOPK,
-                            parameter: Some(k),
-                            ..
-                        } = self.expression.arena[*right].expression
-                        && matches!(self.expression.arena[k].expression, Expr::Number { .. })
-                    {
-                        Some([*left, *right])
-                    } else if node == self.expression.root
-                        && contributor_clock
-                        && self
-                            .delayed_root_groups(header, prepared, control, account)?
-                            .is_some()
-                    {
-                        let (left, right, _) = self
-                            .binary_pair_children(node, header)
-                            .expect("checked root pair");
-                        Some([
-                            prepared.preprocessing.child(
-                                &self.expression,
-                                node,
-                                left,
-                                control,
-                                account,
-                            )?,
-                            prepared.preprocessing.child(
-                                &self.expression,
-                                node,
-                                right,
-                                control,
-                                account,
-                            )?,
-                        ])
-                    } else if node != self.expression.root
-                        && contributor_clock
-                        && let Some((left, right, _)) = self.binary_replay_children(node, header)
-                    {
-                        Some([
-                            prepared.preprocessing.child(
-                                &self.expression,
-                                node,
-                                left,
-                                control,
-                                account,
-                            )?,
-                            prepared.preprocessing.child(
-                                &self.expression,
-                                node,
-                                right,
-                                control,
-                                account,
-                            )?,
-                        ])
-                    } else {
-                        None
-                    };
-                    let grouped_pair =
-                        if contributor_demand && matches!(demand, Demand::GroupedSubquery) {
-                            self.grouped_ratio_children::<true>(node, prepared, control, account)?
-                        } else {
-                            None
-                        };
-                    let grouped_histogram =
-                        if contributor_demand && matches!(demand, Demand::GroupedSubquery) {
-                            self.grouped_histogram_child(node, prepared, control, account)?
-                        } else {
-                            None
-                        };
-                    let grouped_map =
-                        if contributor_demand && matches!(demand, Demand::GroupedSubquery) {
-                            self.grouped_map_child(node, prepared, control, account)?
-                        } else {
-                            None
-                        };
-                    let nested_group = contributor_demand
-                        && matches!(demand, Demand::GroupedSubquery)
-                        && self
-                            .nested_grouped_interval_child(node, prepared, control, account)?
-                            .is_some();
-                    for child in children(&self.expression, prepared, node, control, account)?.rev()
-                    {
-                        let child = child?;
-                        let child = prepared.preprocessing.child(
-                            &self.expression,
-                            node,
-                            child,
-                            control,
-                            account,
-                        )?;
-                        tasks.push(Task::Visit(
-                            child,
-                            header,
-                            child_primary && Some(child) != consumed,
-                            if Some(child) == consumed && subquery_contributors {
-                                Demand::SubqueryContributors
-                            } else if (Some(child) == contributor_child
-                                && matches!(demand, Demand::GroupedSubquery)
-                                && (matches!(expression, Expr::Paren(_)) || nested_group))
-                                || grouped_pair.is_some_and(|pair| pair.contains(&child))
-                                || Some(child) == grouped_histogram
-                                || Some(child) == grouped_map
-                            {
-                                Demand::GroupedSubquery
-                            } else if Some(child) == contributor_child
-                                || contributor_pair.is_some_and(|pair| pair.contains(&child))
-                            {
-                                Demand::Contributors
-                            } else if Some(child) == scalar_child {
-                                Demand::ScalarResult
-                            } else {
-                                Demand::None
-                            },
-                        ));
-                    }
-                }
-                continue;
-            }
-            let progress = crate::statistics::PrimaryProgress::new(
-                account,
-                rosters.published_samples(),
-                rosters.publishes_statistics(node) && !prepared.flags().boundaries[node.0],
-            );
-            let source_header = prepared.source_header(node, header);
-            header = prepared.scope_header(node, header);
-            if prepared.flags().boundaries[node.0] && header.end_ms >= header.start_ms {
-                header.end_ms = header.start_ms;
-            }
-            // Source plain modifier errors discard completed local child warnings.
-            if let Some(error) = crate::evaluator::matrix_modifier_error(
-                &self.expression,
-                prepared,
-                node,
-                control,
-                account,
-            )? {
-                return Err(error.evaluation_error(control, account).into());
-            }
-            if self.expression.arena[node].value_type == ValueType::Matrix {
-                let child = match expression {
-                    Expr::Subquery {
-                        expression: child, ..
-                    }
-                    | Expr::Paren(child) => *child,
-                    _ => unreachable!("derived matrix preparation"),
-                };
-                let child = prepared.preprocessing.child(
-                    &self.expression,
-                    node,
-                    child,
-                    control,
-                    account,
-                )?;
-                let notes = rosters
-                    .take_annotations(child)
-                    .unwrap_or_else(|| AnnotationBuilder::new(account));
-                // Consumers borrow the body roster; a matrix passthrough never moves or duplicates it.
-                rosters.annotations(node, notes);
-                self.finish_statistics(
-                    (node, source_header),
-                    prepared,
-                    &mut rosters,
-                    0,
-                    control,
-                    account,
-                )?;
-                continue;
-            }
-            if let Task::LabelFinish(_, _, operation) = task {
-                let Expr::Call { arguments, .. } = expression else {
-                    unreachable!()
-                };
-                let child = prepared.preprocessing.child(
-                    &self.expression,
-                    node,
-                    arguments[0],
-                    control,
-                    account,
-                )?;
-                let annotations = rosters
-                    .take_annotations(child)
-                    .unwrap_or_else(|| AnnotationBuilder::new(account));
-                self.prepare_label_roster(
-                    (node, operation, header),
-                    catalog,
-                    EvaluationScope {
-                        prepared,
-                        data_bounds,
-                    },
-                    control,
-                    account,
-                    &mut rosters,
-                )?;
-                self.finish_statistics(
-                    (node, source_header),
-                    prepared,
-                    &mut rosters,
-                    0,
-                    control,
-                    account,
-                )?;
-                rosters.prepare_matrix(
-                    node,
-                    self.matrix_clock(node, source_header, prepared, &rosters, control, account)?,
-                    prepared.flags().boundaries[node.0],
-                    control,
-                    account,
-                )?;
-                rosters.annotations(node, annotations);
-                rosters.release_output(child);
-                continue;
-            }
-            if let Expr::Aggregate {
-                expression: Some(child),
-                grouping,
-                without,
-                ..
-            } = expression
-                && !crate::count_values::is_count(expression)
-                && !crate::topk::is_selection(expression)
-                && !matches!(
-                    expression,
-                    Expr::Aggregate {
-                        operator: TokenKind::QUANTILE,
-                        ..
-                    }
-                )
-            {
-                let mut replay_selector = self.group_replay_selector(
-                    node,
-                    header,
-                    matches!(
-                        task,
-                        Task::Finish(_, _, Demand::Contributors | Demand::GroupedSubquery)
-                    ),
-                    prepared,
-                    &rosters,
-                    control,
-                    account,
-                )?;
-                let mut interval = false;
-                let subquery_demand = matches!(task, Task::Finish(_, _, Demand::GroupedSubquery));
-                let interval_child = if subquery_demand && replay_selector.is_some() {
-                    match self
-                        .grouped_interval_child(node, true, true, prepared, control, account)?
-                    {
-                        Some(child) => Some(child),
-                        None => self
-                            .nested_grouped_interval_child(node, prepared, control, account)?
-                            .filter(|child| {
-                                rosters
-                                    .group_replay(*child)
-                                    .is_some_and(|plan| plan.supports_interval())
-                            }),
-                    }
-                } else {
-                    None
-                };
-                if let Some(child) = interval_child {
-                    // Delivered kinds cover the child grid; they need not describe all raw history.
-                    let rows = rosters.descriptors(child);
-                    interval = !rows.is_empty();
-                    for row in rows {
-                        control.check()?;
-                        account.work(1);
-                        if row.kinds != 1 || row.heads.multiple() {
-                            interval = false;
-                            break;
-                        }
-                    }
-                }
-                if subquery_demand && !interval {
-                    replay_selector = None;
-                }
-                let group_child = prepared.preprocessing.child(
-                    &self.expression,
-                    node,
-                    *child,
-                    control,
-                    account,
-                )?;
-                let mut computed_float = node != self.expression.root
-                    && !prepared.flags().boundaries[node.0]
-                    && !prepared.flags().invariants[node.0]
-                    && !rosters.descriptors(group_child).is_empty();
-                for descriptor in rosters.descriptors(group_child) {
-                    control.check()?;
-                    account.work(1);
-                    if descriptor.kinds != 1 || descriptor.heads.multiple() {
-                        computed_float = false;
-                        break;
-                    }
-                }
-                if self
-                    .delayed_root_groups(header, prepared, control, account)?
-                    .is_some_and(|groups| groups.contains(&node))
-                    && (!computed_float
-                        || !crate::scheduled_expression::unique_rows(
-                            rosters.descriptors(group_child),
-                            control,
-                            account,
-                        )?)
-                {
-                    replay_selector = None;
-                }
-                rosters.prepare_groups(
-                    node,
-                    group_child,
-                    grouping.as_deref(),
-                    *without,
-                    replay_selector,
-                    account,
-                    control,
-                )?;
-                if interval {
-                    rosters.allow_group_interval(node);
-                }
-                if computed_float {
-                    let options = self.evaluation_options(header, header.start_ms, prepared);
-                    let key = crate::vector_matching::ReplayKey::new(
-                        options,
-                        0,
-                        prepared.lookback_ns(options.lookback_ms),
-                        data_bounds,
-                    );
-                    if let Some(store) = crate::computed_groups::Store::create(
-                        catalog.query(),
-                        rosters.groups(node).expect("prepared groups").len(),
-                        header.into(),
-                        key,
-                        control,
-                        account,
-                    )? {
-                        catalog.add_computed_group(node, store);
-                    }
-                }
-            }
-            if crate::topk::is_selection(expression) {
-                let Expr::Aggregate {
-                    expression: Some(child),
-                    ..
-                } = expression
-                else {
-                    unreachable!()
-                };
-                rosters.prepare_selection(
-                    node,
-                    prepared.preprocessing.child(
-                        &self.expression,
-                        node,
-                        *child,
-                        control,
-                        account,
-                    )?,
-                    &self.expression,
-                    control,
-                    account,
-                )?;
-            }
-            if let Expr::Aggregate {
-                operator: TokenKind::QUANTILE,
-                expression: Some(child),
-                ..
-            } = expression
-            {
-                rosters.prepare_quantile(
-                    node,
-                    prepared.preprocessing.child(
-                        &self.expression,
-                        node,
-                        *child,
-                        control,
-                        account,
-                    )?,
-                    &self.expression,
-                    control,
-                    account,
-                )?;
-            }
-            if crate::vector_sort::is_sort(expression) {
-                let Expr::Call { arguments, .. } = expression else {
-                    unreachable!()
-                };
-                rosters.prepare_sort(
-                    node,
-                    prepared.preprocessing.child(
-                        &self.expression,
-                        node,
-                        arguments[0],
-                        control,
-                        account,
-                    )?,
-                    (&self.expression, prepared),
-                    header.start_ms == header.end_ms,
-                    control,
-                    account,
-                )?;
-            }
-            let histogram_cache =
-                std::cell::RefCell::new(crate::histogram_call::Cache::new(account));
-            let count_cache = crate::count_values::is_count(expression)
-                .then(|| std::cell::RefCell::new(crate::count_values::Cache::new(account)));
-            let count_preparation = count_cache
-                .as_ref()
-                .map(|cache| crate::count_values::Preparation { node, cache });
-            let histogram_preparation = if let Expr::Call {
-                function: Some(function),
-                arguments,
-            } = expression
-                && let Some(function) = crate::histogram_call::Function::parse(function.name)
-            {
-                rosters.prepare_histogram(
-                    node,
-                    prepared.preprocessing.child(
-                        &self.expression,
-                        node,
-                        arguments[function.vector_argument()],
-                        control,
-                        account,
-                    )?,
-                    control,
-                    account,
-                )?;
-                Some(crate::histogram_call::Preparation {
-                    node,
-                    cache: &histogram_cache,
-                })
-            } else {
-                None
-            };
-            let info_cache = std::cell::RefCell::new(crate::info::Cache::new(account));
-            let (info_preparation, info_annotations) = if let Expr::Call {
-                function: Some(function),
-                arguments,
-            } = expression
-                && function.name == "info"
-            {
-                let rows = rosters.projection_input(
-                    prepared.preprocessing.child(
-                        &self.expression,
-                        node,
-                        arguments[0],
-                        control,
-                        account,
-                    )?,
-                    control,
-                    account,
-                )?;
-                let scope = self.evaluation_options(header, header.start_ms, prepared);
-                let (plan, notes) = crate::info::Plan::prepare(
-                    rows,
-                    (node, &self.expression, prepared),
-                    catalog,
-                    (scope, data_bounds, &progress),
-                    control,
-                    account,
-                )?;
-                rosters.prepare_info(node, plan, account);
-                (
-                    Some(crate::info::Preparation {
-                        node,
-                        cache: &info_cache,
-                    }),
-                    Some(notes),
-                )
-            } else {
-                (None, None)
-            };
-            // Keep each delayed edge's proof local to candidate creation and certification.
-            let delayed_pair_proven = self.options.delayed_name_removal
-                && (matches!(task, Task::Finish(_, _, Demand::GroupedSubquery))
-                    && self.delayed_grouped_pair(
-                        node, header, prepared, &rosters, control, account,
-                    )?
-                    || delayed_raw_target == Some(node)
-                        && self.delayed_raw_pair(
-                            node, header, prepared, &rosters, control, account,
-                        )?);
-            let binary_cache = std::cell::RefCell::new(crate::vector_matching::Cache::new(account));
-            let binary_preparation = if let Expr::Binary {
-                left,
-                right,
-                operator,
-                matching: Some(matching),
-                ..
-            } = expression
-                && self.expression.arena[*left].value_type == ValueType::Vector
-                && self.expression.arena[*right].value_type == ValueType::Vector
-            {
-                let mut set_discovery = operator.is_set()
-                    && crate::query_scopes::Grid::from(header).forward_without_wrap()
-                    && !prepared.flags().invariants[node.0]
-                    && !prepared.flags().boundaries[node.0]
-                    && crate::query_scopes::Grid::from(source_header) == header.into();
-                if set_discovery {
-                    for child in [*left, *right] {
-                        let child = prepared.preprocessing.child(
-                            &self.expression,
-                            node,
-                            child,
-                            control,
-                            account,
-                        )?;
-                        if !self.set_discovery_child(
-                            child, header, prepared, &rosters, control, account,
-                        )? {
-                            set_discovery = false;
-                            break;
-                        }
-                    }
-                }
-                rosters.prepare_binary(
-                    node,
-                    [*left, *right],
-                    matching,
-                    set_discovery,
-                    node != self.expression.root
-                        && (delayed_pair_proven
-                            || self.binary_replay_target(header, prepared, control, account)?
-                            == Some(node)
-                            // Ordered children select rows even when their parent consumes All.
-                            || header.start_ms != header.end_ms
-                                && self.binary_replay_children(node, header).is_some_and(
-                                    |(left, right, _)| {
-                                        [node, left, right].into_iter().all(|node| {
-                                            !prepared.flags().invariants[node.0]
-                                                && !prepared.flags().boundaries[node.0]
-                                        })
-                                    },
-                                )),
-                    control,
-                    account,
-                )?;
-                Some(crate::vector_matching::Preparation {
-                    node,
-                    cache: &binary_cache,
-                })
-            } else {
-                None
-            };
-            let generic_matrix = crate::evaluator::generic_matrix_call(
-                &self.expression,
-                prepared,
-                node,
-                control,
-                account,
-            )?
-            .is_some();
-            let generic_boundary = info_preparation.is_some()
-                || header.start_ms != header.end_ms
-                    && self.expression.arena[node].value_type == ValueType::Vector
-                    && (generic_matrix
-                        || crate::count_values::is_count(expression)
-                        || crate::topk::is_selection(expression)
-                        || crate::vector_sort::is_sort(expression)
-                        || matches!(expression, Expr::Binary { .. })
-                        || matches!(expression, Expr::Call { function: Some(function), .. }
-                        if PointwiseFunction::parse(function.name).is_some()
-                            || crate::histogram_call::Function::parse(function.name).is_some()));
-            let mut annotations = AnnotationBuilder::new(account);
-            for child in children(&self.expression, prepared, node, control, account)? {
-                let child = child?;
-                let child = prepared.preprocessing.child(
-                    &self.expression,
-                    node,
-                    child,
-                    control,
-                    account,
-                )?;
-                if let Some(child_annotations) = rosters.take_annotations(child) {
-                    annotations.merge(
-                        child_annotations,
-                        &self.expression.source,
-                        Some(control),
-                        account,
-                    )?;
-                }
-            }
-            if let Some(notes) = info_annotations {
-                annotations.merge(notes, &self.expression.source, Some(control), account)?;
-            }
-            if let Some(child) =
-                self.literal_range_child(node, prepared, &rosters, control, account)?
-                && let Some(descriptors) = rosters.take_output(child)
-            {
-                // Literal Float arithmetic and Boolean comparisons preserve completed instant identities.
-                prepared.range_folds.clear(control, account)?;
-                rosters.output(node, descriptors, control, account)?;
-                self.finish_statistics(
-                    (node, source_header),
-                    prepared,
-                    &mut rosters,
-                    0,
-                    control,
-                    account,
-                )?;
-                rosters.prepare_matrix(
-                    node,
-                    self.matrix_clock(node, source_header, prepared, &rosters, control, account)?,
-                    prepared.flags().boundaries[node.0],
-                    control,
-                    account,
-                )?;
-                rosters.annotations(node, annotations);
-                for child in children(&self.expression, prepared, node, control, account)? {
-                    let child = prepared.preprocessing.child(
-                        &self.expression,
-                        node,
-                        child?,
-                        control,
-                        account,
-                    )?;
-                    rosters.release_output(child);
-                }
-                continue;
-            }
-            if let Expr::Aggregate {
-                parameter: Some(parameter),
-                ..
-            } = expression
-                && let Some(selection) = rosters.selection(node)
-            {
-                let parameter = prepared.preprocessing.child(
-                    &self.expression,
-                    node,
-                    *parameter,
-                    control,
-                    account,
-                )?;
-                selection.add_annotations(
-                    &mut annotations,
-                    self.expression.arena[parameter].span,
-                    &self.expression.source,
-                    control,
-                    account,
-                )?;
-            }
-            if let Expr::Aggregate {
-                parameter: Some(parameter),
-                ..
-            } = expression
-                && let Some(quantile) = rosters.quantile(node)
-            {
-                let parameter = prepared.preprocessing.child(
-                    &self.expression,
-                    node,
-                    *parameter,
-                    control,
-                    account,
-                )?;
-                quantile.parameters.add_quantile_annotations(
-                    &mut annotations,
-                    self.expression.arena[parameter].span,
-                    &self.expression.source,
-                    control,
-                    account,
-                )?;
-            }
-            let mut descriptors = AccountedVec::<Descriptor>::new(account, MemoryKind::Workspace);
-            let clock_selector = self.direct_clock_selector(node, control, account)?;
-            let mut descriptor_index = DescriptorIndex::new(account);
-            let unary_merge =
-                crate::evaluator_order::unary_merge(expression, self.options.delayed_name_removal);
-            if unary_merge {
-                let child = children(&self.expression, prepared, node, control, account)?
-                    .next()
-                    .expect("unary child")?;
-                let mut hashes = AccountedVec::new(account, MemoryKind::Workspace);
-                for descriptor in rosters.descriptors(child) {
-                    let mut labels =
-                        descriptor
-                            .labels
-                            .copy_checked(account, MemoryKind::Workspace, control)?;
-                    drop_reserved(&mut labels, false, account, control)?;
-                    hashes.push(crate::label_hash::full(&labels, control, account)?);
-                }
-                rosters.prepare_merge_guard(node, hashes, control, account)?;
-            }
-            let mut step_kinds = StepKinds::new(
-                unary_merge
-                    || crate::topk::is_selection(expression) && header.start_ms != header.end_ms,
-                account,
-            );
-            let mut scalar_points = 0_i64;
-            // Fixed safe range calls have one logical evaluation, irrespective of output steps.
-            let single_step = header.start_ms == header.end_ms;
-            let absent_range = !generic_matrix
-                && matches!(expression,
-                Expr::Call { function: Some(function), .. } if function.name == "absent_over_time");
-            let range_function = match expression {
-                Expr::Call {
-                    function: Some(function),
-                    ..
-                } => RangeFunction::parse(function.name),
-                _ => None,
-            };
-            let raw_selector = matches!(expression, Expr::Selector(_));
-            let site = if raw_selector {
-                Some(node)
-            } else if range_function.is_some() {
-                crate::evaluator::range_selector(
-                    &self.expression,
-                    prepared,
-                    node,
-                    control,
-                    account,
-                )?
-            } else {
-                self.direct_clock_selector(node, control, account)?
-            };
-            if let Some(site) = site {
-                match catalog.expand(site, control, account) {
-                    Ok(notes) => {
-                        annotations.merge(notes, &self.expression.source, Some(control), account)?
-                    }
-                    Err(failure) => {
-                        annotations.merge(
-                            failure.annotations,
-                            &self.expression.source,
-                            None,
-                            account,
-                        )?;
-                        *failure_annotations = annotations.finish();
-                        return Err(failure.error);
-                    }
-                }
-            }
-            if range_function == Some(RangeFunction::Fold(crate::range_reduce::FoldKind::Count))
-                && let Some(selector_node) = site
-                && !prepared.flags().boundaries[selector_node.0]
-                && !prepared.flags().invariants[selector_node.0]
-            {
-                let Expr::Selector(selector) = &self.expression.arena[selector_node].expression
-                else {
-                    unreachable!("Count selector expression")
-                };
-                let (_, argument) = crate::evaluator::matrix_argument(
-                    &self.expression,
-                    prepared,
-                    node,
-                    control,
-                    account,
-                )?
-                .expect("Count matrix argument");
-                let Expr::Matrix { range, .. } = self.expression.arena[argument].expression else {
-                    unreachable!("Count direct matrix")
-                };
-                if !selector.anchored
-                    && !selector.smoothed
-                    && !selector.skip_histogram_buckets
-                    && header.step_ms > 0
-                    && header.step_ms < prepared.range(argument, range) / 1_000_000
-                {
-                    catalog.count_windows.register(
-                        node,
-                        selector_node,
-                        catalog.len(selector_node),
-                        header.into(),
-                    );
-                }
-            }
-            if (raw_selector || clock_selector.is_some()) && node != self.expression.root {
-                let selector_node = site.expect("instant selector site");
-                let mut computed_input = false;
-                for candidate in &computed_selectors {
-                    control.check()?;
-                    account.work(1);
-                    if *candidate == selector_node {
-                        computed_input = true;
-                        break;
-                    }
-                }
-                let Expr::Selector(selector) = &self.expression.arena[selector_node].expression
-                else {
-                    unreachable!("instant selector expression")
-                };
-                if computed_input
-                    && !selector.smoothed
-                    && !selector.skip_histogram_buckets
-                    && !prepared.flags().boundaries[selector_node.0]
-                    && !prepared.flags().invariants[selector_node.0]
-                {
-                    let options = self.evaluation_options(header, header.start_ms, prepared);
-                    let key = crate::vector_matching::ReplayKey::new(
-                        options,
-                        0,
-                        prepared.lookback_ns(options.lookback_ms),
-                        data_bounds,
-                    );
-                    if let Some(mut store) = crate::computed_groups::Store::create(
-                        catalog.query(),
-                        catalog.len(selector_node),
-                        header.into(),
-                        key,
-                        control,
-                        account,
-                    )? {
-                        store.selector_points();
-                        catalog.add_computed_group(selector_node, store);
-                    }
-                }
-            }
-            if let Some(selector_node) = self.direct_clock_selector(node, control, account)? {
-                let Expr::Selector(selector) = &self.expression.arena[selector_node].expression
-                else {
-                    unreachable!("direct clock selector")
-                };
-                let mut failures = AccountedVec::new(account, MemoryKind::Workspace);
-                let mut hashes = AccountedVec::new(account, MemoryKind::Workspace);
-                let mut has_initial_error = false;
-                for ordinal in 0..catalog.len(selector_node) {
-                    control.check()?;
-                    account.work(1);
-                    let failure = catalog
-                        .with_series(
-                            selector_node,
-                            ordinal,
-                            |series| -> Result<_, EvaluationError> {
-                                let labels = series.label_views_checked(account, control)?;
-                                crate::storage::validate_labels_checked(&labels, account, control)?;
-                                if !matches_checked(
-                                    &labels,
-                                    &selector.matchers,
-                                    Some(account),
-                                    control,
-                                )? {
-                                    return Ok(crate::storage::InitialSample::Empty);
-                                }
-                                let mut projected = crate::result::OwnedLabels::copy_from_checked(
-                                    &labels,
-                                    account,
-                                    MemoryKind::Workspace,
-                                    control,
-                                )?;
-                                if !self.options.delayed_name_removal {
-                                    drop_reserved(&mut projected, false, account, control)?;
-                                }
-                                hashes.push(crate::label_hash::full(&projected, control, account)?);
-                                Ok(crate::storage::initialize(
-                                    series,
-                                    series.native_selector_span().read_bounds(
-                                        data_bounds,
-                                        prepared.lookback_ms(self.options.lookback_ms),
-                                    ),
-                                    control,
-                                    account,
-                                )?)
-                            },
-                        )
-                        .expect("clock series ordinal")?;
-                    has_initial_error |= matches!(failure, crate::storage::InitialSample::Error(_));
-                    failures.push(failure);
-                }
-                rosters.prepare_clock(selector_node, failures);
-                // Latched errors must reach the ordinary first lookup before later series work.
-                if !has_initial_error
-                    && !selector.smoothed
-                    && crate::scheduled_expression::unique(hashes, control, account)?
-                {
-                    rosters.certify_schedule(selector_node, selector_node);
-                }
-            }
-            // The completed direct child owns every fold; a literal cannot add another owner.
-            if !literal_filter_complete
-                || !literal_filter
-                    .is_some_and(|(_, literal)| node == literal || node == self.expression.root)
-            {
-                prepared.range_folds.clear(control, account)?;
-            }
-            let mut base = Machine::new(
-                catalog,
-                &self.expression,
-                node,
-                self.evaluation_options(header, header.start_ms, prepared),
-                control,
-                account,
-                EvaluationMetadata {
-                    prepared,
-                    rosters: &rosters,
-
-                    timestamp_selectors: &self.timestamp_selectors,
-                    data_bounds,
-                    annotations: None,
-                    binary_preparation,
-                    histogram_preparation,
-                    info_preparation,
-                    count_preparation,
-                },
-            );
-            let scheduled = if let Some((child, selector)) = crate::scheduled_expression::candidate(
-                &self.expression,
-                prepared,
-                &rosters,
-                node,
-                control,
-                account,
-            )? {
-                (base.supports_schedule(selector, header.into())
-                    && crate::scheduled_expression::unique_map(
-                        &self.expression,
-                        node,
-                        rosters.descriptors(child),
-                        self.options.delayed_name_removal,
-                        control,
-                        account,
-                    )?)
-                .then_some((child, selector))
-            } else {
-                None
-            };
-            let series_site = site.filter(|_| raw_selector || range_function.is_some());
-            let empty_passthrough = !prepared.flags().boundaries[node.0]
-                && match expression {
-                    Expr::Paren(child)
-                    | Expr::Unary {
-                        expression: child, ..
-                    } => {
-                        let child = prepared.preprocessing.child(
-                            &self.expression,
-                            node,
-                            *child,
-                            control,
-                            account,
-                        )?;
-                        rosters.descriptors(child).is_empty()
-                    }
-                    _ => false,
-                };
-            if raw_selector {
-                let grid = crate::query_scopes::Grid {
-                    start_ms: header.start_ms,
-                    end_ms: header.end_ms,
-                    interval_ms: header.step_ms,
-                };
-                let mut machine = base.replay(
-                    node,
-                    self.evaluation_options(header, header.end_ms, prepared),
-                    None,
-                );
-                machine.enable_primary_statistics(&progress);
-                for ordinal in 0..catalog.len(node) {
-                    control.check()?;
-                    account.work(1);
-                    let mut position = None;
-                    catalog
-                        .with_series(node, ordinal, |series| {
-                            machine.visit_raw_series(
-                                node,
-                                ordinal,
-                                series,
-                                grid,
-                                Some(&mut annotations),
-                                |_, labels, sample| {
-                                    let Some(sample) = sample else {
-                                        return Ok::<_, EvaluationError>(false);
-                                    };
-                                    let kind = sample.value.kind_bit();
-                                    if let Some(position) = position {
-                                        let descriptor: &mut Descriptor =
-                                            &mut descriptors[position];
-                                        descriptor.kinds |= kind;
-                                    } else {
-                                        let labels = crate::result::OwnedLabels::copy_from_checked(
-                                            labels,
-                                            account,
-                                            MemoryKind::Workspace,
-                                            control,
-                                        )?;
-                                        let hash =
-                                            crate::label_hash::full(&labels, control, account)?;
-                                        descriptor_index.insert(
-                                            ordinal,
-                                            descriptors.len(),
-                                            control,
-                                            account,
-                                        )?;
-                                        position = Some(descriptors.len());
-                                        descriptors.push(Descriptor {
-                                            hash,
-                                            ordinal,
-                                            labels,
-                                            drop_name: false,
-                                            first_order: descriptors.len(),
-                                            sources: 0..0,
-                                            kinds: kind,
-                                            heads: HeadSummary::default(),
-                                        });
-                                    }
-                                    Ok(false)
-                                },
-                            )
-                        })
-                        .expect("raw catalog ordinal")?;
-                }
-            } else if let Some((child, _)) = scheduled {
-                let grid = crate::query_scopes::Grid::from(header);
-                let clock = self.direct_clock_selector(node, control, account)?;
-                if clock.is_some() {
-                    base.enable_primary_statistics(&progress);
-                }
-                let count = clock.map_or(rosters.descriptors(child).len(), |selector| {
-                    catalog.len(selector)
-                });
-                let mut discovered = AccountedVec::new(account, MemoryKind::Workspace);
-                for order in 0..count {
-                    control.check()?;
-                    account.work(1);
-                    let ordinal = if clock.is_some() {
-                        order
-                    } else {
-                        rosters.descriptors(child)[order].ordinal
-                    };
-                    let row = base.scheduled_row(node, ordinal, grid, true)?.ok_or(
-                        EvaluationError::Invalid("scheduled preparation source is missing"),
-                    )?;
-                    catalog
-                        .with_series(row.selector, row.physical_ordinal, |series| {
-                            base.visit_scheduled_points(
-                                row,
-                                series,
-                                grid,
-                                Some(&mut annotations),
-                                |_, index, sample| {
-                                    let Some(sample) = sample else {
-                                        return Ok::<_, EvaluationError>(false);
-                                    };
-                                    let hash =
-                                        crate::label_hash::full(&sample.labels, control, account)?;
-                                    let prior = descriptors.len();
-                                    let position = self.record_descriptor(
-                                        node,
-                                        (sample, hash),
-                                        (&mut descriptors, &mut descriptor_index),
-                                        (prepared, &rosters),
-                                        control,
-                                        account,
-                                    )?;
-                                    if descriptors.len() != prior {
-                                        discovered.push((index, order, position));
-                                    }
-                                    Ok(false)
-                                },
-                            )
-                        })
-                        .expect("scheduled preparation ordinal")?;
-                }
-                crate::evaluator_order::sort(&mut discovered, control, account, |left, right| {
-                    (left.0, left.1).cmp(&(right.0, right.1))
-                })?;
-                for (order, (_, _, position)) in discovered.into_iter().enumerate() {
-                    control.check()?;
-                    account.work(1);
-                    descriptors[position].first_order = order;
-                }
-            } else if !empty_passthrough {
-                let mut ordinal = 0;
-                loop {
-                    if series_site.is_some_and(|site| ordinal >= catalog.len(site)) {
-                        break;
-                    }
-                    let initial = if let Some(site) = series_site
-                        && matches!(range_function, Some(RangeFunction::Numeric(kind)) if kind.parameters() > 0)
-                    {
-                        match catalog
-                            .with_series(site, ordinal, |series| {
-                                base.initialize_range_series(site, series)
-                            })
-                            .expect("range initialization ordinal")?
-                        {
-                            Some(initial) => Some(initial),
-                            None => {
-                                ordinal += 1;
-                                continue;
-                            }
-                        }
-                    } else {
-                        None
-                    };
-                    let mut traversal = crate::query_scopes::Traversal::new(
-                        header.into(),
-                        self.helper_shortcut(node, control, account)?,
-                    );
-                    while let Some((time_ms, step_index)) = traversal.current() {
-                        // A per-series Option cannot have duplicate or mixed heads.
-                        if series_site.is_none() {
-                            step_kinds.clear();
-                        }
-                        let mut machine = base.replay(
-                            node,
-                            self.evaluation_options(header, time_ms, prepared),
-                            Some(&mut annotations),
-                        );
-                        machine.enable_primary_statistics(&progress);
-                        machine.set_step_index(step_index);
-                        let parameters = if series_site.is_some()
-                            && let Some(function) = range_function
-                        {
-                            machine.range_parameters(node, function)?
-                        } else {
-                            crate::statistics::FloatParameters::default()
-                        };
-                        let mut series_sample = if let Some(site) = series_site {
-                            catalog
-                                .with_series(site, ordinal, |series| {
-                                    machine.range_series_sample(
-                                        node,
-                                        range_function.expect("range series site"),
-                                        parameters.values,
-                                        ordinal,
-                                        series,
-                                        initial.as_ref(),
-                                    )
-                                })
-                                .expect("catalog ordinal")?
-                        } else {
-                            None
-                        };
-                        loop {
-                            let sample = if series_site.is_some() {
-                                series_sample.take()
-                            } else {
-                                machine.next()?
-                            };
-                            let Some(sample) = sample else {
-                                break;
-                            };
-                            if self.expression.arena[node].value_type == ValueType::Scalar {
-                                scalar_points = scalar_points.wrapping_add(1);
-                            }
-                            if clock_selector.is_some() {
-                                progress.add(1);
-                            }
-                            if absent_range {
-                                continue;
-                            }
-                            if rosters.groups(node).is_some() {
-                                if let crate::result::OwnedValue::Float(value) = &sample.value {
-                                    let options =
-                                        self.evaluation_options(header, time_ms, prepared);
-                                    let key = crate::vector_matching::ReplayKey::new(
-                                        options,
-                                        step_index,
-                                        prepared.lookback_ns(options.lookback_ms),
-                                        data_bounds,
-                                    );
-                                    catalog.with_computed_group(
-                                        node,
-                                        control,
-                                        account,
-                                        |store| {
-                                            store.write(
-                                                key,
-                                                time_ms,
-                                                sample.ordinal,
-                                                Some(crate::computed_groups::Point {
-                                                    bits: value.to_bits(),
-                                                    time_ms: sample.source_time_ms,
-                                                    start_time_ms: sample.source_start_time_ms,
-                                                    drop_name: sample.drop_name,
-                                                }),
-                                                control,
-                                                account,
-                                            )
-                                        },
-                                    )?;
-                                } else {
-                                    catalog.discard_computed_group(node);
-                                }
-                            }
-                            let hash = crate::label_hash::full(&sample.labels, control, account)?;
-                            if series_site.is_none() {
-                                step_kinds.push(hash, sample.ordinal, sample.value.kind_bit());
-                            }
-                            self.record_descriptor(
-                                node,
-                                (sample, hash),
-                                (&mut descriptors, &mut descriptor_index),
-                                (prepared, &rosters),
-                                control,
-                                account,
-                            )?;
-                        }
-                        if series_site.is_none() {
-                            step_kinds.finish(control, account)?;
-                            for descriptor in descriptors.iter_mut() {
-                                control.check()?;
-                                account.work(1);
-                                descriptor.heads.note(
-                                    step_kinds.counts(descriptor, control, account)?,
-                                    time_ms,
-                                );
-                            }
-                        }
-                        traversal.advance();
-                    }
-                    if series_site.is_none() {
-                        break;
-                    }
-                    ordinal += 1;
-                }
-            }
-            drop(base);
-            if binary_preparation.is_some() {
-                rosters.finish_binary_cache(node, binary_cache.into_inner());
-            }
-            if histogram_preparation.is_some() {
-                rosters.finish_histogram_cache(node, histogram_cache.into_inner());
-            }
-            if info_preparation.is_some() {
-                rosters.finish_info_cache(node, info_cache.into_inner());
-            }
-            if let Some(count_cache) = count_cache {
-                rosters.finish_count_cache(node, count_cache.into_inner());
-            }
-            if absent_range {
-                // Validate every series first, then invert the union without a timestamp bitmap.
-                prepared.slice_capacity(
-                    crate::query_scopes::Grid::from(header)
-                        .steps()
-                        .expect("activated absence grid"),
-                    control,
-                    account,
-                )?;
-                let mut time_ms = header.start_ms;
-                prepared.range_folds.clear(control, account)?;
-                loop {
-                    let mut machine = Machine::new(
-                        catalog,
-                        &self.expression,
-                        node,
-                        self.evaluation_options(header, time_ms, prepared),
-                        control,
-                        account,
-                        EvaluationMetadata {
-                            prepared,
-                            rosters: &rosters,
-
-                            timestamp_selectors: &self.timestamp_selectors,
-                            data_bounds,
-                            annotations: Some(&mut annotations),
-                            binary_preparation: None,
-                            histogram_preparation: None,
-                            info_preparation: None,
-                            count_preparation: None,
-                        },
-                    );
-                    while let Some(sample) = machine.next()? {
-                        if descriptors.is_empty() {
-                            descriptors.push(Descriptor {
-                                hash: crate::label_hash::full(&sample.labels, control, account)?,
-                                ordinal: 0,
-                                drop_name: sample.drop_name,
-                                first_order: 0,
-                                sources: 0..0,
-                                labels: sample.labels.into_owned(account, control)?,
-                                kinds: 1,
-                                heads: HeadSummary::default(),
-                            });
-                        }
-                    }
-                    if single_step {
-                        break;
-                    }
-                    let Some(next) = time_ms.checked_add(header.step_ms) else {
-                        break;
-                    };
-                    if next > header.end_ms {
-                        break;
-                    }
-                    time_ms = next;
-                }
-            }
-            if !self.options.delayed_name_removal
-                && matches!(expression,
-                Expr::Call { function: Some(function), .. }
-                if RangeFunction::parse(function.name).is_some())
-            {
-                // Collection is complete; avoid overlapping both lookup tables.
-                drop(descriptor_index);
-                let mut seen = crate::position_index::PositionIndex::new(account);
-                for (position, descriptor) in descriptors.iter().enumerate() {
-                    let hash = crate::label_hash::full(&descriptor.labels, control, account)?;
-                    let duplicate = seen
-                        .find(
-                            hash,
-                            |prior| Ok(descriptors[prior].hash == hash),
-                            control,
-                            account,
-                        )?
-                        .is_some();
-                    control.check()?;
-                    if duplicate {
-                        return Err(EvaluationError::Invalid(
-                            "vector cannot contain metrics with the same labelset",
-                        ));
-                    }
-                    seen.insert_new(
-                        hash,
-                        position,
-                        |prior| Ok(descriptors[prior].hash),
-                        control,
-                        account,
-                    )?;
-                    control.check()?;
-                }
-            }
-            let merged_unary =
-                unary_merge && rosters.has_merged_unary(node, &descriptors, control, account)?;
-            rosters.finish_group_flags(node, &descriptors, control, account)?;
-            let mut literal_filter_float = false;
-            if (crate::topk::is_selection(expression) || crate::vector_sort::is_sort(expression))
-                && single_step
-            {
-                rosters.selection_output(node, descriptors, control, account)?;
-            } else if generic_boundary || merged_unary {
-                if merged_unary {
-                    for descriptor in descriptors.iter_mut() {
-                        control.check()?;
-                        account.work(1);
-                        descriptor.first_order = descriptor.ordinal;
-                    }
-                }
-                if merged_unary {
-                    rosters.merged_output(node, descriptors, control, account)?;
-                } else {
-                    rosters.ordered_output(node, descriptors, control, account)?;
-                }
-            } else if literal_filter.is_some_and(|(child, _)| child == node) {
-                literal_filter_float =
-                    rosters.output_observing_float_kinds(node, descriptors, control, account)?;
-            } else {
-                rosters.output(node, descriptors, control, account)?;
-            }
-            if raw_selector {
-                if let Expr::Selector(selector) = expression
-                    && !selector.smoothed
-                    && crate::scheduled_expression::unique_rows(
-                        rosters.descriptors(node),
-                        control,
-                        account,
-                    )?
-                {
-                    rosters.certify_schedule(node, node);
-                }
-            } else if let Some((_, selector)) = scheduled {
-                rosters.certify_schedule(node, selector);
-            }
-            rosters.finish_count_projection(node, control, account)?;
-            rosters.finish_selection_projection(node, control, account)?;
-            rosters.finish_sort_projection(node, control, account)?;
-            let copies = self.finish_statistics(
-                (node, source_header),
-                prepared,
-                &mut rosters,
-                progress.units(),
-                control,
-                account,
-            )?;
-            if let Some(copies) = copies
-                && scalar_points != 0
-            {
-                scalar_points = copies;
-            }
-            if self.expression.arena[node].value_type == ValueType::Scalar {
-                rosters.prepare_scalar(
-                    node,
-                    crate::evaluator_roster::ScalarShape {
-                        rows: i64::from(scalar_points != 0),
-                        floats: scalar_points,
-                        grid: source_header.into(),
-                    },
-                    account,
-                );
-            }
-            rosters.prepare_matrix(
-                node,
-                self.matrix_clock(node, source_header, prepared, &rosters, control, account)?,
-                prepared.flags().boundaries[node.0],
-                control,
-                account,
-            )?;
-            if node != self.expression.root
-                && matches!(
-                    expression,
-                    Expr::Binary {
-                        matching: Some(_),
-                        ..
-                    }
-                )
-                && (self.binary_replay_target(header, prepared, control, account)? == Some(node)
-                    || rosters
-                        .binary(node)
-                        .is_some_and(|plan| plan.has_pair_candidate()))
-            {
-                self.certify_pair_replay(
-                    node,
-                    header,
-                    header,
-                    true,
-                    delayed_pair_proven,
-                    prepared,
-                    &mut rosters,
-                    control,
-                    account,
-                )?;
-            }
-            if crate::vector_sort::is_sort(expression)
-                || matches!(
-                    expression,
-                    Expr::Aggregate {
-                        operator: tokens::TokenKind::TOPK | tokens::TokenKind::BOTTOMK,
-                        ..
-                    }
-                )
-            {
-                self.certify_ordered_emission(
-                    node,
-                    catalog,
-                    prepared,
-                    &mut rosters,
-                    control,
-                    account,
-                )?;
-            }
-            rosters.annotations(node, annotations);
-            for child in children(&self.expression, prepared, node, control, account)? {
-                let child = child?;
-                let child = prepared.preprocessing.child(
-                    &self.expression,
-                    node,
-                    child,
-                    control,
-                    account,
-                )?;
-                rosters.release_output(child);
-            }
-            // Bindings and canonical output are frozen before an ancestor consumes this child.
-            rosters.certify_histogram_streaming(
-                node,
-                &self.expression,
-                prepared,
-                control,
-                account,
-            )?;
-            // Failed or unfinished children never publish reusable folds, including empty results.
-            if literal_filter.is_some_and(|(child, _)| child == node) {
-                literal_filter_complete = literal_filter_float
-                    && rosters.ordered(node).is_none()
-                    && rosters.producer_clock(node).is_some_and(|clock| {
-                        clock.grid == crate::query_scopes::Grid::from(prepared.evaluator_header())
-                    });
-            }
-            catalog.with_computed_group(node, control, account, |store| {
-                store.publish(control, account)
-            })?;
-            if let Some(selector) = clock_selector {
-                catalog.with_computed_group(selector, control, account, |store| {
-                    store.publish(control, account)
-                })?;
-            }
-        }
-        // Final consumption must validate its own first delivery, even on the same key.
-        rosters.clear_replay_progress(control, account)?;
-        catalog.start_final_groups(control, account)?;
-        Ok(rosters)
-    }
-
-    fn consumed_subquery(
-        &self,
-        node: NodeId,
-        prepared: &Prepared,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<NodeId>, Interrupted> {
-        Ok(
-            crate::evaluator::matrix_argument(&self.expression, prepared, node, control, account)?
-                .map(|(_, argument)| argument)
-                .filter(|argument| {
-                    matches!(
-                        self.expression.arena[*argument].expression,
-                        Expr::Subquery { .. }
-                    )
-                }),
-        )
-    }
-
-    fn statistics_total(
-        &self,
-        node: NodeId,
-        prepared: &Prepared,
-        rosters: &Rosters,
-        mut units: u64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(u64, u64), EvaluationError> {
-        let consumed = self.consumed_subquery(node, prepared, control, account)?;
-        let mut published_children = 0;
-        for child in children(&self.expression, prepared, node, control, account)? {
-            let child =
-                prepared
-                    .preprocessing
-                    .child(&self.expression, node, child?, control, account)?;
-            if Some(child) != consumed {
-                crate::statistics::add_units(&mut units, rosters.sample_units(child), account);
-            }
-            if rosters.publishes_statistics(child) {
-                crate::statistics::add_units(
-                    &mut published_children,
-                    rosters.sample_units(child),
-                    account,
-                );
-            }
-        }
-        Ok((units, published_children))
-    }
-
-    fn finish_statistics(
-        &self,
-        call: (NodeId, OutputHeader),
-        prepared: &Prepared,
-        rosters: &mut Rosters,
-        local_units: u64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Option<i64>, EvaluationError> {
-        let (node, _) = call;
-        let (mut units, children) =
-            self.statistics_total(node, prepared, rosters, local_units, control, account)?;
-        let copies = self.finish_invariant(call, prepared, rosters, units, control, account)?;
-        if let Some(copies) = copies {
-            units = crate::statistics::repeated_units(units, copies, account);
-        }
-        rosters.finish_statistics(node, units, children, account);
-        Ok(copies)
-    }
-
-    fn record_descriptor(
-        &self,
-        node: NodeId,
-        point: (crate::evaluator::EvaluatedSample<'_>, u64),
-        state: (&mut AccountedVec<Descriptor>, &mut DescriptorIndex),
-        metadata: (&Prepared<'_>, &Rosters),
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<usize, EvaluationError> {
-        let (sample, hash) = point;
-        let (descriptors, descriptor_index) = state;
-        let (prepared, rosters) = metadata;
-        let expression = &self.expression.arena[node].expression;
-        let kind = sample.value.kind_bit();
-        if let Some(position) = descriptor_index.find(
-            sample.ordinal,
-            &sample.labels,
-            descriptors,
-            control,
-            account,
-        )? {
-            let descriptor = &mut descriptors[position];
-            descriptor.kinds |= kind;
-            if matches!(expression, Expr::Aggregate { .. }) {
-                descriptor.drop_name = sample.drop_name;
-            }
-            return Ok(position);
-        }
-        let position = descriptors.len();
-        descriptor_index.insert(sample.ordinal, position, control, account)?;
-        let mut heads = HeadSummary::default();
-        if let Expr::Paren(child)
-        | Expr::Unary {
-            expression: child, ..
-        } = expression
-        {
-            let child =
-                prepared
-                    .preprocessing
-                    .child(&self.expression, node, *child, control, account)?;
-            if let Some(shape) = rosters.matrix(child) {
-                heads.inherit_order(shape.sorted(sample.ordinal, control, account)?);
-            }
-        }
-        descriptors.push(Descriptor {
-            hash,
-            ordinal: sample.ordinal,
-            drop_name: sample.drop_name,
-            first_order: position,
-            sources: 0..0,
-            labels: sample.labels.into_owned(account, control)?,
-            kinds: kind,
-            heads,
-        });
-        Ok(position)
-    }
-
-    fn prepare_label_roster<Q: QueryProvider>(
-        &self,
-        call: (NodeId, AccountedBox<LabelOperation<'_>>, OutputHeader),
-        catalog: &Catalog<'_, Q>,
-        scope: EvaluationScope<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-        rosters: &mut Rosters,
-    ) -> Result<(), EvaluationError> {
-        let (node, operation, header) = call;
-        let Expr::Call { arguments, .. } = &self.expression.arena[node].expression else {
-            unreachable!("label call")
-        };
-        let mut descriptors = rosters.projection_input(
-            scope.prepared.preprocessing.child(
-                &self.expression,
-                node,
-                arguments[0],
-                control,
-                account,
-            )?,
-            control,
-            account,
-        )?;
-        for (order, descriptor) in descriptors.iter_mut().enumerate() {
-            control.check()?;
-            account.work(1);
-            descriptor.first_order = order;
-            if operation.apply(&mut descriptor.labels, account, control)? {
-                descriptor.drop_name = false;
-            }
-            descriptor.hash = crate::label_hash::full(&descriptor.labels, control, account)?;
-        }
-        drop(operation);
-        rosters.projection_output(node, descriptors, control, account)?;
-        let child = scope.prepared.preprocessing.child(
-            &self.expression,
-            node,
-            arguments[0],
-            control,
-            account,
-        )?;
-        if let Some(selector) = rosters.scheduled_selector(child)
-            && crate::scheduled_expression::unique_rows(
-                rosters.descriptors(node),
-                control,
-                account,
-            )?
-        {
-            rosters.certify_schedule(node, selector);
-            return Ok(());
-        }
-        if rosters.descriptors(node).is_empty() {
-            return Ok(());
-        }
-
-        scope.prepared.range_folds.clear(control, account)?;
-        let mut kinds = AccountedVec::new(account, MemoryKind::Workspace);
-        for _ in rosters.descriptors(node) {
-            control.check()?;
-            account.work(1);
-            kinds.push(PointCounts::default());
-        }
-        let mut traversal = crate::query_scopes::Traversal::new(
-            header.into(),
-            self.helper_shortcut(node, control, account)?,
-        );
-        while let Some((time_ms, step_index)) = traversal.current() {
-            for kind in kinds.iter_mut() {
-                control.check()?;
-                account.work(1);
-                *kind = PointCounts::default();
-            }
-            let mut machine = Machine::new(
-                catalog,
-                &self.expression,
-                node,
-                self.evaluation_options(header, time_ms, scope.prepared),
-                control,
-                account,
-                EvaluationMetadata {
-                    prepared: scope.prepared,
-                    rosters,
-
-                    timestamp_selectors: &self.timestamp_selectors,
-                    data_bounds: scope.data_bounds,
-                    annotations: None,
-                    binary_preparation: None,
-                    histogram_preparation: None,
-                    info_preparation: None,
-                    count_preparation: None,
-                },
-            );
-            machine.set_step_index(step_index);
-            // Descendant matrices remain authoritative; only this new merge is bypassed.
-            machine.bypass_root_order();
-            let bindings = rosters.projection(node).expect("label projection").bindings;
-            while let Some(sample) = machine.next()? {
-                let position = crate::evaluator_roster::projection_index(
-                    bindings,
-                    sample.ordinal,
-                    control,
-                    account,
-                )?
-                .ok_or(EvaluationError::Invalid(
-                    "label projection source is missing",
-                ))?;
-                let bit = sample.value.kind_bit();
-                kinds[position].push(bit);
-                if kinds[position].repeated(bit)
-                    && rosters.checks_merge(
-                        node,
-                        rosters.descriptors(node)[position].hash,
-                        control,
-                        account,
-                    )?
-                {
-                    return Err(EvaluationError::Invalid(
-                        "vector cannot contain metrics with the same labelset",
-                    ));
-                }
-            }
-            drop(machine);
-            rosters.projection_collisions(node, &kinds, time_ms, control, account)?;
-            traversal.advance();
-        }
-        Ok(())
-    }
-
-    fn evaluate_matrix<Q: QueryProvider, S: OutputSink>(
-        &self,
-        catalog: &Catalog<'_, Q>,
-        scope: EvaluationScope<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-        sink: &mut S,
-        annotations: &mut Annotations,
-    ) -> Result<(), ExecutionError> {
-        let root = self
-            .expression
-            .arena
-            .unparenthesized(self.expression.root, control, account)?;
-        if matches!(
-            self.expression.arena[root].expression,
-            Expr::Subquery { .. }
-        ) {
-            return self.evaluate_derived_matrix(
-                (root, scope),
-                catalog,
-                control,
-                account,
-                sink,
-                annotations,
-            );
-        }
-        let progress = crate::statistics::PrimaryProgress::new(account, 0, true);
-        let (notes, sample_units) = self.visit_raw_matrix(
-            (root, scope.prepared.header, scope, &progress),
-            catalog,
-            control,
-            account,
-            annotations,
-            |series_id, labels, time_ms, value| -> Result<(), ExecutionError> {
-                let value = crate::result::OwnedValue::from_sample_checked(
-                    value,
-                    control,
-                    account,
-                    MemoryKind::Workspace,
-                )?;
-                let value = crate::statistics::ValueParts::new(value, account);
-                let point = SampleRef {
-                    time_ms,
-                    start_time_ms: 0,
-                    value: value.as_ref(),
-                };
-                sink.chunk_checked(
-                    OutputChunk::Series {
-                        series_id,
-                        labels,
-                        points: &[point],
-                    },
-                    control,
-                    account,
-                )
-                .map_err(|error| ExecutionError::output(error, account))?;
-                account.output(1);
-                Ok(())
-            },
-        )?;
-        account.queryable_samples(sample_units);
-        *annotations = notes.finish();
-        Ok(())
-    }
-
-    fn visit_raw_matrix<Q: QueryProvider, E>(
-        &self,
-        input: (
-            NodeId,
-            OutputHeader,
-            EvaluationScope<'_>,
-            &crate::statistics::PrimaryProgress<'_>,
-        ),
-        catalog: &Catalog<'_, Q>,
-        control: &Control,
-        account: &QueryAccounting,
-        failure_annotations: &mut Annotations,
-        mut visit: impl for<'a> FnMut(
-            usize,
-            crate::storage::LabelsRef<'a>,
-            i64,
-            crate::value::SampleValueRef<'a>,
-        ) -> Result<(), E>,
-    ) -> Result<(AnnotationBuilder, u64), E>
-    where
-        E: From<EvaluationError> + From<StorageError> + From<Interrupted>,
-    {
-        let _inner_phase = account.phase(crate::statistics::Phase::Inner);
-        let mut sample_units = 0;
-        let (root, header, scope, statistics) = input;
-        let EvaluationScope {
-            prepared,
-            data_bounds,
-        } = scope;
-        let Expr::Matrix {
-            selector: selector_node,
-            range,
-            ..
-        } = self.expression.arena[root].expression
-        else {
-            return Err(EvaluationError::Unsupported("top-level subquery output").into());
-        };
-        let range = prepared.range(root, range);
-        let Expr::Selector(selector) = &self.expression.arena[selector_node].expression else {
-            unreachable!("typed selector")
-        };
-        let offset = prepared.adjusted_offset(selector_node, &selector.modifiers, header.start_ms);
-        let end_ms = header.start_ms.wrapping_sub(offset / 1_000_000);
-        let start_ms = end_ms.wrapping_sub(range / 1_000_000);
-        let extended = selector.anchored || selector.smoothed;
-        let smoothed = selector.smoothed && !selector.anchored;
-        let lookback = if extended {
-            prepared.lookback_ns(self.options.lookback_ms) / 1_000_000
-        } else {
-            0
-        };
-        let physical_end = end_ms.wrapping_add(if smoothed { lookback } else { 0 });
-        let physical_range =
-            (range / 1_000_000).wrapping_add(lookback.wrapping_mul(if smoothed { 2 } else { 1 }));
-        let physical_start = physical_end.wrapping_sub(physical_range);
-        let bounds = TimeBounds {
-            start_ms: physical_start.wrapping_add(1).max(data_bounds.start_ms),
-            end_ms: physical_end.min(data_bounds.end_ms),
-        };
-        let bounds = (bounds.start_ms <= bounds.end_ms).then_some(bounds);
-        let matrix = MatrixWindow {
-            first_end_ms: physical_end,
-            end_ms: physical_end,
-            range_ms: physical_range,
-            buffer_ms: None,
-            step_ms: 0,
-            data_bounds,
-            statistics: selector.skip_histogram_buckets,
-            reduce_delta: false,
-            resume: None,
-        };
-        let notes = match catalog.expand(selector_node, control, account) {
-            Ok(notes) => notes,
-            Err(failure) => {
-                *failure_annotations = failure.annotations.finish();
-                return Err(failure.error.into());
-            }
-        };
-        for series_id in 0..catalog.len(selector_node) {
-            catalog
-                .with_series(
-                    selector_node,
-                    series_id,
-                    |series| -> Result<(), E> {
-                        control.check()?;
-                        let labels = series.label_views_checked(account, control)?;
-                        if !matches_checked(&labels, &selector.matchers, Some(account), control)? {
-                            return Ok(());
-                        }
-                        if extended {
-                            let extension = crate::range_extended::matrix(
-                                series,
-                                crate::range_float::RateInput {
-                                    window: crate::range_float::RateWindow {
-                                        start_ms: physical_start,
-                                        end_ms: physical_end,
-                                        range_ns: range,
-                                        start_timestamps: false,
-                                    },
-                                    range_start_ms: start_ms,
-                                    range_end_ms: end_ms,
-                                    data_bounds: Some(data_bounds),
-                                },
-                                matrix,
-                                smoothed,
-                                control,
-                                account,
-                            )?;
-                            extension.output.checked(smoothed, prepared, control, account)?;
-                            prepared.sample_statistics_time(root, header.start_ms, control, account)?;
-                            crate::statistics::add_units(&mut sample_units, extension.sample_units(), account);
-                            statistics.add(extension.sample_units());
-                            extension.visit(|time_ms, value| {
-                                visit(series_id, &labels, time_ms, crate::value::SampleValueRef::Float(value))
-                            })?;
-                        } else {
-                            let mut statistics_checked = false;
-                            let progress = scan_matrix(
-                                series,
-                                bounds,
-                                Some(matrix),
-                                control,
-                                account,
-                                |sample| -> Result<(), E> {
-                                    if !statistics_checked {
-                                        prepared.sample_statistics_time(
-                                            root, header.start_ms, control, account,
-                                        )?;
-                                        statistics_checked = true;
-                                    }
-                                    visit(series_id, &labels, sample.time_ms, sample.value)
-                                },
-                            )?;
-                            crate::statistics::add_units(&mut sample_units, progress.map_or(0, |progress| progress.sample_units), account);
-                            statistics.add(progress.map_or(0, |progress| progress.sample_units));
-                            if !statistics_checked {
-                                prepared.sample_statistics_time(
-                                    root, header.start_ms, control, account,
-                                )?;
-                            }
-                        }
-                        Ok(())
-                    },
-                )
-                .expect("catalog ordinal")?;
-        }
-        Ok((notes, sample_units))
-    }
-
-    fn evaluate_derived_matrix<Q: QueryProvider, S: OutputSink>(
-        &self,
-        call: (NodeId, EvaluationScope<'_>),
-        catalog: &Catalog<'_, Q>,
-        control: &Control,
-        account: &QueryAccounting,
-        sink: &mut S,
-        annotations: &mut Annotations,
-    ) -> Result<(), ExecutionError> {
-        let (node, scope) = call;
-        let prepared = scope.prepared;
-        let Expr::Subquery {
-            expression: body, ..
-        } = self.expression.arena[node].expression
-        else {
-            unreachable!("typed derived matrix")
-        };
-        let body = prepared
-            .preprocessing
-            .child(&self.expression, node, body, control, account)?;
-        let mut rosters = self.prepare_rosters(
-            catalog,
-            prepared,
-            scope.data_bounds,
-            control,
-            account,
-            annotations,
-        )?;
-        *annotations = rosters
-            .take_annotations(self.expression.root)
-            .expect("completed derived matrix diagnostics")
-            .finish();
-        let clock = rosters
-            .producer_clock(body)
-            .expect("completed derived body clock");
-        let grid = clock.grid;
-        let rows = rosters.descriptors(body);
-        struct Cohort {
-            hash: u64,
-            representative: usize,
-            members: usize,
-            kinds: u8,
-        }
-        let mut cohorts = AccountedVec::<Cohort>::new(account, MemoryKind::Workspace);
-        for (position, row) in rows.iter().enumerate() {
-            control.check()?;
-            account.work(1);
-            let hash = if self.options.delayed_name_removal && row.drop_name {
-                let mut labels =
-                    row.labels
-                        .copy_checked(account, MemoryKind::Workspace, control)?;
-                drop_reserved(&mut labels, false, account, control)?;
-                crate::label_hash::full(&labels, control, account)?
-            } else {
-                row.hash
-            };
-            let mut representative = position;
-            if self.options.delayed_name_removal {
-                for (index, prior) in cohorts.iter().enumerate() {
-                    control.check()?;
-                    account.work(1);
-                    if prior.hash == hash {
-                        representative = prior.representative;
-                        assert!(representative <= index);
-                        break;
-                    }
-                }
-            }
-            if representative != position {
-                cohorts[representative].members += 1;
-                cohorts[representative].kinds |= row.kinds;
-            }
-            cohorts.push(Cohort {
-                hash,
-                representative,
-                members: usize::from(representative == position),
-                kinds: row.kinds,
-            });
-        }
-        for (position, cohort) in cohorts.iter().enumerate() {
-            control.check()?;
-            account.work(1);
-            if cohort.representative != position {
-                continue;
-            }
-            prepared.range_folds.clear(control, account)?;
-            let row = &rows[position];
-            let mut labels = row
-                .labels
-                .copy_checked(account, MemoryKind::Workspace, control)?;
-            if self.options.delayed_name_removal && row.drop_name {
-                drop_reserved(&mut labels, false, account, control)?;
-            }
-            let labels = labels.views_checked(account, control)?;
-            let raw = crate::evaluator::raw_selector_shortcut(&self.expression, prepared, body);
-            if cohort.members == 1
-                && grid.forward_without_wrap()
-                && (raw || rosters.scheduled_selector(body).is_some())
-            {
-                let machine = Machine::new(
-                    catalog,
-                    &self.expression,
-                    body,
-                    self.evaluation_options(grid.header(prepared.header), grid.end_ms, prepared),
-                    control,
-                    account,
-                    EvaluationMetadata {
-                        prepared,
-                        rosters: &rosters,
-                        timestamp_selectors: &self.timestamp_selectors,
-                        data_bounds: scope.data_bounds,
-                        annotations: None,
-                        binary_preparation: None,
-                        histogram_preparation: None,
-                        info_preparation: None,
-                        count_preparation: None,
-                    },
-                );
-                let scheduled = if raw {
-                    None
-                } else {
-                    machine.scheduled_row(body, row.ordinal, grid, false)?
-                };
-                if raw || scheduled.is_some() {
-                    let mut emit = |time, sample: Option<SampleRef<'_>>| {
-                        if let Some(sample) = sample {
-                            sink.chunk_checked(
-                                OutputChunk::Series {
-                                    series_id: position,
-                                    labels: &labels,
-                                    points: &[SampleRef {
-                                        time_ms: time,
-                                        start_time_ms: 0,
-                                        value: sample.value,
-                                    }],
-                                },
-                                control,
-                                account,
-                            )
-                            .map_err(|error| ExecutionError::output(error, account))?;
-                            account.output(1);
-                        }
-                        Ok::<_, ExecutionError>(false)
-                    };
-                    if let Some(row) = scheduled {
-                        catalog
-                            .with_series(row.selector, row.physical_ordinal, |series| {
-                                machine.visit_scheduled_row(row, series, grid, None, &mut emit)
-                            })
-                            .expect("computed standalone subquery ordinal")?;
-                    } else {
-                        catalog
-                            .with_series(body, row.ordinal, |series| {
-                                machine.visit_raw_series(
-                                    body,
-                                    row.ordinal,
-                                    series,
-                                    grid,
-                                    None,
-                                    |time, _, sample| emit(time, sample),
-                                )
-                            })
-                            .expect("plain standalone subquery ordinal")?;
-                    }
-                    continue;
-                }
-            }
-            let options =
-                self.evaluation_options(grid.header(prepared.header), grid.start_ms, prepared);
-            let mut iterator = (!grid.forward_without_wrap()).then(|| {
-                crate::matrix_heads::SeriesIterator::new(
-                    clock,
-                    crate::matrix_heads::Row {
-                        ordinal: position,
-                        kinds: cohort.kinds,
-                        sorted: cohort.members > 1 || row.heads.sorted(),
-                    },
-                    options,
-                )
-            });
-            let mut traversal = crate::query_scopes::Traversal::new(grid, clock.shortcut);
-            let mut emit = |time_ms, sample: &crate::evaluator::EvaluatedSample<'_>| {
-                sink.chunk_checked(
-                    OutputChunk::Series {
-                        series_id: position,
-                        labels: &labels,
-                        points: &[SampleRef {
-                            time_ms,
-                            start_time_ms: 0,
-                            value: sample.value.as_ref(),
-                        }],
-                    },
-                    control,
-                    account,
-                )
-                .map_err(|error| ExecutionError::output(error, account))?;
-                account.output(1);
-                Ok::<_, ExecutionError>(())
-            };
-            loop {
-                control.check()?;
-                account.work(1);
-                let action = if let Some(iterator) = &mut iterator {
-                    iterator.advance(control, account)?
-                } else if let Some((time_ms, step_index)) = traversal.current() {
-                    crate::matrix_heads::Action::Child {
-                        ordinal: position,
-                        options: EvaluationOptions { time_ms, ..options },
-                        step_index,
-                    }
-                } else {
-                    crate::matrix_heads::Action::Done
-                };
-                match action {
-                    crate::matrix_heads::Action::Child {
-                        options,
-                        step_index,
-                        ..
-                    } => {
-                        let mut counts = crate::evaluator_roster::PointCounts::default();
-                        'members: for (member, source) in cohorts.iter().enumerate() {
-                            control.check()?;
-                            account.work(1);
-                            if source.representative != position {
-                                continue;
-                            }
-                            let mut machine = Machine::new(
-                                catalog,
-                                &self.expression,
-                                body,
-                                options,
-                                control,
-                                account,
-                                EvaluationMetadata {
-                                    prepared,
-                                    rosters: &rosters,
-                                    timestamp_selectors: &self.timestamp_selectors,
-                                    data_bounds: scope.data_bounds,
-                                    annotations: None,
-                                    binary_preparation: None,
-                                    histogram_preparation: None,
-                                    info_preparation: None,
-                                    count_preparation: None,
-                                },
-                            );
-                            machine.set_step_index(step_index);
-                            machine.restrict_one(rows[member].ordinal);
-                            while let Some(sample) = machine.next()? {
-                                let kind = sample.value.kind_bit();
-                                counts.push(kind);
-                                if cohort.members > 1 && counts.repeated(kind) {
-                                    return Err(EvaluationError::Invalid(
-                                        "vector cannot contain metrics with the same labelset",
-                                    )
-                                    .into());
-                                }
-                                if let Some(iterator) = &mut iterator {
-                                    // Both discovery and acquisition traverse this stable cohort order.
-                                    if iterator.receive(sample) {
-                                        break 'members;
-                                    }
-                                } else {
-                                    emit(options.time_ms, &sample)?;
-                                }
-                            }
-                        }
-                        if iterator.is_none() {
-                            traversal.advance();
-                        }
-                    }
-                    crate::matrix_heads::Action::Sample(sample) => {
-                        emit(sample.source_time_ms, &sample)?;
-                    }
-                    crate::matrix_heads::Action::Done => break,
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-fn children<'a>(
-    expression: &'a ParsedExpression,
-    prepared: &Prepared,
-    node: NodeId,
-    control: &'a Control,
-    account: &'a QueryAccounting,
-) -> Result<impl DoubleEndedIterator<Item = Result<NodeId, Interrupted>> + 'a, Interrupted> {
-    let value = &expression.arena[node].expression;
-    let mut matrix_position = None;
-    let (fixed, slice): ([Option<NodeId>; 2], &[NodeId]) = match value {
-        Expr::Paren(child)
-        | Expr::Unary {
-            expression: child, ..
-        }
-        | Expr::Subquery {
-            expression: child, ..
-        } => ([Some(*child), None], &[]),
-        Expr::Binary { left, right, .. } => ([Some(*left), Some(*right)], &[]),
-        Expr::Aggregate {
-            operator: TokenKind::COUNT_VALUES,
-            expression,
-            ..
-        } => ([*expression, None], &[]),
-        Expr::Aggregate {
-            parameter,
-            expression,
-            ..
-        } => ([*parameter, *expression], &[]),
-        Expr::Call {
-            function: Some(function),
-            arguments,
-        } if function.arguments.contains(&ValueType::Matrix) => {
-            let (position, argument) =
-                crate::evaluator::matrix_argument(expression, prepared, node, control, account)?
-                    .expect("typed matrix function");
-            if crate::evaluator::generic_matrix_call(expression, prepared, node, control, account)?
-                .is_some()
-            {
-                ([None, None], arguments.as_ref())
-            } else {
-                matrix_position = Some(position);
-                let child = matches!(expression.arena[argument].expression, Expr::Subquery { .. })
-                    .then_some(arguments[position]);
-                // The complete subquery child precedes every scalar parameter.
-                ([child, None], arguments.as_ref())
-            }
-        }
-        Expr::Call {
-            function,
-            arguments,
-        } if label_functions::is_label_call(value)
-            || function.is_some_and(|function| function.name == "info") =>
-        {
-            ([None, None], &arguments[..1])
-        }
-        Expr::Call { arguments, .. } => ([None, None], arguments),
-        _ => ([None, None], &[]),
-    };
-    Ok(fixed
-        .into_iter()
-        .flatten()
-        .map(move |child| {
-            control.check()?;
-            account.work(1);
-            Ok(child)
-        })
-        .chain(
-            slice
-                .iter()
-                .enumerate()
-                .map(move |(position, child)| {
-                    control.check()?;
-                    account.work(1);
-                    Ok((Some(position) != matrix_position
-                        && expression.arena[*child].value_type != ValueType::String)
-                        .then_some(*child))
-                })
-                .filter_map(Result::transpose),
-        ))
-}
-
-struct OutputIdentities {
-    hashes: AccountedVec<u64>,
-    lookup: Option<crate::position_index::PositionIndex>,
-}
-
-impl OutputIdentities {
-    fn new(account: &QueryAccounting) -> Self {
-        Self {
-            hashes: AccountedVec::new(account, MemoryKind::Workspace),
-            lookup: None,
-        }
-    }
-
-    fn intern(
-        &mut self,
-        hash: u64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<usize, Interrupted> {
-        let found = if let Some(lookup) = &self.lookup {
-            lookup.find(
-                hash,
-                |prior| Ok(self.hashes[prior] == hash),
-                control,
-                account,
-            )?
-        } else {
-            let mut found = None;
-            for (position, &prior) in self.hashes.iter().enumerate() {
-                control.check()?;
-                account.work(1);
-                if prior == hash {
-                    found = Some(position);
-                    break;
-                }
-            }
-            found
-        };
-        if let Some(position) = found {
-            return Ok(position);
-        }
-        // First-emitted positions are IDs; only the full hash defines equality.
-        let position = self.hashes.len();
-        self.hashes.reserve_copy_with(1, |count| {
-            control.check()?;
-            account.work(count as u64);
-            Ok::<_, Interrupted>(())
-        })?;
-        if position >= 2 {
-            let mut replacement =
-                (position == 2).then(|| crate::position_index::PositionIndex::new(account));
-            let lookup = if let Some(lookup) = &mut replacement {
-                lookup
-            } else {
-                self.lookup.as_mut().expect("indexed output identities")
-            };
-            // Publish the first index only when all existing IDs and the candidate fit.
-            if position == 2 {
-                for prior in 0..position {
-                    lookup.insert_new(
-                        self.hashes[prior],
-                        prior,
-                        |prior| Ok(self.hashes[prior]),
-                        control,
-                        account,
-                    )?;
-                }
-            }
-            lookup.insert_new(
-                hash,
-                position,
-                |prior| Ok(self.hashes[prior]),
-                control,
-                account,
-            )?;
-            if let Some(lookup) = replacement {
-                self.lookup = Some(lookup);
-            }
-        }
-        self.hashes.push(hash);
-        Ok(position)
     }
 }
 
@@ -5978,140 +950,6 @@ mod tests {
                         drop(query);
                         engine.accounting.snapshot().assert_memory_released();
                     }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn literal_rate_final_arithmetic_interrupts_after_fresh_child_reads() {
-        for page in [1, 17, 1024] {
-            for delayed in [false, true] {
-                for expression in [
-                    "increase(counter_total[4s]) ^ 123",
-                    "123 % rate(counter_total[4s])",
-                    "sum_over_time(counter_total[4s]) ^ 123",
-                    "123 % avg_over_time(counter_total[4s])",
-                    "123 % count_over_time(counter_total[4s])",
-                    "123 % min_over_time(counter_total[4s])",
-                    "123 % max_over_time(counter_total[4s])",
-                    "123 % changes(counter_total[4s])",
-                    "123 % resets(counter_total[4s])",
-                    "123 % deriv(counter_total[4s])",
-                ] {
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let compiled = engine
-                        .compile(expression.as_bytes(), options(delayed), &control)
-                        .unwrap();
-                    let mut provider = FixtureProvider::new(4, page, 1);
-                    if expression.contains("resets(") {
-                        provider.series[0].source.sample = descending_literal_sample;
-                    }
-                    let account = compiled.execution_accounting();
-                    {
-                        let header = compiled
-                            .header(QueryRequest::Instant { time_ms: 4000 })
-                            .unwrap();
-                        let prepared = Prepared::new(
-                            &compiled.expression,
-                            &compiled.preprocessing,
-                            header,
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let header = prepared.evaluator_header();
-                        prepared.activate(header, &control, &account).unwrap();
-                        let options = compiled.evaluation_options(header, 4000, &prepared);
-                        let bounds = crate::query_bounds::find(
-                            &compiled.expression,
-                            options,
-                            &prepared,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let scope = provider.open(bounds, &control).unwrap();
-                        let catalog = Catalog::new(
-                            &scope,
-                            &compiled.expression,
-                            &prepared,
-                            options,
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let rosters = compiled
-                            .prepare_rosters(
-                                &catalog,
-                                &prepared,
-                                bounds,
-                                &control,
-                                &account,
-                                &mut Annotations::default(),
-                            )
-                            .unwrap();
-                        let root = compiled.expression.root;
-                        assert_eq!(rosters.descriptors(root).len(), 1);
-                        let Expr::Binary { left, right, .. } =
-                            compiled.expression.arena[root].expression
-                        else {
-                            unreachable!()
-                        };
-                        let child = if matches!(
-                            compiled.expression.arena[left].expression,
-                            Expr::Number { .. }
-                        ) {
-                            right
-                        } else {
-                            left
-                        };
-                        let counters = &provider.series[0].source.counters;
-                        let before = counters.opened.load(Ordering::Relaxed);
-                        prepared.range_folds.clear(&control, &account).unwrap();
-                        let metadata = || EvaluationMetadata {
-                            prepared: &prepared,
-                            rosters: &rosters,
-                            timestamp_selectors: &compiled.timestamp_selectors,
-                            data_bounds: bounds,
-                            annotations: None,
-                            binary_preparation: None,
-                            histogram_preparation: None,
-                            info_preparation: None,
-                            count_preparation: None,
-                        };
-                        let mut child_machine = Machine::new(
-                            &catalog,
-                            &compiled.expression,
-                            child,
-                            options,
-                            &control,
-                            &account,
-                            metadata(),
-                        );
-                        let sample = child_machine.next().unwrap().unwrap();
-                        assert!(child_machine.next().unwrap().is_none());
-                        drop(child_machine);
-                        assert!(counters.opened.load(Ordering::Relaxed) > before);
-                        let cancelled = Control::default();
-                        let mut parent = Machine::new(
-                            &catalog,
-                            &compiled.expression,
-                            root,
-                            options,
-                            &cancelled,
-                            &account,
-                            metadata(),
-                        );
-                        parent.assert_literal_kernel_interruption(sample);
-                    }
-                    provider.assert_closed();
-                    account.snapshot().assert_memory_released();
-                    drop((account, compiled));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -6662,361 +1500,6 @@ mod tests {
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn literal_rate_preparation_moves_metadata_and_checks_cancellation() {
-        fn preparation_acquisitions(
-            function: &str,
-            native: bool,
-            parenthesized: bool,
-        ) -> Vec<usize> {
-            let engine = Engine::default();
-            let control = Control::default();
-            let expression = if parenthesized {
-                format!("{function}((counter_total[4s])) + 2")
-            } else {
-                format!("{function}(counter_total[4s])")
-            };
-            let compiled = engine
-                .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                .unwrap();
-            let mut provider = FixtureProvider::new(4, 1, 4);
-            for series in &mut provider.series {
-                series.source.counters = Default::default();
-                if native {
-                    series.source.sample = native_range_sample;
-                }
-            }
-            let account = compiled.execution_accounting();
-            let acquisitions;
-            {
-                let header = compiled
-                    .header(QueryRequest::Instant { time_ms: 4000 })
-                    .unwrap();
-                let prepared = Prepared::new(
-                    &compiled.expression,
-                    &compiled.preprocessing,
-                    header,
-                    compiled.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                prepared
-                    .activate(prepared.evaluator_header(), &control, &account)
-                    .unwrap();
-                let options =
-                    compiled.evaluation_options(prepared.evaluator_header(), 4000, &prepared);
-                let bounds = crate::query_bounds::find(
-                    &compiled.expression,
-                    options,
-                    &prepared,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let query = provider.open(bounds, &control).unwrap();
-                let catalog = Catalog::new(
-                    &query,
-                    &compiled.expression,
-                    &prepared,
-                    options,
-                    compiled.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let rosters = compiled
-                    .prepare_rosters(
-                        &catalog,
-                        &prepared,
-                        bounds,
-                        &control,
-                        &account,
-                        &mut Annotations::default(),
-                    )
-                    .unwrap();
-                if parenthesized {
-                    let before = account.snapshot().work;
-                    assert_eq!(
-                        compiled
-                            .literal_range_child(
-                                compiled.expression.root,
-                                &prepared,
-                                &rosters,
-                                &control,
-                                &account
-                            )
-                            .unwrap(),
-                        None
-                    );
-                    assert_eq!(account.snapshot().work, before);
-                    let cancelled = Control::default();
-                    cancelled.cancellation.cancel();
-                    assert_eq!(
-                        compiled.literal_range_child(
-                            compiled.expression.root,
-                            &prepared,
-                            &rosters,
-                            &cancelled,
-                            &account
-                        ),
-                        Err(Interrupted::Cancelled)
-                    );
-                    assert_eq!(account.snapshot().work, before);
-                }
-                let descriptors = rosters.descriptors(compiled.expression.root);
-                let empty =
-                    native && matches!(function, "min_over_time" | "max_over_time" | "deriv");
-                assert_eq!(descriptors.len(), if empty { 0 } else { 4 });
-                let kind =
-                    if !native || matches!(function, "count_over_time" | "changes" | "resets") {
-                        1
-                    } else {
-                        2
-                    };
-                assert!(
-                    descriptors
-                        .iter()
-                        .all(|descriptor| descriptor.kinds == kind)
-                );
-                acquisitions = provider
-                    .series
-                    .iter()
-                    .map(|series| series.source.counters.opened.load(Ordering::Relaxed))
-                    .collect();
-            }
-            provider.assert_closed();
-            account.snapshot().assert_memory_released();
-            drop((account, compiled));
-            engine.accounting.snapshot().assert_memory_released();
-            acquisitions
-        }
-        for function in [
-            "rate",
-            "increase",
-            "sum_over_time",
-            "avg_over_time",
-            "count_over_time",
-            "min_over_time",
-            "max_over_time",
-            "changes",
-            "resets",
-            "deriv",
-        ] {
-            let native_acquisitions = preparation_acquisitions(function, true, false);
-            let float_acquisitions = preparation_acquisitions(function, false, false);
-            if matches!(function, "changes" | "resets" | "deriv") {
-                for native in [false, true] {
-                    preparation_acquisitions(function, native, true);
-                }
-            }
-            for suffix in [
-                "> bool 0", "+ 2", "- 2", "* 2", "/ 2", "^ 123", "% 3", "atan2 2",
-            ] {
-                for native in [false, true] {
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let compiled = engine
-                        .compile(
-                            format!("{function}(counter_total[4s]) {suffix}").as_bytes(),
-                            EngineOptions::default(),
-                            &control,
-                        )
-                        .unwrap();
-                    let mut provider = FixtureProvider::new(4, 1, 4);
-                    for series in &mut provider.series {
-                        series.source.counters = Default::default();
-                        if native {
-                            series.source.sample = native_range_sample;
-                        }
-                    }
-                    if native {
-                        provider.series[0].source.fail_acquisition =
-                            Some(native_acquisitions[0] + 1);
-                    }
-                    let account = compiled.execution_accounting();
-                    {
-                        let header = compiled
-                            .header(QueryRequest::Instant { time_ms: 4000 })
-                            .unwrap();
-                        let prepared = Prepared::new(
-                            &compiled.expression,
-                            &compiled.preprocessing,
-                            header,
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        prepared
-                            .activate(prepared.evaluator_header(), &control, &account)
-                            .unwrap();
-                        let options = compiled.evaluation_options(
-                            prepared.evaluator_header(),
-                            4000,
-                            &prepared,
-                        );
-                        let bounds = crate::query_bounds::find(
-                            &compiled.expression,
-                            options,
-                            &prepared,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let query = provider.open(bounds, &control).unwrap();
-                        let catalog = Catalog::new(
-                            &query,
-                            &compiled.expression,
-                            &prepared,
-                            options,
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let prepared_rosters = compiled.prepare_rosters(
-                            &catalog,
-                            &prepared,
-                            bounds,
-                            &control,
-                            &account,
-                            &mut Annotations::default(),
-                        );
-                        if native
-                            && !matches!(
-                                function,
-                                "count_over_time"
-                                    | "min_over_time"
-                                    | "max_over_time"
-                                    | "changes"
-                                    | "resets"
-                                    | "deriv"
-                            )
-                        {
-                            assert!(matches!(
-                                prepared_rosters,
-                                Err(EvaluationError::Storage(StorageError::Provider(_)))
-                            ));
-                            assert_eq!(
-                                provider.series[0]
-                                    .source
-                                    .counters
-                                    .opened
-                                    .load(Ordering::Relaxed),
-                                native_acquisitions[0] + 1
-                            );
-                            for (series, expected) in
-                                provider.series.iter().zip(&native_acquisitions).skip(1)
-                            {
-                                assert_eq!(
-                                    series.source.counters.opened.load(Ordering::Relaxed),
-                                    *expected
-                                );
-                            }
-                        } else {
-                            let mut rosters = prepared_rosters.unwrap();
-                            let root = compiled.expression.root;
-                            let Expr::Binary { left: child, .. } =
-                                compiled.expression.arena[root].expression
-                            else {
-                                unreachable!()
-                            };
-                            let rows = rosters.take_output(root).unwrap();
-                            let row_count = if native
-                                && matches!(function, "min_over_time" | "max_over_time" | "deriv")
-                            {
-                                0
-                            } else {
-                                4
-                            };
-                            assert_eq!(rows.len(), row_count);
-                            assert!(rosters.take_output(child).is_none());
-                            assert_eq!(rosters.sample_units(root), if native { 208 } else { 16 });
-                            for (index, series) in provider.series.iter().enumerate() {
-                                assert_eq!(
-                                    series.source.counters.opened.load(Ordering::Relaxed),
-                                    if native {
-                                        native_acquisitions[index]
-                                    } else {
-                                        float_acquisitions[index]
-                                    }
-                                );
-                            }
-                            let identities =
-                                crate::test_storage::group_preparation::identities(&rows);
-                            rosters.output(child, rows, &control, &account).unwrap();
-                            let before = account.snapshot().work;
-                            assert_eq!(
-                                compiled
-                                    .literal_range_child(
-                                        root, &prepared, &rosters, &control, &account
-                                    )
-                                    .unwrap(),
-                                Some(child)
-                            );
-                            let work = account.snapshot().work - before;
-                            assert!(work >= row_count as u64);
-                            for budget in [work - row_count.min(3) as u64, work] {
-                                let cancelled = Control::default();
-                                if row_count == 0 {
-                                    assert_eq!(work, 0);
-                                    cancelled.cancellation.cancel();
-                                }
-                                let result = crate::test_storage::interrupt_after_work(
-                                    &account,
-                                    &cancelled,
-                                    budget,
-                                    || {
-                                        compiled.literal_range_child(
-                                            root, &prepared, &rosters, &cancelled, &account,
-                                        )
-                                    },
-                                );
-                                assert_eq!(result, Err(Interrupted::Cancelled));
-                                assert_eq!(
-                                    crate::test_storage::group_preparation::identities(
-                                        rosters.descriptors(child)
-                                    ),
-                                    identities
-                                );
-                            }
-                            let rows = rosters.take_output(child).unwrap();
-                            let cancelled = Control::default();
-                            if row_count == 0 {
-                                cancelled.cancellation.cancel();
-                            }
-                            let result = crate::test_storage::interrupt_after_work(
-                                &account,
-                                &cancelled,
-                                1,
-                                || rosters.output(root, rows, &cancelled, &account),
-                            );
-                            assert_eq!(result, Err(Interrupted::Cancelled));
-                            assert!(
-                                rosters.take_output(root).is_none()
-                                    && rosters.take_output(child).is_none()
-                            );
-                            for (index, series) in provider.series.iter().enumerate() {
-                                assert_eq!(
-                                    series.source.counters.opened.load(Ordering::Relaxed),
-                                    if native {
-                                        native_acquisitions[index]
-                                    } else {
-                                        float_acquisitions[index]
-                                    }
-                                );
-                            }
-                        }
-                    }
-                    provider.assert_closed();
-                    drop((account, compiled));
-                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
@@ -8144,65 +2627,6 @@ mod tests {
             assert_eq!(observations.output_samples, 1);
             provider.assert_closed();
             drop((result, observations, query, provider));
-            engine.accounting.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
-    fn instant_cohort_metadata_interrupts_prechecks_and_prior_hash_walks() {
-        for aliases in [false, true] {
-            let engine = Engine::default();
-            let control = Control::default();
-            let query = engine
-                .compile(
-                    b"m",
-                    EngineOptions {
-                        delayed_name_removal: aliases,
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
-            let account = engine.accounting.query();
-            let mut rosters =
-                Rosters::new(&account, query.expression.arena.nodes.len(), &control).unwrap();
-            let mut descriptors = AccountedVec::new(&account, MemoryKind::Workspace);
-            let count = if aliases { 150 } else { 10_000 };
-            for ordinal in 0..count {
-                let mut labels = crate::result::OwnedLabels::new(&account, MemoryKind::Workspace);
-                if aliases {
-                    labels.push(
-                        b"id",
-                        ordinal.to_string().as_bytes(),
-                        &account,
-                        MemoryKind::Workspace,
-                    );
-                }
-                descriptors.push(Descriptor {
-                    labels,
-                    ordinal,
-                    hash: 0,
-                    drop_name: false,
-                    first_order: ordinal,
-                    sources: 0..0,
-                    kinds: if aliases && ordinal % 2 == 1 { 2 } else { 1 },
-                    heads: HeadSummary::default(),
-                });
-            }
-            rosters
-                .output(query.expression.root, descriptors, &control, &account)
-                .unwrap();
-            let result = crate::test_storage::interrupt_during(&account, &control, || {
-                query.instant_cohorts(&rosters, &control, &account)
-            });
-            assert!(matches!(
-                result,
-                Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-            ));
-            assert!(account.snapshot().work >= 8192);
-            drop((rosters, query));
-            account.snapshot().assert_memory_released();
-            drop(account);
             engine.accounting.snapshot().assert_memory_released();
         }
     }
@@ -10074,96 +4498,6 @@ mod tests {
                             &control,
                         )
                         .unwrap();
-                    let inspect = ranking_winner_subset_provider(bottom, page);
-                    let account = compiled.execution_accounting();
-                    {
-                        let header = compiled.header(request).unwrap();
-                        let prepared = Prepared::new(
-                            &compiled.expression,
-                            &compiled.preprocessing,
-                            header,
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let options = compiled.evaluation_options(header, 1000, &prepared);
-                        let bounds = crate::query_bounds::find(
-                            &compiled.expression,
-                            options,
-                            &prepared,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let query = inspect.open(bounds, &control).unwrap();
-                        let catalog = Catalog::new(
-                            &query,
-                            &compiled.expression,
-                            &prepared,
-                            options,
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let rosters = compiled
-                            .prepare_rosters(
-                                &catalog,
-                                &prepared,
-                                bounds,
-                                &control,
-                                &account,
-                                &mut Annotations::default(),
-                            )
-                            .unwrap();
-                        let root = compiled.expression.root;
-                        let Expr::Call { arguments, .. } =
-                            &compiled.expression.arena[root].expression
-                        else {
-                            unreachable!()
-                        };
-                        let ranking = arguments[0];
-                        assert_eq!(rosters.ordered(ranking).unwrap().0.len(), 4);
-                        let plan = rosters.selection(ranking).unwrap();
-                        assert_eq!(plan.emission_state(), (true, false));
-                        let mut machine = Machine::new(
-                            &catalog,
-                            &compiled.expression,
-                            root,
-                            options,
-                            &control,
-                            &account,
-                            EvaluationMetadata {
-                                prepared: &prepared,
-                                rosters: &rosters,
-                                timestamp_selectors: &compiled.timestamp_selectors,
-                                data_bounds: bounds,
-                                annotations: None,
-                                binary_preparation: None,
-                                histogram_preparation: None,
-                                info_preparation: None,
-                                count_preparation: None,
-                            },
-                        );
-                        for (ordinal, value) in [(1, 30.0_f64), (3, 60.0)] {
-                            let sample = machine.next().unwrap().unwrap();
-                            assert_eq!(sample.ordinal, ordinal);
-                            let OwnedValue::Float(actual) = sample.value else {
-                                panic!("float winner")
-                            };
-                            assert_eq!(actual.to_bits(), value.to_bits());
-                            // The absent first union row drains cold delivery before any public sample.
-                            assert_eq!(plan.emission_state(), (true, true));
-                        }
-                        assert!(machine.next().unwrap().is_none());
-                        drop(machine);
-                        rosters.clear_replay_progress(&control, &account).unwrap();
-                        assert_eq!(plan.emission_state(), (true, false));
-                    }
-                    inspect.assert_closed();
-                    account.snapshot().assert_memory_released();
-                    drop(account);
                     let healthy = ranking_winner_subset_provider(bottom, page);
                     let mut sink = RankingSubsetSink {
                         output: RecordingSink::default(),
@@ -10379,139 +4713,6 @@ mod tests {
                 .all(|(_, _, reads)| reads[3] <= 3 * reads[2]),
             "mapped rankings must avoid repeated completed winner reads: {observations:?}"
         );
-    }
-
-    #[test]
-    fn ranking_completion_actual_machine_keeps_preparation_and_first_output_cold() {
-        for operator in ["topk", "bottomk"] {
-            for page in [1, 17, 1024] {
-                let engine = Engine::default();
-                let control = Control::default();
-                let mut provider = FixtureProvider::new(1, page, 3);
-                for row in &mut provider.series {
-                    row.source.counters = Default::default();
-                }
-                provider.series.reverse();
-                let compiled = engine
-                    .compile(
-                        format!("abs({operator} by(instance)(1,counter_total))").as_bytes(),
-                        EngineOptions::default(),
-                        &control,
-                    )
-                    .unwrap();
-                let account = compiled.execution_accounting();
-                {
-                    let header = compiled
-                        .header(QueryRequest::Range {
-                            start_ms: 1000,
-                            end_ms: 1001,
-                            step_ms: 1000,
-                        })
-                        .unwrap();
-                    let prepared = Prepared::new(
-                        &compiled.expression,
-                        &compiled.preprocessing,
-                        header,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let options = compiled.evaluation_options(header, header.start_ms, &prepared);
-                    let bounds = crate::query_bounds::find(
-                        &compiled.expression,
-                        options,
-                        &prepared,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let query = provider.open(bounds, &control).unwrap();
-                    let catalog = Catalog::new(
-                        &query,
-                        &compiled.expression,
-                        &prepared,
-                        options,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let rosters = compiled
-                        .prepare_rosters(
-                            &catalog,
-                            &prepared,
-                            bounds,
-                            &control,
-                            &account,
-                            &mut Annotations::default(),
-                        )
-                        .unwrap();
-                    let root = compiled.expression.root;
-                    let Expr::Call { arguments, .. } = &compiled.expression.arena[root].expression
-                    else {
-                        unreachable!()
-                    };
-                    let ranking = arguments[0];
-                    let plan = rosters.selection(ranking).unwrap();
-                    assert_eq!(plan.emission_state(), (true, false));
-                    let counts = || {
-                        provider
-                            .series
-                            .iter()
-                            .map(|series| series.source.counters.opened.load(Ordering::Relaxed))
-                            .collect::<Vec<_>>()
-                    };
-                    let before = counts();
-                    let mut machine = Machine::new(
-                        &catalog,
-                        &compiled.expression,
-                        root,
-                        options,
-                        &control,
-                        &account,
-                        EvaluationMetadata {
-                            prepared: &prepared,
-                            rosters: &rosters,
-                            timestamp_selectors: &compiled.timestamp_selectors,
-                            data_bounds: bounds,
-                            annotations: None,
-                            binary_preparation: None,
-                            histogram_preparation: None,
-                            info_preparation: None,
-                            count_preparation: None,
-                        },
-                    );
-                    for position in 0..3 {
-                        let sample = machine.next().unwrap().unwrap();
-                        assert_eq!(sample.ordinal, position);
-                        let OwnedValue::Float(value) = sample.value else {
-                            panic!("float winner")
-                        };
-                        assert_eq!(value.to_bits(), 1.0f64.to_bits());
-                        assert_eq!(plan.emission_state(), (true, position != 0));
-                    }
-                    assert!(machine.next().unwrap().is_none());
-                    drop(machine);
-                    assert_eq!(
-                        counts()
-                            .iter()
-                            .zip(before)
-                            .map(|(a, b)| a - b)
-                            .collect::<Vec<_>>(),
-                        [2, 2, 1],
-                        "cold suffix must finish, then each selected row is acquired freshly",
-                    );
-                    assert_eq!(plan.emission_state(), (true, true));
-                    rosters.clear_replay_progress(&control, &account).unwrap();
-                    assert_eq!(plan.emission_state(), (true, false));
-                }
-                provider.assert_closed();
-                account.snapshot().assert_memory_released();
-                drop((compiled, account));
-                engine.accounting.snapshot().assert_memory_released();
-            }
-        }
     }
 
     #[test]
@@ -11385,22 +5586,6 @@ mod tests {
     }
 
     fn grouped_input_failure_checks(expression: &str) {
-        // Keep this acquisition-boundary control on the non-prefetch route.
-        let _future = crate::computed_groups::disable_future();
-        for reuse in [false, true] {
-            let _fallback = (!reuse).then(crate::computed_groups::disable);
-            grouped_input_failure_mode(expression, reuse);
-        }
-    }
-
-    fn grouped_input_failure_mode(expression: &str, reuse: bool) {
-        fn acquisitions(input: &FixtureProvider) -> Vec<usize> {
-            input
-                .series
-                .iter()
-                .map(|row| row.source.counters.opened.load(Ordering::Relaxed))
-                .collect()
-        }
         for page in [1, 17, 1024] {
             for delayed in [false, true] {
                 let engine = Engine::default();
@@ -11409,263 +5594,6 @@ mod tests {
                 let query = engine
                     .compile(expression.as_bytes(), settings, &Control::default())
                     .unwrap();
-                let mut landmarks: Vec<Vec<usize>> = Vec::new();
-                let (mut selected, mut excluded) = (0, 0);
-                for fault in ["none", "cold", "warm", "next", "cancel"] {
-                    if reuse && fault == "warm" {
-                        // Completed cells have no second raw read to fail at this clock.
-                        continue;
-                    }
-                    let control = Control::default();
-                    let mut provider = local_grouped_operand_provider(page, 4);
-                    let phase = match fault {
-                        "cold" => Some(0),
-                        "warm" | "cancel" => Some(1),
-                        "next" => Some(2),
-                        _ => None,
-                    };
-                    if let Some(phase) = phase
-                        && fault != "cancel"
-                    {
-                        let target = if fault == "warm" { selected } else { excluded };
-                        provider.series[target].source.fail_acquisition =
-                            Some(landmarks[phase][target] + 1);
-                    }
-                    let account = query.execution_accounting();
-                    {
-                        let header = query
-                            .header(QueryRequest::Range {
-                                start_ms: 2000,
-                                end_ms: 4000,
-                                step_ms: 1000,
-                            })
-                            .unwrap();
-                        let prepared = Prepared::new(
-                            &query.expression,
-                            &query.preprocessing,
-                            header,
-                            query.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let header = prepared.evaluator_header();
-                        prepared.activate(header, &control, &account).unwrap();
-                        let initial = query.evaluation_options(header, header.start_ms, &prepared);
-                        let bounds = crate::query_bounds::find(
-                            &query.expression,
-                            initial,
-                            &prepared,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let scope = provider.open(bounds, &control).unwrap();
-                        let catalog = Catalog::new(
-                            &scope,
-                            &query.expression,
-                            &prepared,
-                            initial,
-                            query.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let rosters = query
-                            .prepare_rosters(
-                                &catalog,
-                                &prepared,
-                                bounds,
-                                &control,
-                                &account,
-                                &mut Annotations::default(),
-                            )
-                            .unwrap();
-                        let plans: Vec<_> = (0..query.expression.arena.nodes.len())
-                            .filter_map(|index| {
-                                rosters
-                                    .group_replay(NodeId(index))
-                                    .map(|plan| (NodeId(index), plan))
-                            })
-                            .collect();
-                        assert_eq!(plans.len(), 1);
-                        let (child, plan) = plans[0];
-                        assert!(
-                            !plan.has_completion(),
-                            "preparation must clear group credit"
-                        );
-                        let descriptors = rosters.groups(child).unwrap();
-                        let cold_identity = descriptors[0]
-                            .labels
-                            .0
-                            .iter()
-                            .find(|label| &*label.name == b"id")
-                            .unwrap()
-                            .value
-                            .to_vec();
-                        let selected_identity = descriptors[1]
-                            .labels
-                            .0
-                            .iter()
-                            .find(|label| &*label.name == b"id")
-                            .unwrap()
-                            .value
-                            .to_vec();
-                        if fault == "none" {
-                            landmarks.push(acquisitions(&provider));
-                        } else {
-                            assert_eq!(acquisitions(&provider), landmarks[0]);
-                        }
-                        for (current, (time, step, ordinal)) in
-                            [(2000, 0, 0), (2000, 0, 1), (3000, 1, 1)]
-                                .into_iter()
-                                .enumerate()
-                        {
-                            let options = query.evaluation_options(header, time, &prepared);
-                            let key = crate::vector_matching::ReplayKey::new(
-                                options,
-                                step,
-                                prepared.lookback_ns(options.lookback_ms),
-                                bounds,
-                            );
-                            let before = acquisitions(&provider);
-                            if fault == "cancel" && current == 1 {
-                                control.cancellation.cancel();
-                            }
-                            let mut machine = Machine::new(
-                                &catalog,
-                                &query.expression,
-                                child,
-                                options,
-                                &control,
-                                &account,
-                                EvaluationMetadata {
-                                    prepared: &prepared,
-                                    rosters: &rosters,
-                                    timestamp_selectors: &query.timestamp_selectors,
-                                    data_bounds: bounds,
-                                    annotations: None,
-                                    binary_preparation: None,
-                                    histogram_preparation: None,
-                                    info_preparation: None,
-                                    count_preparation: None,
-                                },
-                            );
-                            machine.restrict_one(ordinal);
-                            machine.set_step_index(step);
-                            let next = machine.next();
-                            if phase == Some(current) {
-                                if fault == "cancel" {
-                                    assert!(matches!(
-                                        next,
-                                        Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                                    ));
-                                    assert_eq!(acquisitions(&provider), before);
-                                } else {
-                                    assert!(matches!(&next, Err(EvaluationError::Storage(
-                                        StorageError::Provider(bytes))) if &**bytes == b"injected page failure"));
-                                    let target = if fault == "warm" { selected } else { excluded };
-                                    let acquired = provider.series[target]
-                                        .source
-                                        .counters
-                                        .opened
-                                        .load(Ordering::Relaxed);
-                                    assert_eq!(acquired, landmarks[current][target] + 1);
-                                    println!(
-                                        "grouped-input-phase expression={expression:?} fault={fault} page={page} delayed={delayed} phase={current} target={target} acquisition={acquired}"
-                                    );
-                                }
-                                drop(next);
-                                drop(machine);
-                                if current == 0 {
-                                    assert!(!plan.has_completion());
-                                } else if current == 2 {
-                                    assert!(
-                                        !plan
-                                            .activate(
-                                                crate::evaluator::RowFilter::One(ordinal),
-                                                key,
-                                                &control,
-                                                &account
-                                            )
-                                            .unwrap()
-                                    );
-                                }
-                                break;
-                            }
-                            let sample = next.unwrap().unwrap();
-                            assert_eq!(sample.ordinal, ordinal);
-                            let descriptor = &descriptors[ordinal];
-                            assert!(
-                                crate::binary_labels::same(
-                                    &sample.labels,
-                                    &descriptor.labels,
-                                    &control,
-                                    &account
-                                )
-                                .unwrap()
-                            );
-                            let identity = descriptor
-                                .labels
-                                .0
-                                .iter()
-                                .find(|label| &*label.name == b"id")
-                                .unwrap();
-                            let identity = std::str::from_utf8(&identity.value)
-                                .unwrap()
-                                .parse::<usize>()
-                                .unwrap();
-                            let expected = (if identity.is_multiple_of(2) {
-                                6.0
-                            } else {
-                                24.0
-                            }) * (100.0 + ((time / 1000) as f64).powi(2));
-                            assert!(
-                                matches!(sample.value, OwnedValue::Float(value) if value.to_bits() == expected.to_bits())
-                            );
-                            drop(sample);
-                            assert!(machine.next().unwrap().is_none());
-                            drop(machine);
-                            assert!(plan.has_completion());
-                            if fault == "none" {
-                                landmarks.push(acquisitions(&provider));
-                            }
-                        }
-                        if fault == "none" {
-                            let warm: Vec<_> = (0..provider.series.len())
-                                .filter(|&index| landmarks[2][index] > landmarks[1][index])
-                                .collect();
-                            assert_eq!(
-                                warm.len(),
-                                if reuse { 0 } else { 2 },
-                                "completed cells versus raw replay"
-                            );
-                            assert!(warm.iter().all(|&index| {
-                                provider.series[index]
-                                    .labels
-                                    .iter()
-                                    .any(|(key, value)| key == b"id" && value == &selected_identity)
-                            }));
-                            selected = warm.first().copied().unwrap_or(0);
-                            excluded = (0..provider.series.len())
-                                .find(|index| {
-                                    !warm.contains(index)
-                                        && provider.series[*index].labels.iter().any(
-                                            |(key, value)| {
-                                                key == b"id"
-                                                    && value != &cold_identity
-                                                    && value != &selected_identity
-                                            },
-                                        )
-                                        && landmarks[1][*index] > landmarks[0][*index]
-                                        && landmarks[3][*index] > landmarks[2][*index]
-                                })
-                                .unwrap();
-                        }
-                    }
-                    provider.assert_closed();
-                    account.snapshot().assert_memory_released();
-                }
                 for cancel in [false, true] {
                     let provider = local_grouped_operand_provider(page, 4);
                     let control = Control::default();
@@ -11721,294 +5649,6 @@ mod tests {
             grouped_input_failure_checks(&format!(
                 "{operator}({parameter},sum by(job,id)(m_total))"
             ));
-        }
-    }
-
-    #[test]
-    fn quantile_grouped_inputs_preserve_preparation_admission_and_fallbacks() {
-        let range = QueryRequest::Range {
-            start_ms: 2000,
-            end_ms: 4000,
-            step_ms: 1000,
-        };
-        for page in [1, 17, 1024] {
-            for groups in [0, 1, 4] {
-                for delayed in [false, true] {
-                    for request in [
-                        QueryRequest::Instant { time_ms: 2000 },
-                        QueryRequest::Range {
-                            start_ms: 2000,
-                            end_ms: 2000,
-                            step_ms: 1000,
-                        },
-                        range,
-                    ] {
-                        for (expression, expected) in [
-                            ("quantile(.5,sum by(id)(m_total))", 1),
-                            ("quantile(NaN,sum by(id)(m_total))", 1),
-                            ("quantile(.5,abs(sum by(id)(m_total)))", 1),
-                            ("quantile(.5,sum by(id)(rate(m_total[2s])))", 1),
-                            ("quantile(.5,sum by(job)(sum by(job,id)(m_total)))", 2),
-                            ("quantile(.5,sum by(id)(m_total @ 2))", 0),
-                            ("quantile(.5,sum by(id)(m_total offset 1s))", 1),
-                            ("quantile(.5,sum by(id)(timestamp(m_total)))", 1),
-                            ("quantile(.5,sum by(id)(timestamp(m_total @ 2)))", 0),
-                            (
-                                "quantile(.5,sum by(id)(timestamp(m_total offset 500ms)))",
-                                1,
-                            ),
-                            ("quantile(.5,sum by(id)(m_total*scalar(m_total)))", 0),
-                            ("quantile(.5,m_total)", 0),
-                            ("topk(1,sum by(id)(m_total))", 1),
-                            ("bottomk(1,sum by(id)(m_total))", 1),
-                            ("limitk(1,sum by(id)(m_total))", 1),
-                            ("limit_ratio(.5,sum by(id)(m_total))", 1),
-                            ("topk(0,sum by(id)(m_total))", 1),
-                            ("limit_ratio(0,sum by(id)(m_total))", 1),
-                            ("topk(1,sum by(id)(m_total @ 2))", 1),
-                            ("bottomk(1,sum by(id)(m_total @ 2))", 0),
-                            ("limitk(1,sum by(id)(m_total @ 2))", 0),
-                            ("limit_ratio(.5,sum by(id)(m_total @ 2))", 0),
-                            ("topk(1,sum by(id)(m_total offset 1s))", 1),
-                            ("bottomk(1,sum by(id)(m_total offset 1s))", 1),
-                            ("limitk(1,sum by(id)(m_total offset 1s))", 1),
-                            ("limit_ratio(.5,sum by(id)(m_total offset 1s))", 1),
-                            ("topk(1,sum by(id)(timestamp(m_total)))", 1),
-                            ("bottomk(1,sum by(id)(timestamp(m_total)))", 1),
-                            ("limitk(1,sum by(id)(timestamp(m_total)))", 1),
-                            ("limit_ratio(.5,sum by(id)(timestamp(m_total)))", 1),
-                            (
-                                "last_over_time((limit_ratio(.5,sum by(id)(m_total)))[2s:1s] @ 2)",
-                                1,
-                            ),
-                            (
-                                "last_over_time((quantile(.5,sum by(id)(m_total)))[2s:1s] @ 2)",
-                                1,
-                            ),
-                        ] {
-                            let engine = Engine::default();
-                            let provider = local_grouped_operand_provider(page, groups);
-                            let control = Control::default();
-                            let mut settings = options(delayed);
-                            settings.parser.experimental_functions = expression.contains("limit");
-                            let query = engine
-                                .compile(expression.as_bytes(), settings, &control)
-                                .unwrap();
-                            let account = query.execution_accounting();
-                            let found = {
-                                let header = query.header(request).unwrap();
-                                let prepared = Prepared::new(
-                                    &query.expression,
-                                    &query.preprocessing,
-                                    header,
-                                    query.options.no_step_subquery_interval_ms,
-                                    &control,
-                                    &account,
-                                )
-                                .unwrap();
-                                let header = prepared.evaluator_header();
-                                prepared.activate(header, &control, &account).unwrap();
-                                let options =
-                                    query.evaluation_options(header, header.start_ms, &prepared);
-                                let bounds = crate::query_bounds::find(
-                                    &query.expression,
-                                    options,
-                                    &prepared,
-                                    &control,
-                                    &account,
-                                )
-                                .unwrap();
-                                let scope = provider.open(bounds, &control).unwrap();
-                                let catalog = Catalog::new(
-                                    &scope,
-                                    &query.expression,
-                                    &prepared,
-                                    options,
-                                    query.options.no_step_subquery_interval_ms,
-                                    &control,
-                                    &account,
-                                )
-                                .unwrap();
-                                let rosters = query
-                                    .prepare_rosters(
-                                        &catalog,
-                                        &prepared,
-                                        bounds,
-                                        &control,
-                                        &account,
-                                        &mut Annotations::default(),
-                                    )
-                                    .unwrap();
-                                (0..query.expression.arena.nodes.len())
-                                    .filter(|&index| {
-                                        let node = NodeId(index);
-                                        if let Some(plan) = rosters.group_replay(node) {
-                                            assert!(!plan.has_completion());
-                                        }
-                                        if rosters.group_selector(node).is_some() {
-                                            assert_eq!(
-                                                rosters.group_replay(node).is_some(),
-                                                rosters.groups(node).unwrap().len() > 1
-                                            );
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    })
-                                    .count()
-                            };
-                            provider.assert_closed();
-                            account.snapshot().assert_memory_released();
-                            drop((account, query));
-                            engine.accounting.snapshot().assert_memory_released();
-                            assert_eq!(
-                                found,
-                                if groups == 0 { 0 } else { expected },
-                                "{expression} {request:?} {groups} {delayed}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn shared_proof_owner_preserves_group_and_schedule_identities() {
-        for page in [1, 17, 1024] {
-            for delayed in [false, true] {
-                for (expression, scheduled, groups, filtering) in [
-                    ("counter_total", true, 0, 0),
-                    ("abs(counter_total)", true, 0, 0),
-                    ("counter_total*2", true, 0, 0),
-                    (
-                        "label_join(counter_total,\"row\",\"/\",\"instance\")",
-                        true,
-                        0,
-                        0,
-                    ),
-                    (
-                        "label_replace(counter_total,\"row\",\"$1\",\"instance\",\"(.*)\")",
-                        true,
-                        0,
-                        0,
-                    ),
-                    ("abs(sum by(job)(counter_total))", false, 1, 0),
-                    ("topk(1,sum by(job)(counter_total))", false, 1, 0),
-                    ("quantile(.5,sum by(job)(counter_total))", false, 1, 0),
-                    (
-                        "abs(sum by(job)(sum by(instance)(counter_total)))",
-                        false,
-                        2,
-                        1,
-                    ),
-                    ("abs(sum by(instance)(counter_total))", false, 1, 1),
-                    ("abs(sum by(job)(timestamp(counter_total)))", false, 1, 0),
-                ] {
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let provider = FixtureProvider::new(4, page, 2);
-                    let query = engine
-                        .compile(expression.as_bytes(), options(delayed), &control)
-                        .unwrap();
-                    let account = query.execution_accounting();
-                    {
-                        let header = query
-                            .header(QueryRequest::Range {
-                                start_ms: 1000,
-                                end_ms: 3000,
-                                step_ms: 1000,
-                            })
-                            .unwrap();
-                        let prepared = Prepared::new(
-                            &query.expression,
-                            &query.preprocessing,
-                            header,
-                            query.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let header = prepared.evaluator_header();
-                        prepared.activate(header, &control, &account).unwrap();
-                        let evaluation =
-                            query.evaluation_options(header, header.start_ms, &prepared);
-                        let bounds = crate::query_bounds::find(
-                            &query.expression,
-                            evaluation,
-                            &prepared,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let scope = provider.open(bounds, &control).unwrap();
-                        let catalog = Catalog::new(
-                            &scope,
-                            &query.expression,
-                            &prepared,
-                            evaluation,
-                            query.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let rosters = query
-                            .prepare_rosters(
-                                &catalog,
-                                &prepared,
-                                bounds,
-                                &control,
-                                &account,
-                                &mut Annotations::default(),
-                            )
-                            .unwrap();
-                        assert_eq!(
-                            rosters.scheduled_selector(query.expression.root).is_some(),
-                            scheduled,
-                            "{expression}"
-                        );
-                        let (mut group_count, mut filter_count) = (0, 0);
-                        for index in 0..query.expression.arena.nodes.len() {
-                            let node = NodeId(index);
-                            if rosters.scheduled_selector(node).is_some() {
-                                assert!(!matches!(
-                                    query.expression.arena[node].expression,
-                                    Expr::Aggregate { .. }
-                                ));
-                                assert!(rosters.group_selector(node).is_none());
-                            }
-                            if let Some(selector) = rosters.group_selector(node) {
-                                assert!(rosters.scheduled_selector(node).is_none());
-                                assert!(matches!(
-                                    query.expression.arena[selector].expression,
-                                    Expr::Selector(_)
-                                ));
-                                assert_eq!(
-                                    rosters.group_replay(node).is_some(),
-                                    rosters.groups(node).unwrap().len() > 1
-                                );
-                                group_count += 1;
-                            }
-                            if let Some(plan) = rosters.group_replay(node) {
-                                assert!(!plan.has_completion());
-                                filter_count += 1;
-                            }
-                        }
-                        assert_eq!(
-                            (group_count, filter_count),
-                            (groups, filtering),
-                            "{expression}"
-                        );
-                        println!(
-                            "shared-proof-identities expression={expression:?} page={page} delayed={delayed} scheduled={scheduled} groups={group_count} filtering={filter_count}"
-                        );
-                    }
-                    provider.assert_closed();
-                    account.snapshot().assert_memory_released();
-                    drop((account, query));
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-            }
         }
     }
 
@@ -12222,10 +5862,6 @@ mod tests {
                         &control,
                     )
                     .unwrap();
-                let calibration = FixtureProvider::new(3, page, 1);
-                let (rows, prepared) =
-                    float_map_join_preparation(&compiled, &calibration, request, &control);
-                assert_eq!(rows, 1);
                 let input = FixtureProvider::new(3, page, 1);
                 let report = compiled.collect_reported(&input, request, &control);
                 let output = report.result.as_ref().unwrap();
@@ -12266,13 +5902,12 @@ mod tests {
                 assert!(matches!(&report.result, Err(ExecutionError::Sink(bytes))
                     if &**bytes == b"sink failure"));
                 let first = acquisitions(&first_input);
-                assert!(prepared[0] < first && first < last);
+                assert!(first <= last);
                 first_input.assert_closed();
                 report.assert_retained_callback_error_memory();
                 drop(report);
 
-                // Fail every actually required read after the frozen roster is prepared.
-                for acquisition in prepared[0] + 1..=last {
+                for acquisition in 1..=last {
                     let mut input = FixtureProvider::new(3, page, 1);
                     input.series[0].source.fail_acquisition = Some(acquisition);
                     let mut sink = RecordingSink::default();
@@ -12288,11 +5923,6 @@ mod tests {
                     report.assert_retained_callback_error_memory();
                     input.assert_closed();
                 }
-                println!(
-                    "{{\"derived_kind_read_phase\":\"post-preparation\",\"page\":{page},\"delayed\":{delayed},\"preparation\":{},\"first\":{first},\"last\":{last},\"faults\":{}}}",
-                    prepared[0],
-                    last - prepared[0],
-                );
                 drop(compiled);
                 engine.accounting.snapshot().assert_memory_released();
             }
@@ -12316,15 +5946,6 @@ mod tests {
     }
 
     fn check_completed_single_group_read_phases(scalar: bool, literal_left: Option<bool>) {
-        // Keep this acquisition-boundary control on the non-prefetch route.
-        let _future = crate::computed_groups::disable_future();
-        let acquisitions = |provider: &FixtureProvider| {
-            provider
-                .series
-                .iter()
-                .map(|series| series.source.counters.opened.load(Ordering::Relaxed))
-                .collect::<Vec<_>>()
-        };
         for page in [1, 17, 1024] {
             for reverse in [false, true] {
                 let engine = Engine::default();
@@ -12345,479 +5966,53 @@ mod tests {
                 let compiled = engine
                     .compile(expression.as_bytes(), options(false), &Control::default())
                     .unwrap();
-                let mut landmarks: Vec<Vec<usize>> = Vec::new();
-                for fault in ["none", "cold", "omitted", "many", "next", "cancel"] {
-                    let control = Control::default();
-                    let mut provider = float_map_join_provider(page);
-                    for (position, series) in provider.series.iter_mut().enumerate() {
-                        series.source.sample = if position < 4 {
-                            |index| crate::value::Sample {
-                                time_ms: (index as i64 + 1) * 1000,
-                                start_time_ms: 0,
-                                value: crate::value::SampleValue::Float(
-                                    ((index + 1) * (index + 1)) as f64,
-                                ),
-                            }
-                        } else {
-                            |index| crate::value::Sample {
-                                time_ms: (index as i64 + 1) * 1000,
-                                start_time_ms: 0,
-                                value: crate::value::SampleValue::Float((index + 1) as f64),
-                            }
-                        };
-                    }
-                    if fault != "none" && fault != "cancel" {
-                        let (target, phase) = match fault {
-                            "cold" => (4, 0),
-                            "omitted" => (4, 1),
-                            "many" if scalar => (
-                                (0..4)
-                                    .find(|&i| landmarks[2][i] > landmarks[1][i])
-                                    .expect("actual selected numerator acquisition"),
-                                1,
-                            ),
-                            "many" => (0, 1),
-                            "next" => (4, 2),
-                            _ => unreachable!(),
-                        };
-                        provider.series[target].source.fail_acquisition =
-                            Some(landmarks[phase][target] + 1);
-                    }
-                    let account = compiled.execution_accounting();
-                    {
-                        let prepared = Prepared::new(
-                            &compiled.expression,
-                            &compiled.preprocessing,
-                            compiled
-                                .header(QueryRequest::Range {
-                                    start_ms: 1000,
-                                    end_ms: 3000,
-                                    step_ms: 1000,
-                                })
-                                .unwrap(),
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let header = prepared.evaluator_header();
-                        prepared.activate(header, &control, &account).unwrap();
-                        let initial = compiled.evaluation_options(header, 1000, &prepared);
-                        let bounds = crate::query_bounds::find(
-                            &compiled.expression,
-                            initial,
-                            &prepared,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let scope = provider.open(bounds, &control).unwrap();
-                        let catalog = Catalog::new(
-                            &scope,
-                            &compiled.expression,
-                            &prepared,
-                            initial,
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let rosters = compiled
-                            .prepare_rosters(
-                                &catalog,
-                                &prepared,
-                                bounds,
-                                &control,
-                                &account,
-                                &mut Annotations::default(),
-                            )
-                            .unwrap();
-                        // Mirror the actual preparation-to-final value boundary.
-                        prepared.range_folds.clear(&control, &account).unwrap();
-                        assert_eq!(prepared.range_folds.completed_aggregates(), 0);
-                        let root = compiled.expression.root;
-                        let (rows, sources) = rosters.ordered(root).unwrap();
-                        let ordinals = [0, 1].map(|position| {
-                            let bindings = &sources[rows[position].sources.clone()];
-                            assert_eq!(bindings.len(), 1);
-                            if scalar { position } else { bindings[0] }
-                        });
-                        if fault == "none" {
-                            landmarks.push(acquisitions(&provider));
-                        } else {
-                            assert_eq!(acquisitions(&provider), landmarks[0]);
-                        }
-                        for (phase, (time, step, ordinal)) in [
-                            (1000, 0, ordinals[0]),
-                            (1000, 0, ordinals[1]),
-                            (2000, 1, ordinals[1]),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            let before = acquisitions(&provider);
-                            if fault == "cancel" && phase == 1 {
-                                control.cancellation.cancel();
-                            }
-                            let mut machine = Machine::new(
-                                &catalog,
-                                &compiled.expression,
-                                root,
-                                compiled.evaluation_options(header, time, &prepared),
-                                &control,
-                                &account,
-                                EvaluationMetadata {
-                                    prepared: &prepared,
-                                    rosters: &rosters,
-                                    timestamp_selectors: &compiled.timestamp_selectors,
-                                    data_bounds: bounds,
-                                    annotations: None,
-                                    binary_preparation: None,
-                                    histogram_preparation: None,
-                                    info_preparation: None,
-                                    count_preparation: None,
-                                },
-                            );
-                            machine.restrict_one(ordinal);
-                            if !scalar {
-                                machine.bypass_root_order();
-                            }
-                            machine.set_step_index(step);
-                            let result = machine.next();
-                            let failed = match fault {
-                                "cold" => phase == 0,
-                                "many" | "cancel" => phase == 1,
-                                "next" => phase == 2,
-                                _ => false,
-                            };
-                            if failed {
-                                if fault == "cancel" {
-                                    assert!(matches!(
-                                        result,
-                                        Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                                    ));
-                                    assert_eq!(acquisitions(&provider), before);
-                                } else {
-                                    assert!(
-                                        matches!(&result, Err(EvaluationError::Storage(StorageError::Provider(bytes))) if &**bytes == b"injected page failure")
-                                    );
-                                    if scalar && fault == "cold" {
-                                        assert_eq!(
-                                            &acquisitions(&provider)[..4],
-                                            &before[..4],
-                                            "scalar failure must precede numerator reads"
-                                        );
-                                    }
-                                }
-                                drop(result);
-                                drop(machine);
-                                if fault == "cold" || fault == "next" {
-                                    assert_eq!(prepared.range_folds.completed_aggregates(), 0);
-                                }
-                                break;
-                            }
-                            let sample = result.unwrap().unwrap();
-                            assert_eq!(sample.ordinal, ordinal);
-                            assert_eq!(sample.source_time_ms, time);
-                            assert_eq!(sample.source_start_time_ms, 0);
-                            let descriptor = &rows[usize::from(phase != 0)];
-                            let labels = |labels: &crate::result::OwnedLabels| {
-                                labels
-                                    .0
-                                    .iter()
-                                    .map(|label| (label.name.to_vec(), label.value.to_vec()))
-                                    .collect::<Vec<_>>()
-                            };
-                            assert_eq!(labels(&sample.labels), labels(&descriptor.labels));
-                            let OwnedValue::Float(value) = &sample.value else {
-                                panic!("singleton ratio")
-                            };
-                            let tick = (time / 1000) as f64;
-                            let denominator = 4.0 * tick + f64::from(literal_left.is_some());
-                            let expected = if reverse {
-                                denominator / (tick * tick)
-                            } else {
-                                tick * tick / denominator
-                            };
-                            assert_eq!(value.to_bits(), expected.to_bits());
-                            drop(sample);
-                            assert!(machine.next().unwrap().is_none());
-                            drop(machine);
-                            assert_eq!(prepared.range_folds.completed_aggregates(), 1);
-                            let after = acquisitions(&provider);
-                            if phase == 1 {
-                                assert_eq!(
-                                    &after[4..],
-                                    &before[4..],
-                                    "completed singleton must not be reacquired"
-                                );
-                                assert!(
-                                    after[..4]
-                                        .iter()
-                                        .zip(&before[..4])
-                                        .any(|(now, before)| now > before)
-                                );
-                            } else {
-                                assert!(
-                                    after[4..]
-                                        .iter()
-                                        .zip(&before[4..])
-                                        .all(|(now, before)| now > before)
-                                );
-                            }
-                            if fault == "none" {
-                                landmarks.push(after);
-                            }
-                            println!(
-                                "single-group-read-phase scalar={scalar} literal_left={literal_left:?} page={page} reverse={reverse} fault={fault} phase={phase}"
-                            );
-                            if fault == "omitted" && phase == 1 {
-                                break;
-                            }
-                        }
-                    }
-                    provider.assert_closed();
-                    account.snapshot().assert_memory_released();
-                    drop(account);
-                }
-                drop(compiled);
-                engine.accounting.snapshot().assert_memory_released();
-            }
-        }
-    }
-
-    #[test]
-    fn completed_single_group_values_keep_one_pass_native_and_absent_fallbacks() {
-        for page in [1, 17, 1024] {
-            for (expression, kind) in [
-                ("sum(b)", "sum"),
-                ("abs(sum(b))", "sum"),
-                ("sum(sum by(instance)(b))", "sum"),
-                ("topk(1,sum by(instance)(b))", "selection"),
-                ("sum(b)/on()sum(b)", "single"),
-                ("a*on()group_left()sum(b)", "native"),
-                ("a*on()group_left()sum(b)", "mixed"),
-                ("a/on()group_left()sum(b)", "transition"),
-                ("a/scalar(sum(b))", "scalar-native"),
-                ("a/scalar(sum(b))", "scalar-mixed"),
-                ("a/scalar(sum(b))", "scalar-transition"),
-                ("a/scalar(sum(b))", "scalar-nan"),
-                ("a/scalar(count(b))", "scalar-native-count"),
-                ("a/scalar(sum by(instance)(b))", "scalar-grouped"),
-                ("a/scalar(sum(sum by(instance)(b)))", "scalar-nested"),
-                ("a/(scalar(sum(b))+1)", "scalar-arithmetic"),
-                ("a/(scalar(sum(b))+(1))", "scalar-literal-parens"),
-                ("a/(scalar(sum(b))+scalar(sum(b)))", "scalar-dependent"),
-                ("a/min_of(scalar(sum(b)),1)", "scalar-min"),
-                ("a/max_of(1,scalar(sum(b)))", "scalar-max"),
-                ("a/(2-(scalar(sum(b))-1))", "scalar-noncommuting"),
-                ("a{instance=\"0\"}/scalar(sum(b))", "scalar-single"),
-                ("scalar(sum(b))", "scalar-alone"),
-                ("a/scalar(sum(b @ 2))", "scalar-fixed"),
-                ("a/((scalar((sum by()(b)))))", "scalar-parens"),
-            ] {
-                let engine = Engine::default();
                 let control = Control::default();
-                let mut settings = options(false);
-                settings.parser.experimental_functions =
-                    matches!(kind, "scalar-min" | "scalar-max");
-                let compiled = engine
-                    .compile(expression.as_bytes(), settings, &control)
-                    .unwrap();
                 let mut provider = float_map_join_provider(page);
-                for (position, series) in provider.series.iter_mut().enumerate().skip(4) {
-                    if matches!(kind, "native" | "scalar-native" | "scalar-native-count")
-                        || matches!(kind, "mixed" | "scalar-mixed") && position.is_multiple_of(2)
-                    {
-                        series.source.sample = |index| crate::value::Sample {
+                for (position, series) in provider.series.iter_mut().enumerate() {
+                    series.source.sample = if position < 4 {
+                        |index| crate::value::Sample {
                             time_ms: (index as i64 + 1) * 1000,
                             start_time_ms: 0,
-                            value: crate::value::SampleValue::FloatHistogram(
-                                crate::histogram::FloatHistogram {
-                                    count: 1.0,
-                                    sum: 2.0,
-                                    zero_count: 1.0,
-                                    ..Default::default()
-                                },
+                            value: crate::value::SampleValue::Float(
+                                ((index + 1) * (index + 1)) as f64,
                             ),
-                        };
-                    } else if matches!(kind, "transition" | "scalar-transition") {
-                        series.source.sample = |index| crate::value::Sample {
+                        }
+                    } else {
+                        |index| crate::value::Sample {
                             time_ms: (index as i64 + 1) * 1000,
                             start_time_ms: 0,
-                            value: crate::value::SampleValue::Float(if index == 1 {
-                                2.0
-                            } else {
-                                f64::from_bits(crate::value::STALE_NAN_BITS)
-                            }),
+                            value: crate::value::SampleValue::Float((index + 1) as f64),
+                        }
+                    };
+                }
+
+                let (answer, _) = compiled
+                    .collect(
+                        &provider,
+                        QueryRequest::Range {
+                            start_ms: 1000,
+                            end_ms: 2000,
+                            step_ms: 1000,
+                        },
+                        &control,
+                    )
+                    .unwrap();
+                assert_eq!(answer.series.len(), 4);
+                for row in &answer.series {
+                    assert_eq!(row.points.len(), 2);
+                    for (index, point) in row.points.iter().enumerate() {
+                        let tick = (index + 1) as f64;
+                        let denominator = 4.0 * tick + f64::from(literal_left.is_some());
+                        let expected = if reverse {
+                            denominator / (tick * tick)
+                        } else {
+                            tick * tick / denominator
                         };
-                    } else if kind == "scalar-nan" {
-                        series.source.sample = |index| crate::value::Sample {
-                            value: crate::value::SampleValue::Float(f64::from_bits(
-                                0x7ff8_0000_0000_0001,
-                            )),
-                            ..crate::test_storage::counter(index)
-                        };
+                        assert_eq!(float_bits(point), expected.to_bits());
                     }
                 }
-                let account = compiled.execution_accounting();
-                {
-                    let prepared = Prepared::new(
-                        &compiled.expression,
-                        &compiled.preprocessing,
-                        compiled
-                            .header(QueryRequest::Range {
-                                start_ms: 1000,
-                                end_ms: 3000,
-                                step_ms: 1000,
-                            })
-                            .unwrap(),
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let header = prepared.evaluator_header();
-                    prepared.activate(header, &control, &account).unwrap();
-                    let initial = compiled.evaluation_options(header, 1000, &prepared);
-                    let bounds = crate::query_bounds::find(
-                        &compiled.expression,
-                        initial,
-                        &prepared,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let scope = provider.open(bounds, &control).unwrap();
-                    let catalog = Catalog::new(
-                        &scope,
-                        &compiled.expression,
-                        &prepared,
-                        initial,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let rosters = compiled
-                        .prepare_rosters(
-                            &catalog,
-                            &prepared,
-                            bounds,
-                            &control,
-                            &account,
-                            &mut Annotations::default(),
-                        )
-                        .unwrap();
-                    prepared.range_folds.clear(&control, &account).unwrap();
-                    assert_eq!(prepared.range_folds.completed_aggregates(), 0);
-                    if kind == "scalar-nested" {
-                        for node in 0..compiled.expression.arena.nodes.len() {
-                            assert!(rosters.group_replay(NodeId(node)).is_none());
-                            assert!(rosters.group_selector(NodeId(node)).is_none());
-                        }
-                    }
-                    for step in 0..3 {
-                        let time = (step + 1) * 1000;
-                        let mut annotations = AnnotationBuilder::new(&account);
-                        let mut machine = Machine::new(
-                            &catalog,
-                            &compiled.expression,
-                            compiled.expression.root,
-                            compiled.evaluation_options(header, time, &prepared),
-                            &control,
-                            &account,
-                            EvaluationMetadata {
-                                prepared: &prepared,
-                                rosters: &rosters,
-                                timestamp_selectors: &compiled.timestamp_selectors,
-                                data_bounds: bounds,
-                                annotations: Some(&mut annotations),
-                                binary_preparation: None,
-                                histogram_preparation: None,
-                                info_preparation: None,
-                                count_preparation: None,
-                            },
-                        );
-                        machine.set_step_index(step);
-                        let mut count = 0;
-                        while let Some(sample) = machine.next().unwrap() {
-                            assert_eq!(sample.source_time_ms, time);
-                            if kind == "native" {
-                                let OwnedValue::Histogram(value) = &sample.value else {
-                                    panic!("native singleton fallback")
-                                };
-                                assert_eq!(
-                                    value.as_ref().count.to_bits(),
-                                    (4.0 * (step + 1) as f64).to_bits()
-                                );
-                                assert_eq!(
-                                    value.as_ref().sum.to_bits(),
-                                    (8.0 * (step + 1) as f64).to_bits()
-                                );
-                            } else {
-                                let OwnedValue::Float(value) = &sample.value else {
-                                    panic!("float singleton fallback")
-                                };
-                                let expected = match kind {
-                                    "sum" | "scalar-alone" => 4.0 * (step + 1) as f64,
-                                    "selection" => (step + 1) as f64,
-                                    "single" => 1.0,
-                                    "transition" => 0.25,
-                                    "scalar-native" | "scalar-mixed" | "scalar-nan"
-                                    | "scalar-grouped" => f64::from_bits(0x7ff8_0000_0000_0001),
-                                    "scalar-transition" if step != 1 => {
-                                        f64::from_bits(0x7ff8_0000_0000_0001)
-                                    }
-                                    "scalar-transition" | "scalar-single" | "scalar-nested"
-                                    | "scalar-parens" => 0.25,
-                                    "scalar-native-count" => (step + 1) as f64 / 4.0,
-                                    "scalar-arithmetic" | "scalar-literal-parens" => {
-                                        (step + 1) as f64 / (4.0 * (step + 1) as f64 + 1.0)
-                                    }
-                                    "scalar-dependent" => 0.125,
-                                    "scalar-min" => (step + 1) as f64,
-                                    "scalar-max" => 0.25,
-                                    "scalar-noncommuting" => {
-                                        (step + 1) as f64 / (2.0 - (4.0 * (step + 1) as f64 - 1.0))
-                                    }
-                                    "scalar-fixed" => (step + 1) as f64 / 8.0,
-                                    _ => unreachable!(),
-                                };
-                                assert_eq!(value.to_bits(), expected.to_bits());
-                            }
-                            count += 1;
-                        }
-                        drop(machine);
-                        let expected_rows = match kind {
-                            "native" => 4,
-                            "mixed" => 0,
-                            "transition" if step == 1 => 4,
-                            "transition" => 0,
-                            "scalar-single" | "scalar-alone" => 1,
-                            kind if kind.starts_with("scalar-") => 4,
-                            _ => 1,
-                        };
-                        assert_eq!(count, expected_rows, "{expression} {kind} {time}");
-                        assert_eq!(
-                            prepared.range_folds.completed_aggregates(),
-                            usize::from(
-                                matches!(kind, "transition" | "scalar-transition") && step == 1
-                                    || matches!(
-                                        kind,
-                                        "scalar-nan"
-                                            | "scalar-native-count"
-                                            | "scalar-parens"
-                                            | "scalar-arithmetic"
-                                            | "scalar-noncommuting"
-                                    )
-                            )
-                        );
-                    }
-                }
+                drop((answer, compiled));
                 provider.assert_closed();
-                account.snapshot().assert_memory_released();
-                drop((account, compiled));
                 engine.accounting.snapshot().assert_memory_released();
             }
         }
@@ -12875,10 +6070,6 @@ mod tests {
                                 end_ms: 4000,
                                 step_ms: 1000,
                             };
-                            let (rows, _, pairs) = float_map_join_preparation_with_discovery(
-                                &query, &provider, request, &control,
-                            );
-                            assert_eq!((rows, pairs), (groups, 1));
                             let fetched_before: usize = provider
                                 .series
                                 .iter()
@@ -13428,198 +6619,6 @@ mod tests {
     }
 
     #[test]
-    fn grouped_selector_clocks_admission() {
-        fn selected_native(index: usize) -> crate::value::Sample {
-            let mut sample = crate::test_storage::counter(index);
-            if index == 7 {
-                sample.value = crate::value::SampleValue::FloatHistogram(Default::default());
-            }
-            sample
-        }
-        fn unselected_native(index: usize) -> crate::value::Sample {
-            let mut sample = crate::test_storage::counter(index);
-            if index == 6 {
-                sample.value = crate::value::SampleValue::FloatHistogram(Default::default());
-            }
-            sample
-        }
-        for (body, admitted) in [
-            ("sum by(id)(m_total)", 1),
-            ("((avg without(member)(m_total)))", 1),
-            ("sum by(__name__,id)(m_total)", 1),
-            ("sum by(__type__,id)(m_total)", 1),
-            ("sum by(__unit__,id)(m_total)", 1),
-            ("avg without(member,__type__,__unit__)(m_total)", 1),
-            ("count by(id)(m_total offset 1s)", 1),
-            ("sum by(id)(m_total @ 8)", 0),
-            ("sum by(id)(sum by(id,member)(m_total))", 2),
-            ("sum by(id,__name__)(sum by(id,member)(m_total))", 2),
-            ("sum by(id,__type__)(sum by(id,member)(m_total))", 2),
-            ("sum by(id,__unit__)(sum by(id,member)(m_total))", 2),
-            ("sum by(id)(sum by(id,member,__name__)(m_total))", 2),
-            ("sum by(id)(sum by(id,member,__type__)(m_total))", 2),
-            ("sum by(id)(sum by(id,member,__unit__)(m_total))", 2),
-            (
-                "sum without(member,__type__,__unit__)(sum by(id,member)(m_total))",
-                2,
-            ),
-            ("sum by(id)(sum without(__type__,__unit__)(m_total))", 2),
-            ("sum without(member)(sum by(id,member)(m_total))", 2),
-            ("sum by(id)(sum without(member)(m_total))", 2),
-            ("label_join(sum by(id)(m_total),\"service\",\"\",\"id\")", 1),
-            (
-                "label_replace((sum by(id)(m_total)),\"service\",\"$1\",\"id\",\"(.*)\")",
-                1,
-            ),
-            (
-                "abs(label_join(sum by(id)(m_total),\"service\",\"\",\"id\"))",
-                0,
-            ),
-            (
-                "label_join(abs(sum by(id)(m_total)),\"service\",\"\",\"id\")",
-                0,
-            ),
-            (
-                "label_join(label_join(sum by(id)(m_total),\"service\",\"\",\"id\"),\"zone\",\"\",\"id\")",
-                0,
-            ),
-            (
-                "label_join(sum by(id)(max by(id,member)(m_total)),\"service\",\"\",\"id\")",
-                0,
-            ),
-            ("((sum by(id)(((max by(id,member)(m_total))))))", 2),
-            (
-                "sum by(id)(max by(id,member)(sum by(id,member)(m_total)))",
-                0,
-            ),
-            ("abs(sum by(id)(max by(id,member)(m_total)))", 0),
-            ("sum by(id)(max by(id,member)(m_total))+1", 0),
-            (
-                "sum by(id)(max by(id,member)(m_total))/sum by(id)(m_total)",
-                0,
-            ),
-            ("abs(sum by(id)(m_total))", 1),
-            ("sum by(id)(m_total)+1", 1),
-            ("sum by(id)(m_total)/sum by(id)(m_total)", 0),
-            ("histogram_quantile(0.5,sum by(id,le)(m_total))", 0),
-            ("topk(1,m_total)", 0),
-        ] {
-            for settings in [
-                options(false),
-                options(true),
-                EngineOptions {
-                    delayed_name_removal: true,
-                    ..EngineOptions::default()
-                },
-            ] {
-                let delayed = settings.delayed_name_removal;
-                for shape in ["float", "selected-native", "unselected-native", "empty"] {
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let expression = format!("max_over_time(({body})[4s:2s])");
-                    let compiled = engine
-                        .compile(expression.as_bytes(), settings, &control)
-                        .unwrap();
-                    let mut provider = grouped_subquery_provider(1, 2);
-                    for series in &mut provider.series {
-                        match shape {
-                            "selected-native" => series.source.sample = selected_native,
-                            "unselected-native" => series.source.sample = unselected_native,
-                            "empty" => series.source.count = 0,
-                            _ => {}
-                        }
-                    }
-                    let account = compiled.execution_accounting();
-                    {
-                        let header = compiled
-                            .header(QueryRequest::Instant { time_ms: 8000 })
-                            .unwrap();
-                        let prepared = Prepared::new(
-                            &compiled.expression,
-                            &compiled.preprocessing,
-                            header,
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let header = prepared.evaluator_header();
-                        prepared.activate(header, &control, &account).unwrap();
-                        let options =
-                            compiled.evaluation_options(header, header.start_ms, &prepared);
-                        let bounds = crate::query_bounds::find(
-                            &compiled.expression,
-                            options,
-                            &prepared,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let scope = provider.open(bounds, &control).unwrap();
-                        let catalog = Catalog::new(
-                            &scope,
-                            &compiled.expression,
-                            &prepared,
-                            options,
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let rosters = compiled
-                            .prepare_rosters(
-                                &catalog,
-                                &prepared,
-                                bounds,
-                                &control,
-                                &account,
-                                &mut Annotations::default(),
-                            )
-                            .unwrap();
-                        let intervals = (0..compiled.expression.arena.nodes.len())
-                            .filter_map(|index| rosters.group_replay(NodeId(index)))
-                            .filter(|plan| plan.supports_interval())
-                            .count();
-                        // Offset moves the selected native tick onto the child grid.
-                        let float_only = shape == "float"
-                            || shape == "unselected-native" && !body.contains("offset")
-                            || shape == "selected-native" && body.contains("offset");
-                        assert_eq!(
-                            intervals,
-                            if !float_only {
-                                0
-                            } else if !delayed {
-                                admitted
-                            } else if matches!(
-                                body,
-                                "sum by(id)(m_total)"
-                                    | "count by(id)(m_total offset 1s)"
-                                    | "avg without(member,__type__,__unit__)(m_total)"
-                            ) {
-                                1
-                            } else if matches!(
-                                body,
-                                "sum by(id)(sum by(id,member)(m_total))"
-                                    | "((sum by(id)(((max by(id,member)(m_total))))))"
-                                    | "sum without(member,__type__,__unit__)(sum by(id,member)(m_total))"
-                                    | "sum by(id)(sum without(__type__,__unit__)(m_total))"
-                            ) {
-                                2
-                            } else {
-                                0
-                            },
-                            "{body} delayed={delayed} shape={shape}"
-                        );
-                    }
-                    provider.assert_closed();
-                    drop((account, compiled));
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-            }
-        }
-    }
-
-    #[test]
     fn grouped_selector_clocks_results() {
         grouped_selector_clocks_results_case(false);
     }
@@ -13875,76 +6874,6 @@ mod tests {
                 false,
                 Some(body),
             );
-        }
-    }
-
-    #[test]
-    fn grouped_unary_float_clocks_admission() {
-        for (body, admitted) in [
-            ("-round({group},1)", true),
-            ("+(clamp_min(({group}),10))", true),
-            ("abs(round({group},1))", false),
-            ("100*round({group},1)", false),
-            ("-(-round({group},1))", false),
-            ("-round({group}/{group},1)", false),
-            ("-round({group},scalar(m_total))", false),
-            ("-round(rate(m_total[3s]),1)", false),
-            ("-round(sum by(id)(rate(m_total[3s] @ 8)),1)", false),
-        ] {
-            for delayed_name_removal in [false, true] {
-                let engine = Engine::default();
-                let control = Control::default();
-                let body = body.replace("{group}", "sum by(id)(rate(m_total[3s]))");
-                let expression = format!("max_over_time(({body})[4s:1s])");
-                let compiled = engine
-                    .compile(
-                        expression.as_bytes(),
-                        EngineOptions {
-                            delayed_name_removal,
-                            ..EngineOptions::default()
-                        },
-                        &control,
-                    )
-                    .unwrap();
-                let account = compiled.execution_accounting();
-                let header = compiled
-                    .header(QueryRequest::Instant { time_ms: 8000 })
-                    .unwrap();
-                {
-                    let prepared = Prepared::new(
-                        &compiled.expression,
-                        &compiled.preprocessing,
-                        header,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let child = compiled
-                        .expression
-                        .arena
-                        .nodes
-                        .iter()
-                        .find_map(|node| {
-                            if let Expr::Subquery { expression, .. } = node.expression {
-                                Some(expression)
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap();
-                    assert_eq!(
-                        compiled
-                            .grouped_map_child(child, &prepared, &control, &account)
-                            .unwrap()
-                            .is_some(),
-                        admitted && !delayed_name_removal,
-                        "{body}"
-                    );
-                }
-                drop((account, compiled));
-                engine.accounting.snapshot().assert_memory_released();
-            }
         }
     }
 
@@ -14874,14 +7803,6 @@ mod tests {
                     format!("max_over_time((histogram_quantile(.5,{aggregate} by(id,le)({rate_function}(duration_bucket[3s]))))[4s:1s])").as_bytes(),
                     EngineOptions::default(), &control,
                 ).unwrap();
-                let calibration = grouped_histogram_provider(page, 2);
-                let (rows, prepared, pairs) = float_map_join_preparation_with_discovery(
-                    &query,
-                    &calibration,
-                    request,
-                    &control,
-                );
-                assert_eq!((rows, pairs), (2, 0));
                 let provider = grouped_histogram_provider(page, 2);
                 let mut sink = RecordingSink::default();
                 let report = query.execute_reported(&provider, request, &control, &mut sink);
@@ -14895,9 +7816,8 @@ mod tests {
                 provider.assert_closed();
                 drop(report);
                 let mut faults = 0;
-                for (position, (&first, &last)) in prepared.iter().zip(&last).enumerate() {
-                    assert!(last > first);
-                    for acquisition in first + 1..=last {
+                for (position, &last) in last.iter().enumerate() {
+                    for acquisition in 1..=last {
                         let mut provider = grouped_histogram_provider(page, 2);
                         provider.series[position].source.fail_acquisition = Some(acquisition);
                         let mut sink = RecordingSink::default();
@@ -14947,198 +7867,30 @@ mod tests {
             "stdvar" => 1.0,
             _ => 5.0 / 7.0,
         };
-        fn drive(
-            compiled: &CompiledQuery,
-            input: &FixtureProvider,
-            stop: Option<(usize, bool)>,
-            expected: f64,
-        ) -> Vec<Vec<usize>> {
-            let acquisitions = || {
-                input
-                    .series
-                    .iter()
-                    .map(|row| row.source.counters.opened.load(Ordering::Relaxed))
-                    .collect::<Vec<_>>()
-            };
+        for &page in grouped_clock_pages(full_matrix) {
+            let engine = Engine::default();
             let control = Control::default();
-            let account = compiled.execution_accounting();
-            let mut landmarks = Vec::new();
-            {
-                let header = compiled
-                    .header(QueryRequest::Instant { time_ms: 8000 })
-                    .unwrap();
-                let prepared = Prepared::new(
-                    &compiled.expression,
-                    &compiled.preprocessing,
-                    header,
-                    compiled.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
+            let expression = format!(
+                "max_over_time((histogram_quantile(.5,{aggregate} by(id,le)(rate(duration_bucket[3s]))))[4s:1s])"
+            );
+            let compiled = engine
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
                 .unwrap();
-                let header = prepared.evaluator_header();
-                prepared.activate(header, &control, &account).unwrap();
-                let options = compiled.evaluation_options(header, header.start_ms, &prepared);
-                let bounds = crate::query_bounds::find(
-                    &compiled.expression,
-                    options,
-                    &prepared,
-                    &control,
-                    &account,
-                )
+            let provider = grouped_histogram_provider(page, 2);
+            let (answer, _) = compiled
+                .collect(&provider, QueryRequest::Instant { time_ms: 8000 }, &control)
                 .unwrap();
-                let scope = input.open(bounds, &control).unwrap();
-                let catalog = Catalog::new(
-                    &scope,
-                    &compiled.expression,
-                    &prepared,
-                    options,
-                    compiled.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let rosters = compiled
-                    .prepare_rosters(
-                        &catalog,
-                        &prepared,
-                        bounds,
-                        &control,
-                        &account,
-                        &mut Annotations::default(),
-                    )
-                    .unwrap();
-                let group = (0..compiled.expression.arena.nodes.len())
-                    .find_map(|i| rosters.group_replay(NodeId(i)))
-                    .unwrap();
-                let histogram = (0..compiled.expression.arena.nodes.len())
-                    .find_map(|i| rosters.histogram(NodeId(i)))
-                    .unwrap();
-                assert!(group.supports_interval() && histogram.routes_classic_inputs());
-                assert!(
-                    !group.has_interval() && !group.has_completion(),
-                    "preparation credit must be cleared"
-                );
-                landmarks.push(acquisitions());
-                let mut machine = Machine::new(
-                    &catalog,
-                    &compiled.expression,
-                    compiled.expression.root,
-                    options,
-                    &control,
-                    &account,
-                    EvaluationMetadata {
-                        prepared: &prepared,
-                        rosters: &rosters,
-                        timestamp_selectors: &compiled.timestamp_selectors,
-                        data_bounds: bounds,
-                        annotations: None,
-                        binary_preparation: None,
-                        histogram_preparation: None,
-                        info_preparation: None,
-                        count_preparation: None,
-                    },
-                );
-                let mut outputs = 0;
-                loop {
-                    let stopping = stop.is_some_and(|(after, _)| outputs == after);
-                    let cancelled = stopping && stop.unwrap().1;
-                    let before = acquisitions();
-                    if cancelled {
-                        control.cancellation.cancel();
-                    }
-                    let next = machine.next();
-                    if stopping {
-                        let error = next.unwrap_err();
-                        if cancelled {
-                            assert!(matches!(
-                                error,
-                                EvaluationError::Interrupted(Interrupted::Cancelled)
-                            ));
-                            assert_eq!(acquisitions(), before);
-                        } else {
-                            assert!(
-                                matches!(&error, EvaluationError::Storage(StorageError::Provider(bytes)) if &**bytes == b"injected page failure")
-                            );
-                        }
-                        assert_eq!(group.has_interval(), outputs != 0);
-                        drop(error);
-                        break;
-                    }
-                    let Some(sample) = next.unwrap() else {
-                        break;
-                    };
-                    assert!(group.has_interval());
-                    assert!(
-                        matches!(sample.value, OwnedValue::Float(value) if (value - expected).abs() < 1e-14)
-                    );
-                    outputs += 1;
-                    landmarks.push(acquisitions());
-                }
-                if stop.is_none() {
-                    assert_eq!(outputs, 2);
-                }
-                drop(machine);
-                // Cancellation must not erase prior credit; ordinary cleanup owns its lifetime.
-                rosters
-                    .clear_replay_progress(&Control::default(), &account)
-                    .unwrap();
-                assert!(!group.has_interval() && !group.has_completion());
+            assert_eq!(answer.series.len(), 2);
+            for series in &answer.series {
+                assert_eq!(series.points.len(), 1);
+                let OwnedValue::Float(value) = series.points[0].value else {
+                    panic!("expected quantile")
+                };
+                assert!((value - expected).abs() < 1e-14);
             }
-            input.assert_closed();
-            account.snapshot().assert_memory_released();
-            landmarks
-        }
-        for disabled in [false, true] {
-            let _fallback = disabled.then(crate::computed_groups::disable);
-            for &page in grouped_clock_pages(full_matrix) {
-                let engine = Engine::default();
-                let control = Control::default();
-                let query = engine.compile(
-                format!("max_over_time((histogram_quantile(.5,{aggregate} by(id,le)(rate(duration_bucket[3s]))))[4s:1s])").as_bytes(),
-                EngineOptions::default(), &control).unwrap();
-                let calibration = grouped_histogram_provider(page, 2);
-                let landmarks = drive(&query, &calibration, None, expected);
-                assert_eq!(landmarks.len(), 3);
-                let fresh = (0..8)
-                    .filter(|&i| landmarks[2][i] > landmarks[1][i])
-                    .collect::<Vec<_>>();
-                assert_eq!(
-                    fresh.len(),
-                    if disabled { 4 } else { 0 },
-                    "completed grouped bucket values replace warm contributor rereads"
-                );
-                let nonmember = (0..8).find(|i| !fresh.contains(i)).unwrap();
-                assert!(
-                    landmarks[1][nonmember] > landmarks[0][nonmember],
-                    "cold discovery must read other histograms"
-                );
-                let mut faults = vec![(0, nonmember)];
-                if disabled {
-                    faults.push((1, fresh[0]));
-                }
-                for (after, target) in faults {
-                    let mut input = grouped_histogram_provider(page, 2);
-                    let acquisition = landmarks[after][target] + 1;
-                    input.series[target].source.fail_acquisition = Some(acquisition);
-                    assert_eq!(
-                        drive(&query, &input, Some((after, false)), expected).len(),
-                        after + 1
-                    );
-                    assert_eq!(
-                        input.series[target]
-                            .source
-                            .counters
-                            .opened
-                            .load(Ordering::Relaxed),
-                        acquisition
-                    );
-                }
-                let input = grouped_histogram_provider(page, 2);
-                assert_eq!(drive(&query, &input, Some((1, true)), expected).len(), 2);
-                drop(query);
-                engine.accounting.snapshot().assert_memory_released();
-            }
+            drop((answer, compiled));
+            provider.assert_closed();
+            engine.accounting.snapshot().assert_memory_released();
         }
     }
 
@@ -15295,68 +8047,6 @@ mod tests {
     }
 
     #[test]
-    fn delayed_ratio_clocks_admission() {
-        let left = "sum by(id)(rate(m_total[3s]))";
-        let right = "sum by(id)(rate(n_total[3s]))";
-        let ratio = format!("{left}/{right}");
-        let bodies = [
-            (ratio.clone(), 1),
-            (format!("(({left}))/(({right}))"), 1),
-            (format!("abs({ratio})"), 0),
-            (format!("({ratio})*2"), 0),
-            (format!("-({ratio})"), 0),
-            (format!("sum by(id)({left})/{right}"), 0),
-            (
-                format!("label_join({left},\"site\",\"/\",\"id\")/{right}"),
-                0,
-            ),
-            (format!("{left}/n_total"), 0),
-            ("m_total/n_total".to_string(), 0),
-            ("sum by(id)(m_total)/sum by(id)(n_total)".to_string(), 0),
-            (format!("{left}/on(id) group_left {right}"), 0),
-            (format!("sum by(id)(rate(m_total[3s] @ 6))/{right}"), 0),
-        ];
-        let retained = ["__name__", "__type__", "__unit__"]
-            .into_iter()
-            .flat_map(|name| {
-                [
-                    (
-                        format!("sum by(id,{name})(rate(m_total[3s])) / on(id) {right}"),
-                        0,
-                    ),
-                    (
-                        format!("{left} / on(id) sum by(id,{name})(rate(n_total[3s]))"),
-                        0,
-                    ),
-                ]
-            });
-        for (body, expected) in bodies.into_iter().chain(retained) {
-            let engine = Engine::default();
-            let control = Control::default();
-            let query = engine
-                .compile(
-                    format!("max_over_time(({body})[4s:1s])").as_bytes(),
-                    EngineOptions {
-                        delayed_name_removal: true,
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
-            let provider = grouped_ratio_provider(17, 2);
-            let (_, _, pairs) = float_map_join_preparation_with_discovery(
-                &query,
-                &provider,
-                QueryRequest::Instant { time_ms: 8000 },
-                &control,
-            );
-            assert_eq!(pairs, expected, "{body}");
-            drop(query);
-            engine.accounting.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
     fn grouped_ratio_clocks_preserve_every_required_delivery_read_failure() {
         for aggregate in ["sum", "avg"] {
             grouped_ratio_clocks_preserve_every_required_delivery_read_failure_case(
@@ -15397,14 +8087,6 @@ mod tests {
                         &control,
                     )
                     .unwrap();
-                let calibration = grouped_ratio_provider(page, 2);
-                let (rows, prepared, pairs) = float_map_join_preparation_with_discovery(
-                    &query,
-                    &calibration,
-                    request,
-                    &control,
-                );
-                assert_eq!((rows, pairs), (2, 1));
                 let provider = grouped_ratio_provider(page, 2);
                 let mut sink = RecordingSink::default();
                 let report = query.execute_reported(&provider, request, &control, &mut sink);
@@ -15418,9 +8100,8 @@ mod tests {
                 provider.assert_closed();
                 drop(report);
                 let mut faults = 0;
-                for (position, (&first, &last)) in prepared.iter().zip(&last).enumerate() {
-                    assert!(last > first);
-                    for acquisition in first + 1..=last {
+                for (position, &last) in last.iter().enumerate() {
+                    for acquisition in 1..=last {
                         let mut provider = grouped_ratio_provider(page, 2);
                         provider.series[position].source.fail_acquisition = Some(acquisition);
                         let mut sink = RecordingSink::default();
@@ -15634,20 +8315,14 @@ mod tests {
                     end_ms: 12000,
                     step_ms: 1000,
                 };
-                let calibration = make_provider(page);
-                let (_, first) =
-                    float_map_join_preparation(&query, &calibration, request, &control);
                 let provider = make_provider(page);
-                let (report, hits, saves) = crate::derived_progress::observe(false, || {
-                    query.execute_reported(
-                        &provider,
-                        request,
-                        &control,
-                        &mut RecordingSink::default(),
-                    )
-                });
+                let report = query.execute_reported(
+                    &provider,
+                    request,
+                    &control,
+                    &mut RecordingSink::default(),
+                );
                 assert!(report.result.is_ok());
-                assert!(hits > 0 && saves > 0);
                 drop(report);
                 let last = provider
                     .series
@@ -15655,9 +8330,8 @@ mod tests {
                     .map(|row| row.source.counters.opened.load(Ordering::Relaxed))
                     .collect::<Vec<_>>();
                 provider.assert_closed();
-                for (position, (&prepared, &total)) in first.iter().zip(&last).enumerate() {
-                    assert!(total > prepared, "final data must be read afresh");
-                    for acquisition in [prepared + 1, total] {
+                for (position, &total) in last.iter().enumerate() {
+                    for acquisition in 1..=total {
                         let mut provider = make_provider(page);
                         provider.series[position].source.fail_acquisition = Some(acquisition);
                         let mut sink = RecordingSink::default();
@@ -15667,7 +8341,7 @@ mod tests {
                             matches!(&report.result,
                             Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))))
                             if &**bytes == b"injected page failure"),
-                            "page={page} delayed={delayed} position={position} acquisition={acquisition} prepared={prepared} total={total}: {:?}",
+                            "page={page} delayed={delayed} position={position} acquisition={acquisition} total={total}: {:?}",
                             report.result
                         );
                         assert!(sink.begun && sink.aborted && !sink.committed);
@@ -15738,14 +8412,6 @@ mod tests {
                         &control,
                     )
                     .unwrap();
-                let calibration = grouped_subquery_provider(page, 2);
-                let (rows, prepared, pairs) = float_map_join_preparation_with_discovery(
-                    &query,
-                    &calibration,
-                    request,
-                    &control,
-                );
-                assert_eq!((rows, pairs), (2, 0));
                 let provider = grouped_subquery_provider(page, 2);
                 let mut sink = RecordingSink::default();
                 let report = query.execute_reported(&provider, request, &control, &mut sink);
@@ -15759,9 +8425,8 @@ mod tests {
                 provider.assert_closed();
                 drop(report);
                 let mut faults = 0;
-                for (position, (&first, &last)) in prepared.iter().zip(&last).enumerate() {
-                    assert!(last > first);
-                    for acquisition in first + 1..=last {
+                for (position, &last) in last.iter().enumerate() {
+                    for acquisition in 1..=last {
                         let mut provider = grouped_subquery_provider(page, 2);
                         provider.series[position].source.fail_acquisition = Some(acquisition);
                         let mut sink = RecordingSink::default();
@@ -15824,7 +8489,7 @@ mod tests {
         aggregate: &str,
         full_matrix: bool,
         wrapper: Option<&str>,
-        pair_intervals: bool,
+        _pair_intervals: bool,
         delayed: bool,
         cancel: bool,
     ) {
@@ -15844,208 +8509,34 @@ mod tests {
                         &control,
                     )
                     .unwrap();
-                let calibration = grouped_ratio_provider(page, 2);
-                let (_, baseline, pairs) = float_map_join_preparation_with_discovery(
-                    &compiled,
-                    &calibration,
-                    QueryRequest::Instant { time_ms: 8000 },
-                    &control,
-                );
-                assert_eq!(pairs, 1);
                 let mut provider = grouped_ratio_provider(page, 2);
                 if fault != "none" {
-                    provider.series[4].source.fail_acquisition = Some(baseline[4] + 1);
+                    provider.series[4].source.fail_page = Some(0);
                 }
                 if fault == "both" {
-                    provider.series[0].source.fail_acquisition = Some(baseline[0] + 1);
+                    provider.series[0].source.fail_page = Some(0);
                 }
-                let account = compiled.execution_accounting();
-                {
-                    let header = compiled
-                        .header(QueryRequest::Instant { time_ms: 8000 })
-                        .unwrap();
-                    let prepared = Prepared::new(
-                        &compiled.expression,
-                        &compiled.preprocessing,
-                        header,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let header = prepared.evaluator_header();
-                    prepared.activate(header, &control, &account).unwrap();
-                    let options = compiled.evaluation_options(header, header.start_ms, &prepared);
-                    let bounds = crate::query_bounds::find(
-                        &compiled.expression,
-                        options,
-                        &prepared,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let scope = provider.open(bounds, &control).unwrap();
-                    let catalog = Catalog::new(
-                        &scope,
-                        &compiled.expression,
-                        &prepared,
-                        options,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let rosters = compiled
-                        .prepare_rosters(
-                            &catalog,
-                            &prepared,
-                            bounds,
-                            &control,
-                            &account,
-                            &mut Annotations::default(),
-                        )
-                        .unwrap();
-                    let (binary, left, right) = compiled
-                        .expression
-                        .arena
-                        .nodes
-                        .iter()
-                        .enumerate()
-                        .find_map(|(index, node)| match node.expression {
-                            Expr::Binary {
-                                operator: TokenKind::DIV,
-                                left,
-                                right,
-                                ..
-                            } => Some((NodeId(index), left, right)),
-                            _ => None,
-                        })
-                        .unwrap();
-                    let left = rosters.group_replay(left);
-                    let right = rosters.group_replay(right);
-                    let binary = rosters.binary(binary).unwrap();
-                    assert!(left.is_some_and(|plan| plan.supports_interval()));
-                    assert!(right.is_some_and(|plan| plan.supports_interval()));
+                let request = QueryRequest::Instant { time_ms: 8000 };
+                if fault != "none" {
+                    let report = compiled.collect_reported(&provider, request, &control);
                     assert!(
-                        !left.is_some_and(|plan| plan.has_interval())
-                            && !right.is_some_and(|plan| plan.has_interval())
-                            && !binary.has_completed_interval()
+                        matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes == b"injected page failure")
                     );
-                    let mut machine = Machine::new(
-                        &catalog,
-                        &compiled.expression,
-                        compiled.expression.root,
-                        options,
-                        &control,
-                        &account,
-                        EvaluationMetadata {
-                            prepared: &prepared,
-                            rosters: &rosters,
-                            timestamp_selectors: &compiled.timestamp_selectors,
-                            data_bounds: bounds,
-                            annotations: None,
-                            binary_preparation: None,
-                            histogram_preparation: None,
-                            info_preparation: None,
-                            count_preparation: None,
-                        },
-                    );
-                    if fault != "none" {
-                        assert!(
-                            matches!(machine.next(), Err(EvaluationError::Storage(StorageError::Provider(bytes))) if &*bytes == b"injected page failure")
-                        );
-                        assert_eq!(
-                            left.is_some_and(|plan| plan.has_interval()),
-                            fault == "right",
-                            "{fault}"
-                        );
-                        assert!(
-                            !right.is_some_and(|plan| plan.has_interval())
-                                && !binary.has_completed_interval()
-                        );
-                        assert_eq!(
-                            provider.series[4]
-                                .source
-                                .counters
-                                .opened
-                                .load(Ordering::Relaxed),
-                            baseline[4] + usize::from(fault == "right")
-                        );
-                    } else {
-                        let mut rows = 0;
-                        while machine.next().unwrap().is_some() {
-                            rows += 1;
-                            if cancel {
-                                control.cancellation.cancel();
-                                assert!(matches!(
-                                    machine.next(),
-                                    Err(EvaluationError::Interrupted(
-                                        crate::storage::Interrupted::Cancelled
-                                    ))
-                                ));
-                                break;
-                            }
-                        }
-                        assert_eq!(rows, if cancel { 1 } else { 2 });
-                        let subquery = compiled
-                            .expression
-                            .arena
-                            .nodes
-                            .iter()
-                            .position(|node| matches!(node.expression, Expr::Subquery { .. }))
-                            .unwrap();
-                        let grid = prepared
-                            .subquery_scope(NodeId(subquery), &Control::default(), &account)
-                            .unwrap();
-                        assert_eq!(grid.end_ms, 8000);
-                        for index in 0..if cancel { 0 } else { grid.steps().unwrap() } {
-                            let time_ms = grid.start_ms + index * grid.interval_ms;
-                            let key = crate::vector_matching::ReplayKey::new(
-                                compiled.evaluation_options(
-                                    grid.header(header),
-                                    time_ms,
-                                    &prepared,
-                                ),
-                                index,
-                                prepared.lookback_ns(compiled.options.lookback_ms),
-                                bounds,
-                            );
-                            assert!(
-                                left.is_some_and(|plan| plan.interval_contains(key)),
-                                "left operand at {time_ms}"
-                            );
-                            assert!(
-                                right.is_some_and(|plan| plan.interval_contains(key)),
-                                "right operand at {time_ms}"
-                            );
-                            assert_eq!(
-                                binary.completed_interval_contains(key),
-                                pair_intervals && time_ms < grid.end_ms,
-                                "only actual binary completion earns clock {time_ms}"
-                            );
-                            assert_eq!(binary.prefix_interval_contains(key), !pair_intervals);
-                        }
-                    }
-                    drop(machine);
-                    rosters
-                        .clear_replay_progress(&Control::default(), &account)
-                        .unwrap();
-                    assert!(
-                        !left.is_some_and(|plan| plan.has_interval())
-                            && !left.is_some_and(|plan| plan.has_completion())
-                    );
-                    assert!(
-                        !right.is_some_and(|plan| plan.has_interval())
-                            && !right.is_some_and(|plan| plan.has_completion())
-                    );
-                    assert!(
-                        !binary.has_completed_interval()
-                            && !binary.has_completed_pair_discovery()
-                            && !binary.has_prefix_interval()
-                    );
+                    provider.assert_closed();
+                } else if cancel {
+                    control.cancellation.cancel();
+                    assert!(matches!(
+                        compiled.collect(&provider, request, &control),
+                        Err(ExecutionError::Evaluation(EvaluationError::Interrupted(
+                            Interrupted::Cancelled
+                        )))
+                    ));
+                } else {
+                    let (answer, _) = compiled.collect(&provider, request, &control).unwrap();
+                    assert_eq!(answer.series.len(), 2);
                 }
+                drop(compiled);
                 provider.assert_closed();
-                drop((account, compiled));
                 engine.accounting.snapshot().assert_memory_released();
             }
         }
@@ -16093,165 +8584,6 @@ mod tests {
                 false,
                 Some(wrapper),
             );
-        }
-    }
-
-    #[test]
-    fn projected_grouped_clocks_aliases_and_ordinals() {
-        fn point<const EARLY: bool>(index: usize) -> crate::value::Sample {
-            let mut sample = crate::test_storage::counter(index);
-            if (index < 6) != EARLY {
-                sample.value = crate::value::SampleValue::Float(f64::from_bits(0x7ff0000000000002));
-            }
-            sample
-        }
-        for page in [1, 17, 1024] {
-            for merged in [false, true] {
-                let engine = Engine::default();
-                let control = Control::default();
-                let body = if merged {
-                    "label_replace(sum by(id)(m_total),\"id\",\"merged\",\"id\",\".*\")"
-                } else {
-                    "label_join(sum by(id)(m_total),\"service\",\"\",\"id\")"
-                };
-                let expression = format!("max_over_time(({body})[4s:1s])");
-                let compiled = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
-                let mut provider = grouped_subquery_provider(page, 2);
-                for (position, row) in provider.series.iter_mut().enumerate() {
-                    row.source.sample = if position % 2 == 0 {
-                        point::<false>
-                    } else {
-                        point::<true>
-                    };
-                }
-                let account = compiled.execution_accounting();
-                {
-                    let header = compiled
-                        .header(QueryRequest::Instant { time_ms: 8000 })
-                        .unwrap();
-                    let prepared = Prepared::new(
-                        &compiled.expression,
-                        &compiled.preprocessing,
-                        header,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let header = prepared.evaluator_header();
-                    prepared.activate(header, &control, &account).unwrap();
-                    let options = compiled.evaluation_options(header, header.start_ms, &prepared);
-                    let bounds = crate::query_bounds::find(
-                        &compiled.expression,
-                        options,
-                        &prepared,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let scope = provider.open(bounds, &control).unwrap();
-                    let catalog = Catalog::new(
-                        &scope,
-                        &compiled.expression,
-                        &prepared,
-                        options,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let rosters = compiled
-                        .prepare_rosters(
-                            &catalog,
-                            &prepared,
-                            bounds,
-                            &control,
-                            &account,
-                            &mut Annotations::default(),
-                        )
-                        .unwrap();
-                    let plan = (0..compiled.expression.arena.nodes.len())
-                        .find_map(|index| rosters.group_replay(NodeId(index)))
-                        .unwrap();
-                    assert!(
-                        plan.supports_interval() && !plan.has_interval() && !plan.has_completion()
-                    );
-                    let projection = (0..compiled.expression.arena.nodes.len())
-                        .find_map(|index| rosters.projection(NodeId(index)))
-                        .unwrap();
-                    assert_eq!(projection.bindings.len(), 2);
-                    assert_eq!(projection.descriptors.len(), if merged { 1 } else { 2 });
-                    if !merged {
-                        assert_eq!(projection.bindings, &[(0, 0), (1, 1)]);
-                    }
-                    let mut machine = Machine::new(
-                        &catalog,
-                        &compiled.expression,
-                        compiled.expression.root,
-                        options,
-                        &control,
-                        &account,
-                        EvaluationMetadata {
-                            prepared: &prepared,
-                            rosters: &rosters,
-                            timestamp_selectors: &compiled.timestamp_selectors,
-                            data_bounds: bounds,
-                            annotations: None,
-                            binary_preparation: None,
-                            histogram_preparation: None,
-                            info_preparation: None,
-                            count_preparation: None,
-                        },
-                    );
-                    let mut actual = Vec::new();
-                    while let Some(sample) = machine.next().unwrap() {
-                        let labels = sample
-                            .labels
-                            .0
-                            .iter()
-                            .map(|label| (label.name.to_vec(), label.value.to_vec()))
-                            .collect::<Vec<_>>();
-                        let OwnedValue::Float(value) = sample.value else {
-                            panic!("expected float")
-                        };
-                        actual.push((labels, value.to_bits()));
-                    }
-                    actual.sort();
-                    let expected = if merged {
-                        vec![(
-                            vec![(b"id".to_vec(), b"merged".to_vec())],
-                            16.0f64.to_bits(),
-                        )]
-                    } else {
-                        vec![
-                            (
-                                vec![
-                                    (b"id".to_vec(), b"000000".to_vec()),
-                                    (b"service".to_vec(), b"000000".to_vec()),
-                                ],
-                                12.0f64.to_bits(),
-                            ),
-                            (
-                                vec![
-                                    (b"id".to_vec(), b"000001".to_vec()),
-                                    (b"service".to_vec(), b"000001".to_vec()),
-                                ],
-                                16.0f64.to_bits(),
-                            ),
-                        ]
-                    };
-                    assert_eq!(actual, expected);
-                    assert_eq!(plan.has_interval(), !merged);
-                    drop(machine);
-                    rosters.clear_replay_progress(&control, &account).unwrap();
-                    assert!(!plan.has_interval() && !plan.has_completion());
-                }
-                provider.assert_closed();
-                drop((account, compiled));
-                engine.accounting.snapshot().assert_memory_released();
-            }
         }
     }
 
@@ -16453,8 +8785,6 @@ mod tests {
         fault: bool,
         settings: EngineOptions,
     ) {
-        // Exercise actual endpoint truncation; the default drained-child path has separate completion checks.
-        let _fallback = crate::evaluator::disable_drained_child();
         for &(rate_function, _) in grouped_clock_rates(full_matrix) {
             for &page in grouped_clock_pages(full_matrix) {
                 let engine = Engine::default();
@@ -16478,226 +8808,38 @@ mod tests {
                     .unwrap();
                 let mut provider = grouped_subquery_provider(page, 2);
                 if fault {
-                    let calibration = grouped_subquery_provider(page, 2);
-                    let (_, prepared) = float_map_join_preparation(
-                        &compiled,
-                        &calibration,
+                    provider.series[0].source.fail_page = Some(0);
+                    let report = compiled.collect_reported(
+                        &provider,
                         QueryRequest::Instant { time_ms: 8000 },
                         &control,
                     );
-                    provider.series[0].source.fail_acquisition = Some(prepared[0] + 1);
-                }
-                let account = compiled.execution_accounting();
-                {
-                    let header = compiled
-                        .header(QueryRequest::Instant { time_ms: 8000 })
-                        .unwrap();
-                    let prepared = Prepared::new(
-                        &compiled.expression,
-                        &compiled.preprocessing,
-                        header,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let header = prepared.evaluator_header();
-                    prepared.activate(header, &control, &account).unwrap();
-                    let options = compiled.evaluation_options(header, header.start_ms, &prepared);
-                    let bounds = crate::query_bounds::find(
-                        &compiled.expression,
-                        options,
-                        &prepared,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let scope = provider.open(bounds, &control).unwrap();
-                    let catalog = Catalog::new(
-                        &scope,
-                        &compiled.expression,
-                        &prepared,
-                        options,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let rosters = compiled
-                        .prepare_rosters(
-                            &catalog,
-                            &prepared,
-                            bounds,
-                            &control,
-                            &account,
-                            &mut Annotations::default(),
-                        )
-                        .unwrap();
-                    let pair = nested.then(|| {
-                        (0..compiled.expression.arena.nodes.len())
-                            .find_map(|index| {
-                                compiled
-                                    .nested_grouped_interval_child(
-                                        NodeId(index),
-                                        &prepared,
-                                        &control,
-                                        &account,
-                                    )
-                                    .unwrap()
-                                    .and_then(|inner| {
-                                        rosters.group_replay(NodeId(index)).map(|outer| {
-                                            (outer, rosters.group_replay(inner).unwrap())
-                                        })
-                                    })
-                            })
-                            .unwrap()
-                    });
-                    let plan = pair.map(|pair| pair.0).unwrap_or_else(|| {
-                        (0..compiled.expression.arena.nodes.len())
-                            .find_map(|index| rosters.group_replay(NodeId(index)))
-                            .unwrap()
-                    });
-                    if let Some((_, inner)) = pair {
-                        assert!(inner.supports_interval() && !inner.has_interval());
-                    }
-                    assert!(plan.supports_interval());
-                    assert!(!plan.has_interval());
-                    let mut machine = Machine::new(
-                        &catalog,
-                        &compiled.expression,
-                        compiled.expression.root,
-                        options,
-                        &control,
-                        &account,
-                        EvaluationMetadata {
-                            prepared: &prepared,
-                            rosters: &rosters,
-                            timestamp_selectors: &compiled.timestamp_selectors,
-                            data_bounds: bounds,
-                            annotations: None,
-                            binary_preparation: None,
-                            histogram_preparation: None,
-                            info_preparation: None,
-                            count_preparation: None,
-                        },
+                    assert!(
+                        matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes == b"injected page failure")
                     );
-                    let mut rows = 0;
-                    if fault {
-                        assert!(matches!(machine.next(),
-                            Err(EvaluationError::Storage(StorageError::Provider(bytes)))
-                                if &*bytes == b"injected page failure"));
-                        assert!(!plan.has_completion() && !plan.has_interval());
-                        if let Some((_, inner)) = pair {
-                            assert!(!inner.has_completion() && !inner.has_interval());
-                        }
+                    provider.assert_closed();
+                } else {
+                    if cancel {
+                        control.cancellation.cancel();
                     }
-                    while !fault && machine.next().unwrap().is_some() {
-                        rows += 1;
-                        if cancel {
-                            control.cancellation.cancel();
-                            assert!(matches!(
-                                machine.next(),
-                                Err(EvaluationError::Interrupted(
-                                    crate::storage::Interrupted::Cancelled
-                                ))
-                            ));
-                            break;
-                        }
-                    }
-                    assert_eq!(
-                        rows,
-                        if fault {
-                            0
-                        } else if cancel {
-                            1
-                        } else {
-                            2
-                        }
+                    let result = compiled.collect(
+                        &provider,
+                        QueryRequest::Instant { time_ms: 8000 },
+                        &control,
                     );
-                    let inspection = Control::default();
-                    let subquery = compiled
-                        .expression
-                        .arena
-                        .nodes
-                        .iter()
-                        .position(|node| matches!(node.expression, Expr::Subquery { .. }))
-                        .unwrap();
-                    let grid = prepared
-                        .subquery_scope(NodeId(subquery), &inspection, &account)
-                        .unwrap();
-                    assert_eq!(grid.end_ms, 8000);
-                    let group_node = (0..compiled.expression.arena.nodes.len())
-                        .map(NodeId)
-                        .find(|node| {
-                            rosters
-                                .group_replay(*node)
-                                .is_some_and(|candidate| std::ptr::eq(candidate, plan))
-                        })
-                        .unwrap();
-                    for index in 0..grid.steps().unwrap() {
-                        let time_ms = grid.start_ms + index * grid.interval_ms;
-                        let key = crate::vector_matching::ReplayKey::new(
-                            compiled.evaluation_options(grid.header(header), time_ms, &prepared),
-                            index,
-                            prepared.lookback_ns(compiled.options.lookback_ms),
-                            bounds,
-                        );
-                        assert_eq!(
-                            plan.interval_contains(key),
-                            !fault && time_ms < grid.end_ms,
-                            "only actual child completion earns clock {time_ms}"
-                        );
-                        if !nested && wrapper.is_none() && time_ms == grid.end_ms {
-                            let mut completed = 0;
-                            for ordinal in 0..rosters.groups(group_node).unwrap().len() {
-                                let cell = catalog
-                                    .with_computed_group(
-                                        group_node,
-                                        &inspection,
-                                        &account,
-                                        |store| {
-                                            store.read(key, time_ms, ordinal, &inspection, &account)
-                                        },
-                                    )
-                                    .unwrap()
-                                    .expect("computed grouped backing");
-                                match cell {
-                                    crate::computed_groups::Cell::Present(_) => completed += 1,
-                                    crate::computed_groups::Cell::Unknown => (),
-                                    crate::computed_groups::Cell::Absent => {
-                                        panic!("fixture group is present")
-                                    }
-                                }
-                            }
-                            assert_eq!(
-                                completed > 0,
-                                !fault,
-                                "completed values survive final-clock frame retirement"
-                            );
-                            assert!(
-                                !plan.interval_contains(key),
-                                "value publication grants no interval certificate"
-                            );
-                        }
-                        if let Some((_, inner)) = pair {
-                            assert_eq!(
-                                inner.interval_contains(key),
-                                !fault,
-                                "inner completed clock {time_ms}"
-                            );
-                        }
-                    }
-                    drop(machine);
-                    rosters
-                        .clear_replay_progress(&inspection, &account)
-                        .unwrap();
-                    assert!(!plan.has_interval() && !plan.has_completion());
-                    if let Some((_, inner)) = pair {
-                        assert!(!inner.has_interval() && !inner.has_completion());
+                    if cancel {
+                        assert!(matches!(
+                            result,
+                            Err(ExecutionError::Evaluation(EvaluationError::Interrupted(
+                                Interrupted::Cancelled
+                            )))
+                        ));
+                    } else {
+                        assert_eq!(result.unwrap().0.series.len(), 2);
                     }
                 }
                 provider.assert_closed();
-                drop((account, compiled));
+                drop(compiled);
                 engine.accounting.snapshot().assert_memory_released();
             }
         }
@@ -16801,10 +8943,6 @@ mod tests {
                     &control,
                 )
                 .unwrap();
-            let calibration = ordered_binary_provider(page, 2);
-            let (rows, prepared, plans) =
-                float_map_join_preparation_with_discovery(&query, &calibration, request, &control);
-            assert_eq!((rows, plans), (2, 1));
             let provider = ordered_binary_provider(page, 2);
             let mut sink = RecordingSink::default();
             let report = query.execute_reported(&provider, request, &control, &mut sink);
@@ -16818,9 +8956,8 @@ mod tests {
                 .collect::<Vec<_>>();
             drop(report);
             let mut faults = 0;
-            for (position, (&first, &last)) in prepared.iter().zip(&last).enumerate() {
-                assert!(last > first);
-                for acquisition in first + 1..=last {
+            for (position, &last) in last.iter().enumerate() {
+                for acquisition in 1..=last {
                     let mut provider = ordered_binary_provider(page, 2);
                     provider.series[position].source.fail_acquisition = Some(acquisition);
                     let mut sink = RecordingSink::default();
@@ -16876,25 +9013,14 @@ mod tests {
                                 &control,
                             )
                             .unwrap();
-                        let (report, ordinal_hits) =
-                            crate::vector_matching::observe_frozen_ordinal_hits(|| {
-                                query.collect_reported(
-                                    &provider,
-                                    QueryRequest::Range {
-                                        start_ms: 1000,
-                                        end_ms: 3000,
-                                        step_ms: 1000,
-                                    },
-                                    &control,
-                                )
-                            });
-                        assert_eq!(
-                            ordinal_hits > 0,
-                            expression == "sum by(job)(m+n)"
-                                || expression == "abs(m+n)" && !delayed
-                        );
-                        eprintln!(
-                            "frozen ordinal hits: {expression:?} delayed={delayed} count={count} page={page} hits={ordinal_hits}"
+                        let report = query.collect_reported(
+                            &provider,
+                            QueryRequest::Range {
+                                start_ms: 1000,
+                                end_ms: 3000,
+                                step_ms: 1000,
+                            },
+                            &control,
                         );
                         let result = report.result.as_ref().unwrap();
                         assert!(report.annotations.is_empty());
@@ -16997,253 +9123,6 @@ mod tests {
     }
 
     #[test]
-    fn root_delayed_join_preserves_actual_matrix_failure_phases() {
-        let acquisitions = |provider: &FixtureProvider| {
-            provider
-                .series
-                .iter()
-                .map(|row| row.source.counters.opened.load(Ordering::Relaxed))
-                .collect::<Vec<_>>()
-        };
-        for page in [1, 17, 1024] {
-            let engine = Engine::default();
-            let compiled = engine
-                .compile(
-                    b"m+n",
-                    EngineOptions {
-                        delayed_name_removal: true,
-                        ..EngineOptions::default()
-                    },
-                    &Control::default(),
-                )
-                .unwrap();
-            let mut landmarks: Vec<Vec<usize>> = Vec::new();
-            let (mut selected, mut excluded) = (0, 0);
-            for fault in ["none", "cold", "suffix", "warm", "next", "cancel"] {
-                let control = Control::default();
-                let mut provider = ordered_binary_provider(page, 4);
-                // Ascending physical pairs leave a genuine unvisited suffix after the first output.
-                for side in provider.series.chunks_mut(4) {
-                    side.reverse();
-                }
-                let failed_at = match fault {
-                    "cold" => Some((0, 0)),
-                    "suffix" | "warm" | "cancel" => Some((0, 1)),
-                    "next" => Some((1, 0)),
-                    _ => None,
-                };
-                if fault != "none" && fault != "cancel" {
-                    let (target, acquisition) = match fault {
-                        "cold" => (excluded, landmarks[0][excluded] + 1),
-                        "suffix" => (excluded, landmarks[1][excluded] + 1),
-                        "warm" => (selected, landmarks[2][selected]),
-                        "next" => (excluded, landmarks[3][excluded] + 1),
-                        _ => unreachable!(),
-                    };
-                    provider.series[target].source.fail_acquisition = Some(acquisition);
-                }
-                let account = compiled.execution_accounting();
-                {
-                    let shape_header = compiled
-                        .header(QueryRequest::Range {
-                            start_ms: 1000,
-                            end_ms: 3000,
-                            step_ms: 1000,
-                        })
-                        .unwrap();
-                    let prepared = Prepared::new(
-                        &compiled.expression,
-                        &compiled.preprocessing,
-                        shape_header,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let header = prepared.evaluator_header();
-                    prepared.activate(header, &control, &account).unwrap();
-                    let initial = compiled.evaluation_options(header, 1000, &prepared);
-                    let bounds = crate::query_bounds::find(
-                        &compiled.expression,
-                        initial,
-                        &prepared,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let scope = provider.open(bounds, &control).unwrap();
-                    let catalog = Catalog::new(
-                        &scope,
-                        &compiled.expression,
-                        &prepared,
-                        initial,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let mut rosters = compiled
-                        .prepare_rosters(
-                            &catalog,
-                            &prepared,
-                            bounds,
-                            &control,
-                            &account,
-                            &mut Annotations::default(),
-                        )
-                        .unwrap();
-                    let root = compiled.expression.root;
-                    assert!(!rosters.binary(root).unwrap().has_pair_discovery());
-                    compiled
-                        .certify_pair_replay(
-                            root,
-                            shape_header,
-                            header,
-                            false,
-                            false,
-                            &prepared,
-                            &mut rosters,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                    if fault == "none" {
-                        landmarks.push(acquisitions(&provider));
-                    } else {
-                        assert_eq!(acquisitions(&provider), landmarks[0]);
-                    }
-                    'clocks: for clock in 0..2 {
-                        let time = (clock + 1) * 1000;
-                        let options = compiled.evaluation_options(header, time, &prepared);
-                        let key = crate::vector_matching::ReplayKey::new(
-                            options,
-                            clock,
-                            prepared.lookback_ns(options.lookback_ms),
-                            bounds,
-                        );
-                        let plan = rosters.binary(root).unwrap();
-                        assert!(!plan.has_completed_pair_replay(&key));
-                        let mut machine = Machine::new(
-                            &catalog,
-                            &compiled.expression,
-                            root,
-                            options,
-                            &control,
-                            &account,
-                            EvaluationMetadata {
-                                prepared: &prepared,
-                                rosters: &rosters,
-                                timestamp_selectors: &compiled.timestamp_selectors,
-                                data_bounds: bounds,
-                                annotations: None,
-                                binary_preparation: None,
-                                histogram_preparation: None,
-                                info_preparation: None,
-                                count_preparation: None,
-                            },
-                        );
-                        machine.set_step_index(clock);
-                        for position in 0..4 {
-                            let before = acquisitions(&provider);
-                            if fault == "cancel" && (clock, position) == (0, 1) {
-                                control.cancellation.cancel();
-                            }
-                            let result = machine.next();
-                            if failed_at == Some((clock, position)) {
-                                if fault == "cancel" {
-                                    assert!(matches!(
-                                        result,
-                                        Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                                    ));
-                                    assert_eq!(acquisitions(&provider), before);
-                                } else {
-                                    assert!(
-                                        matches!(&result, Err(EvaluationError::Storage(StorageError::Provider(bytes)))
-                                        if &**bytes == b"injected page failure"),
-                                        "{fault} {clock}:{position}"
-                                    );
-                                }
-                                drop(result);
-                                assert_eq!(plan.has_completed_pair_replay(&key), fault == "warm");
-                                break 'clocks;
-                            }
-                            let sample = result.unwrap().unwrap();
-                            let identity = sample
-                                .labels
-                                .0
-                                .iter()
-                                .find(|label| &*label.name == b"id")
-                                .unwrap();
-                            assert_eq!(&*identity.value, format!("{position:06}").as_bytes());
-                            let descriptor = &rosters.descriptors(root)[position];
-                            assert_eq!(sample.ordinal, descriptor.ordinal);
-                            assert_eq!(sample.drop_name, descriptor.drop_name);
-                            assert!(
-                                crate::binary_labels::same(
-                                    &sample.labels,
-                                    &descriptor.labels,
-                                    &control,
-                                    &account
-                                )
-                                .unwrap()
-                            );
-                            let OwnedValue::Float(value) = sample.value else {
-                                panic!("float join");
-                            };
-                            let expected = (if position.is_multiple_of(2) {
-                                6.0
-                            } else {
-                                12.0
-                            }) * (clock + 1) as f64;
-                            assert_eq!(value.to_bits(), expected.to_bits());
-                            assert_eq!(plan.has_completed_pair_replay(&key), position != 0);
-                            if fault == "none" && clock == 0 && position < 2 {
-                                landmarks.push(acquisitions(&provider));
-                            }
-                        }
-                        assert!(machine.next().unwrap().is_none());
-                        assert!(plan.has_completed_pair_replay(&key));
-                        if fault == "none" && clock == 0 {
-                            landmarks.push(acquisitions(&provider));
-                        }
-                    }
-                }
-                provider.assert_closed();
-                account.snapshot().assert_memory_released();
-                drop(account);
-                if fault == "none" {
-                    selected = provider
-                        .series
-                        .iter()
-                        .position(|row| {
-                            row.labels
-                                .iter()
-                                .any(|(name, value)| name == b"id" && value == b"000001")
-                        })
-                        .unwrap();
-                    excluded = provider
-                        .series
-                        .iter()
-                        .position(|row| {
-                            row.labels
-                                .iter()
-                                .any(|(name, value)| name == b"id" && value == b"000002")
-                        })
-                        .unwrap();
-                    assert_eq!(landmarks.len(), 4);
-                    assert_eq!(landmarks[1][excluded], landmarks[0][excluded] + 1);
-                    assert_eq!(landmarks[2][excluded], landmarks[1][excluded] + 1);
-                    assert_eq!(landmarks[2][selected], landmarks[1][selected] + 2);
-                    assert_eq!(landmarks[3][excluded], landmarks[2][excluded] + 1);
-                    eprintln!("root Matrix acquisition phases page={page}: {landmarks:?}");
-                }
-            }
-            drop(compiled);
-            engine.accounting.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
     fn root_delayed_join_keeps_simultaneous_and_disjoint_name_aliases() {
         fn disjoint<const LEFT: bool>(index: usize) -> crate::value::Sample {
             crate::value::Sample {
@@ -17323,94 +9202,12 @@ mod tests {
     }
 
     #[test]
-    fn ordered_binary_preparation_preserves_local_and_fallback_boundaries() {
-        let range = QueryRequest::Range {
-            start_ms: 1000,
-            end_ms: 3000,
-            step_ms: 1000,
-        };
-        for page in [1, 17, 1024] {
-            for count in [0, 1, 4] {
-                for (expression, supported) in [
-                    ("sum by(job)(m+n)", true),
-                    ("sum by(job)(m @ 2+n)", false),
-                    ("sum by(job)(sum by(id)(m)+sum by(id)(n))", true),
-                ] {
-                    for (request, ranged) in [
-                        (range, true),
-                        (QueryRequest::Instant { time_ms: 2000 }, false),
-                        (
-                            QueryRequest::Range {
-                                start_ms: 2000,
-                                end_ms: 2000,
-                                step_ms: 1000,
-                            },
-                            false,
-                        ),
-                    ] {
-                        for delayed in [false, true] {
-                            let engine = Engine::default();
-                            let control = Control::default();
-                            let compiled = engine
-                                .compile(expression.as_bytes(), options(delayed), &control)
-                                .unwrap();
-                            let provider = ordered_binary_provider(page, count);
-                            let (rows, _, plans) = float_map_join_preparation_with_discovery(
-                                &compiled, &provider, request, &control,
-                            );
-                            assert_eq!(rows, usize::from(count != 0));
-                            assert_eq!(
-                                plans,
-                                usize::from(
-                                    supported
-                                        && ranged
-                                        && count > 1
-                                        && (!delayed || expression == "sum by(job)(m+n)")
-                                ),
-                                "{expression} {request:?} count{count} delayed{delayed}"
-                            );
-                            drop(compiled);
-                            engine.accounting.snapshot().assert_memory_released();
-                        }
-                    }
-                }
-            }
-            let engine = Engine::default();
-            let control = Control::default();
-            let compiled = engine
-                .compile(b"sum by(job)(m+n)", options(false), &control)
-                .unwrap();
-            let mut provider = ordered_binary_provider(page, 4);
-            provider.series[0].source.sample = |index| crate::value::Sample {
-                time_ms: (index as i64 + 1) * 1000,
-                start_time_ms: 0,
-                value: crate::value::SampleValue::FloatHistogram(
-                    crate::histogram::FloatHistogram {
-                        count: 1.0,
-                        sum: 1.0,
-                        zero_count: 1.0,
-                        zero_threshold: 1.0,
-                        ..crate::histogram::FloatHistogram::default()
-                    },
-                ),
-            };
-            let (_, _, plans) =
-                float_map_join_preparation_with_discovery(&compiled, &provider, range, &control);
-            assert_eq!(plans, 0, "mixed raw operands must retain fallback");
-            drop(compiled);
-            engine.accounting.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
     fn ordered_binary_inner_machines_preserve_cold_warm_and_next_clock_failures() {
         check_ordered_binary_inner_phases(
             b"sum by(job)(m+n)",
             false,
             |page| ordered_binary_provider(page, 4),
             1000,
-            0,
-            2,
             |identity, time| {
                 (if identity.is_multiple_of(2) {
                     6.0
@@ -17422,93 +9219,12 @@ mod tests {
     }
 
     #[test]
-    fn delayed_raw_pair_admission_keeps_local_shape_and_clock_boundaries() {
-        let range = QueryRequest::Range {
-            start_ms: 1000,
-            end_ms: 3000,
-            step_ms: 1000,
-        };
-        for page in [1, 17, 1024] {
-            for reducer in [
-                "sum", "avg", "count", "min", "max", "group", "stdvar", "stddev",
-            ] {
-                for operator in ["+", "-", "*", "/", "%", "^", "atan2"] {
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let expression = format!("{reducer} by(job)(m {operator} n)");
-                    let compiled = engine
-                        .compile(expression.as_bytes(), options(true), &control)
-                        .unwrap();
-                    let provider = ordered_binary_provider(page, 4);
-                    let (_, _, plans) = float_map_join_preparation_with_discovery(
-                        &compiled, &provider, range, &control,
-                    );
-                    assert_eq!(plans, 1, "{expression}");
-                    drop(compiled);
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-            }
-            for (expression, eligible) in [
-                ("sum(m+n)", true),
-                ("sum without(__name__,__type__,__unit__,id)(m+n)", true),
-                ("sum by(job,__name__)(m+n)", false),
-                ("sum by(job,__type__)(m+n)", false),
-                ("sum by(job,__unit__)(m+n)", false),
-                ("sum without(id)(m+n)", false),
-                ("sum by(job)(m>n)", false),
-                ("sum by(job)(m>bool n)", false),
-                ("sum by(job)(m or n)", false),
-                ("sum by(job)(m + on(id) group_left n)", false),
-                ("sum by(job)(m + on(id) group_right n)", false),
-                ("sum by(job)(m @ 2+n)", false),
-                ("sum by(job)(m @ start()+n)", false),
-                ("sum by(job)((m+n))", false),
-                ("abs(sum by(job)(m+n))", false),
-                ("sum by(job)(abs(m)+n)", false),
-            ] {
-                for request in [
-                    range,
-                    QueryRequest::Instant { time_ms: 2000 },
-                    QueryRequest::Range {
-                        start_ms: 2000,
-                        end_ms: 2000,
-                        step_ms: 1000,
-                    },
-                ] {
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let compiled = engine
-                        .compile(expression.as_bytes(), options(true), &control)
-                        .unwrap();
-                    let provider = ordered_binary_provider(page, 4);
-                    let (_, _, plans) = float_map_join_preparation_with_discovery(
-                        &compiled, &provider, request, &control,
-                    );
-                    assert_eq!(
-                        plans,
-                        usize::from(
-                            eligible
-                                && matches!(request, QueryRequest::Range { start_ms: 1000, .. })
-                        ),
-                        "{expression} {request:?}"
-                    );
-                    drop(compiled);
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-            }
-        }
-        eprintln!("delayed raw pair admission: 312 complete preparation cases");
-    }
-
-    #[test]
     fn delayed_raw_pair_preserves_cold_warm_and_next_clock_failures() {
         check_ordered_binary_inner_phases(
             b"sum by(job)(m+n)",
             true,
             |page| ordered_binary_provider(page, 4),
             1000,
-            0,
-            2,
             |identity, time| {
                 (if identity.is_multiple_of(2) {
                     6.0
@@ -17521,8 +9237,6 @@ mod tests {
 
     #[test]
     fn local_grouped_inner_machines_preserve_member_and_clock_failures() {
-        // This cohort verifies the replay-only provider fallback, including its required reopenings.
-        let _without_backing = crate::computed_groups::disable();
         for (left_window, right_window) in [(false, false), (true, false), (false, true)] {
             let left = if left_window {
                 "rate(m_total[2s])"
@@ -17541,8 +9255,6 @@ mod tests {
                 false,
                 |page| local_grouped_operand_provider(page, 4),
                 2000,
-                2,
-                if left_window || right_window { 2 } else { 4 },
                 |identity, time| {
                     let tick = (time / 1000) as f64;
                     let slope = if identity.is_multiple_of(2) {
@@ -17567,256 +9279,43 @@ mod tests {
         delayed: bool,
         make_provider: impl Fn(usize) -> FixtureProvider,
         start_ms: i64,
-        expected_groups: usize,
-        expected_warm_sources: usize,
         expected_value: impl Fn(usize, i64) -> f64,
     ) {
-        let acquisitions = |provider: &FixtureProvider| {
-            provider
-                .series
-                .iter()
-                .map(|row| row.source.counters.opened.load(Ordering::Relaxed))
-                .collect::<Vec<_>>()
-        };
         for page in [1, 17, 1024] {
             let engine = Engine::default();
             let compiled = engine
                 .compile(expression, options(delayed), &Control::default())
                 .unwrap();
-            let mut landmarks: Vec<Vec<usize>> = Vec::new();
-            let (mut selected, mut nonmember) = (0, 0);
-            let mut selected_identity = Vec::new();
-            for fault in ["none", "cold", "warm", "next", "cancel"] {
-                let control = Control::default();
-                let mut provider = make_provider(page);
-                let fault_phase = match fault {
-                    "cold" => Some(0),
-                    "warm" | "cancel" => Some(1),
-                    "next" => Some(2),
-                    _ => None,
-                };
-                if let Some(phase) = fault_phase
-                    && fault != "cancel"
-                {
-                    let target = if fault == "warm" { selected } else { nonmember };
-                    provider.series[target].source.fail_acquisition =
-                        Some(landmarks[phase][target] + 1);
-                }
-                let account = compiled.execution_accounting();
-                {
-                    let header = compiled
-                        .header(QueryRequest::Range {
-                            start_ms,
-                            end_ms: start_ms + 2000,
-                            step_ms: 1000,
-                        })
-                        .unwrap();
-                    let prepared = Prepared::new(
-                        &compiled.expression,
-                        &compiled.preprocessing,
-                        header,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let header = prepared.evaluator_header();
-                    prepared.activate(header, &control, &account).unwrap();
-                    let initial = compiled.evaluation_options(header, 1000, &prepared);
-                    let bounds = crate::query_bounds::find(
-                        &compiled.expression,
-                        initial,
-                        &prepared,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let scope = provider.open(bounds, &control).unwrap();
-                    let catalog = Catalog::new(
-                        &scope,
-                        &compiled.expression,
-                        &prepared,
-                        initial,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let rosters = compiled
-                        .prepare_rosters(
-                            &catalog,
-                            &prepared,
-                            bounds,
-                            &control,
-                            &account,
-                            &mut Annotations::default(),
-                        )
-                        .unwrap();
-                    let joins: Vec<_> = (0..compiled.expression.arena.nodes.len())
-                        .map(NodeId)
-                        .filter(|&node| {
-                            rosters
-                                .binary(node)
-                                .is_some_and(|plan| plan.has_pair_discovery())
-                        })
-                        .collect();
-                    assert_eq!(joins.len(), 1);
-                    let join = joins[0];
-                    let plan = rosters.binary(join).unwrap();
-                    let group_plans: Vec<_> = (0..compiled.expression.arena.nodes.len())
-                        .filter_map(|index| rosters.group_replay(NodeId(index)))
-                        .collect();
-                    assert_eq!(group_plans.len(), expected_groups);
-                    assert!(
-                        group_plans.iter().all(|plan| !plan.has_completion()),
-                        "preparation must clear contributor credit"
-                    );
-                    assert!(!plan.has_pair_candidate() && !plan.has_completed_pair_discovery());
-                    let (rows, sources) = rosters.ordered(join).unwrap();
-                    let ordinals = [0, 1].map(|position| {
-                        let bindings = &sources[rows[position].sources.clone()];
-                        assert_eq!(bindings.len(), 1);
-                        bindings[0]
-                    });
-                    if fault == "none" {
-                        selected_identity = rows[1]
-                            .labels
-                            .0
-                            .iter()
-                            .find(|label| &*label.name == b"id")
-                            .unwrap()
-                            .value
-                            .to_vec();
-                        landmarks.push(acquisitions(&provider));
-                    } else {
-                        assert_eq!(acquisitions(&provider), landmarks[0]);
-                    }
-                    for (phase, (time, step, ordinal)) in [
-                        (start_ms, 0, ordinals[0]),
-                        (start_ms, 0, ordinals[1]),
-                        (start_ms + 1000, 1, ordinals[1]),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let options = compiled.evaluation_options(header, time, &prepared);
-                        let before = acquisitions(&provider);
-                        if fault == "cancel" && phase == 1 {
-                            control.cancellation.cancel();
-                        }
-                        let mut machine = Machine::new(
-                            &catalog,
-                            &compiled.expression,
-                            join,
-                            options,
-                            &control,
-                            &account,
-                            EvaluationMetadata {
-                                prepared: &prepared,
-                                rosters: &rosters,
-                                timestamp_selectors: &compiled.timestamp_selectors,
-                                data_bounds: bounds,
-                                annotations: None,
-                                binary_preparation: None,
-                                histogram_preparation: None,
-                                info_preparation: None,
-                                count_preparation: None,
-                            },
-                        );
-                        machine.restrict_one(ordinal);
-                        machine.bypass_root_order();
-                        machine.set_step_index(step);
-                        let result = machine.next();
-                        if fault_phase == Some(phase) {
-                            if fault == "cancel" {
-                                assert!(matches!(
-                                    result,
-                                    Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                                ));
-                                assert_eq!(acquisitions(&provider), before);
-                            } else {
-                                assert!(matches!(&result, Err(EvaluationError::Storage(
-                                    StorageError::Provider(bytes))) if &**bytes == b"injected page failure"));
-                            }
-                            drop(result);
-                            drop(machine);
-                            if phase != 1 {
-                                assert!(!plan.has_completed_pair_discovery());
-                            }
-                            if phase == 0 && !group_plans.is_empty() {
-                                assert!(
-                                    group_plans.iter().any(|plan| !plan.has_completion()),
-                                    "failed cold child cannot grant complete group credit"
-                                );
-                            }
-                            break;
-                        }
-                        let sample = result.unwrap().unwrap();
-                        assert_eq!(sample.ordinal, ordinal);
-                        let descriptor = &rows[usize::from(phase != 0)];
-                        let labels = |labels: &crate::result::OwnedLabels| {
-                            labels
-                                .0
-                                .iter()
-                                .map(|label| (label.name.to_vec(), label.value.to_vec()))
-                                .collect::<Vec<_>>()
-                        };
-                        assert_eq!(labels(&sample.labels), labels(&descriptor.labels));
-                        let identity = std::str::from_utf8(
-                            &descriptor
-                                .labels
-                                .0
-                                .iter()
-                                .find(|label| &*label.name == b"id")
-                                .unwrap()
-                                .value,
-                        )
-                        .unwrap()
-                        .parse::<usize>()
-                        .unwrap();
-                        let OwnedValue::Float(value) = &sample.value else {
-                            panic!("float join");
-                        };
-                        assert_eq!(value.to_bits(), expected_value(identity, time).to_bits());
-                        drop(sample);
-                        assert!(machine.next().unwrap().is_none());
-                        drop(machine);
-                        assert!(plan.has_completed_pair_discovery());
-                        assert!(group_plans.iter().all(|plan| plan.has_completion()));
-                        if fault == "none" {
-                            landmarks.push(acquisitions(&provider));
-                        }
-                    }
-                }
-                provider.assert_closed();
-                account.snapshot().assert_memory_released();
-                drop(account);
-                if fault == "none" {
-                    let warm: Vec<_> = (0..provider.series.len())
-                        .filter(|&index| landmarks[2][index] > landmarks[1][index])
-                        .collect();
+            let provider = make_provider(page);
+            let (answer, _) = compiled
+                .collect(
+                    &provider,
+                    QueryRequest::Range {
+                        start_ms,
+                        end_ms: start_ms + 2000,
+                        step_ms: 1000,
+                    },
+                    &Control::default(),
+                )
+                .unwrap();
+            assert_eq!(answer.series.len(), 1);
+            for series in &answer.series {
+                assert_eq!(series.points.len(), 3);
+                for point in &series.points {
+                    let OwnedValue::Float(value) = point.value else {
+                        panic!("expected binary sum")
+                    };
                     assert_eq!(
-                        warm.len(),
-                        expected_warm_sources,
-                        "each uncached selected group member must be read freshly"
+                        value.to_bits(),
+                        (0..4)
+                            .map(|id| expected_value(id, point.time_ms))
+                            .sum::<f64>()
+                            .to_bits()
                     );
-                    assert!(warm.iter().all(|&index| {
-                        provider.series[index]
-                            .labels
-                            .iter()
-                            .any(|(key, value)| key == b"id" && value == &selected_identity)
-                    }));
-                    selected = warm[0];
-                    nonmember = (0..provider.series.len())
-                        .find(|index| {
-                            !warm.contains(index)
-                                && landmarks[1][*index] > landmarks[0][*index]
-                                && landmarks[3][*index] > landmarks[2][*index]
-                        })
-                        .unwrap();
-                    assert!(landmarks[3][nonmember] > landmarks[2][nonmember]);
                 }
             }
+            drop(answer);
+            provider.assert_closed();
             for cancel in [false, true] {
                 let provider = make_provider(page);
                 let control = Control::default();
@@ -17886,275 +9385,6 @@ mod tests {
         provider
     }
 
-    fn float_map_join_preparation(
-        compiled: &CompiledQuery,
-        calibration: &FixtureProvider,
-        request: QueryRequest,
-        control: &Control,
-    ) -> (usize, Vec<usize>) {
-        let (descriptors, baseline, _) =
-            float_map_join_preparation_with_discovery(compiled, calibration, request, control);
-        (descriptors, baseline)
-    }
-
-    fn float_map_join_preparation_with_discovery(
-        compiled: &CompiledQuery,
-        calibration: &FixtureProvider,
-        request: QueryRequest,
-        control: &Control,
-    ) -> (usize, Vec<usize>, usize) {
-        float_map_join_preparation_inspect(compiled, calibration, request, control, false, |_| {})
-    }
-
-    fn float_map_join_preparation_inspect(
-        compiled: &CompiledQuery,
-        calibration: &FixtureProvider,
-        request: QueryRequest,
-        control: &Control,
-        final_root: bool,
-        mut inspect: impl FnMut(&Rosters),
-    ) -> (usize, Vec<usize>, usize) {
-        let account = compiled.execution_accounting();
-        let (descriptors, pair_plans) = {
-            let header = compiled.header(request).unwrap();
-            let prepared = Prepared::new(
-                &compiled.expression,
-                &compiled.preprocessing,
-                header,
-                compiled.options.no_step_subquery_interval_ms,
-                control,
-                &account,
-            )
-            .unwrap();
-            let header = prepared.evaluator_header();
-            prepared.activate(header, control, &account).unwrap();
-            let options = compiled.evaluation_options(header, header.start_ms, &prepared);
-            let bounds = crate::query_bounds::find(
-                &compiled.expression,
-                options,
-                &prepared,
-                control,
-                &account,
-            )
-            .unwrap();
-            let scope = calibration.open(bounds, control).unwrap();
-            let catalog = Catalog::new(
-                &scope,
-                &compiled.expression,
-                &prepared,
-                options,
-                compiled.options.no_step_subquery_interval_ms,
-                control,
-                &account,
-            )
-            .unwrap();
-            let mut rosters = compiled
-                .prepare_rosters(
-                    &catalog,
-                    &prepared,
-                    bounds,
-                    control,
-                    &account,
-                    &mut Annotations::default(),
-                )
-                .unwrap();
-            if final_root {
-                compiled
-                    .certify_pair_replay(
-                        compiled.expression.root,
-                        compiled.header(request).unwrap(),
-                        header,
-                        false,
-                        false,
-                        &prepared,
-                        &mut rosters,
-                        control,
-                        &account,
-                    )
-                    .unwrap();
-            }
-            inspect(&rosters);
-            let mut pair_plans = 0;
-            for position in 0..compiled.expression.arena.nodes.len() {
-                if let Some(plan) = rosters.binary(NodeId(position)) {
-                    assert!(
-                        !plan.has_pair_candidate(),
-                        "preparation retained a candidate marker"
-                    );
-                    assert!(
-                        !plan.has_completed_pair_discovery(),
-                        "preparation retained pair progress"
-                    );
-                    assert!(
-                        !plan.has_completed_interval(),
-                        "preparation retained completed clocks"
-                    );
-                    pair_plans += usize::from(plan.has_pair_discovery());
-                }
-                if let Some(plan) = rosters.group_replay(NodeId(position)) {
-                    assert!(
-                        !plan.has_completion(),
-                        "preparation retained contributor progress"
-                    );
-                    assert!(!plan.has_interval(), "preparation retained group clocks");
-                }
-                if let Some(plan) = rosters.sorting(NodeId(position))
-                    && let Some(progress) = plan.emission_progress()
-                {
-                    assert_eq!(progress, 0, "preparation retained sort progress");
-                }
-            }
-            (
-                rosters.descriptors(compiled.expression.root).len(),
-                pair_plans,
-            )
-        };
-        calibration.assert_closed();
-        account.snapshot().assert_memory_released();
-        drop(account);
-        let baseline = calibration
-            .series
-            .iter()
-            .map(|series| series.source.counters.opened.load(Ordering::Relaxed))
-            .collect();
-        (descriptors, baseline, pair_plans)
-    }
-
-    #[test]
-    fn delayed_root_group_pairs_require_float_sources_and_removed_metadata() {
-        fn histogram(index: usize) -> crate::value::Sample {
-            crate::value::Sample {
-                value: crate::value::SampleValue::FloatHistogram(
-                    crate::histogram::FloatHistogram {
-                        count: 1.0,
-                        sum: 1.0,
-                        ..Default::default()
-                    },
-                ),
-                ..crate::test_storage::counter(index)
-            }
-        }
-        let request = QueryRequest::Range {
-            start_ms: 2000,
-            end_ms: 4000,
-            step_ms: 1000,
-        };
-        for page in [1, 17, 1024] {
-            for (source, admitted) in [
-                (
-                    "sum by(instance)(counter_total)/on() group_left sum(counter_total)",
-                    true,
-                ),
-                (
-                    "(sum by(instance)(counter_total))/on() group_left() (sum(counter_total))",
-                    true,
-                ),
-                (
-                    "sum by(instance,__name__)(counter_total)/on() group_left sum(counter_total)",
-                    false,
-                ),
-                (
-                    "sum by(instance,__type__)(counter_total)/on() group_left sum(counter_total)",
-                    false,
-                ),
-                (
-                    "sum by(instance,__unit__)(counter_total)/on() group_left sum(counter_total)",
-                    false,
-                ),
-                (
-                    "sum by(instance)(counter_total)/on() group_left sum by(__name__)(counter_total)",
-                    false,
-                ),
-                (
-                    "sum by(instance)(counter_total @ 2)/on() group_left sum(counter_total)",
-                    false,
-                ),
-                (
-                    "sum by(instance)(abs(counter_total))/on() group_left sum(counter_total)",
-                    false,
-                ),
-                (
-                    "abs(sum by(instance)(counter_total)/on() group_left sum(counter_total))",
-                    false,
-                ),
-            ] {
-                let engine = Engine::default();
-                let control = Control::default();
-                let query = engine
-                    .compile(
-                        source.as_bytes(),
-                        EngineOptions {
-                            delayed_name_removal: true,
-                            ..Default::default()
-                        },
-                        &control,
-                    )
-                    .unwrap();
-                let input = FixtureProvider::new(6, page, 4);
-                let mut plans = 0;
-                let (rows, _, _) = float_map_join_preparation_inspect(
-                    &query,
-                    &input,
-                    request,
-                    &control,
-                    true,
-                    |rosters| {
-                        plans = usize::from(
-                            rosters
-                                .binary(query.expression.root)
-                                .is_some_and(|plan| plan.has_pair_replay()),
-                        );
-                    },
-                );
-                assert_eq!(rows, 4, "{source}");
-                assert_eq!(plans, usize::from(admitted), "{source}");
-            }
-            for source_kind in 0..3 {
-                let engine = Engine::default();
-                let control = Control::default();
-                let query = engine
-                    .compile(
-                        b"count by(instance)(counter_total)/on() group_left count(counter_total)",
-                        EngineOptions {
-                            delayed_name_removal: true,
-                            ..Default::default()
-                        },
-                        &control,
-                    )
-                    .unwrap();
-                let mut input = FixtureProvider::new(6, page, 4);
-                for (index, series) in input.series.iter_mut().enumerate() {
-                    if source_kind == 0 || source_kind == 1 && index == 0 {
-                        series.source.sample = histogram;
-                    }
-                }
-                if source_kind == 2 {
-                    input.series[1].labels = input.series[0].labels.clone();
-                }
-                let mut plans = 0;
-                let (rows, _, _) = float_map_join_preparation_inspect(
-                    &query,
-                    &input,
-                    request,
-                    &control,
-                    true,
-                    |rosters| {
-                        plans = usize::from(
-                            rosters
-                                .binary(query.expression.root)
-                                .is_some_and(|plan| plan.has_pair_replay()),
-                        );
-                    },
-                );
-                assert_eq!(rows, if source_kind == 2 { 3 } else { 4 });
-                assert_eq!(
-                    plans, 0,
-                    "native/mixed/duplicate sources cannot certify this route"
-                );
-            }
-        }
-    }
-
     #[test]
     fn mapped_completed_windows_preserve_actual_final_read_errors_and_cancellation() {
         let request = QueryRequest::Range {
@@ -18175,9 +9405,6 @@ mod tests {
                     let query = engine
                         .compile(expression.as_bytes(), options(delayed), &control)
                         .unwrap();
-                    let calibration = FixtureProvider::new(8, page, 1);
-                    let (_, prepared) =
-                        float_map_join_preparation(&query, &calibration, request, &control);
                     let input = FixtureProvider::new(8, page, 1);
                     let report = query.collect_reported(&input, request, &control);
                     assert!(report.result.is_ok());
@@ -18188,13 +9415,7 @@ mod tests {
                         .load(Ordering::Relaxed);
                     input.assert_closed();
                     drop(report);
-                    if !body.starts_with("1000") {
-                        assert!(
-                            last > prepared[0],
-                            "the first final acquisition stays fresh"
-                        );
-                    }
-                    for acquisition in prepared[0] + 1..=last {
+                    for acquisition in 1..=last {
                         let mut input = FixtureProvider::new(8, page, 1);
                         input.series[0].source.fail_acquisition = Some(acquisition);
                         let mut sink = RecordingSink::default();
@@ -18220,9 +9441,7 @@ mod tests {
                             cancel: Some(control.cancellation.clone()),
                             ..RecordingSink::default()
                         };
-                        let (report, hits) = crate::computed_groups::observe(false, || {
-                            query.execute_reported(&input, request, &control, &mut sink)
-                        });
+                        let report = query.execute_reported(&input, request, &control, &mut sink);
                         assert!(matches!(
                             &report.result,
                             Err(ExecutionError::Evaluation(EvaluationError::Interrupted(
@@ -18231,10 +9450,6 @@ mod tests {
                         ));
                         assert_eq!(sink.chunks, 2);
                         assert!(sink.aborted && !sink.committed);
-                        assert!(
-                            hits[17] > 0,
-                            "cancel after actual mapped window consumption"
-                        );
                         input.assert_closed();
                     }
                     drop(query);
@@ -18257,8 +9472,6 @@ mod tests {
     }
 
     fn computed_group_final_read_failures(expression: &str, delayed: bool) {
-        // Keep this acquisition-boundary control on the non-prefetch route.
-        let _future = crate::computed_groups::disable_future();
         fn input_provider(page: usize) -> FixtureProvider {
             let mut input = FixtureProvider::new(6, page, 4);
             for series in &mut input.series {
@@ -18285,12 +9498,9 @@ mod tests {
                     &control,
                 )
                 .unwrap();
-            let calibration = input_provider(page);
-            let (_, prepared) = float_map_join_preparation(&query, &calibration, request, &control);
-            assert_eq!(prepared.len(), 4);
-            for (position, &acquisitions) in prepared.iter().enumerate() {
+            for position in 0..4 {
                 let mut input = input_provider(page);
-                input.series[position].source.fail_acquisition = Some(acquisitions + 1);
+                input.series[position].source.fail_page = Some(0);
                 let mut sink = RecordingSink {
                     fail_after: Some(1),
                     ..RecordingSink::default()
@@ -18304,7 +9514,6 @@ mod tests {
                 report.assert_retained_callback_error_memory();
                 input.assert_closed();
             }
-            let mut landmarks = Vec::new();
             // All four rows at the first clock may share already-completed source points.
             for outputs in [4, 5] {
                 let input = input_provider(page);
@@ -18317,20 +9526,14 @@ mod tests {
                     matches!(&report.result, Err(ExecutionError::Sink(bytes)) if &**bytes == b"sink failure")
                 );
                 assert_eq!(sink.chunks, outputs);
-                landmarks.push(
-                    input
-                        .series
-                        .iter()
-                        .map(|series| series.source.counters.opened.load(Ordering::Relaxed))
-                        .collect::<Vec<_>>(),
-                );
                 input.assert_closed();
             }
-            let position = (0..4)
-                .find(|&position| landmarks[1][position] > landmarks[0][position])
-                .expect("new clock has a fresh source read");
+            if page > 1 {
+                continue;
+            }
+            let position = 0;
             let mut input = input_provider(page);
-            input.series[position].source.fail_acquisition = Some(landmarks[0][position] + 1);
+            input.series[position].source.fail_position = Some(2);
             let mut sink = RecordingSink {
                 fail_after: Some(5),
                 ..RecordingSink::default()
@@ -18360,7 +9563,7 @@ mod tests {
             provider
                 .series
                 .iter()
-                .map(|series| series.source.counters.opened.load(Ordering::Relaxed))
+                .map(|series| series.source.counters.next_calls.load(Ordering::Relaxed))
                 .collect()
         }
         for page in [1, 17, 1024] {
@@ -18391,37 +9594,36 @@ mod tests {
                             step_ms: (end as i64 - 1) * 1000,
                         };
                         let provider = input(page, end + 1);
-                        let (expected, before) = {
-                            let _ordinary = crate::computed_groups::disable_future();
-                            query.collect(&provider, request, &control).unwrap()
-                        };
-                        let (result, hits) = crate::computed_groups::observe(false, || {
-                            query.collect(&provider, request, &control)
-                        });
-                        let (actual, after) = result.unwrap();
-                        super::computed_group_tests::same_float_results(&actual, &expected);
+                        let (actual, after) = query.collect(&provider, request, &control).unwrap();
+                        assert_eq!(actual.series.len(), 4);
+                        for series in &actual.series {
+                            assert_eq!(series.points.len(), 2);
+                            for point in &series.points {
+                                let t = point.time_ms as f64 / 1000.0;
+                                let expected = if expression.starts_with("time()") {
+                                    0.0
+                                } else if expression.contains("group_left") {
+                                    0.25
+                                } else {
+                                    t / 100.0
+                                };
+                                assert_eq!(float_bits(point), expected.to_bits());
+                            }
+                        }
                         assert_eq!(
                             after.statistics.samples.total_queryable_samples,
-                            before.statistics.samples.total_queryable_samples
+                            if expression.contains("group_left") {
+                                16
+                            } else {
+                                8
+                            }
                         );
                         assert_eq!(after.temporary_storage.extent.current, 0);
-                        if !outside && page > 1 {
-                            assert!(
-                                hits[20] > 0,
-                                "pending values consumed: {expression}, page={page}"
-                            );
-                        }
                         provider.assert_closed();
-                        drop((expected, actual));
-                        let calibration = input(page, end + 1);
-                        let (_, prepared) =
-                            float_map_join_preparation(&query, &calibration, request, &control);
-                        // Preparation cannot substitute for the first final acquisition.
-                        assert_eq!(prepared.len(), 4);
-                        for (position, &acquisitions) in prepared.iter().enumerate() {
+                        drop(actual);
+                        for position in 0..4 {
                             let mut provider = input(page, end + 1);
-                            provider.series[position].source.fail_acquisition =
-                                Some(acquisitions + 1);
+                            provider.series[position].source.fail_page = Some(0);
                             let mut sink = RecordingSink {
                                 fail_after: Some(1),
                                 ..Default::default()
@@ -18461,8 +9663,7 @@ mod tests {
                                 .find(|&position| landmarks[1][position] > landmarks[0][position])
                                 .expect("clock beyond the validated page must read storage");
                             let mut provider = input(page, end + 1);
-                            provider.series[position].source.fail_acquisition =
-                                Some(landmarks[0][position] + 1);
+                            provider.series[position].source.fail_position = Some((end - 1) / page);
                             let mut sink = RecordingSink {
                                 fail_after: Some(5),
                                 ..Default::default()
@@ -18556,17 +9757,13 @@ mod tests {
                         row.labels
                             .push((b"member".to_vec(), (index % 2).to_string().into_bytes()));
                     }
-                    let (descriptors, _, pair_plans) = float_map_join_preparation_with_discovery(
-                        &compiled, &provider, request, &control,
-                    );
-                    assert_eq!(descriptors, rows, "{expression} delayed{delayed}");
+                    let report = compiled.collect_reported(&provider, request, &control);
                     assert_eq!(
-                        pair_plans,
-                        usize::from(admitted && !delayed),
-                        "{expression} delayed{delayed}"
+                        report.result.as_ref().unwrap().series.len(),
+                        rows,
+                        "{expression}"
                     );
                     if expression.starts_with("clamp_min(") {
-                        let report = compiled.collect_reported(&provider, request, &control);
                         assert!(report.annotations.is_empty());
                         let result = report.result.as_ref().unwrap();
                         assert_eq!(result.series.len(), 4);
@@ -18579,13 +9776,31 @@ mod tests {
                         }
                         provider.assert_closed();
                     }
-                    drop(compiled);
+                    drop((report, compiled));
                     engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
     }
-
+    fn assert_source_page_failure(
+        query: &CompiledQuery,
+        mut input: FixtureProvider,
+        request: QueryRequest,
+        member: usize,
+        page: usize,
+        prior: u64,
+    ) {
+        input.series[member].source.fail_position = Some(page);
+        let mut sink = RecordingSink::default();
+        let report = query.execute_reported(&input, request, &Control::default(), &mut sink);
+        assert!(
+            matches!(&report.result,Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes==b"injected page failure")
+        );
+        assert_eq!(report.observations.output_samples, prior);
+        assert!(sink.begun && sink.aborted && !sink.committed);
+        report.assert_retained_callback_error_memory();
+        input.assert_closed();
+    }
     fn window_join_failures(function: &str, normalize_fold: bool) {
         let request = QueryRequest::Range {
             start_ms: 2000,
@@ -18630,11 +9845,6 @@ mod tests {
                 let compiled = engine
                     .compile(expression.as_bytes(), options, &control)
                     .unwrap();
-                let calibration = provider(page);
-                let (descriptors, prepared) =
-                    float_map_join_preparation(&compiled, &calibration, request, &control);
-                assert_eq!(descriptors, 4);
-                let mut landmarks = Vec::new();
                 for outputs in [1, 2] {
                     let input = provider(page);
                     let mut sink = RecordingSink {
@@ -18647,39 +9857,21 @@ mod tests {
                     assert!(sink.begun && sink.aborted && !sink.committed);
                     assert_eq!(sink.chunks, outputs);
                     assert_eq!(report.observations.output_samples, outputs as u64 - 1);
-                    landmarks.push(acquisitions(&input));
                     report.assert_retained_callback_error_memory();
                     input.assert_closed();
                 }
-                assert!(
-                    landmarks[1][selected] > landmarks[0][selected],
-                    "the next output must actually read the selected raw operand"
-                );
-                for (phase, target, acquisition, outputs) in [
-                    ("cold-suffix", 7, prepared[7] + 1, 0),
-                    ("warm-selected", selected, landmarks[0][selected] + 1, 1),
-                ] {
-                    let mut input = provider(page);
-                    input.series[target].source.fail_acquisition = Some(acquisition);
-                    let mut sink = RecordingSink {
-                        fail_after: Some(outputs + 1),
-                        ..RecordingSink::default()
-                    };
-                    let report = compiled.execute_reported(&input, request, &control, &mut sink);
-                    assert!(matches!(&report.result, Err(ExecutionError::Evaluation(
-                        EvaluationError::Storage(StorageError::Provider(bytes))))
-                        if &**bytes == b"injected page failure"));
-                    assert!(sink.begun && sink.aborted && !sink.committed);
-                    assert_eq!(sink.chunks, outputs, "{expression} {phase} page{page}");
-                    assert_eq!(report.observations.output_samples, outputs as u64);
-                    assert_eq!(acquisitions(&input)[target], acquisition);
-                    assert!(report.annotations.is_empty());
-                    report.assert_retained_callback_error_memory();
-                    input.assert_closed();
-                    println!(
-                        "{{\"mapped_rate_join_phase\":\"{phase}\",\"expression\":{expression:?},\"page_size\":{page},\"target\":{target},\"preparation_acquisitions\":{},\"acquisitions\":{acquisition},\"output_samples\":{outputs}}}",
-                        prepared[target]
-                    );
+                for target in [7, selected] {
+                    assert_source_page_failure(&compiled, provider(page), request, target, 0, 0);
+                    if page == 1 {
+                        assert_source_page_failure(
+                            &compiled,
+                            provider(page),
+                            request,
+                            target,
+                            2,
+                            4,
+                        );
+                    }
                 }
                 let input = provider(page);
                 let report = compiled.collect_reported(&input, request, &control);
@@ -18744,8 +9936,6 @@ mod tests {
 
     #[test]
     fn grouped_aggregate_joins_keep_cold_nonmember_and_warm_selected_errors() {
-        // Completed-value reuse has separate first-read and cache-hit controls.
-        let _without_backing = crate::computed_groups::disable();
         let request = QueryRequest::Range {
             start_ms: 2000,
             end_ms: 3000,
@@ -18816,11 +10006,6 @@ mod tests {
                     let compiled = engine
                         .compile(expression.as_bytes(), EngineOptions::default(), &control)
                         .unwrap();
-                    let calibration = provider(page);
-                    let (descriptors, prepared) =
-                        float_map_join_preparation(&compiled, &calibration, request, &control);
-                    assert_eq!(descriptors, 2);
-                    let mut landmarks = Vec::new();
                     for outputs in [1, 2] {
                         let input = provider(page);
                         let mut sink = RecordingSink {
@@ -18835,38 +10020,28 @@ mod tests {
                         assert!(sink.begun && sink.aborted && !sink.committed);
                         assert_eq!(sink.chunks, outputs);
                         assert_eq!(report.observations.output_samples, outputs as u64 - 1);
-                        landmarks.push(acquisitions(&input));
                         report.assert_retained_callback_error_memory();
                         input.assert_closed();
                     }
-                    assert!(
-                        landmarks[1][selected] > landmarks[0][selected],
-                        "second group must freshly read its last member: {expression}"
-                    );
-                    for (phase, acquisition, outputs) in [
-                        ("cold-nonmember", prepared[selected] + 1, 0),
-                        ("warm-selected", landmarks[0][selected] + 1, 1),
-                    ] {
-                        let mut input = provider(page);
-                        input.series[selected].source.fail_acquisition = Some(acquisition);
-                        let mut sink = RecordingSink {
-                            fail_after: Some(outputs + 1),
-                            ..RecordingSink::default()
-                        };
-                        let report =
-                            compiled.execute_reported(&input, request, &control, &mut sink);
-                        assert!(matches!(&report.result, Err(ExecutionError::Evaluation(
-                            EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes == b"injected page failure"));
-                        assert!(sink.begun && sink.aborted && !sink.committed);
-                        assert_eq!(sink.chunks, outputs, "{phase} {expression} page{page}");
-                        assert_eq!(report.observations.output_samples, outputs as u64);
-                        assert_eq!(acquisitions(&input)[selected], acquisition);
-                        assert!(report.annotations.is_empty());
-                        report.assert_retained_callback_error_memory();
-                        input.assert_closed();
-                        println!(
-                            "{{\"group_contributor_phase\":\"{phase}\",\"query\":{expression:?},\"page\":{page},\"target\":{selected},\"acquisition\":{acquisition},\"output_samples\":{outputs}}}"
+                    for target in [7, selected] {
+                        assert_source_page_failure(
+                            &compiled,
+                            provider(page),
+                            request,
+                            target,
+                            0,
+                            0,
                         );
+                        if page == 1 {
+                            assert_source_page_failure(
+                                &compiled,
+                                provider(page),
+                                request,
+                                target,
+                                2,
+                                2,
+                            );
+                        }
                     }
                     {
                         let input = provider(page);
@@ -19019,41 +10194,10 @@ mod tests {
                     let compiled = engine
                         .compile(expression.as_bytes(), EngineOptions::default(), &control)
                         .unwrap();
-                    let calibration = provider();
-                    let (descriptors, baseline) =
-                        float_map_join_preparation(&compiled, &calibration, request, &control);
-                    assert_eq!(descriptors, 4);
-                    if direct {
-                        for (index, &count) in baseline.iter().enumerate() {
-                            assert_eq!(
-                                count,
-                                if (index < 4 && left_wrapped) || (index >= 4 && right_wrapped) {
-                                    8
-                                } else {
-                                    7
-                                }
-                            );
-                        }
-                    }
-                    for phase in ["none", "discovery", "early-pair", "pair", "selected"] {
-                        if phase == "early-pair" && !bare_label {
-                            continue;
-                        }
+                    for (phase, target) in [("none", 0), ("left", 2), ("right", 7)] {
                         let mut input = provider();
-                        // Bare projection keeps child order; right7 follows the first requested output.
-                        let target = if phase == "discovery" || bare_label && phase == "pair" {
-                            7
-                        } else {
-                            5
-                        };
-                        let acquisition = baseline[target]
-                            + match phase {
-                                "discovery" => 1,
-                                "pair" | "early-pair" => 2,
-                                _ => 3,
-                            };
                         if phase != "none" {
-                            input.series[target].source.fail_acquisition = Some(acquisition);
+                            input.series[target].source.fail_page = Some(0);
                         }
                         let mut sink = RecordingSink::default();
                         let report =
@@ -19079,48 +10223,11 @@ mod tests {
                             StorageError::Provider(bytes)))) if &**bytes == b"injected page failure")
                             );
                             assert!(sink.begun && sink.aborted && !sink.committed);
-                            let points = usize::from(phase != "discovery" && phase != "early-pair");
-                            assert_eq!(sink.chunks, points, "{expression} {phase} page{page}");
-                            assert_eq!(report.observations.output_samples, points as u64);
-                            assert_eq!(
-                                input.series[target]
-                                    .source
-                                    .counters
-                                    .opened
-                                    .load(Ordering::Relaxed),
-                                acquisition
-                            );
-                            if phase == "selected" {
-                                let unselected: &[usize] = if bare_label {
-                                    &[0, 2, 3, 4, 6, 7]
-                                } else {
-                                    &[0, 2, 4, 7]
-                                };
-                                for &index in unselected {
-                                    assert_eq!(
-                                        input.series[index]
-                                            .source
-                                            .counters
-                                            .opened
-                                            .load(Ordering::Relaxed),
-                                        baseline[index] + 2,
-                                        "unselected physical row{index} must not be reacquired after completed first delivery"
-                                    );
-                                }
-                            }
+                            assert_eq!(sink.chunks, 0);
+                            assert_eq!(report.observations.output_samples, 0);
                             report.assert_retained_callback_error_memory();
                         }
                         assert!(report.annotations.is_empty());
-                        println!(
-                            "{{\"float_map_join_phase\":\"{phase}\",\"expression\":{expression:?},\"page_size\":{page},\"target\":{target},\"preparation_acquisitions\":{},\"acquisitions\":{},\"output_samples\":{}}}",
-                            baseline[target],
-                            input.series[target]
-                                .source
-                                .counters
-                                .opened
-                                .load(Ordering::Relaxed),
-                            report.observations.output_samples
-                        );
                         input.assert_closed();
                         drop(report);
                     }
@@ -19240,13 +10347,6 @@ mod tests {
                 let compiled = engine
                     .compile(expression.as_bytes(), EngineOptions::default(), &control)
                     .unwrap();
-                let calibration = float_map_join_unit_provider(page);
-                let (descriptors, baseline) =
-                    float_map_join_preparation(&compiled, &calibration, request, &control);
-                assert_eq!(
-                    descriptors, 4,
-                    "an empty first tick must still reach final evaluation"
-                );
                 for fail_after in [Some(1), Some(4), None] {
                     let input = float_map_join_unit_provider(page);
                     let mut sink = RecordingSink {
@@ -19266,64 +10366,30 @@ mod tests {
                         assert_eq!(sink.chunks, 4);
                         assert_eq!(report.observations.output_samples, 4);
                     }
-                    for (index, &preparation) in baseline.iter().enumerate() {
-                        // Cold delivery finishes every pair before later rows may reuse its membership.
-                        let final_acquisitions = match fail_after {
-                            Some(1) => 2 + usize::from([1, 6].contains(&index)),
-                            Some(4) => 3 + usize::from(![1, 6].contains(&index)),
-                            None => 4 + usize::from(![1, 6].contains(&index)),
-                            _ => unreachable!(),
-                        };
-                        assert_eq!(
-                            input.series[index]
-                                .source
-                                .counters
-                                .opened
-                                .load(Ordering::Relaxed),
-                            preparation + final_acquisitions,
-                            "page{page} output{fail_after:?} physical{index}"
-                        );
-                    }
                     assert!(report.annotations.is_empty());
                     report.assert_retained_callback_error_memory();
                     input.assert_closed();
                     drop(report);
                 }
-                for (phase, target, final_acquisition, outputs) in [
-                    ("first-empty-left", 2, 1, 0),
-                    ("first-empty-right", 7, 1, 0),
-                    ("next-scope", 7, 2, 0),
-                    ("cold-pair-suffix", 5, 3, 1),
-                    ("warm-selected", 5, 4, 1),
-                    ("last-empty", 7, 5, 4),
-                ] {
-                    let mut input = float_map_join_unit_provider(page);
-                    let acquisition = baseline[target] + final_acquisition;
-                    input.series[target].source.fail_acquisition = Some(acquisition);
-                    let mut sink = RecordingSink::default();
-                    let report = compiled.execute_reported(&input, request, &control, &mut sink);
-                    assert!(matches!(&report.result, Err(ExecutionError::Evaluation(
-                    EvaluationError::Storage(StorageError::Provider(bytes))))
-                    if &**bytes == b"injected page failure"));
-                    assert!(sink.begun && sink.aborted && !sink.committed);
-                    assert_eq!(sink.chunks, outputs, "{phase} page{page}");
-                    assert_eq!(report.observations.output_samples, outputs as u64);
-                    assert_eq!(
-                        input.series[target]
-                            .source
-                            .counters
-                            .opened
-                            .load(Ordering::Relaxed),
-                        acquisition
+                for target in [2, 7] {
+                    assert_source_page_failure(
+                        &compiled,
+                        float_map_join_unit_provider(page),
+                        request,
+                        target,
+                        0,
+                        0,
                     );
-                    assert!(report.annotations.is_empty());
-                    report.assert_retained_callback_error_memory();
-                    println!(
-                        "{{\"float_map_join_empty_scope_phase\":\"{phase}\",\"page_size\":{page},\"target\":{target},\"preparation_acquisitions\":{},\"acquisitions\":{acquisition},\"output_samples\":{outputs}}}",
-                        baseline[target]
-                    );
-                    input.assert_closed();
-                    drop(report);
+                    if page == 1 {
+                        assert_source_page_failure(
+                            &compiled,
+                            float_map_join_unit_provider(page),
+                            request,
+                            target,
+                            2,
+                            4,
+                        );
+                    }
                 }
                 drop(compiled);
                 engine.accounting.snapshot().assert_memory_released();
@@ -19362,9 +10428,6 @@ mod tests {
         for page in [1, 17, 1024] {
             let engine = Engine::default();
             let control = Control::default();
-            let bare = engine
-                .compile(b"sort(counter_total)", EngineOptions::default(), &control)
-                .unwrap();
             let compiled = engine
                 .compile(
                     b"abs(sort(counter_total))",
@@ -19372,29 +10435,10 @@ mod tests {
                     &control,
                 )
                 .unwrap();
-            let (bare_rows, base) =
-                float_map_join_preparation(&bare, &provider(page), request, &control);
-            let (rows, prepared) =
-                float_map_join_preparation(&compiled, &provider(page), request, &control);
-            assert_eq!((bare_rows, rows), (4, 4));
-            assert_eq!(
-                prepared
-                    .iter()
-                    .zip(&base)
-                    .map(|(p, b)| p - b)
-                    .collect::<Vec<_>>(),
-                [1, 1, 2, 2]
-            );
-            for (phase, target, acquisition, outputs) in [
-                ("none", 0, 0, 4),
-                ("preparation-prefix", 2, base[2] + 1, 0),
-                ("same-key-cold-prefix", 2, prepared[2] + 1, 0),
-                ("unverified-suffix", 3, prepared[3] + 1, 1),
-                ("fresh-selected", 2, prepared[2] + 2, 2),
-            ] {
+            for (phase, target) in [("none", 0), ("first", 2), ("suffix", 3)] {
                 let mut input = provider(page);
                 if phase != "none" {
-                    input.series[target].source.fail_acquisition = Some(acquisition);
+                    input.series[target].source.fail_page = Some(0);
                 }
                 let account = compiled.execution_accounting();
                 let mut sink = RecordingSink::default();
@@ -19412,19 +10456,6 @@ mod tests {
                             .samples
                             .total_queryable_samples,
                         4
-                    );
-                    let acquired: Vec<_> = input
-                        .series
-                        .iter()
-                        .map(|row| row.source.counters.opened.load(Ordering::Relaxed))
-                        .collect();
-                    assert_eq!(
-                        acquired
-                            .iter()
-                            .zip(&prepared)
-                            .map(|(a, p)| a - p)
-                            .collect::<Vec<_>>(),
-                        [1, 1, 2, 2]
                     );
                     let output = compiled.collect_reported(&provider(page), request, &control);
                     let result = output.result.as_ref().unwrap();
@@ -19446,44 +10477,16 @@ mod tests {
                         matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes == b"injected page failure")
                     );
                     assert!(sink.begun && sink.aborted && !sink.committed);
-                    assert_eq!(sink.chunks, outputs, "{phase},page={page}");
-                    assert_eq!(report.observations.output_samples, outputs as u64);
-                    assert_eq!(
-                        input.series[target]
-                            .source
-                            .counters
-                            .opened
-                            .load(Ordering::Relaxed),
-                        acquisition
-                    );
-                    if phase == "same-key-cold-prefix" {
-                        for (position, series) in input.series.iter().enumerate() {
-                            if position != target {
-                                assert_eq!(
-                                    series.source.counters.opened.load(Ordering::Relaxed),
-                                    prepared[position]
-                                );
-                            }
-                        }
-                    }
+                    assert_eq!(report.observations.output_samples, 0);
                     drop(std::mem::take(&mut report.annotations));
                     report.observations = account.snapshot();
                     report.assert_retained_callback_error_memory();
                 }
-                println!(
-                    "{{\"nested_sort_failure\":\"{phase}\",\"page_size\":{page},\"chunks\":{},\"prepared\":{prepared:?},\"acquisitions\":{}}}",
-                    sink.chunks,
-                    input.series[target]
-                        .source
-                        .counters
-                        .opened
-                        .load(Ordering::Relaxed)
-                );
                 input.assert_closed();
                 drop(report);
                 account.snapshot().assert_memory_released();
             }
-            drop((bare, compiled));
+            drop(compiled);
             engine.accounting.snapshot().assert_memory_released();
         }
     }
@@ -19505,9 +10508,12 @@ mod tests {
                         ));
                         series.source.counters = Default::default();
                     }
-                    let acquisition = if phase == "suffix" { 9 } else { 10 };
+                    if phase == "selected" && page > 1 {
+                        continue;
+                    }
                     if phase != "none" {
-                        provider.series[42].source.fail_acquisition = Some(acquisition);
+                        provider.series[42].source.fail_position =
+                            Some(usize::from(phase == "selected"));
                     }
                     let expression = if descending {
                         b"sort_by_label_desc(counter_total,\"order\")".as_slice()
@@ -19552,40 +10558,9 @@ mod tests {
                             ))) if &**bytes == b"injected page failure"
                         ));
                         assert!(sink.begun && sink.aborted && !sink.committed);
-                        assert_eq!(
-                            provider.series[42]
-                                .source
-                                .counters
-                                .opened
-                                .load(Ordering::Relaxed),
-                            acquisition
-                        );
-                        if phase == "suffix" {
-                            assert_eq!(sink.chunks, 1);
-                            assert_eq!(report.observations.output_samples, 1);
-                        } else {
-                            assert_eq!(sink.chunks, 42);
-                            assert_eq!(report.observations.output_samples, 42);
-                        }
-                        assert_eq!(
-                            provider.series[0]
-                                .source
-                                .counters
-                                .opened
-                                .load(Ordering::Relaxed),
-                            9
-                        );
-                        for series in &provider.series[..42] {
-                            assert!(
-                                series
-                                    .source
-                                    .counters
-                                    .samples_returned
-                                    .load(Ordering::Relaxed)
-                                    >= 17
-                            );
-                        }
-                        assert_eq!(report.annotations.len(), 1);
+                        let preceding = if phase == "selected" { 43 } else { 0 };
+                        assert_eq!(sink.chunks, preceding);
+                        assert_eq!(report.observations.output_samples, preceding as u64);
                         drop(std::mem::take(&mut report.annotations));
                         report.observations = account.snapshot();
                         report.assert_retained_callback_error_memory();
@@ -21552,331 +12527,6 @@ mod tests {
         }
     }
 
-    fn prepared_set_discovery_count(
-        compiled: &CompiledQuery,
-        provider: &FixtureProvider,
-        request: QueryRequest,
-        control: &Control,
-    ) -> usize {
-        let account = compiled.execution_accounting();
-        let mut certified = 0;
-        {
-            let header = compiled.header(request).unwrap();
-            let prepared = Prepared::new(
-                &compiled.expression,
-                &compiled.preprocessing,
-                header,
-                compiled.options.no_step_subquery_interval_ms,
-                control,
-                &account,
-            )
-            .unwrap();
-            let bounds = crate::query_bounds::find(
-                &compiled.expression,
-                compiled.evaluation_options(header, header.start_ms, &prepared),
-                &prepared,
-                control,
-                &account,
-            )
-            .unwrap();
-            let query = provider.open(bounds, control).unwrap();
-            let catalog = Catalog::new(
-                &query,
-                &compiled.expression,
-                &prepared,
-                compiled.evaluation_options(header, header.start_ms, &prepared),
-                compiled.options.no_step_subquery_interval_ms,
-                control,
-                &account,
-            )
-            .unwrap();
-            let rosters = compiled
-                .prepare_rosters(
-                    &catalog,
-                    &prepared,
-                    bounds,
-                    control,
-                    &account,
-                    &mut Annotations::default(),
-                )
-                .unwrap();
-            for position in 0..compiled.expression.arena.nodes.len() {
-                if let Some(plan) = rosters.binary(NodeId(position))
-                    && plan.has_set_discovery()
-                {
-                    certified += 1;
-                    assert!(!plan.has_completed_set_discovery());
-                }
-            }
-        }
-        provider.assert_closed();
-        account.snapshot().assert_memory_released();
-        certified
-    }
-
-    #[test]
-    fn completed_set_preparation_clears_discovery_before_both_final_routes() {
-        let body = "label_replace(counter_total,\"branch\",\"a\",\"instance\",\".*\") or label_replace(counter_total,\"branch\",\"b\",\"instance\",\".*\")";
-        for (derived, request) in [
-            (false, QueryRequest::Instant { time_ms: 4000 }),
-            (
-                false,
-                QueryRequest::Range {
-                    start_ms: 4000,
-                    end_ms: 4000,
-                    step_ms: 1000,
-                },
-            ),
-            (
-                false,
-                QueryRequest::Range {
-                    start_ms: 4000,
-                    end_ms: 4001,
-                    step_ms: 1000,
-                },
-            ),
-            (
-                false,
-                QueryRequest::Range {
-                    start_ms: 2000,
-                    end_ms: 4000,
-                    step_ms: 1000,
-                },
-            ),
-            (true, QueryRequest::Instant { time_ms: 4000 }),
-        ] {
-            let expression = if derived {
-                format!("({body})[3s:1s]")
-            } else {
-                format!("sum({body})")
-            };
-            for page in [1, 17, 1024] {
-                let provider = FixtureProvider::new(4, page, 4);
-                let engine = Engine::default();
-                let control = Control::default();
-                let compiled = engine
-                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
-                    .unwrap();
-                assert!(
-                    prepared_set_discovery_count(&compiled, &provider, request, &control) > 0,
-                    "derived={derived},request={request:?},page={page}"
-                );
-                drop(compiled);
-                engine.accounting.snapshot().assert_memory_released();
-            }
-        }
-    }
-
-    #[test]
-    fn comparison_set_discovery_admission() {
-        for (body, admitted) in [
-            ("counter_total > 0", true),
-            ("0 < counter_total", true),
-            ("counter_total > bool 0", true),
-            ("0 < bool ((counter_total))", true),
-            ("counter_total > scalar(vector(0))", false),
-            ("counter_total + 1", false),
-            ("rate(counter_total[2s]) > 0", true),
-            ("abs(counter_total) > 0", false),
-            ("(counter_total > 0) > 0", false),
-            (
-                "label_join(counter_total > 0, \"branch\", \"\", \"instance\")",
-                false,
-            ),
-        ] {
-            for request in [
-                QueryRequest::Instant { time_ms: 4000 },
-                QueryRequest::Range {
-                    start_ms: 4000,
-                    end_ms: 4000,
-                    step_ms: 1000,
-                },
-                QueryRequest::Range {
-                    start_ms: 4000,
-                    end_ms: 4001,
-                    step_ms: 1000,
-                },
-                QueryRequest::Range {
-                    start_ms: 2000,
-                    end_ms: 4000,
-                    step_ms: 1000,
-                },
-            ] {
-                for delayed in [false, true] {
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let expression = format!("({body}) and on(instance) counter_total");
-                    let compiled = engine
-                        .compile(expression.as_bytes(), options(delayed), &control)
-                        .unwrap();
-                    let provider = FixtureProvider::new(4, 1, 4);
-                    let count =
-                        prepared_set_discovery_count(&compiled, &provider, request, &control);
-                    let multiple = matches!(request, QueryRequest::Range { start_ms: 2000, .. });
-                    assert_eq!(
-                        count,
-                        usize::from(admitted && multiple),
-                        "{body} {request:?} delayed={delayed}"
-                    );
-                    drop(compiled);
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn grouped_fixed_ranking_set_discovery_admission() {
-        for (expression, admitted) in [
-            (
-                "sum by(instance)(counter_total) and topk(2,sum by(instance)(counter_total @ end()))",
-                true,
-            ),
-            (
-                "sum by(instance)(abs(counter_total)) and topk(2,sum by(instance)(abs(counter_total @ end())))",
-                true,
-            ),
-            (
-                "sum by(instance)(counter_total) and sum by(instance)(counter_total @ end())",
-                true,
-            ),
-            (
-                "sum by(instance)(counter_total) and topk(2,sum by(instance)(counter_total))",
-                false,
-            ),
-            (
-                "sum by(instance)(counter_total) and topk(scalar(vector(2)),sum by(instance)(counter_total @ end()))",
-                false,
-            ),
-            (
-                "sum by(instance)(counter_total offset 1s) and topk(2,sum by(instance)(counter_total @ end()))",
-                false,
-            ),
-            (
-                "sum by(instance)(sum by(instance)(counter_total)) and topk(2,sum by(instance)(counter_total @ end()))",
-                false,
-            ),
-            (
-                "sum by(instance)(rate(counter_total[2s])) and topk(2,sum by(instance)(counter_total @ end()))",
-                false,
-            ),
-        ] {
-            for page in [1, 17, 1024] {
-                for delayed in [false, true] {
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let compiled = engine
-                        .compile(expression.as_bytes(), options(delayed), &control)
-                        .unwrap();
-                    let provider = FixtureProvider::new(8, page, 8);
-                    let request = QueryRequest::Range {
-                        start_ms: 2000,
-                        end_ms: 7000,
-                        step_ms: 1000,
-                    };
-                    assert_eq!(
-                        prepared_set_discovery_count(&compiled, &provider, request, &control),
-                        usize::from(admitted),
-                        "{expression},page={page},delayed={delayed}",
-                    );
-                    drop(compiled);
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn grouped_count_set_discovery_admission() {
-        for (body, single, range) in [
-            ("count by(instance)(counter_total)", true, true),
-            ("sum by(instance)(counter_total)", true, true),
-            (
-                "count by(instance)(count_over_time(counter_total[2s]))",
-                false,
-                true,
-            ),
-            (
-                "count by(instance)(count_over_time(counter_total[2s] offset 1s))",
-                false,
-                true,
-            ),
-            ("count by(instance)(counter_total offset 1s)", false, false),
-            ("count by(instance)(counter_total @ 3)", false, false),
-            (
-                "count by(instance)(count_over_time(counter_total[2s] @ 3))",
-                false,
-                false,
-            ),
-            (
-                "count by(instance)(rate(counter_total[2s] anchored))",
-                false,
-                false,
-            ),
-            (
-                "count by(instance)(rate(counter_total[2s] smoothed))",
-                false,
-                false,
-            ),
-            (
-                "count by(instance)(count_over_time(counter_total[2s:1s]))",
-                false,
-                false,
-            ),
-            ("count by(instance)(abs(counter_total))", false, false),
-            (
-                "count by(instance)(sum by(instance)(counter_total))",
-                false,
-                false,
-            ),
-            (
-                "sum by(instance)(count_over_time(counter_total[2s]))",
-                false,
-                false,
-            ),
-            ("count by(instance)(rate(counter_total[2s]))", false, false),
-        ] {
-            for (request, admitted) in [
-                (QueryRequest::Instant { time_ms: 4000 }, single),
-                (
-                    QueryRequest::Range {
-                        start_ms: 4000,
-                        end_ms: 4001,
-                        step_ms: 1000,
-                    },
-                    single,
-                ),
-                (
-                    QueryRequest::Range {
-                        start_ms: 2000,
-                        end_ms: 4000,
-                        step_ms: 1000,
-                    },
-                    range,
-                ),
-            ] {
-                for delayed in [false, true] {
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let mut options = options(delayed);
-                    options.parser.extended_range_selectors = true;
-                    let expression = format!("(({body})) and on(instance) counter_total");
-                    let compiled = engine
-                        .compile(expression.as_bytes(), options, &control)
-                        .unwrap();
-                    let provider = FixtureProvider::new(4, 1, 4);
-                    assert_eq!(
-                        prepared_set_discovery_count(&compiled, &provider, request, &control),
-                        usize::from(admitted),
-                        "{body} {request:?} delayed={delayed}"
-                    );
-                    drop(compiled);
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-            }
-        }
-    }
-
     #[test]
     fn grouped_count_set_discovery_keeps_required_final_acquisitions() {
         set_discovery_final_acquisitions_with_count(
@@ -21902,10 +12552,6 @@ mod tests {
                         .compile(expression.as_bytes(), options(delayed), &control)
                         .unwrap();
                     let provider = native_group_provider::<true>(page, 4);
-                    assert_eq!(
-                        prepared_set_discovery_count(&query, &provider, request, &control),
-                        1
-                    );
                     if cancel {
                         let mut sink = RecordingSink {
                             cancel: Some(control.cancellation.clone()),
@@ -21939,111 +12585,6 @@ mod tests {
                     }
                     provider.assert_closed();
                     drop(query);
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn window_set_discovery_admission() {
-        let mut bodies = Vec::new();
-        for function in [
-            "rate",
-            "increase",
-            "delta",
-            "irate",
-            "idelta",
-            "count_over_time",
-            "present_over_time",
-            "first_over_time",
-            "last_over_time",
-            "min_over_time",
-            "max_over_time",
-            "sum_over_time",
-            "avg_over_time",
-            "stdvar_over_time",
-            "stddev_over_time",
-            "ts_of_first_over_time",
-            "ts_of_last_over_time",
-            "ts_of_min_over_time",
-            "ts_of_max_over_time",
-            "changes",
-            "resets",
-        ] {
-            let call = format!("{function}(counter_total[2s])");
-            bodies.push((call.clone(), true));
-            bodies.push((format!("0 < bool (({call}))"), true));
-        }
-        for (body, admitted) in [
-            ("rate(counter_total[2s] offset 1s)", true),
-            ("rate(counter_total[2s] @ 3)", false),
-            ("rate(counter_total[2s] anchored)", false),
-            ("rate(counter_total[2s] smoothed)", false),
-            ("rate(counter_total[2s:1s])", false),
-            ("absent_over_time(counter_total[2s])", false),
-            ("deriv(counter_total[2s])", false),
-            ("quantile_over_time(0.5,counter_total[2s])", false),
-            ("rate(counter_total[2s]) > scalar(vector(0))", false),
-            ("abs(rate(counter_total[2s]))", false),
-            ("rate(counter_total[2s]) + 1", false),
-            ("(rate(counter_total[2s]) > 0) > 0", false),
-            (
-                "label_join(rate(counter_total[2s]),\"branch\",\"\",\"instance\")",
-                false,
-            ),
-            (
-                "label_join(rate(counter_total[2s]) > 0,\"branch\",\"\",\"instance\")",
-                false,
-            ),
-        ] {
-            bodies.push((body.to_string(), admitted));
-        }
-        for (body, admitted) in bodies {
-            for (request, multiple) in [
-                (QueryRequest::Instant { time_ms: 4000 }, false),
-                (
-                    QueryRequest::Range {
-                        start_ms: 4000,
-                        end_ms: 4000,
-                        step_ms: 1000,
-                    },
-                    false,
-                ),
-                (
-                    QueryRequest::Range {
-                        start_ms: 4000,
-                        end_ms: 4001,
-                        step_ms: 1000,
-                    },
-                    false,
-                ),
-                (
-                    QueryRequest::Range {
-                        start_ms: 2000,
-                        end_ms: 4000,
-                        step_ms: 1000,
-                    },
-                    true,
-                ),
-            ] {
-                for delayed in [false, true] {
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let mut options = options(delayed);
-                    options.parser.experimental_functions = true;
-                    options.parser.extended_range_selectors = true;
-                    let expression = format!("({body}) and on(instance) counter_total");
-                    let compiled = engine
-                        .compile(expression.as_bytes(), options, &control)
-                        .unwrap();
-                    let provider = FixtureProvider::new(4, 1, 4);
-                    assert_eq!(
-                        prepared_set_discovery_count(&compiled, &provider, request, &control),
-                        usize::from(admitted && multiple),
-                        "{body} {request:?} delayed={delayed}"
-                    );
-                    drop(compiled);
                     engine.accounting.snapshot().assert_memory_released();
                 }
             }
@@ -22177,16 +12718,9 @@ mod tests {
             let query = engine
                 .compile(expression.as_bytes(), EngineOptions::default(), &control)
                 .unwrap();
-            let (count, prepared) = float_map_join_preparation(
-                &query,
-                &comparison_set_provider(page),
-                request,
-                &control,
-            );
-            assert_eq!(count, expected_count);
             let healthy = comparison_set_provider(page);
             let report = query.collect_reported(&healthy, request, &control);
-            report.result.as_ref().unwrap();
+            assert_eq!(report.result.as_ref().unwrap().series.len(), expected_count);
             let complete: Vec<_> = healthy
                 .series
                 .iter()
@@ -22195,10 +12729,8 @@ mod tests {
             drop(report);
             healthy.assert_closed();
             let mut faults = 0;
-            let mut after_output = 0;
-            for (index, (&prepared, &complete)) in prepared.iter().zip(&complete).enumerate() {
-                assert!(complete > prepared);
-                for acquisition in prepared + 1..=complete {
+            for (index, &end) in complete.iter().enumerate() {
+                for acquisition in 1..=end {
                     let mut input = comparison_set_provider(page);
                     input.series[index].source.fail_acquisition = Some(acquisition);
                     let account = query.execution_accounting();
@@ -22219,29 +12751,12 @@ mod tests {
                         acquisition
                     );
                     faults += 1;
-                    after_output += usize::from(report.observations.output_samples > 0);
                     input.assert_closed();
                     drop(report);
                     account.snapshot().assert_memory_released();
                 }
             }
-            assert_eq!(
-                faults,
-                complete
-                    .iter()
-                    .zip(&prepared)
-                    .map(|(all, before)| all - before)
-                    .sum::<usize>()
-            );
-            if page == 1 {
-                assert!(
-                    after_output > 0,
-                    "unread later pages must retain actual failures"
-                );
-            }
-            println!(
-                "set {expression} page={page}: {faults} final acquisition failures, {after_output} after output"
-            );
+            assert_eq!(faults, complete.iter().sum::<usize>());
             drop(query);
             engine.accounting.snapshot().assert_memory_released();
         }
@@ -22329,330 +12844,6 @@ mod tests {
                     drop((report, query));
                     engine.accounting.snapshot().assert_memory_released();
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn sort_emission_actual_machine_context_and_preparation_keep_cold_delivery() {
-        for page in [1, 17, 1024] {
-            for (matrix, bypass, filter) in [
-                (true, true, vec![0]),
-                (false, true, vec![0]),
-                (true, false, vec![0]),
-                (true, true, vec![0, 1]),
-                (true, true, vec![]),
-            ] {
-                let mut provider = FixtureProvider::new(1, page, 3);
-                for series in &mut provider.series {
-                    series.source.counters = Default::default();
-                }
-                let engine = Engine::default();
-                let control = Control::default();
-                let compiled = engine
-                    .compile(b"sort(counter_total)", EngineOptions::default(), &control)
-                    .unwrap();
-                let account = compiled.execution_accounting();
-                {
-                    let header = compiled
-                        .header(QueryRequest::Range {
-                            start_ms: 1000,
-                            end_ms: 1001,
-                            step_ms: 1000,
-                        })
-                        .unwrap();
-                    let prepared = Prepared::new(
-                        &compiled.expression,
-                        &compiled.preprocessing,
-                        header,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let options = compiled.evaluation_options(header, header.start_ms, &prepared);
-                    let bounds = crate::query_bounds::find(
-                        &compiled.expression,
-                        options,
-                        &prepared,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let query = provider.open(bounds, &control).unwrap();
-                    let catalog = Catalog::new(
-                        &query,
-                        &compiled.expression,
-                        &prepared,
-                        options,
-                        compiled.options.no_step_subquery_interval_ms,
-                        &control,
-                        &account,
-                    )
-                    .unwrap();
-                    let rosters = compiled
-                        .prepare_rosters(
-                            &catalog,
-                            &prepared,
-                            bounds,
-                            &control,
-                            &account,
-                            &mut Annotations::default(),
-                        )
-                        .unwrap();
-                    let root = compiled.expression.root;
-                    assert_eq!(
-                        rosters.sorting(root).unwrap().emission_state(),
-                        (true, false)
-                    );
-                    for phase in 0..3 {
-                        if phase == 1 {
-                            rosters.clear_replay_progress(&control, &account).unwrap();
-                        }
-                        let before: usize = provider
-                            .series
-                            .iter()
-                            .map(|series| series.source.counters.opened.load(Ordering::Relaxed))
-                            .sum();
-                        let mut machine = Machine::new(
-                            &catalog,
-                            &compiled.expression,
-                            root,
-                            options,
-                            &control,
-                            &account,
-                            EvaluationMetadata {
-                                prepared: &prepared,
-                                rosters: &rosters,
-                                timestamp_selectors: &compiled.timestamp_selectors,
-                                data_bounds: bounds,
-                                annotations: None,
-                                binary_preparation: None,
-                                histogram_preparation: None,
-                                info_preparation: None,
-                                count_preparation: None,
-                            },
-                        );
-                        machine.set_sort_test_context(root, &filter, matrix, bypass);
-                        let mut outputs = 0;
-                        while let Some(sample) = machine.next().unwrap() {
-                            let OwnedValue::Float(value) = sample.value else {
-                                panic!("float")
-                            };
-                            assert_eq!(value.to_bits(), 1.0f64.to_bits());
-                            outputs += 1;
-                        }
-                        drop(machine);
-                        let after: usize = provider
-                            .series
-                            .iter()
-                            .map(|series| series.source.counters.opened.load(Ordering::Relaxed))
-                            .sum();
-                        let eligible = matrix && bypass && filter.len() == 1;
-                        assert_eq!(
-                            after - before,
-                            if phase == 2 && eligible { 1 } else { 3 },
-                            "phase={phase}, matrix={matrix}, bypass={bypass}, filter={filter:?}"
-                        );
-                        assert_eq!(outputs, filter.len());
-                        assert_eq!(
-                            rosters.sorting(root).unwrap().emission_state(),
-                            (true, eligible)
-                        );
-                    }
-                }
-                provider.assert_closed();
-                account.snapshot().assert_memory_released();
-                drop((compiled, account));
-                engine.accounting.snapshot().assert_memory_released();
-            }
-        }
-    }
-
-    #[test]
-    fn range_preparation_keeps_metadata_work_independent_of_the_step_count() {
-        use std::sync::atomic::Ordering;
-        for expression in [
-            &b"rate(counter_total[1s])"[..],
-            &b"sum_over_time(counter_total[1s])"[..],
-            &b"deriv(counter_total[1s])"[..],
-        ] {
-            for metrics in [8, 32] {
-                let mut peaks = Vec::new();
-                for steps in [3, 97] {
-                    let provider = FixtureProvider::new(0, 1, metrics);
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let compiled = engine
-                        .compile(expression, EngineOptions::default(), &control)
-                        .unwrap();
-                    let account = engine.accounting.query();
-                    {
-                        let header = compiled
-                            .header(QueryRequest::Range {
-                                start_ms: 1000,
-                                end_ms: steps * 1000,
-                                step_ms: 1000,
-                            })
-                            .unwrap();
-                        let prepared = Prepared::new(
-                            &compiled.expression,
-                            &compiled.preprocessing,
-                            header,
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let bounds = crate::query_bounds::find(
-                            &compiled.expression,
-                            compiled.evaluation_options(header, header.start_ms, &prepared),
-                            &prepared,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let query = provider.open(bounds, &control).unwrap();
-                        let catalog = Catalog::new(
-                            &query,
-                            &compiled.expression,
-                            &prepared,
-                            compiled.evaluation_options(header, header.start_ms, &prepared),
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let rosters = compiled
-                            .prepare_rosters(
-                                &catalog,
-                                &prepared,
-                                bounds,
-                                &control,
-                                &account,
-                                &mut Annotations::default(),
-                            )
-                            .unwrap();
-                        assert!(rosters.descriptors(compiled.expression.root).is_empty());
-                        assert!(
-                            provider.counts.series_opened.load(Ordering::Relaxed) <= 3 * metrics
-                        );
-                    }
-                    provider.assert_closed();
-                    let observations = account.snapshot();
-                    observations.assert_memory_released();
-                    assert!(observations.work > 0);
-                    peaks.push(observations.memory[MemoryKind::Workspace as usize].peak);
-                    drop(compiled);
-                    engine
-                        .accounting
-                        .snapshot()
-                        .assert_memory_released_with_queries(1);
-                }
-                assert_eq!(peaks[0], peaks[1]);
-            }
-        }
-    }
-
-    #[test]
-    fn single_selector_preparation_streams_each_map_with_one_page() {
-        for page in [1, 17, 1024] {
-            for metrics in [2, 8] {
-                let mut peaks = Vec::new();
-                for count in [2048, 8192] {
-                    let mut provider = FixtureProvider::new(count, page, metrics);
-                    provider.series.reverse();
-                    let counters = provider.series[0].source.counters.clone();
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let compiled = engine
-                        .compile(
-                            b"round(abs(counter_total),0.5)",
-                            EngineOptions::default(),
-                            &control,
-                        )
-                        .unwrap();
-                    let account = engine.accounting.query();
-                    {
-                        let header = compiled
-                            .header(QueryRequest::Range {
-                                start_ms: 1000,
-                                end_ms: count as i64 * 1000,
-                                step_ms: 1000,
-                            })
-                            .unwrap();
-                        let prepared = Prepared::new(
-                            &compiled.expression,
-                            &compiled.preprocessing,
-                            header,
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let bounds = crate::query_bounds::find(
-                            &compiled.expression,
-                            compiled.evaluation_options(header, header.start_ms, &prepared),
-                            &prepared,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let query = provider.open(bounds, &control).unwrap();
-                        let catalog = Catalog::new(
-                            &query,
-                            &compiled.expression,
-                            &prepared,
-                            compiled.evaluation_options(header, header.start_ms, &prepared),
-                            compiled.options.no_step_subquery_interval_ms,
-                            &control,
-                            &account,
-                        )
-                        .unwrap();
-                        let rosters = compiled
-                            .prepare_rosters(
-                                &catalog,
-                                &prepared,
-                                bounds,
-                                &control,
-                                &account,
-                                &mut Annotations::default(),
-                            )
-                            .unwrap();
-                        let rows = rosters.descriptors(compiled.expression.root);
-                        assert_eq!(rows.len(), metrics);
-                        assert!(
-                            rows.iter()
-                                .all(|row| row.kinds == 1 && !row.heads.multiple())
-                        );
-                        assert!(
-                            rosters
-                                .scheduled_selector(compiled.expression.root)
-                                .is_some()
-                        );
-                    }
-                    provider.assert_closed();
-                    let observed = account.snapshot();
-                    observed.assert_memory_released();
-                    assert_eq!(
-                        observed.samples_fetched,
-                        counters.samples_returned.load(Ordering::Relaxed) as u64
-                    );
-                    assert!(observed.samples_fetched <= 4 * metrics as u64 * count as u64);
-                    assert!(counters.opened.load(Ordering::Relaxed) <= 4 * metrics);
-                    assert_eq!(counters.peak.load(Ordering::Relaxed), 1);
-                    peaks.push(
-                        [
-                            MemoryKind::Workspace,
-                            MemoryKind::ProviderHeld,
-                            MemoryKind::BorrowedView,
-                        ]
-                        .map(|kind| observed.memory[kind as usize].peak),
-                    );
-                    drop((account, compiled));
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-                assert_eq!(peaks[0], peaks[1]);
             }
         }
     }
@@ -26005,62 +16196,6 @@ mod tests {
                             end_ms: 4000,
                             step_ms: 1000,
                         };
-                        if !overlap && !delayed && page == 1 {
-                            let account = compiled.execution_accounting();
-                            {
-                                let header = compiled.header(request).unwrap();
-                                let prepared = Prepared::new(
-                                    &compiled.expression,
-                                    &compiled.preprocessing,
-                                    header,
-                                    compiled.options.no_step_subquery_interval_ms,
-                                    &control,
-                                    &account,
-                                )
-                                .unwrap();
-                                let header = prepared.evaluator_header();
-                                prepared.activate(header, &control, &account).unwrap();
-                                let options =
-                                    compiled.evaluation_options(header, header.start_ms, &prepared);
-                                let bounds = crate::query_bounds::find(
-                                    &compiled.expression,
-                                    options,
-                                    &prepared,
-                                    &control,
-                                    &account,
-                                )
-                                .unwrap();
-                                let scope = input.open(bounds, &control).unwrap();
-                                let catalog = Catalog::new(
-                                    &scope,
-                                    &compiled.expression,
-                                    &prepared,
-                                    options,
-                                    compiled.options.no_step_subquery_interval_ms,
-                                    &control,
-                                    &account,
-                                )
-                                .unwrap();
-                                let rosters = compiled
-                                    .prepare_rosters(
-                                        &catalog,
-                                        &prepared,
-                                        bounds,
-                                        &control,
-                                        &account,
-                                        &mut Annotations::default(),
-                                    )
-                                    .unwrap();
-                                assert!(
-                                    !rosters
-                                        .histogram(compiled.expression.root)
-                                        .unwrap()
-                                        .streams_ordered()
-                                );
-                            }
-                            account.snapshot().assert_memory_released();
-                            input.assert_closed();
-                        }
                         let result = compiled.collect(&input, request, &control);
                         if overlap {
                             assert!(matches!(
@@ -28310,63 +18445,6 @@ mod tests {
     }
 
     #[test]
-    fn skipped_variadic_string_children_poll_without_collecting_a_second_task_array() {
-        use crate::storage::Interrupted;
-        let engine = Engine::default();
-        let control = Control::default();
-        let mut source = b"sort_by_label(counter_total".to_vec();
-        for _ in 0..10_000 {
-            source.extend_from_slice(b",\"id\"");
-        }
-        source.push(b')');
-        let query = engine
-            .compile(
-                &source,
-                EngineOptions {
-                    parser: ParserOptions {
-                        experimental_functions: true,
-                        ..ParserOptions::default()
-                    },
-                    ..options(true)
-                },
-                &control,
-            )
-            .unwrap();
-        let account = engine.accounting.query();
-        let header = query
-            .header(QueryRequest::Instant { time_ms: 1000 })
-            .unwrap();
-        let prepared = Prepared::new(
-            &query.expression,
-            &query.preprocessing,
-            header,
-            query.options.no_step_subquery_interval_ms,
-            &control,
-            &account,
-        )
-        .unwrap();
-        let before = account.snapshot().work;
-        let result = crate::test_storage::interrupt_during(&account, &control, || {
-            children(
-                &query.expression,
-                &prepared,
-                query.expression.root,
-                &control,
-                &account,
-            )
-            .expect("typed child projection")
-            .next_back()
-        });
-        assert!(matches!(result, Some(Err(Interrupted::Cancelled))));
-        assert_eq!(account.snapshot().work - before, 8192);
-        drop(prepared);
-        drop(query);
-        account.snapshot().assert_memory_released();
-        drop(account);
-        engine.accounting.snapshot().assert_memory_released();
-    }
-
-    #[test]
     fn cancellation_in_label_callbacks_stops_each_metadata_walk_and_releases_owners() {
         use crate::{storage::Interrupted, test_storage::observe_label_reads};
         const LABELS: usize = 4096;
@@ -28810,8 +18888,6 @@ mod tests {
 
     #[test]
     fn aggregate_label_borrows_outlive_machines_and_materialize_at_descriptor_boundaries() {
-        use crate::{evaluator::EvaluatedSample, sample_labels::SampleLabels};
-
         for (expression, expected_labels, value_factor) in [
             ("abs(sum by(instance)(counter_total))", 1, 1.0),
             ("topk(2,sum by(instance)(counter_total))", 1, 1.0),
@@ -28859,221 +18935,6 @@ mod tests {
                             end_ms: 2000,
                             step_ms: 1000,
                         };
-                        let account = query.execution_accounting();
-                        {
-                            let header = query.header(request).unwrap();
-                            let prepared = Prepared::new(
-                                &query.expression,
-                                &query.preprocessing,
-                                header,
-                                query.options.no_step_subquery_interval_ms,
-                                &control,
-                                &account,
-                            )
-                            .unwrap();
-                            let header = prepared.evaluator_header();
-                            prepared.activate(header, &control, &account).unwrap();
-                            let options =
-                                query.evaluation_options(header, header.start_ms, &prepared);
-                            let bounds = crate::query_bounds::find(
-                                &query.expression,
-                                options,
-                                &prepared,
-                                &control,
-                                &account,
-                            )
-                            .unwrap();
-                            let scope = input.open(bounds, &control).unwrap();
-                            let catalog = Catalog::new(
-                                &scope,
-                                &query.expression,
-                                &prepared,
-                                options,
-                                query.options.no_step_subquery_interval_ms,
-                                &control,
-                                &account,
-                            )
-                            .unwrap();
-                            let rosters = query
-                                .prepare_rosters(
-                                    &catalog,
-                                    &prepared,
-                                    bounds,
-                                    &control,
-                                    &account,
-                                    &mut Annotations::default(),
-                                )
-                                .unwrap();
-                            let metadata = || EvaluationMetadata {
-                                prepared: &prepared,
-                                rosters: &rosters,
-                                timestamp_selectors: &query.timestamp_selectors,
-                                data_bounds: bounds,
-                                annotations: None,
-                                binary_preparation: None,
-                                histogram_preparation: None,
-                                info_preparation: None,
-                                count_preparation: None,
-                            };
-                            let mut machine = Machine::new(
-                                &catalog,
-                                &query.expression,
-                                query.expression.root,
-                                options,
-                                &control,
-                                &account,
-                                metadata(),
-                            );
-                            let first = machine.next().unwrap().unwrap();
-                            let second = machine.next().unwrap().unwrap();
-                            assert!(machine.next().unwrap().is_none());
-                            drop(machine);
-                            assert!(
-                                matches!(first.labels, SampleLabels::Borrowed(_)),
-                                "immutable result labels must borrow their frozen owner: {expression}"
-                            );
-                            assert!(matches!(second.labels, SampleLabels::Borrowed(_)));
-                            assert_eq!(first.labels.0.len(), expected_labels);
-                            if expected_labels == 2 {
-                                assert_eq!(first.labels.0[1].name.as_ref(), b"row");
-                                assert_eq!(first.labels.0[1].value, first.labels.0[0].value);
-                                rosters.clear_replay_progress(&control, &account).unwrap();
-                                prepared.range_folds.clear(&control, &account).unwrap();
-                                let mut calibration = Machine::new(
-                                    &catalog,
-                                    &query.expression,
-                                    query.expression.root,
-                                    options,
-                                    &control,
-                                    &account,
-                                    metadata(),
-                                );
-                                calibration.bypass_root_order();
-                                let before = account.snapshot().work;
-                                assert!(calibration.next().unwrap().is_some());
-                                let final_work = account.snapshot().work - before;
-                                assert!(final_work > 0);
-                                drop(calibration);
-                                rosters.clear_replay_progress(&control, &account).unwrap();
-                                prepared.range_folds.clear(&control, &account).unwrap();
-                                let cancelled = Control::default();
-                                let mut interrupted = Machine::new(
-                                    &catalog,
-                                    &query.expression,
-                                    query.expression.root,
-                                    options,
-                                    &cancelled,
-                                    &account,
-                                    metadata(),
-                                );
-                                interrupted.bypass_root_order();
-                                let before = account.snapshot().work;
-                                let result = crate::test_storage::interrupt_after_work(
-                                    &account,
-                                    &cancelled,
-                                    final_work,
-                                    || interrupted.next(),
-                                );
-                                assert_eq!(account.snapshot().work - before, final_work);
-                                assert_eq!(
-                                    result.map(|_| ()),
-                                    Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                                );
-                                drop(interrupted);
-                            }
-                            assert_eq!(first.labels.0[0].name.as_ref(), b"instance");
-                            assert_ne!(first.labels.0[0].value, second.labels.0[0].value);
-
-                            let hash =
-                                crate::label_hash::full(&first.labels, &control, &account).unwrap();
-                            let make_sample = || EvaluatedSample {
-                                ordinal: first.ordinal,
-                                labels: SampleLabels::Borrowed(first.labels.as_ref()),
-                                value: OwnedValue::Float(1.0),
-                                float_samples: None,
-                                source_time_ms: first.source_time_ms,
-                                source_start_time_ms: 0,
-                                drop_name: first.drop_name,
-                            };
-                            let record =
-                                |descriptors: &mut AccountedVec<Descriptor>,
-                                 index: &mut DescriptorIndex,
-                                 control: &Control| {
-                                    query.record_descriptor(
-                                        query.expression.root,
-                                        (make_sample(), hash),
-                                        (descriptors, index),
-                                        (&prepared, &rosters),
-                                        control,
-                                        &account,
-                                    )
-                                };
-                            let mut descriptors =
-                                AccountedVec::new(&account, MemoryKind::Workspace);
-                            let mut index = DescriptorIndex::new(&account);
-                            let before = account.snapshot().work;
-                            assert_eq!(record(&mut descriptors, &mut index, &control).unwrap(), 0);
-                            let conversion_work = account.snapshot().work - before;
-                            assert!(conversion_work > 0);
-                            assert_eq!(descriptors.len(), 1);
-                            assert!(descriptors[0].labels.same(&first.labels));
-                            assert_ne!(descriptors[0].labels.0.as_ptr(), first.labels.0.as_ptr());
-                            let before = account.snapshot().memory;
-                            assert_eq!(record(&mut descriptors, &mut index, &control).unwrap(), 0);
-                            assert_eq!(
-                                account.snapshot().memory,
-                                before,
-                                "existing descriptor must not copy labels"
-                            );
-                            drop((descriptors, index));
-
-                            let before = account.snapshot().memory;
-                            let mut descriptors =
-                                AccountedVec::new(&account, MemoryKind::Workspace);
-                            let mut index = DescriptorIndex::new(&account);
-                            let cancelled = Control::default();
-                            let error = crate::test_storage::interrupt_after_work(
-                                &account,
-                                &cancelled,
-                                conversion_work,
-                                || record(&mut descriptors, &mut index, &cancelled),
-                            )
-                            .unwrap_err();
-                            assert_eq!(error, EvaluationError::Interrupted(Interrupted::Cancelled));
-                            assert!(descriptors.is_empty());
-                            // The provisional index exists before conversion; failure discards the whole local owner.
-                            let probe = account.snapshot().work;
-                            assert!(
-                                index
-                                    .find(
-                                        first.ordinal + 1,
-                                        &first.labels,
-                                        &descriptors,
-                                        &control,
-                                        &account
-                                    )
-                                    .unwrap()
-                                    .is_none()
-                            );
-                            assert!(account.snapshot().work > probe);
-                            drop((descriptors, index));
-                            assert!(
-                                account
-                                    .snapshot()
-                                    .memory
-                                    .iter()
-                                    .zip(before)
-                                    .all(|(now, old)| now.current == old.current)
-                            );
-                            let mut descriptors =
-                                AccountedVec::new(&account, MemoryKind::Workspace);
-                            let mut index = DescriptorIndex::new(&account);
-                            assert_eq!(record(&mut descriptors, &mut index, &control).unwrap(), 0);
-                            assert!(descriptors[0].labels.same(&first.labels));
-                        }
-                        input.assert_closed();
-                        account.snapshot().assert_memory_released();
-                        drop(account);
                         let (result, _) = query.collect(&input, request, &control).unwrap();
                         input.assert_closed();
                         (result, engine.accounting.clone())
@@ -29230,66 +19091,6 @@ mod tests {
         }
     }
 
-    fn mapped_float_report_snapshot(
-        report: &ExecutionReport<crate::result::CollectedResult>,
-    ) -> String {
-        let annotations = |values: &Annotations| {
-            values
-                .iter()
-                .map(|value| {
-                    format!(
-                        "{:?}",
-                        (
-                            value.kind,
-                            value.severity,
-                            value.raw_message,
-                            value.message,
-                            value.span,
-                            value.occurrences,
-                        )
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        let result = report.result.as_ref().map(|result| {
-            let rows = result
-                .series
-                .iter()
-                .map(|row| {
-                    (
-                        row.series_id,
-                        row.labels
-                            .0
-                            .iter()
-                            .map(|label| (label.name.to_vec(), label.value.to_vec()))
-                            .collect::<Vec<_>>(),
-                        row.points
-                            .iter()
-                            .map(|point| (point.time_ms, float_bits(point)))
-                            .collect::<Vec<_>>(),
-                    )
-                })
-                .collect::<Vec<_>>();
-            (
-                format!("{:?}", result.header),
-                result.scalar.map(|(time, value)| (time, value.to_bits())),
-                result
-                    .string
-                    .as_ref()
-                    .map(|(time, value)| (*time, value.to_vec())),
-                rows,
-                annotations(&result.annotations),
-            )
-        });
-        let result = result.map_err(|error| match error {
-            ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))) => {
-                format!("Evaluation(Storage(Provider({:?})))", &**bytes)
-            }
-            other => panic!("unexpected fixture error: {other:?}"),
-        });
-        format!("{result:?} {:?}", annotations(&report.annotations))
-    }
-
     #[test]
     fn mapped_ranges_keep_nested_map_materialization_on_the_owned_path() {
         for function in [
@@ -29316,56 +19117,36 @@ mod tests {
                 };
                 for page in [1, 17, 1024] {
                     for delayed in [false, true] {
-                        let mut outputs = Vec::new();
-                        let mut resources = Vec::new();
-                        for skip in [true, false] {
-                            let mut provider = mapped_group_provider(page, 2);
-                            for row in &mut provider.series {
-                                row.labels.extend([
-                                    (b"__type__".to_vec(), b"counter".to_vec()),
-                                    (b"__unit__".to_vec(), b"raw".to_vec()),
-                                    (b"empty".to_vec(), Vec::new()),
-                                ]);
-                                row.labels.sort_by(|left, right| left.0.cmp(&right.0));
-                            }
-                            let engine = Engine::default();
-                            let control = Control::default();
-                            let query = engine
-                                .compile(expression.as_bytes(), options(delayed), &control)
-                                .unwrap();
-                            let (report, counts) =
-                                crate::evaluator::observe_mapped_labels(skip, || {
-                                    query.collect_reported(
-                                        &provider,
-                                        QueryRequest::Range {
-                                            start_ms: 3000,
-                                            end_ms: 5000,
-                                            step_ms: 1000,
-                                        },
-                                        &control,
-                                    )
-                                });
-                            assert_eq!(counts, [0, 0, 0], "{expression}");
-                            assert_eq!(
-                                report.result.as_ref().unwrap().series.len(),
-                                if aggregate { 2 } else { 4 }
-                            );
-                            outputs.push(mapped_float_report_snapshot(&report));
-                            resources.push((
-                                report.observations.work,
-                                report
-                                    .observations
-                                    .memory
-                                    .iter()
-                                    .map(|m| (m.current, m.peak, m.acquired, m.released))
-                                    .collect::<Vec<_>>(),
-                            ));
-                            provider.assert_closed();
-                            drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
+                        let mut provider = mapped_group_provider(page, 2);
+                        for row in &mut provider.series {
+                            row.labels.extend([
+                                (b"__type__".to_vec(), b"counter".to_vec()),
+                                (b"__unit__".to_vec(), b"raw".to_vec()),
+                                (b"empty".to_vec(), Vec::new()),
+                            ]);
+                            row.labels.sort_by(|left, right| left.0.cmp(&right.0));
                         }
-                        assert_eq!(outputs[0], outputs[1]);
-                        assert_eq!(resources[0], resources[1]);
+                        let engine = Engine::default();
+                        let control = Control::default();
+                        let query = engine
+                            .compile(expression.as_bytes(), options(delayed), &control)
+                            .unwrap();
+                        let report = query.collect_reported(
+                            &provider,
+                            QueryRequest::Range {
+                                start_ms: 3000,
+                                end_ms: 5000,
+                                step_ms: 1000,
+                            },
+                            &control,
+                        );
+                        assert_eq!(
+                            report.result.as_ref().unwrap().series.len(),
+                            if aggregate { 2 } else { 4 }
+                        );
+                        provider.assert_closed();
+                        drop((report, query));
+                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }
@@ -29405,129 +19186,92 @@ mod tests {
                 };
                 for delayed in [false, true] {
                     for page in [1, 17, 1024] {
-                        let mut outcomes = Vec::new();
-                        let mut resources = Vec::new();
-                        let owned_root =
-                            delayed && matches!(function, "sum_over_time" | "avg_over_time");
-                        for skip in [true, false] {
-                            let mut provider = mapped_group_provider(page, 2);
-                            for row in &mut provider.series {
-                                row.labels.extend([
-                                    (b"__type__".to_vec(), b"counter".to_vec()),
-                                    (b"__unit__".to_vec(), b"KiB".to_vec()),
-                                    (b"empty".to_vec(), Vec::new()),
-                                ]);
-                                row.labels.sort_by(|left, right| left.0.cmp(&right.0));
-                            }
-                            let engine = Engine::default();
-                            let control = Control::default();
-                            let query = engine
-                                .compile(expression.as_bytes(), options(delayed), &control)
-                                .unwrap();
-                            let (report, counts) =
-                                crate::evaluator::observe_mapped_labels(skip, || {
-                                    query.collect_reported(
-                                        &provider,
-                                        QueryRequest::Range {
-                                            start_ms: 3000,
-                                            end_ms: 5000,
-                                            step_ms: 1000,
-                                        },
-                                        &control,
-                                    )
-                                });
-                            let result = report.result.as_ref().unwrap();
-                            assert!(report.annotations.is_empty());
-                            if owned_root {
-                                assert_eq!(counts, [0, 0, 0]);
-                            } else {
-                                assert!(counts[0] > 0, "{expression}: no eligible owner");
-                            }
-                            if !skip && !owned_root {
-                                assert!(
-                                    counts[1] > 0 && counts[2] == 0,
-                                    "{expression}: {counts:?}"
-                                );
-                            }
-                            assert_eq!(
-                                result.series.len(),
-                                if matches!(shape, 4 | 6)
-                                    && !matches!(function, "sum_over_time" | "avg_over_time")
-                                {
-                                    2
-                                } else {
-                                    4
-                                }
-                            );
-                            for row in &*result.series {
-                                let labels = row
-                                    .labels
-                                    .0
-                                    .iter()
-                                    .map(|label| (&*label.name, &*label.value))
-                                    .collect::<Vec<_>>();
-                                assert_eq!(
-                                    labels.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
-                                    [
-                                        b"empty".as_slice(),
-                                        b"instance".as_slice(),
-                                        b"member".as_slice()
-                                    ]
-                                );
-                                assert_eq!(labels[0].1, b"");
-                                assert!(matches!(labels[1].1, b"g0000" | b"g0001"));
-                                assert!(matches!(labels[2].1, b"0" | b"1"));
-                                let scale = if labels[1].1 == b"g0000" { 1.0 } else { 2.0 };
-                                let expected = (3..=5)
-                                    .filter_map(|time| {
-                                        let value = scale
-                                            * match function {
-                                                "sum_over_time" => (time - 1) as f64 * 3.0,
-                                                "avg_over_time" => (time - 1) as f64,
-                                                "increase" | "delta" => 3.0,
-                                                _ => 1.0,
-                                            };
-                                        if matches!(shape, 4 | 6) && value <= threshold {
-                                            return None;
-                                        }
-                                        let mapped: f64 = match shape {
-                                            0 => value / 3.0,
-                                            1 => 3.0 / value,
-                                            5 | 7 => f64::from(value > threshold),
-                                            _ => value,
-                                        };
-                                        Some((time * 1000, mapped.to_bits()))
-                                    })
-                                    .collect::<Vec<_>>();
-                                assert_eq!(
-                                    row.points
-                                        .iter()
-                                        .map(|point| (point.time_ms, float_bits(point)))
-                                        .collect::<Vec<_>>(),
-                                    expected
-                                );
-                            }
-                            outcomes.push(mapped_float_report_snapshot(&report));
-                            resources.push((
-                                report.observations.work,
-                                report
-                                    .observations
-                                    .memory
-                                    .iter()
-                                    .map(|m| (m.current, m.peak, m.acquired, m.released))
-                                    .collect::<Vec<_>>(),
-                            ));
-                            provider.assert_closed();
-                            drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
+                        let mut provider = mapped_group_provider(page, 2);
+                        for row in &mut provider.series {
+                            row.labels.extend([
+                                (b"__type__".to_vec(), b"counter".to_vec()),
+                                (b"__unit__".to_vec(), b"KiB".to_vec()),
+                                (b"empty".to_vec(), Vec::new()),
+                            ]);
+                            row.labels.sort_by(|left, right| left.0.cmp(&right.0));
                         }
-                        assert_eq!(
-                            outcomes[0], outcomes[1],
-                            "{expression} delayed={delayed} page={page}"
+                        let engine = Engine::default();
+                        let control = Control::default();
+                        let query = engine
+                            .compile(expression.as_bytes(), options(delayed), &control)
+                            .unwrap();
+                        let report = query.collect_reported(
+                            &provider,
+                            QueryRequest::Range {
+                                start_ms: 3000,
+                                end_ms: 5000,
+                                step_ms: 1000,
+                            },
+                            &control,
                         );
-                        if owned_root {
-                            assert_eq!(resources[0], resources[1]);
+                        let result = report.result.as_ref().unwrap();
+                        assert!(report.annotations.is_empty());
+                        assert_eq!(
+                            result.series.len(),
+                            if matches!(shape, 4 | 6)
+                                && !matches!(function, "sum_over_time" | "avg_over_time")
+                            {
+                                2
+                            } else {
+                                4
+                            }
+                        );
+                        for row in &*result.series {
+                            let labels = row
+                                .labels
+                                .0
+                                .iter()
+                                .map(|label| (&*label.name, &*label.value))
+                                .collect::<Vec<_>>();
+                            assert_eq!(
+                                labels.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
+                                [
+                                    b"empty".as_slice(),
+                                    b"instance".as_slice(),
+                                    b"member".as_slice()
+                                ]
+                            );
+                            assert_eq!(labels[0].1, b"");
+                            assert!(matches!(labels[1].1, b"g0000" | b"g0001"));
+                            assert!(matches!(labels[2].1, b"0" | b"1"));
+                            let scale = if labels[1].1 == b"g0000" { 1.0 } else { 2.0 };
+                            let expected = (3..=5)
+                                .filter_map(|time| {
+                                    let value = scale
+                                        * match function {
+                                            "sum_over_time" => (time - 1) as f64 * 3.0,
+                                            "avg_over_time" => (time - 1) as f64,
+                                            "increase" | "delta" => 3.0,
+                                            _ => 1.0,
+                                        };
+                                    if matches!(shape, 4 | 6) && value <= threshold {
+                                        return None;
+                                    }
+                                    let mapped: f64 = match shape {
+                                        0 => value / 3.0,
+                                        1 => 3.0 / value,
+                                        5 | 7 => f64::from(value > threshold),
+                                        _ => value,
+                                    };
+                                    Some((time * 1000, mapped.to_bits()))
+                                })
+                                .collect::<Vec<_>>();
+                            assert_eq!(
+                                row.points
+                                    .iter()
+                                    .map(|point| (point.time_ms, float_bits(point)))
+                                    .collect::<Vec<_>>(),
+                                expected
+                            );
                         }
+                        provider.assert_closed();
+                        drop((report, query));
+                        engine.accounting.snapshot().assert_memory_released();
                         pairs += 1;
                     }
                 }
@@ -29575,139 +19319,106 @@ mod tests {
                     };
                     for delayed in [false, true] {
                         for page in [1, 17, 1024] {
-                            let mut outputs = Vec::new();
-                            let mut resources = Vec::new();
-                            let owned_root = delayed && !aggregate;
-                            for skip in [true, false] {
-                                let mut provider = mapped_group_provider(page, 2);
-                                for row in &mut provider.series {
-                                    row.labels.extend([
-                                        (b"__type__".to_vec(), b"gauge".to_vec()),
-                                        (b"__unit__".to_vec(), b"KiB".to_vec()),
-                                        (b"empty".to_vec(), Vec::new()),
-                                    ]);
-                                    row.labels.sort_by(|a, b| a.0.cmp(&b.0));
-                                }
-                                let engine = Engine::default();
-                                let control = Control::default();
-                                let query = engine
-                                    .compile(expression.as_bytes(), options(delayed), &control)
-                                    .unwrap();
-                                let (report, counts) =
-                                    crate::evaluator::observe_mapped_labels(skip, || {
-                                        query.collect_reported(
-                                            &provider,
-                                            QueryRequest::Range {
-                                                start_ms: 3000,
-                                                end_ms: 5000,
-                                                step_ms: 1000,
-                                            },
-                                            &control,
-                                        )
-                                    });
-                                let result = report.result.as_ref().unwrap();
-                                assert!(report.annotations.is_empty());
-                                if owned_root {
-                                    assert_eq!(counts, [0, 0, 0]);
-                                } else {
-                                    assert!(counts[0] > 0, "{expression}: {counts:?}");
-                                    if !skip {
-                                        assert!(
-                                            counts[1] > 0 && counts[2] == 0,
-                                            "{expression}: {counts:?}"
-                                        );
-                                    }
-                                }
-                                let mut expected = Vec::new();
-                                for group in 0..2 {
-                                    let scale = (group + 1) as f64;
-                                    let points = (3..=5)
-                                        .filter_map(|time| {
-                                            let value = match function {
-                                                "min_over_time" => (time - 2) as f64 * scale,
-                                                "max_over_time" => time as f64 * scale,
-                                                "count_over_time" => 3.0,
-                                                "present_over_time" => 1.0,
-                                                "stdvar_over_time" => (2.0 / 3.0) * scale * scale,
-                                                // Population deviation of three consecutive integers.
-                                                _ => 0.816_496_580_927_726 * scale,
-                                            };
-                                            if matches!(shape, 4 | 6) && value <= threshold {
-                                                return None;
-                                            }
-                                            let value = match shape {
-                                                0 => value / 3.0,
-                                                1 => 3.0 / value,
-                                                3 => value.ceil(),
-                                                5 | 7 => f64::from(value > threshold),
-                                                _ => value,
-                                            };
-                                            Some((
-                                                time * 1000,
-                                                (if aggregate { value + value } else { value })
-                                                    .to_bits(),
-                                            ))
-                                        })
-                                        .collect::<Vec<_>>();
-                                    if points.is_empty() {
-                                        continue;
-                                    }
-                                    for member in 0..if aggregate { 1 } else { 2 } {
-                                        let mut labels = vec![(
-                                            b"instance".to_vec(),
-                                            format!("g{group:04}").into_bytes(),
-                                        )];
-                                        if !aggregate {
-                                            labels.insert(0, (b"empty".to_vec(), Vec::new()));
-                                            labels.push((
-                                                b"member".to_vec(),
-                                                member.to_string().into_bytes(),
-                                            ));
+                            let mut provider = mapped_group_provider(page, 2);
+                            for row in &mut provider.series {
+                                row.labels.extend([
+                                    (b"__type__".to_vec(), b"gauge".to_vec()),
+                                    (b"__unit__".to_vec(), b"KiB".to_vec()),
+                                    (b"empty".to_vec(), Vec::new()),
+                                ]);
+                                row.labels.sort_by(|a, b| a.0.cmp(&b.0));
+                            }
+                            let engine = Engine::default();
+                            let control = Control::default();
+                            let query = engine
+                                .compile(expression.as_bytes(), options(delayed), &control)
+                                .unwrap();
+                            let report = query.collect_reported(
+                                &provider,
+                                QueryRequest::Range {
+                                    start_ms: 3000,
+                                    end_ms: 5000,
+                                    step_ms: 1000,
+                                },
+                                &control,
+                            );
+                            let result = report.result.as_ref().unwrap();
+                            assert!(report.annotations.is_empty());
+                            let mut expected = Vec::new();
+                            for group in 0..2 {
+                                let scale = (group + 1) as f64;
+                                let points = (3..=5)
+                                    .filter_map(|time| {
+                                        let value = match function {
+                                            "min_over_time" => (time - 2) as f64 * scale,
+                                            "max_over_time" => time as f64 * scale,
+                                            "count_over_time" => 3.0,
+                                            "present_over_time" => 1.0,
+                                            "stdvar_over_time" => (2.0 / 3.0) * scale * scale,
+                                            // Population deviation of three consecutive integers.
+                                            _ => 0.816_496_580_927_726 * scale,
+                                        };
+                                        if matches!(shape, 4 | 6) && value <= threshold {
+                                            return None;
                                         }
-                                        expected.push((labels, points.clone()));
-                                    }
-                                }
-                                let mut actual = result
-                                    .series
-                                    .iter()
-                                    .map(|row| {
-                                        (
-                                            row.labels
-                                                .0
-                                                .iter()
-                                                .map(|l| (l.name.to_vec(), l.value.to_vec()))
-                                                .collect::<Vec<_>>(),
-                                            row.points
-                                                .iter()
-                                                .map(|p| (p.time_ms, float_bits(p)))
-                                                .collect::<Vec<_>>(),
-                                        )
+                                        let value = match shape {
+                                            0 => value / 3.0,
+                                            1 => 3.0 / value,
+                                            3 => value.ceil(),
+                                            5 | 7 => f64::from(value > threshold),
+                                            _ => value,
+                                        };
+                                        Some((
+                                            time * 1000,
+                                            (if aggregate { value + value } else { value })
+                                                .to_bits(),
+                                        ))
                                     })
                                     .collect::<Vec<_>>();
-                                actual.sort();
-                                expected.sort();
-                                assert_eq!(
-                                    actual, expected,
-                                    "{expression} delayed={delayed} page={page}"
-                                );
-                                outputs.push(mapped_float_report_snapshot(&report));
-                                resources.push((
-                                    report.observations.work,
-                                    report
-                                        .observations
-                                        .memory
-                                        .iter()
-                                        .map(|m| (m.current, m.peak, m.acquired, m.released))
-                                        .collect::<Vec<_>>(),
-                                ));
-                                provider.assert_closed();
-                                drop((report, query));
-                                engine.accounting.snapshot().assert_memory_released();
+                                if points.is_empty() {
+                                    continue;
+                                }
+                                for member in 0..if aggregate { 1 } else { 2 } {
+                                    let mut labels = vec![(
+                                        b"instance".to_vec(),
+                                        format!("g{group:04}").into_bytes(),
+                                    )];
+                                    if !aggregate {
+                                        labels.insert(0, (b"empty".to_vec(), Vec::new()));
+                                        labels.push((
+                                            b"member".to_vec(),
+                                            member.to_string().into_bytes(),
+                                        ));
+                                    }
+                                    expected.push((labels, points.clone()));
+                                }
                             }
-                            assert_eq!(outputs[0], outputs[1]);
-                            if owned_root {
-                                assert_eq!(resources[0], resources[1]);
-                            }
+                            let mut actual = result
+                                .series
+                                .iter()
+                                .map(|row| {
+                                    (
+                                        row.labels
+                                            .0
+                                            .iter()
+                                            .map(|l| (l.name.to_vec(), l.value.to_vec()))
+                                            .collect::<Vec<_>>(),
+                                        row.points
+                                            .iter()
+                                            .map(|p| (p.time_ms, float_bits(p)))
+                                            .collect::<Vec<_>>(),
+                                    )
+                                })
+                                .collect::<Vec<_>>();
+                            actual.sort();
+                            expected.sort();
+                            assert_eq!(
+                                actual, expected,
+                                "{expression} delayed={delayed} page={page}"
+                            );
+                            provider.assert_closed();
+                            drop((report, query));
+                            engine.accounting.snapshot().assert_memory_released();
                             pairs += 1;
                         }
                     }
@@ -29744,113 +19455,94 @@ mod tests {
             for state in 0..6 {
                 for delayed in [false, true] {
                     for page in [1, 17, 1024] {
-                        let mut outputs = Vec::new();
-                        for skip in [true, false] {
-                            let mut provider = mapped_group_provider(page, 2);
-                            for row in &mut provider.series {
-                                row.source.count = match state {
-                                    4 => 0,
-                                    5 => 1,
-                                    _ => 5,
-                                };
-                                row.source.sample = match state {
-                                    1 => sample::<1>,
-                                    2 => sample::<2>,
-                                    3 => sample::<3>,
-                                    _ => sample::<0>,
-                                };
-                            }
-                            let engine = Engine::default();
-                            let control = Control::default();
-                            let source =
-                                format!("sum by(instance)(abs({function}(counter_total[3s])))");
-                            let query = engine
-                                .compile(source.as_bytes(), options(delayed), &control)
-                                .unwrap();
-                            let (report, counts) =
-                                crate::evaluator::observe_mapped_labels(skip, || {
-                                    query.collect_reported(
-                                        &provider,
-                                        QueryRequest::Range {
-                                            start_ms: 3000,
-                                            end_ms: 5000,
-                                            step_ms: 1000,
-                                        },
-                                        &control,
-                                    )
-                                });
-                            let result = report.result.as_ref().unwrap();
-                            let expected: Option<f64> = match (function, state) {
-                                (_, 3 | 4) => None,
-                                ("count_over_time", 5) => Some(1.0),
-                                ("count_over_time", _) => Some(3.0),
-                                ("present_over_time", _) => Some(1.0),
-                                (_, 2) => None,
-                                ("stdvar_over_time" | "stddev_over_time", 5) => Some(0.0),
-                                (_, 5) | ("min_over_time", _) => Some(1.0),
-                                ("max_over_time", _) => Some(3.0),
-                                (_, 1) => Some(1.0),
-                                ("stdvar_over_time", _) => Some(2.0 / 3.0),
-                                _ => Some(0.816_496_580_927_726),
+                        let mut provider = mapped_group_provider(page, 2);
+                        for row in &mut provider.series {
+                            row.source.count = match state {
+                                4 => 0,
+                                5 => 1,
+                                _ => 5,
                             };
-                            assert_eq!(result.series.len(), if expected.is_some() { 2 } else { 0 });
-                            if let Some(value) = expected {
-                                for row in &*result.series {
-                                    assert_eq!(row.labels.0.len(), 1);
-                                    assert_eq!(&*row.labels.0[0].name, b"instance");
-                                    assert!(matches!(&*row.labels.0[0].value, b"g0000" | b"g0001"));
-                                    let times: &[i64] = if state == 5 {
-                                        &[3000]
-                                    } else {
-                                        &[3000, 4000, 5000]
-                                    };
-                                    assert_eq!(
-                                        row.points
-                                            .iter()
-                                            .map(|point| (point.time_ms, float_bits(point)))
-                                            .collect::<Vec<_>>(),
-                                        times
-                                            .iter()
-                                            .map(|time| (*time, (value + value).to_bits()))
-                                            .collect::<Vec<_>>()
-                                    );
-                                }
-                                if !skip {
-                                    assert!(
-                                        counts[1] > 0 && counts[2] == 0,
-                                        "{function}/{state}: {counts:?}"
-                                    );
-                                }
-                            } else {
-                                assert_eq!(counts, [0, 0, 0]);
-                            }
-                            let mixed_info = state == 1
-                                && !matches!(function, "count_over_time" | "present_over_time");
-                            assert_eq!(report.annotations.len(), usize::from(mixed_info));
-                            if mixed_info {
-                                let annotation = report.annotations.iter().next().unwrap();
-                                assert_eq!(
-                                    annotation.kind,
-                                    AnnotationKind::HistogramIgnoredInMixedRange
-                                );
-                                let span = annotation.span.unwrap();
-                                assert_eq!(&source[span.start..span.end], "counter_total[3s]");
-                                let message = r#"PromQL info: ignored histograms in a range containing both floats and histograms for metric name "counter_total""#;
-                                assert_eq!(annotation.raw_message, message.as_bytes());
-                                assert_eq!(
-                                    annotation.message,
-                                    format!("{message} (1:{})", span.start + 1).as_bytes()
-                                );
-                            }
-                            outputs.push(mapped_float_report_snapshot(&report));
-                            provider.assert_closed();
-                            drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
+                            row.source.sample = match state {
+                                1 => sample::<1>,
+                                2 => sample::<2>,
+                                3 => sample::<3>,
+                                _ => sample::<0>,
+                            };
                         }
-                        assert_eq!(
-                            outputs[0], outputs[1],
-                            "{function}/{state} delayed={delayed} page={page}"
+                        let engine = Engine::default();
+                        let control = Control::default();
+                        let source =
+                            format!("sum by(instance)(abs({function}(counter_total[3s])))");
+                        let query = engine
+                            .compile(source.as_bytes(), options(delayed), &control)
+                            .unwrap();
+                        let report = query.collect_reported(
+                            &provider,
+                            QueryRequest::Range {
+                                start_ms: 3000,
+                                end_ms: 5000,
+                                step_ms: 1000,
+                            },
+                            &control,
                         );
+                        let result = report.result.as_ref().unwrap();
+                        let expected: Option<f64> = match (function, state) {
+                            (_, 3 | 4) => None,
+                            ("count_over_time", 5) => Some(1.0),
+                            ("count_over_time", _) => Some(3.0),
+                            ("present_over_time", _) => Some(1.0),
+                            (_, 2) => None,
+                            ("stdvar_over_time" | "stddev_over_time", 5) => Some(0.0),
+                            (_, 5) | ("min_over_time", _) => Some(1.0),
+                            ("max_over_time", _) => Some(3.0),
+                            (_, 1) => Some(1.0),
+                            ("stdvar_over_time", _) => Some(2.0 / 3.0),
+                            _ => Some(0.816_496_580_927_726),
+                        };
+                        assert_eq!(result.series.len(), if expected.is_some() { 2 } else { 0 });
+                        if let Some(value) = expected {
+                            for row in &*result.series {
+                                assert_eq!(row.labels.0.len(), 1);
+                                assert_eq!(&*row.labels.0[0].name, b"instance");
+                                assert!(matches!(&*row.labels.0[0].value, b"g0000" | b"g0001"));
+                                let times: &[i64] = if state == 5 {
+                                    &[3000]
+                                } else {
+                                    &[3000, 4000, 5000]
+                                };
+                                assert_eq!(
+                                    row.points
+                                        .iter()
+                                        .map(|point| (point.time_ms, float_bits(point)))
+                                        .collect::<Vec<_>>(),
+                                    times
+                                        .iter()
+                                        .map(|time| (*time, (value + value).to_bits()))
+                                        .collect::<Vec<_>>()
+                                );
+                            }
+                        }
+                        let mixed_info = state == 1
+                            && !matches!(function, "count_over_time" | "present_over_time");
+                        assert_eq!(report.annotations.len(), usize::from(mixed_info));
+                        if mixed_info {
+                            let annotation = report.annotations.iter().next().unwrap();
+                            assert_eq!(
+                                annotation.kind,
+                                AnnotationKind::HistogramIgnoredInMixedRange
+                            );
+                            let span = annotation.span.unwrap();
+                            assert_eq!(&source[span.start..span.end], "counter_total[3s]");
+                            let message = r#"PromQL info: ignored histograms in a range containing both floats and histograms for metric name "counter_total""#;
+                            assert_eq!(annotation.raw_message, message.as_bytes());
+                            assert_eq!(
+                                annotation.message,
+                                format!("{message} (1:{})", span.start + 1).as_bytes()
+                            );
+                        }
+                        provider.assert_closed();
+                        drop((report, query));
+                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }
@@ -29906,108 +19598,70 @@ mod tests {
                 };
                 for delayed in [false, true] {
                     for page in [1, 17, 1024] {
-                        let mut outputs = Vec::new();
-                        let mut resources = Vec::new();
-                        let owned_root =
-                            delayed && matches!(function, "sum_over_time" | "avg_over_time");
-                        for skip in [true, false] {
-                            let mut provider = mapped_group_provider(page, 1);
-                            for row in &mut provider.series {
-                                row.labels[0].1 = b"m".to_vec();
-                                row.source.count = 4;
-                                row.source.sample = match state {
-                                    0 => typed_rate_family_sample::<0>,
-                                    1 => typed_rate_family_sample::<1>,
-                                    2 => typed_rate_family_sample::<2>,
-                                    3 => typed_rate_family_sample::<3>,
-                                    4 => typed_rate_family_sample::<4>,
-                                    5 => typed_rate_family_sample::<5>,
-                                    _ => typed_rate_family_sample::<6>,
-                                };
-                            }
-                            let engine = Engine::default();
-                            let control = Control::default();
-                            let query = engine
-                                .compile(
-                                    format!("abs({function}(m[4500ms]))").as_bytes(),
-                                    options(delayed),
-                                    &control,
-                                )
-                                .unwrap();
-                            let (report, counts) =
-                                crate::evaluator::observe_mapped_labels(skip, || {
-                                    query.collect_reported(
-                                        &provider,
-                                        QueryRequest::Range {
-                                            start_ms: 4500,
-                                            end_ms: 4501,
-                                            step_ms: 1,
-                                        },
-                                        &control,
-                                    )
-                                });
-                            let result = report.result.as_ref().unwrap();
-                            assert!(
-                                !report
-                                    .annotations
-                                    .iter()
-                                    .any(|a| a.kind == AnnotationKind::PossibleNonCounter)
-                            );
-                            let mixed = state == 4
-                                || (matches!(
-                                    function,
-                                    "delta" | "sum_over_time" | "avg_over_time"
-                                ) && state == 3);
-                            assert_eq!(
-                                report
-                                    .annotations
-                                    .iter()
-                                    .any(|a| a.kind == AnnotationKind::MixedFloatsHistograms),
-                                mixed
-                            );
-                            assert_eq!(result.series.len(), if expected.is_some() { 2 } else { 0 });
-                            if let Some(expected) = expected {
-                                if owned_root {
-                                    assert_eq!(counts, [0, 0, 0]);
-                                } else {
-                                    assert!(counts[0] > 0, "{function}/{state}: {counts:?}");
-                                }
-                                if !skip && !owned_root {
-                                    assert!(counts[1] > 0 && counts[2] == 0);
-                                }
-                                for row in &*result.series {
-                                    assert_eq!(
-                                        row.points
-                                            .iter()
-                                            .map(|p| (p.time_ms, float_bits(p)))
-                                            .collect::<Vec<_>>(),
-                                        [4500, 4501].map(|time| (time, expected.abs().to_bits()))
-                                    );
-                                }
-                            } else {
-                                assert_eq!(counts, [0, 0, 0]);
-                            }
-                            outputs.push(mapped_float_report_snapshot(&report));
-                            resources.push((
-                                report.observations.work,
-                                report
-                                    .observations
-                                    .memory
-                                    .iter()
-                                    .map(|m| (m.current, m.peak, m.acquired, m.released))
-                                    .collect::<Vec<_>>(),
-                            ));
-                            provider.assert_closed();
-                            drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
+                        let mut provider = mapped_group_provider(page, 1);
+                        for row in &mut provider.series {
+                            row.labels[0].1 = b"m".to_vec();
+                            row.source.count = 4;
+                            row.source.sample = match state {
+                                0 => typed_rate_family_sample::<0>,
+                                1 => typed_rate_family_sample::<1>,
+                                2 => typed_rate_family_sample::<2>,
+                                3 => typed_rate_family_sample::<3>,
+                                4 => typed_rate_family_sample::<4>,
+                                5 => typed_rate_family_sample::<5>,
+                                _ => typed_rate_family_sample::<6>,
+                            };
                         }
-                        assert_eq!(
-                            outputs[0], outputs[1],
-                            "{function}/{state}/{delayed}/{page}"
+                        let engine = Engine::default();
+                        let control = Control::default();
+                        let query = engine
+                            .compile(
+                                format!("abs({function}(m[4500ms]))").as_bytes(),
+                                options(delayed),
+                                &control,
+                            )
+                            .unwrap();
+                        let report = query.collect_reported(
+                            &provider,
+                            QueryRequest::Range {
+                                start_ms: 4500,
+                                end_ms: 4501,
+                                step_ms: 1,
+                            },
+                            &control,
                         );
-                        if owned_root {
-                            assert_eq!(resources[0], resources[1]);
+                        let result = report.result.as_ref().unwrap();
+                        assert!(
+                            !report
+                                .annotations
+                                .iter()
+                                .any(|a| a.kind == AnnotationKind::PossibleNonCounter)
+                        );
+                        let mixed = state == 4
+                            || (matches!(function, "delta" | "sum_over_time" | "avg_over_time")
+                                && state == 3);
+                        assert_eq!(
+                            report
+                                .annotations
+                                .iter()
+                                .any(|a| a.kind == AnnotationKind::MixedFloatsHistograms),
+                            mixed
+                        );
+                        assert_eq!(result.series.len(), if expected.is_some() { 2 } else { 0 });
+                        if let Some(expected) = expected {
+                            for row in &*result.series {
+                                assert_eq!(
+                                    row.points
+                                        .iter()
+                                        .map(|p| (p.time_ms, float_bits(p)))
+                                        .collect::<Vec<_>>(),
+                                    [4500, 4501].map(|time| (time, expected.abs().to_bits()))
+                                );
+                            }
                         }
+                        provider.assert_closed();
+                        drop((report, query));
+                        engine.accounting.snapshot().assert_memory_released();
                         pairs += 1;
                     }
                 }
@@ -30038,77 +19692,60 @@ mod tests {
             for page in [1, 17, 1024] {
                 for delayed in [false, true] {
                     for state in 0..6 {
-                        let mut outcomes = Vec::new();
-                        for skip in [true, false] {
-                            let mut provider = mapped_group_provider(page, 2);
-                            for row in &mut provider.series {
-                                row.labels[0].1 = b"m".to_vec();
-                                row.source.count = 4;
-                                row.source.sample = match state {
-                                    1 => overlap,
-                                    2 => mixed_range_sample,
-                                    3 => native_range_sample,
-                                    _ => diagnostic_sample,
-                                };
-                            }
-                            if state == 4 {
-                                provider.series[0].source.count = 1;
-                            }
-                            if state == 5 {
-                                provider.series[0].source.fail_page = Some(0);
-                            }
-                            let engine = Engine::default();
-                            let control = Control::default();
-                            let query = engine
-                                .compile(
-                                    format!("sum by(instance)(abs({function}(m[4s])))").as_bytes(),
-                                    options(delayed),
-                                    &control,
-                                )
-                                .unwrap();
-                            let (report, counts) =
-                                crate::evaluator::observe_mapped_labels(skip, || {
-                                    query.collect_reported(
-                                        &provider,
-                                        QueryRequest::Range {
-                                            start_ms: 2000,
-                                            end_ms: 4000,
-                                            step_ms: 1000,
-                                        },
-                                        &control,
-                                    )
-                                });
-                            if state == 5 {
-                                assert!(matches!(&report.result,
+                        let mut provider = mapped_group_provider(page, 2);
+                        for row in &mut provider.series {
+                            row.labels[0].1 = b"m".to_vec();
+                            row.source.count = 4;
+                            row.source.sample = match state {
+                                1 => overlap,
+                                2 => mixed_range_sample,
+                                3 => native_range_sample,
+                                _ => diagnostic_sample,
+                            };
+                        }
+                        if state == 4 {
+                            provider.series[0].source.count = 1;
+                        }
+                        if state == 5 {
+                            provider.series[0].source.fail_page = Some(0);
+                        }
+                        let engine = Engine::default();
+                        let control = Control::default();
+                        let query = engine
+                            .compile(
+                                format!("sum by(instance)(abs({function}(m[4s])))").as_bytes(),
+                                options(delayed),
+                                &control,
+                            )
+                            .unwrap();
+                        let report = query.collect_reported(
+                            &provider,
+                            QueryRequest::Range {
+                                start_ms: 2000,
+                                end_ms: 4000,
+                                step_ms: 1000,
+                            },
+                            &control,
+                        );
+                        if state == 5 {
+                            assert!(matches!(&report.result,
                                     Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))))
                                     if &**bytes == b"injected page failure"));
-                            } else {
-                                assert!(report.result.is_ok());
-                                if matches!(state, 0 | 1 | 4) {
-                                    assert_eq!(
-                                        report.annotations.iter().any(|entry| {
-                                            entry.kind
+                        } else {
+                            assert!(report.result.is_ok());
+                            if matches!(state, 0 | 1 | 4) {
+                                assert_eq!(
+                                    report.annotations.iter().any(|entry| {
+                                        entry.kind
                                         == crate::annotations::AnnotationKind::PossibleNonCounter
-                                        }),
-                                        matches!(function, "rate" | "increase")
-                                    );
-                                    if !skip {
-                                        assert!(
-                                            counts[1] > 0 && counts[2] == 0,
-                                            "{function} state={state}: {counts:?}"
-                                        );
-                                    }
-                                }
+                                    }),
+                                    matches!(function, "rate" | "increase")
+                                );
                             }
-                            outcomes.push(mapped_float_report_snapshot(&report));
-                            provider.assert_closed();
-                            drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
                         }
-                        assert_eq!(
-                            outcomes[0], outcomes[1],
-                            "{function} state={state} delayed={delayed} page={page}"
-                        );
+                        provider.assert_closed();
+                        drop((report, query));
+                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }
@@ -30147,134 +19784,113 @@ mod tests {
                                 };
                                 let modifier = if boolean { " bool" } else { "" };
                                 let expression = format!("{left} {operator}{modifier} {right}");
-                                let mut outcomes = Vec::new();
-                                for skip in [true, false] {
-                                    let mut provider = comparison_set_provider(page);
-                                    for row in provider.series.iter_mut().take(4) {
-                                        row.source.sample = match kind {
-                                            0 => sample::<0>,
-                                            1 => sample::<1>,
-                                            _ => sample::<2>,
-                                        };
-                                        row.labels.extend([
-                                            (b"__type__".to_vec(), b"gauge".to_vec()),
-                                            (b"__unit__".to_vec(), b"KiB".to_vec()),
-                                            (b"empty".to_vec(), Vec::new()),
-                                        ]);
-                                        row.labels.sort_by(|left, right| left.0.cmp(&right.0));
-                                    }
-                                    let engine = Engine::default();
-                                    let control = Control::default();
-                                    let query = engine
-                                        .compile(expression.as_bytes(), options(delayed), &control)
-                                        .unwrap();
-                                    let (report, counts) =
-                                        crate::evaluator::observe_mapped_labels(skip, || {
-                                            query.collect_reported(
-                                                &provider,
-                                                QueryRequest::Range {
-                                                    start_ms: 1000,
-                                                    end_ms: 5000,
-                                                    step_ms: 1000,
-                                                },
-                                                &control,
-                                            )
-                                        });
-                                    let result = report.result.as_ref().unwrap();
-                                    assert!(report.annotations.is_empty());
-                                    assert_eq!(result.series.len(), 4, "{expression} kind={kind}");
-                                    assert!(counts[0] > 0, "{expression}: no eligible completion");
-                                    if !skip {
-                                        assert!(
-                                            counts[1] > 0 && counts[2] == 0,
-                                            "{expression}: {counts:?}"
-                                        );
-                                    }
-                                    for (index, row) in result.series.iter().enumerate() {
-                                        let identity = index.to_string();
-                                        let mut labels = vec![
-                                            (b"empty".as_slice(), b"".as_slice()),
-                                            (b"instance".as_slice(), identity.as_bytes()),
-                                            (b"job".as_slice(), b"worker".as_slice()),
-                                        ];
-                                        if !boolean {
-                                            labels
-                                                .splice(
-                                                    0..0,
-                                                    [
-                                                        (
-                                                            b"__name__".as_slice(),
-                                                            b"m_total".as_slice(),
-                                                        ),
-                                                        (
-                                                            b"__type__".as_slice(),
-                                                            b"gauge".as_slice(),
-                                                        ),
-                                                        (b"__unit__".as_slice(), b"KiB".as_slice()),
-                                                    ],
-                                                )
-                                                .for_each(drop);
-                                        }
-                                        assert_eq!(
-                                            row.labels
-                                                .0
-                                                .iter()
-                                                .map(|label| (&*label.name, &*label.value))
-                                                .collect::<Vec<_>>(),
-                                            labels
-                                        );
-                                        let expected = (1..=5)
-                                            .filter_map(|tick| {
-                                                if tick == 3 && kind == 2 {
-                                                    return None;
-                                                }
-                                                let vector = if tick == 3 && kind == 1 {
-                                                    f64::from_bits(0x7ff8_0000_0000_0001)
-                                                } else if tick % 2 == 1 {
-                                                    1.0
-                                                } else {
-                                                    -1.0
-                                                };
-                                                let threshold = tick as f64 - 3.0;
-                                                let (left, right) = if scalar_left {
-                                                    (threshold, vector)
-                                                } else {
-                                                    (vector, threshold)
-                                                };
-                                                let keep = match operator {
-                                                    "==" => left == right,
-                                                    "!=" => left != right,
-                                                    ">" => left > right,
-                                                    "<" => left < right,
-                                                    ">=" => left >= right,
-                                                    "<=" => left <= right,
-                                                    _ => unreachable!(),
-                                                };
-                                                (boolean || keep).then_some((
-                                                    tick * 1000,
-                                                    if boolean {
-                                                        f64::from(keep).to_bits()
-                                                    } else {
-                                                        vector.to_bits()
-                                                    },
-                                                ))
-                                            })
-                                            .collect::<Vec<_>>();
-                                        assert_eq!(
-                                            row.points
-                                                .iter()
-                                                .map(|point| (point.time_ms, float_bits(point)))
-                                                .collect::<Vec<_>>(),
-                                            expected,
-                                            "{expression} kind={kind} delayed={delayed} page={page}"
-                                        );
-                                    }
-                                    outcomes.push(mapped_float_report_snapshot(&report));
-                                    provider.assert_closed();
-                                    drop((report, query));
-                                    engine.accounting.snapshot().assert_memory_released();
+                                let mut provider = comparison_set_provider(page);
+                                for row in provider.series.iter_mut().take(4) {
+                                    row.source.sample = match kind {
+                                        0 => sample::<0>,
+                                        1 => sample::<1>,
+                                        _ => sample::<2>,
+                                    };
+                                    row.labels.extend([
+                                        (b"__type__".to_vec(), b"gauge".to_vec()),
+                                        (b"__unit__".to_vec(), b"KiB".to_vec()),
+                                        (b"empty".to_vec(), Vec::new()),
+                                    ]);
+                                    row.labels.sort_by(|left, right| left.0.cmp(&right.0));
                                 }
-                                assert_eq!(outcomes[0], outcomes[1]);
+                                let engine = Engine::default();
+                                let control = Control::default();
+                                let query = engine
+                                    .compile(expression.as_bytes(), options(delayed), &control)
+                                    .unwrap();
+                                let report = query.collect_reported(
+                                    &provider,
+                                    QueryRequest::Range {
+                                        start_ms: 1000,
+                                        end_ms: 5000,
+                                        step_ms: 1000,
+                                    },
+                                    &control,
+                                );
+                                let result = report.result.as_ref().unwrap();
+                                assert!(report.annotations.is_empty());
+                                assert_eq!(result.series.len(), 4, "{expression} kind={kind}");
+                                for (index, row) in result.series.iter().enumerate() {
+                                    let identity = index.to_string();
+                                    let mut labels = vec![
+                                        (b"empty".as_slice(), b"".as_slice()),
+                                        (b"instance".as_slice(), identity.as_bytes()),
+                                        (b"job".as_slice(), b"worker".as_slice()),
+                                    ];
+                                    if !boolean {
+                                        labels
+                                            .splice(
+                                                0..0,
+                                                [
+                                                    (b"__name__".as_slice(), b"m_total".as_slice()),
+                                                    (b"__type__".as_slice(), b"gauge".as_slice()),
+                                                    (b"__unit__".as_slice(), b"KiB".as_slice()),
+                                                ],
+                                            )
+                                            .for_each(drop);
+                                    }
+                                    assert_eq!(
+                                        row.labels
+                                            .0
+                                            .iter()
+                                            .map(|label| (&*label.name, &*label.value))
+                                            .collect::<Vec<_>>(),
+                                        labels
+                                    );
+                                    let expected = (1..=5)
+                                        .filter_map(|tick| {
+                                            if tick == 3 && kind == 2 {
+                                                return None;
+                                            }
+                                            let vector = if tick == 3 && kind == 1 {
+                                                f64::from_bits(0x7ff8_0000_0000_0001)
+                                            } else if tick % 2 == 1 {
+                                                1.0
+                                            } else {
+                                                -1.0
+                                            };
+                                            let threshold = tick as f64 - 3.0;
+                                            let (left, right) = if scalar_left {
+                                                (threshold, vector)
+                                            } else {
+                                                (vector, threshold)
+                                            };
+                                            let keep = match operator {
+                                                "==" => left == right,
+                                                "!=" => left != right,
+                                                ">" => left > right,
+                                                "<" => left < right,
+                                                ">=" => left >= right,
+                                                "<=" => left <= right,
+                                                _ => unreachable!(),
+                                            };
+                                            (boolean || keep).then_some((
+                                                tick * 1000,
+                                                if boolean {
+                                                    f64::from(keep).to_bits()
+                                                } else {
+                                                    vector.to_bits()
+                                                },
+                                            ))
+                                        })
+                                        .collect::<Vec<_>>();
+                                    assert_eq!(
+                                        row.points
+                                            .iter()
+                                            .map(|point| (point.time_ms, float_bits(point)))
+                                            .collect::<Vec<_>>(),
+                                        expected,
+                                        "{expression} kind={kind} delayed={delayed} page={page}"
+                                    );
+                                }
+                                provider.assert_closed();
+                                drop((report, query));
+                                engine.accounting.snapshot().assert_memory_released();
                                 pairs += 1;
                             }
                         }
@@ -30311,76 +19927,63 @@ mod tests {
                         } else {
                             format!("counter_total {operator} {parameter}")
                         };
-                        let mut outputs = Vec::new();
-                        for skip in [true, false] {
-                            let mut provider = mapped_group_provider(page, 2);
-                            let mut parameters = mapped_group_provider(page, 1);
-                            for (index, row) in parameters.series.iter_mut().enumerate() {
-                                row.labels[0].1 = b"p".to_vec();
-                                row.source.sample =
-                                    if index == 0 { two } else { native_range_sample };
-                                if mode == 2 {
-                                    row.source.fail_page = Some(0);
-                                }
-                            }
-                            provider.series.extend(parameters.series);
-                            let engine = Engine::default();
-                            let control = Control::default();
-                            let query = engine
-                                .compile(
-                                    format!("sum by(instance)({child})").as_bytes(),
-                                    options(delayed),
-                                    &control,
-                                )
-                                .unwrap();
-                            let (report, counts) =
-                                crate::evaluator::observe_mapped_labels(skip, || {
-                                    query.collect_reported(
-                                        &provider,
-                                        QueryRequest::Range {
-                                            start_ms: 3000,
-                                            end_ms: 5000,
-                                            step_ms: 1000,
-                                        },
-                                        &control,
-                                    )
-                                });
+                        let mut provider = mapped_group_provider(page, 2);
+                        let mut parameters = mapped_group_provider(page, 1);
+                        for (index, row) in parameters.series.iter_mut().enumerate() {
+                            row.labels[0].1 = b"p".to_vec();
+                            row.source.sample = if index == 0 { two } else { native_range_sample };
                             if mode == 2 {
-                                assert!(matches!(&report.result,
+                                row.source.fail_page = Some(0);
+                            }
+                        }
+                        provider.series.extend(parameters.series);
+                        let engine = Engine::default();
+                        let control = Control::default();
+                        let query = engine
+                            .compile(
+                                format!("sum by(instance)({child})").as_bytes(),
+                                options(delayed),
+                                &control,
+                            )
+                            .unwrap();
+                        let report = query.collect_reported(
+                            &provider,
+                            QueryRequest::Range {
+                                start_ms: 3000,
+                                end_ms: 5000,
+                                step_ms: 1000,
+                            },
+                            &control,
+                        );
+                        if mode == 2 {
+                            assert!(matches!(&report.result,
                                     Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))))
                                     if &**bytes == b"injected page failure"));
+                        } else {
+                            assert_eq!(report.result.as_ref().unwrap().series.len(), 2);
+                            let expected = if mode == 0 {
+                                crate::annotations::AnnotationKind::HistogramIgnoredInAggregation(
+                                    TokenKind::MIN,
+                                )
                             } else {
-                                assert_eq!(report.result.as_ref().unwrap().series.len(), 2);
-                                if !skip {
-                                    assert!(counts[1] > 0 && counts[2] == 0, "{child}: {counts:?}");
-                                }
-                                let expected = if mode == 0 {
-                                    crate::annotations::AnnotationKind::HistogramIgnoredInAggregation(TokenKind::MIN)
-                                } else {
-                                    crate::annotations::AnnotationKind::MixedFloatsHistogramsAggregation
-                                };
-                                let severity = if mode == 0 {
-                                    crate::annotations::Severity::Info
-                                } else {
-                                    crate::annotations::Severity::Warning
-                                };
-                                assert!(
-                                    report
-                                        .annotations
-                                        .iter()
-                                        .any(|annotation| annotation.kind == expected
-                                            && annotation.severity == severity)
-                                );
-                            }
-                            outputs.push(mapped_float_report_snapshot(&report));
-                            provider.assert_closed();
-                            drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
+                                crate::annotations::AnnotationKind::MixedFloatsHistogramsAggregation
+                            };
+                            let severity = if mode == 0 {
+                                crate::annotations::Severity::Info
+                            } else {
+                                crate::annotations::Severity::Warning
+                            };
+                            assert!(
+                                report
+                                    .annotations
+                                    .iter()
+                                    .any(|annotation| annotation.kind == expected
+                                        && annotation.severity == severity)
+                            );
                         }
-                        assert_eq!(
-                            outputs[0], outputs[1],
-                            "{child} page={page} delayed={delayed} mode={mode}"
-                        );
+                        provider.assert_closed();
+                        drop((report, query));
+                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }
@@ -30401,41 +20004,30 @@ mod tests {
         let mut complete = 0;
         for child in children {
             for delayed in [false, true] {
-                let mut outputs = Vec::new();
-                for skip in [true, false] {
-                    let provider = mapped_group_provider(17, 2);
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let query = engine
-                        .compile(
-                            format!("sum by(instance)({child})").as_bytes(),
-                            options(delayed),
-                            &control,
-                        )
-                        .unwrap();
-                    let (report, counts) = crate::evaluator::observe_mapped_labels(skip, || {
-                        query.collect_reported(
-                            &provider,
-                            QueryRequest::Range {
-                                start_ms: 3000,
-                                end_ms: 5000,
-                                step_ms: 1000,
-                            },
-                            &control,
-                        )
-                    });
-                    assert!(report.result.is_ok(), "{child}: {:?}", report.result);
-                    assert!(report.annotations.is_empty());
-                    assert!(counts[0] > 0, "{child}: no eligible completion");
-                    if !skip {
-                        assert!(counts[1] > 0 && counts[2] == 0, "{child}: {counts:?}");
-                    }
-                    outputs.push(mapped_float_report_snapshot(&report));
-                    provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-                assert_eq!(outputs[0], outputs[1], "{child} delayed={delayed}");
+                let provider = mapped_group_provider(17, 2);
+                let engine = Engine::default();
+                let control = Control::default();
+                let query = engine
+                    .compile(
+                        format!("sum by(instance)({child})").as_bytes(),
+                        options(delayed),
+                        &control,
+                    )
+                    .unwrap();
+                let report = query.collect_reported(
+                    &provider,
+                    QueryRequest::Range {
+                        start_ms: 3000,
+                        end_ms: 5000,
+                        step_ms: 1000,
+                    },
+                    &control,
+                );
+                assert!(report.result.is_ok(), "{child}: {:?}", report.result);
+                assert!(report.annotations.is_empty());
+                provider.assert_closed();
+                drop((report, query));
+                engine.accounting.snapshot().assert_memory_released();
                 complete += 1;
             }
         }
@@ -30465,76 +20057,63 @@ mod tests {
                         } else {
                             format!("counter_total * {parameter}")
                         };
-                        let mut outputs = Vec::new();
-                        for skip in [true, false] {
-                            let mut provider = mapped_group_provider(page, 2);
-                            let mut parameters = mapped_group_provider(page, 1);
-                            for (index, row) in parameters.series.iter_mut().enumerate() {
-                                row.labels[0].1 = b"p".to_vec();
-                                row.source.sample =
-                                    if index == 0 { two } else { native_range_sample };
-                                if mode == 2 {
-                                    row.source.fail_page = Some(0);
-                                }
-                            }
-                            provider.series.extend(parameters.series);
-                            let engine = Engine::default();
-                            let control = Control::default();
-                            let query = engine
-                                .compile(
-                                    format!("sum by(instance)({child})").as_bytes(),
-                                    options(delayed),
-                                    &control,
-                                )
-                                .unwrap();
-                            let (report, counts) =
-                                crate::evaluator::observe_mapped_labels(skip, || {
-                                    query.collect_reported(
-                                        &provider,
-                                        QueryRequest::Range {
-                                            start_ms: 3000,
-                                            end_ms: 5000,
-                                            step_ms: 1000,
-                                        },
-                                        &control,
-                                    )
-                                });
+                        let mut provider = mapped_group_provider(page, 2);
+                        let mut parameters = mapped_group_provider(page, 1);
+                        for (index, row) in parameters.series.iter_mut().enumerate() {
+                            row.labels[0].1 = b"p".to_vec();
+                            row.source.sample = if index == 0 { two } else { native_range_sample };
                             if mode == 2 {
-                                assert!(matches!(&report.result,
+                                row.source.fail_page = Some(0);
+                            }
+                        }
+                        provider.series.extend(parameters.series);
+                        let engine = Engine::default();
+                        let control = Control::default();
+                        let query = engine
+                            .compile(
+                                format!("sum by(instance)({child})").as_bytes(),
+                                options(delayed),
+                                &control,
+                            )
+                            .unwrap();
+                        let report = query.collect_reported(
+                            &provider,
+                            QueryRequest::Range {
+                                start_ms: 3000,
+                                end_ms: 5000,
+                                step_ms: 1000,
+                            },
+                            &control,
+                        );
+                        if mode == 2 {
+                            assert!(matches!(&report.result,
                                     Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))))
                                     if &**bytes == b"injected page failure"));
+                        } else {
+                            assert_eq!(report.result.as_ref().unwrap().series.len(), 2);
+                            let expected = if mode == 0 {
+                                crate::annotations::AnnotationKind::HistogramIgnoredInAggregation(
+                                    TokenKind::MIN,
+                                )
                             } else {
-                                assert_eq!(report.result.as_ref().unwrap().series.len(), 2);
-                                if !skip {
-                                    assert!(counts[1] > 0 && counts[2] == 0, "{child}: {counts:?}");
-                                }
-                                let expected = if mode == 0 {
-                                    crate::annotations::AnnotationKind::HistogramIgnoredInAggregation(TokenKind::MIN)
-                                } else {
-                                    crate::annotations::AnnotationKind::MixedFloatsHistogramsAggregation
-                                };
-                                let severity = if mode == 0 {
-                                    crate::annotations::Severity::Info
-                                } else {
-                                    crate::annotations::Severity::Warning
-                                };
-                                assert!(
-                                    report
-                                        .annotations
-                                        .iter()
-                                        .any(|annotation| annotation.kind == expected
-                                            && annotation.severity == severity)
-                                );
-                            }
-                            outputs.push(mapped_float_report_snapshot(&report));
-                            provider.assert_closed();
-                            drop((report, query));
-                            engine.accounting.snapshot().assert_memory_released();
+                                crate::annotations::AnnotationKind::MixedFloatsHistogramsAggregation
+                            };
+                            let severity = if mode == 0 {
+                                crate::annotations::Severity::Info
+                            } else {
+                                crate::annotations::Severity::Warning
+                            };
+                            assert!(
+                                report
+                                    .annotations
+                                    .iter()
+                                    .any(|annotation| annotation.kind == expected
+                                        && annotation.severity == severity)
+                            );
                         }
-                        assert_eq!(
-                            outputs[0], outputs[1],
-                            "{child} page={page} delayed={delayed} mode={mode}"
-                        );
+                        provider.assert_closed();
+                        drop((report, query));
+                        engine.accounting.snapshot().assert_memory_released();
                     }
                 }
             }
@@ -30589,41 +20168,30 @@ mod tests {
         let mut complete = 0;
         for child in functions {
             for delayed in [false, true] {
-                let mut outputs = Vec::new();
-                for skip in [true, false] {
-                    let provider = mapped_group_provider(17, 2);
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let query = engine
-                        .compile(
-                            format!("sum by(instance)({child})").as_bytes(),
-                            options(delayed),
-                            &control,
-                        )
-                        .unwrap();
-                    let (report, counts) = crate::evaluator::observe_mapped_labels(skip, || {
-                        query.collect_reported(
-                            &provider,
-                            QueryRequest::Range {
-                                start_ms: 3000,
-                                end_ms: 5000,
-                                step_ms: 1000,
-                            },
-                            &control,
-                        )
-                    });
-                    assert!(report.result.is_ok(), "{child}: {:?}", report.result);
-                    assert!(report.annotations.is_empty());
-                    assert!(counts[0] > 0, "{child}: no eligible completion");
-                    if !skip {
-                        assert!(counts[1] > 0 && counts[2] == 0, "{child}: {counts:?}");
-                    }
-                    outputs.push(mapped_float_report_snapshot(&report));
-                    provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-                assert_eq!(outputs[0], outputs[1], "{child} delayed={delayed}");
+                let provider = mapped_group_provider(17, 2);
+                let engine = Engine::default();
+                let control = Control::default();
+                let query = engine
+                    .compile(
+                        format!("sum by(instance)({child})").as_bytes(),
+                        options(delayed),
+                        &control,
+                    )
+                    .unwrap();
+                let report = query.collect_reported(
+                    &provider,
+                    QueryRequest::Range {
+                        start_ms: 3000,
+                        end_ms: 5000,
+                        step_ms: 1000,
+                    },
+                    &control,
+                );
+                assert!(report.result.is_ok(), "{child}: {:?}", report.result);
+                assert!(report.annotations.is_empty());
+                provider.assert_closed();
+                drop((report, query));
+                engine.accounting.snapshot().assert_memory_released();
                 complete += 1;
             }
         }
@@ -30669,254 +20237,112 @@ mod tests {
                         4 => "clamp_min(counter_total,scalar(sum(p)))",
                         _ => "round(counter_total,scalar(min(p)))",
                     };
-                    let mut outputs = Vec::new();
-                    for skip in [true, false] {
-                        let mut provider = mapped_group_provider(page, 2);
-                        if mode == 1 {
-                            for row in provider.series.iter_mut().step_by(2) {
-                                row.source.sample = stale_last;
-                            }
-                        } else if mode == 2 {
-                            for row in provider.series.iter_mut().step_by(2) {
-                                row.source.sample = mixed;
-                            }
-                        } else if mode >= 3 {
-                            let mut parameters = mapped_group_provider(page, 1);
-                            for (index, row) in parameters.series.iter_mut().enumerate() {
-                                row.labels[0].1 = b"p".to_vec();
-                                row.source.sample = if index == 0 {
-                                    zero
-                                } else {
-                                    native_range_sample
-                                };
-                                if mode == 5 {
-                                    row.source.fail_page = Some(0);
-                                }
-                            }
-                            provider.series.extend(parameters.series);
+                    let mut provider = mapped_group_provider(page, 2);
+                    if mode == 1 {
+                        for row in provider.series.iter_mut().step_by(2) {
+                            row.source.sample = stale_last;
                         }
-                        let engine = Engine::default();
-                        let control = Control::default();
-                        let query = engine
-                            .compile(
-                                format!("sum by(instance)({child})").as_bytes(),
-                                options(delayed),
-                                &control,
-                            )
-                            .unwrap();
-                        let ((report, counts), _labels, _) =
-                            crate::evaluator::observe_selector_labels(|| {
-                                crate::evaluator::observe_mapped_labels(skip, || {
-                                    query.collect_reported(
-                                        &provider,
-                                        QueryRequest::Range {
-                                            start_ms: 3000,
-                                            end_ms: 5000,
-                                            step_ms: 1000,
-                                        },
-                                        &control,
-                                    )
-                                })
-                            });
-                        if mode == 5 {
-                            assert!(matches!(&report.result,
+                    } else if mode == 2 {
+                        for row in provider.series.iter_mut().step_by(2) {
+                            row.source.sample = mixed;
+                        }
+                    } else if mode >= 3 {
+                        let mut parameters = mapped_group_provider(page, 1);
+                        for (index, row) in parameters.series.iter_mut().enumerate() {
+                            row.labels[0].1 = b"p".to_vec();
+                            row.source.sample = if index == 0 {
+                                zero
+                            } else {
+                                native_range_sample
+                            };
+                            if mode == 5 {
+                                row.source.fail_page = Some(0);
+                            }
+                        }
+                        provider.series.extend(parameters.series);
+                    }
+                    let engine = Engine::default();
+                    let control = Control::default();
+                    let query = engine
+                        .compile(
+                            format!("sum by(instance)({child})").as_bytes(),
+                            options(delayed),
+                            &control,
+                        )
+                        .unwrap();
+                    let report = query.collect_reported(
+                        &provider,
+                        QueryRequest::Range {
+                            start_ms: 3000,
+                            end_ms: 5000,
+                            step_ms: 1000,
+                        },
+                        &control,
+                    );
+                    if mode == 5 {
+                        assert!(matches!(&report.result,
                                 Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))))
                                 if &**bytes == b"injected page failure"));
-                        } else {
-                            let result = report.result.as_ref().unwrap();
-                            assert_eq!(result.series.len(), 2);
-                            if !skip {
-                                assert!(counts[1] > 0 && counts[2] == 0, "mode={mode} {counts:?}");
-                            }
-                            if mode <= 1 {
-                                for row in &result.series {
-                                    let points: Vec<_> = row
-                                        .points
-                                        .iter()
-                                        .map(|p| (p.time_ms, float_bits(p)))
-                                        .collect();
-                                    assert_eq!(
-                                        points,
-                                        vec![
-                                            (3000, 1.0f64.to_bits()),
-                                            (
-                                                5000,
-                                                if mode == 1 { 0.5f64 } else { 1.0f64 }.to_bits()
-                                            )
-                                        ]
-                                    );
-                                }
-                            }
-                            if mode == 2 {
-                                for (index, row) in result.series.iter().enumerate() {
-                                    let expected = if index == 0 {
-                                        [6.0f64, 4.0, 10.0]
-                                    } else {
-                                        [9.0f64, 8.0, 15.0]
-                                    };
-                                    let actual: Vec<_> =
-                                        row.points.iter().map(float_bits).collect();
-                                    assert_eq!(actual, expected.map(f64::to_bits));
-                                }
-                            }
-                            if mode >= 3 {
-                                let expected = if mode == 3 {
-                                    crate::annotations::AnnotationKind::HistogramIgnoredInAggregation(TokenKind::MIN)
-                                } else {
-                                    crate::annotations::AnnotationKind::MixedFloatsHistogramsAggregation
-                                };
-                                let severity = if mode == 3 {
-                                    crate::annotations::Severity::Info
-                                } else {
-                                    crate::annotations::Severity::Warning
-                                };
-                                assert!(
-                                    report
-                                        .annotations
-                                        .iter()
-                                        .any(|annotation| annotation.kind == expected
-                                            && annotation.severity == severity)
+                    } else {
+                        let result = report.result.as_ref().unwrap();
+                        assert_eq!(result.series.len(), 2);
+                        if mode <= 1 {
+                            for row in &result.series {
+                                let points: Vec<_> = row
+                                    .points
+                                    .iter()
+                                    .map(|p| (p.time_ms, float_bits(p)))
+                                    .collect();
+                                assert_eq!(
+                                    points,
+                                    vec![
+                                        (3000, 1.0f64.to_bits()),
+                                        (5000, if mode == 1 { 0.5f64 } else { 1.0f64 }.to_bits())
+                                    ]
                                 );
-                            } else {
-                                assert!(report.annotations.is_empty());
                             }
                         }
-                        outputs.push(mapped_float_report_snapshot(&report));
-                        provider.assert_closed();
-                        drop((report, query));
-                        engine.accounting.snapshot().assert_memory_released();
-                    }
-                    assert_eq!(
-                        outputs[0], outputs[1],
-                        "mode={mode} page={page} delayed={delayed}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn mapped_labels_compare_current_provider_bytes_before_reusing_descriptors() {
-        use crate::{
-            evaluator::observe_mapped_labels, storage::LabelRef,
-            test_storage::transform_fixture_labels,
-        };
-        thread_local! {
-            static READS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, usize::MAX)) };
-        }
-        fn labels(mut label: LabelRef<'_>) -> LabelRef<'_> {
-            if label.name == b"instance" {
-                let (reads, change_after) = READS.get();
-                READS.set((reads + 1, change_after));
-                if reads >= change_after {
-                    label.value = b"changed";
-                }
-            }
-            label
-        }
-        let mut mismatches = 0;
-        let mut matches = 0;
-        for expression in [
-            b"sum by(instance)(abs(counter_total))".as_slice(),
-            b"sum by(instance)(clamp_min(counter_total,0))".as_slice(),
-            b"sum by(instance)(counter_total/3)".as_slice(),
-            b"sum by(instance)(3/counter_total)".as_slice(),
-            b"sum by(instance)(counter_total>0)".as_slice(),
-            b"sum by(instance)(counter_total>bool 0)".as_slice(),
-            b"sum by(instance)(rate(counter_total[3s])>0)".as_slice(),
-            b"sum by(instance)(increase(counter_total[3s])/3)".as_slice(),
-            b"sum by(instance)(delta(counter_total[3s])>0)".as_slice(),
-            b"sum by(instance)(irate(counter_total[3s])/3)".as_slice(),
-            b"sum by(instance)(3/idelta(counter_total[3s]))".as_slice(),
-            b"sum by(instance)(sum_over_time(counter_total[3s])>0)".as_slice(),
-            b"sum by(instance)(3/avg_over_time(counter_total[3s]))".as_slice(),
-            b"sum by(instance)(min_over_time(counter_total[3s])/3)".as_slice(),
-            b"sum by(instance)(max_over_time(counter_total[3s])/3)".as_slice(),
-            b"sum by(instance)(count_over_time(counter_total[3s])/3)".as_slice(),
-            b"sum by(instance)(present_over_time(counter_total[3s])/3)".as_slice(),
-            b"sum by(instance)(stdvar_over_time(counter_total[3s])/3)".as_slice(),
-            b"sum by(instance)(stddev_over_time(counter_total[3s])/3)".as_slice(),
-        ] {
-            for page in [1, 17, 1024] {
-                for delayed in [false, true] {
-                    let run = |skip, change_after| {
-                        let provider = mapped_group_provider(page, 2);
-                        let engine = Engine::default();
-                        let control = Control::default();
-                        let query = engine
-                            .compile(expression, options(delayed), &control)
-                            .unwrap();
-                        READS.set((0, change_after));
-                        let (report, counts) = observe_mapped_labels(skip, || {
-                            transform_fixture_labels(labels, || {
-                                query.collect_reported(
-                                    &provider,
-                                    QueryRequest::Range {
-                                        start_ms: 3000,
-                                        end_ms: 5000,
-                                        step_ms: 1000,
-                                    },
-                                    &control,
+                        if mode == 2 {
+                            for (index, row) in result.series.iter().enumerate() {
+                                let expected = if index == 0 {
+                                    [6.0f64, 4.0, 10.0]
+                                } else {
+                                    [9.0f64, 8.0, 15.0]
+                                };
+                                let actual: Vec<_> = row.points.iter().map(float_bits).collect();
+                                assert_eq!(actual, expected.map(f64::to_bits));
+                            }
+                        }
+                        if mode >= 3 {
+                            let expected = if mode == 3 {
+                                crate::annotations::AnnotationKind::HistogramIgnoredInAggregation(
+                                    TokenKind::MIN,
                                 )
-                            })
-                        });
-                        let actual = report
-                            .result
-                            .as_ref()
-                            .map(|result| {
-                                result
-                                    .series
+                            } else {
+                                crate::annotations::AnnotationKind::MixedFloatsHistogramsAggregation
+                            };
+                            let severity = if mode == 3 {
+                                crate::annotations::Severity::Info
+                            } else {
+                                crate::annotations::Severity::Warning
+                            };
+                            assert!(
+                                report
+                                    .annotations
                                     .iter()
-                                    .map(|row| {
-                                        (
-                                            row.labels
-                                                .0
-                                                .iter()
-                                                .map(|label| {
-                                                    (label.name.to_vec(), label.value.to_vec())
-                                                })
-                                                .collect::<Vec<_>>(),
-                                            row.points
-                                                .iter()
-                                                .map(|point| (point.time_ms, float_bits(point)))
-                                                .collect::<Vec<_>>(),
-                                        )
-                                    })
-                                    .collect::<Vec<_>>()
-                            })
-                            .map_err(|error| format!("{error:?}"));
-                        assert!(report.annotations.is_empty());
-                        provider.assert_closed();
-                        let reads = READS.get().0;
-                        let work = report.observations.work;
-                        drop((report, query));
-                        engine.accounting.snapshot().assert_memory_released();
-                        (actual, counts, reads, work)
-                    };
-                    let baseline = run(true, usize::MAX);
-                    let unchanged = run(false, usize::MAX);
-                    assert_eq!(baseline.0, unchanged.0);
-                    assert_eq!(baseline.2, unchanged.2);
-                    assert!(unchanged.1[1] > 0 && unchanged.1[2] == 0);
-                    assert!(unchanged.3 <= baseline.3);
-                    for change_after in 0..=baseline.2 {
-                        let before = run(true, change_after);
-                        let after = run(false, change_after);
-                        assert_eq!(
-                            before.0, after.0,
-                            "page={page} delayed={delayed} read={change_after}"
-                        );
-                        assert_eq!(before.2, after.2);
-                        mismatches += after.1[2];
-                        matches += after.1[1];
+                                    .any(|annotation| annotation.kind == expected
+                                        && annotation.severity == severity)
+                            );
+                        } else {
+                            assert!(report.annotations.is_empty());
+                        }
                     }
+                    provider.assert_closed();
+                    drop((report, query));
+                    engine.accounting.snapshot().assert_memory_released();
                 }
             }
         }
-        assert!(mismatches > 0 && matches > 0);
-        println!(
-            "current-label matches={matches} mismatches={mismatches}; changing-label fallback can count extra comparison work"
-        );
     }
 
     #[test]
@@ -30971,10 +20397,7 @@ mod tests {
                                         step_ms: 1000,
                                     }
                                 };
-                                let (report, observed, _) =
-                                    crate::evaluator::observe_selector_labels(|| {
-                                        query.collect_reported(&provider, request, &control)
-                                    });
+                                let report = query.collect_reported(&provider, request, &control);
                                 let result = report.result.as_ref().unwrap();
                                 assert!(report.annotations.is_empty());
                                 assert_eq!(result.series.len(), groups);
@@ -31034,15 +20457,6 @@ mod tests {
                                     }
                                 }
                                 assert!(seen.into_iter().all(|present| present));
-                                assert_eq!(observed[2], 0);
-                                if !child.starts_with("abs") || !instant && groups > 1 {
-                                    assert!(
-                                        observed[0] > 0,
-                                        "{expression} {request:?} {observed:?}"
-                                    );
-                                } else if instant {
-                                    assert_eq!(observed[0], 0, "{expression} {observed:?}");
-                                }
                                 assert_eq!(
                                     report.observations.memory[MemoryKind::Workspace as usize]
                                         .current,
@@ -31100,17 +20514,15 @@ mod tests {
                             &control,
                         )
                         .unwrap();
-                    let (report, observed, _) = crate::evaluator::observe_selector_labels(|| {
-                        query.collect_reported(
-                            &provider,
-                            QueryRequest::Range {
-                                start_ms: 3000,
-                                end_ms: 4000,
-                                step_ms: 1000,
-                            },
-                            &control,
-                        )
-                    });
+                    let report = query.collect_reported(
+                        &provider,
+                        QueryRequest::Range {
+                            start_ms: 3000,
+                            end_ms: 4000,
+                            step_ms: 1000,
+                        },
+                        &control,
+                    );
                     if kind == 4 {
                         assert!(matches!(&report.result,
                             Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))))
@@ -31131,8 +20543,6 @@ mod tests {
                                 if kind == 3 { 4.0_f64 } else { 6.0_f64 }.to_bits()
                             );
                         }
-                        assert!(observed[0] > 0, "kind {kind}: {observed:?}");
-                        assert_eq!(observed[2], 0);
                     }
                     provider.assert_closed();
                     drop((report, query));
@@ -31156,14 +20566,11 @@ mod tests {
                     let query = engine
                         .compile(source.as_bytes(), options(delayed), &control)
                         .unwrap();
-                    let (report, observed, phase) =
-                        crate::evaluator::observe_selector_labels(|| {
-                            query.collect_reported(
-                                &provider,
-                                QueryRequest::Instant { time_ms: 3000 },
-                                &control,
-                            )
-                        });
+                    let report = query.collect_reported(
+                        &provider,
+                        QueryRequest::Instant { time_ms: 3000 },
+                        &control,
+                    );
                     let result = report.result.as_ref().unwrap();
                     assert!(report.annotations.is_empty());
                     assert_eq!(result.series.len(), if full { 4 } else { 2 });
@@ -31200,9 +20607,6 @@ mod tests {
                     actual.sort();
                     expected.sort();
                     assert_eq!(actual, expected);
-                    assert_eq!(observed[0] > 0, full);
-                    assert_eq!(observed[1] > 0, !full);
-                    assert_eq!(phase.is_some(), full);
                     provider.assert_closed();
                     drop((report, query));
                     engine.accounting.snapshot().assert_memory_released();
@@ -31219,13 +20623,11 @@ mod tests {
                         &control,
                     )
                     .unwrap();
-                let (report, observed, phase) = crate::evaluator::observe_selector_labels(|| {
-                    query.collect_reported(
-                        &provider,
-                        QueryRequest::Instant { time_ms: 3000 },
-                        &control,
-                    )
-                });
+                let report = query.collect_reported(
+                    &provider,
+                    QueryRequest::Instant { time_ms: 3000 },
+                    &control,
+                );
                 let result = report.result.as_ref().unwrap();
                 assert!(report.annotations.is_empty());
                 assert_eq!(result.series.len(), 1);
@@ -31236,9 +20638,6 @@ mod tests {
                 assert_eq!(row.points.len(), 1);
                 assert_eq!(row.points[0].time_ms, 3000);
                 assert_eq!(float_bits(&row.points[0]), 2.0_f64.to_bits());
-                assert_eq!(observed[0], 0);
-                assert!(observed[1] > 0);
-                assert!(phase.is_none());
                 provider.assert_closed();
                 drop((report, query));
                 engine.accounting.snapshot().assert_memory_released();
@@ -31274,14 +20673,11 @@ mod tests {
                         let query = engine
                             .compile(source.as_bytes(), options(delayed), &control)
                             .unwrap();
-                        let (report, observed, _) =
-                            crate::evaluator::observe_selector_labels(|| {
-                                query.collect_reported(
-                                    &provider,
-                                    QueryRequest::Instant { time_ms: 3000 },
-                                    &control,
-                                )
-                            });
+                        let report = query.collect_reported(
+                            &provider,
+                            QueryRequest::Instant { time_ms: 3000 },
+                            &control,
+                        );
                         let result = report.result.as_ref().unwrap();
                         let mixed = matches!(operator, "sum" | "avg");
                         let ignored = matches!(operator, "min" | "max" | "stdvar" | "stddev");
@@ -31334,7 +20730,6 @@ mod tests {
                             };
                             assert_eq!(float_bits(&row.points[0]), value.to_bits());
                         }
-                        assert!(observed[0] > 0 && observed[2] > 0, "{source} {observed:?}");
                         provider.assert_closed();
                         drop((report, query));
                         engine.accounting.snapshot().assert_memory_released();
@@ -31388,18 +20783,15 @@ mod tests {
                             let query = engine
                                 .compile(source.as_bytes(), options(delayed), &control)
                                 .unwrap();
-                            let (report, observed, _) =
-                                crate::evaluator::observe_selector_labels(|| {
-                                    query.collect_reported(
-                                        &provider,
-                                        QueryRequest::Range {
-                                            start_ms: 4500,
-                                            end_ms: 4501,
-                                            step_ms: 1,
-                                        },
-                                        &control,
-                                    )
-                                });
+                            let report = query.collect_reported(
+                                &provider,
+                                QueryRequest::Range {
+                                    start_ms: 4500,
+                                    end_ms: 4501,
+                                    step_ms: 1,
+                                },
+                                &control,
+                            );
                             if state == 6 {
                                 assert!(matches!(&report.result,
                                     Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))))
@@ -31462,19 +20854,6 @@ mod tests {
                                         }
                                     }
                                 }
-                                if expected.is_some() {
-                                    assert!(
-                                        observed[0] > 0 && observed[2] == 0,
-                                        "{source}/{state}: {observed:?}"
-                                    );
-                                } else if state == 5 {
-                                    assert!(
-                                        observed[0] == 0 && observed[2] > 0,
-                                        "{source}: {observed:?}"
-                                    );
-                                } else {
-                                    assert_eq!(observed[0], 0);
-                                }
                             }
                             provider.assert_closed();
                             drop((report, query));
@@ -31522,14 +20901,11 @@ mod tests {
                     let query = engine
                         .compile(expression.as_bytes(), settings, &control)
                         .unwrap();
-                    let (report, observed, phase) =
-                        crate::evaluator::observe_selector_labels(|| {
-                            query.collect_reported(
-                                &provider,
-                                QueryRequest::Instant { time_ms: 3000 },
-                                &control,
-                            )
-                        });
+                    let report = query.collect_reported(
+                        &provider,
+                        QueryRequest::Instant { time_ms: 3000 },
+                        &control,
+                    );
                     let result = report.result.as_ref().unwrap();
                     assert!(!result.series.is_empty(), "{expression}");
                     assert!(report.annotations.is_empty(), "{expression}");
@@ -31537,210 +20913,9 @@ mod tests {
                         assert_eq!(row.points.len(), 1);
                         assert_eq!(row.points[0].time_ms, 3000);
                     }
-                    let multi = expression.starts_with("sum by(instance,member)");
-                    assert_eq!(observed[0] > 0, multi, "{expression} {observed:?}");
-                    if !expression.contains("[3s:1s]") {
-                        assert!(observed[1] > 0, "{expression}");
-                    }
-                    assert_eq!(phase.is_some(), multi, "{expression}");
                     provider.assert_closed();
                     drop((report, query));
                     engine.accounting.snapshot().assert_memory_released();
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn selector_group_labels_preserve_sparse_misses_and_post_read_cancellation() {
-        fn drive(
-            page: usize,
-            delayed: bool,
-            child: &str,
-            cold: bool,
-            cancel_after: Option<u64>,
-        ) -> u64 {
-            let provider = mapped_group_provider(page, 4);
-            let engine = Engine::default();
-            let control = Control::default();
-            let compiled = engine
-                .compile(
-                    format!("sum by(instance)({child})").as_bytes(),
-                    options(delayed),
-                    &control,
-                )
-                .unwrap();
-            let account = compiled.execution_accounting();
-            let first_hash;
-            {
-                let header = compiled
-                    .header(QueryRequest::Instant { time_ms: 3000 })
-                    .unwrap();
-                let prepared = Prepared::new(
-                    &compiled.expression,
-                    &compiled.preprocessing,
-                    header,
-                    compiled.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let header = prepared.evaluator_header();
-                prepared.activate(header, &control, &account).unwrap();
-                let options = compiled.evaluation_options(header, 3000, &prepared);
-                let bounds = crate::query_bounds::find(
-                    &compiled.expression,
-                    options,
-                    &prepared,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let scope = provider.open(bounds, &control).unwrap();
-                let catalog = Catalog::new(
-                    &scope,
-                    &compiled.expression,
-                    &prepared,
-                    options,
-                    compiled.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let rosters = compiled
-                    .prepare_rosters(
-                        &catalog,
-                        &prepared,
-                        bounds,
-                        &control,
-                        &account,
-                        &mut Annotations::default(),
-                    )
-                    .unwrap();
-                if cold {
-                    prepared.range_folds.clear(&control, &account).unwrap();
-                }
-                let mut machine = Machine::new(
-                    &catalog,
-                    &compiled.expression,
-                    compiled.expression.root,
-                    options,
-                    &control,
-                    &account,
-                    EvaluationMetadata {
-                        prepared: &prepared,
-                        rosters: &rosters,
-                        timestamp_selectors: &compiled.timestamp_selectors,
-                        data_bounds: bounds,
-                        annotations: None,
-                        binary_preparation: None,
-                        histogram_preparation: None,
-                        info_preparation: None,
-                        count_preparation: None,
-                    },
-                );
-                machine.restrict(&[0, 2]);
-                machine.bypass_root_order();
-                let before = account.snapshot();
-                let mut run = || -> Result<Vec<_>, EvaluationError> {
-                    let mut result = Vec::new();
-                    while let Some(sample) = machine.next()? {
-                        let OwnedValue::Float(value) = sample.value else {
-                            panic!("float fixture")
-                        };
-                        result.push((
-                            sample.ordinal,
-                            sample.labels.0[0].value.to_vec(),
-                            value.to_bits(),
-                            sample.source_time_ms,
-                        ));
-                    }
-                    Ok(result)
-                };
-                let (outcome, observed, phase) = crate::evaluator::observe_selector_labels(|| {
-                    if let Some(budget) = cancel_after {
-                        crate::test_storage::interrupt_after_work(&account, &control, budget, run)
-                    } else {
-                        run()
-                    }
-                });
-                let (work, samples_read) =
-                    phase.expect("actual borrowed hash entry after provider read");
-                first_hash = work - before.work;
-                if cold || child == "counter_total" {
-                    assert!(samples_read > before.statistics.samples.samples_read);
-                } else {
-                    assert!(before.statistics.samples.samples_read > 0);
-                    assert_eq!(samples_read, before.statistics.samples.samples_read);
-                }
-                if cancel_after.is_some() {
-                    assert!(matches!(
-                        outcome,
-                        Err(EvaluationError::Interrupted(Interrupted::Cancelled))
-                    ));
-                    assert_eq!(observed[0], 0);
-                    assert_eq!(
-                        account.snapshot().statistics.samples.samples_read,
-                        samples_read
-                    );
-                } else {
-                    let mut actual = outcome.unwrap();
-                    actual.sort_by_key(|row| row.0);
-                    let groups = rosters.groups(compiled.expression.root).unwrap();
-                    let expected: Vec<_> = [0, 2]
-                        .into_iter()
-                        .map(|ordinal| {
-                            let label = groups[ordinal].labels.0[0].value.to_vec();
-                            let group: usize =
-                                std::str::from_utf8(&label[1..]).unwrap().parse().unwrap();
-                            let value: f64 = if child.starts_with("count_over_time") {
-                                6.0
-                            } else {
-                                (if group.is_multiple_of(2) { 2.0 } else { 4.0 })
-                                    * if child.starts_with("rate")
-                                        || child.starts_with("irate")
-                                        || child.starts_with("idelta")
-                                    {
-                                        1.0
-                                    } else {
-                                        3.0
-                                    }
-                            };
-                            (ordinal, label, value.to_bits(), 3000)
-                        })
-                        .collect();
-                    assert_eq!(actual, expected);
-                    assert!(
-                        observed[0] > 0 && observed[3] > 0,
-                        "borrowed hits and original copied misses: {observed:?}"
-                    );
-                    assert_eq!(observed[2], 0);
-                }
-            }
-            provider.assert_closed();
-            account.snapshot().assert_memory_released();
-            drop((account, compiled));
-            engine.accounting.snapshot().assert_memory_released();
-            first_hash
-        }
-        for page in [1, 17, 1024] {
-            for delayed in [false, true] {
-                for child in [
-                    "counter_total",
-                    "count_over_time(counter_total[3s])",
-                    "rate(counter_total[3s])",
-                    "increase(counter_total[3s])",
-                    "delta(counter_total[3s])",
-                    "irate(counter_total[3s])",
-                    "idelta(counter_total[3s])",
-                ] {
-                    for cold in [false, true] {
-                        let first_hash = drive(page, delayed, child, cold, None);
-                        assert_eq!(
-                            drive(page, delayed, child, cold, Some(first_hash + 1)),
-                            first_hash
-                        );
-                    }
                 }
             }
         }
@@ -31813,544 +20988,7 @@ mod tests {
     }
 
     #[test]
-    fn mapped_group_demand_follows_ordered_maps_and_preserves_clock_fallbacks() {
-        let range = QueryRequest::Range {
-            start_ms: 3000,
-            end_ms: 5000,
-            step_ms: 1000,
-        };
-        let instant = QueryRequest::Instant { time_ms: 3000 };
-        let equal = QueryRequest::Range {
-            start_ms: 3000,
-            end_ms: 3000,
-            step_ms: 1000,
-        };
-        for (expression, request, expected) in [
-            (
-                "time()-max by(instance)(timestamp(counter_total))",
-                range,
-                1,
-            ),
-            (
-                "time()-max by(instance)(timestamp(counter_total))",
-                instant,
-                0,
-            ),
-            (
-                "time()-max by(instance)(timestamp(counter_total @ end()))",
-                range,
-                0,
-            ),
-            ("histogram_sum(sum by(instance)(counter_total))", range, 1),
-            ("histogram_sum(sum by(instance)(counter_total))", instant, 0),
-            ("histogram_sum(sum by(instance)(counter_total))", equal, 0),
-            ("histogram_sum((sum by(instance)(counter_total)))", range, 1),
-            (
-                "abs(histogram_sum(sum by(instance)(counter_total)))",
-                range,
-                1,
-            ),
-            (
-                "histogram_sum(sum by(instance)(counter_total offset 1s))",
-                range,
-                1,
-            ),
-            (
-                "histogram_sum(sum by(instance)(counter_total @ 3))",
-                range,
-                0,
-            ),
-            (
-                "histogram_sum(sum by(instance)(counter_total*scalar(counter_total)))",
-                range,
-                0,
-            ),
-            ("histogram_count(sum by(instance)(counter_total))", range, 1),
-            (
-                "histogram_count(sum by(instance)(counter_total))",
-                instant,
-                0,
-            ),
-            ("histogram_count(sum by(instance)(counter_total))", equal, 0),
-            (
-                "histogram_count((sum by(instance)(counter_total)))",
-                range,
-                1,
-            ),
-            (
-                "abs(histogram_count(sum by(instance)(counter_total)))",
-                range,
-                1,
-            ),
-            (
-                "histogram_count(sum by(instance)(counter_total offset 1s))",
-                range,
-                1,
-            ),
-            (
-                "histogram_count(sum by(instance)(counter_total @ 3))",
-                range,
-                0,
-            ),
-            (
-                "histogram_count(sum by(instance)(counter_total*scalar(counter_total)))",
-                range,
-                0,
-            ),
-            ("histogram_avg(sum by(instance)(counter_total))", range, 1),
-            ("histogram_avg(sum by(instance)(counter_total))", instant, 0),
-            ("histogram_avg(sum by(instance)(counter_total))", equal, 0),
-            ("histogram_avg((sum by(instance)(counter_total)))", range, 1),
-            (
-                "abs(histogram_avg(sum by(instance)(counter_total)))",
-                range,
-                1,
-            ),
-            (
-                "histogram_avg(sum by(instance)(counter_total offset 1s))",
-                range,
-                1,
-            ),
-            (
-                "histogram_avg(sum by(instance)(counter_total @ 3))",
-                range,
-                0,
-            ),
-            (
-                "histogram_avg(sum by(instance)(counter_total*scalar(counter_total)))",
-                range,
-                0,
-            ),
-            (
-                "histogram_stdvar(sum by(instance)(counter_total))",
-                range,
-                1,
-            ),
-            (
-                "histogram_stdvar(sum by(instance)(counter_total))",
-                instant,
-                0,
-            ),
-            (
-                "histogram_stdvar(sum by(instance)(counter_total))",
-                equal,
-                0,
-            ),
-            (
-                "histogram_stdvar((sum by(instance)(counter_total)))",
-                range,
-                1,
-            ),
-            (
-                "abs(histogram_stdvar(sum by(instance)(counter_total)))",
-                range,
-                1,
-            ),
-            (
-                "histogram_stdvar(sum by(instance)(counter_total offset 1s))",
-                range,
-                1,
-            ),
-            (
-                "histogram_stdvar(sum by(instance)(counter_total @ 3))",
-                range,
-                0,
-            ),
-            (
-                "histogram_stdvar(sum by(instance)(counter_total*scalar(counter_total)))",
-                range,
-                0,
-            ),
-            (
-                "histogram_stddev(sum by(instance)(counter_total))",
-                range,
-                1,
-            ),
-            (
-                "histogram_stddev(sum by(instance)(counter_total))",
-                instant,
-                0,
-            ),
-            (
-                "histogram_stddev(sum by(instance)(counter_total))",
-                equal,
-                0,
-            ),
-            (
-                "histogram_stddev((sum by(instance)(counter_total)))",
-                range,
-                1,
-            ),
-            (
-                "abs(histogram_stddev(sum by(instance)(counter_total)))",
-                range,
-                1,
-            ),
-            (
-                "histogram_stddev(sum by(instance)(counter_total offset 1s))",
-                range,
-                1,
-            ),
-            (
-                "histogram_stddev(sum by(instance)(counter_total @ 3))",
-                range,
-                0,
-            ),
-            (
-                "histogram_stddev(sum by(instance)(counter_total*scalar(counter_total)))",
-                range,
-                0,
-            ),
-            ("sum by(instance)(rate(counter_total[3s])) > 1", range, 1),
-            ("abs(sum by(instance)(rate(counter_total[3s])))", range, 1),
-            ("-(sum by(instance)(rate(counter_total[3s])) > 1)", range, 1),
-            (
-                "sum(abs(sum by(instance)(rate(counter_total[3s]))))",
-                range,
-                1,
-            ),
-            (
-                "scalar(abs(sum by(instance)(rate(counter_total[3s]))))",
-                range,
-                1,
-            ),
-            (
-                "sum by(instance)(rate(counter_total[3s])) * time()",
-                range,
-                1,
-            ),
-            ("sum by(instance)(rate(counter_total[3s])) ^ 2", range, 1),
-            ("sum by(instance)(rate(counter_total[3s]))", range, 0),
-            ("-(sum by(instance)(rate(counter_total[3s])))", range, 0),
-            ("sum by(instance)(rate(counter_total[3s])) > 1", instant, 0),
-            ("sum by(instance)(rate(counter_total[3s])) > 1", equal, 0),
-            (
-                "sum by(instance)(rate(counter_total[3s] @ 3)) > 1",
-                range,
-                0,
-            ),
-            (
-                "sum by(instance)(rate(counter_total[3s])) * scalar(counter_total)",
-                range,
-                0,
-            ),
-            (
-                "timestamp(sum by(instance)(rate(counter_total[3s])))",
-                range,
-                0,
-            ),
-            (
-                "label_join(sum by(instance)(counter_total),\"row\",\"/\",\"instance\")",
-                range,
-                1,
-            ),
-            (
-                "label_join(sum by(instance)(counter_total),\"row\",\"/\",\"instance\")",
-                instant,
-                1,
-            ),
-            (
-                "label_join(sum by(instance)(counter_total),\"row\",\"/\",\"instance\")",
-                equal,
-                1,
-            ),
-            (
-                "label_replace(sum by(instance)(rate(counter_total[3s])),\"row\",\"$1\",\"instance\",\"(.*)\")",
-                range,
-                1,
-            ),
-            (
-                "abs(label_join(sum by(instance)(counter_total),\"row\",\"/\",\"instance\"))",
-                instant,
-                1,
-            ),
-            (
-                "label_join(sum by(instance)(counter_total @ 3),\"row\",\"/\",\"instance\")",
-                range,
-                0,
-            ),
-            (
-                "label_join(sum by(instance)(counter_total offset 1s),\"row\",\"/\",\"instance\")",
-                range,
-                1,
-            ),
-            (
-                "label_join(sum by(instance)(timestamp(counter_total)),\"row\",\"/\",\"instance\")",
-                range,
-                1,
-            ),
-            (
-                "label_join(sum by(instance)(counter_total*scalar(counter_total)),\"row\",\"/\",\"instance\")",
-                range,
-                0,
-            ),
-        ] {
-            let provider = if expression.contains("histogram_std") {
-                native_variance_group_provider(17, 4)
-            } else if expression.contains("histogram_") {
-                native_mapped_group_provider(17, 4)
-            } else {
-                mapped_group_provider(17, 4)
-            };
-            let engine = Engine::default();
-            let control = Control::default();
-            let query = engine
-                .compile(expression.as_bytes(), options(true), &control)
-                .unwrap();
-            let account = query.execution_accounting();
-            let plans = {
-                let header = query.header(request).unwrap();
-                let prepared = Prepared::new(
-                    &query.expression,
-                    &query.preprocessing,
-                    header,
-                    query.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let header = prepared.evaluator_header();
-                prepared.activate(header, &control, &account).unwrap();
-                let options = query.evaluation_options(header, header.start_ms, &prepared);
-                let bounds = crate::query_bounds::find(
-                    &query.expression,
-                    options,
-                    &prepared,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let scope = provider.open(bounds, &control).unwrap();
-                let catalog = Catalog::new(
-                    &scope,
-                    &query.expression,
-                    &prepared,
-                    options,
-                    query.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let rosters = query
-                    .prepare_rosters(
-                        &catalog,
-                        &prepared,
-                        bounds,
-                        &control,
-                        &account,
-                        &mut Annotations::default(),
-                    )
-                    .unwrap();
-                (0..query.expression.arena.nodes.len())
-                    .filter(|&index| {
-                        if let Some(plan) = rosters.group_replay(NodeId(index)) {
-                            assert!(
-                                !plan.has_completion(),
-                                "preparation cannot grant final credit"
-                            );
-                            true
-                        } else {
-                            false
-                        }
-                    })
-                    .count()
-            };
-            provider.assert_closed();
-            account.snapshot().assert_memory_released();
-            drop((account, query));
-            engine.accounting.snapshot().assert_memory_released();
-            assert_eq!(plans, expected, "{expression} {request:?}");
-        }
-    }
-
-    #[test]
     fn mapped_groups_keep_cold_selected_next_clock_and_output_failures() {
-        for reuse in [false, true] {
-            let _fallback = (!reuse).then(crate::computed_groups::disable);
-            mapped_group_failure_mode(reuse);
-        }
-    }
-
-    fn mapped_group_failure_mode(reuse: bool) {
-        // Keep this acquisition-boundary control on the non-prefetch route.
-        let _future = crate::computed_groups::disable_future();
-        fn acquisitions(input: &FixtureProvider) -> Vec<usize> {
-            input
-                .series
-                .iter()
-                .map(|series| series.source.counters.opened.load(Ordering::Relaxed))
-                .collect()
-        }
-        fn drive(
-            compiled: &CompiledQuery,
-            input: &FixtureProvider,
-            stop: Option<(usize, usize, bool)>,
-        ) -> (Vec<Vec<Vec<usize>>>, Vec<Vec<usize>>) {
-            let control = Control::default();
-            let account = compiled.execution_accounting();
-            let mut landmarks = Vec::new();
-            let mut group_order = Vec::new();
-            {
-                let header = compiled
-                    .header(QueryRequest::Range {
-                        start_ms: 1000,
-                        end_ms: 2000,
-                        step_ms: 1000,
-                    })
-                    .unwrap();
-                let prepared = Prepared::new(
-                    &compiled.expression,
-                    &compiled.preprocessing,
-                    header,
-                    compiled.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let header = prepared.evaluator_header();
-                prepared.activate(header, &control, &account).unwrap();
-                let options = compiled.evaluation_options(header, header.start_ms, &prepared);
-                let bounds = crate::query_bounds::find(
-                    &compiled.expression,
-                    options,
-                    &prepared,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let scope = input.open(bounds, &control).unwrap();
-                let catalog = Catalog::new(
-                    &scope,
-                    &compiled.expression,
-                    &prepared,
-                    options,
-                    compiled.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let rosters = compiled
-                    .prepare_rosters(
-                        &catalog,
-                        &prepared,
-                        bounds,
-                        &control,
-                        &account,
-                        &mut Annotations::default(),
-                    )
-                    .unwrap();
-                let plan = (0..compiled.expression.arena.nodes.len())
-                    .find_map(|index| rosters.group_replay(NodeId(index)))
-                    .unwrap();
-                assert!(
-                    !plan.has_completion(),
-                    "preparation must discard final credit"
-                );
-                'instants: for instant in 0..2 {
-                    let mut machine = Machine::new(
-                        &catalog,
-                        &compiled.expression,
-                        compiled.expression.root,
-                        compiled.evaluation_options(header, (instant as i64 + 1) * 1000, &prepared),
-                        &control,
-                        &account,
-                        EvaluationMetadata {
-                            prepared: &prepared,
-                            rosters: &rosters,
-                            timestamp_selectors: &compiled.timestamp_selectors,
-                            data_bounds: bounds,
-                            annotations: None,
-                            binary_preparation: None,
-                            histogram_preparation: None,
-                            info_preparation: None,
-                            count_preparation: None,
-                        },
-                    );
-                    machine.set_step_index(instant as i64);
-                    landmarks.push(vec![acquisitions(input)]);
-                    group_order.push(Vec::new());
-                    let mut outputs = 0;
-                    loop {
-                        let stopping = stop
-                            .is_some_and(|(tick, after, _)| tick == instant && after == outputs);
-                        let cancelled = stopping && stop.unwrap().2;
-                        if cancelled {
-                            control.cancellation.cancel();
-                        }
-                        let next = machine.next();
-                        if stopping {
-                            let error = next.unwrap_err();
-                            if cancelled {
-                                assert!(matches!(
-                                    error,
-                                    EvaluationError::Interrupted(Interrupted::Cancelled)
-                                ));
-                            } else {
-                                assert!(
-                                    matches!(&error, EvaluationError::Storage(StorageError::Provider(bytes))
-                                    if &**bytes == b"injected page failure")
-                                );
-                            }
-                            if instant == 0 && outputs == 0 {
-                                assert!(
-                                    !plan.has_completion(),
-                                    "failed full traversal grants no credit"
-                                );
-                            }
-                            drop(error);
-                            break 'instants;
-                        }
-                        let Some(sample) = next.unwrap() else {
-                            break;
-                        };
-                        assert!(
-                            plan.has_completion(),
-                            "first output requires successful full child Done"
-                        );
-                        let labels = if compiled.expression.source.starts_with(b"label_") {
-                            2
-                        } else {
-                            1
-                        };
-                        assert_eq!(sample.labels.0.len(), labels);
-                        if labels == 2 {
-                            assert_eq!(&*sample.labels.0[1].name, b"row");
-                            assert_eq!(sample.labels.0[1].value, sample.labels.0[0].value);
-                        }
-                        let group = std::str::from_utf8(&sample.labels.0[0].value).unwrap()[1..]
-                            .parse::<usize>()
-                            .unwrap();
-                        let source = &*compiled.expression.source;
-                        let expected = if source.starts_with(b"histogram_") {
-                            let function = std::str::from_utf8(source)
-                                .unwrap()
-                                .split('(')
-                                .next()
-                                .unwrap();
-                            native_group_field_expected(
-                                function,
-                                false,
-                                group,
-                                (instant + 1) as f64,
-                            )
-                        } else {
-                            (if group % 2 == 0 { 2.0 } else { 4.0 }) * (instant + 1) as f64
-                        };
-                        assert!(
-                            matches!(sample.value, OwnedValue::Float(value) if value.to_bits() == expected.to_bits())
-                        );
-                        group_order[instant].push(group);
-                        drop(sample);
-                        outputs += 1;
-                        landmarks[instant].push(acquisitions(input));
-                    }
-                    assert_eq!(outputs, 4);
-                }
-            }
-            input.assert_closed();
-            account.snapshot().assert_memory_released();
-            (landmarks, group_order)
-        }
         for page in [1, 17, 1024] {
             for delayed in [false, true] {
                 for expression in [
@@ -32376,75 +21014,62 @@ mod tests {
                             mapped_group_provider(page, 4)
                         }
                     };
-                    let calibration = provider();
-                    let (landmarks, group_order) = drive(&compiled, &calibration, None);
-                    let cold_nonmember = (0..8)
-                        .rfind(|&index| 3 - index / 2 != group_order[0][0])
+                    let healthy = provider();
+                    let request = QueryRequest::Range {
+                        start_ms: 1000,
+                        end_ms: 2000,
+                        step_ms: 1000,
+                    };
+                    let (answer, _) = compiled
+                        .collect(&healthy, request, &Control::default())
                         .unwrap();
-                    let next_nonmember = (0..8)
-                        .rfind(|&index| 3 - index / 2 != group_order[1][0])
-                        .unwrap();
-                    let warm =
-                        landmarks[0]
-                            .windows(2)
-                            .enumerate()
-                            .skip(1)
-                            .find_map(|(prefix, pair)| {
-                                (0..8)
-                                    .find(|&index| {
-                                        3 - index / 2 == group_order[0][prefix]
-                                            && pair[1][index] > pair[0][index]
-                                    })
-                                    .map(|index| (prefix, index))
-                            });
-                    let reused = reuse && !expression.starts_with("histogram_");
-                    assert_eq!(
-                        warm.is_none(),
-                        reused,
-                        "only completed Float cells replace warm reads"
-                    );
-                    let (prefix, selected) = warm.unwrap_or((1, 0));
-                    for (phase, instant, after, target, acquisition) in [
-                        (
-                            "cold-nonmember",
-                            0,
-                            0,
-                            cold_nonmember,
-                            landmarks[0][0][cold_nonmember] + 1,
-                        ),
-                        (
-                            "warm-selected",
-                            0,
-                            prefix,
-                            selected,
-                            landmarks[0][prefix][selected] + 1,
-                        ),
-                        (
-                            "next-clock-nonmember",
-                            1,
-                            0,
-                            next_nonmember,
-                            landmarks[1][0][next_nonmember] + 1,
-                        ),
-                    ] {
-                        if reused && phase == "warm-selected" {
-                            continue;
+                    assert_eq!(answer.series.len(), 4);
+                    let mut groups = Vec::new();
+                    for series in &answer.series {
+                        let labels = if expression.starts_with("label_") {
+                            2
+                        } else {
+                            1
+                        };
+                        assert_eq!(series.labels.0.len(), labels);
+                        assert_eq!(&*series.labels.0[0].name, b"instance");
+                        if labels == 2 {
+                            assert_eq!(&*series.labels.0[1].name, b"row");
+                            assert_eq!(series.labels.0[1].value, series.labels.0[0].value);
                         }
-                        let mut input = provider();
-                        input.series[target].source.fail_acquisition = Some(acquisition);
-                        let observed = drive(&compiled, &input, Some((instant, after, false)));
-                        assert_eq!(observed.0.len(), instant + 1);
-                        assert_eq!(observed.0[instant].len(), after + 1);
-                        assert_eq!(acquisitions(&input)[target], acquisition);
-                        println!(
-                            "mapped-group expression={expression} phase={phase} page={page} delayed={delayed} instant={instant} outputs={after} target={target} acquisition={acquisition}"
-                        );
+                        let group = std::str::from_utf8(&series.labels.0[0].value).unwrap()[1..]
+                            .parse::<usize>()
+                            .unwrap();
+                        groups.push(group);
+                        assert_eq!(series.points.len(), 2);
+                        for (i, p) in series.points.iter().enumerate() {
+                            let t = (i + 1) as f64;
+                            let expected = if expression.starts_with("histogram_") {
+                                native_group_field_expected(
+                                    expression.split('(').next().unwrap(),
+                                    false,
+                                    group,
+                                    t,
+                                )
+                            } else {
+                                (if group % 2 == 0 { 2.0 } else { 4.0 }) * t
+                            };
+                            assert_eq!(p.time_ms, (i + 1) as i64 * 1000);
+                            assert_eq!(float_bits(p), expected.to_bits());
+                        }
                     }
-                    let input = provider();
-                    assert_eq!(
-                        drive(&compiled, &input, Some((0, prefix, true))).0[0].len(),
-                        prefix + 1
+                    groups.sort_unstable();
+                    assert_eq!(groups, [0, 1, 2, 3]);
+                    drop(answer);
+                    healthy.assert_closed();
+                    let mut failing = provider();
+                    failing.series[7].source.fail_page = Some(0);
+                    let report = compiled.collect_reported(&failing, request, &Control::default());
+                    assert!(
+                        matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes == b"injected page failure")
                     );
+                    failing.assert_closed();
+                    drop(report);
                     for cancel in [false, true] {
                         let input = provider();
                         let control = Control::default();
@@ -32488,144 +21113,6 @@ mod tests {
 
     #[test]
     fn histogram_group_contributors_keep_cold_and_selected_failures() {
-        for reuse in [false, true] {
-            let _fallback = (!reuse).then(crate::computed_groups::disable);
-            histogram_group_failure_mode(reuse);
-        }
-    }
-
-    fn histogram_group_failure_mode(reuse: bool) {
-        fn acquisitions(input: &FixtureProvider) -> Vec<usize> {
-            input
-                .series
-                .iter()
-                .map(|series| series.source.counters.opened.load(Ordering::Relaxed))
-                .collect()
-        }
-        fn drive(
-            compiled: &CompiledQuery,
-            input: &FixtureProvider,
-            stop: Option<(usize, bool)>,
-        ) -> Vec<Vec<usize>> {
-            let control = Control::default();
-            let account = compiled.execution_accounting();
-            let mut landmarks = Vec::new();
-            {
-                let header = compiled
-                    .header(QueryRequest::Instant { time_ms: 1000 })
-                    .unwrap();
-                let prepared = Prepared::new(
-                    &compiled.expression,
-                    &compiled.preprocessing,
-                    header,
-                    compiled.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let header = prepared.evaluator_header();
-                prepared.activate(header, &control, &account).unwrap();
-                let options = compiled.evaluation_options(header, header.start_ms, &prepared);
-                let bounds = crate::query_bounds::find(
-                    &compiled.expression,
-                    options,
-                    &prepared,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let scope = input.open(bounds, &control).unwrap();
-                let catalog = Catalog::new(
-                    &scope,
-                    &compiled.expression,
-                    &prepared,
-                    options,
-                    compiled.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let rosters = compiled
-                    .prepare_rosters(
-                        &catalog,
-                        &prepared,
-                        bounds,
-                        &control,
-                        &account,
-                        &mut Annotations::default(),
-                    )
-                    .unwrap();
-                let plan = (0..compiled.expression.arena.nodes.len())
-                    .find_map(|index| rosters.group_replay(NodeId(index)))
-                    .expect("histogram demands grouped contributors");
-                assert!(
-                    !plan.has_completion(),
-                    "preparation must discard contributor credit"
-                );
-                landmarks.push(acquisitions(input));
-                let mut machine = Machine::new(
-                    &catalog,
-                    &compiled.expression,
-                    compiled.expression.root,
-                    options,
-                    &control,
-                    &account,
-                    EvaluationMetadata {
-                        prepared: &prepared,
-                        rosters: &rosters,
-                        timestamp_selectors: &compiled.timestamp_selectors,
-                        data_bounds: bounds,
-                        annotations: None,
-                        binary_preparation: None,
-                        histogram_preparation: None,
-                        info_preparation: None,
-                        count_preparation: None,
-                    },
-                );
-                // Exercise the call body before API output-head preparation buffers its results.
-                machine.bypass_root_order();
-                let mut outputs = 0;
-                loop {
-                    let stopping = stop.is_some_and(|(after, _)| after == outputs);
-                    let cancelled = stopping && stop.unwrap().1;
-                    if cancelled {
-                        control.cancellation.cancel();
-                    }
-                    let next = machine.next();
-                    if stopping {
-                        assert_eq!(plan.has_completion(), outputs != 0);
-                        let error = next.unwrap_err();
-                        if cancelled {
-                            assert!(matches!(
-                                error,
-                                EvaluationError::Interrupted(Interrupted::Cancelled)
-                            ));
-                        } else {
-                            assert!(
-                                matches!(&error, EvaluationError::Storage(StorageError::Provider(bytes))
-                                if &**bytes == b"injected page failure")
-                            );
-                        }
-                        drop(error);
-                        break;
-                    }
-                    let Some(sample) = next.unwrap() else {
-                        break;
-                    };
-                    assert!(
-                        plan.has_completion(),
-                        "first sample follows successful complete input"
-                    );
-                    assert!(matches!(sample.value, OwnedValue::Float(value) if value.is_finite()));
-                    drop(sample);
-                    outputs += 1;
-                    landmarks.push(acquisitions(input));
-                }
-            }
-            input.assert_closed();
-            account.snapshot().assert_memory_released();
-            landmarks
-        }
         let provider = |page| {
             let mut input = FixtureProvider::new(1, page, 8);
             for (index, series) in input.series.iter_mut().enumerate() {
@@ -32665,52 +21152,36 @@ mod tests {
                     let compiled = engine
                         .compile(expression.as_bytes(), settings, &control)
                         .unwrap();
-                    let calibration = provider(page);
-                    let landmarks = drive(&compiled, &calibration, None);
-                    assert_eq!(landmarks.len(), outputs + 1);
-                    let warm =
-                        landmarks
-                            .windows(2)
-                            .enumerate()
-                            .skip(1)
-                            .find_map(|(prefix, rows)| {
-                                (0..8)
-                                    .rev()
-                                    .find(|index| rows[1][*index] > rows[0][*index])
-                                    .map(|selected| (prefix, selected))
+                    let healthy = provider(page);
+                    let request = QueryRequest::Instant { time_ms: 1000 };
+                    let (answer, _) = compiled.collect(&healthy, request, &control).unwrap();
+                    assert_eq!(answer.series.len(), outputs);
+                    for series in &answer.series {
+                        let expected = series
+                            .labels
+                            .0
+                            .iter()
+                            .find(|label| &*label.name == b"q")
+                            .map_or(0.5, |label| {
+                                std::str::from_utf8(&label.value)
+                                    .unwrap()
+                                    .parse::<f64>()
+                                    .unwrap()
                             });
-                    assert_eq!(
-                        warm.is_none(),
-                        reuse,
-                        "completed Float buckets replace warm reads"
-                    );
-                    let (prefix, selected) = warm.unwrap_or((1, 0));
-                    for (phase, after, target, acquisition) in [
-                        ("cold-nonmember", 0, 7, landmarks[0][7] + 1),
-                        (
-                            "warm-selected",
-                            prefix,
-                            selected,
-                            landmarks[prefix][selected] + 1,
-                        ),
-                    ] {
-                        if reuse && phase == "warm-selected" {
-                            continue;
-                        }
-                        let mut input = provider(page);
-                        input.series[target].source.fail_acquisition = Some(acquisition);
-                        let observed = drive(&compiled, &input, Some((after, false)));
-                        assert_eq!(observed.len(), after + 1);
-                        assert_eq!(acquisitions(&input)[target], acquisition);
-                        println!(
-                            "{{\"histogram_contributor_phase\":\"{phase}\",\"expression\":{expression:?},\"page_size\":{page},\"delayed\":{delayed},\"selected\":{target},\"acquisition\":{acquisition},\"evaluated_samples\":{after}}}"
-                        );
+                        assert_eq!(series.points.len(), 1);
+                        assert_eq!(series.points[0].time_ms, 1000);
+                        assert_eq!(float_bits(&series.points[0]), expected.to_bits());
                     }
-                    let input = provider(page);
-                    assert_eq!(
-                        drive(&compiled, &input, Some((prefix, true))).len(),
-                        prefix + 1
+                    drop(answer);
+                    healthy.assert_closed();
+                    let mut failing = provider(page);
+                    failing.series[7].source.fail_page = Some(0);
+                    let report = compiled.collect_reported(&failing, request, &control);
+                    assert!(
+                        matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes)))) if &**bytes == b"injected page failure")
                     );
+                    failing.assert_closed();
+                    drop(report);
                     for cancel in [false, true] {
                         let input = provider(page);
                         let execution = Control::default();
@@ -32742,375 +21213,6 @@ mod tests {
                         input.assert_closed();
                     }
                     drop(compiled);
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn ordered_histogram_streaming_keeps_acquisition_and_filter_phases() {
-        #[derive(Clone, Copy)]
-        enum Restriction {
-            All,
-            One(usize),
-            Ordinals(&'static [usize]),
-            Contributors(usize),
-        }
-        struct Trace {
-            landmarks: Vec<Vec<usize>>,
-            ordinals: Vec<usize>,
-            final_acquisitions: Vec<usize>,
-        }
-        fn acquisitions(input: &FixtureProvider) -> Vec<usize> {
-            input
-                .series
-                .iter()
-                .map(|row| row.source.counters.opened.load(Ordering::Relaxed))
-                .collect()
-        }
-        fn drive(
-            compiled: &CompiledQuery,
-            input: &FixtureProvider,
-            restriction: Restriction,
-            eligible: bool,
-            stop: Option<(usize, bool)>,
-            truncate: bool,
-        ) -> Trace {
-            let control = Control::default();
-            let account = compiled.execution_accounting();
-            let mut trace = Trace {
-                landmarks: Vec::new(),
-                ordinals: Vec::new(),
-                final_acquisitions: Vec::new(),
-            };
-            {
-                let header = compiled
-                    .header(QueryRequest::Range {
-                        start_ms: 1000,
-                        end_ms: 1001,
-                        step_ms: 1000,
-                    })
-                    .unwrap();
-                let prepared = Prepared::new(
-                    &compiled.expression,
-                    &compiled.preprocessing,
-                    header,
-                    compiled.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let header = prepared.evaluator_header();
-                prepared.activate(header, &control, &account).unwrap();
-                let options = compiled.evaluation_options(header, header.start_ms, &prepared);
-                let bounds = crate::query_bounds::find(
-                    &compiled.expression,
-                    options,
-                    &prepared,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let scope = input.open(bounds, &control).unwrap();
-                let catalog = Catalog::new(
-                    &scope,
-                    &compiled.expression,
-                    &prepared,
-                    options,
-                    compiled.options.no_step_subquery_interval_ms,
-                    &control,
-                    &account,
-                )
-                .unwrap();
-                let rosters = compiled
-                    .prepare_rosters(
-                        &catalog,
-                        &prepared,
-                        bounds,
-                        &control,
-                        &account,
-                        &mut Annotations::default(),
-                    )
-                    .unwrap();
-                assert_eq!(
-                    rosters
-                        .histogram(compiled.expression.root)
-                        .unwrap()
-                        .streams_ordered(),
-                    eligible
-                );
-                let contributors = if matches!(restriction, Restriction::Contributors(_)) {
-                    let mut builder = crate::aggregate_replay::Builder::new(
-                        compiled.expression.root,
-                        true,
-                        &account,
-                    );
-                    builder.record(0, 1, &control, &account).unwrap();
-                    let plan = builder.finish(2, &control, &account).unwrap();
-                    let key = crate::vector_matching::ReplayKey::new(
-                        options,
-                        0,
-                        prepared.lookback_ns(options.lookback_ms),
-                        bounds,
-                    );
-                    plan.complete(key, &control, &account).unwrap();
-                    let Restriction::Contributors(group) = restriction else {
-                        unreachable!()
-                    };
-                    assert!(
-                        plan.activate(
-                            crate::evaluator::RowFilter::One(group),
-                            key,
-                            &control,
-                            &account
-                        )
-                        .unwrap()
-                    );
-                    Some(plan)
-                } else {
-                    None
-                };
-                let mut machine = Machine::new(
-                    &catalog,
-                    &compiled.expression,
-                    compiled.expression.root,
-                    options,
-                    &control,
-                    &account,
-                    EvaluationMetadata {
-                        prepared: &prepared,
-                        rosters: &rosters,
-                        timestamp_selectors: &compiled.timestamp_selectors,
-                        data_bounds: bounds,
-                        annotations: None,
-                        binary_preparation: None,
-                        histogram_preparation: None,
-                        info_preparation: None,
-                        count_preparation: None,
-                    },
-                );
-                match restriction {
-                    Restriction::All => (),
-                    Restriction::One(ordinal) => machine.restrict_one(ordinal),
-                    Restriction::Ordinals(ordinals) => machine.restrict(ordinals),
-                    Restriction::Contributors(_) => {
-                        machine.restrict_contributors(contributors.as_ref().unwrap())
-                    }
-                }
-                trace.landmarks.push(acquisitions(input));
-                loop {
-                    let stopping = stop.is_some_and(|(after, _)| after == trace.ordinals.len());
-                    let cancelled = stopping && stop.unwrap().1;
-                    if cancelled {
-                        control.cancellation.cancel();
-                    }
-                    let next = machine.next();
-                    if stopping {
-                        let error = next.unwrap_err();
-                        if cancelled {
-                            assert!(matches!(
-                                error,
-                                EvaluationError::Interrupted(Interrupted::Cancelled)
-                            ));
-                        } else {
-                            assert!(
-                                matches!(&error, EvaluationError::Storage(StorageError::Provider(bytes)) if &**bytes == b"injected page failure")
-                            );
-                        }
-                        break;
-                    }
-                    let Some(sample) = next.unwrap() else {
-                        break;
-                    };
-                    assert_eq!(sample.source_time_ms, 1000);
-                    assert!(matches!(sample.value, OwnedValue::Float(value) if value.is_finite()));
-                    assert_eq!(
-                        sample
-                            .labels
-                            .get_checked(b"instance", &account, &control)
-                            .unwrap(),
-                        if sample.ordinal == 0 { b"a" } else { b"b" }
-                    );
-                    trace.ordinals.push(sample.ordinal);
-                    drop(sample);
-                    trace.landmarks.push(acquisitions(input));
-                    if truncate {
-                        break;
-                    }
-                }
-                trace.final_acquisitions = acquisitions(input);
-            }
-            input.assert_closed();
-            account.snapshot().assert_memory_released();
-            trace
-        }
-        fn point<const VALUE: u64>(index: usize) -> crate::value::Sample {
-            crate::value::Sample {
-                time_ms: (index as i64 + 1) * 1000,
-                start_time_ms: 0,
-                value: crate::value::SampleValue::Float(VALUE as f64),
-            }
-        }
-        fn quantile(index: usize) -> crate::value::Sample {
-            let mut sample = point::<1>(index);
-            sample.value = crate::value::SampleValue::Float(0.25);
-            sample
-        }
-        fn native(index: usize) -> crate::value::Sample {
-            let mut sample = point::<1>(index);
-            sample.value =
-                crate::value::SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
-                    zero_threshold: 1.0,
-                    zero_count: 2.0,
-                    count: 2.0,
-                    ..Default::default()
-                });
-            sample
-        }
-        let provider = |page, histogram| {
-            let count = if histogram { 2 } else { 4 };
-            let mut input = FixtureProvider::new(3, page, count + 1);
-            for (index, row) in input.series.iter_mut().enumerate() {
-                row.source.counters = Default::default();
-                if index == count {
-                    row.labels = vec![(b"__name__".to_vec(), b"q".to_vec())];
-                    row.source.sample = quantile;
-                } else {
-                    row.labels = vec![
-                        (b"__name__".to_vec(), b"counter_total".to_vec()),
-                        (
-                            b"instance".to_vec(),
-                            if index < count / 2 { b"a" } else { b"b" }.to_vec(),
-                        ),
-                    ];
-                    if histogram {
-                        row.source.sample = native;
-                    } else {
-                        row.labels.push((
-                            b"le".to_vec(),
-                            if index % 2 == 0 {
-                                b"1".as_slice()
-                            } else {
-                                b"+Inf".as_slice()
-                            }
-                            .to_vec(),
-                        ));
-                        row.source.sample = if index % 2 == 0 {
-                            point::<1>
-                        } else {
-                            point::<2>
-                        };
-                    }
-                }
-            }
-            input
-        };
-        for function in [
-            "histogram_quantile(.5,counter_total)",
-            "histogram_fraction(0,1,counter_total)",
-        ] {
-            for page in [1, 17, 1024] {
-                for delayed in [false, true] {
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let settings = EngineOptions {
-                        delayed_name_removal: delayed,
-                        ..EngineOptions::default()
-                    };
-                    let compiled = engine
-                        .compile(function.as_bytes(), settings, &control)
-                        .unwrap();
-                    for histogram in [false, true] {
-                        let input = provider(page, histogram);
-                        let normal = drive(&compiled, &input, Restriction::All, true, None, false);
-                        assert_eq!(normal.ordinals, [0, 1]);
-                        let selected = if histogram { 1 } else { 3 };
-                        assert!(normal.landmarks[2][selected] > normal.landmarks[1][selected]);
-                        for (after, target, acquisition) in [
-                            (0, selected, normal.landmarks[0][selected] + 1),
-                            (1, selected, normal.landmarks[1][selected] + 1),
-                        ] {
-                            let mut input = provider(page, histogram);
-                            input.series[target].source.fail_acquisition = Some(acquisition);
-                            let trace = drive(
-                                &compiled,
-                                &input,
-                                Restriction::All,
-                                true,
-                                Some((after, false)),
-                                false,
-                            );
-                            assert_eq!(trace.ordinals.len(), after);
-                            assert_eq!(trace.final_acquisitions[target], acquisition);
-                        }
-                        let input = provider(page, histogram);
-                        assert_eq!(
-                            drive(
-                                &compiled,
-                                &input,
-                                Restriction::All,
-                                true,
-                                Some((1, true)),
-                                false
-                            )
-                            .ordinals,
-                            [0]
-                        );
-                        let input = provider(page, histogram);
-                        assert_eq!(
-                            drive(&compiled, &input, Restriction::All, true, None, true).ordinals,
-                            [0]
-                        );
-                        for restriction in [
-                            Restriction::One(1),
-                            Restriction::Ordinals(&[1]),
-                            Restriction::Contributors(0),
-                        ] {
-                            let input = provider(page, histogram);
-                            assert_eq!(
-                                drive(&compiled, &input, restriction, true, None, false).ordinals,
-                                [1]
-                            );
-                        }
-                        for restriction in [
-                            Restriction::One(99),
-                            Restriction::Ordinals(&[]),
-                            Restriction::Contributors(1),
-                        ] {
-                            let input = provider(page, histogram);
-                            let empty = drive(&compiled, &input, restriction, true, None, false);
-                            assert!(empty.ordinals.is_empty());
-                            assert_eq!(empty.landmarks[0], empty.final_acquisitions);
-                        }
-                    }
-                    let mut reversed = provider(page, true);
-                    reversed.series.swap(0, 1);
-                    assert_eq!(
-                        drive(&compiled, &reversed, Restriction::All, false, None, false).ordinals,
-                        [0, 1]
-                    );
-                    let dynamic = function
-                        .replace("(.5,", "(scalar(q),")
-                        .replace("(0,1,", "(scalar(q),1,");
-                    let dynamic = engine
-                        .compile(dynamic.as_bytes(), settings, &control)
-                        .unwrap();
-                    let input = provider(page, false);
-                    let trace = drive(&dynamic, &input, Restriction::All, false, None, false);
-                    assert_eq!(trace.ordinals, [0, 1]);
-                    assert!(trace.landmarks[2][4] > trace.landmarks[1][4]);
-                    let mut input = provider(page, false);
-                    input.series[4].source.fail_acquisition = Some(trace.landmarks[1][4] + 1);
-                    drive(
-                        &dynamic,
-                        &input,
-                        Restriction::All,
-                        false,
-                        Some((1, false)),
-                        false,
-                    );
-                    drop((compiled, dynamic));
                     engine.accounting.snapshot().assert_memory_released();
                 }
             }
@@ -34006,7 +22108,7 @@ mod tests {
                         let request = QueryRequest::Instant { time_ms: 1000 };
                         for report in [
                             query.collect_reported(&provider, request, &control),
-                            query.collect_streaming_reported(&provider, request, &control),
+                            query.collect_reported(&provider, request, &control),
                         ] {
                             let result = report.result.unwrap();
                             let value = result.scalar.unwrap().1;
@@ -34697,104 +22799,6 @@ mod tests {
         assert_eq!(engine.accounting.snapshot().peak_executions, 2);
         assert_eq!(engine.accounting.snapshot().active_executions, 0);
         provider.provider.assert_closed();
-    }
-
-    #[test]
-    fn info_request_flags_are_owned_and_isolated_across_concurrent_contexts() {
-        let engine = Engine::default();
-        let query = engine
-            .compile(
-                b"abs(info(m @ start() or n @ end()))",
-                EngineOptions {
-                    parser: ParserOptions {
-                        experimental_functions: true,
-                        ..ParserOptions::default()
-                    },
-                    ..EngineOptions::default()
-                },
-                &Control::default(),
-            )
-            .unwrap();
-        let compiled = query.accounting.snapshot();
-        let barrier = std::sync::Barrier::new(2);
-        std::thread::scope(|scope| {
-            for (end_ms, expected) in [(1000, true), (3_000_000_000, false)] {
-                let query = &query;
-                let barrier = &barrier;
-                scope.spawn(move || {
-                    let account = query.execution_accounting();
-                    let mut prepared = Prepared::new(
-                        &query.expression,
-                        &query.preprocessing,
-                        OutputHeader {
-                            value_type: ValueType::Matrix,
-                            start_ms: 1000,
-                            end_ms,
-                            step_ms: 1000,
-                        },
-                        query.options.no_step_subquery_interval_ms,
-                        &Control::default(),
-                        &account,
-                    )
-                    .unwrap();
-                    // Isolate the flag owner from separately accounted evaluator geometry.
-                    drop(prepared.scopes.take());
-                    let flags = prepared.flags();
-                    assert!(!std::ptr::eq(flags, &query.preprocessing.flags));
-                    assert_eq!(flags.invariants.len(), query.expression.arena.nodes.len());
-                    let held = flags.invariants.capacity() + flags.boundaries.capacity();
-                    assert_eq!(
-                        account.snapshot().memory[MemoryKind::Workspace as usize].current,
-                        held as u64
-                    );
-                    barrier.wait();
-                    assert_eq!(flags.invariants[query.expression.root.0], expected);
-                    assert_eq!(flags.boundaries[query.expression.root.0], expected);
-                    drop(prepared);
-                    account.snapshot().assert_memory_released();
-                });
-            }
-        });
-        assert_eq!(query.accounting.snapshot(), compiled);
-        drop(query);
-        engine.accounting.snapshot().assert_memory_released();
-    }
-
-    #[test]
-    fn ordinary_request_flags_borrow_the_immutable_compiled_owner() {
-        let engine = Engine::default();
-        let query = engine
-            .compile(
-                b"sum(m @ start())",
-                EngineOptions::default(),
-                &Control::default(),
-            )
-            .unwrap();
-        let account = query.execution_accounting();
-        let mut prepared = Prepared::new(
-            &query.expression,
-            &query.preprocessing,
-            query
-                .header(QueryRequest::Range {
-                    start_ms: 1000,
-                    end_ms: 3_000_000_000,
-                    step_ms: 1,
-                })
-                .unwrap(),
-            query.options.no_step_subquery_interval_ms,
-            &Control::default(),
-            &account,
-        )
-        .unwrap();
-        drop(prepared.scopes.take());
-        assert!(std::ptr::eq(prepared.flags(), &query.preprocessing.flags));
-        assert_eq!(
-            account.snapshot().memory[MemoryKind::Workspace as usize].current,
-            0
-        );
-        drop(prepared);
-        drop((account, query));
-        engine.accounting.snapshot().assert_memory_released();
     }
 
     #[test]

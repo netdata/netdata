@@ -7,7 +7,6 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/url"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -371,11 +370,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 	}
 	children := []promChild{seedPromChild(t, 1, false), seedPromChild(t, 2, false)}
 	if *promRetainedMedian {
-		if os.Getenv("PROMQL_QUALIFICATION_STREAMING") == "1" {
-			t.Run("streaming-median", func(t *testing.T) { checkRetainedMedian(t, children, true) })
-		} else {
-			t.Run("retained-median", func(t *testing.T) { checkRetainedMedian(t, children, false) })
-		}
+		t.Run("streaming-median", func(t *testing.T) { checkRetainedMedian(t, children) })
 	}
 	t.Run("forced-tier", func(t *testing.T) {
 		trackContract(t, "PromQL/forced-tier")
@@ -520,7 +515,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 	}
 }
 
-func checkRetainedMedian(t *testing.T, children []promChild, streaming bool) {
+func checkRetainedMedian(t *testing.T, children []promChild) {
 	t.Helper()
 	query := func(scope, expression string, start, end, step, tier int) (map[string]any, map[string]any) {
 		t.Helper()
@@ -541,9 +536,7 @@ func checkRetainedMedian(t *testing.T, children []promChild, streaming bool) {
 			grids := []grid{
 				{1018, 1034, 1, 4}, {2100, 2400, 60, 1201}, {1740, 2340, 60, 301}, {1740, 2340, 30, 301},
 			}
-			if streaming {
-				grids = append(grids, grid{-2, 12, 1, 4}, grid{900, 1200, 60, 60})
-			}
+			grids = append(grids, grid{-2, 12, 1, 4}, grid{900, 1200, 60, 60})
 			for _, grid := range grids {
 				expr := fmt.Sprintf(`quantile_over_time(0.5,{__name__=%q}[%ds])`, promGauge, grid.width)
 				doc, sel := query(scope, expr, grid.first, grid.last, grid.step, 0)
@@ -575,9 +568,7 @@ func checkRetainedMedian(t *testing.T, children []promChild, streaming bool) {
 				}
 				checkPromRows(t, doc, "matrix", want, true)
 				checkPromRows(t, doc, "matrix", want, false)
-				if !streaming {
-					checkShiftedRange(t, scope, expr, grid.first, grid.last, grid.step, doc, 1)
-				}
+
 				stats := doc["data"].(map[string]any)["stats"].(map[string]any)
 				if stats["samples"].(map[string]any)["totalQueryableSamples"] != float64(memberships) ||
 					stats["netdata"].(map[string]any)["samplesRead"] != float64(distinct) ||
@@ -595,38 +586,7 @@ func checkRetainedMedian(t *testing.T, children []promChild, streaming bool) {
 			}
 		})
 	}
-	if streaming {
-		return // The frozen evaluator uses a whole-roster decision for its optional retained median.
-	}
-	// Both algorithms must match the same exact selector to exercise whole-roster admission.
-	const mixed = "corpus.median_mixed"
-	for i, algorithm := range []string{"absolute", "incremental"} {
-		host, id := fmt.Sprintf("promql-median-mixed-%d", i), guid(8710+i)
-		ch := fixture.Series(mixed, mixed, promEpoch, 300, 1, func(j int) string { return strconv.Itoa(j) }, func(int) string { return stream.FlagNotAnomalous })
-		ch.Dimensions[0].Algorithm = algorithm
-		pushLiveBurst(t, host, id, ch)
-		if _, err := td.WaitStoredRetention(host, mixed, ch.FirstT(), ch.LastT(), 30*time.Second); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mixedExpr := fmt.Sprintf(`quantile_over_time(0.5,{__name__=%q}[60s])`, mixed)
-	mixedDoc, mixedSelection := query("", mixedExpr, 180, 240, 60, 0)
-	if len(mixedDoc["data"].(map[string]any)["result"].([]any)) != 2 || mixedSelection["pinnedReplayPoints"] != float64(0) {
-		t.Fatalf("mixed gauge and counter roster: %v", mixedDoc)
-	}
-	checkShiftedRange(t, "", mixedExpr, 180, 240, 60, mixedDoc, 0)
-	child := children[0]
-	for _, tc := range []struct {
-		host, metric, quantile string
-		tier                   int
-	}{{child.name, promCounter, "0.5", 0},
-		{child.name, promGauge, "0.25", 0}, {child.name, promGauge, "0.5", 1}} {
-		expr := fmt.Sprintf(`quantile_over_time(%s,{__name__=%q}[180s])`, tc.quantile, tc.metric)
-		_, sel := query(tc.host, expr, 1740, 1800, 60, tc.tier)
-		if sel["pinnedReplayPoints"] != float64(0) || sel["forwardSelectors"] != float64(0) {
-			t.Fatalf("unsupported selection used a retained window: %v, %v", tc, sel)
-		}
-	}
+
 }
 
 // Class B: this branch @ 1cf8b45d7d62cbc02b0abdf27b1a10d08d4cbbbc,

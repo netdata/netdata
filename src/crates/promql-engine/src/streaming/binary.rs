@@ -47,7 +47,7 @@ where
     operator: TokenKind,
     return_bool: bool,
     plan: crate::vector_matching::Plan,
-    cache: std::cell::RefCell<crate::vector_matching::Cache>,
+    cache: crate::vector_matching::Cache,
     output: Option<TickVector>,
     empty_labels: OwnedLabels,
     output_labels: AccountedVec<OwnedLabels>,
@@ -108,7 +108,7 @@ where
             operator: *operator,
             return_bool: *return_bool,
             plan,
-            cache: std::cell::RefCell::new(crate::vector_matching::Cache::new(account)),
+            cache: crate::vector_matching::Cache::new(account),
             output: None,
             empty_labels: OwnedLabels::new(account, MemoryKind::Workspace),
             output_labels: AccountedVec::new(account, MemoryKind::Workspace),
@@ -282,7 +282,7 @@ where
             control,
             account,
         )?;
-        self.cache = std::cell::RefCell::new(crate::vector_matching::Cache::new(account));
+        self.cache = crate::vector_matching::Cache::new(account);
         self.bounds = [left_count, right_count];
         self.fixed_complete = false;
         Ok(())
@@ -392,17 +392,7 @@ where
         output.samples.clear();
         let mut selected = (0, 0, false);
         loop {
-            let action = match step.advance(
-                node,
-                options,
-                Some(crate::vector_matching::Preparation {
-                    node,
-                    cache: &self.cache,
-                }),
-                None,
-                run.control,
-                run.account,
-            ) {
+            let action = match step.advance(options, &mut self.cache, run.control, run.account) {
                 Ok(action) => action,
                 // Go finishes both operand matrices before matching. The root clock keeps reading them.
                 Err(error @ (EvaluationError::Invalid(_) | EvaluationError::Runtime(_)))

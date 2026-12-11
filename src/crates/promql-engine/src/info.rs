@@ -87,11 +87,6 @@ impl Cache {
         (binding.source, binding.drop_name)
     }
 }
-#[derive(Clone, Copy)]
-pub(crate) struct Preparation<'a> {
-    pub(crate) node: NodeId,
-    pub(crate) cache: &'a RefCell<Cache>,
-}
 pub(crate) struct Plan {
     rows: AccountedVec<Descriptor>,
     base_owners: AccountedVec<usize>,
@@ -101,7 +96,6 @@ pub(crate) struct Plan {
     names: AccountedVec<AccountedVec<u8>>,
     data_matchers: AccountedVec<Option<Matcher>>,
     reference: SelectorReference,
-    bindings: AccountedVec<Binding>,
 }
 impl Plan {
     fn setup(
@@ -123,7 +117,6 @@ impl Plan {
             names: AccountedVec::new(account, MemoryKind::Workspace),
             data_matchers: AccountedVec::new(account, MemoryKind::Workspace),
             reference,
-            bindings: AccountedVec::new(account, MemoryKind::Workspace),
         };
         let mut name_matchers = AccountedVec::new(account, MemoryKind::Workspace);
         if let Some(selector) = arguments.get(1) {
@@ -159,29 +152,6 @@ impl Plan {
             name_matchers.insert(0, Some(matcher(NAME, value, kind, control, account)?));
         }
         Ok((result, name_matchers))
-    }
-
-    pub(crate) fn prepare<Q: QueryProvider>(
-        rows: AccountedVec<Descriptor>,
-        call: (NodeId, &ParsedExpression, &Prepared),
-        catalog: &Catalog<'_, Q>,
-        scope: (
-            EvaluationOptions,
-            TimeBounds,
-            &crate::statistics::PrimaryProgress<'_>,
-        ),
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(Self, AnnotationBuilder), EvaluationError> {
-        Self::prepare_with(
-            rows,
-            call,
-            catalog,
-            scope,
-            control,
-            account,
-            |series, window| read(series, window, control, account),
-        )
     }
 
     pub(crate) fn prepare_with<'q, Q: QueryProvider + 'q, E>(
@@ -461,27 +431,6 @@ impl Plan {
         step.check_duplicates()?;
         Ok(output)
     }
-
-    pub(crate) fn finish(&mut self, cache: Cache) {
-        self.bindings = cache.bindings;
-    }
-    fn row(
-        &self,
-        sample: &EvaluatedSample<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<usize, EvaluationError> {
-        for (position, row) in self.rows.iter().enumerate() {
-            control.check()?;
-            account.work(1);
-            if row.ordinal == sample.ordinal
-                && binary_labels::same(&row.labels, &sample.labels, control, account)?
-            {
-                return Ok(position);
-            }
-        }
-        Err(EvaluationError::Invalid("INFO base replay row is missing"))
-    }
 }
 
 fn info_type_error(
@@ -644,193 +593,27 @@ fn info_window(
     }
 }
 
-fn read<S: Series>(
-    series: &S,
-    window: instant_select::InstantWindow,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<Option<(i64, bool)>, EvaluationError> {
-    Ok(
-        instant_select::select::<_, _, StorageError>(series, window, control, account, |value| {
-            Ok(!matches!(value, SampleValueRef::Float(_)))
-        })?
-        .map(|(time, _, histogram)| (time, histogram)),
-    )
-}
-
-#[derive(Clone, Copy)]
-struct Active {
-    row: usize,
-    kind: u8,
-}
 struct Winner {
     row: usize,
     timestamp: i64,
 }
-enum Phase {
-    Start,
-    Base,
-    Join,
-    Choose,
-    Output,
-    Finished,
-}
-pub(crate) enum Action<'a> {
-    Child(Option<&'a usize>),
-    Sample(EvaluatedSample<'a>),
-    Done,
-}
 pub(crate) struct Step<'a> {
     plan: &'a Plan,
-    phase: Phase,
-    active: AccountedVec<Active>,
     winners: AccountedVec<Winner>,
     matches: AccountedVec<usize>,
     seen: AccountedVec<u64>,
     duplicate: bool,
-    position: usize,
-    pending: Option<EvaluatedSample<'a>>,
 }
 impl<'a> Step<'a> {
     pub(crate) fn new(plan: &'a Plan, account: &QueryAccounting) -> Self {
         Self {
             plan,
-            phase: Phase::Start,
-            active: AccountedVec::new(account, MemoryKind::Workspace),
             winners: AccountedVec::new(account, MemoryKind::Workspace),
             matches: AccountedVec::new(account, MemoryKind::Workspace),
             seen: AccountedVec::new(account, MemoryKind::Workspace),
             duplicate: false,
-            position: 0,
-            pending: None,
         }
     }
-    pub(crate) fn receive(
-        &mut self,
-        sample: EvaluatedSample<'a>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        let row = self.plan.row(&sample, control, account)?;
-        match self.phase {
-            Phase::Base => self.active.push(Active {
-                row,
-                kind: sample.value.kind_bit(),
-            }),
-            Phase::Output => {
-                let active = self.active[self.position];
-                if row == active.row && sample.value.kind_bit() == active.kind {
-                    self.pending = Some(sample);
-                }
-            }
-            _ => return Err(EvaluationError::Invalid("unexpected INFO child sample")),
-        }
-        Ok(())
-    }
-    pub(crate) fn advance<Q: QueryProvider>(
-        &mut self,
-        node: NodeId,
-        options: EvaluationOptions,
-        storage: (&Catalog<'_, Q>, TimeBounds),
-        preparation: Option<Preparation>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Action<'a>, EvaluationError> {
-        let (catalog, data_bounds) = storage;
-        loop {
-            control.check()?;
-            account.work(1);
-            match self.phase {
-                Phase::Start => {
-                    self.phase = Phase::Base;
-                    return Ok(Action::Child(None));
-                }
-                Phase::Base => {
-                    self.phase = if self.active.is_empty() {
-                        Phase::Finished
-                    } else {
-                        Phase::Join
-                    };
-                }
-                Phase::Join => {
-                    for (position, row) in self.plan.info.iter().enumerate() {
-                        let value = catalog
-                            .with_info_series(row.site, row.ordinal, |series| {
-                                read(
-                                    series,
-                                    info_window(options, self.plan.reference, data_bounds),
-                                    control,
-                                    account,
-                                )
-                            })
-                            .expect("INFO series ordinal")?;
-                        let Some((timestamp, histogram)) = value else {
-                            continue;
-                        };
-                        if histogram {
-                            return Err(EvaluationError::Invalid("info sample should be float"));
-                        }
-                        self.consider(position, timestamp, control, account)?;
-                    }
-                    self.phase = Phase::Choose;
-                }
-                Phase::Choose => {
-                    if self.position == self.active.len() {
-                        self.check_duplicates()?;
-                        self.phase = Phase::Finished;
-                        continue;
-                    }
-                    self.phase = Phase::Output;
-                    let row = &self.plan.rows[self.active[self.position].row];
-                    return Ok(Action::Child(Some(&row.ordinal)));
-                }
-                Phase::Output => {
-                    self.phase = Phase::Choose;
-                    self.position += 1;
-                    let Some(mut sample) = self.pending.take() else {
-                        return Err(EvaluationError::Invalid(
-                            "INFO base replay sample is missing",
-                        ));
-                    };
-                    let row = self.active[self.position - 1].row;
-                    let Some((labels, hash)) = self.output_labels(row, control, account)? else {
-                        continue;
-                    };
-                    if let Some(preparation) = preparation.filter(|value| value.node == node) {
-                        let mut cache = preparation.cache.borrow_mut();
-                        let ordinal = cache.intern(
-                            labels,
-                            hash,
-                            sample.ordinal,
-                            sample.drop_name,
-                            control,
-                            account,
-                        )?;
-                        sample.ordinal = ordinal;
-                        sample.labels = cache.bindings[ordinal]
-                            .labels
-                            .copy_checked(account, MemoryKind::Workspace, control)?
-                            .into();
-                        sample.drop_name = cache.bindings[ordinal].drop_name;
-                    } else {
-                        let ordinal = binding(&self.plan.bindings, hash, control, account)?
-                            .ok_or(EvaluationError::Invalid("INFO output binding is missing"))?;
-                        sample.ordinal = ordinal;
-                        sample.labels = self.plan.bindings[ordinal]
-                            .labels
-                            .copy_checked(account, MemoryKind::Workspace, control)?
-                            .into();
-                        sample.drop_name = self.plan.bindings[ordinal].drop_name;
-                    }
-                    sample.source_time_ms = options.time_ms;
-                    sample.source_start_time_ms = 0;
-                    return Ok(Action::Sample(sample));
-                }
-                Phase::Finished => return Ok(Action::Done),
-            }
-        }
-    }
-
     fn output_labels(
         &mut self,
         row: usize,

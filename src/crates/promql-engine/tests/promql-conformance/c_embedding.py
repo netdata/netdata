@@ -241,7 +241,7 @@ def instant_set_records(name, values):
 def native_records(name, output):
     values = records(output)
     tail = [
-        {"temporary_failures": "pass", "cases": 11, "callback_phases": 5},
+        {"unused_temporary_callbacks": "pass", "cases": 11, "callback_phases": 0},
         {"completed_count_windows": "pass", "cases": 42},
         {"basic_statistics": "pass", "cases": 21, "page_sizes": 3},
         {

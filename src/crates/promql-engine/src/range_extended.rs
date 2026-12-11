@@ -15,59 +15,6 @@ use crate::{
     value::{SampleRef, SampleValueRef},
 };
 
-struct Reader<'a, S> {
-    series: &'a S,
-    input: RateInput,
-    matrix: MatrixWindow,
-    control: &'a Control,
-    account: &'a QueryAccounting,
-}
-impl<S: Series> Reader<'_, S> {
-    fn walk<E: From<StorageError> + From<Interrupted>>(
-        &self,
-        mut visit: impl for<'a> FnMut(u64, SampleRef<'a>) -> Result<(), E>,
-    ) -> Result<Acquisition, E> {
-        let mut position = 0;
-        acquire::<_, E>(
-            self.series,
-            self.input.bounds(),
-            self.matrix,
-            self.control,
-            self.account,
-            |sample| {
-                self.control.check()?;
-                self.account.work(1);
-                visit(position, sample)?;
-                position += 1;
-                Ok(())
-            },
-        )
-    }
-
-    fn describe(&self) -> Result<Description, StorageError> {
-        let mut result = Description::default();
-        let acquisition = self.walk::<StorageError>(|index, sample| {
-            result.observe(index, sample, self.input);
-            Ok(())
-        })?;
-        result.histograms_allocated = acquisition.histograms_allocated;
-        result.progress = Some(acquisition.progress);
-        Ok(result)
-    }
-
-    fn operands(
-        &self,
-    ) -> Operands<'_, impl FnMut(&mut Visit<'_>) -> Result<(), StorageError> + '_> {
-        Operands {
-            input: self.input,
-            control: self.control,
-            account: self.account,
-            row: None,
-            visit: |emit: &mut Visit<'_>| self.walk::<StorageError>(emit).map(drop),
-        }
-    }
-}
-
 type Visit<'a> = dyn for<'s> FnMut(u64, SampleRef<'s>) -> Result<(), StorageError> + 'a;
 
 struct Operands<'a, V> {
@@ -841,95 +788,6 @@ impl MatrixOutput {
     }
 }
 
-pub(crate) struct MatrixExtension<'a, S> {
-    reader: Reader<'a, S>,
-    pub(crate) output: MatrixOutput,
-    endpoint_samples: [Option<crate::statistics::OwnedSamples>; 2],
-    sample_units: u64,
-}
-impl<S: Series> MatrixExtension<'_, S> {
-    pub(crate) fn sample_units(&self) -> u64 {
-        self.sample_units
-    }
-    pub(crate) fn visit<E: From<StorageError> + From<Interrupted>>(
-        self,
-        mut visit: impl FnMut(i64, f64) -> Result<(), E>,
-    ) -> Result<(), E> {
-        let MatrixOutput::Floats(points) = self.output else {
-            return Ok(());
-        };
-        visit(self.reader.input.range_start_ms, points.left)?;
-        self.reader.walk::<E>(|index, sample| {
-            if points.interior.contains(&index) {
-                let SampleValueRef::Float(value) = sample.value else {
-                    return Err(changed_kind().into());
-                };
-                visit(sample.time_ms, value)?;
-            }
-            Ok(())
-        })?;
-        visit(self.reader.input.range_end_ms, points.right)
-    }
-}
-
-pub(crate) fn matrix<'a, S: Series>(
-    series: &'a S,
-    input: RateInput,
-    matrix: MatrixWindow,
-    smoothed: bool,
-    control: &'a Control,
-    account: &'a QueryAccounting,
-) -> Result<MatrixExtension<'a, S>, StorageError> {
-    let reader = Reader {
-        series,
-        input,
-        matrix,
-        control,
-        account,
-    };
-    let description = reader.describe()?;
-    let mut extension = MatrixExtension {
-        reader,
-        output: MatrixOutput::Empty,
-        endpoint_samples: [None, None],
-        sample_units: description
-            .progress
-            .map_or(0, |progress| progress.sample_units),
-    };
-    // Even an admitted stale histogram allocates the source histogram lane.
-    if description.histograms_allocated {
-        extension.output = MatrixOutput::Histograms;
-        return Ok(extension);
-    }
-    let Some(selected) = description.matrix_ends(input, smoothed) else {
-        return Ok(extension);
-    };
-    let mut output = RateOutput::default();
-    let Some(left) =
-        extension
-            .reader
-            .operands()
-            .boundary(selected.first, true, smoothed, false, &mut output)?
-    else {
-        return Err(changed_kind());
-    };
-    let Some(right) =
-        extension
-            .reader
-            .operands()
-            .boundary(selected.last, false, smoothed, false, &mut output)?
-    else {
-        return Err(changed_kind());
-    };
-    let (OwnedValue::Float(left_value), OwnedValue::Float(right_value)) = (left.value, right.value)
-    else {
-        return Err(changed_kind());
-    };
-    extension.endpoint_samples = [left.float_samples, right.float_samples];
-    extension.output = MatrixOutput::floats(input, selected, left_value, right_value);
-    Ok(extension)
-}
-
 pub(crate) fn smooth_input(
     time: i64,
     lookback_ns: i64,
@@ -1049,24 +907,6 @@ impl ForwardSmooth {
     }
 }
 
-pub(crate) fn smooth<S: Series>(
-    series: &S,
-    input: RateInput,
-    matrix: MatrixWindow,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<RateOutput, StorageError> {
-    let reader = Reader {
-        series,
-        input,
-        matrix,
-        control,
-        account,
-    };
-    let description = reader.describe()?;
-    reader.operands().smooth(description, None)
-}
-
 impl<E, V> Operands<'_, V>
 where
     E: From<StorageError> + From<Interrupted>,
@@ -1131,26 +971,6 @@ where
         output.account_value(self.account);
         Ok(output)
     }
-}
-
-pub(crate) fn evaluate<S: Series>(
-    series: &S,
-    input: RateInput,
-    kind: RateKind,
-    smoothed: bool,
-    matrix: MatrixWindow,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<RateOutput, StorageError> {
-    let reader = Reader {
-        series,
-        input,
-        matrix,
-        control,
-        account,
-    };
-    let description = reader.describe()?;
-    reader.operands().rate(description, kind, smoothed, None)
 }
 
 impl<E, V> Operands<'_, V>

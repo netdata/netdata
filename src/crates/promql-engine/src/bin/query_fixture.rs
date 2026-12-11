@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Test-only immutable snapshots; engine reads remain bounded borrowed pages.
-use std::{collections::BTreeSet, io::{self, BufRead, Write}};
+use std::{
+    collections::BTreeSet,
+    io::{self, BufRead, Write},
+};
 
 use netdata_promql_engine::{
     accounting::{MemoryKind, QueryObservations},
@@ -11,13 +14,13 @@ use netdata_promql_engine::{
         Timestamp,
     },
     frontend::ast::{MatchType, ParseError, ParserOptions, ValueType},
+    point::Point,
     result::{CollectedResult, OwnedValue},
     storage::{
         Control, CursorNext, LabelRef, PageSamples, Provider, ProviderDiagnosticRef,
         ProviderResources, QueryProvider, SampleCursor, SamplePage, SelectionRequest, Series,
         SeriesSelection, StorageError, TimeBounds, VectorCursor,
     },
-    point::Point,
     value::{Sample, SampleValue},
 };
 use serde_json::{Value, json};
@@ -662,11 +665,7 @@ impl VectorCursor for FixtureVector<'_> {
         Ok(())
     }
 
-    fn window_next(
-        &mut self,
-        until_ms: i64,
-        _: &Control,
-    ) -> Result<CursorNext<'_>, StorageError> {
+    fn window_next(&mut self, until_ms: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
         if let Some(message) = &self.failed {
             return Err(StorageError::Provider(message.to_vec().into()));
         }
@@ -885,18 +884,15 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
         );
         return Ok(json!({"id": id, "result": result}));
     }
-    let report = match (request.get("evaluator"), precise_request(request)?) {
-        (None, Some(precise)) => query.collect_precise_reported(provider, precise, &control),
-        (None, None) => query.collect_reported(provider, query_request, &control),
-        #[cfg(feature = "qualification")]
-        (Some(mode), None) if mode.as_str() == Some("streaming") => {
-            query.collect_streaming_reported(provider, query_request, &control)
-        }
-        #[cfg(feature = "qualification")]
-        (Some(mode), Some(precise)) if mode.as_str() == Some("streaming") => {
-            query.collect_streaming_precise_reported(provider, precise, &control)
-        }
-        _ => return Err("unsupported evaluator or precision in fixture request".into()),
+    if request
+        .get("evaluator")
+        .is_some_and(|mode| mode.as_str() != Some("streaming"))
+    {
+        return Err("unsupported evaluator in fixture request".into());
+    }
+    let report = match precise_request(request)? {
+        Some(precise) => query.collect_precise_reported(provider, precise, &control),
+        None => query.collect_reported(provider, query_request, &control),
     };
     let observed = observations(&report.observations);
     result["warnings"] = json!(messages(&report.annotations, Severity::Warning));

@@ -1862,20 +1862,18 @@ mod tests {
         assert_eq!(plan.classic_group(0), Some(1));
         assert_eq!(plan.classic_group(1), Some(0));
         assert_eq!(plan.classic_group(2), None);
-        let filter = crate::evaluator::RowFilter::HistogramBuckets(&plan, 1);
-        assert_eq!(filter.singleton(), None);
         let mut visited = Vec::new();
-        filter
-            .visit_ordinals(&control, &account, |ordinal| {
-                visited.push(ordinal);
-                Ok(())
-            })
-            .unwrap();
+        plan.visit_classic_ordinals(1, &control, &account, |ordinal| {
+            visited.push(ordinal);
+            Ok(())
+        })
+        .unwrap();
         // Equal numeric bounds retain both distinct textual bucket identities.
         assert_eq!(visited, [8, 21, 34]);
         for ordinal in 0..=35 {
             assert_eq!(
-                filter.accepts(ordinal, &control, &account).unwrap(),
+                plan.accepts_classic_ordinal(1, ordinal, &control, &account)
+                    .unwrap(),
                 visited.contains(&ordinal)
             );
             assert_eq!(
@@ -1884,7 +1882,11 @@ mod tests {
                 visited.iter().copied().find(|value| *value >= ordinal)
             );
         }
-        assert!(!filter.accepts(usize::MAX, &control, &account).unwrap());
+        assert!(
+            !plan
+                .accepts_classic_ordinal(1, usize::MAX, &control, &account)
+                .unwrap()
+        );
         assert_eq!(
             plan.next_classic_ordinal(1, usize::MAX, &control, &account)
                 .unwrap(),
@@ -1893,7 +1895,7 @@ mod tests {
         let cancelled = Control::default();
         cancelled.cancellation.cancel();
         assert!(matches!(
-            filter.accepts(8, &cancelled, &account),
+            plan.accepts_classic_ordinal(1, 8, &cancelled, &account),
             Err(Interrupted::Cancelled)
         ));
         assert!(matches!(
@@ -1901,13 +1903,13 @@ mod tests {
             Err(Interrupted::Cancelled)
         ));
         assert!(matches!(
-            filter.visit_ordinals(&cancelled, &account, |_| panic!("cancelled visit")),
+            plan.visit_classic_ordinals(1, &cancelled, &account, |_| panic!("cancelled visit")),
             Err(Interrupted::Cancelled)
         ));
         let terminal = Control::default();
         let mut visits = 0;
         assert!(matches!(
-            filter.visit_ordinals(&terminal, &account, |ordinal| {
+            plan.visit_classic_ordinals(1, &terminal, &account, |ordinal| {
                 visits += 1;
                 if ordinal == 34 {
                     terminal.cancellation.cancel();

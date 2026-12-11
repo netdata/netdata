@@ -278,7 +278,7 @@ fn emit_point(
     } else {
         None
     };
-    scheduled_output::emit_point(
+    emit_series_point(
         sink,
         ordinal,
         labels,
@@ -342,7 +342,7 @@ mod tests {
                 .unwrap();
             let mut provider = FixtureProvider::new(4, 1, 1);
             provider.series[0].source.sample = sample;
-            let report = query.collect_streaming_reported(&provider, instant(0), &control);
+            let report = query.collect_reported(&provider, instant(0), &control);
             let result = report.result.unwrap();
             let [row] = &result.series[..] else {
                 panic!("expected one matrix series")
@@ -415,8 +415,7 @@ mod tests {
                 .labels
                 .insert(2, (b"__unit__".to_vec(), b"seconds".to_vec()));
 
-            let report =
-                query.collect_streaming_reported(&provider, instant(3000), &Control::default());
+            let report = query.collect_reported(&provider, instant(3000), &Control::default());
             let result = report.result.unwrap();
             let [row] = &result.series[..] else {
                 panic!("expected one matrix series")
@@ -516,7 +515,7 @@ mod tests {
                 provider.series[0].source.fail_position = Some(2usize.div_ceil(page));
                 let account = EngineAccounting::default().query();
                 let mut sink = Collector::new(&account);
-                let report = query.execute_streaming_reported(
+                let report = query.execute_reported(
                     &provider,
                     instant(2000),
                     &Control::default(),
@@ -562,7 +561,7 @@ mod tests {
                 start_time_ms: 0,
                 value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
             };
-            let report = query.collect_streaming_reported(&provider, instant(2000), &control);
+            let report = query.collect_reported(&provider, instant(2000), &control);
             assert!(report.result.unwrap().series.is_empty());
             let stats = report.observations.statistics.samples;
             assert_eq!(stats.samples_read, 0);
@@ -590,9 +589,9 @@ mod tests {
             time: Timestamp::from_unix_parts(-1, 999_999_999),
             lookback_ns: 300_000_000_000,
         };
-        let precise_plain = plain.collect_streaming_precise_reported(&provider, precise, &control);
-        let precise_fixed = fixed.collect_streaming_precise_reported(&provider, precise, &control);
-        let wrapped = plain.collect_streaming_reported(&provider, instant(i64::MAX), &control);
+        let precise_plain = plain.collect_precise_reported(&provider, precise, &control);
+        let precise_fixed = fixed.collect_precise_reported(&provider, precise, &control);
+        let wrapped = plain.collect_reported(&provider, instant(i64::MAX), &control);
         // The evaluator truncates negative submilliseconds toward zero, while storage uses
         // the statement's floor clock. The wrapped evaluator clock has no storage overlap.
         for (report, timestamps) in [
