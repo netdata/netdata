@@ -317,7 +317,7 @@ where
     }
     pub(super) fn finish(&mut self, parent: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
         let bare = self.bare;
-        let result = self.child.finish_nested(bare);
+        let result = self.child.finish_evaluation(bare);
         let notes = self.child.merge_notes(parent);
         result?;
         notes

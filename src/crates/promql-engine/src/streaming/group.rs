@@ -312,7 +312,10 @@ pub(super) fn projected_collisions<Q: QueryProvider>(
     run: &mut FoldRun<'_>,
 ) -> Result<super::graph::CollisionState, ExecutionError> {
     let account = run.account;
-    if matches!(plan.root, SeriesRoot::AbsentOverTime(_)) {
+    // With delayed removal an intermediate range function leaves duplicate checks to its consumer.
+    if matches!(plan.root, SeriesRoot::AbsentOverTime(_))
+        || plan.delays_window_group_labels(run.compiled.options.delayed_name_removal)
+    {
         return Ok(super::graph::CollisionState::empty(account));
     }
     let workspace = AllocationContext::new(account, MemoryKind::Workspace);
@@ -1418,9 +1421,11 @@ where
             )?),
             _ => None,
         };
+        let repeat = plan.fixed.is_some() && spec.repeat;
+        let last_read = repeat || time == plan.last;
         for ordinal in 0..self.members.len() {
             let source = Self::source_ordinal(ordinals, ordinal);
-            if let Some(window) = numeric {
+            let advance = if let Some(window) = numeric {
                 let evaluation_time = plan.fixed.map_or(time, |fixed| fixed.lookup_ms);
                 let range = TimeBounds {
                     start_ms: (evaluation_time - plan.schedule.width + 1)
@@ -1429,7 +1434,7 @@ where
                 };
                 if range.start_ms <= range.end_ms {
                     let grid = Grid {
-                        start_ms: plan.first,
+                        start_ms: plan.source_ticks().start_ms,
                         end_ms: evaluation_time,
                         interval_ms: plan.schedule.step_ms,
                     };
@@ -1510,11 +1515,9 @@ where
                         )?;
                     }
                 }
-                if time == plan.last {
-                    self.readers[ordinal].close(row)?;
-                }
+                Ok(())
             } else {
-                let mut result = plan.advance_group_member(
+                plan.advance_group_member(
                     source,
                     &mut self.members[ordinal],
                     membership[source].name(),
@@ -1524,29 +1527,31 @@ where
                     false,
                     row,
                     run,
-                );
-                if result.is_ok() && time == plan.last {
-                    result = self.readers[ordinal].close(row);
+                )
+            };
+            let result = advance.and_then(|()| {
+                if last_read {
+                    self.readers[ordinal].close(row)?;
                 }
-                if let Err(error) = result {
-                    return Err(plan.arbitrate_group_failure(
-                        error,
-                        ordinal,
-                        &mut self.members,
-                        &mut self.readers,
-                        membership,
-                        spec.future_ms,
-                        ordinals,
-                        run,
-                    ));
+                Ok(())
+            });
+            if let Err(error) = result {
+                if numeric.is_some() {
+                    return Err(error);
                 }
+                return Err(plan.arbitrate_group_failure(
+                    error,
+                    ordinal,
+                    &mut self.members,
+                    &mut self.readers,
+                    membership,
+                    spec.future_ms,
+                    ordinals,
+                    run,
+                ));
             }
         }
-        if plan.fixed.is_some() && spec.repeat {
-            for reader in &mut *self.readers {
-                reader.close(row)?;
-                reader.sync_resources();
-            }
+        if repeat {
             self.readers.clear();
         }
         let output = self.output.as_mut().expect("window output");
@@ -1565,7 +1570,7 @@ where
         }
         output.set_computed_time(request_time);
         self.collisions.check(output, run.control)?;
-        self.fixed_complete = plan.fixed.is_some() && spec.repeat;
+        self.fixed_complete = repeat;
         Ok(output)
     }
 
@@ -1785,6 +1790,13 @@ fn group_error_bypasses_arbiter(error: &ExecutionError) -> bool {
 }
 
 impl Plan {
+    pub(super) fn delays_window_group_labels(&self, delayed: bool) -> bool {
+        delayed
+            && self.aggregate.is_some()
+            && matches!(self.operator, Operator::Window(_))
+            && self.projection != LabelProjection::All
+    }
+
     fn advance_raw_member<S: SeriesSource>(
         &self,
         ordinal: usize,
@@ -2272,10 +2284,17 @@ impl Plan {
         let mut descriptors = AccountedVec::<GroupDescriptor>::new(account, MemoryKind::Workspace);
         let mut positions = crate::position_index::PositionIndex::new(account);
         let mut projected = AccountedVec::<LabelRef<'_>>::new(account, MemoryKind::Workspace);
+        // The range function marks every member. Go forms its groups before removing those labels.
+        let input_labels =
+            if self.delays_window_group_labels(run.compiled.options.delayed_name_removal) {
+                LabelProjection::All
+            } else {
+                self.projection
+            };
         for row in roster {
             control.check()?;
             let series = &row.value;
-            let (name, labels) = projected_labels(series, self.projection, control, account)?;
+            let (name, labels) = projected_labels(series, input_labels, control, account)?;
             let hash = group_hash_refs(&labels, grouping.as_deref(), *without, control, account)?;
             projected.clear();
             for label in &*labels {

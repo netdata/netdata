@@ -6020,6 +6020,310 @@ fn general_map_classic_and_plural_histogram_calls() {
 }
 
 #[test]
+fn graph_roots_preserve_empty_selection_results_and_notes() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let instant = QueryRequest::Instant { time_ms: 2_000 };
+    let window = range(2_000, 4_000, 1_000);
+    for delayed in [false, true] {
+        let mut options = EngineOptions {
+            delayed_name_removal: delayed,
+            ..EngineOptions::default()
+        };
+        options.parser.extended_range_selectors = true;
+        for expression in [
+            "missing",
+            "timestamp(missing)",
+            "missing smoothed",
+            "last_over_time(missing[2s])",
+            "changes(missing[2s] anchored)",
+            "last_over_time(missing[2s] @ 2)",
+            "quantile_over_time(.5,missing[2s])",
+            "sum(missing)",
+            "sum(abs(missing))",
+            "topk(1,missing)",
+            r#"count_values("v",missing)"#,
+            "quantile(2,missing)",
+            "abs(missing)",
+            "sort(missing)",
+            "sum(sort(missing))",
+            "histogram_quantile(2,missing)",
+            "missing + other_missing",
+            "missing or other_missing",
+            "sum_over_time((missing)[2s:1s])",
+            "missing[2s]",
+            "(missing)[2s:1s]",
+        ] {
+            let query = engine
+                .compile(expression.as_bytes(), options, &control)
+                .unwrap();
+            for request in [instant, window] {
+                let moving = matches!(request, QueryRequest::Range { .. });
+                if moving && expression.ends_with(']') {
+                    continue; // Matrix-valued roots are instant queries.
+                }
+                let provider = FixtureProvider::new(0, 1, 0);
+                let (answer, cost, account) = collect_with_account(&query, &provider, request);
+                assert!(answer.series.is_empty(), "{expression}");
+                let note = match expression {
+                    "quantile(2,missing)" | "histogram_quantile(2,missing)" => {
+                        Some(AnnotationKind::InvalidQuantile)
+                    }
+                    "sort(missing)" | "sum(sort(missing))" if moving => {
+                        Some(AnnotationKind::SortInRangeQuery)
+                    }
+                    _ => None,
+                };
+                assert!(
+                    answer.annotations.iter().map(|n| n.kind).eq(note),
+                    "{expression}"
+                );
+                let stats = cost.statistics.samples;
+                assert_eq!(
+                    (stats.total_queryable_samples, stats.samples_read),
+                    (0, 0),
+                    "{expression}"
+                );
+                drop(answer);
+                account.snapshot().assert_memory_released();
+            }
+        }
+        // Absence produces one, and scalar(empty) produces Prometheus's quiet NaN.
+        for (expression, value, scalar) in [
+            ("absent(sum(missing))", 1.0, false),
+            ("absent_over_time(missing[2s])", 1.0, false),
+            (
+                "scalar(missing)",
+                f64::from_bits(0x7ff8_0000_0000_0001),
+                true,
+            ),
+            (
+                "vector(scalar(missing))",
+                f64::from_bits(0x7ff8_0000_0000_0001),
+                false,
+            ),
+            ("4", 4.0, true),
+            ("vector(4)", 4.0, false),
+        ] {
+            let query = engine
+                .compile(expression.as_bytes(), options, &control)
+                .unwrap();
+            for request in [instant, window] {
+                let provider = FixtureProvider::new(0, 1, 0);
+                let (answer, cost, account) = collect_with_account(&query, &provider, request);
+                if scalar && matches!(request, QueryRequest::Instant { .. }) {
+                    let (time, result) = answer.scalar.expect("instant scalar");
+                    assert_eq!(
+                        (time, result.to_bits()),
+                        (2_000, value.to_bits()),
+                        "{expression}"
+                    );
+                } else {
+                    assert_eq!(answer.series.len(), 1, "{expression}");
+                    assert!(answer.series[0].labels.0.is_empty(), "{expression}");
+                    let times: &[i64] = match request {
+                        QueryRequest::Instant { .. } => &[2_000],
+                        QueryRequest::Range { .. } => &[2_000, 3_000, 4_000],
+                    };
+                    assert!(
+                        floats(&answer.series[0])
+                            .into_iter()
+                            .eq(times.iter().map(|t| (*t, value.to_bits()))),
+                        "{expression}"
+                    );
+                }
+                assert!(answer.annotations.is_empty(), "{expression}");
+                let stats = cost.statistics.samples;
+                assert_eq!(
+                    (stats.total_queryable_samples, stats.samples_read),
+                    (0, 0),
+                    "{expression}"
+                );
+                drop(answer);
+                account.snapshot().assert_memory_released();
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+fn check_fixed_group_window(request: QueryRequest, times: &[i64]) {
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"sum by (__name__) (rate(counter_total[3s] @ 4))",
+            EngineOptions {
+                delayed_name_removal: true,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(4, 1, 1);
+    let (answer, cost) = collect(&query, &provider, request, true);
+    // At @4 the interval (1s, 4s] contains 2, 3, 4. The counter rises by one per second.
+    assert_eq!(answer.series.len(), 1);
+    assert!(answer.series[0].labels.0.is_empty());
+    assert!(
+        floats(&answer.series[0])
+            .into_iter()
+            .eq(times.iter().map(|t| (*t, 1f64.to_bits())))
+    );
+    assert!(answer.annotations.is_empty());
+    let stats = cost.statistics.samples;
+    assert_eq!(
+        (stats.total_queryable_samples, stats.samples_read),
+        (3 * times.len() as u64, 3)
+    );
+    assert_eq!(
+        provider.series[0]
+            .source
+            .counters
+            .opened
+            .load(Ordering::Relaxed),
+        1
+    );
+    drop((answer, query));
+    cost.assert_memory_released();
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn fixed_group_window_closes_exact_endpoint_once() {
+    check_fixed_group_window(QueryRequest::Instant { time_ms: 4_000 }, &[4_000]);
+    check_fixed_group_window(range(0, 2_000, 1_000), &[0, 1_000, 2_000]);
+}
+
+#[test]
+fn fixed_group_window_bounds_use_lookup_before_late_requests() {
+    check_fixed_group_window(range(8_500, 10_500, 1_000), &[8_500, 9_500, 10_500]);
+    check_fixed_group_window(range(6_000, 8_000, 1_000), &[6_000, 7_000, 8_000]);
+}
+
+fn rates_with_distinct_units(samples: usize) -> FixtureProvider {
+    let mut provider = FixtureProvider::new(samples, 1, 2);
+    for (series, unit) in provider
+        .series
+        .iter_mut()
+        .zip([b"bytes".as_slice(), b"seconds"])
+    {
+        series.labels = vec![
+            (b"__name__".to_vec(), b"m_total".to_vec()),
+            (b"__unit__".to_vec(), unit.to_vec()),
+            (b"job".to_vec(), b"one".to_vec()),
+        ];
+    }
+    provider.series[1].source.sample = doubled_counter;
+    provider
+}
+
+#[test]
+fn grouped_rate_checks_the_inner_labels_before_delayed_cleanup() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let request = range(4_000, 6_000, 1_000);
+    for (expression, keeps_job) in [
+        ("sum by(job)(rate(m_total[2s]))", true),
+        (
+            "avg_over_time((sum by(job)(rate(m_total[2s])))[2s:1s])",
+            true,
+        ),
+        ("sum by(__name__)(rate(m_total[2s]))", false),
+    ] {
+        for delayed in [false, true] {
+            let provider = rates_with_distinct_units(6);
+            let query = engine
+                .compile(
+                    expression.as_bytes(),
+                    EngineOptions {
+                        delayed_name_removal: delayed,
+                        ..EngineOptions::default()
+                    },
+                    &control,
+                )
+                .unwrap();
+            if !delayed {
+                assert_overlapping_window_rows(&query, &provider, request);
+                continue;
+            }
+            let (answer, cost) = collect(&query, &provider, request, true);
+            // The input counter slopes are 1 and 2. Both the sum and its rolling mean are 3.
+            assert_eq!(answer.series.len(), 1);
+            let series = &answer.series[0];
+            if keeps_job {
+                assert!(
+                    matches!(&series.labels.0[..], [label] if &*label.name == b"job" && &*label.value == b"one")
+                );
+            } else {
+                assert!(series.labels.0.is_empty());
+            }
+            assert_eq!(
+                floats(series),
+                [4_000, 5_000, 6_000].map(|t| (t, 3f64.to_bits()))
+            );
+            assert!(answer.annotations.is_empty());
+            drop((answer, query));
+            cost.assert_memory_released();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn grouped_rate_cleans_distinct_groups_only_after_aggregation() {
+    let engine = Engine::default();
+    let control = Control::default();
+    for expression in [
+        "sum by(__unit__)(rate(m_total[2s]))",
+        "sum without(job)(rate(m_total[2s]))",
+    ] {
+        let query = engine
+            .compile(
+                expression.as_bytes(),
+                EngineOptions {
+                    delayed_name_removal: true,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let request = range(2_000, 4_000, 1_000);
+        let provider = rates_with_distinct_units(4);
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+        // Both units are group keys; removing them after aggregation leaves overlapping points.
+        assert!(
+            matches!(
+                report.result,
+                Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                    "vector cannot contain metrics with the same labelset"
+                )))
+            ),
+            "{expression}"
+        );
+        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        assert!(report.annotations.is_empty());
+        provider.assert_closed();
+
+        let mut provider = rates_with_distinct_units(2);
+        provider.series[1].source.sample = |i| doubled_counter(i + 2);
+        let (answer, cost) = collect(&query, &provider, request, true);
+        // Each group now has a pair at a different tick. Delayed cleanup joins both points.
+        assert_eq!(answer.series.len(), 1);
+        assert!(answer.series[0].labels.0.is_empty());
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(2_000, 1f64.to_bits()), (4_000, 2f64.to_bits())]
+        );
+        assert!(answer.annotations.is_empty());
+        drop((answer, query));
+        cost.assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
     let control = Control::default();
     let engine = Engine::default();

@@ -649,8 +649,10 @@ where
                                 };
                                 let physical = &spec.plan;
                                 let bounds = TimeBounds {
-                                    start_ms: (physical.first - physical.schedule.width + 1)
-                                        .max(scope.data_bounds.start_ms),
+                                    start_ms: (physical.source_ticks().start_ms
+                                        - physical.schedule.width
+                                        + 1)
+                                    .max(scope.data_bounds.start_ms),
                                     end_ms: scope.data_bounds.end_ms,
                                 };
                                 let metadata = nodes[index].metadata.expect("window metadata");
@@ -916,7 +918,7 @@ where
         effects.finish(self.run.notes)
     }
 
-    pub(in crate::execution) fn finish_nested(
+    pub(in crate::execution) fn finish_evaluation(
         &mut self,
         publish: bool,
     ) -> Result<(), ExecutionError> {
@@ -989,11 +991,31 @@ where
         mut self,
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
+        // An empty selection can omit runtime states but still owes operator annotations.
+        if self.skip {
+            return self.finish_evaluation(true);
+        }
         let delayed = self.run.compiled.options.delayed_name_removal;
         let histogram_root = matches!(self.states[self.root], RuntimeState::Histogram(_));
         let computed_window = matches!(self.states[self.root], RuntimeState::ComputedWindow(_));
+        let group_cleanup = if matches!(self.states[self.root], RuntimeState::Aggregate(_))
+            && matches!(&self.nodes[0].operation, Operation::Window(spec) if spec.plan.delays_window_group_labels(delayed))
+            && let Expr::Aggregate {
+                grouping, without, ..
+            } = &self.run.compiled.expression.arena[self.nodes[self.root].ast].expression
+        {
+            !CompiledQuery::grouping_drops_metadata(
+                grouping.as_deref(),
+                *without,
+                self.run.control,
+                self.run.account,
+            )?
+        } else {
+            false
+        };
         let mut publication = (histogram_root
             || computed_window
+            || group_cleanup
             || (delayed
                 && matches!(
                     self.nodes[self.root].operation,
@@ -1014,9 +1036,6 @@ where
         let mut ordinal_owner = None;
         let mut tick = Some(self.run.plan.first);
         while let Some(time) = tick {
-            if self.skip {
-                break;
-            }
             let mut row = Row::new(self.run.control, self.run.account);
             row.begin()?;
             let tick_result = (|| {
@@ -1222,8 +1241,7 @@ where
             self.states[owner].restore_output(vector);
             publish?;
         }
-        self.finish_operators()?;
-        self.finish_work(true)?;
+        self.finish_evaluation(true)?;
         if cleanup_duplicate {
             return Err(EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into());
         }

@@ -1147,16 +1147,22 @@ impl Plan {
         Ok(operands)
     }
 
-    fn tick_bounds(&self) -> TimeBounds {
-        TimeBounds {
-            start_ms: self.first,
-            end_ms: self.last,
+    fn source_ticks(&self) -> TimeBounds {
+        match self.fixed {
+            Some(fixed) => TimeBounds {
+                start_ms: fixed.lookup_ms,
+                end_ms: fixed.lookup_ms,
+            },
+            None => TimeBounds {
+                start_ms: self.first,
+                end_ms: self.last,
+            },
         }
     }
 
     fn series_scan(&self) -> MovingScan {
         MovingScan {
-            ticks: self.tick_bounds(),
+            ticks: self.source_ticks(),
             schedule: self.schedule,
             statistics_only: self.statistics_only,
         }
