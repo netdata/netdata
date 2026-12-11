@@ -13150,3 +13150,23 @@ The historical high-cardinality costs above belong to `fb2df384a0`. Current floa
 close stage 3: native predecessors still own their exact typed values, real-provider cursors still pin M pages concurrently,
 and the copied-store wide extent row still expands 2,048 extents on streaming versus 20 on frozen with zero cached OS reads.
 Do not claim stage exit, a memory ceiling or a production latency result from the correctness panel or historical receipt.
+
+## Netdata composition panel
+
+The panel replays the 1,440 expressions from the private Netdata HTTP sweep at instant and range
+clocks (2,880 requests). It covers single- and multi-dimension inputs, gauge and counter values,
+metric aliases, classic bucket labels introduced by a rewrite, and stock CPU, RAM and context-switch
+selectors. Its fixed local and fleet datasets make the panel reproducible without a running Agent.
+The HTTP qualification separately compares both evaluators on the same live data and timestamps.
+
+Run the fixture with the checked-in capture from this directory:
+
+```sh
+python3 netdata_composition.py /path/to/promql-query-fixture --evaluator streaming
+```
+
+The capture binds each ID to the frozen result at `db7f61094c` and uses pinned Prometheus
+`5241a27fe3c6` as the authority for differences. All 2,880 frozen results agreed under the
+comparator. Range rows and explicit instant sorts are ordered. Other instant vectors, including
+`info()`, can vary in series order. The runner checks values, floating-point bits, labels, warnings,
+errors, missing responses and declines, and reports every success that became an error.
