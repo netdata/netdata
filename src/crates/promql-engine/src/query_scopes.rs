@@ -27,6 +27,15 @@ impl Grid {
         self.interval_ms > 0 && self.end_ms.checked_add(self.interval_ms).is_some()
     }
 
+    // The aligned first tick of a valid subquery may lie after its end.
+    pub(crate) fn last_or_end(self) -> i64 {
+        if self.start_ms > self.end_ms {
+            self.end_ms
+        } else {
+            self.end_ms - self.end_ms.wrapping_sub(self.start_ms) % self.interval_ms
+        }
+    }
+
     pub(crate) fn steps(self) -> Result<i64, GridFault> {
         Ok(quotient(self.end_ms.wrapping_sub(self.start_ms), self.interval_ms)?.wrapping_add(1))
     }

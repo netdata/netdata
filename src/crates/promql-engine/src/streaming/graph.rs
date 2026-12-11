@@ -2096,8 +2096,7 @@ impl<'q> Graph<'q> {
         if storage_input && plan.fixed.is_none() && plan.first != map_grid.start_ms {
             // The leaf advances at its physical endpoint, while its parent publishes on this grid.
             root_plan.first = map_grid.start_ms;
-            root_plan.last =
-                map_grid.end_ms - (map_grid.end_ms - map_grid.start_ms) % map_grid.interval_ms;
+            root_plan.last = map_grid.last_or_end();
         }
         let fixed = binary_leaf.as_ref().map_or(plan.fixed.is_some(), |spec| {
             spec.left.fixed && spec.right.fixed
@@ -2459,8 +2458,7 @@ impl<'q> Graph<'q> {
             Operation::Stored(_) | Operation::Window(_)
         ));
         self.root_plan.first = output.start_ms;
-        self.root_plan.last =
-            output.end_ms - (output.end_ms - output.start_ms) % output.interval_ms;
+        self.root_plan.last = output.last_or_end();
         self.root_plan.schedule.step_ms = output.interval_ms;
         self.root_plan.map_grid = output;
     }

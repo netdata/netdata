@@ -189,7 +189,7 @@ where
             )
         });
         if let Some(args) = &mut arguments {
-            args.before_open(plan.first)?;
+            args.before_open((plan.first <= plan.last).then_some(plan.first))?;
         }
         Graph::expand_input(
             storage,
@@ -705,6 +705,11 @@ where
                 }
             }
         }
+        if plan.first > plan.last
+            && let Some(args) = &mut arguments
+        {
+            args.open_empty(false)?;
+        }
         Ok(Self {
             run,
             catalog,
@@ -1054,7 +1059,7 @@ where
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
         // An empty selection can omit runtime states but still owes operator annotations.
-        if self.skip {
+        if self.skip || self.run.plan.first > self.run.plan.last {
             return self.finish_evaluation(true);
         }
         let delayed = self.run.compiled.options.delayed_name_removal;

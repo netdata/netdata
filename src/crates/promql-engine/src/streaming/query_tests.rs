@@ -2809,6 +2809,35 @@ fn dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings() {
 }
 
 #[test]
+fn an_empty_aligned_subquery_opens_its_input_without_reading_a_point() {
+    let control = Control::default();
+    let engine = Engine::default();
+    // At 12m the open interval (11m,12m] contains no multiple of five minutes.
+    for expression in [
+        "min_over_time((topk(1, counter_total))[1m:5m])",
+        "counter_total[1m:5m]",
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(1, 1, 1);
+        provider.series[0].source.fail_page = Some(0);
+        let (answer, cost) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 720_000 },
+            true,
+        );
+        assert!(answer.series.is_empty(), "{expression}");
+        assert_eq!(cost.statistics.samples.total_queryable_samples, 0);
+        assert_eq!(cost.samples_fetched, 0);
+        assert!(provider.counts.selections_opened.load(Ordering::Relaxed) > 0);
+        drop((answer, query));
+        cost.assert_memory_released();
+    }
+}
+
+#[test]
 fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
     let control = Control::default();
     let engine = Engine::default();

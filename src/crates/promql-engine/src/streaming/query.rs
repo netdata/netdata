@@ -614,14 +614,11 @@ impl Plan {
                 )?
                 .ok_or_else(unsupported)?;
                 let mut plan = Self::computed_clock(node, root, map_grid, account);
-                let span = map_grid
+                map_grid
                     .end_ms
                     .checked_sub(map_grid.start_ms)
                     .ok_or_else(unsupported)?;
-                if span < 0 {
-                    return Err(unsupported().into());
-                }
-                plan.last -= span % map_grid.interval_ms;
+                plan.last = map_grid.last_or_end();
                 plan.aggregate = aggregate;
                 plan.root = series_root;
                 let mut graph = graph::Graph::raw(
@@ -731,9 +728,9 @@ impl Plan {
                 || selector.anchored
                 || selector.smoothed
                 || graph_grid.interval_ms <= 0
-                || span.is_none_or(|span| span < 0)
+                || span.is_none()
                 || graph_grid.start_ms.checked_sub(lookback_ms).is_none()
-                || !graph_grid.steps().is_ok_and(|steps| steps > 0)
+                || !graph_grid.steps().is_ok_and(|steps| steps >= 0)
             {
                 return Err(unsupported().into());
             }
@@ -741,8 +738,7 @@ impl Plan {
                 lookup_ms,
                 copies: graph_grid.steps().expect("checked raw selector grid"),
             });
-            let span = span.expect("checked raw selector grid");
-            let last = graph_grid.end_ms - span % graph_grid.interval_ms;
+            let last = graph_grid.last_or_end();
             let plan = Self {
                 selector: node,
                 argument: node,
@@ -1550,7 +1546,7 @@ fn computed_ring_capacity(width_ms: i64, inner_step_ms: i64) -> Option<usize> {
 fn window_schedule(grid: Grid, range_ns: i64, lookback_ms: i64) -> Option<(WindowSchedule, i64)> {
     let interior_width = range_ns / 1_000_000;
     let width = interior_width.checked_add(lookback_ms)?;
-    let span = grid.end_ms.checked_sub(grid.start_ms)?;
+    grid.end_ms.checked_sub(grid.start_ms)?;
     if !grid.forward_without_wrap()
         || interior_width <= 0
         || grid.start_ms.checked_sub(width).is_none()
@@ -1563,12 +1559,7 @@ fn window_schedule(grid: Grid, range_ns: i64, lookback_ms: i64) -> Option<(Windo
         range_ns,
         max_windows: usize::try_from((width - 1) / grid.interval_ms + 1).unwrap_or(usize::MAX),
     };
-    let last = if span < 0 {
-        grid.end_ms
-    } else {
-        grid.start_ms + (span / grid.interval_ms) * grid.interval_ms
-    };
-    Some((schedule, last))
+    Some((schedule, grid.last_or_end()))
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]

@@ -78,14 +78,8 @@ where
         }
     }
 
-    fn evaluate(&mut self, index: usize, time: i64, row: &mut Row) -> Result<f64, ExecutionError> {
+    fn open(&mut self, index: usize) -> Result<(), ExecutionError> {
         let slot = &mut self.slots[index];
-        let time = slot.evaluation_time.unwrap_or(time);
-        if let Some((at, value)) = slot.current
-            && at == time
-        {
-            return Ok(value);
-        }
         if let Some(pending) = slot.pending.take() {
             let graph = GraphRun::new(
                 pending.graph,
@@ -103,6 +97,18 @@ where
                 &AllocationContext::new(self.account, MemoryKind::Workspace),
             ));
         }
+        Ok(())
+    }
+
+    fn evaluate(&mut self, index: usize, time: i64, row: &mut Row) -> Result<f64, ExecutionError> {
+        let time = self.slots[index].evaluation_time.unwrap_or(time);
+        if let Some((at, value)) = self.slots[index].current
+            && at == time
+        {
+            return Ok(value);
+        }
+        self.open(index)?;
+        let slot = &mut self.slots[index];
         let graph = slot.active.as_mut().expect("reached scalar argument");
         let Produced::Scalar(value) = graph.evaluate_tick(time, row)? else {
             unreachable!("scalar argument compiled as a scalar graph");
@@ -111,7 +117,19 @@ where
         Ok(value)
     }
 
-    pub(super) fn before_open(&mut self, time: i64) -> Result<(), ExecutionError> {
+    pub(super) fn open_empty(&mut self, before_input: bool) -> Result<(), ExecutionError> {
+        for index in 0..self.slots.len() {
+            if self.slots[index].before_input == before_input {
+                self.open(index)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn before_open(&mut self, time: Option<i64>) -> Result<(), ExecutionError> {
+        let Some(time) = time else {
+            return self.open_empty(true);
+        };
         if self.slots.iter().any(|slot| slot.before_input) {
             let mut row = Row::new(self.control, self.account);
             row.begin()?;
