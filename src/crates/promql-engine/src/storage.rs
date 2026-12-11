@@ -953,32 +953,6 @@ impl<C: SampleCursor> VectorCursor for PageVector<C> {
     ) -> Result<CursorNext<'_>, StorageError> {
         self.point(until_ms, control, true)
     }
-
-    fn next_with(
-        &mut self,
-        until_ms: i64,
-        row: &mut crate::point::Row,
-    ) -> Result<CursorNext<'_>, StorageError> {
-        let control = row.control;
-        let next = self.point(until_ms, control, false)?;
-        if matches!(next, CursorNext::Point(_)) {
-            row.account.samples_fetched(1);
-        }
-        Ok(next)
-    }
-
-    fn window_next_with(
-        &mut self,
-        until_ms: i64,
-        row: &mut crate::point::Row,
-    ) -> Result<CursorNext<'_>, StorageError> {
-        let control = row.control;
-        let next = self.point(until_ms, control, true)?;
-        if matches!(next, CursorNext::Point(_)) {
-            row.account.samples_fetched(1);
-        }
-        Ok(next)
-    }
 }
 
 /// Streaming cursor contract. The frozen evaluator retains SampleCursor above through a temporary adapter.
@@ -2027,6 +2001,57 @@ mod tests {
         accounting::EngineAccounting,
         histogram::{FloatHistogramRef, Span},
     };
+
+    #[test]
+    fn accounted_page_cursor_resumes_forward_after_a_replay() {
+        use crate::{
+            point::Row,
+            test_storage::GeneratedSeries,
+            value::{Sample, SampleValue},
+        };
+
+        let control = Control::default();
+        for page_size in [1, 2] {
+            let series = GeneratedSeries::new(2, page_size, |i| Sample {
+                time_ms: [1000, 4000][i],
+                start_time_ms: 0,
+                value: SampleValue::Float(1.0),
+            });
+            let bounds = TimeBounds {
+                start_ms: 1000,
+                end_ms: 5000,
+            };
+            let mut cursor = legacy_vector_cursor(&series, bounds, &control).unwrap();
+            let account = EngineAccounting::default().query();
+            let mut row = Row::new(&control, &account);
+            assert!(matches!(cursor.next_with(1000, &mut row).unwrap(),
+                             CursorNext::Point(p) if p.sample.time_ms == 1000));
+            assert!(matches!(
+                cursor.next_with(2000, &mut row).unwrap(),
+                CursorNext::BeforeNext
+            ));
+            cursor.window_with(1000, &mut row).unwrap();
+            assert!(matches!(cursor.window_next_with(1000, &mut row).unwrap(),
+                             CursorNext::Point(p) if p.sample.time_ms == 1000));
+            // The forward position still has 4000 as its unconsumed successor.
+            assert!(
+                matches!(
+                    cursor.next_with(3000, &mut row).unwrap(),
+                    CursorNext::BeforeNext
+                ),
+                "page size {page_size}"
+            );
+            assert!(matches!(cursor.next_with(4000, &mut row).unwrap(),
+                             CursorNext::Point(p) if p.sample.time_ms == 4000));
+            assert!(matches!(
+                cursor.next_with(5000, &mut row).unwrap(),
+                CursorNext::End
+            ));
+            assert_eq!(account.snapshot().samples_fetched, 3);
+            drop(cursor);
+            account.snapshot().assert_memory_released();
+        }
+    }
 
     #[test]
     fn compact_resource_leases_preserve_batches_transfers_and_release() {
