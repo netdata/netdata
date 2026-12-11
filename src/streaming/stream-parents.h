@@ -14,6 +14,7 @@ typedef struct rrdhost_stream_parents {
     RW_SPINLOCK spinlock;
     STREAM_PARENT *all;         // a linked list of possible destinations
     STREAM_PARENT *current;     // the current destination from the above list
+    bool local_vnode_claimed;   // atomic: the host became a local vnode since the last selection
 } RRDHOST_STREAM_PARENTS;
 
 #include "stream-handshake.h"
@@ -43,6 +44,7 @@ bool stream_parent_is_ssl(STREAM_PARENT *d);
 usec_t stream_parent_handshake_error_to_json(BUFFER *wb, struct rrdhost *host);
 
 void stream_parents_host_reset(RRDHOST *host, STREAM_HANDSHAKE reason);
+void stream_parents_host_local_vnode_claimed(RRDHOST *host);
 
 void rrdhost_stream_parents_update_from_destination(struct rrdhost *host);
 void rrdhost_stream_parents_free(struct rrdhost *host, bool having_write_lock);

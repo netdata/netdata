@@ -408,6 +408,9 @@ static bool pluginsd_host_claim_as_local_vnode(RRDHOST *host, const char *keywor
     pulse_host_status(host, 0, 0); // this will detect the receiver status
     rrdcontext_host_child_connected(host);
 
+    // while we received this host, its origin may have been banned as a destination - we are its origin now
+    stream_parents_host_local_vnode_claimed(host);
+
     return true;
 }
 

@@ -10,6 +10,7 @@ struct stream_parent {
     bool ssl;                                   // the parent uses SSL
 
     bool banned_permanently;                    // when the parent is the origin of this host
+    uint8_t local_vnode_answers;                // consecutive virtual/localhost answers while we collect this host
     bool banned_for_this_session;               // when the parent is before us in the streaming path
     bool banned_temporarily_erroneous;          // when the parent is blocked by another node we host
     STREAM_HANDSHAKE reason;
@@ -127,6 +128,18 @@ void stream_parents_host_reset(RRDHOST *host, STREAM_HANDSHAKE reason) {
         d->reason = reason;
     }
     rw_spinlock_write_unlock(&host->stream.snd.parents.spinlock);
+}
+
+// A host collected locally as a vnode has no origin to protect: claiming it evicted any receiver, and
+// RRDHOST_FLAG_VIRTUAL_HOST refuses new ones, so nothing we stream for it can come back to us. Bans set
+// while the host was received from a peer would otherwise outlive its collection moving here.
+// The claim runs on the plugin's parser thread, which must not wait for the parents lock (the connector
+// holds it during network I/O), so it only leaves a request; the next selection drops the bans and
+// replaces their long postpone with the usual reconnect delay, which also gives the previous owner time to
+// let its copy go stale before we ask it. A selection already running when the request is left may still ban
+// with the flag it read before the claim; the request outlives it, so the next selection drops that ban too.
+void stream_parents_host_local_vnode_claimed(RRDHOST *host) {
+    __atomic_store_n(&host->stream.snd.parents.local_vnode_claimed, true, __ATOMIC_RELEASE);
 }
 
 static void stream_parent_set_reconnect_delay(STREAM_PARENT *d, STREAM_HANDSHAKE reason, time_t secs) {
@@ -587,9 +600,23 @@ bool stream_parent_connect_to_one_unsafe(
 {
     sender_sock->error = ND_SOCK_ERR_NO_DESTINATION_AVAILABLE;
 
+    // the connector is the only writer of the ban fields under the read lock,
+    // see stream_parents_host_local_vnode_claimed()
+    bool local_vnode_claimed =
+        __atomic_exchange_n(&host->stream.snd.parents.local_vnode_claimed, false, __ATOMIC_ACQ_REL);
+
     // count the parents
     size_t size = 0;
     for (STREAM_PARENT *d = host->stream.snd.parents.all; d; d = d->next) {
+        if(local_vnode_claimed) {
+            if(d->banned_permanently) {
+                d->banned_permanently = false;
+                d->postpone_until_ut = randomize_wait_ut(
+                    stream_send.parents.reconnect_delay_s / 2, stream_send.parents.reconnect_delay_s + 5);
+            }
+            d->local_vnode_answers = 0;
+        }
+
         d->selection.order = 0;
         d->selection.batch = 0;
         d->selection.random = false;
@@ -646,9 +673,42 @@ bool stream_parent_connect_to_one_unsafe(
 
         if(stream_info_fetch(d, host->machine_guid, default_port,
                               sender_sock, stream_parent_is_ssl(d), rrdhost_hostname(host))) {
+            uint8_t local_vnode_answers = d->local_vnode_answers;
+            d->local_vnode_answers = 0;
+
             switch(d->remote.ingest_type) {
                 case RRDHOST_INGEST_TYPE_VIRTUAL:
                 case RRDHOST_INGEST_TYPE_LOCALHOST:
+                    if(rrdhost_is_virtual(host)) {
+                        // We collect this host ourselves, so the parent is not its origin: it collects
+                        // it too (briefly while collection moves between agents, or for good when both
+                        // collect it), or its localhost has this machine guid. Its receiver would refuse
+                        // us, but this may end, so retry instead of banning it: 30-60s after the first
+                        // answer, doubling up to the 1-2h of a ban. The flag is read for each answer: if
+                        // it changes before the next query, that query decides again.
+                        bool parent_is_this_host = d->remote.ingest_type == RRDHOST_INGEST_TYPE_LOCALHOST;
+                        d->reason = parent_is_this_host ? STREAM_HANDSHAKE_PARENT_IS_LOCALHOST
+                                                        : STREAM_HANDSHAKE_PARENT_VNODE_IS_LOCAL;
+                        d->since_ut = now_ut;
+                        if(parent_is_this_host)
+                            d->postpone_until_ut = randomize_wait_ut(3600, 7200);
+                        else {
+                            time_t backoff = 1 << MIN(local_vnode_answers, 7);
+                            d->postpone_until_ut = randomize_wait_ut(MIN(30 * backoff, 3600), MIN(60 * backoff, 7200));
+                        }
+                        d->local_vnode_answers = local_vnode_answers < UINT8_MAX ? local_vnode_answers + 1 : UINT8_MAX;
+                        pulse_sender_stream_info_failed(string2str(d->destination), d->reason);
+                        skipped_but_useful++;
+                        potential++;
+                        host->stream.snd.status.reason = d->reason;
+                        nd_log(NDLS_DAEMON, local_vnode_answers ? NDLP_DEBUG : NDLP_INFO,
+                               "STREAM PARENTS '%s': destination '%s' %s, while we collect it locally - will retry later",
+                               rrdhost_hostname(host), string2str(d->destination),
+                               parent_is_this_host ? "reports this host is its localhost"
+                                                   : "also collects this host");
+                        continue;
+                    }
+
                     d->reason = STREAM_HANDSHAKE_PARENT_IS_LOCALHOST;
                     d->since_ut = now_ut;
                     d->postpone_until_ut = randomize_wait_ut(3600, 7200);
