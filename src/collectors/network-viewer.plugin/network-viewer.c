@@ -85,16 +85,34 @@ struct sockets_stats {
         uint32_t tcpi_rtt;
         uint32_t tcpi_rcv_rtt;
         uint32_t tcpi_total_retrans;
+#if defined(OS_LINUX)
+        double accept_queue;
+        double listen_backlog;
+        double send_queue;
+        double receive_queue;
+#endif
     } max;
 };
 
+#if defined(OS_LINUX)
+static void add_queue_value(BUFFER *wb, bool available, uint32_t value, double *maximum) {
+    if(!available) {
+        buffer_json_add_array_item_string(wb, NULL);
+        return;
+    }
 
+    buffer_json_add_array_item_uint64(wb, value);
+    *maximum = fmax(*maximum, value);
+}
 
-
-
-
-
-
+static void add_queue_column(BUFFER *wb, size_t index, const char *key, const char *name,
+                             const char *units, double maximum) {
+    buffer_rrdf_table_add_field(wb, index, key, name,
+                                RRDF_FIELD_TYPE_INTEGER, RRDF_FIELD_VISUAL_VALUE, RRDF_FIELD_TRANSFORM_NUMBER,
+                                0, units, maximum, RRDF_FIELD_SORT_DESCENDING, NULL,
+                                RRDF_FIELD_SUMMARY_MAX, RRDF_FIELD_FILTER_RANGE, RRDF_FIELD_OPTS_VISIBLE, NULL);
+}
+#endif
 
 static void network_viewer_add_enrichment_value(BUFFER *wb, const char *value)
 {
@@ -378,6 +396,19 @@ static void local_socket_to_json_array(struct sockets_stats *st, const LOCAL_SOC
 
         // count
         buffer_json_add_array_item_uint64(wb, n->network_viewer.count);
+
+#if defined(OS_LINUX)
+        // Grouped queue maxima can come from different sockets sharing one endpoint.
+        if(!aggregated) {
+            bool listening = n->local.protocol == IPPROTO_TCP && n->state == TCP_LISTEN;
+            add_queue_value(wb, listening, n->rqueue, &st->max.accept_queue);
+            add_queue_value(wb, listening && n->from_inet_diag, n->wqueue, &st->max.listen_backlog);
+
+            bool established = n->local.protocol == IPPROTO_TCP && n->state == TCP_ESTABLISHED;
+            add_queue_value(wb, established, n->wqueue, &st->max.send_queue);
+            add_queue_value(wb, established, n->rqueue, &st->max.receive_queue);
+        }
+#endif
     }
     buffer_json_array_close(wb);
 }
@@ -642,6 +673,13 @@ static BUFFER *network_viewer_result(char *function) {
 
     struct sockets_stats st = {
         .wb = wb,
+#if defined(OS_LINUX)
+        // Omit the range maximum when every cell in the column is unavailable.
+        .max.accept_queue = NAN,
+        .max.listen_backlog = NAN,
+        .max.send_queue = NAN,
+        .max.receive_queue = NAN,
+#endif
     };
     st.container_field_snapshot = dictionary_create_advanced(
         DICT_OPTION_SINGLE_THREADED | DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE,
@@ -1059,6 +1097,15 @@ static BUFFER *network_viewer_result(char *function) {
                                         RRDF_FIELD_SUMMARY_SUM, RRDF_FIELD_FILTER_NONE,
                                         aggregated ? (RRDF_FIELD_OPTS_VISIBLE | RRDF_FIELD_OPTS_STICKY) : RRDF_FIELD_OPTS_NONE,
                                         NULL);
+
+#if defined(OS_LINUX)
+            if(!aggregated) {
+                add_queue_column(wb, field_id++, "AcceptQueue", "Accept Queue", "connections", st.max.accept_queue);
+                add_queue_column(wb, field_id++, "ListenBacklog", "Listen Backlog", "connections", st.max.listen_backlog);
+                add_queue_column(wb, field_id++, "SendQueue", "Send Queue", "bytes", st.max.send_queue);
+                add_queue_column(wb, field_id++, "ReceiveQueue", "Receive Queue", "bytes", st.max.receive_queue);
+            }
+#endif
         }
 
         buffer_json_object_close(wb); // columns

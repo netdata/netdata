@@ -201,8 +201,29 @@ modules:
             incomplete.
           parameters: []
           returns:
-            description: ""
-            columns: []
+            description: |
+              The detailed Linux view shows these TCP queues for each socket. A blank cell means
+              the value is unavailable or does not apply to that socket. Zero is a measured value.
+
+              A queue can fill and drain between refreshes. Check the TCP Accept Queue Issues chart
+              for earlier overflows and drops across the host.
+            columns:
+              - name: Accept Queue
+                type: integer
+                unit: connections
+                description: Connections on this listener waiting for the application to accept them.
+              - name: Listen Backlog
+                type: integer
+                unit: connections
+                description: Backlog limit for this listener. The queue can exceed the limit. The limit is unavailable when the viewer falls back to procfs.
+              - name: Send Queue
+                type: integer
+                unit: bytes
+                description: Bytes on an established connection waiting to be sent or acknowledged by the peer.
+              - name: Receive Queue
+                type: integer
+                unit: bytes
+                description: Bytes on an established connection waiting for the local application to read them.
           performance: ""
           security: ""
           availability: ""

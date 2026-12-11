@@ -281,6 +281,9 @@ typedef struct local_socket {
 
     uint8_t timer;
     uint8_t retransmits; // the # of packets currently queued for retransmission (not yet acknowledged)
+#if defined(OS_LINUX)
+    bool from_inet_diag; // Only socket diagnostics report the listen backlog in wqueue.
+#endif
     uint32_t expires;
     uint32_t rqueue;
     uint32_t wqueue;
@@ -920,6 +923,7 @@ static inline int local_sockets_libmnl_cb_data(const struct nlmsghdr *nlh, void 
         .timer = diag_msg->idiag_timer,
         .retransmits = diag_msg->idiag_retrans,
         .expires = diag_msg->idiag_expires,
+        .from_inet_diag = true,
         .rqueue = diag_msg->idiag_rqueue,
         .wqueue = diag_msg->idiag_wqueue,
         .uid = diag_msg->idiag_uid,
