@@ -100,10 +100,17 @@ func createsDeviceVnode(createVnode bool, vnode string) bool {
 	return createVnode && vnode == ""
 }
 
+// marksDeviceDown reports whether the down threshold gives the device vnode a
+// stale period. Every job has an update_every of at least 1 (the job manager
+// applies its defaults), so the threshold alone decides it.
+func marksDeviceDown(downThreshold int) bool {
+	return downThreshold >= 1
+}
+
 // deviceVnodeStaleAfter returns the stale period, in seconds, of the vnode the
 // job creates for the device, or 0 when it has none and never goes offline.
 func deviceVnodeStaleAfter(updateEvery, downThreshold int) int {
-	if updateEvery < 1 || downThreshold < 1 {
+	if updateEvery < 1 || !marksDeviceDown(downThreshold) {
 		return 0
 	}
 	return downThreshold*updateEvery + 2

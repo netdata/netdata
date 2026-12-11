@@ -14,18 +14,15 @@ import (
 )
 
 // targetIdentityConfig holds the configuration fields that identify the
-// device, and those that decide whether the device vnode can be shared,
-// decoded as written. The port is a string so that a reference decodes too;
-// create_vnode, update_every and the down threshold are kept as decoded so
-// that a reference does not fail the job. A legacy inline vnode object is read
-// as local_vnode, as Config reads it.
+// device, decoded as written. The port is a string so that a reference
+// decodes too; create_vnode is kept as decoded so that a reference does not
+// fail the job. A legacy inline vnode object is read as local_vnode, as
+// Config reads it.
 type targetIdentityConfig struct {
-	Hostname      string `yaml:"hostname"`
-	CreateVnode   any    `yaml:"create_vnode"`
-	Vnode         string `yaml:"vnode"`
-	UpdateEvery   any    `yaml:"update_every"`
-	DownThreshold any    `yaml:"vnode_device_down_threshold"`
-	LocalVnode    struct {
+	Hostname    string `yaml:"hostname"`
+	CreateVnode any    `yaml:"create_vnode"`
+	Vnode       string `yaml:"vnode"`
+	LocalVnode  struct {
 		GUID string `yaml:"guid"`
 	} `yaml:"local_vnode"`
 	Options struct {
@@ -51,10 +48,9 @@ func (c *targetIdentityConfig) UnmarshalYAML(unmarshal func(any) error) error {
 // it would stay online on a member that stopped collecting it.
 func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
 	cfg := targetIdentityConfig{
-		Hostname:      c.Hostname,
-		CreateVnode:   c.CreateVnode,
-		Vnode:         c.Vnode,
-		DownThreshold: c.VnodeDeviceDownThreshold,
+		Hostname:    c.Hostname,
+		CreateVnode: c.CreateVnode,
+		Vnode:       c.Vnode,
 	}
 	cfg.LocalVnode.GUID = c.LocalVnode.GUID
 	cfg.Options.Port = strconv.Itoa(c.Options.Port)
@@ -64,12 +60,16 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 
 	createVnode, _ := cfg.CreateVnode.(bool)
 	createsVnode := createsDeviceVnode(createVnode, cfg.Vnode)
-	// A value that is not a number as written, such as a reference, is known
-	// only once resolved and is not checked here. The job manager always sets
-	// update_every.
-	updateEvery, everyKnown := cfg.UpdateEvery.(int)
-	threshold, thresholdKnown := cfg.DownThreshold.(int)
-	if createsVnode && everyKnown && thresholdKnown && deviceVnodeStaleAfter(updateEvery, threshold) == 0 {
+	// The threshold decodes into an int as the collector's own option does, so
+	// 0.5 is 0. A value that does not, such as a reference, is known only once
+	// resolved and is not checked here.
+	threshold := struct {
+		Value int `yaml:"vnode_device_down_threshold"`
+	}{
+		Value: c.VnodeDeviceDownThreshold,
+	}
+	thresholdKnown := decode(&threshold) == nil
+	if createsVnode && thresholdKnown && !marksDeviceDown(threshold.Value) {
 		return ownershipunit.TargetIdentity{}, ownershipunit.RejectConfig(
 			"vnode_device_down_threshold must be at least 1 when ha is enabled: " +
 				"the device vnode needs a stale period to go offline on a member that stops collecting it",
