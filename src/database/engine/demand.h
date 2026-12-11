@@ -126,6 +126,8 @@ RRDENG_DEMAND_STATUS rrdeng_reader_acquire(RRDENG_READER *reader, time_t minimum
 RRDENG_DEMAND_STATUS rrdeng_reader_window_next(RRDENG_READER *reader, time_t keep_from,
                        const RRDENG_READ_OPERATION *operation, RRDENG_DEMAND_PAGE *page,
                        RRDENG_READ_ERROR *error);
+// The front page belongs to this reader until its next advance, release or close.
+const RRDENG_DEMAND_PAGE *rrdeng_reader_front_page(RRDENG_READER *reader);
 // Discard positions before first. The bounds only advance, and an eviction pin covers each retained page.
 void rrdeng_reader_window_trim(RRDENG_READER *reader, time_t first);
 typedef bool (*rrdeng_window_visit_t)(void *context, const STORAGE_POINT *point);

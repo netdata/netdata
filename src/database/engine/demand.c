@@ -1288,6 +1288,11 @@ static READER_PAGE *published_front(RRDENG_READER *reader) {
     return reader->front && reader->front->geometry.data ? reader->front : NULL;
 }
 
+const RRDENG_DEMAND_PAGE *rrdeng_reader_front_page(RRDENG_READER *reader) {
+    READER_PAGE *pin = published_front(reader);
+    return pin ? &pin->geometry : NULL;
+}
+
 static READER_PAGE *retained_page_next(READER_PAGE *pin, READER_PAGE *front) {
     if(pin == front) return NULL;
     return pin->next ? pin->next : front;
