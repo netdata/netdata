@@ -2372,12 +2372,19 @@ impl Plan {
                     .scanned_to()
                     .map(|scanned| (next - self.schedule.width).min(scanned))
             });
+            let nominal_end = match member.input.operator {
+                WindowOperator::Rolling(RollingOperator::Extended { smoothed, .. }) => {
+                    Some(self.schedule.extended_window(tick, smoothed).end_ms)
+                }
+                WindowOperator::Rolling(RollingOperator::Extrapolated { .. })
+                | WindowOperator::Transitions { anchored: true, .. } => Some(tick),
+                _ => None,
+            };
             let (mut result, units, release_from) = scan.evaluate_tick(
                 member.input.operator,
                 reader,
                 tick,
-                matches!(member.input.operator, WindowOperator::Rolling(RollingOperator::Extrapolated { .. }))
-                    .then(|| run.rate_clock(self, tick)),
+                nominal_end.map(|end| run.rate_clock(self, end)),
                 released,
                 row,
                 run.control,

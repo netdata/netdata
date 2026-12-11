@@ -21,6 +21,7 @@ pub(super) struct StoredWindow {
     pub(super) value_time_ms: i64,
     pub(super) source_end_ms: i64,
     pub(super) matrix: MatrixInterval,
+    pub(super) anchored_transition: bool,
     pub(super) extended_rate: Option<(RateKind, bool)>,
 }
 
@@ -30,7 +31,8 @@ pub(super) fn matrix_interval(
     lookback_ns: i64,
     smoothed: bool,
 ) -> Option<MatrixInterval> {
-    let lower = end.checked_sub(range_ns.checked_add(lookback_ns)? / 1_000_000)?;
+    // Go truncates each duration before widening the physical matrix.
+    let lower = end.checked_sub(range_ns / 1_000_000)?.checked_sub(lookback_ns / 1_000_000)?;
     if !smoothed {
         return Some(MatrixInterval::new(lower, end));
     }
@@ -415,21 +417,20 @@ impl FoldRun<'_> {
                 Window(Kernel),
                 Extended(ForwardRange),
             }
+            let input = if window.anchored_transition
+                || matches!(window.function, RangeFunction::Rate(RateFunction::Extrapolated(_)))
+            {
+                let (request, offset) = self.rate_clock(self.plan, physical.end_ms);
+                crate::range_float::RateInput::for_offset(physical, request, offset)
+            } else {
+                physical.into()
+            };
             let mut reducer = match window.extended_rate {
                 Some((kind, smoothed)) => {
-                    Reducer::Extended(ForwardRange::new(physical.into(), kind, smoothed, account))
+                    Reducer::Extended(ForwardRange::new(input, kind, smoothed, account))
                 }
                 None => Reducer::Window(Kernel::new(
-                    window.function,
-                    window.parameters,
-                    window.value_time_ms,
-                    if matches!(window.function, RangeFunction::Rate(RateFunction::Extrapolated(_))) {
-                        let (request, offset) = self.rate_clock(self.plan, physical.end_ms);
-                        crate::range_float::RateInput::for_offset(physical, request, offset)
-                    } else {
-                        physical.into()
-                    },
-                    account,
+                    window.function, window.parameters, window.value_time_ms, input, account,
                 )),
             };
             let mut units = 0;
@@ -441,7 +442,7 @@ impl FoldRun<'_> {
                     match &mut reducer {
                         Reducer::Extended(rate) => rate.receive(sample),
                         Reducer::Window(Kernel::Fold(step))
-                            if sample.time_ms <= physical.start_ms =>
+                            if window.anchored_transition && sample.time_ms <= input.range_start_ms =>
                         {
                             kernel_error = step
                                 .replace_transition_anchor_with(

@@ -862,8 +862,7 @@ impl Plan {
             && !instant
             && !fixed
             && aggregate.is_none()
-            && range_ns > 0
-            && range_ns % 1_000_000 == 0;
+            && range_ns > 0;
         let moving_anchor =
             moving_extension && anchored_transition && !s.smoothed && !s.skip_histogram_buckets;
         let moving_rate = extended_rate.filter(|_| moving_extension);
@@ -938,7 +937,6 @@ impl Plan {
             let invariant = fixed && !dynamic_range && (root_invariant || request_maps != 0);
             if aggregate.is_some()
                 || range_ns <= 0
-                || (extended && (offset_ns % 1_000_000 != 0 || range_ns % 1_000_000 != 0))
                 || s.modifiers.start_or_end.is_some() && !fixed
                 || !grid.steps().is_ok_and(|steps| steps > 0)
             {
@@ -979,12 +977,11 @@ impl Plan {
                 value_time_ms: prepared.scope_header(node, header).start_ms,
                 source_end_ms,
                 matrix,
+                anchored_transition,
                 extended_rate,
             })
         } else {
-            if (extended && offset_ns % 1_000_000 != 0)
-                || (!fixed && s.modifiers.start_or_end.is_some())
-            {
+            if !fixed && s.modifiers.start_or_end.is_some() {
                 return Err(unsupported().into());
             }
             // Checked reset comparisons need the order of the single-series walk.

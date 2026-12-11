@@ -67,7 +67,28 @@ impl MovingScan {
     ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
         let anchored = matches!(operator, WindowOperator::Transitions { anchored: true, .. });
         let lower = tick - self.schedule.width;
-        let nominal_lower = tick - self.schedule.range_ns / 1_000_000;
+        let start_timestamps = match operator {
+            WindowOperator::Rolling(RollingOperator::Extrapolated {
+                start_timestamps, ..
+            })
+            | WindowOperator::Instant {
+                start_timestamps, ..
+            }
+            | WindowOperator::Transitions {
+                start_timestamps, ..
+            } => start_timestamps,
+            _ => false,
+        };
+        let window = match operator {
+            WindowOperator::Rolling(RollingOperator::Extended { smoothed, .. }) => {
+                self.schedule.extended_window(tick, smoothed)
+            }
+            _ => self.schedule.rate_window(tick, start_timestamps),
+        };
+        let input = range_clock.map_or_else(
+            || window.into(),
+            |(request, offset)| crate::range_float::RateInput::for_offset(window, request, offset),
+        );
         let start = (lower + 1).max(reader.keep_from().expect("retained vector lower bound"));
         let replay_start = if self.statistics_only {
             start.min(reader.keep_from().expect("retained vector lower bound"))
@@ -129,7 +150,7 @@ impl MovingScan {
                 }
                 let widened = sample.time_ms > lower;
                 let member = if anchored {
-                    sample.time_ms > nominal_lower
+                    sample.time_ms > input.range_start_ms
                 } else {
                     widened
                 };
@@ -144,19 +165,6 @@ impl MovingScan {
             Ok(())
         };
 
-        let start_timestamps = match operator {
-            WindowOperator::Rolling(RollingOperator::Extrapolated {
-                start_timestamps, ..
-            })
-            | WindowOperator::Instant {
-                start_timestamps, ..
-            }
-            | WindowOperator::Transitions {
-                start_timestamps, ..
-            } => start_timestamps,
-            _ => false,
-        };
-        let input = self.schedule.rate_window(tick, start_timestamps);
         enum Reducer {
             Kernel(Kernel),
             Extended(crate::range_extended::ForwardRange),
@@ -165,7 +173,7 @@ impl MovingScan {
         let reducer = match operator {
             WindowOperator::Rolling(RollingOperator::Extended { kind, smoothed }) => {
                 Reducer::Extended(crate::range_extended::ForwardRange::new(
-                    self.schedule.extended_window(tick, smoothed).into(),
+                    input,
                     kind,
                     smoothed,
                     account,
@@ -195,12 +203,6 @@ impl MovingScan {
                     WindowOperator::Rolling(RollingOperator::Extended { .. })
                     | WindowOperator::SmoothedSelector => unreachable!(),
                 };
-                let input = range_clock.map_or_else(
-                    || input.into(),
-                    |(request, offset_ns)| {
-                        crate::range_float::RateInput::for_offset(input, request, offset_ns)
-                    },
-                );
                 Reducer::Kernel(Kernel::new(function, [0.0; 2], tick, input, account))
             }
         };

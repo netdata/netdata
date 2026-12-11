@@ -2156,6 +2156,71 @@ fn fractional_offsets_keep_physical_membership_and_rate_extrapolation_distinct()
 }
 
 #[test]
+fn fractional_anchored_and_smoothed_calls_share_physical_membership_and_arithmetic_clocks() {
+    fn dense(index: usize) -> Sample {
+        Sample {
+            time_ms: 996 + index as i64,
+            start_time_ms: 0,
+            value: SampleValue::Float([4., 90., 5., 20., 23., 7., 11., 30.][index]),
+        }
+    }
+
+    let engine = Engine::default();
+    let mut provider = FixtureProvider::new(8, 1, 1);
+    provider.series[0].source.sample = dense;
+    let mut options = EngineOptions::default();
+    options.parser.extended_range_selectors = true;
+    options.lookback_ms = 2;
+
+    // At 1000 ms, 2.5 ms range + 0.5 ms offset puts the arithmetic start at 997.
+    // The widened matrix admits 997 (value 90), so delta is 23 - 90 and three pairs change.
+    for (function, modifier, expected) in [
+        ("delta", "anchored", [-67.0f64, 2.0, -9.0]),
+        ("delta", "smoothed", [-67.0f64, 2.0, -9.0]),
+        ("changes", "anchored", [3.0f64; 3]),
+    ] {
+        for fixed in [false, true] {
+            let at = if fixed { " @ 1" } else { "" };
+            let expression = format!("{function}(counter_total[0.0025] {modifier} offset 0.0005{at})");
+            let query = engine.compile(expression.as_bytes(), options, &Control::default()).unwrap();
+            let (answer, _) = collect(&query, &provider, range(1000, 1002, 1), true);
+            let expected = if fixed { [expected[0]; 3] } else { expected };
+            assert_eq!(answer.series.len(), 1);
+            let points: Vec<_> = expected.into_iter().enumerate()
+                .map(|(i, value)| (1000 + i as i64, value.to_bits())).collect();
+            assert_eq!(floats(&answer.series[0]), points, "{expression}");
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn moving_matrix_counts_its_first_live_point_once_across_overlapping_windows() {
+    fn sparse(index: usize) -> Sample {
+        Sample {
+            time_ms: [999, 1001, 1002][index],
+            start_time_ms: 0,
+            value: SampleValue::Float(index as f64),
+        }
+    }
+
+    let engine = Engine::default();
+    let mut provider = FixtureProvider::new(3, 1, 1);
+    provider.series[0].source.sample = sparse;
+    let mut options = EngineOptions::default();
+    options.parser.extended_range_selectors = true;
+    options.lookback_ms = 2;
+    let query = engine.compile(b"delta(counter_total[0.0025] anchored offset 0.0005)",
+        options, &Control::default()).unwrap();
+    let (_, observations) = collect(&query, &provider, range(1000, 1002, 1), true);
+    // The widened windows contain {999}, {999, 1001}, then all three points.
+    let samples = observations.statistics.samples;
+    assert_eq!((samples.total_queryable_samples, samples.samples_read), (6, 3));
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn smoothing_factor_errors_follow_member_order_across_ticks() {
     fn late(i: usize) -> Sample {
         let mut sample = doubled_counter(i);

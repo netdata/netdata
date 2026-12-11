@@ -329,7 +329,13 @@ pub(crate) fn open_window_cursor<'a, S: Series>(
     let cursor = own_cursor(series, bounds, control, account)?;
     if let Some(window) = initial_matrix {
         let reader = prime_matrix(cursor, bounds, window, control, account)?;
-        return Ok(reader.map(|matrix| matrix.stream));
+        return Ok(reader.map(|matrix| {
+            if let Some(initial) = matrix.initial_read {
+                // Forward iteration resumes after the point already admitted at reset.
+                account.samples_read(initial);
+            }
+            matrix.stream
+        }));
     }
     Ok(Some(from_owner(cursor, bounds, account)?))
 }

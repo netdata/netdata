@@ -2450,8 +2450,6 @@ impl<'q> Graph<'q> {
                     let source = Grid::from(prepared.scope_header(node, header));
                     if source.start_ms != source.end_ms
                         || !grid.steps().is_ok_and(|steps| steps > 0)
-                        || prepared.offset(node, selector.modifiers.original_offset) % 1_000_000
-                            != 0
                         || !crate::evaluator::supports_selector_clock(
                             node,
                             &selector.modifiers,

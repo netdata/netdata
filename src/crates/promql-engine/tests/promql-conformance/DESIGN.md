@@ -6839,10 +6839,22 @@ while actual backing errors fail. Exact scope, exclusions, error controls and me
 
 ### Provider operations on failing queries
 
-A query must return the same result or terminal error as pinned Prometheus. The tick-major
+With a healthy provider, a query must return the same result or terminal error as pinned Prometheus. The tick-major
 evaluator may attempt a provider operation earlier on a failing query. For example, a later
 error in a smoothing factor takes precedence over expansion of the raw matrix, even if an
 earlier tick has already attempted that expansion. A subquery matrix is evaluated before
 the factors and its error takes precedence. Netdata's provider produces no operation-dependent
 output. Release every attempted read, account for its physical work, and preserve the logical
 credits of the winning evaluation path. These rules apply within the single root tick loop.
+
+A provider fault injected at a particular operation can produce different outcomes when only
+one evaluator issues that operation. Keep the actual operation sequence. A panel classifies
+such a difference only after recording the injection target and the observed call, comparing
+the unarmed controls, and verifying the healthy answer including values and annotations.
+Faults encountered on actual reads still follow the provider error contract.
+
+The fractional-window panel has eight such witnesses at each of page sizes 1, 17 and 1024.
+All use `delta`, a 2.5 ms range, a 0.5 ms offset and a 1.75 ms lookback, on both float
+and native-histogram inputs. The anchored moving requests inject at Seek(997). The smoothed
+instant, moving and fixed requests inject at Seek(996). Pinned Prometheus calls the target
+and returns the injected error. Streaming returns the same answer as the unarmed request.

@@ -48,7 +48,7 @@ pub(crate) fn first_window_tick(time: i64, first: i64, last: i64, step: i64) -> 
 impl WindowSchedule {
     pub(crate) fn extended_window(self, physical_end: i64, smoothed: bool) -> RateWindow {
         let interior = self.range_ns / 1_000_000;
-        // A whole-ms range has one equally wide lookback on each side under smoothing.
+        // The physical span includes the same truncated lookback on both sides under smoothing.
         let right = if smoothed {
             (self.width - interior) / 2
         } else {
