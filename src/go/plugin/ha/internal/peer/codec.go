@@ -270,7 +270,7 @@ func unitDigest(b []byte) uint64 {
 
 func validState(s decision.State) bool {
 	switch s {
-	case decision.StatePending, decision.StateStandby, decision.StateActive:
+	case decision.StatePending, decision.StateStandby, decision.StateActive, decision.StateForcedStandby:
 		return true
 	default:
 		return false

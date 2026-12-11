@@ -238,12 +238,15 @@ func TestRunRefusesUntrustedState(t *testing.T) {
 			},
 		},
 	}
-	// Content the plugin never writes: accepting it could lower the epoch.
+	// Content the plugin never writes: accepting it could lower the epoch or drop a hold.
 	for name, content := range map[string]string{
 		"truncated":       `{`,
 		"null":            `null`,
 		"empty object":    `{}`,
-		"zero epoch":      `{"takeover_epoch":0}`,
+		"no newline":      `{"takeover_epoch":0}`,
+		"hold not set":    "{\"takeover_epoch\":5,\"forced_standby\":false}\n",
+		"key order":       "{\"forced_standby\":true,\"takeover_epoch\":5}\n",
+		"hold as string":  "{\"takeover_epoch\":5,\"forced_standby\":\"true\"}\n",
 		"negative epoch":  `{"takeover_epoch":-1}`,
 		"unknown field":   `{"takeover_epoch":5,"epoch":9}`,
 		"trailing data":   `{"takeover_epoch":5} {"takeover_epoch":1}`,
@@ -313,19 +316,20 @@ func TestCollect(t *testing.T) {
 	got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
 	require.NoError(t, err)
 	assert.Equal(t, map[string]metrix.SampleValue{
-		`role_state{role_state="active"}`:  1,
-		`role_state{role_state="pending"}`: 0,
-		`role_state{role_state="standby"}`: 0,
-		"takeover_epoch":                   1,
-		"members_alive":                    1,
-		"members_failed":                   0,
-		"members_left":                     0,
-		"active_members":                   1,
-		"units_owned_here":                 0,
-		"units_owned_elsewhere":            0,
-		"units_no_owner":                   0,
-		"units_single_candidate":           0,
-		"units_shared_node":                0,
+		`role_state{role_state="active"}`:         1,
+		`role_state{role_state="pending"}`:        0,
+		`role_state{role_state="standby"}`:        0,
+		`role_state{role_state="forced_standby"}`: 0,
+		"takeover_epoch":                          1,
+		"members_alive":                           1,
+		"members_failed":                          0,
+		"members_left":                            0,
+		"active_members":                          1,
+		"units_owned_here":                        0,
+		"units_owned_elsewhere":                   0,
+		"units_no_owner":                          0,
+		"units_single_candidate":                  0,
+		"units_shared_node":                       0,
 	}, got)
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 

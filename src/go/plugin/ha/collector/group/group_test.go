@@ -4,6 +4,7 @@ package group
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net"
@@ -298,6 +299,22 @@ func TestGroupExpiredReplacementDoesNotFight(t *testing.T) {
 	assert.Equal(t, status.RoleStandby, m.Role)
 }
 
+// control sends an operator request to the member's group and fails the test when it is not applied.
+func (tc *testCluster) control(id string, action status.Action) status.ControlResult {
+	tc.t.Helper()
+	res, err := tc.deps[id].Registry.Control(context.Background(), testGroup, action)
+	require.NoError(tc.t, err)
+	return res
+}
+
+func (tc *testCluster) isolate(id string) {
+	var addrs []string
+	for _, other := range tc.ids {
+		addrs = append(addrs, tc.addrs[other])
+	}
+	tc.net.Isolate(tc.addrs[id], addrs)
+}
+
 // A promoted standby member takes over with a higher epoch, and the previous active member steps down.
 func TestGroupTakeover(t *testing.T) {
 	ids := []string{"a", "b"}
@@ -307,12 +324,112 @@ func TestGroupTakeover(t *testing.T) {
 	next := tc.others(old)[0]
 	before, _ := tc.local(old)
 
-	require.True(t, tc.deps[next].Registry.Promote(testGroup))
+	res := tc.control(next, status.ActionTakeover)
+	assert.Equal(t, status.ControlResult{
+		Role:   status.RoleActive,
+		Epoch:  before.Epoch + 1,
+		Result: "active",
+	}, res, "the reply follows the takeover")
 	tc.wait(testSlack, "the promoted member is the only active one", func() bool {
 		return slices.Equal(tc.activeMembers(ids...), []string{next})
 	})
-	after, _ := tc.local(next)
-	assert.Greater(t, after.Epoch, before.Epoch)
+	assert.Equal(t, "already active", tc.control(next, status.ActionTakeover).Result)
+}
+
+// Holding the active member hands the group over after the hold-down; resuming it leaves it standby, and the member
+// that took over stays active.
+func TestGroupStandbyHandsOver(t *testing.T) {
+	ids := []string{"a", "b"}
+	tc := newTestCluster(t, ids...)
+	tc.startAll()
+	old := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
+	next := tc.others(old)[0]
+	before, _ := tc.local(old)
+
+	assert.Equal(t, status.ControlResult{
+		Role:   status.RoleForcedStandby,
+		Epoch:  before.Epoch,
+		Result: "forced standby",
+	}, tc.control(old, status.ActionStandby))
+	assert.Equal(t, "already in forced standby", tc.control(old, status.ActionStandby).Result)
+	held := time.Now()
+	tc.wait(testHoldDown+2*testSlack, "the other member takes over", func() bool {
+		return slices.Equal(tc.activeMembers(ids...), []string{next})
+	})
+	t.Logf("took over after %v (hold-down %v)", time.Since(held), testHoldDown)
+	tc.wait(testSlack, "each member sees the other's role", func() bool {
+		return tc.roleSeenBy(next, old) == status.RoleForcedStandby && tc.roleSeenBy(old, next) == status.RoleActive
+	})
+
+	assert.Equal(t, "resumed: standby", tc.control(old, status.ActionResume).Result)
+	assert.Equal(t, "not in forced standby", tc.control(old, status.ActionResume).Result)
+	assert.Equal(t, []string{next}, tc.watch(testHoldDown+testSlack, ids...), "the resumed member takes nothing back")
+	m, _ := tc.local(old)
+	assert.Equal(t, status.RoleStandby, m.Role)
+}
+
+// A held standby member is never elected: when the active member fails, the other standby member takes over.
+func TestGroupHeldStandbyIsNotElected(t *testing.T) {
+	ids := []string{"a", "b", "c"}
+	tc := newTestCluster(t, ids...)
+	tc.startAll()
+	old := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
+	rest := tc.others(old)
+	held, other := rest[0], rest[1]
+	tc.control(held, status.ActionStandby)
+
+	tc.isolate(old)
+	cut := time.Now()
+	tc.wait(testFailureTimeout+testHoldDown+2*testSlack, "the other standby member takes over", func() bool {
+		return slices.Equal(tc.activeMembers(held, other), []string{other})
+	})
+	t.Logf("took over after %v (bound %v)", time.Since(cut), testFailureTimeout+testHoldDown)
+	m, _ := tc.local(held)
+	assert.Equal(t, status.RoleForcedStandby, m.Role)
+}
+
+// In a partition both sides elect an active member. Holding the member of the side that should stop leaves one
+// active member, before and after the heal; once resumed, it stands by.
+func TestGroupPartitionHoldOneSide(t *testing.T) {
+	ids := []string{"a", "b", "c"}
+	tc := newTestCluster(t, ids...)
+	tc.startAll()
+	old := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
+	rest := tc.others(old)
+
+	tc.isolate(old)
+	replacement := tc.waitOneActive(testFailureTimeout+testHoldDown+testSlack, rest...)
+	assert.Equal(t, []string{old, replacement}, sorted(tc.activeMembers(ids...)), "each side has an active member")
+
+	tc.control(old, status.ActionStandby)
+	assert.Equal(t, []string{replacement}, tc.activeMembers(ids...))
+	tc.net.Heal()
+	assert.Equal(t, []string{replacement}, tc.watch(testFailureTimeout+testSlack, ids...), "one active member")
+	m, _ := tc.local(old)
+	assert.Equal(t, status.RoleForcedStandby, m.Role, "the hold outlasts the heal")
+
+	tc.wait(testSlack, "the held member sees the active member", func() bool {
+		return tc.roleSeenBy(old, replacement) == status.RoleActive
+	})
+	assert.Equal(t, "resumed: standby", tc.control(old, status.ActionResume).Result)
+	assert.Equal(t, []string{replacement}, tc.watch(testHoldDown+testSlack, ids...))
+}
+
+// roleSeenBy returns the role of target as observer's group shows it.
+func (tc *testCluster) roleSeenBy(observer, target string) status.Role {
+	for _, g := range tc.deps[observer].Registry.Groups() {
+		for _, m := range g.Members {
+			if m.ID == target {
+				return m.Role
+			}
+		}
+	}
+	return ""
+}
+
+func sorted(s []string) []string {
+	slices.Sort(s)
+	return s
 }
 
 // A runtime that resumes a pending member within the carry-over lifetime keeps the time it became pending; one that
@@ -380,7 +497,8 @@ func TestGroupStoppingRefusesTakeover(t *testing.T) {
 	}
 	r, err := startGroup(t, c)
 	require.NoError(t, err)
-	require.True(t, tc.deps["a"].Registry.Promote(testGroup), "a running group accepts a takeover")
+	_, err = tc.deps["a"].Registry.Control(context.Background(), testGroup, status.ActionTakeover)
+	require.NoError(t, err, "a running group accepts a takeover")
 
 	r.cancel()
 	select {
@@ -388,7 +506,8 @@ func TestGroupStoppingRefusesTakeover(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the listener was not shut down")
 	}
-	assert.False(t, tc.deps["a"].Registry.Promote(testGroup), "a stopping group refuses a takeover")
+	_, err = tc.deps["a"].Registry.Control(context.Background(), testGroup, status.ActionTakeover)
+	assert.ErrorIs(t, err, status.ErrNotRunning, "a stopping group refuses a takeover")
 	assert.Empty(t, tc.deps["a"].Registry.Groups(), "a stopping group is not listed")
 	close(release)
 	r.stop(t)

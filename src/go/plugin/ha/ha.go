@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package ha composes the high availability plugin: the per-group module, the
-// process-level status and takeover Functions, and the collection ownership service,
+// process-level status and operator Functions, and the collection ownership service,
 // over the process registries that New creates.
 package ha
 
@@ -14,10 +14,10 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/composition"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/collector/group"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/controlfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/statusfunc"
-	"github.com/netdata/netdata/go/plugins/plugin/ha/takeoverfunc"
 )
 
 // Dependencies are the process inputs of the plugin.
@@ -76,9 +76,9 @@ func New(deps Dependencies) Components {
 				NewHandler: func() funcapi.MethodHandler { return statusfunc.New(registry) },
 			},
 			{
-				ID:         "ha-takeover",
-				Functions:  takeoverfunc.Declarations,
-				NewHandler: func() funcapi.MethodHandler { return takeoverfunc.New(registry) },
+				ID:         "ha-control",
+				Functions:  controlfunc.Declarations,
+				NewHandler: func() funcapi.MethodHandler { return controlfunc.New(registry) },
 			},
 		},
 		Services: []composition.ProcessService{ownership},
