@@ -6322,6 +6322,55 @@ fn grouped_rate_checks_the_inner_labels_before_delayed_cleanup() {
 }
 
 #[test]
+fn matcher_selected_rate_groups_apply_identity_at_the_child_and_root() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut provider = binary_provider(4, 1, &[b"a_total", b"b_total"]);
+    for member in &mut provider.series {
+        member.labels.retain(|(name, _)| name != b"instance");
+    }
+    provider.series[1].source.sample = doubled_counter;
+    provider.filter_selectors = true;
+    let request = range(3_000, 4_000, 1_000);
+    for delayed in [false, true] {
+        for key in ["job", "__name__"] {
+            let query = engine
+                .compile(
+                    format!(r#"sum by ({key})(rate({{job="worker"}}[3s]))"#).as_bytes(),
+                    EngineOptions {
+                        delayed_name_removal: delayed,
+                        ..Default::default()
+                    },
+                    &control,
+                )
+                .unwrap();
+            if !delayed || key == "__name__" {
+                // Immediate rate drops both names. Delayed grouping by name drops them at cleanup.
+                assert_overlapping_window_rows(&query, &provider, request);
+                continue;
+            }
+            let (answer, cost, account) = collect_with_account(&query, &provider, request);
+            let [row] = &*answer.series else {
+                panic!("expected both rates in one job")
+            };
+            assert!(
+                matches!(&row.labels.0[..], [l] if &*l.name == b"job" && &*l.value == b"worker")
+            );
+            // Slopes 1 and 2, three input points per member per tick.
+            assert_eq!(
+                floats(row),
+                [(3000, 3f64.to_bits()), (4000, 3f64.to_bits())]
+            );
+            assert_eq!(cost.statistics.samples.total_queryable_samples, 12);
+            assert!(answer.annotations.is_empty());
+            drop((answer, query));
+            account.snapshot().assert_memory_released();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn grouped_rate_cleans_distinct_groups_only_after_aggregation() {
     let engine = Engine::default();
     let control = Control::default();

@@ -3,7 +3,6 @@
 use super::*;
 use crate::{
     annotations::AnnotationKind,
-    frontend::ast::MatchType,
     pointwise::PointwiseFunction,
     query_scopes::Grid,
     range_numeric::NumericRangeFunction,
@@ -1052,10 +1051,6 @@ impl Plan {
             if (!typed_maps && !ordinary_maps)
                 || offset_ns % 1_000_000 != 0
                 || (!fixed && s.modifiers.start_or_end.is_some())
-                || (aggregate.is_some()
-                    && !s.matchers.iter().flatten().any(|m| {
-                        m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
-                    }))
             {
                 return Err(unsupported().into());
             }
