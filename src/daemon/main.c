@@ -275,6 +275,7 @@ int perflib_storage_unittest(void);
 int perflib_processor_unittest(void);
 int perflib_msmq_unittest(void);
 int perflib_object_scope_unittest(void);
+int perflib_rrd_unittest(void);
 #endif
 int query_plan_unittest(void);
 int api_v1_allmetrics_json_unittest(void);
@@ -582,6 +583,9 @@ int netdata_main(int argc, char **argv) {
 
                             // No call to load the config file on this code-path
                             if (unittest_prepare_rrd(&user)) return 1;
+#ifdef OS_WINDOWS
+                            if (perflib_rrd_unittest()) return 1;
+#endif
                             if (run_all_mockup_tests()) return 1;
                             if (unit_test_storage()) return 1;
 #ifdef ENABLE_DBENGINE
@@ -839,6 +843,8 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return netdata_registry_unittest();
                         }
+                        else if(strcmp(optarg, "perflibrrdtest") == 0)
+                            return unittest_run_with_rrd(perflib_rrd_unittest);
 #endif
                         else if(strcmp(optarg, "utf8sanitizertest") == 0) {
                             unittest_running = true;

@@ -71,7 +71,8 @@ struct perflib_chart_dim {
 struct perflib_chart;
 struct perflib_instance;
 
-// Fills values[] (one per dimension, in order) after the keyed dimensions were read; false skips the chart.
+// Fills values[] (one per dimension, in order) after the keyed dimensions were read; false skips the chart. Runs
+// only when every keyed counter of the chart was read: a hook sets all its dimensions or none.
 typedef bool (*perflib_chart_value_cb)(
     struct perflib_chart *chart,
     PERF_DATA_BLOCK *pDataBlock,
@@ -130,9 +131,13 @@ struct perflib_chart {
     .dims = (struct perflib_chart_dim[]){__VA_ARGS__},                                                                 \
     .dim_count = sizeof((struct perflib_chart_dim[]){__VA_ARGS__}) / sizeof(struct perflib_chart_dim)
 
-// Updates the charts in order. A chart is updated only when all its keyed counters were read (all are probed, so
-// each recovers on its own) and its value hook, if any, succeeded; otherwise nothing is published for it this
-// collection. Charts and dimensions are created on their first update.
+// Updates the charts in order. Every keyed counter is read (so each recovers on its own). Without a value hook, the
+// dimensions whose counter was read are set and the rest stay unset, so rrdset_done() stores a gap for them only;
+// the chart is skipped when none was read. An incremental dimension whose counter is back after a failed read restarts
+// its rate: its first value back is a new baseline, so the delta it missed is not charted as one point. With a value hook, the chart is updated only when all its keyed counters
+// were read and the hook succeeded; otherwise nothing is published for it this collection. Charts and all their
+// dimensions are created on their first update, which waits until every typed dimension's counter was read (its
+// counter type picks the algorithm).
 void perflib_charts_collect(
     struct perflib_chart *charts,
     size_t count,
@@ -206,10 +211,12 @@ void perflib_instance_charts_collect(
 // One row of one instance, for files that build their own chart ids or need work before the sample completes
 // (id is used only when the chart is created):
 // reads the row's keyed counters, runs its value hook, creates the chart (with id and the set's label) on first use
-// and writes the dimensions. Returns the chart with the sample NOT completed: the caller adds what it needs (more
-// labels when *created, chart variables, baseline adjustments) and calls rrdset_done(). NULL: nothing written this
-// collection: a read or the value hook failed, or the call is invalid (chart_index out of range, no pi and no set
-// read, more than PERFLIB_CHART_MAX_DIMS dimensions, state bound to another set).
+// and writes the dimensions, by the rule of perflib_charts_collect() (some dimensions MAY be left unset). Returns the
+// chart with the sample NOT completed: the caller adds what it needs (more labels when *created, chart variables,
+// baseline adjustments) and calls rrdset_done(). NULL: nothing written this collection: no keyed counter was read,
+// the row's value hook could not run or failed, the chart is not created yet because a typed counter was not read,
+// or the call is invalid (chart_index out of range, no pi and no set read, more than PERFLIB_CHART_MAX_DIMS
+// dimensions, state bound to another set).
 RRDSET *perflib_instance_chart_update(
     const struct perflib_instance_chart_set *set,
     struct perflib_instance_charts *state,
