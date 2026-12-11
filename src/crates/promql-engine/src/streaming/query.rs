@@ -401,6 +401,37 @@ impl FoldRun<'_> {
 }
 
 impl Plan {
+    fn computed_clock(
+        selector: NodeId,
+        root: NodeId,
+        grid: Grid,
+        account: &QueryAccounting,
+    ) -> Self {
+        Self {
+            selector,
+            argument: root,
+            root: SeriesRoot::Values,
+            fold: root,
+            operator: Operator::Raw,
+            statistics_only: false,
+            projection: LabelProjection::All,
+            maps: AccountedVec::new(account, MemoryKind::Workspace),
+            parameter_nodes: [None; 2],
+            aggregate: None,
+            fixed: None,
+            subquery: None,
+            map_grid: grid,
+            schedule: WindowSchedule {
+                step_ms: grid.interval_ms,
+                width: 0,
+                range_ns: 0,
+                max_windows: 0,
+            },
+            first: grid.start_ms,
+            last: grid.end_ms,
+        }
+    }
+
     fn graph_window_maps(&self) -> bool {
         self.maps.iter().any(|map| {
             matches!(map, Map::Labels(_))
@@ -525,6 +556,7 @@ impl Plan {
                 arena[node].expression,
                 Expr::Aggregate { .. } | Expr::Selector(_)
             ) && !vector_vector_binary(query, node)
+                && !number_leaf(query, node)
             {
                 let ast = node;
                 let Some((operator, child)) =
@@ -560,11 +592,49 @@ impl Plan {
             None
         };
         if let Some(node) = graph_leaf {
-            if vector_vector_binary(query, node) {
-                if outer.is_some() && series_root.absence().is_some() {
-                    // This absence belongs above the computed window.
+            if outer.is_some()
+                && series_root.absence().is_some()
+                && (number_leaf(query, node) || vector_vector_binary(query, node))
+            {
+                // This absence belongs above the computed window.
+                return Err(unsupported().into());
+            }
+            if number_leaf(query, node) {
+                let number = streaming_scalar::OperandPlan::prepare(
+                    query, prepared, node, control, account,
+                )?
+                .ok_or_else(unsupported)?;
+                let mut plan = Self::computed_clock(node, root, map_grid, account);
+                let span = map_grid
+                    .end_ms
+                    .checked_sub(map_grid.start_ms)
+                    .ok_or_else(unsupported)?;
+                if span < 0 {
                     return Err(unsupported().into());
                 }
+                plan.last -= span % map_grid.interval_ms;
+                plan.aggregate = aggregate;
+                plan.root = series_root;
+                let mut graph = graph::Graph::raw(
+                    plan,
+                    graph_maps,
+                    map_grid,
+                    query.options.delayed_name_removal,
+                    query,
+                    prepared,
+                    control,
+                    root_ast,
+                    account,
+                    graph::GraphInput::Number(number),
+                )?;
+                if let Some(outer) = outer {
+                    graph = graph::Graph::subquery_graph(
+                        graph, outer, query, prepared, control, root_ast, account,
+                    )?;
+                }
+                return Ok(PreparedQuery::Graph(graph));
+            }
+            if vector_vector_binary(query, node) {
                 let Expr::Binary {
                     left,
                     right,
@@ -697,8 +767,7 @@ impl Plan {
                 control,
                 root_ast,
                 account,
-                None,
-                None,
+                graph::GraphInput::Storage,
             )?));
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
@@ -1058,8 +1127,7 @@ impl Plan {
                 control,
                 root_ast,
                 account,
-                None,
-                None,
+                graph::GraphInput::Storage,
             )?));
         }
         if let Operator::Single(stored) = plan.operator {
@@ -1092,8 +1160,7 @@ impl Plan {
                 control,
                 root_ast,
                 account,
-                None,
-                None,
+                graph::GraphInput::Storage,
             )?;
             graph.request_output(output);
             return Ok(PreparedQuery::Graph(graph));
@@ -1120,8 +1187,7 @@ impl Plan {
                 control,
                 root_ast,
                 account,
-                None,
-                None,
+                graph::GraphInput::Storage,
             )?;
             if moving_rate.is_some() {
                 graph.request_output(grid);
@@ -1342,6 +1408,30 @@ fn graph_aggregate(expression: &Expr) -> bool {
     }
 }
 
+// scalar(vector) has a vector child in the graph. A nullary date function supplies one
+// unlabeled value on the request clock, just like vector(time()).
+fn number_leaf(query: &CompiledQuery, node: NodeId) -> bool {
+    let node = &query.expression.arena[node];
+    match &node.expression {
+        Expr::Call {
+            function: Some(function),
+            arguments,
+        } if arguments.is_empty()
+            && matches!(
+                crate::float_functions::FloatFunction::parse(function.name),
+                Some(crate::float_functions::FloatFunction::Calendar(_))
+            ) =>
+        {
+            true
+        }
+        Expr::Call {
+            function: Some(function),
+            ..
+        } if function.name == "scalar" => false,
+        _ => node.value_type == ValueType::Scalar,
+    }
+}
+
 fn raw_leaf_node(
     query: &CompiledQuery,
     mut node: NodeId,
@@ -1352,7 +1442,7 @@ fn raw_leaf_node(
     let arena = &query.expression.arena;
     loop {
         node = arena.unparenthesized(node, control, account)?;
-        if vector_vector_binary(query, node) {
+        if vector_vector_binary(query, node) || number_leaf(query, node) {
             return Ok(Some(node));
         }
         match &arena[node].expression {
@@ -1385,7 +1475,7 @@ fn raw_graph_candidate(
     let mut node = input;
     loop {
         node = arena.unparenthesized(node, control, account)?;
-        if vector_vector_binary(query, node) {
+        if vector_vector_binary(query, node) || number_leaf(query, node) {
             return Ok(true);
         }
         match &arena[node].expression {

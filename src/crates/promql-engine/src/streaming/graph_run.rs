@@ -169,17 +169,17 @@ where
             selection_labels,
         } = graph;
         let has_binary = binary.is_some();
-        let has_subquery = subquery.is_some();
+        let has_storage = nodes[0].operation.storage_input().is_some();
         let ChainResources { progress, notes } =
             resources.next().expect("one resource owner per graph");
         let ChainTables {
             descriptor_nodes,
             membership_nodes,
         } = tables.next().expect("one table owner per graph");
-        let roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>] = if has_binary || has_subquery {
-            &[]
-        } else {
+        let roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>] = if has_storage {
             &**rosters.next().expect("one roster view per direct graph")
+        } else {
+            &[]
         };
         scope
             .prepared
@@ -233,7 +233,7 @@ where
                         | Operation::Map(MapOperator::HistogramCall(_))
                 )
             });
-            if !has_binary && !has_subquery && !nested && roster.is_empty() && !produces_on_empty {
+            if has_storage && !nested && roster.is_empty() && !produces_on_empty {
                 skip = true;
             } else {
                 let mut members = None;
@@ -595,7 +595,8 @@ where
                     effects.push(effect);
                 }
                 for node in nodes.iter() {
-                    if let Operation::Map(MapOperator::Value(map)) = &node.operation
+                    if has_storage
+                        && let Operation::Map(MapOperator::Value(map)) = &node.operation
                         && !selection_labels.as_ref().is_some_and(|labels| {
                             labels.selector_clock.is_none() && labels.depth(node.ast).is_some()
                         })
@@ -612,6 +613,11 @@ where
                 for index in 0..nodes.len() {
                     let initial = match &states[index] {
                         RuntimeState::ComputedAggregate(_) => 0,
+                        RuntimeState::Conversion(_)
+                            if matches!(nodes[index].operation, Operation::ToVector) =>
+                        {
+                            0
+                        }
                         _ => nodes[index]
                             .children
                             .first()
@@ -619,7 +625,7 @@ where
                     };
                     bound.push(initial);
                 }
-                if !has_binary && !has_subquery {
+                if has_storage {
                     for (index, state) in states.iter_mut().enumerate() {
                         match state {
                             RuntimeState::Selector(state) => {

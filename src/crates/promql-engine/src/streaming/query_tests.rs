@@ -6327,6 +6327,67 @@ fn grouped_rate_cleans_distinct_groups_only_after_aggregation() {
 }
 
 #[test]
+fn binary_source_free_vectors_keep_presence_and_the_request_clock() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for (rhs, times) in [
+        ("vector(1)", &[1, 2, 3][..]),
+        ("(vector(-1) == 1)", &[][..]),
+        ("vector(0 / 0)", &[1, 2, 3][..]),
+        ("(vector(time()) > 1)", &[2, 3][..]),
+    ] {
+        let query = engine
+            .compile(
+                format!("a and on() {rhs}").as_bytes(),
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
+        let provider = binary_provider(3, 1, &[b"a"]);
+        let (answer, cost, account) =
+            collect_with_account(&query, &provider, range(1_000, 3_000, 1_000));
+        // AND keeps the left point whenever the right vector has a member, including NaN.
+        assert_eq!(answer.series.len(), usize::from(!times.is_empty()), "{rhs}");
+        if let Some(series) = answer.series.first() {
+            let expected: Vec<_> = times
+                .iter()
+                .map(|&s| (s * 1_000, (s as f64).to_bits()))
+                .collect();
+            assert_eq!(floats(series), expected, "{rhs}");
+        }
+        assert_eq!(cost.statistics.samples.total_queryable_samples, 3);
+        assert_eq!(cost.statistics.samples.samples_read, 3);
+        assert_eq!(provider.counts.selections_opened.load(Ordering::Relaxed), 1);
+        drop((answer, query));
+        account.snapshot().assert_memory_released();
+    }
+
+    for (timestamp, expected) in [(1_456_790_399, 2.29_f64), (1_456_790_400, 3.01_f64)] {
+        // The two UTC seconds straddle midnight on February 29 and March 1, 2016.
+        let expression =
+            format!("month(vector({timestamp})) + day_of_month(vector({timestamp})) / 100");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(0, 1, 0);
+        let (answer, cost, account) =
+            collect_with_account(&query, &provider, range(0, 2_000, 1_000));
+        assert_eq!(answer.series.len(), 1);
+        assert!(answer.series[0].labels.0.is_empty());
+        assert_eq!(
+            floats(&answer.series[0]),
+            [0, 1_000, 2_000].map(|t| (t, expected.to_bits()))
+        );
+        assert_eq!(cost.statistics.samples.total_queryable_samples, 0);
+        assert_eq!(cost.statistics.samples.samples_read, 0);
+        assert_eq!(provider.counts.selections_opened.load(Ordering::Relaxed), 0);
+        drop((answer, query));
+        account.snapshot().assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn absence_consumes_the_binary_result_at_each_tick() {
     let control = Control::default();
     let engine = Engine::default();

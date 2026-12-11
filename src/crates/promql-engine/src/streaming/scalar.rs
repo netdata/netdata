@@ -450,23 +450,34 @@ pub(super) fn operand(
     {
         return Ok(None);
     }
-    let Some(ScalarPlan(Program::Numeric(plan))) =
-        ScalarPlan::prepare_node(query, prepared, node, false, control, account)?
-    else {
-        return Ok(None);
-    };
-    if !plan
-        .instructions
-        .iter()
-        .copied()
-        .all(Instruction::operand_safe)
-    {
-        return Ok(None);
-    }
-    Ok(Some(OperandPlan(plan)))
+    Ok(
+        OperandPlan::prepare(query, prepared, node, control, account)?.filter(|operand| {
+            operand
+                .0
+                .instructions
+                .iter()
+                .copied()
+                .all(Instruction::operand_safe)
+        }),
+    )
 }
 
 impl OperandPlan {
+    pub(super) fn prepare(
+        query: &CompiledQuery,
+        prepared: &Prepared<'_>,
+        node: NodeId,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<Self>, ExecutionError> {
+        Ok(
+            match ScalarPlan::prepare_node(query, prepared, node, false, control, account)? {
+                Some(ScalarPlan(Program::Numeric(plan))) => Some(Self(plan)),
+                _ => None,
+            },
+        )
+    }
+
     pub(super) fn evaluate(
         &mut self,
         time_ms: i64,

@@ -511,6 +511,24 @@ enum Operation {
     ToVector,
 }
 
+impl Operation {
+    fn storage_input(&self) -> Option<&Plan> {
+        match self {
+            Self::Selector(spec) => Some(&spec.plan),
+            Self::Window(spec) if !spec.computed => Some(&spec.plan),
+            Self::Stored(spec) => Some(&spec.plan),
+            _ => None,
+        }
+    }
+}
+
+pub(super) enum GraphInput<'q> {
+    Storage,
+    Number(streaming_scalar::OperandPlan),
+    Binary(BinarySpec<'q>),
+    Subquery(SubquerySpec<'q>),
+}
+
 pub(in crate::execution) struct Graph<'q> {
     nodes: AccountedVec<Node<'q>>,
     root: usize,
@@ -1157,7 +1175,7 @@ struct ConversionState {
 impl ConversionState {
     fn new(account: &QueryAccounting) -> Self {
         Self {
-            output: Some(TickVector::with_capacity(0, 1, account)),
+            output: None,
             _sample: crate::statistics::OwnedSamples::new(account, 1),
         }
     }
@@ -1176,14 +1194,19 @@ impl ConversionState {
         }
     }
 
-    fn to_vector(&mut self, value: f64, time: i64) -> &mut TickVector {
-        let output = self.output.as_mut().expect("conversion vector");
-        output.samples.clear();
-        output
-            .samples
-            .push(TickSample::synthetic_float(0, value, time));
+    fn to_vector(&mut self, value: f64, time: i64, fixed: bool, account: &QueryAccounting) {
+        // An invariant parent map can filter or rewrite this row in place on its first tick.
+        let repeat = fixed && self.output.is_some();
+        let output = self
+            .output
+            .get_or_insert_with(|| TickVector::with_capacity(time, 1, account));
+        if !repeat {
+            output.samples.clear();
+            output
+                .samples
+                .push(TickSample::synthetic_float(0, value, time));
+        }
         output.set_computed_time(time);
-        output
     }
 }
 
@@ -1832,8 +1855,7 @@ impl<'q> Graph<'q> {
                     control,
                     query.expression.root,
                     account,
-                    None,
-                    None,
+                    GraphInput::Storage,
                 )?;
                 graph.root_plan.first = grid.start_ms;
                 graph.root_plan.last = request_last;
@@ -1883,9 +1905,14 @@ impl<'q> Graph<'q> {
         control: &Control,
         root_ast: NodeId,
         account: &'q QueryAccounting,
-        binary_leaf: Option<BinarySpec<'q>>,
-        subquery_leaf: Option<SubquerySpec<'q>>,
+        input: GraphInput<'q>,
     ) -> Result<Self, ExecutionError> {
+        let (number_leaf, binary_leaf, subquery_leaf) = match input {
+            GraphInput::Number(number) => (Some(number), None, None),
+            GraphInput::Binary(binary) => (None, Some(binary), None),
+            GraphInput::Subquery(subquery) => (None, None, Some(subquery)),
+            GraphInput::Storage => (None, None, None),
+        };
         let window_maps = plan.aggregate.is_none()
             && matches!(
                 plan.operator,
@@ -1996,6 +2023,7 @@ impl<'q> Graph<'q> {
                     query.expression.arena[child].expression,
                     Expr::Aggregate { .. } | Expr::Selector(_)
                 ) && !vector_vector_binary(query, child)
+                    && !(number_leaf.is_some() && child == plan.selector)
                 {
                     let ast = child;
                     let Some((operator, next)) =
@@ -2018,6 +2046,7 @@ impl<'q> Graph<'q> {
             );
             aggregates.push((root, rule, inner_maps));
             aggregate = match &query.expression.arena[child].expression {
+                _ if number_leaf.is_some() && child == plan.selector => None,
                 Expr::Aggregate { .. } => Some(child),
                 Expr::Selector(_) => {
                     plan.selector = child;
@@ -2045,7 +2074,11 @@ impl<'q> Graph<'q> {
         let selector = subquery_leaf.as_ref().map_or(selector, |_| plan.argument);
         let outer_window = subquery_leaf.as_ref().is_some_and(|spec| !spec.bare);
         let outer_plan = outer_window.then(|| plan.clone());
-        let leaf = if binary_leaf.is_some() {
+        let number_vector = number_leaf.is_some()
+            && query.expression.arena[selector].value_type == ValueType::Vector;
+        let leaf = if let Some(number) = number_leaf {
+            Operation::Scalar(number)
+        } else if binary_leaf.is_some() {
             Operation::Binary
         } else if subquery_leaf.is_some() {
             Operation::Subquery
@@ -2122,6 +2155,20 @@ impl<'q> Graph<'q> {
             });
         }
         let mut parent = usize::from(outer_window);
+        if number_vector {
+            parent = Self::append_map(
+                selector,
+                MapOperator::ToVector,
+                parent,
+                &mut nodes,
+                fixed,
+                false,
+                query,
+                prepared,
+                control,
+                account,
+            )?;
+        }
         for (aggregate, rule, inner_maps) in aggregates.into_iter().rev() {
             for (ast, map) in inner_maps.into_iter().rev() {
                 parent = Self::append_map(
@@ -2261,29 +2308,7 @@ impl<'q> Graph<'q> {
         root_ast: NodeId,
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
-        let parent = Plan {
-            selector: child.root_plan.selector,
-            argument: root_ast,
-            root: SeriesRoot::Values,
-            fold: root_ast,
-            operator: Operator::Raw,
-            statistics_only: false,
-            projection: LabelProjection::All,
-            maps: AccountedVec::new(account, MemoryKind::Workspace),
-            parameter_nodes: [None; 2],
-            aggregate: None,
-            fixed: None,
-            subquery: None,
-            map_grid: inner,
-            schedule: WindowSchedule {
-                step_ms: inner.interval_ms,
-                width: 0,
-                range_ns: 0,
-                max_windows: 0,
-            },
-            first: inner.start_ms,
-            last: inner.end_ms,
-        };
+        let parent = Plan::computed_clock(child.root_plan.selector, root_ast, inner, account);
         Self::raw(
             parent,
             AccountedVec::new(account, MemoryKind::Workspace),
@@ -2294,8 +2319,7 @@ impl<'q> Graph<'q> {
             control,
             root_ast,
             account,
-            None,
-            Some(SubquerySpec {
+            GraphInput::Subquery(SubquerySpec {
                 child,
                 inner,
                 ring_capacity: None,
@@ -2338,8 +2362,7 @@ impl<'q> Graph<'q> {
             control,
             root_ast,
             account,
-            None,
-            None,
+            GraphInput::Storage,
         )?;
         Self::subquery_graph(child, average, query, prepared, control, root_ast, account)
     }
@@ -2394,8 +2417,7 @@ impl<'q> Graph<'q> {
             control,
             root_ast,
             account,
-            None,
-            Some(SubquerySpec {
+            GraphInput::Subquery(SubquerySpec {
                 child,
                 inner,
                 ring_capacity: Some(average.ring_capacity),
@@ -2497,7 +2519,7 @@ impl<'q> Graph<'q> {
             control,
             root_ast,
             account,
-            Some(BinarySpec::new(
+            GraphInput::Binary(BinarySpec::new(
                 binary_ast,
                 left,
                 right,
@@ -2505,7 +2527,6 @@ impl<'q> Graph<'q> {
                 matching,
                 return_bool,
             )),
-            None,
         )
     }
 
@@ -2756,7 +2777,7 @@ impl<'q> Graph<'q> {
                 let Produced::Scalar(value) = input.expect("vector conversion input") else {
                     unreachable!("vector conversion requires scalar input")
                 };
-                state.to_vector(value, time);
+                state.to_vector(value, time, nodes[index].fixed, run.account);
                 Ok(Produced::Vector(index))
             }
             (Operation::Scalar(_), RuntimeState::Scalar(state)) => Ok(Produced::Scalar(
@@ -3352,11 +3373,8 @@ impl<'q> Graph<'q> {
                 selectors,
             );
         }
-        let plan = match &graph.nodes[0].operation {
-            Operation::Selector(spec) => &spec.plan,
-            Operation::Window(spec) => &spec.plan,
-            Operation::Stored(spec) => &spec.plan,
-            _ => unreachable!("graph vector leaf"),
+        let Some(plan) = graph.nodes[0].operation.storage_input() else {
+            return Ok(());
         };
         if let Some(labels) = &mut graph.selection_labels
             && labels.selector_clock.is_none()
