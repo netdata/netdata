@@ -6165,6 +6165,91 @@ fn zero_histogram(index: usize) -> Sample {
 }
 
 #[test]
+fn direct_label_merges_and_negation_join_disjoint_points_and_finish_the_child_on_overlap() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for delayed in [false, true] {
+        for (expr, sign) in [
+            (
+                r#"label_replace({job="worker"}, "__name__", "merged", "", "")"#,
+                1.0_f64,
+            ),
+            (r#"label_join({job="worker"}, "__name__", "", "job")"#, 1.0),
+            (r#"-{job="worker"}"#, -1.0),
+        ] {
+            let query = engine
+                .compile(
+                    expr.as_bytes(),
+                    EngineOptions {
+                        delayed_name_removal: delayed,
+                        lookback_ms: 500,
+                        ..Default::default()
+                    },
+                    &control,
+                )
+                .unwrap();
+            let members = |count| {
+                let mut provider = binary_provider(count, 1, &[b"a", b"b"]);
+                for member in &mut provider.series {
+                    member.labels[1] = (b"job".to_vec(), b"worker".to_vec());
+                    member.source.sample = doubled_counter;
+                }
+                provider
+            };
+            let mut disjoint = members(1);
+            disjoint.series[1].source.sample = |i| doubled_counter(i + 1);
+            let (answer, obs) = collect(&query, &disjoint, range(1000, 2000, 1000), true);
+            let [series] = &answer.series[..] else {
+                panic!("both inputs have the same output labels")
+            };
+            assert_eq!(
+                floats(series),
+                [
+                    (1000, (sign * 2.0).to_bits()),
+                    (2000, (sign * 4.0).to_bits())
+                ]
+            );
+            assert_eq!(obs.statistics.samples.total_queryable_samples, 2);
+            drop(answer);
+            for fault in [false, true] {
+                let mut overlap = members(3);
+                if fault {
+                    overlap.series[1].source.fail_position = Some(2);
+                }
+                let mut sink = Transaction::default();
+                let report = query.execute_streaming_reported(
+                    &overlap,
+                    range(1000, 3000, 1000),
+                    &control,
+                    &mut sink,
+                );
+                if fault {
+                    assert!(
+                        matches!(report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(ref error)))) if &error[..] == b"injected page failure"),
+                        "{expr}: {:?}",
+                        report.result
+                    );
+                } else {
+                    assert!(
+                        matches!(
+                            report.result,
+                            Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                                "vector cannot contain metrics with the same labelset"
+                            )))
+                        ),
+                        "{expr}: {:?}",
+                        report.result
+                    );
+                }
+                assert_eq!((sink.commits, sink.aborts), (0, 1));
+                overlap.assert_closed();
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn histogram_graph_root_projects_native_labels_and_joins_disjoint_ticks() {
     let control = Control::default();
     let engine = Engine::default();

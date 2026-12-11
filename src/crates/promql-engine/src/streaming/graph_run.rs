@@ -1092,7 +1092,20 @@ where
         } else {
             false
         };
-        let mut publication = (histogram_root
+        let merge_output = self
+            .selection
+            .and_then(|s| s.selector_clock.as_ref())
+            .is_some_and(|clock| clock.merge_output);
+        let invariant_merge = merge_output
+            && self.run.scope.prepared.flags().boundaries[self.nodes[self.root].ast.0]
+            && (!delayed
+                || matches!(
+                    self.nodes[self.root].operation,
+                    Operation::Map(MapOperator::Value(Map::Labels(_)))
+                ));
+        let mut invariant_mixed = false;
+        let mut publication = (merge_output
+            || histogram_root
             || computed_window
             || group_cleanup
             || (delayed
@@ -1160,7 +1173,7 @@ where
                 let publish = (|| {
                     let (control, account) = (self.run.control, self.run.account);
                     // Go cleans a one-step matrix before selecting its histogram lane for an instant vector.
-                    let mixed_instant = delayed
+                    let mixed_instant = (delayed || merge_output)
                         && publication.is_some()
                         && self.run.scope.prepared.header.value_type == ValueType::Vector
                         && vector
@@ -1176,6 +1189,7 @@ where
                             let (id, _) = self.publication_binding(index, sample)?;
                             cleanup_duplicate |=
                                 index.observe(id, time, sample.value.as_ref().kind_bit());
+                            invariant_mixed |= invariant_merge && index.keys[id].kinds == 3;
                         }
                     }
                     if let Some(collisions) = self.states[self.root].cleanup_collisions() {
@@ -1198,7 +1212,11 @@ where
                                 }
                                 false
                             } else {
-                                publication.observe(id, time, sample.value.as_ref().kind_bit())
+                                let overlap =
+                                    publication.observe(id, time, sample.value.as_ref().kind_bit());
+                                invariant_mixed |=
+                                    invariant_merge && publication.keys[id].kinds == 3;
+                                overlap
                             };
                             // An immediate matrix function checks all productive series after evaluation.
                             let duplicate = duplicate
@@ -1206,7 +1224,7 @@ where
                                     && !delayed
                                     && publication.keys[id].ordinal != sample.ordinal);
                             if duplicate {
-                                if delayed || computed_window {
+                                if delayed || computed_window || merge_output {
                                     cleanup_duplicate = true;
                                     continue;
                                 }
@@ -1318,9 +1336,14 @@ where
             self.states[owner].restore_output(vector);
             publish?;
         }
-        self.finish_evaluation(true)?;
+        // A failure inside the invariant expression precedes replication and its logical credits.
+        self.finish_operators()?;
+        self.finish_work(!(invariant_merge && cleanup_duplicate))?;
         if cleanup_duplicate {
             return Err(EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into());
+        }
+        if invariant_mixed {
+            return Err(EvaluationError::Invalid("unexpected number of samples").into());
         }
         Ok(())
     }

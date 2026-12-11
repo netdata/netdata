@@ -265,6 +265,7 @@ struct SelectorLabelClock {
     request_maps: usize,
     moving: bool,
     productive_collisions: bool,
+    merge_output: bool,
 }
 
 impl<'q> SelectionLabels<'q> {
@@ -281,7 +282,7 @@ impl<'q> SelectionLabels<'q> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        let Some(clock) = &mut self.selector_clock else {
+        let Some(clock) = &self.selector_clock else {
             return catalog.with_roster(selector, |roster| {
                 for member in roster {
                     match self.rewrite(0, &member.value, control, account) {
@@ -299,6 +300,79 @@ impl<'q> SelectionLabels<'q> {
                 Ok(())
             });
         };
+        // At a direct label call all inputs are unmarked. Unary minus marks every input.
+        // Equal rewritten labels therefore have a stable representative before the first point.
+        let root =
+            query
+                .expression
+                .arena
+                .unparenthesized(query.expression.root, control, account)?;
+        if self.nodes.first() == Some(&root)
+            && matches!(&self.maps[..], [Map::Labels(_) | Map::Negate])
+        {
+            if projected_keys_collide(catalog, selector, LabelProjection::All, control, account)? {
+                return Err(EvaluationError::Unsupported(
+                    "streaming selector output keys require a productive merger",
+                )
+                .into());
+            }
+            if matches!(&self.maps[..], [Map::Negate])
+                && !projected_keys_collide(
+                    catalog,
+                    selector,
+                    LabelProjection::DropReserved,
+                    control,
+                    account,
+                )?
+            {
+                return Ok(());
+            }
+            let merge =
+                catalog.with_roster(selector, |roster| -> Result<bool, ExecutionError> {
+                    let rewrite = |ordinal: usize| match self.rewrite(
+                        0,
+                        &roster[ordinal].value,
+                        control,
+                        account,
+                    ) {
+                        Err(ExecutionError::Evaluation(EvaluationError::Runtime(_))) => {
+                            Err(EvaluationError::Unsupported(
+                                "streaming label encoding requires a productive member",
+                            )
+                            .into())
+                        }
+                        result => result.map(|(row, _)| row),
+                    };
+                    let keys = CollisionState::new_with_growth(
+                        roster.len(),
+                        false,
+                        |ordinal| {
+                            Ok(crate::label_hash::full(
+                                &rewrite(ordinal)?,
+                                control,
+                                account,
+                            )?)
+                        },
+                        |left, right| {
+                            if !rewrite(left)?.same(&rewrite(right)?) {
+                                return Err(EvaluationError::Unsupported(
+                                    "streaming merge requires a stable representative labelset",
+                                )
+                                .into());
+                            }
+                            Ok(true)
+                        },
+                        control,
+                        account,
+                    )?;
+                    Ok(keys.has_collisions())
+                })?;
+            self.selector_clock
+                .as_mut()
+                .expect("direct selector")
+                .merge_output = merge;
+            return Ok(());
+        }
         if let Some(labels) = OrderedLabels::prepare(
             &self.maps,
             query,
@@ -343,7 +417,10 @@ impl<'q> SelectionLabels<'q> {
             )
             .into());
         }
-        clock.productive_collisions = keys.output || keys.input;
+        self.selector_clock
+            .as_mut()
+            .expect("direct selector")
+            .productive_collisions = keys.output || keys.input;
         Ok(())
     }
 
@@ -1890,6 +1967,7 @@ impl<'q> Graph<'q> {
                         request_maps,
                         moving: schedule.start_ms != schedule.end_ms,
                         productive_collisions: false,
+                        merge_output: false,
                     }),
                     root,
                 };
