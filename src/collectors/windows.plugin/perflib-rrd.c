@@ -1116,8 +1116,8 @@ static const struct perflib_chart perflib_rrd_ut_instance_charts[] = {
         .priority = 4,
         .chart_type = RRDSET_TYPE_LINE,
         PERFLIB_DIMS(
-            PERFLIB_DIM("inst a", "a", 1, 1, RRD_ALGORITHM_ABSOLUTE),
-            PERFLIB_DIM("inst b", "b", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+            PERFLIB_DIM("inst a", "a", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+            PERFLIB_DIM("inst b", "b", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
     },
 };
 
@@ -1170,6 +1170,33 @@ static void perflib_rrd_ut_collect(void)
         NULL,
         perflib_rrd_ut_read,
         1);
+}
+
+// One collection of the instance chart, a second after the previous one; completes the sample when written.
+static RRDSET *
+perflib_rrd_ut_instance_update(struct perflib_instance_charts *state, struct perflib_instance *inst, bool *created)
+{
+    sleep_usec(1100 * USEC_PER_MS);
+    perflib_rrd_ut_data += 100;
+    RRDSET *st =
+        perflib_instance_chart_update(&perflib_rrd_ut_instance_set, state, 0, "inst_x", NULL, inst, 1, created);
+    if (st)
+        rrdset_done(st);
+    return st;
+}
+
+static int perflib_rrd_ut_check_instance(
+    const char *step,
+    const struct perflib_instance_charts *state,
+    uint32_t a,
+    uint32_t b)
+{
+    char what[256];
+    snprintfz(what, sizeof(what), "%s: dims set %u and %u", step, a, b);
+    return perflib_rrd_ut_check(
+        state->rd && state->rd[0] && state->rd[1] && state->rd[0]->collector.counter == a &&
+            state->rd[1]->collector.counter == b,
+        what);
 }
 
 int perflib_rrd_unittest(void)
@@ -1227,21 +1254,27 @@ int perflib_rrd_unittest(void)
     struct perflib_instance_charts state = {0};
     struct perflib_instance inst = {0};
     bool created;
+    RRDSET *st;
 
+    // 1: b missing: the chart is created with both dimensions, only a is set
     perflib_rrd_ut_set_missing("inst b", NULL, NULL);
-    RRDSET *st = perflib_instance_chart_update(
-        &perflib_rrd_ut_instance_set, &state, 0, "inst_x", NULL, &inst, 1, &created);
+    st = perflib_rrd_ut_instance_update(&state, &inst, &created);
     errors += perflib_rrd_ut_check(st && created, "instance 1: chart created with one counter missing");
-    if (st) {
-        rrdset_done(st);
-        errors += perflib_rrd_ut_check(
-            state.rd[0] && state.rd[1] && state.rd[0]->collector.counter == 1 && state.rd[1]->collector.counter == 0,
-            "instance 1: only a set");
-    }
+    errors += perflib_rrd_ut_check_instance("instance 1", &state, 1, 0);
 
+    // 2: nothing read: NULL
     perflib_rrd_ut_set_missing("inst a", "inst b", NULL);
-    st = perflib_instance_chart_update(&perflib_rrd_ut_instance_set, &state, 0, "inst_x", NULL, &inst, 1, &created);
+    st = perflib_rrd_ut_instance_update(&state, &inst, &created);
     errors += perflib_rrd_ut_check(st == NULL, "instance 2: nothing read, NULL");
+
+    // 3: both back after a failed read: both restart their rate
+    perflib_rrd_ut_set_missing(NULL, NULL, NULL);
+    st = perflib_rrd_ut_instance_update(&state, &inst, &created);
+    errors += perflib_rrd_ut_check_instance("instance 3", &state, 1, 1);
+
+    // 4: both read again: no restart
+    st = perflib_rrd_ut_instance_update(&state, &inst, &created);
+    errors += perflib_rrd_ut_check_instance("instance 4", &state, 2, 2);
 
     perflib_instance_charts_release(&state);
     perflib_rrd_ut_set_missing(NULL, NULL, NULL);
