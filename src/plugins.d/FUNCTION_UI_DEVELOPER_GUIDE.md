@@ -784,6 +784,35 @@ without support ignore them.
 Consumers resolve the column keys these fields name through the same key transform they apply to the `columns` map
 (see [Error Responses](#error-responses) for the camelization note).
 
+### Tree Rows
+
+A table data response whose rows form a hierarchy, such as the nodes of a query plan, may ask for a tree. It is
+optional and presentation only; consumers without support show the plain list.
+
+- **Declaration**: one column's `tree_parent` names another column of the same response that holds each row's parent,
+  as the parent row's value of the response's `unique_key` column. The declaring column is the one drawn as a tree:
+
+  ```json
+  "columns": {
+    "Order":  {"index": 0, "name": "Position", "type": "integer", "unique_key": true, "visible": false},
+    "Node":   {"index": 1, "name": "Plan node", "type": "string", "tree_parent": "Parent"},
+    "Parent": {"index": 2, "name": "Parent node", "type": "integer", "visible": false}
+  },
+  "data": [[1, "Hash Join", null], [2, "Seq Scan on orders", 1], [3, "Hash", 1]]
+  ```
+
+- **Roots**: a row whose parent value is empty, or names no row (for example a row filtered out), is a top-level row.
+- **Order**: rows show depth first, each under its parent, in the rows' order.
+- **When it shows**: the dashboard draws the tree, with a guide line per level and collapsible subtrees, only while
+  the table is in its default sort (`default_sort_column`) or unsorted and not grouped; any other sort or a grouping
+  shows the plain list. It drops leading spaces of the tree column's values, so send them without indentation.
+- **Validation**: at most one column declares `tree_parent`, it names another column, and the response has a
+  `unique_key` column. Go structured responses set `funcapi.ColumnMeta.TreeParent` (or `Column.TreeParent`); the
+  framework answers a managed data response that breaks these rules with 500. A `RawResponse` envelope passes through
+  unchecked.
+- The column key in `tree_parent` resolves through the same key transform as the `columns` map, like the keys
+  `row_links` and `compare_with` name.
+
 ## Chart and Grouping Configuration
 
 ### Chart Definition

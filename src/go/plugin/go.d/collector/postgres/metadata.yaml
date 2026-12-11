@@ -1167,9 +1167,10 @@ modules:
         - id: query-plan
           name: Query Plan
           description: |
-            Shows how PostgreSQL runs a statement from [Top Queries](#top-queries), one row per plan node, indented under
+            Shows how PostgreSQL runs a statement from [Top Queries](#top-queries), one row per plan node, as a tree under
             the node it feeds: which scans, joins and sorts add the most estimated cost, whether it uses the index you
-            expect, and which plans its executions used and how often. The `plan` parameter picks the plan; `auto` shows
+            expect, and which plans its executions used and how often. Sorting by another column lists the nodes
+            without the tree. The `plan` parameter picks the plan; `auto` shows
             the recorded plan with the most time, or the estimated plan when the statement has none. Open it from a Top
             Queries row with the row's Query Plan action, or pick the statement here. An open view refreshes every five
             minutes.
@@ -1278,7 +1279,7 @@ modules:
               - name: Node
                 type: string
                 unit: ""
-                description: "The operation, index and scan target in a psql-style label, indented under the node it feeds. The first node of a subplan starts with the subplan's name, such as `CTE c` or `InitPlan 1`. A recorded plan shows each node's label as the server recorded it; its estimates and measurements are in the other columns."
+                description: "The operation, index and scan target in a psql-style label, shown in plan order as a tree under the node it feeds. The first node of a subplan starts with the subplan's name, such as `CTE c` or `InitPlan 1`. A recorded plan shows each node's label as the server recorded it, without its indentation; its estimates and measurements are in the other columns."
               - name: Cost %
                 type: float
                 unit: "%"

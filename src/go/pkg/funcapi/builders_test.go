@@ -89,6 +89,19 @@ func TestColumnSet_BuildColumns(t *testing.T) {
 	assert.Equal(t, "ms", durationCol["units"])
 }
 
+func TestColumnSet_BuildColumns_TreeParent(t *testing.T) {
+	cs := testColumnSet(
+		testColumn{ColumnMeta: ColumnMeta{Name: "id", Type: FieldTypeInteger, UniqueKey: true}},
+		testColumn{ColumnMeta: ColumnMeta{Name: "node", Type: FieldTypeString, TreeParent: "parent"}},
+		testColumn{ColumnMeta: ColumnMeta{Name: "parent", Type: FieldTypeInteger}},
+	)
+
+	result := cs.BuildColumns()
+
+	assert.Equal(t, "parent", result["node"].(map[string]any)["tree_parent"])
+	assert.NotContains(t, result["parent"].(map[string]any), "tree_parent")
+}
+
 func TestColumnSet_BuildColumns_ExplicitVisualization(t *testing.T) {
 	// When visualization is explicitly set, it should NOT be overridden
 	cs := testColumnSet(

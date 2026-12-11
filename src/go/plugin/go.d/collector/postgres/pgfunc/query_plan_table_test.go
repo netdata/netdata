@@ -30,7 +30,7 @@ var joinPlanRows = []explain.Row{
 		ID:           2,
 		Parent:       1,
 		Depth:        1,
-		Node:         "->  Sort",
+		Node:         "Sort",
 		NodeType:     "Sort",
 		Relationship: "Outer",
 		StartupCost:  969.83,
@@ -44,7 +44,7 @@ var joinPlanRows = []explain.Row{
 		ID:           3,
 		Parent:       2,
 		Depth:        2,
-		Node:         "      ->  HashAggregate",
+		Node:         "HashAggregate",
 		NodeType:     "Aggregate",
 		Relationship: "Outer",
 		StartupCost:  969.8,
@@ -58,7 +58,7 @@ var joinPlanRows = []explain.Row{
 		ID:           4,
 		Parent:       3,
 		Depth:        3,
-		Node:         "            ->  Hash Join",
+		Node:         "Hash Join",
 		NodeType:     "Hash Join",
 		Relationship: "Outer",
 		StartupCost:  267.38,
@@ -73,7 +73,7 @@ var joinPlanRows = []explain.Row{
 		ID:           5,
 		Parent:       4,
 		Depth:        4,
-		Node:         "                  ->  Bitmap Heap Scan on app.orders o",
+		Node:         "Bitmap Heap Scan on app.orders o",
 		NodeType:     "Bitmap Heap Scan",
 		Relationship: "Outer",
 		Relation:     "app.orders",
@@ -88,7 +88,7 @@ var joinPlanRows = []explain.Row{
 		ID:           6,
 		Parent:       5,
 		Depth:        5,
-		Node:         "                        ->  Bitmap Index Scan on orders_customer_idx",
+		Node:         "Bitmap Index Scan on orders_customer_idx",
 		NodeType:     "Bitmap Index Scan",
 		Relationship: "Outer",
 		Index:        "orders_customer_idx",
@@ -102,7 +102,7 @@ var joinPlanRows = []explain.Row{
 		ID:           7,
 		Parent:       4,
 		Depth:        4,
-		Node:         "                  ->  Hash",
+		Node:         "Hash",
 		NodeType:     "Hash",
 		Relationship: "Inner",
 		StartupCost:  31,
@@ -115,7 +115,7 @@ var joinPlanRows = []explain.Row{
 		ID:           8,
 		Parent:       7,
 		Depth:        5,
-		Node:         "                        ->  Seq Scan on app.customers c",
+		Node:         "Seq Scan on app.customers c",
 		NodeType:     "Seq Scan",
 		Relationship: "Outer",
 		Relation:     "app.customers",
@@ -203,7 +203,7 @@ func wireFloat(t *testing.T, cell json.RawMessage) float64 {
 }
 
 // A plan without estimates, such as one pg_stat_monitor recorded, has no cost or estimate columns. Cost % is a bar
-// on a fixed 0-100 scale.
+// on a fixed 0-100 scale. Node is drawn as a tree under the node in Parent.
 func TestPlanTableResponse_Columns(t *testing.T) {
 	estimateColumns := []string{"Cost %", "Self Cost", "Est. Total Cost", "Est. Rows", "Est. Startup Cost", "Est. Width"}
 	tests := map[string]struct {
@@ -220,7 +220,10 @@ func TestPlanTableResponse_Columns(t *testing.T) {
 			for _, col := range estimateColumns {
 				assert.Equal(t, tc.wantEstimates, columns[col] != nil, col)
 			}
-			assert.Contains(t, columns, "Node")
+			node, ok := columns["Node"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, planColParent, node["tree_parent"])
+			assert.NoError(t, funcapi.ValidateTreeParent(columns))
 			assert.Equal(t, planColOrder, resp.DefaultSortColumn)
 			if tc.wantEstimates {
 				share, ok := columns[planColCostPct].(map[string]any)

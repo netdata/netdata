@@ -89,7 +89,7 @@ func planRows(root *planNode) []Row {
 			ID:           len(rows) + 1,
 			Parent:       parent,
 			Depth:        depth,
-			Node:         nodeLine(depth, n.text("Subplan Name"), display),
+			Node:         nodeLine(n.text("Subplan Name"), display),
 			NodeType:     n.text("Node Type"),
 			identity:     identity,
 			Relationship: n.text("Subplan Name"),
@@ -117,13 +117,13 @@ func planRows(root *planNode) []Row {
 	return rows
 }
 
-// nodeLine indents a node label under its parent, as psql does, and starts it with the name of the subplan the node
-// heads, such as "CTE recent" or "InitPlan 1", which psql prints on a line of its own.
-func nodeLine(depth int, subplan, label string) string {
-	if subplan != "" {
-		label = subplan + ": " + label
+// nodeLine starts a node label with the name of the subplan the node heads, such as "CTE recent" or "InitPlan 1",
+// which psql prints on a line of its own. It has no indentation or child arrow: Parent and Depth place the node.
+func nodeLine(subplan, label string) string {
+	if subplan == "" {
+		return label
 	}
-	return strings.Repeat(" ", max(0, 6*(depth-1))) + arrowPrefix(depth) + label
+	return subplan + ": " + label
 }
 
 // AccessPaths names the tables and indexes the plan reads, in plan order and each once, such as "Index Scan using
@@ -139,13 +139,6 @@ func AccessPaths(rows []Row) []string {
 		}
 	}
 	return paths
-}
-
-func arrowPrefix(depth int) string {
-	if depth == 0 {
-		return ""
-	}
-	return childArrow
 }
 
 // nodeLabel names a node the way psql prints it, for example "Parallel Index Scan Backward using orders_pkey on

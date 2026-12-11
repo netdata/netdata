@@ -413,6 +413,9 @@ func (mg *methodGeneration) responseResult(
 		return functionJSONResult(status, payload)
 	}
 	if response.Columns != nil {
+		if err := funcapi.ValidateTreeParent(response.Columns); err != nil {
+			return functionErrorResult(500, "module returned an invalid tree parent: %v", err)
+		}
 		payload["columns"] = response.Columns
 	}
 	if response.Data != nil {

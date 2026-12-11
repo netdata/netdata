@@ -29,6 +29,7 @@ func TestColumnBuildColumn_AllFields(t *testing.T) {
 		Visible:               true,
 		Max:                   &maxVal,
 		PointerTo:             "details",
+		TreeParent:            "parent",
 		Dummy:                 true,
 		ValueOptions: ValueOptions{
 			Transform:     FieldTransformDuration,
@@ -56,6 +57,7 @@ func TestColumnBuildColumn_AllFields(t *testing.T) {
 	assert.Equal(t, "ms", result["units"])
 	assert.Equal(t, maxVal, result["max"])
 	assert.Equal(t, "details", result["pointer_to"])
+	assert.Equal(t, "parent", result["tree_parent"])
 	assert.Equal(t, true, result["dummy"])
 
 	valueOpts, ok := result["value_options"].(map[string]any)
@@ -82,10 +84,12 @@ func TestColumnBuildColumn_NoOptionalFields(t *testing.T) {
 	_, hasMax := result["max"]
 	_, hasPointer := result["pointer_to"]
 	_, hasDummy := result["dummy"]
+	_, hasTreeParent := result["tree_parent"]
 	assert.False(t, hasUnits, "units should be omitted when empty")
 	assert.False(t, hasMax, "max should be omitted when nil")
 	assert.False(t, hasPointer, "pointer_to should be omitted when empty")
 	assert.False(t, hasDummy, "dummy should be omitted when false")
+	assert.False(t, hasTreeParent, "tree_parent should be omitted when empty")
 
 	valueOpts, ok := result["value_options"].(map[string]any)
 	require.True(t, ok, "value_options should be a map")

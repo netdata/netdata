@@ -5,6 +5,8 @@ package funcapi
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 )
 
 // ValidateParamDependencies checks the DependsOn declarations of a Function's selectors: each entry names another
@@ -135,4 +137,42 @@ func hasParam(params []ParamConfig, id string) bool {
 		}
 	}
 	return false
+}
+
+// ValidateTreeParent checks the tree_parent declaration of a table response's columns: at most one column declares
+// it, it names another column of the response, and the response has a unique_key column, whose values the named
+// column holds.
+func ValidateTreeParent(columns map[string]any) error {
+	var tree string // the declaring column; its key may be empty, so hasTree tracks the declaration
+	hasTree, hasUniqueKey := false, false
+	for _, key := range slices.Sorted(maps.Keys(columns)) {
+		column, ok := columns[key].(map[string]any)
+		if !ok {
+			continue
+		}
+		if column["unique_key"] == true {
+			hasUniqueKey = true
+		}
+		value, declared := column["tree_parent"]
+		if !declared {
+			continue
+		}
+		parent, _ := value.(string)
+		switch {
+		case parent == "":
+			return fmt.Errorf("column %q tree_parent must be a non-empty string", key)
+		case hasTree:
+			return fmt.Errorf("columns %q and %q both declare tree_parent", tree, key)
+		case parent == key:
+			return fmt.Errorf("column %q tree_parent names the column itself", key)
+		}
+		if _, ok := columns[parent]; !ok {
+			return fmt.Errorf("column %q tree_parent names unknown column %q", key, parent)
+		}
+		tree, hasTree = key, true
+	}
+	if hasTree && !hasUniqueKey {
+		return fmt.Errorf("column %q tree_parent requires a unique_key column", tree)
+	}
+	return nil
 }

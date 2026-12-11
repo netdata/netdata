@@ -51,6 +51,9 @@ type Column struct {
 	Max *float64
 	// PointerTo includes a pointer target identifier in the UI response.
 	PointerTo string
+	// TreeParent names the column holding each row's parent: that row's value of the UniqueKey column. The UI shows
+	// this column as a tree; a row whose parent is empty or names no row is a top-level row. See ValidateTreeParent.
+	TreeParent string
 	// Dummy includes a dummy flag in the UI response.
 	Dummy bool
 }
@@ -82,6 +85,9 @@ func (c Column) BuildColumn() map[string]any {
 	}
 	if c.PointerTo != "" {
 		col["pointer_to"] = c.PointerTo
+	}
+	if c.TreeParent != "" {
+		col["tree_parent"] = c.TreeParent
 	}
 	if c.Dummy {
 		col["dummy"] = true

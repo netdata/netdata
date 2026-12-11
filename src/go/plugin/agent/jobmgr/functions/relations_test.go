@@ -180,6 +180,22 @@ func TestFunctionRejectsInvalidRelations(t *testing.T) {
 			},
 			want: "invalid row links",
 		},
+		"tree parent naming an unknown column": {
+			response: func() *funcapi.FunctionResponse {
+				resp := treeTestResponse()
+				resp.Columns["node"].(map[string]any)["tree_parent"] = "parentId"
+				return resp
+			},
+			want: `invalid tree parent: column \"node\" tree_parent names unknown column \"parentId\"`,
+		},
+		"tree parent without a unique key": {
+			response: func() *funcapi.FunctionResponse {
+				resp := treeTestResponse()
+				resp.Columns["order"].(map[string]any)["unique_key"] = false
+				return resp
+			},
+			want: "tree_parent requires a unique_key column",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			params := relationsTestParams
@@ -200,6 +216,38 @@ func TestFunctionRejectsInvalidRelations(t *testing.T) {
 			assert.Contains(t, string(got), test.want)
 		})
 	}
+}
+
+func treeTestResponse() *funcapi.FunctionResponse {
+	return &funcapi.FunctionResponse{
+		Columns: map[string]any{
+			"order":  map[string]any{"index": 0, "name": "Order", "type": "integer", "unique_key": true},
+			"node":   map[string]any{"index": 1, "name": "Node", "type": "string", "tree_parent": "parent"},
+			"parent": map[string]any{"index": 2, "name": "Parent", "type": "integer"},
+		},
+		Data: [][]any{{1, "Hash Join", nil}, {2, "Seq Scan on orders", 1}},
+	}
+}
+
+func TestFunctionTreeParent(t *testing.T) {
+	method := funcapi.FunctionConfig{ID: "events", RequiredParams: relationsTestParams()}
+	h := newFunctionInfoHarness(t, method, "shared", func(collectorapi.RuntimeJob) funcapi.MethodHandler {
+		return &structuredInfoHandler{
+			t:      t,
+			params: relationsTestMethodParams,
+			handle: func(context.Context, string, funcapi.ResolvedParams) *funcapi.FunctionResponse {
+				return treeTestResponse()
+			},
+		}
+	})
+
+	data := h.call(t, nil, nil, 200)
+	assertFunctionInfoSchema(t, data, "data_response")
+	var decoded struct {
+		Columns map[string]map[string]any `json:"columns"`
+	}
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	assert.Equal(t, "parent", decoded.Columns["node"]["tree_parent"])
 }
 
 func TestFunctionRelationsSchema(t *testing.T) {
@@ -224,6 +272,9 @@ func TestFunctionRelationsSchema(t *testing.T) {
 		"wrong selections":   func(d map[string]any) { link(d)["selections"] = "rowId" },
 		"compare_with type": func(d map[string]any) {
 			d["columns"].(map[string]any)["plan"].(map[string]any)["compare_with"] = 5
+		},
+		"tree_parent type": func(d map[string]any) {
+			d["columns"].(map[string]any)["plan"].(map[string]any)["tree_parent"] = 5
 		},
 		"depends_on type": func(d map[string]any) {
 			d["required_params"].([]any)[1].(map[string]any)["depends_on"] = "statement"

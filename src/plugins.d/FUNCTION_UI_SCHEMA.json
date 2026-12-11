@@ -277,6 +277,11 @@
           "type": "string",
           "minLength": 1,
           "description": "Key of another column of the same response that holds an earlier version of this column's value. Rows where both values are non-empty strings may offer a comparison. Presentation only."
+        },
+        "tree_parent": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Key of another column of the same response that holds each row's parent: the parent row's value of the response's unique_key column. A client may show this column as a tree, in the rows' order; a row whose parent is empty or names no row is a top-level row. At most one column declares it, and the response has a unique_key column. Presentation only."
         }
       },
       "additionalProperties": true
