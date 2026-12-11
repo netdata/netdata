@@ -680,11 +680,12 @@ impl Cursor<'_> {
         }
     }
 
-    fn validated_point(
-        &mut self,
+    fn validated_point<'a, T>(
+        &'a mut self,
         callback: &checked::Callback<'_>,
         row: Option<&crate::point::Row<'_>>,
-    ) -> Result<storage::CursorNext<'_>, StorageError> {
+        map: impl FnOnce(storage::CursorNext<'a>) -> T,
+    ) -> Result<T, StorageError> {
         let point = &self.point.point;
         let sample = &point.sample;
         if point.reserved != 0 || point.sample.value.reserved != 0 {
@@ -709,14 +710,14 @@ impl Cursor<'_> {
             callback.control.check()?;
         }
         self.point.valid = true;
-        Ok(storage::CursorNext::Point(crate::point::Point {
+        Ok(map(storage::CursorNext::Point(crate::point::Point {
             sample: SampleRef {
                 time_ms: sample.time_ms,
                 start_time_ms: sample.start_time_ms,
                 value,
             },
             rollup_interval_s: point.rollup_interval_s,
-        }))
+        })))
     }
 
     fn next_impl<const REPLAY: bool>(
@@ -725,6 +726,16 @@ impl Cursor<'_> {
         callback: &checked::Callback<'_>,
         row: Option<&crate::point::Row<'_>>,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
+        self.map_next_impl::<REPLAY, _>(until_ms, callback, row, std::convert::identity)
+    }
+
+    fn map_next_impl<'a, const REPLAY: bool, T>(
+        &'a mut self,
+        until_ms: i64,
+        callback: &checked::Callback<'_>,
+        row: Option<&crate::point::Row<'_>>,
+        map: impl FnOnce(storage::CursorNext<'a>) -> T,
+    ) -> Result<T, StorageError> {
         self.invalidate();
         let provider = self.owner.provider;
         let next = if REPLAY {
@@ -746,9 +757,9 @@ impl Cursor<'_> {
             )
         };
         match status {
-            types::OK => self.validated_point(callback, row),
-            types::END => Ok(storage::CursorNext::End),
-            types::BEFORE_NEXT if !REPLAY => Ok(storage::CursorNext::BeforeNext),
+            types::OK => self.validated_point(callback, row, map),
+            types::END => Ok(map(storage::CursorNext::End)),
+            types::BEFORE_NEXT if !REPLAY => Ok(map(storage::CursorNext::BeforeNext)),
             types::BEFORE_NEXT => Err(StorageError::Invalid("replay returned BEFORE_NEXT")),
             _ => {
                 unsafe { provider.status(status, error) }?;
@@ -922,6 +933,14 @@ impl storage::VectorCursor for Cursor<'_> {
         row: &mut crate::point::Row,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         self.next_impl::<false>(until_ms, &row.callback, Some(row))
+    }
+    fn map_next_with<'a, T>(
+        &'a mut self,
+        until_ms: i64,
+        row: &mut crate::point::Row,
+        map: impl FnOnce(storage::CursorNext<'a>, &crate::point::Row) -> T,
+    ) -> Result<T, StorageError> {
+        self.map_next_impl::<false, _>(until_ms, &row.callback, Some(row), |next| map(next, row))
     }
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
         self.release_impl(from_ms, control)

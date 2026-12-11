@@ -689,6 +689,18 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor>
             .next_with(until_ms, row)
     }
 
+    fn map_next_with<'a, T>(
+        &'a mut self,
+        until_ms: i64,
+        row: &mut crate::point::Row,
+        map: impl FnOnce(CursorNext<'a>, &crate::point::Row) -> T,
+    ) -> Result<T, StorageError> {
+        self.value
+            .as_mut()
+            .expect("live cursor")
+            .map_next_with(until_ms, row, map)
+    }
+
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
         self.value
             .as_mut()

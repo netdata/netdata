@@ -2,7 +2,9 @@
 //! Rebuild one range window from its retained vector on every evaluation tick.
 use super::*;
 use crate::{
+    range_reduce::NumericalFold,
     range_step::{Kernel, Output, Pass},
+    result::OwnedValue,
     statistics::{add_units, weight},
     streaming::{Row, SeriesReader, SeriesSource},
 };
@@ -16,34 +18,7 @@ impl MovingScan {
         decoder: &mut Option<crate::histogram_stats::StatisticsDecoder>,
         row: &mut Row,
     ) -> Result<(), ExecutionError> {
-        self.advance_tick_with(reader, tick, decoder, row, |_| Ok(()))
-    }
-
-    fn advance_tick_with<S: SeriesSource>(
-        &self,
-        reader: &mut SeriesReader<S>,
-        tick: i64,
-        decoder: &mut Option<crate::histogram_stats::StatisticsDecoder>,
-        row: &mut Row,
-        mut member: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        // Matrix priming can tighten the opening bounds; never retain the caller's stale pair.
-        let bounds = reader.bounds();
-        let through = tick.min(bounds.end_ms);
-        if through < bounds.start_ms {
-            return Ok(());
-        }
-        let lower = tick - self.schedule.width;
-        let grid = Grid {
-            start_ms: self.ticks.start_ms,
-            end_ms: tick,
-            interval_ms: self.schedule.step_ms,
-        };
-        while reader.scanned_to() != Some(through) {
-            let Some(point) = reader.next_until(through, row)? else {
-                break;
-            };
-            let sample = point.sample;
+        self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
             let projected = decoder
                 .as_mut()
                 .map(|decoder| {
@@ -60,8 +35,37 @@ impl MovingScan {
             let sample = numeric::first_window_view(sample, grid);
             if sample.time_ms > lower && !sample.value.is_stale() {
                 row.samples_read(weight(sample.value));
-                member(sample)?;
             }
+            Ok(())
+        })
+    }
+
+    fn advance_forward<S: SeriesSource>(
+        &self,
+        reader: &mut SeriesReader<S>,
+        tick: i64,
+        row: &mut Row,
+        mut member: impl FnMut(SampleRef<'_>, i64, Grid, &Row) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        // Matrix priming can tighten the opening bounds; never retain the caller's stale pair.
+        let bounds = reader.bounds();
+        let through = tick.min(bounds.end_ms);
+        if through < bounds.start_ms {
+            return Ok(());
+        }
+        let lower = tick - self.schedule.width;
+        let grid = Grid {
+            start_ms: self.ticks.start_ms,
+            end_ms: tick,
+            interval_ms: self.schedule.step_ms,
+        };
+        while reader.scanned_to() != Some(through) {
+            let Some(result) = reader.map_next_until(through, row, |point, row| {
+                member(point.sample, lower, grid, row)
+            })? else {
+                break;
+            };
+            result?;
         }
         Ok(())
     }
@@ -80,16 +84,29 @@ impl MovingScan {
             self.advance_tick(reader, tick, &mut None, row)?;
             return Ok(None);
         }
-        let mut kernel = Kernel::Fold(crate::range_reduce::FoldStep::new(kind, false));
+        let mut numerical = NumericalFold::new(kind).expect("numerical forward fold");
         let mut floats_only = true;
         let mut units = 0;
-        let arithmetic = Row::new(row.control, row.account);
-        let fold_work = crate::histogram_work::HistogramWork::streaming(&arithmetic);
-        self.advance_tick_with(reader, tick, &mut None, row, |sample| {
-            floats_only &= matches!(sample.value, SampleValueRef::Float(_));
-            if floats_only {
-                kernel.receive_with(sample, fold_work)?;
-                units += 1;
+        self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
+            if sample.time_ms > lower {
+                match sample.value {
+                    SampleValueRef::Float(value) => {
+                        if value.to_bits() != crate::value::STALE_NAN_BITS {
+                            row.samples_read(1);
+                            if floats_only {
+                                numerical.add(value);
+                                units += 1;
+                            }
+                        }
+                    }
+                    _ => {
+                        let value = numeric::first_window_view(sample, grid).value;
+                        if !value.is_stale() {
+                            row.samples_read(weight(value));
+                            floats_only = false;
+                        }
+                    }
+                }
             }
             Ok(())
         })?;
@@ -99,10 +116,17 @@ impl MovingScan {
         // The vector contract gives replay identical bits. The forward scan has every member
         // on this disjoint grid. Check cancellation before carrying the completed result out.
         row.control.check()?;
-        let Pass::Complete(result) = kernel.finish_pass(row.control, row.account)? else {
-            unreachable!("ordinary float fold completes in one pass");
+        let result = if units == 0 {
+            Output::default()
+        } else {
+            let value = OwnedValue::Float(numerical.finish(kind));
+            Output {
+                float_samples: crate::statistics::hold_float(row.account, value.as_ref()),
+                value: Some(value),
+                nonempty: true,
+                ..Output::default()
+            }
         };
-        row.absorb(&arithmetic);
         work.max_windows = work.max_windows.max(1);
         work.folds = work.folds.saturating_add(units);
         Ok(Some((result, units, None)))

@@ -58,6 +58,15 @@ pub(crate) trait SeriesSource {
         bounds: TimeBounds,
         row: &mut Row,
     ) -> Result<CursorNext<'_>, ExecutionError>;
+    fn map_next_point<'a, T>(
+        &'a mut self,
+        bounds: TimeBounds,
+        row: &mut Row,
+        map: impl FnOnce(CursorNext<'a>, &Row) -> T,
+    ) -> Result<T, ExecutionError> {
+        let next = self.next_point(bounds, row)?;
+        Ok(map(next, row))
+    }
     /// The first retained computed successor, if one exists. Disk successors remain C-owned.
     fn next_sample_ms(&self) -> Option<i64> {
         None
@@ -446,6 +455,15 @@ impl<S: SeriesSource> SeriesReader<S> {
         end_ms: i64,
         row: &mut Row,
     ) -> Result<Option<Point<'_>>, ExecutionError> {
+        self.map_next_until(end_ms, row, |point, _| point)
+    }
+
+    pub(crate) fn map_next_until<'a, T>(
+        &'a mut self,
+        end_ms: i64,
+        row: &mut Row,
+        map: impl FnOnce(Point<'a>, &Row) -> T,
+    ) -> Result<Option<T>, ExecutionError> {
         self.check_stream()?;
         if end_ms < self.bounds.start_ms
             || end_ms > self.bounds.end_ms
@@ -470,9 +488,8 @@ impl<S: SeriesSource> SeriesReader<S> {
         let mut previous = self.previous();
         let source = self.source.as_mut().expect("checked stream");
         row.provider_call();
-        let result = source.value.next_point(bounds, row);
-        match result {
-            Ok(CursorNext::Point(point)) => {
+        match source.value.map_next_point(bounds, row, |next, row| match next {
+            CursorNext::Point(point) => {
                 let time_ms = point.sample.time_ms;
                 let validation = validate_stream_sample(
                     point.sample,
@@ -503,9 +520,9 @@ impl<S: SeriesSource> SeriesReader<S> {
                     SCANNED_TO_VALID,
                 );
                 self.eof = false;
-                Ok(Some(point))
+                Ok(Some(map(point, row)))
             }
-            Ok(CursorNext::BeforeNext) => {
+            CursorNext::BeforeNext => {
                 Self::update_clock(
                     Some(end_ms),
                     &mut self.scanned_to,
@@ -515,7 +532,7 @@ impl<S: SeriesSource> SeriesReader<S> {
                 self.eof = false;
                 Ok(None)
             }
-            Ok(CursorNext::End) => {
+            CursorNext::End => {
                 Self::update_clock(
                     Some(end_ms),
                     &mut self.scanned_to,
@@ -525,6 +542,8 @@ impl<S: SeriesSource> SeriesReader<S> {
                 self.eof = true;
                 Ok(None)
             }
+        }) {
+            Ok(result) => result,
             Err(error) => {
                 self.failed = true;
                 Err(error)

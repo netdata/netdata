@@ -976,6 +976,19 @@ pub trait VectorCursor {
         }
         Ok(next)
     }
+    /// Consume the borrowed point before it is returned through storage adapters.
+    fn map_next_with<'a, T>(
+        &'a mut self,
+        until_ms: i64,
+        row: &mut crate::point::Row,
+        map: impl FnOnce(CursorNext<'a>, &crate::point::Row) -> T,
+    ) -> Result<T, StorageError>
+    where
+        Self: Sized,
+    {
+        let next = self.next_with(until_ms, row)?;
+        Ok(map(next, row))
+    }
     /// Retain positions at or after from_ms; backward release is a no-op and never rewinds either decoder.
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError>;
     fn release_with(
@@ -1644,7 +1657,7 @@ pub(crate) fn validate_stream_sample(
     bounds: TimeBounds,
     minimum: i64,
     previous: &mut Option<i64>,
-    row: &mut crate::point::Row,
+    row: &crate::point::Row,
 ) -> Result<(), crate::execution::ExecutionError> {
     validate_sample_fields::<crate::execution::ExecutionError>(
         sample, bounds, minimum, None, previous,
