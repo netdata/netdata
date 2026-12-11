@@ -6191,7 +6191,7 @@ fn direct_label_merges_and_negation_join_disjoint_points_and_finish_the_child_on
             let members = |count| {
                 let mut provider = binary_provider(count, 1, &[b"a", b"b"]);
                 for member in &mut provider.series {
-                    member.labels[1] = (b"job".to_vec(), b"worker".to_vec());
+                    member.labels[1].1 = b"shared".to_vec();
                     member.source.sample = doubled_counter;
                 }
                 provider
