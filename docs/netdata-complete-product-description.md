@@ -940,7 +940,7 @@ Netdata dashboards are generated automatically from the collected metrics and or
 
 **Netdata Cloud views**
 - [Home](/docs/dashboards-and-charts/home-tab.md) (room overview), [Nodes](/docs/dashboards-and-charts/nodes-tab.md) and **Nodes Map** (devices grouped and colored by labels and metrics, node notes, geographic location), Kubernetes Explorer, Alerts, Anomalies (Findings, Anomaly Advisor, Ask AI), Events feed (alert transitions, node state changes and environment events, for attributing changes in time), Logs, Traces, Live (Functions), Top (live top-style tables from Functions — processes, containers, services, queries), Topology, Network Monitor, Network Flows (Sankey, maps, globe, top talkers), Digital Experience (RUM and synthetics), Insights (AI), **Uptime** (fleet-wide availability built from every state metric — endpoint checks, services, devices, synthetic journeys — with reliability figures, a severity timeline, per-check and per-node drill-down, curated views and configurable severity semantics)
-- Single-node views: [alerts](/docs/dashboards-and-charts/alerts-tab.md), [anomalies](/docs/dashboards-and-charts/anomaly-advisor-tab.md), [events](/docs/dashboards-and-charts/events-feed.md), logs, top, traces
+- Single-node views: [alerts](/docs/dashboards-and-charts/alerts-tab.md), [anomalies](/docs/ml-ai/anomaly-advisor.md), [events](/docs/dashboards-and-charts/events-feed.md), logs, top, traces
 - **[Custom dashboards](/docs/dashboards-and-charts/dashboards-tab.md):** drag-and-drop charts and cards (text, state timeline, alert count, raised alerts, map, uptime), templates and presets, import and export, sharing within the Space
 - **TV Mode** (token-authenticated wallboard URLs) and **Playlists**
 - Mobile app for notifications
