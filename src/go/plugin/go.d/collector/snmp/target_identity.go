@@ -14,15 +14,18 @@ import (
 )
 
 // targetIdentityConfig holds the configuration fields that identify the
-// device, decoded as written. The port is a string so that a reference
-// decodes too; create_vnode is kept as decoded so that a reference does not
-// fail the job. A legacy inline vnode object is read as local_vnode, as
-// Config reads it.
+// device, and those that decide whether the device vnode can be shared,
+// decoded as written. The port is a string so that a reference decodes too;
+// create_vnode, update_every and the down threshold are kept as decoded so
+// that a reference does not fail the job. A legacy inline vnode object is read
+// as local_vnode, as Config reads it.
 type targetIdentityConfig struct {
-	Hostname    string `yaml:"hostname"`
-	CreateVnode any    `yaml:"create_vnode"`
-	Vnode       string `yaml:"vnode"`
-	LocalVnode  struct {
+	Hostname      string `yaml:"hostname"`
+	CreateVnode   any    `yaml:"create_vnode"`
+	Vnode         string `yaml:"vnode"`
+	UpdateEvery   any    `yaml:"update_every"`
+	DownThreshold any    `yaml:"vnode_device_down_threshold"`
+	LocalVnode    struct {
 		GUID string `yaml:"guid"`
 	} `yaml:"local_vnode"`
 	Options struct {
@@ -43,12 +46,34 @@ func (c *targetIdentityConfig) UnmarshalYAML(unmarshal func(any) error) error {
 // otherwise, and for a job that does not create a vnode, the device address
 // and port. Credentials, profiles and protocol options are not part
 // of the identity.
+//
+// A job whose device vnode would have no stale period is rejected: shared,
+// it would stay online on a member that stopped collecting it.
 func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
-	cfg := targetIdentityConfig{Hostname: c.Hostname, CreateVnode: c.CreateVnode, Vnode: c.Vnode}
+	cfg := targetIdentityConfig{
+		Hostname:      c.Hostname,
+		CreateVnode:   c.CreateVnode,
+		Vnode:         c.Vnode,
+		DownThreshold: c.VnodeDeviceDownThreshold,
+	}
 	cfg.LocalVnode.GUID = c.LocalVnode.GUID
 	cfg.Options.Port = strconv.Itoa(c.Options.Port)
 	if err := decode(&cfg); err != nil {
 		return ownershipunit.TargetIdentity{}, err
+	}
+
+	createVnode, _ := cfg.CreateVnode.(bool)
+	createsVnode := createsDeviceVnode(createVnode, cfg.Vnode)
+	// A value that is not a number as written, such as a reference, is known
+	// only once resolved and is not checked here. The job manager always sets
+	// update_every.
+	updateEvery, everyKnown := cfg.UpdateEvery.(int)
+	threshold, thresholdKnown := cfg.DownThreshold.(int)
+	if createsVnode && everyKnown && thresholdKnown && deviceVnodeStaleAfter(updateEvery, threshold) == 0 {
+		return ownershipunit.TargetIdentity{}, ownershipunit.RejectConfig(
+			"vnode_device_down_threshold must be at least 1 when ha is enabled: " +
+				"the device vnode needs a stale period to go offline on a member that stops collecting it",
+		)
 	}
 
 	address := strings.TrimSpace(cfg.Hostname)
@@ -56,7 +81,7 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 		err := errors.New("SNMP hostname is required")
 		return ownershipunit.TargetIdentity{}, dyncfg.NewPublicError(err.Error(), err)
 	}
-	if createsVnode, _ := cfg.CreateVnode.(bool); createsVnode && cfg.Vnode == "" {
+	if createsVnode {
 		guid := cfg.LocalVnode.GUID
 		// A hostname that is not an address or a host name as written, such
 		// as a secret reference, names the node only once resolved, after

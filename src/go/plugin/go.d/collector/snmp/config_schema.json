@@ -30,7 +30,7 @@
       },
       "vnode_device_down_threshold": {
         "title": "Device Down Threshold",
-        "description": "Number of consecutive failed data collections before marking a collector-generated vnode as down. Named vnodes use their own stale_after setting.",
+        "description": "Number of consecutive failed data collections before marking a collector-generated vnode as down. Named vnodes use their own stale_after setting. A job shared for high availability (ha) needs at least 1.",
         "type": "integer",
         "minimum": 1,
         "default": 3

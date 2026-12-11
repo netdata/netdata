@@ -94,13 +94,28 @@ func sameSystemMetadata(a, b *snmputils.SysInfo) bool {
 	return a.Name == b.Name && a.Descr == b.Descr && a.Contact == b.Contact && a.Location == b.Location
 }
 
+// createsDeviceVnode reports whether the job creates a vnode for the device:
+// create_vnode is on and no named vnode is referenced.
+func createsDeviceVnode(createVnode bool, vnode string) bool {
+	return createVnode && vnode == ""
+}
+
+// deviceVnodeStaleAfter returns the stale period, in seconds, of the vnode the
+// job creates for the device, or 0 when it has none and never goes offline.
+func deviceVnodeStaleAfter(updateEvery, downThreshold int) int {
+	if updateEvery < 1 || downThreshold < 1 {
+		return 0
+	}
+	return downThreshold*updateEvery + 2
+}
+
 func (c *Collector) applyDeviceMetadata(si *snmputils.SysInfo, metadata map[string]ddsnmp.MetaTag) error {
 	var vnode *vnodes.VirtualNode
-	if c.CreateVnode && c.Vnode == "" {
+	if createsDeviceVnode(c.CreateVnode, c.Vnode) {
 		var baseLabels map[string]string
-		if c.UpdateEvery >= 1 && c.VnodeDeviceDownThreshold >= 1 {
+		if staleAfter := deviceVnodeStaleAfter(c.UpdateEvery, c.VnodeDeviceDownThreshold); staleAfter > 0 {
 			baseLabels = map[string]string{
-				"_node_stale_after_seconds": strconv.Itoa(c.VnodeDeviceDownThreshold*c.UpdateEvery + 2),
+				"_node_stale_after_seconds": strconv.Itoa(staleAfter),
 			}
 		}
 		identity, err := ddsnmp.ComposeDeviceIdentity(si, metadata, ddsnmp.DeviceIdentityOptions{

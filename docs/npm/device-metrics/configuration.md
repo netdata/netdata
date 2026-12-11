@@ -116,7 +116,7 @@ The defaults suit most networks. For large or sensitive ones, tune the scan unde
 | `update_every` | `10` | Polling interval (seconds). Raise it for heavy or slow devices. |
 | `manual_profiles` | (none) | Profiles to apply to a device that reports no `sysObjectID` (rare). Devices that report one are matched automatically — normally leave this empty. |
 | `create_vnode` | `true` | Expose the device as its own virtual node in Netdata. |
-| `vnode_device_down_threshold` | `3` | Consecutive failed polls before the device is marked down. |
+| `vnode_device_down_threshold` | `3` | Consecutive failed polls before the device is marked down. At least `1` when the job sets `ha`. |
 
 ### ICMP alongside SNMP
 

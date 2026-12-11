@@ -257,6 +257,43 @@ func TestOwnershipNodeRuleRejectsInteractiveJob(t *testing.T) {
 	h.waitRegisteredNode("test_c", "manual:unit-a", nodeGUIDA)
 }
 
+// A configuration the collector refuses to share fails an UPDATE of a
+// running job before it commits; the running job keeps collecting.
+func TestOwnershipConfigRejectionRefusesUpdate(t *testing.T) {
+	h := newGateHarness(t)
+	guid := nodeGUIDA
+	h.probe.nodeGUID.Store(&guid)
+	h.addShared("")
+	h.consumer.grant(gateUnitID)
+	h.running()
+
+	code, body := h.reply(
+		[]string{gateExternal, "update"},
+		`{"update_every":1,"option_str":"`+rejectedSharedOption+`","ha":{"name":"`+gateUnitName+`"}}`,
+	)
+
+	require.Equal(t, 400, code)
+	require.Contains(t, body, "high availability: option_str cannot be shared")
+	h.running()
+	h.noMoreProbes(1, 1)
+}
+
+// A configuration the collector refuses to share is accepted by ADD and
+// ENABLE, which do not resolve the unit, and fails when the job activates.
+func TestOwnershipConfigRejectionFailsEnabledJob(t *testing.T) {
+	h := newGateHarness(t)
+	guid := nodeGUIDA
+	h.probe.nodeGUID.Store(&guid)
+
+	code, _ := h.addJob("b", `{"update_every":1,"option_str":"`+rejectedSharedOption+`","ha":{"name":"unit-b"}}`)
+
+	require.Equal(t, 202, code)
+	h.waitGraphOf("test_b", dyncfg.StatusFailed)
+	_, registered := h.consumer.registered("test_b")
+	require.False(t, registered)
+	require.Equal(t, int64(0), h.probe.inits.Load(), "a refused configuration runs no Init")
+}
+
 func TestOwnershipNodeRuleRejectsVnodeEdit(t *testing.T) {
 	h := newGateHarness(t)
 	code, _ := h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDB, ""))

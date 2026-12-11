@@ -54,23 +54,28 @@ behavior: collectors do nothing for it.
   hash. A name is the operator's choice, so a job or unit named after a host shows that host.
 - The unit carries `Node`, the canonical GUID of the node the job writes when configuration names it: its configured
   vnode's GUID, or the node its collector declares. A job without a vnode whose own `ha` sets a `name` still asks the
-  collector, only to name the node: a declaration error then leaves the node unknown and does not fail the job. The
-  job manager's
+  collector, only to name the node: a declaration error then leaves the node unknown and does not fail the job, unless
+  it is a configuration rejection (see [Target identity](#target-identity)). The job manager's
   [node rule](../../agent/jobmgr/ARCHITECTURE.md#the-node-rule) checks it, and the gate reports it to the provider as
   the unit's `NodeID`.
 - A node a job learns only when it collects (a node its collector creates without declaring it, or a host scope) is
   not on the unit: the node rule does not check it and the provider is not told it.
 - The unit is fixed when the job is constructed (`joboutput.ConstructedJob.OwnershipUnit`). Resolution errors fail
   construction as invalid configuration with a public message.
+  - File and discovered jobs fail. DynCfg `enable` is accepted and the job fails; `update` of an enabled job answers
+    `400` and keeps the running job.
+  - Limit: DynCfg `add`, and `update` of a disabled job, check only the option's grammar and accept the job, which
+    fails when it is enabled. DynCfg `test` checks no `ha` rule.
 
 ## Target identity
 
 Collectors opt in with `collectorapi.TargetIdentifier`. The job manager calls it on a fresh instance from the module's
 creator, which holds only the collector's defaults, and passes a decoder (`ConfigDecoder`):
 
-- The collector decodes into a struct that names only its identifying fields, pre-filled from its defaults. Keys the
-  struct does not name are never decoded, so no other field, typed or holding a reference, can fail a shared job. An
-  omitted key keeps its default, so an omitted default and the same value written out are one identity.
+- The collector decodes into a struct that names only its identifying fields, and the fields a configuration
+  rejection reads, pre-filled from its defaults. Keys the struct does not name are never decoded, so no other field,
+  typed or holding a reference, can fail a shared job. An omitted key keeps its default, so an omitted default and the
+  same value written out are one identity.
 - Secret references are not resolved: a reference is hashed as written. Agents that share a job MUST share its
   configuration text, not only what it resolves to. A typed identifying value, such as a port, SHOULD decode into a
   string so that a reference decodes too.
@@ -82,6 +87,11 @@ creator, which holds only the collector's defaults, and passes a decoder (`Confi
   `'161'` is `161` too, although the collector itself rejects a quoted port.
 - A decoder error, or a collector error without a public message, fails construction with a value-free message,
   except for a job with a manual name, whose declaration only names the node (see [Resolution](#resolution)).
+- A configuration that is valid unshared but MUST NOT be shared is refused with `RejectConfig` and a message that
+  quotes no configured value. It fails the job whatever its unit, a manual name included, and its message reaches the
+  operator as is. Only these errors are rejections; a collector MUST NOT return one for a target it cannot identify.
+  - Example: an SNMP job that creates its device vnode with `vnode_device_down_threshold` below 1 gives that node no
+    stale period, which a shared node needs ([vnodes](../vnodes/README.md#high-availability)).
 - The method MUST NOT do I/O, read files or use credentials. Its result MUST depend only on configuration.
 - The input identifies the monitored target only: an address, a port, an endpoint. Credentials, protocol options,
   timing and display settings MUST NOT be part of it, so changing them keeps the unit.

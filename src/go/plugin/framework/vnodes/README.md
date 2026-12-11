@@ -87,6 +87,11 @@ the provider's credentials are never substituted. The configured vnode owns host
   - Reason: when ownership moves, the stale setting takes the node offline on the member that stopped collecting it.
     Without it that member keeps the node online with no data, and its sender can take the node back on the Parent
     whenever the collecting member is quiet for 30 seconds.
+- A node a shared job's collector creates follows the same rule: the collector refuses, through its target identity
+  declaration, a configuration that gives the node no stale period
+  ([configuration rejections](../ownershipunit/README.md#target-identity)). The SNMP collector requires
+  `vnode_device_down_threshold` of at least 1 when it creates the device vnode. Host-scope nodes carry no stale period
+  and are not checked.
 - A job's unit is fixed when the job is constructed. An edit that changes the vnode's sharing, unit or GUID while the
   vnode is shared before or after it rebuilds the jobs that use it, in every state: an installed job stops and
   activates again, a waiting job registers the new unit, a job in automatic retry is re-armed at once and still

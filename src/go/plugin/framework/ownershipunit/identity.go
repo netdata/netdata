@@ -32,6 +32,23 @@ type TargetIdentity struct {
 // IsZero reports whether the identity declares nothing.
 func (ti TargetIdentity) IsZero() bool { return ti.NodeGUID == "" && len(ti.Input) == 0 }
 
+// ConfigRejection is a declaration error that refuses the configuration of a
+// shared job: the job is valid unshared, but not when shared, whatever its
+// unit. Resolve fails the job with it even when a manual name fixes the unit.
+type ConfigRejection struct {
+	message string
+}
+
+// RejectConfig returns a configuration rejection. The message is shown to
+// operators as is, so it MUST quote no configured value.
+func RejectConfig(message string) error {
+	return &ConfigRejection{
+		message: message,
+	}
+}
+
+func (e *ConfigRejection) Error() string { return e.message }
+
 // targetDomain versions the target hash encoding. Changing it changes every
 // target identifier.
 const targetDomain = "netdata-ownership-target-v1"

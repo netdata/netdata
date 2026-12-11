@@ -118,7 +118,8 @@ func (v Vnode) Unit() (unit Unit, ok bool, err error) {
 //
 // declare is called only for a shared job that does not report into a
 // vnode. For a job with a manual name it only names the node: an error
-// then leaves the node unknown and does not fail the job.
+// then leaves the node unknown and does not fail the job, unless it is a
+// ConfigRejection.
 func Resolve(j Job, declare Declare) (unit Unit, ok bool, err error) {
 	if err := j.Check(); err != nil {
 		return Unit{}, false, err
@@ -152,7 +153,11 @@ func Resolve(j Job, declare Declare) (unit Unit, ok bool, err error) {
 	if opt.Name != "" {
 		unit.ID = manualID(opt.Name)
 		if declare != nil {
-			if ti, err := declare(); err == nil {
+			ti, err := declare()
+			if _, rejected := errors.AsType[*ConfigRejection](err); rejected {
+				return Unit{}, false, err
+			}
+			if err == nil {
 				unit.Node, _ = canonicalGUID(ti.NodeGUID)
 			}
 		}

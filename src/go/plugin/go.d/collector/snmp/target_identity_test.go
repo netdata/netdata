@@ -3,6 +3,7 @@
 package snmp
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -120,6 +121,51 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
+// A shared job whose created device vnode would have no stale period is
+// refused; the rule leaves every other job alone.
+func TestCollector_TargetIdentityRejectsDeviceVnodeWithoutStalePeriod(t *testing.T) {
+	const device = "hostname: 192.0.2.10\nupdate_every: 10\n"
+	tests := map[string]struct {
+		config       string
+		wantRejected bool
+	}{
+		"default threshold":  {config: device},
+		"threshold 1":        {config: device + "vnode_device_down_threshold: 1\n"},
+		"threshold 0":        {config: device + "vnode_device_down_threshold: 0\n", wantRejected: true},
+		"negative threshold": {config: device + "vnode_device_down_threshold: -1\n", wantRejected: true},
+		"threshold 0, legacy vnode": {
+			config:       device + "vnode_device_down_threshold: 0\nvnode:\n  hostname: router\n",
+			wantRejected: true,
+		},
+		"threshold 0, no hostname": {
+			config:       "update_every: 10\nvnode_device_down_threshold: 0\n",
+			wantRejected: true,
+		},
+		"threshold 0, named vnode": {config: device + "vnode_device_down_threshold: 0\nvnode: router\n"},
+		"threshold 0, no vnode":    {config: device + "vnode_device_down_threshold: 0\ncreate_vnode: no\n"},
+		"threshold as a reference": {config: device + "vnode_device_down_threshold: ${env:THRESHOLD}\n"},
+		"create_vnode as a reference": {
+			config: device + "vnode_device_down_threshold: 0\ncreate_vnode: ${env:CREATE}\n",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := snmpTargetIdentity(t, test.config)
+
+			if !test.wantRejected {
+				require.NoError(t, err)
+				return
+			}
+			rejection, ok := errors.AsType[*ownershipunit.ConfigRejection](err)
+			require.True(t, ok, "not a configuration rejection: %v", err)
+			assert.Equal(t,
+				"vnode_device_down_threshold must be at least 1 when ha is enabled: "+
+					"the device vnode needs a stale period to go offline on a member that stops collecting it",
+				rejection.Error())
 		})
 	}
 }

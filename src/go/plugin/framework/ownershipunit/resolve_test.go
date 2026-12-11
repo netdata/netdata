@@ -4,6 +4,7 @@ package ownershipunit
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -75,6 +76,7 @@ func TestResolve(t *testing.T) {
 	const guid = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
 	enabled := &Option{Enabled: new(true)}
 	declaring := func(ti TargetIdentity) Declare { return func() (TargetIdentity, error) { return ti, nil } }
+	rejecting := func(err error) Declare { return func() (TargetIdentity, error) { return TargetIdentity{}, err } }
 	target := TargetIdentity{Input: map[string]string{"endpoint": "192.0.2.10"}}
 	targetHash, err := TargetHash(target.Input)
 	require.NoError(t, err)
@@ -104,6 +106,21 @@ func TestResolve(t *testing.T) {
 			declare:    func() (TargetIdentity, error) { return TargetIdentity{}, errors.New("bad address") },
 			want:       Unit{ID: "manual:r1", Label: label},
 			wantShared: true,
+		},
+		"manual name with a configuration rejection fails": {
+			job:     Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: &Option{Name: "r1"}},
+			declare: rejecting(RejectConfig("threshold must be at least 1")),
+			wantErr: "threshold must be at least 1",
+		},
+		"manual name with a wrapped configuration rejection fails": {
+			job:     Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: &Option{Name: "r1"}},
+			declare: rejecting(fmt.Errorf("declaring: %w", RejectConfig("threshold must be at least 1"))),
+			wantErr: "threshold must be at least 1",
+		},
+		"configuration rejection": {
+			job:     Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: enabled},
+			declare: rejecting(RejectConfig("threshold must be at least 1")),
+			wantErr: "threshold must be at least 1",
 		},
 		"manual name with an invalid declared node leaves the node unknown": {
 			job:        Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: &Option{Name: "r1"}},

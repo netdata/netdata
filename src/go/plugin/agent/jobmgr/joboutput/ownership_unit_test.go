@@ -218,8 +218,22 @@ func TestFactoryOwnershipUnitDeclarationFailures(t *testing.T) {
 		modify      func(*ownershipTestV2)
 		createPanic bool
 		address     any
+		manualName  bool
 		wantErr     string
 	}{
+		"configuration rejection": {
+			modify: func(m *ownershipTestV2) {
+				m.declareErr = ownershipunit.RejectConfig("the threshold must be at least 1")
+			},
+			wantErr: "the threshold must be at least 1",
+		},
+		"configuration rejection with a manual name": {
+			modify: func(m *ownershipTestV2) {
+				m.declareErr = ownershipunit.RejectConfig("the threshold must be at least 1")
+			},
+			manualName: true,
+			wantErr:    "the threshold must be at least 1",
+		},
 		"private error": {
 			modify:  func(m *ownershipTestV2) { m.declareErr = errors.New("cannot parse secret-value") },
 			wantErr: "the collector cannot identify its target from the configuration",
@@ -252,6 +266,9 @@ func TestFactoryOwnershipUnitDeclarationFailures(t *testing.T) {
 			modules := &ownershipTestModules{modify: test.modify, createPanic: test.createPanic}
 			factory, _ := newFactoryTestHarness(t, modules.creator(true), nil)
 			config := ownershipTestConfig(map[string]any{"ha": map[any]any{"enabled": true}})
+			if test.manualName {
+				config["ha"] = map[any]any{"name": "core-router"}
+			}
 			if test.address != nil {
 				config["address"] = test.address
 			}
