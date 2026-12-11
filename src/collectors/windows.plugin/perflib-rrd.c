@@ -1270,10 +1270,12 @@ int perflib_rrd_unittest(void)
     // 3: both back after a failed read: both restart their rate
     perflib_rrd_ut_set_missing(NULL, NULL, NULL);
     st = perflib_rrd_ut_instance_update(&state, &inst, &created);
+    errors += perflib_rrd_ut_check(st != NULL, "instance 3: chart updated");
     errors += perflib_rrd_ut_check_instance("instance 3", &state, 1, 1);
 
     // 4: both read again: no restart
     st = perflib_rrd_ut_instance_update(&state, &inst, &created);
+    errors += perflib_rrd_ut_check(st != NULL, "instance 4: chart updated");
     errors += perflib_rrd_ut_check_instance("instance 4", &state, 2, 2);
 
     perflib_instance_charts_release(&state);
