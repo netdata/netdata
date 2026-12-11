@@ -1,308 +1,163 @@
 # Metric Correlations
 
-The **Metric Correlations** feature helps you quickly identify metrics and charts relevant to a specific time window of interest, allowing for faster root cause analysis.
-
-:::tip
-
-By filtering your standard Netdata dashboard to **display only the most relevant charts**, Metric Correlations make it easier for you to pinpoint anomalies and investigate issues.
-
-:::
-
-Since it leverages every available metric across your stack with up to 1-second granularity, **Metric Correlations provides you with highly accurate insights**.
-
-## Using Metric Correlations
-
-When viewing the [Metrics tab or a single-node dashboard](/docs/dashboards-and-charts/metrics-tab-and-single-node-tabs.md), you'll find the **Metric Correlations** button in the top-right corner.
-
-<details>
-<summary><strong>To start:</strong></summary><br/>
-
-1. Click **Metric Correlations**.
-2. Highlight a selection of metrics on a single chart. **The selected timeframe must be at least 15 seconds**.
-3. The menu displays details about your selected area and reference baseline. Metric Correlations compares your highlighted window to a reference baseline that precedes it immediately. The baseline is four times the length of the window for windows shorter than one hour, two times for windows from one hour to less than six hours, and equal to the window for longer windows.
-4. Click **Find Correlations**.
-
-:::note
-
-This button is only active if you've selected a valid timeframe.
-
-:::
-
-5. **The process evaluates all your available metrics and returns a filtered Netdata dashboard** showing only the most changed metrics between the baseline and your highlighted window.
-6. If needed, select another window and press **Find Correlations** again to refine your analysis.
-
-</details>
-
-:::tip
-
-If you have [annotated](/docs/dashboards-and-charts/chart-annotations.md) the moment you care about, hover the annotation and click **Run metrics correlation**. This runs Metric Correlations on a five-minute window centered on the annotation, with no manual highlighting.
-
-:::
-
-Metric Correlations is one of the ways to reach Netdata's scoring engine. For the whole method, from the anomaly verdict of every sample to the analysis by Netdata AI, see [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md).
-
-## Integration with Anomaly Detection
-
-You can combine Metric Correlations with Anomaly Detection for powerful troubleshooting:
-
-:::tip
-
-When you notice an anomaly in your system, use Metric Correlations with the **Anomaly Rate** data type to quickly identify which metrics are contributing to the anomalous behavior.
-
-:::
-
-### How to Use Together
-
-```mermaid
-flowchart LR
-    A("Detection<br/>Spot anomaly spike<br/>in node rate chart")
-    B("Selection<br/>Highlight specific<br/>time period")
-    C("Configuration<br/>Select Anomaly Rate<br/>as data type")
-    D("Execute<br/>Click Find<br/>Correlations")
-    E("Analysis<br/>Review metrics with<br/>highest anomaly rates")
-    F("Resolution<br/>Examine metrics to<br/>determine root cause")
-    
-    A --> B --> C --> D --> E --> F
-    
-    %% Style definitions
-    classDef alert fill:#ffeb3b,stroke:#000000,stroke-width:3px,color:#000000,font-size:14px
-    classDef neutral fill:#f9f9f9,stroke:#000000,stroke-width:3px,color:#000000,font-size:14px
-    classDef complete fill:#4caf50,stroke:#000000,stroke-width:3px,color:#000000,font-size:14px
-    classDef database fill:#2196F3,stroke:#000000,stroke-width:3px,color:#000000,font-size:14px
-
-    %% Apply styles
-    class A,B alert
-    class C,D neutral
-    class E complete
-    class F database
-```
-
-:::tip
-
-**This workflow helps you move from detecting** that *"something is wrong"* **to understanding** exactly which components are behaving abnormally, significantly reducing your troubleshooting time.
-
-:::
-
-## API Access
-
-You can access anomaly detection data and use it with metric correlations through Netdata's API:
-
-<details>
-<summary><strong>Querying Anomaly Bits</strong></summary><br/>
-
-To get the anomaly bits for any metric, add the `options=anomaly-bit` parameter to your API query:
-
-```
-https://your-netdata-node/api/v1/data?chart=system.cpu&dimensions=user&after=-60&options=anomaly-bit
-```
-
-Sample response:
-
-```json
-{
-  "labels": [
-    "time",
-    "user"
-  ],
-  "data": [
-    [
-      1684852570,
-      0
-    ],
-    [
-      1684852569,
-      0
-    ],
-    [
-      1684852568,
-      0
-    ],
-    [
-      1684852567,
-      0
-    ],
-    [
-      1684852566,
-      0
-    ],
-    [
-      1684852565,
-      0
-    ],
-    [
-      1684852564,
-      0
-    ],
-    [
-      1684852563,
-      0
-    ],
-    [
-      1684852562,
-      0
-    ],
-    [
-      1684852561,
-      0
-    ]
-  ]
-}
-```
-
-</details>
-
-<details>
-<summary><strong>Querying Anomaly Rates</strong></summary><br/>
-
-For anomaly rates over a time window, use the same parameter but with aggregated data:
-
-```
-https://your-netdata-node/api/v1/data?chart=system.cpu&dimensions=user&after=-600&before=0&points=10&options=anomaly-bit
-```
-
-Sample response showing the percentage of time each metric was anomalous:
-
-```json
-{
-  "labels": [
-    "time",
-    "user"
-  ],
-  "data": [
-    [
-      1684852770,
-      0
-    ],
-    [
-      1684852710,
-      20
-    ],
-    [
-      1684852650,
-      0
-    ],
-    [
-      1684852590,
-      10
-    ],
-    [
-      1684852530,
-      0
-    ],
-    [
-      1684852470,
-      0
-    ],
-    [
-      1684852410,
-      30
-    ],
-    [
-      1684852350,
-      0
-    ],
-    [
-      1684852290,
-      0
-    ],
-    [
-      1684852230,
-      0
-    ]
-  ]
-}
-```
-
-</details>
-
-:::tip
-
-You can programmatically access this data to build custom dashboards or alerts based on anomaly patterns across your stack.
-
-:::
-
-## Metric Correlations Options
-
-Metric Correlations offer adjustable parameters for deeper data exploration. Since different data types and incidents require different approaches, **these settings allow for flexible analysis**.
-
-<details>
-<summary><strong>Method</strong></summary><br/>
-
-Two algorithms are available for scoring metrics based on changes between the baseline and highlight windows:
-
-* **`KS2` (Kolmogorov-Smirnov Test)**: A statistical method comparing distributions between the highlighted and baseline windows to detect significant changes. [Implementation details](https://github.com/netdata/netdata/blob/d917f9831c0a1638ef4a56580f321eb6c9a88037/database/metric_correlations.c#L212).
-* **`Volume`**: A heuristic approach based on percentage change in averages, designed to handle edge cases. [Implementation details](https://github.com/netdata/netdata/blob/d917f9831c0a1638ef4a56580f321eb6c9a88037/database/metric_correlations.c#L516).
-
-</details>
-
-<details>
-<summary><strong>Aggregation</strong></summary><br/>
-
-To accommodate different window lengths, Netdata aggregates your raw data as needed. The default aggregation method is `Average`, but you can also choose `Median`, `Min`, `Max`, or `Stddev`.
-</details>
-
-<details>
-<summary><strong>Data Type</strong></summary><br/>
-
-Netdata assigns an [Anomaly Bit](https://github.com/netdata/netdata/tree/master/src/ml#anomaly-bit) to each of your metrics in real-time, flagging whether it deviates significantly from normal behavior. You can analyze either raw data or anomaly rates:
-
-* **`Metrics`**: Runs Metric Correlations on your raw metric values.
-* **`Anomaly Rate`**: Runs Metric Correlations on anomaly rates for each of your metrics.
-
-</details>
-
-## Metric Correlations on the Agent
-
-Metric Correlations (MC) requests to Netdata Cloud are handled in two ways:
-
-1. **If MC is enabled** on any of your nodes, the request is routed to the highest-level node (a Parent node or the node itself).
-2. **If MC is not enabled** on any of your nodes, Netdata Cloud processes the request by collecting data from your nodes and computing correlations on its backend.
-
-## Interpreting Combined Results
-
-When you use Metric Correlations together with Anomaly Detection, you'll want to understand how to interpret the results:
-
-:::tip
-
-**High anomaly rates combined with significant metric changes** often indicate genuine issues rather than false positives.
-
-:::
-
-Here's how to interpret different scenarios:
-
-| Anomaly Rate | Metric Correlation | Interpretation                                       |
-|--------------|--------------------|------------------------------------------------------|
-| High         | Strong             | Likely a significant issue affecting system behavior |
-| High         | Weak               | Possible edge case or intermittent issue             |
-| Low          | Strong             | Normal but significant change in system behavior     |
-| Low          | Weak               | Likely normal system operation                       |
-
-:::tip
-
-By examining both the anomaly rate and the correlation strength, you can prioritize your troubleshooting efforts more effectively.
-
-:::
-
-## Usage Tips
-
-:::tip
-
-When running Metric Correlations from the [Metrics tab](/docs/dashboards-and-charts/metrics-tab-and-single-node-tabs.md) across multiple nodes, refine your results by grouping by node:
-
-1. Run MC on all your nodes if you're unsure which ones are relevant.
-2. Group the most interesting charts by node to determine whether changes affect all your nodes or just a subset.
-3. If a subset of your nodes stands out, filter for those nodes and rerun MC to get more precise results.
-
-Choose the **`Volume`** algorithm for sparse metrics (e.g., request latency with few requests). Otherwise, use **`KS2`**.
-
-- **`KS2`** is ideal for detecting complex distribution changes in your metrics, such as shifts in variance.
-- **`Volume`** is better for detecting your metrics that were inactive and then spiked (or vice versa).
-
-**Example:**
-
-- `Volume` can highlight network traffic suddenly turning on in your system.
-- `KS2` can detect entropy distribution changes in your data missed by `Volume`.
-
-Combine **`Volume`** and **`Anomaly Rate`** to identify the most anomalous metrics within your selected timeframe. Expand the anomaly rate chart to visualize results more clearly.
-
-:::
+Highlight a time window on any chart, and Metric Correlations compares every metric of the nodes in view in that
+window with the period just before it, called the baseline. It scores each metric by how differently it behaved and
+filters the dashboard to the metrics that changed the most. It answers "what else changed when this spike happened?"
+across all contexts of the selected nodes, not only the chart you highlighted. It uses the same scoring engine as the
+Anomalies tab and Netdata MCP; [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md) describes the method.
+
+<!-- SCREENSHOT: Metrics tab with the Correlation bar open, a highlighted window on a chart and the filtered charts below -->
+
+## Where to find it
+
+Metric Correlations is available on the **Metrics** tab of a Room, the **Kubernetes** tab, and the single-node
+dashboard. The control depends on the navigation layout of your Space:
+
+| Layout | Control | Where |
+|---|---|---|
+| Default navigation | toggle **Metric Correlations** | top of the Filters sidebar on the right, above its tabs |
+| Newer navigation layout | button **Correlations** | the bar above the charts (the label hides on narrow screens) |
+
+Metric Correlations also works on the dashboard served by an Agent, where it queries that Agent directly.
+
+Three shortcuts open Metric Correlations with a window already set:
+
+- **From a highlight**: highlight a window on a chart with Alt or Cmd + drag (with Metric Correlations on, a plain
+  drag is enough). The highlight shows its **Range** and a correlation icon with the tooltip "Run metrics correlation". Clicking the icon turns Metric Correlations on, sets the window and runs at once.
+  The icon needs a highlight of at least 15 seconds; shorter highlights show "Metrics correlation: requires 15 secs
+  minimum selection".
+- **From an annotation**: the correlation icon of an annotation, tooltip "Run metrics correlation at this point", runs
+  Metric Correlations on a 5-minute window centered on the annotation. See
+  [Chart annotations](/docs/dashboards-and-charts/chart-annotations.md).
+- **From an alert**: on the alert page (desktop only), the icon with the tooltip "Run correlations" opens the node's dashboard
+  with Metric Correlations on and the window set to the minute before the alert's last status change. Click
+  **Find Correlations** there to run it.
+
+<!-- SCREENSHOT: highlight overlay on a chart showing Range and the correlation icon with the "Run metrics correlation" tooltip -->
+
+## Run it
+
+1. Turn on **Metric Correlations**, or click **Correlations**. The Correlation bar replaces the filter summary at the
+   top and says "Select a timeframe on any chart and find correlated metrics." Dragging on a chart now selects a window
+   instead of panning.
+2. Drag across the spike on any chart to highlight the window. See
+   [highlighting on charts](/docs/dashboards-and-charts/netdata-charts.md#highlight).
+3. Check the window. The bar shows **Selected:** with the start, end and duration, and **Baseline:** with the start,
+   end and duration.
+4. Optionally set **Method**, **Aggregation** and **Data** (see [Options](#options)).
+5. Click **Find Correlations**. While it runs, the bar says "Calculating metric correlations...".
+6. Read the dashboard. It shows only the charts that changed, each limited to the dimensions, instances and nodes
+   that changed.
+
+- **Find Correlations** stays disabled until a window is highlighted and at least one node you are allowed to view is
+  selected. Its tooltip says what is missing: "Select an area of interest on any chart" or "No permitted nodes are
+  selected". It is also disabled while a run is in progress.
+- A run needs at least 15 data points in the window. With fewer, the Agent answers "Too few points available, at least
+  15 are needed."; highlight a longer window.
+- After a result is shown, highlighting a new window runs the analysis again at once.
+- If the run fails, the bar shows "Unable to calculate correlations. Please try again."
+
+## Options
+
+| Option | Choices | Default | What it changes |
+|---|---|---|---|
+| **Method** | **Volume**, **KS2** | **Volume** | how a metric's change is scored (see below) |
+| **Aggregation** | **Average**, **Median**, **Min**, **Max**, **Stddev** | **Average** | how several data points are combined into one before scoring |
+| **Data** | **Metrics**, **Anomaly Rate** | **Metrics** | score the metric values, or the anomaly rate of each metric |
+
+Changing an option before a run keeps it for that run. Changing it after a result is shown runs the analysis again. The
+options are disabled while a run is in progress.
+
+**Anomaly Rate** uses the anomaly verdicts that machine learning stores with every sample.
+
+### KS2 and Volume
+
+- **KS2** runs a two-sample Kolmogorov-Smirnov test on how each metric moves from point to point in the window,
+  against the baseline. It finds metrics whose behavior changed shape, such as becoming erratic or showing new spikes,
+  even when the average stayed the same.
+- **Volume** compares each metric's average in the window with its average in the baseline, scaled by the share of
+  the window's samples that sit on the same side of the baseline average. It finds metrics that went up or down. A
+  metric that was zero in the baseline scores by the share of the window's samples above zero, so Volume also finds metrics
+  that switched on.
+- With **Data** set to **Anomaly Rate**, Volume ranks only metrics whose anomaly rate went up.
+
+Use **Volume** for sparse metrics and for metrics that switched on or off. Use **KS2** for the rest.
+
+**Find Changes** in the Anomalies tab uses the same two methods, with **KS2** as its default. See
+[Anomaly Advisor](/docs/ml-ai/anomaly-advisor.md).
+
+## The baseline
+
+The baseline is the period immediately before the highlighted window. Its length depends on the window:
+
+| Highlighted window | Baseline |
+|---|---|
+| Shorter than 1 hour | 4 times the window |
+| From 1 hour to less than 6 hours | 2 times the window |
+| 6 hours or longer | equal to the window |
+
+You do not set the baseline. The bar shows it before you run.
+
+## Read the result
+
+- The bar says "Analysed N and found M correlated metrics." N is the number of time series analysed. M is the number
+  of time series kept.
+- A run returns at most 1,000 time series. When the result reaches that limit, the bar adds
+  "(from the top ... time series)" to the headline.
+- The slider between **Show less** and **Show more** sets how many metrics are kept. The count and the dashboard
+  follow it. Each new run resets the slider.
+- Charts with no kept metric are hidden. Every remaining chart shows only its kept dimensions, instances and nodes.
+- **Clear results** (icon) removes the result and keeps Metric Correlations on. The **x** (**Close**) turns Metric
+  Correlations off and clears the window.
+- Use thumbs up or thumbs down (tooltip "Give us your feedback! Was it useful?") to say whether the result helped.
+
+How to read the kept metrics:
+
+- A metric that changed can be the cause or an effect. Treat the kept metrics as leads and confirm them in the data.
+- A stopped service shows gaps, not changes. Look for the gap and for what depends on that service. See
+  [How to read the evidence](/docs/ml-ai/root-cause-analysis.md#how-to-read-the-evidence).
+
+<!-- SCREENSHOT: Correlation bar after a run: "Analysed ... and found ... correlated metrics", the Show less / Show more slider, AI Analysis and the feedback thumbs -->
+
+## Scope
+
+- **Nodes**: the nodes selected in the dashboard's [node filter](/docs/dashboards-and-charts/node-filter.md); on a
+  single-node dashboard, that node. Nodes your plan does not allow you to view are left out.
+- **Metrics**: every context of those nodes.
+- **Result size**: up to 1,000 time series per run. To see past that limit, select fewer nodes in the node filter and
+  run it again.
+- **Where it runs**: on the Agents and Parents that hold the data. Netdata Cloud sends the query to them and merges the
+  answers. No setting enables it: every Agent offers it.
+
+## AI Analysis on the same window
+
+The Correlation bar has an **AI Analysis** button, tooltip "Analyze all data in the blast radius with AI", both before
+and after a run. It needs a highlighted window. It collects the
+[evidence package](/docs/ml-ai/root-cause-analysis.md#5-the-evidence-package) for the highlighted window and the nodes
+in view, across all their contexts, using the **Method** selected in the bar. While it collects, a window titled
+"Querying your data" shows the progress per node; if some nodes fail, it offers **Retry Failed** and
+**Continue Partial**. It then opens a Netdata AI conversation with that evidence, titled "Anomaly analysis" followed by
+the Room and the window. You can continue it with your own questions.
+
+**AI Analysis** is available in Spaces on a paid plan. Elsewhere it is disabled with the tooltip "AI analysis is not
+available in this space". For cost, see [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md#cost).
+
+The [AI SRE](/docs/netdata-ai/ai-sre.md) starts the same analysis automatically.
+
+## Tips
+
+- Start with all nodes. If the kept charts point to a few nodes, group those charts by node, select only those nodes
+  in the node filter and run it again.
+- Run it twice on the same window, once with **Metrics** and once with **Anomaly Rate**. Metrics high in both lists
+  are strong leads.
+- When you do not know when the problem started, start in the Anomalies tab. Its Findings point to the windows to
+  look at. See [Anomaly Advisor](/docs/ml-ai/anomaly-advisor.md).
+
+## Related pages
+
+- [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md): the method and the scoring engine.
+- [Anomaly Advisor](/docs/ml-ai/anomaly-advisor.md): the Anomalies tab; **Find Changes** ranks changes the same way.
+- [Netdata MCP](/docs/netdata-ai/mcp/README.md): `find_correlated_metrics` gives AI assistants the same ranking.
+- [Chart annotations](/docs/dashboards-and-charts/chart-annotations.md): run Metric Correlations from an annotation.
+- [Machine Learning Anomaly Detection](/docs/ml-ai/ml-anomaly-detection/ml-anomaly-detection.md): where anomaly rates
+  come from.
