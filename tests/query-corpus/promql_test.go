@@ -368,6 +368,24 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 			t.Run("tier-retained-selector-age", checkPromRetainedSelectorAge)
 		}
 	}
+	// Run through compile, evaluation, serialization and query teardown on the web worker.
+	t.Run("nested-operands", func(t *testing.T) {
+		const depth = 1000
+		one := map[string]promExpected{"": {samples: []promSample{{promEpoch, 1}}}}
+		for _, tc := range []struct {
+			expr string
+			want map[string]promExpected
+		}{
+			{strings.Repeat("sum(", depth) + "vector(1)" + strings.Repeat(")", depth), one},
+			{strings.Repeat("missing + (", depth) + "missing" + strings.Repeat(")", depth), nil},
+		} {
+			doc, err := td.PromQL("", false, url.Values{"query": {tc.expr}, "time": {strconv.Itoa(promEpoch)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkPromRows(t, doc, "vector", tc.want, false)
+		}
+	})
 	children := []promChild{seedPromChild(t, 1, false), seedPromChild(t, 2, false)}
 	if *promRetainedMedian {
 		t.Run("streaming-median", func(t *testing.T) { checkRetainedMedian(t, children) })
