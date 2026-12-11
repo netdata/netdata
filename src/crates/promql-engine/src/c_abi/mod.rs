@@ -181,6 +181,7 @@ fn interrupted_status(value: Interrupted) -> u32 {
 fn compile_status(value: &Result<(), CompileError>) -> u32 {
     match value {
         Ok(()) => types::OK,
+        Err(CompileError::InvalidOption(_)) => types::INVALID_ARGUMENT,
         Err(CompileError::Parse(_)) => types::PARSE_ERROR,
         Err(CompileError::Interrupted(value)) => interrupted_status(*value),
         Err(CompileError::Internal) => types::INTERNAL_ERROR,
@@ -266,7 +267,7 @@ fn engine_options(value: types::EngineOptions) -> Result<EngineOptions, Invalid>
     if value.flags & !types::OPTION_FLAGS != 0 || value.reserved != 0 {
         return Err(Invalid("invalid engine flags"));
     }
-    Ok(EngineOptions {
+    let options = EngineOptions {
         parser: ParserOptions {
             experimental_functions: value.flags & types::EXPERIMENTAL_FUNCTIONS != 0,
             binop_fill_modifiers: value.flags & types::BINOP_FILL_MODIFIERS != 0,
@@ -277,7 +278,9 @@ fn engine_options(value: types::EngineOptions) -> Result<EngineOptions, Invalid>
         no_step_subquery_interval_ms: value.no_step_subquery_interval_ms,
         start_timestamps: value.flags & types::START_TIMESTAMPS != 0,
         delayed_name_removal: value.flags & types::DELAYED_NAME_REMOVAL != 0,
-    })
+    };
+    options.validate().map_err(Invalid)?;
+    Ok(options)
 }
 
 unsafe fn execute(

@@ -72,9 +72,18 @@ mod computed_group_tests;
 pub struct EngineOptions {
     pub parser: ParserOptions,
     pub lookback_ms: i64,
+    /// Default step for a subquery without an explicit resolution, in positive milliseconds.
     pub no_step_subquery_interval_ms: i64,
     pub start_timestamps: bool,
     pub delayed_name_removal: bool,
+}
+impl EngineOptions {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        if self.no_step_subquery_interval_ms < 1 {
+            return Err("default subquery interval must be at least 1 ms");
+        }
+        Ok(())
+    }
 }
 impl Default for EngineOptions {
     fn default() -> Self {
@@ -95,6 +104,7 @@ pub struct Engine {
 
 #[derive(Debug)]
 pub enum CompileError {
+    InvalidOption(&'static str),
     Interrupted(crate::storage::Interrupted),
     Parse(AccountedVec<ParseError>),
     Internal,
@@ -222,10 +232,7 @@ impl Engine {
             if options.lookback_ms == 0 {
                 options.lookback_ms = EngineOptions::default().lookback_ms;
             }
-            if options.no_step_subquery_interval_ms == 0 {
-                options.no_step_subquery_interval_ms =
-                    EngineOptions::default().no_step_subquery_interval_ms;
-            }
+            options.validate().map_err(CompileError::InvalidOption)?;
             let context = AllocationContext::new(account, MemoryKind::Compiled);
             let output = parser::parse_in(
                 source,
@@ -4236,42 +4243,23 @@ mod tests {
     }
 
     #[test]
-    fn finite_signed_subquery_output_keeps_literal_append_order() {
-        let provider = FixtureProvider::new(0, 1, 0);
-        for (expression, absolute) in [
-            (b"vector(time())[2ms:]".as_slice(), false),
-            (b"abs(vector(time()))[2ms:]".as_slice(), true),
-        ] {
-            let engine = Engine::default();
-            let control = Control::default();
-            let query = engine
-                .compile(
-                    expression,
-                    EngineOptions {
-                        no_step_subquery_interval_ms: -(1_i64 << 62),
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
-            let (output, _) = query
-                .collect(&provider, QueryRequest::Instant { time_ms: 1 }, &control)
-                .unwrap();
-            assert_eq!(output.series.len(), 1);
-            let points = &output.series[0].points;
-            assert_eq!(points.len(), 3);
-            for (point, time) in points.iter().zip([0, -(1_i64 << 62), i64::MIN]) {
-                assert_eq!(point.time_ms, time);
-                let value = time as f64 / 1000.0;
-                assert_eq!(
-                    float_bits(point),
-                    if absolute { value.abs() } else { value }.to_bits()
-                );
+    fn default_subquery_interval_requires_positive_milliseconds() {
+        let engine = Engine::default();
+        for interval in [0, -1, -(1_i64 << 62), i64::MIN, 1, 60_000] {
+            let options = EngineOptions {
+                no_step_subquery_interval_ms: interval,
+                ..EngineOptions::default()
+            };
+            let result = engine.compile(b"vector(time())[2ms:]", options, &Control::default());
+            if interval > 0 {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(CompileError::InvalidOption(
+                    "default subquery interval must be at least 1 ms"
+                ))));
             }
-            provider.assert_closed();
-            drop((output, query));
-            engine.accounting.snapshot().assert_memory_released();
         }
+        engine.accounting.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -10678,338 +10666,6 @@ mod tests {
     }
 
     #[test]
-    fn finite_signed_merged_matrix_output_preserves_sorted_lanes() {
-        // A collided label group sorts its lanes before aliases publish the completed matrix.
-        let left = "label_replace(vector(time()) == 0,\"src\",\"a\",\"__name__\",\".*\")";
-        let right = "label_replace(vector(time()) < 0,\"src\",\"b\",\"__name__\",\".*\")";
-        let merged = format!("label_replace({left} or {right},\"src\",\"x\",\"src\",\".*\")");
-        for page in [1, 17, 1024] {
-            for delayed in [false, true] {
-                for (body, negate) in [
-                    (merged.clone(), false),
-                    (format!("label_join({merged},\"x\",\"-\",\"src\")"), false),
-                    (
-                        format!("label_replace({merged},\"src\",\"x\",\"src\",\".*\")"),
-                        false,
-                    ),
-                    (format!("-({merged})"), true),
-                ] {
-                    let provider = FixtureProvider::new(0, page, 0);
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let query = engine
-                        .compile(
-                            format!("({body})[2ms:]").as_bytes(),
-                            EngineOptions {
-                                no_step_subquery_interval_ms: -(1_i64 << 62),
-                                ..options(delayed)
-                            },
-                            &control,
-                        )
-                        .unwrap();
-                    let (output, observed) = query
-                        .collect(&provider, QueryRequest::Instant { time_ms: 1 }, &control)
-                        .unwrap();
-                    assert_eq!(output.series.len(), 1, "{body}");
-                    let points = &output.series[0].points;
-                    assert_eq!(points.len(), 3, "{body}");
-                    for (point, time) in points.iter().zip([i64::MIN, -(1_i64 << 62), 0]) {
-                        assert_eq!(point.time_ms, time, "{body}");
-                        let value = time as f64 / 1000.0;
-                        assert_eq!(
-                            float_bits(point),
-                            if negate { -value } else { value }.to_bits(),
-                            "{body}"
-                        );
-                    }
-                    assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
-                    drop((output, query));
-                    provider.assert_closed();
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn signed_direct_native_lanes_preserve_ties_hints_and_failure_cleanup() {
-        use crate::{
-            histogram::{FloatHistogram, Span},
-            value::{Sample, SampleValue},
-        };
-        fn native(_: usize) -> Sample {
-            Sample {
-                time_ms: 0,
-                start_time_ms: 0,
-                value: SampleValue::FloatHistogram(FloatHistogram {
-                    reset_hint: 3,
-                    count: 4.0,
-                    sum: 4.0,
-                    positive_spans: Some(AccountedVec::from_iter_in(
-                        [Span {
-                            offset: 0,
-                            length: 1,
-                        }],
-                        None,
-                    )),
-                    positive_buckets: Some(AccountedVec::from_iter_in([4.0], None)),
-                    ..FloatHistogram::default()
-                }),
-            }
-        }
-        let left = "label_replace(vector(time()),\"source\",\"a\",\"__name__\",\".*\")";
-        let right = "label_replace(h,\"source\",\"b\",\"__name__\",\".*\")";
-        let merged = format!(
-            "label_replace(label_replace({left} or {right},\"__name__\",\"\",\"__name__\",\".*\"),\"source\",\"x\",\"source\",\".*\")"
-        );
-        for page in [1, 17, 1024] {
-            for delayed in [false, true] {
-                for (body, negate) in [
-                    (merged.clone(), false),
-                    (format!("label_join({merged},\"x\",\"-\",\"source\")"), false),
-                    (format!("-({merged})"), true),
-                    (
-                        "-(label_replace(vector(time()),\"__name__\",\"a\",\"__name__\",\".*\") or on(__name__) h)"
-                            .to_owned(),
-                        true,
-                    ),
-                ] {
-                    let mut provider = FixtureProvider::new(1, page, 1);
-                    provider.series[0].labels = vec![(b"__name__".to_vec(), b"h".to_vec())];
-                    provider.series[0].source.sample = native;
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let query = engine
-                        .compile(
-                            format!("({body})[2ms:]").as_bytes(),
-                            EngineOptions {
-                                no_step_subquery_interval_ms: -(1_i64 << 62),
-                                ..options(delayed)
-                            },
-                            &control,
-                        )
-                        .unwrap();
-                    let (output, observed) = query
-                        .collect(&provider, QueryRequest::Instant { time_ms: 1 }, &control)
-                        .unwrap();
-                    assert_eq!(output.series.len(), 1, "{body}/{delayed}");
-                    let points = &output.series[0].points;
-                    assert_eq!(points.len(), 4, "{body}/{delayed}");
-                    for (point, time) in points[..3].iter().zip([i64::MIN, -(1_i64 << 62), 0]) {
-                        assert_eq!(point.time_ms, time, "{body}/{delayed}");
-                        let value = time as f64 / 1000.0;
-                        assert_eq!(
-                            float_bits(point),
-                            if negate { -value } else { value }.to_bits(),
-                            "{body}/{delayed}"
-                        );
-                    }
-                    assert_eq!(points[3].time_ms, 0);
-                    let OwnedValue::Histogram(histogram) = &points[3].value else {
-                        panic!("expected histogram after the equal-time float");
-                    };
-                    let histogram = histogram.as_ref();
-                    assert_eq!(histogram.reset_hint, 3);
-                    let count: f64 = if negate { -4.0 } else { 4.0 };
-                    let zero: f64 = if negate { -0.0 } else { 0.0 };
-                    assert_eq!(histogram.count.to_bits(), count.to_bits());
-                    assert_eq!(histogram.sum.to_bits(), count.to_bits());
-                    assert_eq!(histogram.zero_count.to_bits(), zero.to_bits());
-                    assert_eq!(histogram.positive_buckets.as_ref().unwrap()[0], count);
-                    assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
-                    drop(output);
-                    for mode in 1..=3 {
-                        let control = Control::default();
-                        let mut sink = RecordingSink {
-                            fail_after: (mode == 1).then_some(4),
-                            cancel: (mode == 2).then(|| control.cancellation.clone()),
-                            panic_after: (mode == 3).then_some(4),
-                            ..RecordingSink::default()
-                        };
-                        let report = query.execute_reported(
-                            &provider,
-                            QueryRequest::Instant { time_ms: 1 },
-                            &control,
-                            &mut sink,
-                        );
-                        assert!(report.result.is_err());
-                        assert!(sink.begun && sink.aborted && !sink.committed);
-                        if mode == 2 {
-                            assert!(matches!(
-                                report.result,
-                                Err(ExecutionError::Evaluation(EvaluationError::Interrupted(
-                                    Interrupted::Cancelled
-                                )))
-                            ));
-                        } else if mode == 3 {
-                            assert!(matches!(report.result, Err(ExecutionError::Internal)));
-                        }
-                        provider.assert_closed();
-                        assert_eq!(engine.accounting.snapshot().active_executions, 0);
-                    }
-                    assert_eq!(provider.series[0].source.counters.peak.load(Ordering::Relaxed), 1);
-                    drop(query);
-                    provider.assert_closed();
-                    engine.accounting.snapshot().assert_memory_released();
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn signed_matrix_parents_consume_sorted_heads_by_caller_position() {
-        // Merged label groups sort their lanes; a mismatched head stays blocked.
-        let left = "label_replace(vector(time()) == 0,\"src\",\"a\",\"__name__\",\".*\")";
-        let right = "label_replace(vector(time()) < 0,\"src\",\"b\",\"__name__\",\".*\")";
-        let merged = format!("label_replace({left} or {right},\"src\",\"x\",\"src\",\".*\")");
-        let provider = FixtureProvider::new(0, 1, 0);
-        for (parent, positive) in [
-            (format!("abs({merged})"), true),
-            (format!("sum({merged})"), false),
-            (
-                format!("abs(label_join({merged},\"x\",\"-\",\"src\"))"),
-                true,
-            ),
-            (format!("abs(-({merged}))"), true),
-        ] {
-            let engine = Engine::default();
-            let control = Control::default();
-            let expression = format!("({parent})[2ms:]");
-            let query = engine
-                .compile(
-                    expression.as_bytes(),
-                    EngineOptions {
-                        no_step_subquery_interval_ms: -(1_i64 << 62),
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
-            let (output, _) = query
-                .collect(&provider, QueryRequest::Instant { time_ms: 1 }, &control)
-                .unwrap();
-            assert_eq!(output.series.len(), 1, "{expression}");
-            let points = &output.series[0].points;
-            assert_eq!(points.len(), 1, "{expression}");
-            assert_eq!(points[0].time_ms, i64::MIN, "{expression}");
-            let value = i64::MIN as f64 / 1000.0;
-            assert_eq!(
-                float_bits(&points[0]),
-                if positive { value.abs() } else { value }.to_bits(),
-                "{expression}"
-            );
-            provider.assert_closed();
-            drop((output, query));
-            engine.accounting.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
-    fn signed_aggregate_body_exhaustion_is_independent_of_parameter_exhaustion() {
-        // Ordinary quantile keeps traversing after both singleton children are consumed.
-        let provider = FixtureProvider::new(0, 1, 0);
-        let engine = Engine::default();
-        let control = Control::default();
-        let query = engine
-            .compile(
-                b"quantile(time(),vector(time()))[1ms:]",
-                EngineOptions {
-                    no_step_subquery_interval_ms: -(1_i64 << 62),
-                    ..EngineOptions::default()
-                },
-                &control,
-            )
-            .unwrap();
-        let (output, _) = query
-            .collect(&provider, QueryRequest::Instant { time_ms: 0 }, &control)
-            .unwrap();
-        assert_eq!(output.series.len(), 1);
-        assert_eq!(output.series[0].points.len(), 1);
-        assert_eq!(output.series[0].points[0].time_ms, 0);
-        assert_eq!(float_bits(&output.series[0].points[0]), 0.0_f64.to_bits());
-        provider.assert_closed();
-        drop((output, query));
-        engine.accounting.snapshot().assert_memory_released();
-    }
-
-    #[test]
-    fn backward_raw_steps_check_each_productive_statistics_position() {
-        // Pinned evalSeries increments the traversal index even when timestamps move backward.
-        fn predecessor(_: usize) -> crate::value::Sample {
-            crate::value::Sample {
-                time_ms: -2,
-                start_time_ms: 0,
-                value: crate::value::SampleValue::Float(7.0),
-            }
-        }
-        for page in [1, 17, 1024] {
-            let mut provider = FixtureProvider::new(1, page, 1);
-            provider.series[0].source.sample = predecessor;
-            let engine = Engine::default();
-            let control = Control::default();
-            let query = engine
-                .compile(
-                    b"counter_total[1ms:]",
-                    EngineOptions {
-                        no_step_subquery_interval_ms: -2,
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
-            let failure = query
-                .collect(&provider, QueryRequest::Instant { time_ms: 0 }, &control)
-                .unwrap_err();
-            assert!(matches!(&failure,
-                ExecutionError::Evaluation(EvaluationError::WrappedRuntime(bytes))
-                    if &**bytes == b"unexpected error: runtime error: index out of range [1] with length 1"));
-            assert_eq!(
-                provider.series[0]
-                    .source
-                    .counters
-                    .peak
-                    .load(Ordering::Relaxed),
-                1
-            );
-            provider.assert_closed();
-            drop((failure, query));
-            engine.accounting.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
-    fn invariant_label_calls_account_the_outer_statistics_loop() {
-        // StepInvariantExpr accounts its outer loop before checking the inner result shape.
-        let provider = FixtureProvider::new(0, 1, 0);
-        for expression in [
-            b"label_replace(vector(1),\"x\",\"y\",\"x\",\".*\")[1ms:]".as_slice(),
-            b"label_join(vector(1),\"x\",\"-\",\"id\")[1ms:]",
-        ] {
-            let engine = Engine::default();
-            let control = Control::default();
-            let query = engine
-                .compile(
-                    expression,
-                    EngineOptions {
-                        no_step_subquery_interval_ms: i64::MIN,
-                        ..EngineOptions::default()
-                    },
-                    &control,
-                )
-                .unwrap();
-            let failure = query
-                .collect(&provider, QueryRequest::Instant { time_ms: 0 }, &control)
-                .unwrap_err();
-            assert!(matches!(&failure,
-                ExecutionError::Evaluation(EvaluationError::WrappedRuntime(bytes))
-                    if &**bytes == b"unexpected error: runtime error: index out of range [1] with length 1"));
-            provider.assert_closed();
-            drop((failure, query));
-            engine.accounting.snapshot().assert_memory_released();
-        }
-    }
-
-    #[test]
     fn empty_raw_matrices_and_passthroughs_do_not_replay_a_missing_clock() {
         let raw = "predict_linear(m[1ms],time())";
         for page in [1, 17, 1024] {
@@ -12306,7 +11962,7 @@ mod tests {
                     .compile(
                         expression,
                         EngineOptions {
-                            no_step_subquery_interval_ms: i64::MIN,
+                            no_step_subquery_interval_ms: 1,
                             ..EngineOptions::default()
                         },
                         &control,
@@ -12325,98 +11981,6 @@ mod tests {
                 provider.assert_closed();
                 drop((output, query));
                 engine.accounting.snapshot().assert_memory_released();
-            }
-        }
-    }
-
-    #[test]
-    fn nonempty_range_helpers_account_even_without_an_output_value() {
-        use crate::{
-            histogram::FloatHistogram,
-            value::{Sample, SampleValue},
-        };
-        fn predecessor(_: usize) -> Sample {
-            Sample {
-                time_ms: -2,
-                start_time_ms: 0,
-                value: SampleValue::Float(7.0),
-            }
-        }
-        fn mixed(index: usize) -> Sample {
-            if index == 0 {
-                Sample {
-                    time_ms: -3,
-                    ..predecessor(index)
-                }
-            } else {
-                Sample {
-                    time_ms: -2,
-                    start_time_ms: 0,
-                    value: SampleValue::FloatHistogram(FloatHistogram::default()),
-                }
-            }
-        }
-        for page in [1, 17, 1024] {
-            for function in [
-                "count_over_time",
-                "deriv",
-                "sum_over_time",
-                "avg_over_time",
-                "min_over_time",
-                "max_over_time",
-                "stdvar_over_time",
-                "stddev_over_time",
-                "present_over_time",
-                "first_over_time",
-                "last_over_time",
-                "rate",
-                "increase",
-                "delta",
-                "irate",
-                "idelta",
-                "changes",
-                "resets",
-                "mad_over_time",
-            ] {
-                for mixed_input in [false, true] {
-                    let mut provider =
-                        FixtureProvider::new(if mixed_input { 2 } else { 1 }, page, 1);
-                    provider.series[0].source.sample =
-                        if mixed_input { mixed } else { predecessor };
-                    let engine = Engine::default();
-                    let control = Control::default();
-                    let expression = format!("{function}(counter_total[10ms])[1ms:]");
-                    let query = engine
-                        .compile(
-                            expression.as_bytes(),
-                            EngineOptions {
-                                no_step_subquery_interval_ms: -2,
-                                parser: ParserOptions {
-                                    experimental_functions: true,
-                                    ..ParserOptions::default()
-                                },
-                                ..EngineOptions::default()
-                            },
-                            &control,
-                        )
-                        .unwrap();
-                    let report = query.collect_reported(
-                        &provider,
-                        QueryRequest::Instant { time_ms: 1 },
-                        &control,
-                    );
-                    assert!(
-                        matches!(&report.result,
-                        Err(ExecutionError::Evaluation(EvaluationError::WrappedRuntime(bytes)))
-                            if &**bytes == b"unexpected error: runtime error: index out of range [0] with length 0"),
-                        "{function} mixed={mixed_input}: {:?}",
-                        report.result
-                    );
-                    assert!(report.annotations.is_empty(), "{function}");
-                    provider.assert_closed();
-                    drop((report, query));
-                    engine.accounting.snapshot().assert_memory_released();
-                }
             }
         }
     }

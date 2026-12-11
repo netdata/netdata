@@ -2,6 +2,37 @@
 use super::*;
 
 #[test]
+fn default_subquery_interval_requires_positive_milliseconds() {
+    unsafe {
+        let mut options = std::mem::MaybeUninit::uninit();
+        assert_eq!(
+            netdata_promql_engine_options_default(options.as_mut_ptr()),
+            types::OK
+        );
+        let mut options = options.assume_init();
+        assert_eq!(options.no_step_subquery_interval_ms, 60_000);
+        for interval in [0, -1, -(1_i64 << 62), i64::MIN, 1, 60_000] {
+            options.no_step_subquery_interval_ms = interval;
+            let mut handle = std::ptr::null_mut();
+            let status = netdata_promql_engine_create(&options, &mut handle);
+            let accepted = !handle.is_null();
+            if accepted {
+                assert_eq!(netdata_promql_engine_release(handle), types::OK);
+            }
+            assert_eq!(accepted, interval > 0, "interval {interval}");
+            assert_eq!(
+                status,
+                if interval > 0 {
+                    types::OK
+                } else {
+                    types::INVALID_ARGUMENT
+                }
+            );
+        }
+    }
+}
+
+#[test]
 fn native_diagnostic_printability_checks_pinned_boundaries_and_pointer_shape() {
     for (rune, expected) in [
         (0_u32, 0),

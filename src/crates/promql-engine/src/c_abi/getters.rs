@@ -70,6 +70,7 @@ impl Report {
                     message: types::Bytes::of(&value.message),
                 }
             }
+            Outcome::Compile(Err(CompileError::InvalidOption(message))) => error(8, message.as_bytes()),
             Outcome::Compile(Err(CompileError::Interrupted(value))) => interrupted(*value),
             Outcome::Compile(Err(CompileError::Internal)) => error(12, b"internal PromQL error"),
             Outcome::Execute(Err(value)) => execution_error(value),

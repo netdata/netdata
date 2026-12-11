@@ -343,6 +343,9 @@ typedef struct netdata_promql_provider_t {
     netdata_promql_close_t temporary_close;
 } netdata_promql_provider_t;
 
+/* no_step_subquery_interval_ms must be at least 1. The options initializer
+ * supplies 60000 ms. With zero or a negative interval, engine_create returns
+ * NETDATA_PROMQL_INVALID_ARGUMENT and leaves the output engine pointer null. */
 typedef struct netdata_promql_engine_options_t {
     netdata_promql_header_t header;
     uint32_t flags;
