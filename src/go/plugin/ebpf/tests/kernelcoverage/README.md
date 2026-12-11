@@ -385,6 +385,10 @@ sudo env NETDATA_EBPF_TEST_TCP_ACCEPT_OVERFLOWS=1 \
     ./coverage.test -test.v -test.run '^TestTCPAcceptOverflows$'
 ```
 
+To verify workload labels, run the test in a cgroup v2 leaf with a 63-byte
+name and set `NETDATA_EBPF_TEST_TCP_WORKLOAD` to that name. Repeat with a
+64-byte leaf and set the variable to an empty string.
+
 For a live comparison, baseline each receiving namespace's
 `TcpExt.ListenOverflows` and leave tracing active through listener close.
 Bracket the final map sample with stable kernel readings. A socket's drop

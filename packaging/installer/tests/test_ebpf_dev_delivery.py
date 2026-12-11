@@ -100,7 +100,7 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
                             ebpf_dir / 'internal/socket/counters.h', ebpf_dir / 'internal/tcpoutcome/counters.h',
                             ebpf_dir / 'internal/tcpaccept/layout.h', ebpf_dir / 'internal/tcpaccept/pair.h',
                             ebpf_dir / 'internal/tcpoutcome/details.h', ebpf_dir / 'bpf/tcp_failures.h',
-                            ebpf_dir / 'bpf/tcp_origin.h', ebpf_dir / 'internal/tcpretransmit/layout.h',
+                            ebpf_dir / 'bpf/tcp_origin.h', ebpf_dir / 'bpf/tcp_cgroup.h', ebpf_dir / 'internal/tcpretransmit/layout.h',
                             ebpf_dir / 'internal/syscalls/counters.h', ebpf_dir / 'internal/irq/layout.h',
                             ebpf_dir / 'internal/mdflush/layout.h', ebpf_dir / 'internal/disk/layout.h',
                             ebpf_dir / 'internal/filesystem/layout.h', ebpf_dir / 'internal/process/counters.h',

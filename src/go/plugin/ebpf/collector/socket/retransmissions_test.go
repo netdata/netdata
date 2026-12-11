@@ -401,6 +401,9 @@ func TestSocketRetransmissionUnrecoverableHandoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := New(pidpublish.New())
 		c.CollectPIDs, c.CollectTCPOutcomes, c.CollectTCPRetransmissions, c.UpdateEvery = true, true, true, 1
+		c.CollectTCPAcceptOverflows = true
+		listener := &acceptOverflowTestReader{groups: []tcpaccept.Group{testAcceptOverflowGroup(1)}}
+		c.openAcceptOverflows = func() (tcpaccept.Reader, error) { return listener, nil }
 		pidReads := make(chan pidRead, 1)
 		pid, output, retrans := &pidReader{samples: pidReads}, &pidTestOutput{}, &retransmissionTestReader{}
 		c.open = func() (native.Reader, error) { return pid, nil }
@@ -424,9 +427,9 @@ func TestSocketRetransmissionUnrecoverableHandoff(t *testing.T) {
 		}
 		job := newTestJob(c, io.Discard)
 		handler := methodHandler(job).(funcapi.RawMethodHandler)
-		failures := func() *funcapi.FunctionResponse {
+		table := func(method string) *funcapi.FunctionResponse {
 			return handler.HandleRaw(t.Context(), funcapi.RawMethodRequest{
-				Method: "network-connection-failures", Permissions: "0x0013",
+				Method: method, Permissions: "0x0013",
 			})
 		}
 		run := jobruntime.NewManagedRun(t.Context(), nil)
@@ -445,13 +448,15 @@ func TestSocketRetransmissionUnrecoverableHandoff(t *testing.T) {
 		job.Tick(1)
 		synctest.Wait()
 		require.NotNil(t, c.retransmissionView.Load())
-		require.Len(t, failures().RawResponse["data"], 1)
+		require.Len(t, table("network-connection-failures").RawResponse["data"], 1)
+		require.Len(t, table(acceptOverflowMethod).RawResponse["data"], 1)
 		retrans.detailErr = tcpretransmit.ErrUnrecoverable
 		job.Tick(2)
 		synctest.Wait()
 		assert.Nil(t, c.retransmissionView.Load())
 		require.True(t, job.IsRunning(), "PID read still blocks runner settlement")
-		assert.Equal(t, 503, failures().Status, "shutdown must hide failure rows before the PID reader returns")
+		assert.Equal(t, 503, table("network-connection-failures").Status, "shutdown must hide failure rows before the PID reader returns")
+		assert.Equal(t, 503, table(acceptOverflowMethod).Status, "shutdown must hide listener rows before the PID reader returns")
 		retrans.detailErr = nil
 		job.Tick(3)
 		synctest.Wait()

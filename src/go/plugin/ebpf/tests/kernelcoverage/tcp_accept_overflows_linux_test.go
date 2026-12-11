@@ -99,6 +99,7 @@ func TestTCPAcceptOverflows(t *testing.T) {
 			require.Len(t, sample.Groups, 1)
 			g := sample.Groups[0]
 			require.Equal(t, tcpaccept.Key{NetNS: ns, Listener: cookie}, g.Key)
+			checkTCPWorkload(t, g.Workload)
 			require.Equal(t, addr, g.Address)
 			require.Equal(t, uint16(port), g.Port)
 			require.Equal(t, after-before, g.Count)

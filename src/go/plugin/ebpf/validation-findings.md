@@ -92,6 +92,13 @@ For unrestricted concurrent traffic on these kernels, only the combined
 count had an independent reference. Separate loopback tests exercised
 listeners opened before attachment in all three address cases.
 
+After integration with the outbound retransmission collector, a Debian amd64
+7.3.6 replay checked the listener, retransmission and outbound failure workload
+labels. All three kept a complete 63-byte cgroup leaf and omitted a 64-byte
+leaf. For both leaves, IPv4, IPv6 and mapped-IPv6 listener counts matched
+`TcpExt.ListenOverflows` after close. The overhead measurements below predate
+this label fix.
+
 ### Installed Agent on Debian amd64 6.12.111
 
 With the recovery fix at `201be9dcc0` (plugin SHA-256 prefix

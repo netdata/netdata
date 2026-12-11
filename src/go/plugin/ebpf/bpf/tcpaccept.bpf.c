@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "probe.h"
+#include "tcp_cgroup.h"
 #include <bpf/bpf_core_read.h>
 #include "../internal/tcpaccept/layout.h"
 #include "../internal/tcpaccept/pair.h"
@@ -19,11 +20,6 @@ struct net {
     __u64 net_cookie;
     struct netns_mib mib;
 } CORE;
-struct kernfs_node {
-    __u64 id;
-    const char *name;
-} CORE;
-struct cgroup { struct kernfs_node *kn; } CORE;
 struct sock_cgroup_data { struct cgroup *cgroup; } CORE;
 struct sock_common {
     struct { struct net *net; } skc_net;
@@ -79,11 +75,8 @@ static __always_inline void workload(struct sock *sk, struct nd_accept_detail *d
     if (!kn)
         return;
     detail->cgroup = BPF_CORE_READ(kn, id);
-    if (detail->cgroup) {
-        long n = bpf_probe_read_kernel_str(detail->workload, sizeof(detail->workload), BPF_CORE_READ(kn, name));
-        if (n <= 0 || n == sizeof(detail->workload))
-            detail->workload[0] = 0;
-    }
+    if (detail->cgroup)
+        tcp_cgroup_name(BPF_CORE_READ(kn, name), &detail->workload);
 }
 
 static __always_inline int describe(struct sock *sk, struct nd_accept_detail *d)
