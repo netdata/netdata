@@ -1335,6 +1335,12 @@ static RRDENG_DEMAND_PAGE retained_gap(RRDENG_READER *reader, struct page_detail
     return (RRDENG_DEMAND_PAGE){0};
 }
 
+static void position_from_decoder(RRDENG_READER *reader, PGD *page, uint32_t position) {
+    pgdc_reset(&reader->from.decoder, page, position);
+    reader->work.codec_prefix += reader->from.decoder.codec_prefix;
+    reader->work.counter_prefix += reader->from.decoder.counter_prefix;
+}
+
 static bool initialize_from_snapshot(RRDENG_READER *reader, time_t first,
                                      const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     struct page_details *front;
@@ -1351,9 +1357,7 @@ static bool initialize_from_snapshot(RRDENG_READER *reader, time_t first,
     uint64_t offset = (uint64_t)(lower - page.first);
     uint32_t position = (uint32_t)(offset / page.cadence + (offset % page.cadence != 0));
     // Initial creation initializes the codec. Restoring an existing snapshot never calls pgdc_reset.
-    pgdc_reset(&reader->from.decoder, page.data, position);
-    reader->work.codec_prefix += reader->from.decoder.codec_prefix;
-    reader->work.counter_prefix += reader->from.decoder.counter_prefix;
+    position_from_decoder(reader, page.data, position);
     reader->from.owner = pd;
     reader->from.first = first;
     reader->from.file = file;
@@ -1546,6 +1550,9 @@ bool rrdeng_reader_window_release(RRDENG_READER *reader, time_t first,
         .valid = reader->replay.owner != NULL,
         .gap_valid = reader->replay.gap_valid,
     };
+    // On a different retained page, begin has positioned the slot but no read has initialized its decoder.
+    if(reader->from.valid && !reader->from.decoder.pgd)
+        position_from_decoder(reader, retained_page_data(reader->from.owner), reader->from.decoder.position);
     reader->replay = (READER_VIEW){0};
     rrdeng_reader_window_trim(reader, first);
     return true;

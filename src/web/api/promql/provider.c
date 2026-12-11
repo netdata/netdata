@@ -668,6 +668,13 @@ static void forget_reader(PROMQL_CURSOR *cursor, RRDENG_READER *reader) {
     }
 }
 
+static void start_replay(PROMQL_CURSOR *cursor, int64_t until_ms) {
+    cursor->replay = cursor->from;
+    cursor->replay.window_until_ms = until_ms;
+    for(uint32_t i = 0; i < cursor->physical->span_count; i++)
+        cursor->spans[i].replay_open = false;
+}
+
 static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64_t from_ms,
                                const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     PROMQL_CURSOR *cursor = handle;
@@ -691,12 +698,12 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
             if(status == NETDATA_PROMQL_BEFORE_NEXT || status == NETDATA_PROMQL_END) break;
             return status;
         }
-        cursor->to_ms = from_ms;
+        cursor->to_ms = before_timestamp(from_ms);
         cursor->from = cursor->forward;
     }
     else {
-        cursor->replay = cursor->from;
-        cursor->replay.window_until_ms = before_timestamp(from_ms);
+        // Folding the discarded prefix starts a new replay from the saved lower anchor.
+        start_replay(cursor, before_timestamp(from_ms));
         while(!cursor->replay.ended) {
             netdata_promql_point_t point;
             uint32_t status = project_next(cursor, &cursor->replay, before_timestamp(from_ms), true, control,
@@ -729,9 +736,7 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
         flush_span_work(cursor, span);
     }
     cursor->from_ms = from_ms;
-    cursor->to_ms = MAX(cursor->to_ms, from_ms);
     cursor->replay_active = false;
-    for(uint32_t i = 0; i < physical->span_count; i++) cursor->spans[i].replay_open = false;
     return NETDATA_PROMQL_OK;
 }
 
@@ -739,17 +744,20 @@ static uint32_t cursor_window(void *context __maybe_unused, void *handle, int64_
                               const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     PROMQL_CURSOR *cursor = handle;
     if(cursor->error_status) return cursor->error_status;
-    if(first_ms < cursor->from_ms || first_ms > cursor->to_ms)
+    if(first_ms < cursor->from_ms || first_ms > MAX(cursor->from_ms, cursor->to_ms))
         return promql_provider_error(cursor->physical->query->context, "window outside retained input", error);
-    cursor->replay = cursor->from;
+    start_replay(cursor, before_timestamp(first_ms));
     cursor->replay_active = true;
-    for(uint32_t i = 0; i < cursor->physical->span_count; i++) cursor->spans[i].replay_open = false;
+    if(first_ms > cursor->to_ms) {
+        // The new lower anchor is still unread after a release past to.
+        cursor->replay.ended = true;
+        return NETDATA_PROMQL_OK;
+    }
     time_t first = promql_ceil_seconds(first_ms);
     cursor->replay.wanted = first;
-    cursor->replay.window_until_ms = before_timestamp(first_ms);
     while(!cursor->replay.ended) {
         netdata_promql_point_t point;
-        uint32_t status = project_next(cursor, &cursor->replay, first_ms - 1, true, control, &point, error);
+        uint32_t status = project_next(cursor, &cursor->replay, cursor->replay.window_until_ms, true, control, &point, error);
         if(status == NETDATA_PROMQL_OK) continue;
         if(status == NETDATA_PROMQL_END || status == NETDATA_PROMQL_BEFORE_NEXT) break;
         return status;
