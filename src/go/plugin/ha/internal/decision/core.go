@@ -25,6 +25,8 @@ type Core struct {
 	epochChanged bool
 	// promote is a handover request applied by the next evaluation.
 	promote bool
+	// held is set by Hold and cleared by Release or a takeover: the member is in forced standby.
+	held bool
 
 	// units holds the units this member has: those its local consumers hold a lease on, as the caller last set them.
 	units map[string]bool
@@ -65,14 +67,35 @@ func (c *Core) SetUnits(units []string) {
 
 // Promote requests that this member become active, for an operator handover. The next evaluation applies it with an
 // epoch above every epoch the member has seen, so the previous active member steps down when it sees this one. It
-// has no effect on an active member.
+// also ends a forced standby, and a later Hold cancels it. It has no effect on an active member that is not held.
 func (c *Core) Promote() {
 	c.promote = true
+	c.held = false
+}
+
+// Hold puts this member in forced standby from the next evaluation until Release or a takeover: it gives up the active
+// role and every unit, takes no part in the election and is never a unit's candidate. Its epoch does not change. It
+// cancels a promotion not yet applied.
+func (c *Core) Hold() {
+	c.held = true
+	c.promote = false
+}
+
+// Release ends a forced standby. From the next evaluation the member follows the ordinary rules: standby when it sees
+// an active member, otherwise pending with the hold-down counted from that evaluation. It claims nothing, so no unit
+// moves back to it. It has no effect on a member that is not held.
+func (c *Core) Release() {
+	c.held = false
+}
+
+// Held reports whether the member is in forced standby or will be from the next evaluation.
+func (c *Core) Held() bool {
+	return c.held
 }
 
 // Evaluate decides with the peers this member sees now. Peers carry what each one last advertised; entries with an
 // empty ID or this member's ID are ignored, and of two entries with one ID the first-ranked is used, the more
-// advanced state (active, then standby, then pending) breaking a tie.
+// advanced state (active, then standby, then forced standby, then pending) breaking a tie.
 func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 	view := c.normalize(peers)
 	for _, p := range view {
@@ -81,7 +104,8 @@ func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 
 	c.updateState(now, view)
 
-	// This member takes part in the decision with the claims of its previous decision, as its peers do.
+	// This member takes part in the decision with the claims of its previous decision, as its peers do. In forced
+	// standby its units are listed but it is never their candidate, and it advertises none of them.
 	self := Member{
 		ID:    c.cfg.Self,
 		State: c.state,
@@ -105,6 +129,9 @@ func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 	}
 	if len(actives) > 0 {
 		d.Active = actives[0]
+	}
+	if c.state == StateForcedStandby {
+		d.Self.Units = nil
 	}
 
 	// The advertisement follows the new decision.
@@ -135,9 +162,24 @@ func (c *Core) normalize(peers []Member) []Member {
 		if r := compareRank(a, b); r != 0 {
 			return r
 		}
-		return cmp.Compare(b.State, a.State)
+		return cmp.Compare(advancement(b.State), advancement(a.State))
 	})
 	return slices.CompactFunc(view, func(a, b Member) bool { return a.ID == b.ID })
+}
+
+// advancement orders states for the tie-break of two entries with one ID and equal rank: a member that sees an active
+// member is more advanced than one held out of the group, which is more advanced than one that waits to take over.
+func advancement(s State) int {
+	switch s {
+	case StateActive:
+		return 3
+	case StateStandby:
+		return 2
+	case StateForcedStandby:
+		return 1
+	default:
+		return 0
+	}
 }
 
 func (c *Core) updateState(now time.Time, view []Member) {
@@ -147,9 +189,13 @@ func (c *Core) updateState(now time.Time, view []Member) {
 	}
 	activePeer, hasActivePeer := firstRanked(view, func(m Member) bool { return m.State == StateActive })
 
+	// A released member leaves forced standby by the branches below: standby when it sees an active member, otherwise
+	// pending from now.
 	switch {
 	case c.promote && c.state != StateActive:
 		c.takeOver()
+	case c.held:
+		c.state = StateForcedStandby
 	case c.state == StateActive:
 		if hasActivePeer && compareRank(activePeer, selfRank) < 0 {
 			c.state = StateStandby
@@ -187,7 +233,9 @@ type holder struct {
 	collecting bool
 }
 
-// decideUnits builds the candidates and owner of every unit known to this member or a visible peer.
+// decideUnits builds the candidates and owner of every unit known to this member or a visible peer. A member in
+// forced standby lists its units but is never their candidate: a peer may still hold its last unit list, claims
+// included, until the empty list it advertises in forced standby arrives.
 func decideUnits(members []Member, actives []string) []Unit {
 	holders := make(map[string][]holder)
 	for _, m := range members {
@@ -195,8 +243,14 @@ func decideUnits(members []Member, actives []string) []Unit {
 			if u.ID == "" {
 				continue
 			}
+			hs, listed := holders[u.ID]
+			if !listed {
+				holders[u.ID] = nil
+			}
+			if m.State == StateForcedStandby {
+				continue
+			}
 			// Members are visited one at a time, so a unit repeated in one list shows up as a repeated last holder.
-			hs := holders[u.ID]
 			if last := len(hs) - 1; last >= 0 && hs[last].member.ID == m.ID {
 				hs[last].collecting = hs[last].collecting || u.Collecting
 				continue
@@ -221,9 +275,13 @@ func decideUnits(members []Member, actives []string) []Unit {
 			candidates[i] = h.member.ID
 		}
 		slices.Sort(candidates)
+		var owner string
+		if len(hs) > 0 {
+			owner = chooseOwner(active, hs)
+		}
 		units = append(units, Unit{
 			ID:         id,
-			Owner:      chooseOwner(active, hs),
+			Owner:      owner,
 			Candidates: candidates,
 		})
 	}

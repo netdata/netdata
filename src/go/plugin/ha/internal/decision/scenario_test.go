@@ -405,6 +405,156 @@ func TestScenarios(t *testing.T) {
 			},
 			noDoubleActive: true,
 		},
+		"holding the active member hands the group over after one hold-down": {
+			epochs: pairEpochs,
+			units:  pairUnits,
+			steps: []scenarioStep{
+				pairConverged,
+				{do: hold("a"), run: time.Second, want: map[string]memberView{
+					"a": {State: StateForcedStandby, Epoch: 1},
+					"b": bStandby,
+				}},
+				{run: time.Second, want: map[string]memberView{
+					"a": {State: StateForcedStandby, Epoch: 1},
+					"b": {State: StatePending, Owned: []string{"ub"}},
+				}},
+				{run: 5 * time.Second, want: map[string]memberView{
+					"a": {State: StateForcedStandby, Epoch: 1},
+					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+				}},
+				{run: quiet, want: map[string]memberView{
+					// Unit ua only the held member has: nobody collects it.
+					"a": {State: StateForcedStandby, Epoch: 1, Active: "b"},
+					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+				}},
+			},
+			noDoubleActive: true,
+		},
+		"a held standby member does not delay the takeover of another": {
+			epochs: map[string]uint64{"a": 0, "b": 0, "c": 0},
+			units:  map[string][]string{"a": {"s"}, "b": {"s"}, "c": {"s"}},
+			steps: []scenarioStep{
+				{run: 6 * time.Second, want: map[string]memberView{
+					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
+					"b": {State: StateStandby, Active: "a"},
+					"c": {State: StateStandby, Active: "a"},
+				}},
+				// b ranks above c, but in forced standby it is not pending, so c waits one hold-down, not two.
+				{do: actions(hold("b"), crash("a")), run: time.Second, want: map[string]memberView{
+					"b": {State: StateForcedStandby},
+					"c": {State: StatePending},
+				}},
+				{run: 4 * time.Second, want: map[string]memberView{
+					"b": {State: StateForcedStandby},
+					"c": {State: StatePending},
+				}},
+				{run: time.Second, want: map[string]memberView{
+					"b": {State: StateForcedStandby},
+					"c": {State: StateActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
+				}},
+				{run: quiet, want: map[string]memberView{
+					"b": {State: StateForcedStandby, Active: "c"},
+					"c": {State: StateActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
+				}},
+			},
+			noDoubleActive: true,
+		},
+		"with every member held none is active and no unit has an owner": {
+			epochs: pairEpochs,
+			units:  pairUnits,
+			steps: []scenarioStep{
+				pairConverged,
+				{do: actions(hold("a"), hold("b")), run: 2 * time.Second, want: map[string]memberView{
+					"a": {State: StateForcedStandby, Epoch: 1},
+					"b": {State: StateForcedStandby},
+				}},
+				{run: quiet, want: map[string]memberView{
+					"a": {State: StateForcedStandby, Epoch: 1},
+					"b": {State: StateForcedStandby},
+				}},
+			},
+			noDoubleActive: true,
+		},
+		"a takeover on a held member ends its hold": {
+			epochs: pairEpochs,
+			units:  pairUnits,
+			steps: []scenarioStep{
+				pairConverged,
+				{do: hold("b"), run: 2 * time.Second, want: map[string]memberView{
+					"a": aActive,
+					"b": {State: StateForcedStandby, Active: "a"},
+				}},
+				{do: promote("b"), run: time.Second, want: map[string]memberView{
+					"a": aActive,
+					"b": {State: StateActive, Epoch: 2, Active: "b", Split: true, Owned: []string{"s", "ub"}},
+				}},
+				{run: 2 * time.Second, want: map[string]memberView{
+					"a": {State: StateStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
+					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+				}},
+				{run: quiet, want: map[string]memberView{
+					"a": {State: StateStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
+					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+				}},
+			},
+		},
+		"a member released during an election ranks first and wins it": {
+			epochs: pairEpochs,
+			units:  pairUnits,
+			steps: []scenarioStep{
+				pairConverged,
+				{do: hold("a"), run: 2 * time.Second, want: map[string]memberView{
+					"a": {State: StateForcedStandby, Epoch: 1},
+					"b": {State: StatePending, Owned: []string{"ub"}},
+				}},
+				// a waits a full hold-down from its release; b defers to it as a higher-ranked pending member.
+				{do: release("a"), run: time.Second, want: map[string]memberView{
+					"a": {State: StatePending, Epoch: 1},
+					"b": {State: StatePending, Owned: []string{"ub"}},
+				}},
+				{run: 4 * time.Second, want: map[string]memberView{
+					"a": {State: StatePending, Epoch: 1},
+					"b": {State: StatePending, Owned: []string{"ub"}},
+				}},
+				{run: time.Second, want: map[string]memberView{
+					"a": {State: StateActive, Epoch: 2, Active: "a", Owned: []string{"s", "ua"}},
+					"b": {State: StatePending, Owned: []string{"ub"}},
+				}},
+				{run: quiet, want: map[string]memberView{
+					"a": {State: StateActive, Epoch: 2, Active: "a", Owned: []string{"s", "ua"}},
+					"b": {State: StateStandby, Active: "a", Owned: []string{"ub"}},
+				}},
+			},
+			noDoubleActive: true,
+		},
+		"a member released during a partition follows the partition rules": {
+			epochs: pairEpochs,
+			units:  pairUnits,
+			steps: []scenarioStep{
+				pairConverged,
+				{do: hold("a"), run: 8 * time.Second, want: map[string]memberView{
+					"a": {State: StateForcedStandby, Epoch: 1, Active: "b"},
+					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+				}},
+				{do: actions(cutLink("a", "b"), release("a")), run: time.Second, want: map[string]memberView{
+					"a": {State: StatePending, Epoch: 1},
+					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+				}},
+				// a takes over above the epoch it saw while held.
+				{run: 5 * time.Second, want: map[string]memberView{
+					"a": {State: StateActive, Epoch: 3, Active: "a", Owned: []string{"s", "ua"}},
+					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+				}},
+				{do: healLink("a", "b"), run: time.Second, want: map[string]memberView{
+					"a": {State: StateActive, Epoch: 3, Active: "a", Split: true, Owned: []string{"s", "ua"}},
+					"b": {State: StateStandby, Epoch: 2, Active: "a", Owned: []string{"ub"}},
+				}},
+				{run: quiet, want: map[string]memberView{
+					"a": {State: StateActive, Epoch: 3, Active: "a", Owned: []string{"s", "ua"}},
+					"b": {State: StateStandby, Epoch: 2, Active: "a", Owned: []string{"ub"}},
+				}},
+			},
+		},
 	}
 
 	for name, tc := range tests {

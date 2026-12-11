@@ -16,6 +16,7 @@ type Snapshot struct {
 	taken    time.Time
 
 	state      State
+	held       bool
 	epoch      uint64
 	maxSeen    uint64
 	collecting map[string]bool
@@ -29,6 +30,7 @@ func (c *Core) Snapshot(now time.Time) Snapshot {
 		holdDown:   c.cfg.HoldDown,
 		taken:      now,
 		state:      c.state,
+		held:       c.held,
 		epoch:      c.epoch,
 		maxSeen:    c.maxSeen,
 		collecting: maps.Clone(c.collecting),
@@ -59,8 +61,8 @@ func Resumes(s Snapshot, cfg Config, now time.Time) bool {
 // Within the carry-over lifetime, the member continues in the snapshot's state, with its epochs and claims: an active
 // member stays active with the same epoch. A pending member waits a full hold-down from now, as its first evaluation
 // comes before it sees any peer. After the lifetime, the member starts pending as New does, with the snapshot's
-// epochs but no claims. Units are the caller's: it sets them before the first evaluation. The snapshot MUST belong
-// to the same member.
+// epochs but no claims. A forced standby carries over in both cases: it is an operator's hold, not decision state.
+// Units are the caller's: it sets them before the first evaluation. The snapshot MUST belong to the same member.
 func Resume(cfg Config, s Snapshot, now time.Time) (*Core, error) {
 	if s.self != cfg.Self {
 		return nil, errors.New("decision: snapshot belongs to another member")
@@ -70,6 +72,7 @@ func Resume(cfg Config, s Snapshot, now time.Time) (*Core, error) {
 		return nil, err
 	}
 	c.maxSeen = max(s.maxSeen, s.epoch)
+	c.held = s.held
 	if !Resumes(s, cfg, now) {
 		return c, nil
 	}

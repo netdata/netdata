@@ -163,3 +163,41 @@ func TestResumedPendingMemberWaitsAgain(t *testing.T) {
 		NextEvaluation: resume.Add(testHoldDown),
 	}, resumed.Evaluate(resume, nil))
 }
+
+func TestResumeKeepsHold(t *testing.T) {
+	cfg := Config{
+		Self:     "a",
+		HoldDown: testHoldDown,
+	}
+	tests := map[string]struct {
+		resumeAfter time.Duration
+	}{
+		"within the lifetime": {resumeAfter: time.Millisecond},
+		"after the lifetime":  {resumeAfter: testHoldDown},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			core, err := New(cfg, 4, testStart)
+			require.NoError(t, err)
+			core.SetUnits([]string{"u"})
+			core.Hold()
+			stop := testStart.Add(time.Second)
+			require.Equal(t, StateForcedStandby, core.Evaluate(stop, nil).Self.State)
+			snapshot := core.Snapshot(stop)
+
+			now := stop.Add(tc.resumeAfter)
+			resumed, err := Resume(cfg, snapshot, now)
+			require.NoError(t, err)
+			resumed.SetUnits([]string{"u"})
+			assert.True(t, resumed.Held())
+			assert.Equal(t, Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateForcedStandby,
+					Epoch: 4,
+				},
+				Units: []Unit{{ID: "u", Candidates: []string{}}},
+			}, resumed.Evaluate(now, nil))
+		})
+	}
+}

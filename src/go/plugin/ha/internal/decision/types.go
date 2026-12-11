@@ -24,6 +24,9 @@ const (
 	StateStandby
 	// StateActive means the member is active.
 	StateActive
+	// StateForcedStandby means an operator holds the member out of the group's decisions until it is released or
+	// promoted: it is never active, never a unit's candidate or owner, and never waited for.
+	StateForcedStandby
 )
 
 func (s State) String() string {
@@ -34,6 +37,8 @@ func (s State) String() string {
 		return "standby"
 	case StateActive:
 		return "active"
+	case StateForcedStandby:
+		return "forced_standby"
 	default:
 		return "unknown"
 	}
@@ -70,11 +75,12 @@ type Unit struct {
 	ID string
 	// Owner is the member that collects the unit, or empty when no owner is decided.
 	Owner string
-	// Candidates are the visible members that have the unit, sorted by ID.
+	// Candidates are the visible members that have the unit and are not in forced standby, sorted by ID. It is empty
+	// for a unit that only members in forced standby have.
 	Candidates []string
 }
 
-// SingleCandidate reports whether only one visible member has the unit.
+// SingleCandidate reports whether only one visible member can collect the unit.
 func (u Unit) SingleCandidate() bool {
 	return len(u.Candidates) == 1
 }
@@ -82,7 +88,7 @@ func (u Unit) SingleCandidate() bool {
 // Decision is the result of one evaluation.
 type Decision struct {
 	// Self is what this member advertises to its peers now, its state and the units it owns included. Units is
-	// sorted by ID.
+	// sorted by ID; it is empty in forced standby, so peers never count the member as a candidate.
 	Self Member
 	// PersistEpoch is true when Self.Epoch changed since the previous decision. The caller MUST persist it before it
 	// publishes Self.
@@ -92,7 +98,8 @@ type Decision struct {
 	// ActiveMembers lists every visible active member, this member included, first-ranked first. More than one
 	// means a split.
 	ActiveMembers []string
-	// Units lists every unit this member or a visible peer has, sorted by ID.
+	// Units lists every unit this member or a visible peer advertises, sorted by ID. In forced standby it also lists
+	// this member's own units.
 	Units []Unit
 	// NextEvaluation is when the decision can change without a new view or unit set: the end of a hold-down. It is
 	// zero when nothing is scheduled.
