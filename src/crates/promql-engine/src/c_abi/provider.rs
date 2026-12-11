@@ -684,7 +684,7 @@ impl Cursor<'_> {
         &mut self,
         callback: &checked::Callback<'_>,
         row: Option<&crate::point::Row<'_>>,
-    ) -> Result<crate::point::Point<'_>, StorageError> {
+    ) -> Result<storage::CursorNext<'_>, StorageError> {
         let point = &self.point.point;
         let sample = &point.sample;
         if point.reserved != 0 || point.sample.value.reserved != 0 {
@@ -709,14 +709,14 @@ impl Cursor<'_> {
             callback.control.check()?;
         }
         self.point.valid = true;
-        Ok(crate::point::Point {
+        Ok(storage::CursorNext::Point(crate::point::Point {
             sample: SampleRef {
                 time_ms: sample.time_ms,
                 start_time_ms: sample.start_time_ms,
                 value,
             },
             rollup_interval_s: point.rollup_interval_s,
-        })
+        }))
     }
 
     fn next_impl<const REPLAY: bool>(
@@ -746,9 +746,7 @@ impl Cursor<'_> {
             )
         };
         match status {
-            types::OK => self
-                .validated_point(callback, row)
-                .map(storage::CursorNext::Point),
+            types::OK => self.validated_point(callback, row),
             types::END => Ok(storage::CursorNext::End),
             types::BEFORE_NEXT if !REPLAY => Ok(storage::CursorNext::BeforeNext),
             types::BEFORE_NEXT => Err(StorageError::Invalid("replay returned BEFORE_NEXT")),

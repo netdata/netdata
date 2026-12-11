@@ -134,6 +134,14 @@ static uint32_t reader_error(PROMQL_CURSOR *cursor, PROMQL_READ_FRAME *frame, RR
     return cursor->error_status;
 }
 
+static NEVER_INLINE_COLD uint32_t reader_error_control(PROMQL_CURSOR *cursor,
+                            const netdata_promql_callback_control_t *control, RRDENG_READ_ERROR failure,
+                            netdata_promql_bytes_t *error) {
+    PROMQL_READ_FRAME frame;
+    promql_read_operation(&frame, control);
+    return reader_error(cursor, &frame, failure, error);
+}
+
 static uint32_t query_open(void *context, netdata_promql_bounds_t bounds,
                             const netdata_promql_callback_control_t *control, void **out,
                             netdata_promql_bytes_t *error) {
@@ -504,7 +512,7 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
             }
             else if(!rrdeng_reader_window_extend(projection->reader, last, &failure))
                 return reader_error(cursor, &frame, failure, error);
-            STORAGE_POINT point = STORAGE_POINT_UNSET;
+            STORAGE_POINT point;
             RRDENG_DEMAND_STATUS status = rrdeng_reader_window_read(projection->reader, &point, &operation, &failure);
             if(status == RRDENG_DEMAND_ERROR) return reader_error(cursor, &frame, failure, error);
             if(status == RRDENG_DEMAND_END) {
@@ -585,7 +593,7 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
         if(new_page) promql_provider_count(owner, &owner->storage_pages[span.tier], 1);
         uint32_t position = read_at > page.first ?
             (uint32_t)(((uint64_t)(read_at - page.first) + page.cadence - 1) / page.cadence) : 0;
-        STORAGE_POINT point = STORAGE_POINT_UNSET;
+        STORAGE_POINT point;
         if(boundary) {
             bool exact = position < page.entries && page.cadence == physical->promises[span.tier].cadence &&
                          page.first + (time_t)position * page.cadence == read_at;
@@ -732,13 +740,12 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle, int64_t 
                 cursor->to_ms = until_ms;
                 return NETDATA_PROMQL_BEFORE_NEXT;
             }
-            STORAGE_POINT point = STORAGE_POINT_UNSET;
+            // The decoder initializes the point on success. A failure only consumes its error.
+            STORAGE_POINT point;
             RRDENG_READ_ERROR failure;
             if(!rrdeng_reader_point(forward->reader, (uint32_t)position, &point, NULL, &failure)) {
                 flush_gauge_points(cursor);
-                PROMQL_READ_FRAME frame;
-                promql_read_operation(&frame, control);
-                return reader_error(cursor, &frame, failure, error);
+                return reader_error_control(cursor, control, failure, error);
             }
             if(forward->next == cursor->last) forward->ended = true;
             else forward->next++;
@@ -944,11 +951,8 @@ static uint32_t cursor_window_next(void *context __maybe_unused, void *handle, i
             const PROMQL_DECODED_POINT *point = decoded_at(cursor, offset);
             if(point->time_ms > last_ms) return NETDATA_PROMQL_END;
             const PROMQL_PHYSICAL *physical = cursor->physical;
-            if(!rrdeng_read_promise_valid(&physical->promises[physical->spans[0].tier])) {
-                PROMQL_READ_FRAME frame;
-                promql_read_operation(&frame, control);
-                return reader_error(cursor, &frame, (RRDENG_READ_ERROR){.code = RRDENG_READ_EXPIRED}, error);
-            }
+            if(!rrdeng_read_promise_valid(&physical->promises[physical->spans[0].tier]))
+                return reader_error_control(cursor, control, (RRDENG_READ_ERROR){.code = RRDENG_READ_EXPIRED}, error);
             cursor->replay.next = point->time_ms / 1000 + 1;
             write_point(out, point->time_ms, point->bits);
             return NETDATA_PROMQL_OK;
