@@ -1,34 +1,29 @@
 # Troubleshooting
 
-Netdata AI starts troubleshooting from the evidence: what was anomalous and what changed in the time window you care about. [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md) explains the method. The entry points are:
+Netdata AI starts troubleshooting from the evidence: what was anomalous and what changed in the time window you care
+about. [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md) explains the method. You start each of the tools below
+yourself; with the [AI SRE](/docs/netdata-ai/ai-sre.md), the same investigations start automatically.
 
-- [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md): how Netdata finds the root cause and the blast radius of an incident
-- [Alert Troubleshooting](/docs/troubleshooting/troubleshoot.md): one‑click analysis from any alert
-- [Anomaly Advisor](/docs/ml-ai/anomaly-advisor.md): interactive, ML‑driven incident investigation, from the Anomalies tab
-- [Metric Correlations](/docs/metric-correlations.md): quickly focus on relevant charts for a time window
-- [Investigations](/docs/netdata-ai/investigations/index.md): start from a question
-- [Netdata MCP](/docs/netdata-ai/mcp/README.md): start from your own AI assistant
+| You have | Start with | What it does |
+|---|---|---|
+| An alert | [Alert Troubleshooting](/docs/troubleshooting/troubleshoot.md) | **Ask AI** on the alert starts an Alert Investigation: a report on whether the alert was real, its cause, its impact and the next steps. |
+| A feeling that something is wrong, and no alert | [Anomalies tab](/docs/ml-ai/anomaly-advisor.md) | **Findings** lists the periods when many metrics of a node turned anomalous together. Select one to see the affected nodes and the ranked metrics. |
+| A spike on a chart | [Metric Correlations](/docs/metric-correlations.md) | Highlight the window on a chart in the Metrics tab; the dashboard is filtered to the metrics that changed the most. |
+| A question | [Investigations](/docs/netdata-ai/investigations/index.md) | Describe what you want to know and get a researched report. |
+| Your own AI assistant | [Netdata MCP](/docs/netdata-ai/mcp/README.md) | Your assistant queries metrics, logs and alerts, and gets the same anomaly ranking. |
 
-Use Alert Troubleshooting to start from an alert with an automated baseline. Pivot to Anomaly Advisor for propagation analysis and to Metric Correlations to narrow the search space across charts.
+## How the tools fit together
 
-## Root Cause Analysis
+- Read [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md) first: machine learning scores every metric, the
+  scoring engine ranks what was anomalous and what changed in a time window, and Netdata AI analyzes the ranked
+  evidence.
+- From an alert, **Ask AI** gives you a report. Open the [Anomalies tab](/docs/ml-ai/anomaly-advisor.md) on the same
+  window to see which nodes were affected and in which order.
+- In the Anomalies tab and in Metric Correlations, **Ask AI** and **AI Analysis** hand the ranked evidence to a
+  conversation with Netdata AI, where you continue with your own questions.
 
-Machine learning scores every metric, the scoring engine ranks what was anomalous and what changed in a time window, and Netdata AI analyzes the ranked evidence. Read this page first to understand what the other tools do.
+## Related pages
 
-## Alert Troubleshooting
-
-Generate a report that assesses alert validity, uncovers correlated signals, and proposes a root‑cause hypothesis with supporting evidence. Start from the Alerts tab (`Ask AI`), Insights (`Alert Troubleshooting`), or the link in alert emails.
-
-## Anomaly Advisor
-
-Explore incident timelines visually and see how anomalies cascade across systems, networks and applications. Start from the Anomalies tab in Netdata Cloud.
-
-## Metric Correlations
-
-From any dashboard or time window, surface the charts most related to your selection to speed root cause analysis.
-
-## See also
-
-- [Alerts Automation](/docs/netdata-ai/alerts-automation/alerts-automation.md) (AI‑powered alert creation and suggestions)
-- [Investigations](/docs/netdata-ai/investigations/index.md) (ask open‑ended questions with rich context)
-
+- [AI Insights](/docs/ml-ai/ai-insights.md): reports on a period, on demand or on a schedule.
+- [Alerts Automation](/docs/netdata-ai/alerts-automation/alerts-automation.md): describe an alert and let Netdata AI
+  write it.
