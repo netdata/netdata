@@ -1445,9 +1445,10 @@ only that CPU. Moving it left the neighbor on the original CPU. A later return t
 108 ms of task wait and 11.0 ms p95. The size of the penalty varied. In the quota trial the kernel recorded
 60 throttled periods. Adding throttling time to task wait would double count much of that delay here.
 
-The host CPU PSI chart (`system.cpu_some_pressure_stall_time`) sampled every two seconds. Its two complete
-intervals inside each trial showed about 89–101 ms/s with the busy neighbor, under 2 ms/s after the move
-and 181–182 ms/s under quota. Host pressure alone could not distinguish the source of the wait.
+The host CPU PSI chart (`system.cpu_some_pressure_stall_time`) sampled every two seconds. Looking only at
+complete intervals within the trials in the table, it showed 89–101 ms/s with the busy neighbor, under 2 ms/s
+after the move and 181–182 ms/s under quota. The later return to contention gave 51–68 ms/s. Host pressure
+alone could not distinguish the source of the wait.
 
 An initial contention trial with both `sched_schedstats` and `task_delayacct` off still reported 307 ms of
 wait in both task totals on this kernel. For the per-wait comparison we enabled both settings, started fresh
@@ -1458,10 +1459,14 @@ No eBPF scheduler probe ran.
 
 We gave the worker's cgroup idle scheduling priority (`cpu.idle=1`). On the same CPU a normal-priority neighbor
 started a 30 ms CPU burst just before one command each second, or a 3 ms burst just before every command.
-We repeated the pair in reverse order. Across the four trials, the worker accumulated 178–182 ms of wait and the Agent showed
-179–182 ms of cgroup CPU pressure. Each long-burst trial had six individual waits over 10 ms and a command
-p95 of 35 ms. Neither short-burst trial had a wait over 10 ms. Both had a p95 near 8 ms. Moving the worker
-to a spare CPU during the long-burst pattern reduced p95 to 5.3 ms.
+We repeated the pair in reverse order. Across the four trials, the worker accumulated 178–182 ms of wait
+and the Agent showed 179–182 ms of cgroup CPU pressure.
+
+Each long-burst trial had six individual waits over 10 ms and a command p95 of 35 ms. The timestamps put
+all six waits inside the commands that competed with the bursts. One additional command in the first trial
+took 37.6 ms with only 0.012 ms of traced wait. Its delay remains unexplained. Neither short-burst trial had
+a wait over 10 ms. Both had a p95 near 8 ms. Moving the worker to a spare CPU during the long-burst pattern
+reduced p95 to 5.3 ms.
 
 ### Which worker benefited from moving?
 
