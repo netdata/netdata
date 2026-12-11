@@ -2054,32 +2054,32 @@ impl<'q> Graph<'q> {
                 .arena
                 .unparenthesized(*child, control, account)?;
             let mut inner_maps = AccountedVec::new(account, MemoryKind::Workspace);
-            if matches!(plan.operator, Operator::Raw) {
-                while !matches!(
-                    query.expression.arena[child].expression,
-                    Expr::Aggregate { .. } | Expr::Selector(_)
-                ) && !vector_vector_binary(query, child)
-                    && !(number_leaf.is_some() && child == plan.selector)
-                {
-                    let ast = child;
-                    let Some((operator, next)) =
-                        MapOperator::parse(ast, query, prepared, control, account)?
-                    else {
-                        return Err(EvaluationError::Unsupported(
-                            "streaming evaluator does not cover this expression",
-                        )
-                        .into());
-                    };
-                    if let Some(operator) = operator {
-                        inner_maps.push((ast, operator));
-                    }
-                    child = next;
+            let raw = matches!(plan.operator, Operator::Raw);
+            while !matches!(
+                query.expression.arena[child].expression,
+                Expr::Aggregate { .. } | Expr::Selector(_)
+            ) && !vector_vector_binary(query, child)
+                && !(number_leaf.is_some() && child == plan.selector)
+                && (raw || child != plan.fold)
+            {
+                let ast = child;
+                let Some((operator, next)) =
+                    MapOperator::parse(ast, query, prepared, control, account)?
+                else {
+                    return Err(EvaluationError::Unsupported(
+                        "streaming evaluator does not cover this expression",
+                    )
+                    .into());
+                };
+                if let Some(operator) = operator {
+                    inner_maps.push((ast, operator));
                 }
+                child = next;
             }
-            debug_assert!(
-                matches!(plan.operator, Operator::Raw) || inner_maps.is_empty(),
-                "window inputs must not become inner maps"
-            );
+            if !raw && child == plan.fold {
+                // Maps inside the innermost group already belong to the window plan.
+                inner_maps.clear();
+            }
             aggregates.push((root, rule, inner_maps));
             aggregate = match &query.expression.arena[child].expression {
                 _ if number_leaf.is_some() && child == plan.selector => None,

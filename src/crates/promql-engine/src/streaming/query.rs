@@ -551,7 +551,7 @@ impl Plan {
         let map_grid = inner_grid;
         let mut graph_maps =
             AccountedVec::<(NodeId, graph::MapOperator)>::new(account, MemoryKind::Workspace);
-        if raw_graph_candidate(query, node, prepared, control, account)? {
+        if has_graph_input(query, node, control, account)? {
             while !matches!(
                 arena[node].expression,
                 Expr::Aggregate { .. } | Expr::Selector(_)
@@ -584,12 +584,15 @@ impl Plan {
         if matches!(series_root, SeriesRoot::AbsentOverTime(_)) && aggregate.is_some() {
             return Err(unsupported().into());
         }
-        let graph_leaf = if vector_vector_binary(query, node) {
-            Some(node)
-        } else if outer.is_some() || force_graph || aggregate.is_some() || !graph_maps.is_empty() {
-            raw_leaf_node(query, node, prepared, control, account)?
+        let (mut node, graph_leaf) = if vector_vector_binary(query, node)
+            || outer.is_some()
+            || force_graph
+            || aggregate.is_some()
+            || !graph_maps.is_empty()
+        {
+            graph_input(query, node, prepared, control, account)?
         } else {
-            None
+            (node, None)
         };
         if let Some(node) = graph_leaf {
             if outer.is_some()
@@ -1448,42 +1451,47 @@ fn number_leaf(query: &CompiledQuery, node: NodeId) -> bool {
     }
 }
 
-fn raw_leaf_node(
+// Window binding starts at the innermost group's input. Its local maps can be evaluated
+// by the window, while maps between groups consume actual grouped rows in the graph.
+fn graph_input(
     query: &CompiledQuery,
     mut node: NodeId,
     prepared: &Prepared<'_>,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<Option<NodeId>, ExecutionError> {
+) -> Result<(NodeId, Option<NodeId>), ExecutionError> {
     let arena = &query.expression.arena;
+    let mut group_input = node;
     loop {
         node = arena.unparenthesized(node, control, account)?;
         if vector_vector_binary(query, node) || number_leaf(query, node) {
-            return Ok(Some(node));
+            return Ok((group_input, Some(node)));
         }
         match &arena[node].expression {
-            Expr::Selector(_) => return Ok(Some(node)),
+            Expr::Selector(_) => return Ok((group_input, Some(node))),
             Expr::Aggregate {
                 expression: Some(child),
                 ..
-            } if graph_aggregate(&arena[node].expression) => node = *child,
-            Expr::Call { .. } | Expr::Binary { .. } => {
+            } if graph_aggregate(&arena[node].expression) => {
+                node = arena.unparenthesized(*child, control, account)?;
+                group_input = node;
+            }
+            Expr::Call { .. } | Expr::Binary { .. } | Expr::Unary { .. } => {
                 let Some((_, child)) =
                     graph::MapOperator::parse(node, query, prepared, control, account)?
                 else {
-                    return Ok(None);
+                    return Ok((group_input, None));
                 };
                 node = child;
             }
-            _ => return Ok(None),
+            _ => return Ok((group_input, None)),
         }
     }
 }
 
-fn raw_graph_candidate(
+fn has_graph_input(
     query: &CompiledQuery,
     input: NodeId,
-    prepared: &Prepared<'_>,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<bool, ExecutionError> {
@@ -1534,13 +1542,7 @@ fn raw_graph_candidate(
                     return Ok(false);
                 }
             }
-            Expr::Aggregate {
-                expression: Some(child),
-                ..
-            } if graph_aggregate(&arena[node].expression) => {
-                return raw_leaf_node(query, *child, prepared, control, account)
-                    .map(|leaf| leaf.is_some());
-            }
+            Expr::Aggregate { .. } if graph_aggregate(&arena[node].expression) => return Ok(true),
             Expr::Selector(_) => return Ok(true),
             _ => return Ok(false),
         }

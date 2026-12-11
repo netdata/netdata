@@ -1008,18 +1008,30 @@ where
         let delayed = self.run.compiled.options.delayed_name_removal;
         let histogram_root = matches!(self.states[self.root], RuntimeState::Histogram(_));
         let computed_window = matches!(self.states[self.root], RuntimeState::ComputedWindow(_));
-        let group_cleanup = if matches!(self.states[self.root], RuntimeState::Aggregate(_))
-            && matches!(&self.nodes[0].operation, Operation::Window(spec) if spec.plan.delays_window_group_labels(delayed))
-            && let Expr::Aggregate {
-                grouping, without, ..
-            } = &self.run.compiled.expression.arena[self.nodes[self.root].ast].expression
+        let group_cleanup = if matches!(&self.nodes[0].operation, Operation::Window(spec) if spec.plan.delays_window_group_labels(delayed))
         {
-            !CompiledQuery::grouping_drops_metadata(
-                grouping.as_deref(),
-                *without,
-                self.run.control,
-                self.run.account,
-            )?
+            match &self.states[self.root] {
+                RuntimeState::Aggregate(_) | RuntimeState::ComputedAggregate(_) => {
+                    let Expr::Aggregate {
+                        grouping, without, ..
+                    } = &self.run.compiled.expression.arena[self.nodes[self.root].ast].expression
+                    else {
+                        unreachable!("aggregate root")
+                    };
+                    !CompiledQuery::grouping_drops_metadata(
+                        grouping.as_deref(),
+                        *without,
+                        self.run.control,
+                        self.run.account,
+                    )?
+                }
+                // Ranking preserves its selected row's mark. A label write can clear it.
+                RuntimeState::Rule(_) | RuntimeState::Map(_) => self
+                    .nodes
+                    .iter()
+                    .any(|node| matches!(node.operation, Operation::Aggregate)),
+                _ => false,
+            }
         } else {
             false
         };

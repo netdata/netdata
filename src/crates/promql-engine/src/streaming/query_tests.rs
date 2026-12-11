@@ -7497,6 +7497,123 @@ fn vector_sort_credits_histograms_held_for_the_next_lookup() {
 }
 
 #[test]
+fn ranking_and_label_updates_consume_grouped_window_rows() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut provider = FixtureProvider::new(4, 1, 2);
+    provider.series[1].source.sample = doubled_counter;
+    let group = "sum by (__name__,job)(rate(counter_total[3s]))";
+    for delayed in [false, true] {
+        let options = EngineOptions {
+            delayed_name_removal: delayed,
+            ..Default::default()
+        };
+        for (expr, name) in [
+            (format!("topk(10,{group})"), None),
+            (
+                format!(r#"label_replace({group},"__name__","$1","__name__","(.+)")"#),
+                delayed.then_some(b"counter_total".as_slice()),
+            ),
+            (
+                format!(r#"label_replace({group},"__name__","other","__name__","never")"#),
+                None,
+            ),
+            (format!("sum by (job)(abs({group}))"), None),
+        ] {
+            let query = engine.compile(expr.as_bytes(), options, &control).unwrap();
+            let (answer, cost, account) =
+                collect_with_account(&query, &provider, range(3_000, 4_000, 1_000));
+            let [row] = &*answer.series else {
+                panic!("expected one grouped series for {expr}")
+            };
+            // Each three-point window has slopes 1/s and 2/s. Group before ranking or rewriting.
+            assert_eq!(
+                floats(row),
+                [(3000, 3f64.to_bits()), (4000, 3f64.to_bits())],
+                "{expr}"
+            );
+            assert_eq!(
+                row.labels.0.len(),
+                1 + usize::from(name.is_some()),
+                "{expr}"
+            );
+            assert_eq!(
+                row.labels
+                    .0
+                    .iter()
+                    .find(|l| &*l.name == b"__name__")
+                    .map(|l| &*l.value),
+                name,
+                "{expr}"
+            );
+            assert!(
+                row.labels
+                    .0
+                    .iter()
+                    .any(|l| &*l.name == b"job" && &*l.value == b"worker")
+            );
+            assert!(answer.annotations.is_empty(), "{expr}");
+            assert_eq!(
+                cost.statistics.samples.total_queryable_samples, 12,
+                "{expr}"
+            );
+            drop((answer, query));
+            account.snapshot().assert_memory_released();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn histogram_maps_over_grouped_windows_use_the_compiled_bucket_projection() {
+    fn counter(index: usize) -> Sample {
+        let n = (index + 1) as f64;
+        Sample {
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                zero_threshold: 1.0,
+                count: n,
+                zero_count: n,
+                sum: n * 0.25,
+                ..Default::default()
+            }),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut provider = binary_provider(4, 1, &[b"m_total", b"m_total"]);
+    for member in &mut provider.series {
+        member.source.sample = counter;
+    }
+    for (expr, values) in [
+        // The last two histograms each have sum n/4. The merged rate is symmetric in the zero bucket.
+        (
+            "histogram_sum(sum(last_over_time(m_total[3s])))",
+            [1.5_f64, 2.0],
+        ),
+        ("histogram_quantile(.5,sum(rate(m_total[3s])))", [0.0, 0.0]),
+    ] {
+        let query = engine
+            .compile(expr.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let (answer, _, account) =
+            collect_with_account(&query, &provider, range(3_000, 4_000, 1_000));
+        let [row] = &*answer.series else {
+            panic!("expected one grouped native result for {expr}")
+        };
+        assert!(row.labels.0.is_empty());
+        assert_eq!(
+            floats(row),
+            [(3000, values[0].to_bits()), (4000, values[1].to_bits())]
+        );
+        assert!(answer.annotations.is_empty());
+        drop((answer, query));
+        account.snapshot().assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn histogram_window_rate_groups_classic_buckets_at_every_clock() {
     fn bucket<const RATE: usize>(index: usize) -> Sample {
         Sample {
@@ -7526,6 +7643,8 @@ fn histogram_window_rate_groups_classic_buckets_at_every_clock() {
         // Cumulative rates at the three bounds have ratio 1:3:4. Rank 2 is halfway from 1 to 2.
         for (expr, value) in [
             (format!("histogram_quantile(.5,{rate})"), 1.5_f64),
+            (format!("histogram_quantile(.5,sum by (job,le)({rate}))"), 1.5_f64),
+            (format!("histogram_quantile(.5,avg by (job,le)({rate}))"), 1.5_f64),
             (format!("histogram_fraction(1,3,{rate})"), 0.5_f64),
         ] {
             let query = engine
