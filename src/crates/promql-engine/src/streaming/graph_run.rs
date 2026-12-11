@@ -5,6 +5,109 @@ use super::*;
 pub(crate) mod binary;
 pub(crate) use binary::BinaryState;
 
+// Root cleanup can join disjoint bindings. The operator already owns each binding's labels.
+struct PublicationKey {
+    ordinal: usize,
+    hash: u64,
+    drop_reserved: bool,
+    last_tick: i64,
+}
+
+struct Publication {
+    ids: AccountedVec<usize>,
+    keys: AccountedVec<PublicationKey>,
+    index: crate::position_index::PositionIndex,
+}
+
+impl Publication {
+    fn new(account: &QueryAccounting) -> Self {
+        Self {
+            ids: AccountedVec::new(account, MemoryKind::Workspace),
+            keys: AccountedVec::new(account, MemoryKind::Workspace),
+            index: crate::position_index::PositionIndex::new(account),
+        }
+    }
+
+    fn views<'a>(
+        labels: &'a OwnedLabels,
+        drop_reserved: bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<AccountedVec<LabelRef<'a>>, ExecutionError> {
+        let mut views = labels.views_checked(account, control)?;
+        if drop_reserved {
+            crate::evaluator::check_reserved_name(views.first().map(|l| l.name), account, control)?;
+            views.retain(|label| LabelProjection::DropReserved.keeps(label.name));
+        }
+        Ok(views)
+    }
+
+    fn resolve<'a>(
+        &mut self,
+        ordinal: usize,
+        tick: i64,
+        source: impl Fn(usize) -> (&'a OwnedLabels, bool),
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(usize, bool, AccountedVec<LabelRef<'a>>), ExecutionError> {
+        if let Some(&id) = self.ids.get(ordinal)
+            && id != usize::MAX
+        {
+            let key = &mut self.keys[id];
+            let labels = Self::views(source(key.ordinal).0, key.drop_reserved, control, account)?;
+            return Ok((
+                id,
+                std::mem::replace(&mut key.last_tick, tick) == tick,
+                labels,
+            ));
+        }
+        let (row, drop_reserved) = source(ordinal);
+        let labels = Self::views(row, drop_reserved, control, account)?;
+        let hash = crate::label_hash::full_views(labels.iter().copied(), control, account)?;
+        let existing = self.index.try_find(
+            hash,
+            |id| {
+                let key = &self.keys[id];
+                if key.hash != hash {
+                    return Ok::<_, ExecutionError>(false);
+                }
+                let prior =
+                    Self::views(source(key.ordinal).0, key.drop_reserved, control, account)?;
+                Ok(prior[..] == labels[..])
+            },
+            control,
+            account,
+        )?;
+        let (id, duplicate) = if let Some(id) = existing {
+            (
+                id,
+                std::mem::replace(&mut self.keys[id].last_tick, tick) == tick,
+            )
+        } else {
+            let id = self.keys.len();
+            self.keys.push(PublicationKey {
+                ordinal,
+                hash,
+                drop_reserved,
+                last_tick: tick,
+            });
+            self.index.insert_new(
+                hash,
+                id,
+                |prior| Ok(self.keys[prior].hash),
+                control,
+                account,
+            )?;
+            (id, false)
+        };
+        if self.ids.len() <= ordinal {
+            self.ids.resize(ordinal + 1, usize::MAX);
+        }
+        self.ids[ordinal] = id;
+        Ok((id, duplicate, labels))
+    }
+}
+
 pub(in crate::execution) struct ChainResources<'r> {
     progress: PrimaryProgress<'r>,
     pub(super) notes: AnnotationBuilder,
@@ -762,6 +865,12 @@ where
                 RuntimeState::Rule(state) => state.finish(&mut self.run)?,
                 RuntimeState::Binary(state) => state.finish(&mut self.run)?,
                 RuntimeState::Subquery(state) => state.finish(&mut self.run)?,
+                RuntimeState::Histogram(state) if state.duplicate => {
+                    return Err(EvaluationError::Invalid(
+                        crate::histogram_call::DUPLICATE_LABELSET,
+                    )
+                    .into());
+                }
                 _ => {}
             }
         }
@@ -832,8 +941,15 @@ where
         mut self,
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
+        let delayed = self.run.compiled.options.delayed_name_removal;
+        let histogram_root = matches!(self.states[self.root], RuntimeState::Histogram(_));
+        let mut publication = (histogram_root
+            || (delayed && matches!(self.states[self.root], RuntimeState::Binary(_))))
+        .then(|| Publication::new(self.run.account));
+        let mut cleanup_duplicate = false;
         let ordinal_major = self.fixed
             && self.nodes[self.root].fixed
+            && publication.is_none()
             && self
                 .selection
                 .is_some_and(|labels| labels.selector_clock.is_some())
@@ -887,12 +1003,6 @@ where
                 }
                 let mut vector = self.states[owner].take_output();
                 let publish = (|| {
-                    let publish_binary = self.root == 0
-                        && self.run.compiled.options.delayed_name_removal
-                        && matches!(self.states[0], RuntimeState::Binary(_));
-                    if publish_binary && let RuntimeState::Binary(state) = &mut self.states[0] {
-                        state.begin_publication(self.run.account);
-                    }
                     if let RuntimeState::Map(state) = &mut self.states[self.root] {
                         state.begin_deferred_duplicates();
                     }
@@ -900,15 +1010,45 @@ where
                         if let RuntimeState::Map(state) = &mut self.states[self.root] {
                             state.check_deferred_duplicate(sample.ordinal, self.run.control)?;
                         }
-                        let (series_id, labels) = if publish_binary {
-                            let RuntimeState::Binary(state) = &mut self.states[0] else {
-                                unreachable!("direct binary root")
+                        let (series_id, labels) = if let Some(publication) = &mut publication {
+                            let (id, duplicate, labels) = match &mut self.states[self.root] {
+                                RuntimeState::Histogram(state) => {
+                                    let cache = state.cache.get_mut();
+                                    publication.resolve(
+                                        sample.ordinal,
+                                        time,
+                                        |i| {
+                                            (
+                                                cache
+                                                    .binding_labels(i)
+                                                    .expect("emitted histogram binding"),
+                                                delayed,
+                                            )
+                                        },
+                                        self.run.control,
+                                        self.run.account,
+                                    )?
+                                }
+                                RuntimeState::Binary(state) => publication.resolve(
+                                    sample.ordinal,
+                                    time,
+                                    |i| state.publication_source(i),
+                                    self.run.control,
+                                    self.run.account,
+                                )?,
+                                _ => unreachable!("publication owner"),
                             };
-                            state.publication_labels(
-                                sample.ordinal,
-                                self.run.control,
-                                self.run.account,
-                            )?
+                            if duplicate {
+                                if histogram_root && delayed {
+                                    cleanup_duplicate = true;
+                                    continue;
+                                }
+                                return Err(EvaluationError::Invalid(
+                                    crate::histogram_call::DUPLICATE_LABELSET,
+                                )
+                                .into());
+                            }
+                            (id, labels)
                         } else {
                             (
                                 sample.ordinal,
@@ -1014,6 +1154,10 @@ where
             publish?;
         }
         self.finish_operators()?;
-        self.finish_work(true)
+        self.finish_work(true)?;
+        if cleanup_duplicate {
+            return Err(EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into());
+        }
+        Ok(())
     }
 }

@@ -1164,6 +1164,7 @@ struct HistogramState {
     empty_labels: OwnedLabels,
     fixed: bool,
     fixed_complete: bool,
+    duplicate: bool,
 }
 
 impl HistogramState {
@@ -1192,6 +1193,7 @@ impl HistogramState {
             empty_labels: OwnedLabels::new(account, MemoryKind::Workspace),
             fixed,
             fixed_complete: false,
+            duplicate: false,
         }
     }
 
@@ -1235,7 +1237,7 @@ impl HistogramState {
         compiled: &CompiledQuery,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
-        if self.fixed && self.fixed_complete {
+        if self.duplicate || (self.fixed && self.fixed_complete) {
             self.output
                 .as_mut()
                 .expect("histogram vector")
@@ -1266,14 +1268,25 @@ impl HistogramState {
                 node,
                 cache: &self.cache,
             };
-            match step.advance(
+            let action = match step.advance(
                 node,
                 options,
                 Some(preparation),
                 &compiled.expression.source,
                 control,
                 account,
-            )? {
+            ) {
+                Err(EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET))
+                    if options.start_ms != options.end_ms =>
+                {
+                    // Go completes the vector argument across the range before this call can fail.
+                    self.duplicate = true;
+                    output.samples.clear();
+                    break;
+                }
+                result => result?,
+            };
+            match action {
                 crate::histogram_call::Action::Child { argument, ordinal } => {
                     if let Some(scalar) = spec.arguments.scalar_index(argument) {
                         let value = self.scalars[scalar].expect("evaluated histogram scalar");
@@ -1341,10 +1354,11 @@ impl HistogramState {
                 }
                 crate::histogram_call::Action::Done(notes) => {
                     if let Some(notes) = notes {
-                        run.notes.merge(
+                        self.cache.get_mut().callbacks.merge(
                             notes,
+                            run.notes,
                             &compiled.expression.source,
-                            Some(control),
+                            control,
                             account,
                         )?;
                     }

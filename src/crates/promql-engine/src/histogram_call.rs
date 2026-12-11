@@ -581,6 +581,8 @@ struct Live {
     group: usize,
     dropped: bool,
 }
+pub(crate) const DUPLICATE_LABELSET: &str = "vector cannot contain metrics with the same labelset";
+
 pub(crate) struct Cache {
     live: AccountedVec<Live>,
     bindings: AccountedVec<Binding>,
@@ -1684,9 +1686,7 @@ impl<'a> Step<'a> {
                     if self.duplicate
                         && (!options.delayed_name_removal || options.start_ms != options.end_ms)
                     {
-                        return Err(EvaluationError::Invalid(
-                            "vector cannot contain metrics with the same labelset",
-                        ));
+                        return Err(EvaluationError::Invalid(DUPLICATE_LABELSET));
                     }
                     return Ok(Action::Done(self.notes.take()));
                 }

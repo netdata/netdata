@@ -5671,6 +5671,188 @@ fn raw_histogram_count_and_sum_use_composable_map_nodes() {
     engine.accounting.snapshot().assert_memory_released();
 }
 
+fn zero_histogram(index: usize) -> Sample {
+    Sample {
+        value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+            count: 4.0,
+            zero_count: 4.0,
+            ..Default::default()
+        }),
+        ..crate::test_storage::counter(index)
+    }
+}
+
+#[test]
+fn histogram_graph_root_projects_native_labels_and_joins_disjoint_ticks() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for delayed in [true, false] {
+        let query = engine
+            .compile(
+                br#"histogram_fraction(-Inf,+Inf,{job="worker"})"#,
+                EngineOptions {
+                    delayed_name_removal: delayed,
+                    lookback_ms: 500,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let mut provider = FixtureProvider::new(1, 1, 2);
+        for (i, series) in provider.series.iter_mut().enumerate() {
+            series.labels = vec![
+                (b"__name__".to_vec(), [b'a' + i as u8].to_vec()),
+                (b"__type__".to_vec(), b"histogram".to_vec()),
+                (b"__unit__".to_vec(), b"seconds".to_vec()),
+                (b"job".to_vec(), b"worker".to_vec()),
+            ];
+        }
+        provider.series[0].source.sample = zero_histogram;
+        provider.series[1].source.sample = |i| zero_histogram(i + 1);
+        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000), true);
+        // All four observations are zero, so the full interval contains the entire population.
+        let [row] = &answer.series[..] else {
+            panic!("disjoint points with the same final labels form one row");
+        };
+        assert_eq!(
+            floats(row),
+            [(1000, 1.0_f64.to_bits()), (2000, 1.0_f64.to_bits())]
+        );
+        assert_eq!(row.labels.0.len(), 1);
+        assert_eq!(&row.labels.0[0].name[..], b"job");
+        assert_eq!(&row.labels.0[0].value[..], b"worker");
+        drop(answer);
+        provider.series[1].source.sample = zero_histogram;
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            range(1000, 2000, 1000),
+            &control,
+            &mut sink,
+        );
+        assert!(matches!(
+            report.result,
+            Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                "vector cannot contain metrics with the same labelset"
+            )))
+        ));
+        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        provider.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn histogram_graph_root_plural_collision_yields_to_a_later_required_read() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            br#"histogram_quantiles(counter_total,"start",0.25,0.75)"#,
+            EngineOptions {
+                parser: ParserOptions {
+                    experimental_functions: true,
+                    ..Default::default()
+                },
+                delayed_name_removal: true,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
+    for source_fails in [false, true] {
+        let mut provider = FixtureProvider::new(3, 1, 2);
+        for series in &mut provider.series {
+            series.labels[1].0 = b"start".to_vec();
+            series.labels.sort_by(|a, b| a.0.cmp(&b.0));
+            series.source.sample = zero_histogram;
+        }
+        if source_fails {
+            provider.series[0].source.fail_position = Some(2);
+        }
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            range(1000, 3000, 1000),
+            &control,
+            &mut sink,
+        );
+        if source_fails {
+            assert!(
+                matches!(report.result, Err(ExecutionError::Evaluation(
+                EvaluationError::Storage(StorageError::Provider(ref e))
+            )) if &e[..] == b"injected page failure"),
+                "{:?}",
+                report.result
+            );
+        } else {
+            // Both native series write the same requested quantile to their only distinct label.
+            assert!(
+                matches!(
+                    report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                        "vector cannot contain metrics with the same labelset"
+                    )))
+                ),
+                "{:?}",
+                report.result
+            );
+        }
+        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        provider.assert_closed();
+    }
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn histogram_graph_classic_monotonicity_counts_shared_callbacks() {
+    fn bucket<const N: usize>(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float((N * (index + 1)) as f64),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let mut provider = FixtureProvider::new(3, 1, 3);
+    let buckets: [(&[u8], fn(usize) -> Sample); 3] = [
+        (b"1", bucket::<2>),
+        (b"2", bucket::<1>),
+        (b"+Inf", bucket::<4>),
+    ];
+    for (series, (bound, sample)) in provider.series.iter_mut().zip(buckets) {
+        series.labels[1] = (b"le".to_vec(), bound.to_vec());
+        series.labels.sort_by(|a, b| a.0.cmp(&b.0));
+        series.source.sample = sample;
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"histogram_quantile(.5, counter_total)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000), true);
+    // At every tick the corrected bucket counts are 2n, 2n, 4n. The median is the first bound.
+    assert_eq!(
+        floats(&answer.series[0]),
+        [1000, 2000, 3000].map(|t| (t, 1.0_f64.to_bits()))
+    );
+    assert_eq!(answer.annotations.len(), 1);
+    let note = answer.annotations.iter().next().unwrap();
+    // Go retains the same special annotation in its callback and range accumulator: 1, 2*(1+1), 2*(4+1).
+    assert!(
+        std::str::from_utf8(note.message)
+            .unwrap()
+            .contains("over 10 samples"),
+        "{:?}",
+        note.message
+    );
+    drop((answer, query));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
 #[test]
 fn general_map_classic_and_plural_histogram_calls() {
     fn one(_: usize) -> Sample {
