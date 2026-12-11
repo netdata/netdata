@@ -147,7 +147,13 @@ func TestCollector_InitWarnsAboutThresholdBelowOne(t *testing.T) {
 			if test.wantWarning {
 				want = 1
 			}
-			assert.Equal(t, want, strings.Count(logs.String(), "vnode_device_down_threshold"), logs.String())
+			warnings := 0
+			for line := range strings.Lines(logs.String()) {
+				if strings.Contains(line, "level=warn") && strings.Contains(line, "vnode_device_down_threshold") {
+					warnings++
+				}
+			}
+			assert.Equal(t, want, warnings, logs.String())
 		})
 	}
 }
