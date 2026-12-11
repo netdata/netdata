@@ -1644,6 +1644,7 @@ where
     members: AccountedVec<Member<'r, WindowInput>>,
     readers: AccountedVec<RawReader<'r, 'q, Q>>,
     collisions: super::graph::CollisionState,
+    pub(super) duplicate: bool,
     pub(super) operands: RangeOperands,
     fixed_complete: bool,
     ordinals: Option<AccountedVec<usize>>,
@@ -1676,6 +1677,7 @@ where
             members,
             readers: AccountedVec::with_capacity_in(roster.len(), Some(&workspace)),
             collisions,
+            duplicate: false,
             operands: spec.operands.clone(),
             fixed_complete: false,
             ordinals: None,
@@ -1953,7 +1955,14 @@ where
             }
         }
         output.set_computed_time(request_time);
-        self.collisions.check(output, run.control)?;
+        if !run.compiled.options.delayed_name_removal && spec.smooth.is_none() {
+            self.duplicate |= self.collisions.conflicting_series(output, run.control)?;
+            if self.duplicate {
+                output.samples.clear();
+            }
+        } else {
+            self.collisions.check(output, run.control)?;
+        }
         self.fixed_complete = repeat;
         Ok(output)
     }

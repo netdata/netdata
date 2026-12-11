@@ -1343,6 +1343,29 @@ impl CollisionState {
         self.check_ordinals(vector.samples.iter().map(|sample| sample.ordinal), control)
     }
 
+    /// Raw matrix functions append one output series per productive input series.
+    /// The same ordinal can contribute at many ticks, including disjoint windows.
+    pub(super) fn conflicting_series(
+        &mut self,
+        vector: &TickVector,
+        control: &Control,
+    ) -> Result<bool, ExecutionError> {
+        if self.has_collisions() {
+            for sample in &vector.samples {
+                control.check()?;
+                let class = self.by_ordinal[sample.ordinal];
+                if let Some(first) = self.stamps.get_mut(class) {
+                    let owner = sample.ordinal as u64 + 1;
+                    if *first != 0 && *first != owner {
+                        return Ok(true);
+                    }
+                    *first = owner;
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn check_ordinals(
         &mut self,
         ordinals: impl IntoIterator<Item = usize>,

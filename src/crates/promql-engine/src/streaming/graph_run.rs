@@ -1150,6 +1150,9 @@ where
         // An empty roster can omit runtime state and still owe a call-site warning.
         if let Some(state) = self.states.get_mut(index) {
             match state {
+                RuntimeState::Window(state) if state.duplicate => {
+                    return Err(EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into());
+                }
                 RuntimeState::Rule(state) => state.finish(&mut self.run)?,
                 RuntimeState::Binary(state) => state.finish(runs, &mut self.run)?,
                 RuntimeState::Map(state) => {
