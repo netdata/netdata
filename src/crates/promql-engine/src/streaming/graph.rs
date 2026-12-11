@@ -863,6 +863,9 @@ impl CollisionState {
     }
 
     fn check_one(&mut self, ordinal: usize, control: &Control) -> Result<(), ExecutionError> {
+        if self.stamps.is_empty() {
+            return Ok(());
+        }
         let class = self.by_ordinal[ordinal];
         if class == usize::MAX {
             return Ok(());
@@ -2306,7 +2309,7 @@ impl<'q> Graph<'q> {
         let parent = Plan {
             selector: child.root_plan.selector,
             argument: average.node,
-            root: SeriesRoot::Values,
+            root: average.root,
             fold: average.node,
             operator,
             statistics_only: false,

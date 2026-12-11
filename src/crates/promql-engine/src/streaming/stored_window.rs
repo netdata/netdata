@@ -134,7 +134,7 @@ where
         }
         Ok(Self {
             members,
-            collisions: super::group::projected_collisions::<Q>(roster, spec.plan.projection, run)?,
+            collisions: super::group::projected_collisions::<Q>(roster, &spec.plan, run)?,
             operands: spec.operands.clone(),
             output: Some(super::graph::TickVector::with_capacity(
                 0,

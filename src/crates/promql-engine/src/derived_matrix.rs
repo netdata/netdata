@@ -3,7 +3,6 @@
 use crate::{
     accounting::QueryAccounting,
     evaluator::{EvaluatedSample, EvaluationError},
-    histogram::{COUNTER_RESET, NOT_RESET, UNKNOWN_RESET},
     query_scopes::Grid,
     result::OwnedValue,
     storage::{Control, StorageError},
@@ -321,11 +320,7 @@ impl Reader {
         if position != self.cursor.occurrence {
             return false;
         }
-        if let OwnedValue::Histogram(value) = &mut value
-            && matches!(value.as_ref().reset_hint, COUNTER_RESET | NOT_RESET)
-        {
-            value.set_reset_hint(UNKNOWN_RESET);
-        }
+        value.clear_subquery_reset_hint();
         self.current = Some(Current {
             identity: Identity {
                 time_ms: self.cursor.time_ms,

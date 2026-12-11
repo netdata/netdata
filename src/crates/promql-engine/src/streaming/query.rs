@@ -491,6 +491,11 @@ impl Plan {
                     .ok_or_else(unsupported)?;
                 outer = Some(subquery::Average {
                     node: root,
+                    root: if function.name == "absent_over_time" {
+                        SeriesRoot::AbsentOverTime(arg)
+                    } else {
+                        SeriesRoot::Values
+                    },
                     function: range_function,
                     parameters: values,
                     parameter_nodes,

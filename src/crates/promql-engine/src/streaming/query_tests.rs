@@ -6539,6 +6539,201 @@ fn computed_range_checks_its_own_output_hash_after_grouping() {
 }
 
 #[test]
+fn computed_window_ring_releases_only_produced_inner_ticks() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"sum_over_time(counter_total[50s:5s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(2, 1, 1);
+    provider.series[0].source.sample = |i| Sample {
+        time_ms: i as i64 * 10_000,
+        ..crate::test_storage::counter(i)
+    };
+    let (answer, work) = collect(&query, &provider, range(-50_000, 70_000, 60_000), true);
+    // At 10s the inner grid contributes 1, 1 and 2. At 70s ten inner ticks each contribute 2.
+    assert_eq!(
+        floats(&answer.series[0]),
+        [(10_000, 4.0_f64.to_bits()), (70_000, 20.0_f64.to_bits())]
+    );
+    assert_eq!(work.statistics.samples.total_queryable_samples, 13);
+    drop((answer, query));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn computed_window_histogram_hints_describe_the_sampled_subquery() {
+    use crate::histogram::{COUNTER_RESET, FloatHistogram, GAUGE, NOT_RESET, UNKNOWN_RESET};
+    fn counter_histogram(index: usize) -> Sample {
+        let (time_ms, count, reset_hint) = [
+            (3000, 109.0, UNKNOWN_RESET),
+            (5000, 3.0, COUNTER_RESET),
+            (6000, 6.0, NOT_RESET),
+            (9000, 15.0, NOT_RESET),
+        ][index];
+        Sample {
+            time_ms,
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                count,
+                zero_count: count,
+                sum: 0.0,
+                reset_hint,
+                ..Default::default()
+            }),
+        }
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut provider = FixtureProvider::new(4, 1, 1);
+    provider.series[0].source.sample = counter_histogram;
+    let query = engine
+        .compile(
+            b"increase(counter_total[10s:3s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let (answer, _) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 10_000 },
+        true,
+    );
+    // The subquery selects 109, 6, 15 and misses the raw reset at 5s. The corrected increase is 15 * (10/6).
+    let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
+        panic!("native increase")
+    };
+    assert_eq!(value.as_ref().count, 25.0);
+    drop((answer, query));
+    fn with_hint<const H: u8>(i: usize) -> Sample {
+        let mut sample = counter_histogram(0);
+        sample.time_ms = 1000 * (i as i64 + 1);
+        let SampleValue::FloatHistogram(h) = &mut sample.value else {
+            unreachable!()
+        };
+        h.reset_hint = H;
+        sample
+    }
+    let fixtures: [(fn(usize) -> Sample, u8, u8); 4] = [
+        (with_hint::<COUNTER_RESET>, COUNTER_RESET, UNKNOWN_RESET),
+        (with_hint::<NOT_RESET>, NOT_RESET, UNKNOWN_RESET),
+        (with_hint::<UNKNOWN_RESET>, UNKNOWN_RESET, UNKNOWN_RESET),
+        (with_hint::<GAUGE>, GAUGE, GAUGE),
+    ];
+    for (sample, bare, consumed) in fixtures {
+        let mut provider = FixtureProvider::new(1, 1, 1);
+        provider.series[0].source.sample = sample;
+        for (expr, expected) in [
+            ("counter_total[1s:1s]", bare),
+            ("last_over_time(counter_total[1s:1s])", consumed),
+        ] {
+            let query = engine
+                .compile(expr.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let (answer, _) = collect(
+                &query,
+                &provider,
+                QueryRequest::Instant { time_ms: 1000 },
+                true,
+            );
+            let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
+                panic!("native subquery")
+            };
+            assert_eq!(value.as_ref().reset_hint, expected, "{expr}");
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn direct_window_absence_scans_all_members_with_equal_projected_labels() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut provider = FixtureProvider::new(1, 1, 2);
+    for (ordinal, series) in provider.series.iter_mut().enumerate() {
+        series.labels[0].1 = vec![b'a' + ordinal as u8];
+        series.labels[1].1 = b"same".to_vec();
+    }
+    for delayed in [false, true] {
+        let options = EngineOptions {
+            delayed_name_removal: delayed,
+            ..Default::default()
+        };
+        for fixed in [false, true] {
+            let selector = if fixed {
+                r#"{job="worker"}[1s] @ 1"#
+            } else {
+                r#"{job="worker"}[1s]"#
+            };
+            let query = engine
+                .compile(
+                    format!("absent_over_time({selector})").as_bytes(),
+                    options,
+                    &control,
+                )
+                .unwrap();
+            let (answer, work) = collect(&query, &provider, range(1000, 3000, 1000), true);
+            if fixed {
+                assert!(answer.series.is_empty());
+            } else {
+                assert_eq!(
+                    floats(&answer.series[0]),
+                    [(2000, 1.0_f64.to_bits()), (3000, 1.0_f64.to_bits())]
+                );
+                assert_eq!(answer.series[0].labels.0.len(), 1);
+                assert_eq!(&answer.series[0].labels.0[0].name[..], b"job");
+            }
+            // Two stored members participate at one moving tick, or all three copies of the fixed lookup.
+            assert_eq!(
+                work.statistics.samples.total_queryable_samples,
+                if fixed { 6 } else { 2 }
+            );
+            assert_eq!(work.statistics.samples.samples_read, 2);
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn computed_window_absence_uses_the_union_of_inner_points() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"absent_over_time(counter_total[2s:1s])",
+            EngineOptions {
+                lookback_ms: 500,
+                ..Default::default()
+            },
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(1, 1, 2);
+    for (tick, missing) in [(5000, true), (1000, false)] {
+        let (answer, _) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: tick },
+            true,
+        );
+        if missing {
+            assert_eq!(answer.series.len(), 1);
+            assert!(answer.series[0].labels.0.is_empty());
+            assert_eq!(floats(&answer.series[0]), [(tick, 1.0_f64.to_bits())]);
+        } else {
+            assert!(answer.series.is_empty());
+        }
+    }
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
     let q = Engine::default()
         .compile(

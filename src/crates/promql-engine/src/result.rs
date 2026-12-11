@@ -756,6 +756,16 @@ impl OwnedHistogram {
     }
 }
 impl OwnedValue {
+    pub(crate) fn clear_subquery_reset_hint(&mut self) {
+        use crate::histogram::{COUNTER_RESET, NOT_RESET, UNKNOWN_RESET};
+        // Consecutive subquery evaluations can skip raw samples between them.
+        if let Self::Histogram(value) = self
+            && matches!(value.as_ref().reset_hint, COUNTER_RESET | NOT_RESET)
+        {
+            value.set_reset_hint(UNKNOWN_RESET);
+        }
+    }
+
     pub(crate) fn kind_bit(&self) -> u8 {
         match self {
             Self::Float(_) => 1,

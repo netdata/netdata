@@ -12,6 +12,7 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(super) struct Average {
     pub(super) node: NodeId,
+    pub(super) root: SeriesRoot,
     pub(super) function: RangeFunction,
     pub(super) parameters: [f64; 2],
     pub(super) parameter_nodes: [Option<NodeId>; 2],
@@ -202,12 +203,13 @@ where
                 )
                 .into());
             }
-            let value = OwnedValue::from_sample_checked(
+            let mut value = OwnedValue::from_sample_checked(
                 sample.value.as_ref(),
                 run.control,
                 run.account,
                 MemoryKind::Workspace,
             )?;
+            value.clear_subquery_reset_hint();
             let float_samples = crate::statistics::hold_float(run.account, value.as_ref());
             self.values[binding] = Some((
                 sample.source_start_time_ms,
@@ -217,7 +219,8 @@ where
                 },
             ));
         }
-        let retain_from = outer_time - self.outer_width_ms + 1;
+        // A disjoint outer window can start beyond the next unproduced inner tick.
+        let retain_from = (outer_time - self.outer_width_ms + 1).min(inner_time.saturating_add(1));
         for (ordinal, typed) in self.rows.iter_mut().enumerate() {
             let (start, value) = self.values[ordinal]
                 .take()

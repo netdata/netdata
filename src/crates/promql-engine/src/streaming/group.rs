@@ -308,14 +308,17 @@ fn selector_collisions<'r, 'q, Q: QueryProvider + 'q>(
 
 pub(super) fn projected_collisions<Q: QueryProvider>(
     roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
-    projection: LabelProjection,
+    plan: &Plan,
     run: &mut FoldRun<'_>,
 ) -> Result<super::graph::CollisionState, ExecutionError> {
     let account = run.account;
+    if matches!(plan.root, SeriesRoot::AbsentOverTime(_)) {
+        return Ok(super::graph::CollisionState::empty(account));
+    }
     let workspace = AllocationContext::new(account, MemoryKind::Workspace);
     let mut projected = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
     for row in roster {
-        let (_, labels) = projected_labels(&row.value, projection, run.control, account)?;
+        let (_, labels) = projected_labels(&row.value, plan.projection, run.control, account)?;
         projected.push(labels);
     }
     super::graph::CollisionState::new(
@@ -1289,7 +1292,7 @@ where
         let plan = &spec.plan;
         let account = run.account;
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-        let collisions = projected_collisions::<Q>(roster, plan.projection, run)?;
+        let collisions = projected_collisions::<Q>(roster, plan, run)?;
         Ok(Self {
             output: Some(super::graph::TickVector::with_capacity(
                 0,
