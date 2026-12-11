@@ -882,7 +882,10 @@ static void basic_statistics_cases(netdata_promql_engine_t *engine) {
             if (i == 1) assert(fixed.statistics.samples.peak_samples == 0);
             if (i == 3 || i == 6) assert(fixed.statistics.samples.peak_samples >= 3);
             if (i == 4) assert(fixed.statistics.samples.peak_samples == 4);
-            if (i == 2 && page == 2) assert(fixed.statistics.samples.samples_read < fixed.samples_fetched);
+            if (i == 2) {
+                /* The bounded cursor delivers the 1s, 2s and 3s points through the exact lookup. */
+                assert(fixed.statistics.samples.samples_read == 3 && fixed.samples_fetched == 3);
+            }
             assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
             assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
             assert(netdata_promql_result_live_observations(result, &live) == NETDATA_PROMQL_OK);

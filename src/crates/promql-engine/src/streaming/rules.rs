@@ -23,6 +23,22 @@ pub(super) struct Spec {
 }
 
 impl Spec {
+    pub(super) fn bind_count(
+        &mut self,
+        root: NodeId,
+        query: &CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        if self.dynamic() && self.count.is_none() {
+            self.count = Some(crate::count_values::Plan::prepare(
+                &query.expression, root, prepared, control, account,
+            )?);
+        }
+        Ok(())
+    }
+
     pub(super) fn dynamic(&self) -> bool {
         matches!(self.operator, Operator::CountValues)
     }
@@ -53,13 +69,7 @@ impl Spec {
                     parameter: *parameter,
                     literal: None,
                     operand: None,
-                    count: Some(crate::count_values::Plan::prepare(
-                        &query.expression,
-                        root,
-                        prepared,
-                        control,
-                        account,
-                    )?),
+                    count: None,
                 }));
             }
             _ => return Ok(None),

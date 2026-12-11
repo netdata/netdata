@@ -48,7 +48,13 @@ impl RawSelection for ValueParts {
         run: &mut FoldRun<'_>,
     ) -> Result<ProjectedSeed<Self>, ExecutionError> {
         if let Some(headers) = &mut run.raw_headers {
-            crate::streaming::visit_once_row(reader, window, row, &mut headers[ordinal], seed)
+            let header = &mut headers[ordinal];
+            let state = crate::streaming::visit_once_row(reader, window, row, header, seed)?;
+            if window.lookup_ms == run.plan.source_ticks().end_ms {
+                // Inference needs the full predecessor only while this member has a future lookup.
+                crate::instant_select::Projector::clear(header);
+            }
+            Ok(state)
         } else {
             crate::streaming::visit_once_row(
                 reader,
@@ -408,9 +414,7 @@ fn finish_groups<'a>(
         }
         let done = std::mem::replace(group, Group::new(&descriptors[i], i));
         let (sample, annotation) = done.finish(operator, time, run.control, run.account)?;
-        if matches!(run.plan.operator, Operator::Raw)
-            && let Some(kind) = annotation
-        {
+        if let Some(kind) = annotation {
             run.group_annotation(root, kind, b"")?;
         }
         publish(i, sample)?;
@@ -1212,7 +1216,7 @@ where
     fixed: bool,
     fixed_complete: bool,
     failure: Option<ExecutionError>,
-    stage_instant: bool,
+    require_complete: bool,
     collisions: super::graph::CollisionState,
     output: Option<super::graph::TickVector>,
 }
@@ -1227,11 +1231,12 @@ where
         roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
         direct: &super::graph::DirectSpec,
         plan: &Plan,
+        publish_partial: bool,
         run: &mut FoldRun<'r>,
     ) -> Result<Self, ExecutionError> {
         let collisions = selector_collisions::<Q>(roster, run)?;
-        let stage_instant =
-            direct.schedule.start_ms == direct.schedule.end_ms && collisions.has_collisions();
+        let require_complete = !publish_partial
+            || (direct.schedule.start_ms == direct.schedule.end_ms && collisions.has_collisions());
         Ok(Self {
             len: roster.len(),
             members: AccountedVec::new(run.account, MemoryKind::Workspace),
@@ -1240,7 +1245,7 @@ where
             fixed: plan.fixed.is_some(),
             fixed_complete: false,
             failure: None,
-            stage_instant,
+            require_complete,
             collisions,
             output: Some(super::graph::TickVector::with_capacity(
                 0,
@@ -1341,7 +1346,7 @@ where
                     Ok(())
                 });
                 if let Err(error) = result {
-                    if self.stage_instant {
+                    if self.require_complete {
                         self.output = Some(output);
                         return Err(error);
                     }

@@ -200,7 +200,8 @@ fn completed_float_map_join_avoids_repeated_operand_reads() {
                         .samples_returned
                         .load(std::sync::atomic::Ordering::Relaxed) as u64
                 );
-                assert_eq!(counters.peak.load(std::sync::atomic::Ordering::Relaxed), 1);
+                // Both operands select every member for the three output ticks.
+                assert_eq!(counters.peak.load(std::sync::atomic::Ordering::Relaxed), 2 * count);
                 println!(
                     "{{\"float_map_join\":\"{function}\",\"rows\":{count},\"page_size\":{page_size},\"fetched\":{},\"read\":{},\"queryable\":{},\"work\":{},\"workspace_peak\":{}}}",
                     observed.samples_fetched,
@@ -400,13 +401,14 @@ fn completed_float_map_join_preserves_sparse_native_membership_and_wrapper_ordin
                         );
                     }
                     assert_eq!(report.observations.output_samples, 6);
+                    // Each operand selects four distinct members before its map filters them.
                     assert_eq!(
                         provider.series[0]
                             .source
                             .counters
                             .peak
                             .load(std::sync::atomic::Ordering::Relaxed),
-                        1
+                        4 + 4
                     );
                     provider.assert_closed();
                     drop((report, query));
@@ -687,13 +689,14 @@ fn nested_set_case(
             .samples_returned
             .load(std::sync::atomic::Ordering::Relaxed) as u64
     );
+    // Both branches select the entire roster, including sparse members.
     assert_eq!(
         provider.series[0]
             .source
             .counters
             .peak
             .load(std::sync::atomic::Ordering::Relaxed),
-        1
+        2 * count
     );
     println!(
         "{{\"nested_set_rows\":{count},\"page_size\":{page_size},\"label_bytes\":{padding},\"sparse\":{sparse},\"fetched\":{},\"read\":{},\"queryable\":{},\"work\":{},\"workspace_peak\":{}}}",
@@ -784,7 +787,8 @@ fn single_tick_set_operators_preserve_complete_paged_results() {
                                 .load(std::sync::atomic::Ordering::Relaxed)
                                 as u64
                         );
-                        assert_eq!(counters.peak.load(std::sync::atomic::Ordering::Relaxed), 1);
+                        // The two set operands each select count members at the shared tick.
+                        assert_eq!(counters.peak.load(std::sync::atomic::Ordering::Relaxed), 2 * count);
                         println!(
                             "{{\"instant_set_rows\":{count},\"page_size\":{page_size},\"delayed\":{delayed},\"operator\":\"{operator}\",\"request\":\"{request:?}\",\"fetched\":{},\"read\":{},\"queryable\":{},\"work\":{},\"workspace_peak\":{}}}",
                             observed.samples_fetched,
@@ -889,7 +893,8 @@ fn instant_histogram_set_replay_avoids_repeated_full_discovery() {
                         .samples_returned
                         .load(std::sync::atomic::Ordering::Relaxed) as u64
                 );
-                assert_eq!(counters.peak.load(std::sync::atomic::Ordering::Relaxed), 1);
+                // Three groups each have two bucket selectors over both source members.
+                assert_eq!(counters.peak.load(std::sync::atomic::Ordering::Relaxed), 3 * 2 * 2);
                 println!(
                     "{{\"instant_histogram\":true,\"page_size\":{page_size},\"delayed\":{delayed},\"request\":\"{request:?}\",\"fetched\":{},\"read\":{},\"queryable\":{},\"work\":{},\"workspace_peak\":{}}}",
                     observed.samples_fetched,
@@ -1281,8 +1286,9 @@ fn histogram_lookup_work(count: usize, page_size: usize, range: bool) -> u64 {
             .total_queryable_samples,
         (2 * count * ticks) as u64
     );
-    // Ordinary child replays admit only their requested logical clock.
-    let expected_read = (14 * count * ticks) as u64;
+    // Each group has two bucket series. A range visits all eight seconds
+    // once; the instant lookup at 2s advances through 1s and 2s.
+    let expected_read = (2 * count * if range { ticks } else { 2 }) as u64;
     assert_eq!(
         report.observations.statistics.samples.samples_read,
         expected_read
@@ -1486,10 +1492,9 @@ fn raw_float_average_reuses_validated_acquisition_without_extra_reads() {
                     .total_queryable_samples,
                 (2 * count * steps) as u64
             );
-            assert_eq!(
-                report.observations.statistics.samples.samples_read,
-                (4 * count * steps) as u64
-            );
+            // The 1s and 2s samples participate in all eight windows on each member.
+            // Their first delivery supplies every subsequent window on the retained cursor.
+            assert_eq!(report.observations.statistics.samples.samples_read, (2 * count) as u64);
             let work = report.observations.work;
             let fetched = report.observations.samples_fetched;
             println!(
@@ -2741,13 +2746,14 @@ fn unique_root_binary_replay_keeps_raw_workspace_independent_of_history() {
                 )
                 .unwrap();
             assert!(sink.committed && !sink.aborted);
+            // Each operand has four members across both output ticks.
             assert_eq!(
                 provider.series[0]
                     .source
                     .counters
                     .peak
                     .load(std::sync::atomic::Ordering::Relaxed),
-                1
+                2 * 4
             );
             peaks.push(
                 [

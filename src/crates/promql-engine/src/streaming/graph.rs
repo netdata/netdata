@@ -400,6 +400,7 @@ struct Node<'q> {
     first_seen: Option<AccountedBox<std::cell::RefCell<FirstSeen>>>,
     projection: LabelProjection,
     fixed: bool,
+    prepare_label: bool,
     label_operation: Option<AccountedBox<crate::label_functions::LabelOperation<'q>>>,
     histogram: Option<HistogramSpec<'q>>,
     rule: Option<rules::Spec>,
@@ -1732,16 +1733,25 @@ impl AbsenceState {
         })
     }
 
-    fn evaluate(&mut self, input: &TickVector, time: i64) -> &mut TickVector {
+    fn evaluate(
+        &mut self,
+        input: &TickVector,
+        time: i64,
+        drop_name: bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
         let output = self.output.as_mut().expect("absence vector");
         output.samples.clear();
         if input.samples.is_empty() {
-            output
-                .samples
-                .push(TickSample::synthetic_float(0, 1.0, time));
+            // Duplicate matchers may have removed a provisional label before this point.
+            crate::label_encoding::finalized(&self.labels, control, account)?;
+            let mut sample = TickSample::synthetic_float(0, 1.0, time);
+            sample.drop_name = drop_name;
+            output.samples.push(sample);
         }
         output.set_computed_time(time);
-        output
+        Ok(())
     }
 }
 
@@ -2186,6 +2196,9 @@ impl<'q> Graph<'q> {
                 }
                 Operation::Map(MapOperator::HistogramCall(_)) => Drop,
                 Operation::Map(_) | Operation::Info => child,
+                Operation::Absence(_)
+                    if matches!(&query.expression.arena[node.ast].expression,
+                        Expr::Call { function: Some(function), .. } if function.name == "absent_over_time") => Drop,
                 Operation::Selector(_)
                 | Operation::Absence(_)
                 | Operation::Scalar(_)
@@ -2271,6 +2284,7 @@ impl<'q> Graph<'q> {
                 operation: Operation::Scalar(operand),
                 projection: LabelProjection::All,
                 fixed: false,
+                prepare_label: false,
                 label_operation: None,
                 histogram: None,
                 rule: None,
@@ -2301,6 +2315,7 @@ impl<'q> Graph<'q> {
                     operation: Operation::Scalar(operand),
                     projection: LabelProjection::All,
                     fixed: false,
+                    prepare_label: false,
                     label_operation: None,
                     histogram: None,
                     rule: None,
@@ -2318,18 +2333,7 @@ impl<'q> Graph<'q> {
             | MapOperator::HistogramCall(_)
             | MapOperator::Absence(_) => LabelProjection::All,
         };
-        let label_operation = match &map {
-            MapOperator::Value(Map::Labels(node)) if !ordered_labels => {
-                Some(crate::label_functions::LabelOperation::prepare(
-                    &query.expression,
-                    *node,
-                    prepared,
-                    account,
-                    control,
-                )?)
-            }
-            _ => None,
-        };
+        let prepare_label = !ordered_labels && matches!(map, MapOperator::Value(Map::Labels(_)));
         let operation = match map {
             value @ (MapOperator::Value(_)
             | MapOperator::Sort(_)
@@ -2362,7 +2366,8 @@ impl<'q> Graph<'q> {
             operation,
             projection,
             fixed: fixed_node,
-            label_operation,
+            prepare_label,
+            label_operation: None,
             histogram,
             rule: None,
             dynamic: false,
@@ -2604,7 +2609,7 @@ impl<'q> Graph<'q> {
                 let selection_roster = !graph_maps
                     .iter()
                     .any(|(_, map)| matches!(map, MapOperator::HistogramCall(_)));
-                let calls = labels::prepare_calls(&maps, query, prepared, account, control)?;
+                let calls = AccountedVec::new(account, MemoryKind::Workspace);
                 let root_cleanup = query.options.delayed_name_removal
                     && root.absence().is_none()
                     && graph_maps.first().map(|(ast, _)| ast) == map_nodes.first()
@@ -3024,6 +3029,7 @@ impl<'q> Graph<'q> {
             operation: leaf,
             projection,
             fixed,
+            prepare_label: false,
             label_operation: None,
             histogram: None,
             rule: None,
@@ -3051,6 +3057,7 @@ impl<'q> Graph<'q> {
                 }),
                 projection,
                 fixed: fixed_node,
+                prepare_label: false,
                 label_operation: None,
                 histogram: None,
                 rule: None,
@@ -3094,6 +3101,7 @@ impl<'q> Graph<'q> {
                     operation: Operation::Scalar(operand),
                     projection: LabelProjection::All,
                     fixed: false,
+                    prepare_label: false,
                     label_operation: None,
                     histogram: None,
                     rule: None,
@@ -3116,6 +3124,7 @@ impl<'q> Graph<'q> {
                 operation,
                 projection: LabelProjection::All,
                 fixed: fixed && prepared.flags().invariants[aggregate.0],
+                prepare_label: false,
                 label_operation: None,
                 histogram: None,
                 rule,
@@ -3143,6 +3152,7 @@ impl<'q> Graph<'q> {
                 operation: Operation::Absence(argument),
                 projection: LabelProjection::All,
                 fixed: prepared.flags().invariants[root_ast.0],
+                prepare_label: false,
                 label_operation: None,
                 histogram: None,
                 rule: None,
@@ -3354,6 +3364,7 @@ impl<'q> Graph<'q> {
             operation: Operation::Binary,
             projection: LabelProjection::All,
             fixed: fixed && prepared.flags().invariants[root_ast.0],
+            prepare_label: false,
             label_operation: None,
             histogram: None,
             rule: None,
@@ -3750,7 +3761,13 @@ impl<'q> Graph<'q> {
                 let Produced::Vector(owner) = input.expect("absence input") else {
                     unreachable!("absence requires vector input")
                 };
-                state.evaluate(inputs[owner].output(), time);
+                state.evaluate(
+                    inputs[owner].output(),
+                    time,
+                    nodes[index].name_policy == NamePolicy::Drop,
+                    run.control,
+                    run.account,
+                )?;
                 Ok(Produced::Vector(index))
             }
             (Operation::ToScalar, RuntimeState::Conversion(state)) => {
@@ -4464,6 +4481,28 @@ impl<'q> Graph<'q> {
         Ok(())
     }
 
+    fn bind_reached_literals(
+        &mut self,
+        compiled: &'q CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        // Outer calls validate their literals before expanding their child.
+        for node in self.nodes.iter_mut().rev() {
+            if node.prepare_label {
+                node.label_operation = Some(crate::label_functions::LabelOperation::prepare(
+                    &compiled.expression, node.ast, prepared, account, control,
+                )?);
+                node.prepare_label = false;
+            }
+            if let Some(rule) = &mut node.rule {
+                rule.bind_count(node.ast, compiled, prepared, control, account)?;
+            }
+        }
+        Ok(())
+    }
+
     fn prepare_resources<'r, Q: QueryProvider>(
         chains: &mut [Self],
         compiled: &'q CompiledQuery,
@@ -4491,6 +4530,9 @@ impl<'q> Graph<'q> {
             }
             let graph = &mut chains[id];
             resources.push(graph_run::ChainResources::new(account, private, id));
+            if !deferred {
+                graph.bind_reached_literals(compiled, prepared, control, account)?;
+            }
             let deferred = deferred || graph.arguments.is_some();
             if let Some(binary) = &graph.binary {
                 pending.push((binary.right, deferred, private, false));
@@ -4535,11 +4577,10 @@ impl<'q> Graph<'q> {
         let Some(plan) = plan else {
             return Ok(());
         };
-        if let Some(labels) = labels
-            && labels.selector_clock.is_none()
-        {
-            // Validate outer literals after Select and before expanding this window's input.
-            prepared.activate(prepared.evaluator_header(), control, account)?;
+        if let Some(labels) = labels {
+            if labels.selector_clock.is_none() {
+                prepared.activate(prepared.evaluator_header(), control, account)?;
+            }
             labels.calls =
                 labels::prepare_calls(&labels.maps, compiled, prepared, account, control)?;
         }
@@ -4558,14 +4599,14 @@ impl<'q> Graph<'q> {
     fn finish_annotations(
         resources: &mut AccountedVec<graph_run::ChainResources>,
         compiled: &CompiledQuery,
-        control: &Control,
+        control: Option<&Control>,
         account: &QueryAccounting,
         annotations: &mut Annotations,
     ) -> Result<(), ExecutionError> {
         let mut notes = AnnotationBuilder::new(account);
         for resource in resources {
             let child = std::mem::replace(&mut resource.notes, AnnotationBuilder::new(account));
-            notes.merge(child, &compiled.expression.source, Some(control), account)?;
+            notes.merge(child, &compiled.expression.source, control, account)?;
         }
         *annotations = notes.finish();
         Ok(())
@@ -4620,8 +4661,9 @@ impl<'q> Graph<'q> {
                 sink,
             );
         }
+        // Preserve the annotations carried by a terminal provider error, even if it cancelled.
         let annotation_result =
-            Self::finish_annotations(&mut resources, compiled, control, account, annotations);
+            Self::finish_annotations(&mut resources, compiled, result.is_ok().then_some(control), account, annotations);
         match result {
             Err(error) => Err(error),
             Ok(()) => annotation_result,

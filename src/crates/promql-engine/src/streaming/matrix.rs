@@ -278,6 +278,8 @@ fn emit_point(
     } else {
         None
     };
+    // A float occupies one by-value output slot while the collector can own its copy.
+    let _float = crate::statistics::hold_float(account, value);
     emit_series_point(
         sink,
         ordinal,

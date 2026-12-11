@@ -713,21 +713,9 @@ fn ordinary_raw_series_finish_steps_before_the_next_series_and_direct_clocks_kee
                 _ => None,
             })
             .collect();
-        let expected = if expression.starts_with("timestamp") {
-            // Both initial reads precede step-major lookups over the available universe.
-            vec![
-                (0, 2000),
-                (1, 2000),
-                (0, 2000),
-                (1, 2000),
-                (0, 2000),
-                (1, 2000),
-            ]
-        } else {
-            // Pinned engine.go:1888-1934 uses one iterator for every step of each series.
-            vec![(0, 2000), (1, 2000)]
-        };
-        assert_eq!(&reads[..expected.len()], &expected, "{expression}");
+        // Both matched series use one iterator across steps (engine.go:1888-1934,
+        // 2722ff for timestamp). Their upper bound is the final 2s lookup.
+        assert_eq!(reads, [(0, 2000), (1, 2000)], "{expression}");
         let events = source.events.borrow();
         let close = events
             .iter()

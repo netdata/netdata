@@ -312,6 +312,9 @@ where
             account,
             ..
         } = *ctx;
+        if !resource.expanded {
+            graph.bind_reached_literals(compiled, scope.prepared, control, account)?;
+        }
         let Graph {
             nodes,
             root,
@@ -611,8 +614,12 @@ where
                                         )?)
                                     }
                                     super::graph::DirectKind::Clock => {
+                                        // A computed parent requires the whole input vector before it runs.
+                                        let publish_partial = !nested && selection_labels.as_ref()
+                                            .is_some_and(|labels| labels.selector_clock.is_some()
+                                                && matches!(labels.root, SeriesRoot::Values));
                                         RuntimeState::Clock(group::ClockState::new(
-                                            &roster, direct, &spec.plan, &mut run,
+                                            &roster, direct, &spec.plan, publish_partial, &mut run,
                                         )?)
                                     }
                                 },

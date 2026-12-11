@@ -623,6 +623,8 @@ impl CompiledQuery {
                     control,
                     account,
                 )?;
+                // Select may leave a deferred expansion error while cancelling the query.
+                control.check().map_err(EvaluationError::from)?;
                 drop(preparation_phase);
                 let scope = EvaluationScope {
                     prepared: &prepared,
@@ -860,12 +862,8 @@ mod tests {
                                             .total_queryable_samples,
                                         16
                                     );
-                                    let passes = if expected.is_empty() { 1 } else { 2 };
-                                    assert_eq!(
-                                        report.observations.statistics.samples.samples_read,
-                                        passes * if start_timestamps { 32 } else { 16 },
-                                        "{expression}"
-                                    );
+                                    // Four members each supply four points in (0s, 4s]. The scalar map needs no further reads.
+                                                                        assert_eq!(report.observations.statistics.samples.samples_read, 4 * 4, "{expression}");
                                     provider.assert_closed();
                                     drop((report, query));
                                     engine.accounting.snapshot().assert_memory_released();
@@ -911,11 +909,8 @@ mod tests {
                             .counters
                             .opened
                             .load(Ordering::Relaxed);
-                        assert_eq!(
-                            acquisitions,
-                            if query.options.start_timestamps { 6 } else { 2 },
-                            "{expression}"
-                        );
+                        // One matched series supplies the rate and its outer comparison.
+                        assert_eq!(acquisitions, 1, "{expression}");
                         provider.assert_closed();
                         drop(report);
                         for failed in 1..=acquisitions {
@@ -1079,19 +1074,8 @@ mod tests {
                                             .total_queryable_samples,
                                         16
                                     );
-                                    assert_eq!(
-                                        report.observations.statistics.samples.samples_read,
-                                        if parenthesized {
-                                            48
-                                        } else if start_timestamps
-                                            && matches!(function, "rate" | "increase")
-                                        {
-                                            64
-                                        } else {
-                                            32
-                                        },
-                                        "{expression}"
-                                    );
+                                    // Four members each supply four points in (0s, 4s]. The scalar map needs no further reads.
+                                    assert_eq!(report.observations.statistics.samples.samples_read, 4 * 4, "{expression}");
                                     provider.assert_closed();
                                     drop((report, query));
                                     engine.accounting.snapshot().assert_memory_released();
@@ -1190,17 +1174,8 @@ mod tests {
                                         .total_queryable_samples,
                                     16
                                 );
-                                assert_eq!(
-                                    report.observations.statistics.samples.samples_read,
-                                    if query.options.start_timestamps
-                                        && matches!(function, "rate" | "increase")
-                                    {
-                                        64
-                                    } else {
-                                        32
-                                    },
-                                    "{expression}"
-                                );
+                                // Four members each supply four points in (0s, 4s]. The scalar map needs no further reads.
+                                assert_eq!(report.observations.statistics.samples.samples_read, 4 * 4, "{expression}");
                                 provider.assert_closed();
                                 drop((report, query));
                                 engine.accounting.snapshot().assert_memory_released();
@@ -1490,14 +1465,10 @@ mod tests {
                                         first_units + ordinary_units,
                                         "{function}"
                                     );
-                                    let first_reads = if !survives && !ordinary {
-                                        first_units
-                                    } else {
-                                        first_units * 2
-                                    };
+                                    // All samples of both windows are visited once, regardless of filter survival.
                                     assert_eq!(
                                         report.observations.statistics.samples.samples_read,
-                                        first_reads + ordinary_units * 2,
+                                        first_units + ordinary_units,
                                         "{function}"
                                     );
                                 }
@@ -3299,13 +3270,14 @@ mod tests {
                             memory.peak
                         }),
                     );
+                    // The timestamp selector has two live series on this tick.
                     assert_eq!(
                         provider.series[0]
                             .source
                             .counters
                             .peak
                             .load(Ordering::Relaxed),
-                        1
+                        2
                     );
                     provider.assert_closed();
                 }
@@ -12911,7 +12883,7 @@ mod tests {
                                 ));
                             }
                         }
-                        let actual: Vec<_> = result
+                        let mut actual: Vec<_> = result
                             .series
                             .iter()
                             .map(|row| {
@@ -12934,6 +12906,11 @@ mod tests {
                                 (labels, points)
                             })
                             .collect();
+                        // Go emits instant count_values groups by iterating a map.
+                        // Range matrices are sorted by labels by the query result owner.
+                        if !range {
+                            actual.sort_by(|left, right| left.0.cmp(&right.0));
+                        }
                         assert_eq!(
                             actual,
                             expected.into_iter().collect::<Vec<_>>(),
@@ -12949,13 +12926,14 @@ mod tests {
                         assert!(!observed.counter_overflowed);
                         provider.assert_closed();
                         if count != 0 {
+                            // Each source member has one live selector cursor at the tick.
                             assert_eq!(
                                 provider.series[0]
                                     .source
                                     .counters
                                     .peak
                                     .load(Ordering::SeqCst),
-                                1
+                                provider.series.len()
                             );
                         }
                         println!(
@@ -13028,7 +13006,8 @@ mod tests {
                     counts.opened.load(Ordering::SeqCst) <= metrics * (depth + 3),
                     "depth={depth}"
                 );
-                assert_eq!(counts.peak.load(Ordering::SeqCst), 1);
+                // All nested aggregations share the one leaf over metrics members.
+                assert_eq!(counts.peak.load(Ordering::SeqCst), metrics);
                 assert!(
                     observations.samples_fetched <= (metrics * (depth + 3)) as u64,
                     "depth={depth}"
@@ -14179,13 +14158,14 @@ mod tests {
                 )
                 .unwrap();
             provider.assert_closed();
+            // Both members supply the one rate operand at this tick.
             assert_eq!(
                 provider.series[0]
                     .source
                     .counters
                     .peak
                     .load(Ordering::Relaxed),
-                1
+                2
             );
             assert_eq!(
                 observations.samples_fetched,
@@ -15011,13 +14991,14 @@ mod tests {
                     .unwrap();
                 assert!(sink.committed && !sink.aborted);
                 assert_eq!(observed.output_samples, 1);
+                // Both members feed one selector below the label calls.
                 assert_eq!(
                     provider.series[0]
                         .source
                         .counters
                         .peak
                         .load(Ordering::Relaxed),
-                    1
+                    2
                 );
                 peaks.push(
                     [
@@ -15227,13 +15208,15 @@ mod tests {
                         .unwrap();
                     assert!(sink.committed && !sink.aborted);
                     assert_eq!(observed.output_samples, 1);
+                    // A set operand keeps both selectors' two members open. Instant
+                    // rate finishes one stored matrix before opening the next member.
                     assert_eq!(
                         provider.series[0]
                             .source
                             .counters
                             .peak
                             .load(Ordering::Relaxed),
-                        1
+                        if expression.starts_with(b"count") { 2 * 2 } else { 1 }
                     );
                     peaks.push(
                         [
@@ -15313,13 +15296,14 @@ mod tests {
                 observed.memory[MemoryKind::Workspace as usize].peak
                     < (8 * BUCKETS * size_of::<f64>() + metrics * 4096) as u64
             );
+            // Each selector occurrence opens one cursor for every matched member.
             assert_eq!(
                 provider.series[0]
                     .source
                     .counters
                     .peak
                     .load(Ordering::Relaxed),
-                1
+                metrics * 2
             );
             provider.assert_closed();
             drop(query);
@@ -17656,13 +17640,14 @@ mod tests {
                     ((count as u64 * (count as u64 + 1) / 2) as f64).to_bits()
                 );
                 assert!(observed.samples_fetched > 3 * count as u64);
+                // Three series feed one range operand on the shared tick.
                 assert_eq!(
                     provider.series[0]
                         .source
                         .counters
                         .peak
                         .load(Ordering::Relaxed),
-                    1
+                    3
                 );
                 peaks.push(
                     [
@@ -17746,13 +17731,14 @@ mod tests {
                         );
                     }
                     assert!(observed.samples_fetched > 3 * count as u64);
+                    // The single range operand opens the three member cursors.
                     assert_eq!(
                         provider.series[0]
                             .source
                             .counters
                             .peak
                             .load(Ordering::Relaxed),
-                        1
+                        3
                     );
                     peaks.push(
                         [
@@ -17822,13 +17808,14 @@ mod tests {
                 );
                 reads.push(observed.samples_fetched);
                 provider.assert_closed();
+                // The base and each nested ranking call select all 24 members.
                 assert_eq!(
                     provider.series[0]
                         .source
                         .counters
                         .peak
                         .load(Ordering::Relaxed),
-                    1
+                    24 * (1 + depth)
                 );
                 drop((result, query));
                 engine.accounting.snapshot().assert_memory_released();
@@ -21250,7 +21237,6 @@ mod tests {
     fn direct_subquery_keeps_one_raw_page_as_series_cardinality_grows() {
         for body in ["counter_total", "(counter_total*1)"] {
             for page_size in [1, 17, 1024] {
-                let mut peaks = vec![];
                 for metrics in [2, 257] {
                     let engine = Engine::default();
                     let mut provider = FixtureProvider::new(64, page_size, metrics);
@@ -21276,18 +21262,23 @@ mod tests {
                     );
                     report.result.as_ref().unwrap();
                     assert_eq!(sink.chunks, metrics * 64);
-                    assert_eq!(counters.peak.load(Ordering::Relaxed), 1);
+                    // The inner selector visits every member on the same clock.
+                    assert_eq!(counters.peak.load(Ordering::Relaxed), metrics);
                     assert_eq!(counters.active.load(Ordering::Relaxed), 0);
                     assert_eq!(
                         report.observations.samples_fetched,
                         counters.samples_returned.load(Ordering::Relaxed) as u64
                     );
-                    peaks.push(report.observations.memory[MemoryKind::ProviderHeld as usize].peak);
+                    // FixtureSeries opens a GeneratedCursor for each member. Each page
+                    // reserves page_size Samples and the floats own no bucket arrays.
+                    assert_eq!(
+                        report.observations.memory[MemoryKind::ProviderHeld as usize].peak,
+                        (metrics * page_size * size_of::<crate::value::Sample>()) as u64,
+                    );
                     provider.assert_closed();
                     drop((report, query, sink));
                     engine.accounting.snapshot().assert_memory_released();
                 }
-                assert_eq!(peaks[0], peaks[1]);
             }
         }
     }

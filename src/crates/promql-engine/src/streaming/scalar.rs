@@ -69,6 +69,7 @@ impl Instruction {
         match self {
             Self::Literal(_)
             | Self::Negate
+            | Self::ToScalar
             | Self::Binary(ADD | SUB | MUL | DIV | MOD | POW | ATAN2 | MIN | MAX) => true,
             Self::Binary(operator) => operator.is_comparison(),
             _ => false,
