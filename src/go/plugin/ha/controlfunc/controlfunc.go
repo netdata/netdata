@@ -6,7 +6,6 @@
 package controlfunc
 
 import (
-	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -18,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -36,8 +36,8 @@ const (
 	// choiceWindow is how long a listed choice stays valid at least: a choice is accepted in the window it was listed
 	// in and the next one, so a selection restored later from a saved dashboard address changes nothing.
 	choiceWindow = time.Minute
-	staleChoice  = "not applied: this choice is out of date (the group changed since it was listed, the choice was " +
-		"applied already, or it was listed over a minute ago); choose the group again to apply it"
+	staleChoice  = "not applied: this choice is out of date (this Agent's role in the group changed since the group " +
+		"was listed, the plugin restarted, or the list is over a minute old); choose the group again to apply it"
 	// adminAccess is HTTP_ACCESS_MAP_OLD_ADMIN from src/libnetdata/user-auth/http-access.h: member access plus viewing
 	// and editing Agent configuration. Only callers holding every bit may change a member's role.
 	adminAccess uint64 = 0x7b
@@ -53,8 +53,9 @@ const (
 const (
 	accessAndListing = " Requires permission to edit the Agent's configuration. The default choice, None, changes " +
 		"nothing and lists the running groups. A group chosen in the list applies the request once: re-sent as the " +
-		"page refreshes, the same choice applies nothing more and says so once the group has changed. A choice is " +
-		"good for a minute or two; choose the group again to repeat the request."
+		"page refreshes, the same choice changes nothing more and answers what it did. A choice is good for a " +
+		"minute or two, while this Agent's role in the group stays as listed; choose the group again to repeat the " +
+		"request."
 	renewal = " Collection plugins learn the new answer at their next renewal, within 5 s by default; ha-status " +
 		"shows the effect."
 )
@@ -136,9 +137,10 @@ func Declarations() []funcapi.FunctionConfig {
 
 func New(deps Deps) funcapi.MethodHandler {
 	return &handler{
-		deps: deps,
-		key:  rand.Text(),
-		now:  time.Now,
+		deps:    deps,
+		key:     rand.Text(),
+		now:     time.Now,
+		applied: make(map[appliedKey]appliedChoice),
 	}
 }
 
@@ -147,6 +149,19 @@ type handler struct {
 	// key signs the choices this process lists, so a choice listed before a restart never matches.
 	key string
 	now func() time.Time
+
+	mu sync.Mutex
+	// applied is the last choice of each Function and group that changed the group, so its re-sent request answers
+	// what it did. It is lost on a restart, after which the re-sent request is answered as out of date.
+	applied map[appliedKey]appliedChoice
+}
+
+type appliedKey struct{ method, group string }
+
+type appliedChoice struct {
+	id     string
+	result status.ControlResult
+	at     time.Time
 }
 
 func (*handler) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) { return nil, nil }
@@ -208,6 +223,9 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 			return funcapi.ErrorResponse(404, "group %q is not running on this Agent", group)
 		}
 		if !h.validChoice(m, g, value) {
+			if res, ok := h.appliedResult(m, group, value); ok {
+				return h.table(m, group, res)
+			}
 			role, epoch := localRole(g)
 			return h.table(m, group, status.ControlResult{
 				Role:   status.Role(role),
@@ -219,6 +237,9 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 	res, err := h.deps.Control(ctx, group, m.action)
 	switch {
 	case err == nil:
+		if in.chosen() {
+			h.recordApplied(m, group, value, res)
+		}
 		return h.table(m, group, res)
 	case errors.Is(err, status.ErrNotRunning):
 		return funcapi.ErrorResponse(404, "group %q is not running on this Agent", group)
@@ -314,19 +335,19 @@ func (h *handler) choices(m method, groups []status.Group) []funcapi.ParamOption
 }
 
 // choice is the ID of a group's entry in the group list: the group name and a token of the request, the group, the
-// state of every member this Agent sees in it and the time window. The state includes when each member took its role,
-// so an applied request, an election or a peer's takeover changes the token even when the roles return to what they
-// were. The token is a MAC under the process's key: it shows nothing, and an ID never names a group directly.
+// state of this Agent's member in it and the time window. Every request changes only this member, and anything that
+// makes a listed request out of date changes this member too: an applied request, a step-down after another member's
+// takeover, a hold or a resume through another request. The state includes when the member took its role, so the
+// token changes even when the role returns to what it was; peers joining or leaving do not change it. The token is a
+// MAC under the process's key: it shows nothing, and an ID never names a group directly.
 func (h *handler) choice(m method, g status.Group, window int64) string {
-	members := slices.Clone(g.Members)
-	slices.SortFunc(members, func(a, b status.MemberState) int {
-		return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.Address, b.Address))
-	})
 	mac := hmac.New(sha256.New, []byte(h.key))
 	_, _ = fmt.Fprintf(mac, "%q %q %d\n", m.id, g.Name, window)
-	for _, member := range members {
-		_, _ = fmt.Fprintf(mac, "%q %q %t %q %q %d %d\n", member.ID, member.Address, member.Local, member.Membership,
-			member.Role, member.Epoch, member.Since.UnixNano())
+	for _, member := range g.Members {
+		if member.Local {
+			_, _ = fmt.Fprintf(mac, "%q %q %q %d %d\n", member.ID, member.Membership, member.Role, member.Epoch,
+				member.Since.UnixNano())
+		}
 	}
 	return g.Name + ":" + hex.EncodeToString(mac.Sum(nil)[:16])
 }
@@ -338,6 +359,33 @@ func (h *handler) validChoice(m method, g status.Group, id string) bool {
 	window := h.now().UnixNano() / int64(choiceWindow)
 	return hmac.Equal([]byte(id), []byte(h.choice(m, g, window))) ||
 		hmac.Equal([]byte(id), []byte(h.choice(m, g, window-1)))
+}
+
+// recordApplied remembers a chosen request that changed the group: once its choice no longer matches, the re-sent
+// request answers this result instead of "out of date". A request that changed nothing leaves its choice valid, so its
+// re-sent request keeps answering the same.
+func (h *handler) recordApplied(m method, group, id string, res status.ControlResult) {
+	g, running := findGroup(h.deps.Groups(), group)
+	if running && h.validChoice(m, g, id) {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.applied[appliedKey{m.id, group}] = appliedChoice{id: id, result: res, at: h.now()}
+}
+
+// appliedResult answers a re-sent choice that was applied: its result and when, changing nothing.
+func (h *handler) appliedResult(m method, group, id string) (status.ControlResult, bool) {
+	h.mu.Lock()
+	applied, ok := h.applied[appliedKey{m.id, group}]
+	h.mu.Unlock()
+	if !ok || !hmac.Equal([]byte(applied.id), []byte(id)) {
+		return status.ControlResult{}, false
+	}
+	res := applied.result
+	res.Result = fmt.Sprintf("already applied at %s: %s; this re-sent request changed nothing, choose the group "+
+		"again to repeat it", applied.at.UTC().Format(time.DateTime+" UTC"), res.Result)
+	return res, true
 }
 
 func findGroup(groups []status.Group, name string) (status.Group, bool) {

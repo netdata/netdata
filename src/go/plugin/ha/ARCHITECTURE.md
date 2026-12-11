@@ -406,15 +406,22 @@ The dashboard re-sends a table Function's request on every refresh while its tim
 to apply once:
 
 - A group's choice ID is the group name, `:` and a token: a MAC, under a key drawn at random when the plugin starts, of
-  the Function, the group, the role, epoch, membership and role start time of every member this Agent sees in the
-  group, and the minute it was listed in. It shows nothing about the group and never names one directly.
-- A choice applies only while its token matches the group now, in the clock minute it was listed in or the next. An applied
-  request changes the member's role or epoch and when it took them, so the same request re-sent changes nothing; so
-  does a choice listed before another member's takeover, an election, a resume or hold through another request, a
-  plugin restart (new key), or in a clock minute before the previous one, as when a saved dashboard address restores
-  it. The row's result
-  says the choice is out of date and to choose the group again. A request that changed nothing (`already ...`, `not in
-  forced standby`) leaves the group as it was, so its choice keeps answering the same.
+  the Function, the group, the role, epoch, membership and role start time of this Agent's member in the group, and the
+  minute it was listed in. It shows nothing about the group and never names one directly.
+- Only this member is signed: every request changes only this member, and everything that makes a listed request out
+  of date changes it too (an applied request, a step-down after another member's takeover, a hold or resume through
+  another request). Peers joining, failing or returning, frequent during the link trouble in which an operator holds a
+  member, leave a choice valid.
+- A choice applies only while its token matches this member now, in the clock minute it was listed in or the next.
+- Re-sent after it applied, a choice changes nothing and answers what it did: its result, marked
+  `already applied at <UTC time>`, with the role and epoch the request left. The handler keeps the last applied choice
+  of each Function and group in memory for this; a request that changed nothing is not kept.
+- Every other choice that no longer matches is answered `not applied: this choice is out of date` and asks to choose
+  the group again: one listed before this member changed for another reason, before a plugin restart (new key, and the
+  applied choices are forgotten), or in a clock minute before the previous one, as when a saved dashboard address
+  restores it.
+- A request that changed nothing (`already ...`, `not in forced standby`) leaves the member as it was, so its choice
+  keeps answering the same until the member changes.
 - The admin check comes first, and an admin can name a group directly anyway: a choice limits the dashboard's requests,
   it grants nothing.
 - The group can still change between the check and the request reaching it; the next re-sent request then changes

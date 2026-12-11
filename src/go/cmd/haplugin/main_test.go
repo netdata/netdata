@@ -504,7 +504,10 @@ func TestControlFunctionsDashboardChoice(t *testing.T) {
 	a.enable(t, "ha:collector:group:files")
 	a.waitEpochs(t, map[string]uint64{"files": 1})
 
-	const stale = "not applied: this choice is out of date"
+	const (
+		stale   = "not applied: this choice is out of date"
+		applied = "already applied at "
+	)
 	dashboard := func(choice string) string {
 		return `{"selections":{"group":["` + choice + `"],"Role":["active"]},"query":"fil","timeout":120000,"last":200}`
 	}
@@ -527,15 +530,18 @@ func TestControlFunctionsDashboardChoice(t *testing.T) {
 	for range 2 {
 		role, result, _ = send(a, "ha-standby", standby)
 		assert.Equal(t, "forced_standby", role)
-		assert.True(t, strings.HasPrefix(result, stale), result)
+		assert.True(t, strings.HasPrefix(result, applied), result)
+		assert.Contains(t, result, ": forced standby; this re-sent request changed nothing")
 	}
 
-	// A resume from elsewhere is not undone by the standby page still refreshing.
+	// A resume from elsewhere is not undone by the standby page still refreshing, which keeps answering what its
+	// choice did.
 	role, _, _ = send(a, "ha-resume group:files", "")
 	assert.Equal(t, "pending", role)
-	role, result, _ = send(a, "ha-standby", standby)
-	assert.NotEqual(t, "forced_standby", role)
-	assert.True(t, strings.HasPrefix(result, stale), result)
+	_, result, _ = send(a, "ha-standby", standby)
+	assert.True(t, strings.HasPrefix(result, applied), result)
+	role, _, _ = send(a, "ha-standby", dashboard(":none"))
+	assert.Equal(t, "pending", role, "the member is not held again")
 
 	takeover := dashboard(filesChoice(t, a, "ha-takeover"))
 	role, result, epoch := send(a, "ha-takeover", takeover)
@@ -544,7 +550,7 @@ func TestControlFunctionsDashboardChoice(t *testing.T) {
 	assert.Equal(t, float64(2), epoch)
 	role, result, epoch = send(a, "ha-takeover", takeover)
 	assert.Equal(t, "active", role)
-	assert.True(t, strings.HasPrefix(result, stale), result)
+	assert.True(t, strings.HasPrefix(result, applied), result)
 	assert.Equal(t, float64(2), epoch)
 
 	// A choice listed before a plugin restart changes nothing after it, though its request would apply.

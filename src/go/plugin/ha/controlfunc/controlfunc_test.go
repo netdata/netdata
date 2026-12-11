@@ -444,9 +444,15 @@ func (s *groupSim) peerTakeover() {
 	s.local.Role, s.local.Since = status.RoleStandby, s.tick()
 }
 
-// The dashboard re-sends its request on every refresh. A choice applies once: after it applied, or after the group
-// changed for any other reason, the same request changes nothing and says to choose again. A choice whose request
-// changed nothing stays valid while the group does not change.
+// alreadyApplied is the answer to a re-sent choice that applied result at testNow.
+func alreadyApplied(result string) string {
+	return "already applied at 2026-12-12 10:00:30 UTC: " + result +
+		"; this re-sent request changed nothing, choose the group again to repeat it"
+}
+
+// The dashboard re-sends its request on every refresh. A choice applies once: re-sent after it applied, it answers what
+// it did and changes nothing; after this member changed for any other reason, the same request changes nothing and
+// says to choose again. A choice whose request changed nothing stays valid while this member does not change.
 func TestDashboardChoiceAppliesOnce(t *testing.T) {
 	t.Run("takeover, then a peer's takeover", func(t *testing.T) {
 		sim := newGroupSim()
@@ -456,15 +462,17 @@ func TestDashboardChoiceAppliesOnce(t *testing.T) {
 
 		assert.Equal(t, []any{"pollers", "active", uint64(3), "active"},
 			row(t, h.HandleRaw(context.Background(), req), "pollers"))
-		assert.Equal(t, []any{"pollers", "active", uint64(3), staleChoice},
+		now = testNow.Add(time.Second)
+		assert.Equal(t, []any{"pollers", "active", uint64(3), alreadyApplied("active")},
 			row(t, h.HandleRaw(context.Background(), req), "pollers"))
 
 		sim.peerTakeover()
 		for range 3 {
-			assert.Equal(t, []any{"pollers", "standby", uint64(3), staleChoice},
+			assert.Equal(t, []any{"pollers", "active", uint64(3), alreadyApplied("active")},
 				row(t, h.HandleRaw(context.Background(), req), "pollers"))
 		}
 		assert.Equal(t, []status.Action{status.ActionTakeover}, sim.applied)
+		assert.Equal(t, status.RoleStandby, sim.local.Role)
 		assert.Equal(t, uint64(4), sim.peer.Epoch, "the peer keeps the active role")
 	})
 	t.Run("standby, then a resume elsewhere", func(t *testing.T) {
@@ -481,10 +489,21 @@ func TestDashboardChoiceAppliesOnce(t *testing.T) {
 		}
 		assert.Equal(t, "resumed: standby", row(t, h.HandleRaw(context.Background(), resume), "pollers")[3])
 		for range 3 {
-			assert.Equal(t, []any{"pollers", "standby", uint64(1), staleChoice},
+			assert.Equal(t, []any{"pollers", "forced_standby", uint64(1), alreadyApplied("forced standby")},
 				row(t, h.HandleRaw(context.Background(), standby), "pollers"))
 		}
 		assert.Equal(t, []status.Action{status.ActionStandby, status.ActionResume}, sim.applied)
+		assert.Equal(t, status.RoleStandby, sim.local.Role, "the member is not held again")
+	})
+	t.Run("peers changing do not make a choice out of date", func(t *testing.T) {
+		sim := newGroupSim()
+		now := testNow
+		h := newHandler(sim, &now)
+		req := dashboard(methodStandby, choiceOf(t, list(t, h, methodStandby), "pollers"))
+
+		sim.peer.Membership, sim.peer.Address, sim.peer.Since = "failed", "10.0.0.2:7946", sim.tick()
+		assert.Equal(t, "forced standby", row(t, h.HandleRaw(context.Background(), req), "pollers")[3])
+		assert.Equal(t, []status.Action{status.ActionStandby}, sim.applied)
 	})
 	t.Run("a choice that changed nothing repeats", func(t *testing.T) {
 		sim := newGroupSim()
@@ -494,6 +513,11 @@ func TestDashboardChoiceAppliesOnce(t *testing.T) {
 		for range 3 {
 			assert.Equal(t, "not in forced standby", row(t, h.HandleRaw(context.Background(), resume), "pollers")[3])
 		}
+		assert.Empty(t, sim.applied)
+
+		// It applied nothing, so once this member changes it is out of date, not applied.
+		sim.peerTakeover()
+		assert.Equal(t, staleChoice, row(t, h.HandleRaw(context.Background(), resume), "pollers")[3])
 		assert.Empty(t, sim.applied)
 	})
 	t.Run("a choice listed before a restart", func(t *testing.T) {
