@@ -2385,15 +2385,16 @@ fn labels_with_the_same_delimited_hash_keep_their_distinct_rows() {
     let (answer, cost) = collect(&q, &p, request, true);
     assert_eq!(answer.series.len(), 2);
     assert!(answer.annotations.is_empty());
-    let keys: [&[(&[u8], &[u8])]; 2] = [&[(b"a", b"x\xffb\xffy")], &[(b"a", b"x"), (b"b", b"y")]];
+    // Range matrices sort by labels. For label a, the shorter prefix value sorts first.
+    let keys: [&[(&[u8], &[u8])]; 2] = [&[(b"a", b"x"), (b"b", b"y")], &[(b"a", b"x\xffb\xffy")]];
     for (row, key) in answer.series.iter().zip(keys) {
-        assert!(
-            row.labels
-                .0
-                .iter()
-                .map(|l| (&l.name[..], &l.value[..]))
-                .eq(key.iter().copied())
-        );
+        let labels: Vec<_> = row
+            .labels
+            .0
+            .iter()
+            .map(|label| (&label.name[..], &label.value[..]))
+            .collect();
+        assert_eq!(labels.as_slice(), key);
         assert_eq!(
             floats(row),
             [4000, 5000, 6000, 7000, 8000, 9000].map(|t| (t, 1f64.to_bits()))
