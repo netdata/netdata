@@ -629,12 +629,16 @@ where
                     for (index, state) in states.iter_mut().enumerate() {
                         match state {
                             RuntimeState::Selector(state) => {
+                                let physical = nodes[index]
+                                    .operation
+                                    .storage_input()
+                                    .expect("selector leaf");
                                 let metadata = nodes[index].metadata.expect("selector metadata");
                                 let membership = membership_nodes[metadata]
                                     .as_deref()
                                     .expect("selector membership table");
                                 state.open_readers(
-                                    &plan,
+                                    physical,
                                     &roster,
                                     scope.data_bounds,
                                     account,

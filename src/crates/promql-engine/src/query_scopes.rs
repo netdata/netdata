@@ -15,6 +15,14 @@ pub(crate) struct Grid {
     pub(crate) interval_ms: i64,
 }
 impl Grid {
+    pub(crate) fn offset(self, offset_ms: i64) -> Option<Self> {
+        Some(Self {
+            start_ms: self.start_ms.checked_sub(offset_ms)?,
+            end_ms: self.end_ms.checked_sub(offset_ms)?,
+            ..self
+        })
+    }
+
     pub(crate) fn forward_without_wrap(self) -> bool {
         self.interval_ms > 0 && self.end_ms.checked_add(self.interval_ms).is_some()
     }

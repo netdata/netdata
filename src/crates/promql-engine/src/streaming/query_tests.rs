@@ -6327,6 +6327,95 @@ fn grouped_rate_cleans_distinct_groups_only_after_aggregation() {
 }
 
 #[test]
+fn binary_offsets_bind_each_lookup_and_publish_on_the_request_tick() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for (modifier, first, left, right, reads) in [
+        ("", 5_000, [4, 5, 6], [2, 3, 4], 6),
+        (" @ 5", -3_000, [4, 4, 4], [2, 2, 2], 2),
+    ] {
+        let query = engine
+            .compile(
+                format!("a{modifier} offset 1s or b{modifier} offset 3s").as_bytes(),
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
+        let mut provider = binary_provider(7, 1, &[b"a", b"b"]);
+        provider.filter_selectors = true;
+        let (answer, cost, account) =
+            collect_with_account(&query, &provider, range(first, first + 2_000, 1_000));
+        assert_eq!(answer.series.len(), 2);
+        for (row, values) in answer.series.iter().zip([left, right]) {
+            let expected: Vec<_> = values
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| (first + 1_000 * i as i64, (v as f64).to_bits()))
+                .collect();
+            assert_eq!(floats(row), expected);
+        }
+        let samples = cost.statistics.samples;
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            (6, reads)
+        );
+        drop((answer, query));
+        account.snapshot().assert_memory_released();
+    }
+
+    for (expression, first, expected) in [
+        ("rate(m_total[2s] offset -4s)", 0, [2.0_f64, 4.0, 8.0]),
+        (
+            "predict_linear(m_total[2s] offset 4s, 0)",
+            10_000,
+            [10.0, 11.0, 12.0],
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = binary_provider(4, 1, &[b"m_total"]);
+        provider.series[0].source.sample = if first == 0 {
+            // Samples at 3..6s give three two-point windows with differences 2, 4 and 8.
+            |i| Sample {
+                time_ms: (3 + i as i64) * 1_000,
+                start_time_ms: 0,
+                value: SampleValue::Float([10.0, 12.0, 16.0, 24.0][i]),
+            }
+        } else {
+            // The samples at 5..8s lie on y=t. The requested intercepts are at 10..12s.
+            |i| Sample {
+                time_ms: (5 + i as i64) * 1_000,
+                start_time_ms: 0,
+                value: SampleValue::Float(5.0 + i as f64),
+            }
+        };
+        let (answer, cost, account) =
+            collect_with_account(&query, &provider, range(first, first + 2_000, 1_000));
+        assert_eq!(answer.series.len(), 1);
+        for ((time, bits), (i, value)) in floats(&answer.series[0])
+            .into_iter()
+            .zip(expected.into_iter().enumerate())
+        {
+            assert_eq!(
+                (time, bits),
+                (first + 1_000 * i as i64, value.to_bits()),
+                "{expression}"
+            );
+        }
+        assert_eq!(answer.series[0].points.len(), 3);
+        let samples = cost.statistics.samples;
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            (6, 4)
+        );
+        drop((answer, query));
+        account.snapshot().assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn binary_source_free_vectors_keep_presence_and_the_request_clock() {
     let control = Control::default();
     let engine = Engine::default();

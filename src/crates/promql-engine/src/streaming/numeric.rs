@@ -128,6 +128,7 @@ impl Plan {
                     window,
                     &mut reader,
                     grid,
+                    tick,
                     range,
                     &mut row,
                     control,
@@ -182,6 +183,7 @@ pub(super) fn ranked_window(
     window: NumericWindow,
     reader: &mut SeriesReader<impl SeriesSource>,
     grid: Grid,
+    evaluation_time: i64,
     range: TimeBounds,
     row: &mut Row,
     control: &Control,
@@ -189,8 +191,8 @@ pub(super) fn ranked_window(
     work: &mut WindowWork,
     scratch: &mut AccountedVec<u64>,
 ) -> Result<(Output, u64), ExecutionError> {
-    let tick = grid.end_ms;
-    let mut step = Kernel::numeric_current(window.kind, window.parameters, tick, account);
+    let mut step =
+        Kernel::numeric_current(window.kind, window.parameters, evaluation_time, account);
     let mut units = 0;
     let mut distinct = 0;
     let arithmetic = Row::new(control, account);
@@ -689,6 +691,7 @@ mod tests {
                     end_ms: bounds.end_ms,
                     interval_ms: 1,
                 },
+                bounds.end_ms,
                 bounds,
                 &mut row,
                 &control,
@@ -744,6 +747,7 @@ mod tests {
                 end_ms: bounds.end_ms,
                 interval_ms: 1,
             },
+            bounds.end_ms,
             bounds,
             &mut row,
             &control,
@@ -803,6 +807,7 @@ mod tests {
                 end_ms: bounds.end_ms,
                 interval_ms: 1,
             },
+            bounds.end_ms,
             bounds,
             &mut row,
             &control,
@@ -860,6 +865,7 @@ mod tests {
                 end_ms: bounds.end_ms,
                 interval_ms: 1,
             },
+            bounds.end_ms,
             bounds,
             &mut row,
             &control,

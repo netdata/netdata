@@ -407,7 +407,6 @@ where
                         &mut self.members,
                         &mut self.readers,
                         membership,
-                        0,
                         None,
                         run,
                     ));
@@ -463,7 +462,8 @@ where
     ) -> Result<&mut super::graph::TickVector, ExecutionError> {
         let fixed = plan.fixed;
         if fixed.is_none() || self.output.is_none() {
-            let evaluation_time = fixed.map_or(time, |fixed| fixed.lookup_ms);
+            let evaluation_time =
+                fixed.map_or_else(|| time + plan.source_shift_ms(), |fixed| fixed.lookup_ms);
             let mut output = if let Some(mut output) = self.output.take() {
                 Self::restore_output(&mut output, &mut self.members);
                 output.samples.clear();
@@ -483,7 +483,7 @@ where
                     membership[ordinal].name(),
                     &mut self.readers[ordinal],
                     evaluation_time,
-                    evaluation_time,
+                    time,
                     false,
                     row,
                     run,
@@ -495,7 +495,6 @@ where
                         &mut self.members,
                         &mut self.readers,
                         membership,
-                        0,
                         None,
                         run,
                     ));
@@ -1382,7 +1381,6 @@ where
                         &mut self.members,
                         &mut self.readers,
                         membership,
-                        spec.future_ms,
                         self.ordinals.as_deref(),
                         run,
                     ));
@@ -1408,7 +1406,7 @@ where
             return Ok(output);
         }
         let time = request_time
-            .checked_add(spec.future_ms)
+            .checked_add(plan.source_shift_ms())
             .ok_or(StorageError::Invalid("invalid window source schedule"))?;
         let ordinals = self.ordinals.as_deref();
         let numeric = match plan.operator {
@@ -1442,6 +1440,7 @@ where
                         window,
                         &mut self.readers[ordinal],
                         grid,
+                        request_time,
                         range,
                         row,
                         run.control,
@@ -1545,7 +1544,6 @@ where
                     &mut self.members,
                     &mut self.readers,
                     membership,
-                    spec.future_ms,
                     ordinals,
                     run,
                 ));
@@ -1804,7 +1802,7 @@ impl Plan {
         name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
-        _publish_time: i64,
+        publish_time: i64,
         discard_pending: bool,
         row: &mut Row,
         run: &mut FoldRun<'_>,
@@ -1862,7 +1860,7 @@ impl Plan {
                 let (_, _, value) = point.parts();
                 run.value(
                     ordinal,
-                    tick,
+                    publish_time,
                     Some(value.as_ref()),
                     point.units(),
                     name,
@@ -1870,7 +1868,7 @@ impl Plan {
                     |_| Ok(Bytes::Borrowed(name)),
                 )?;
             } else {
-                run.value(ordinal, tick, None, 0, name, None, |_| {
+                run.value(ordinal, publish_time, None, 0, name, None, |_| {
                     Ok(Bytes::Borrowed(name))
                 })?;
             }
@@ -2028,7 +2026,6 @@ impl Plan {
         members: &mut [Member<'_, I>],
         readers: &mut [SeriesReader<S>],
         membership: &[Membership<'_>],
-        future_ms: i64,
         ordinals: Option<&[usize]>,
         run: &mut FoldRun<'_>,
     ) -> ExecutionError {
@@ -2062,7 +2059,7 @@ impl Plan {
                         membership[earlier].name(),
                         &mut readers[earlier],
                         tick,
-                        tick - future_ms,
+                        tick - self.source_shift_ms(),
                         true,
                         &mut drain_row,
                         run,

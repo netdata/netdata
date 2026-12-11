@@ -399,7 +399,6 @@ pub(super) struct WindowSpec {
     pub(super) repeat: bool,
     pub(super) operands: RangeOperands,
     pub(super) initial_matrix: Option<crate::streaming::MatrixInterval>,
-    pub(super) future_ms: i64,
 }
 
 pub(super) struct StoredSpec {
@@ -422,7 +421,7 @@ impl WindowSpec {
         prepared: &Prepared<'_>,
         account: &QueryAccounting,
     ) -> Self {
-        let (initial_matrix, future_ms) = if plan.aggregate.is_none() {
+        let initial_matrix = if plan.aggregate.is_none() {
             match plan.operator {
                 Operator::Window(WindowOperator::Rolling(RollingOperator::Extended {
                     smoothed,
@@ -436,24 +435,21 @@ impl WindowSpec {
                         smoothed,
                     )
                     .expect("prepared extended matrix");
-                    (Some(matrix), plan.first - tick)
+                    Some(matrix)
                 }
                 Operator::Window(window)
                     if plan.statistics_only
                         || matches!(window, WindowOperator::Transitions { anchored: true, .. }) =>
                 {
-                    (
-                        Some(crate::streaming::MatrixInterval::new(
-                            plan.first - plan.schedule.width,
-                            plan.first,
-                        )),
-                        0,
-                    )
+                    Some(crate::streaming::MatrixInterval::new(
+                        plan.first - plan.schedule.width,
+                        plan.first,
+                    ))
                 }
-                _ => (None, 0),
+                _ => None,
             }
         } else {
-            (None, 0)
+            None
         };
         Self {
             plan,
@@ -462,7 +458,6 @@ impl WindowSpec {
             repeat: true,
             operands: AccountedVec::new(account, MemoryKind::Workspace),
             initial_matrix,
-            future_ms,
         }
     }
 }
@@ -1907,6 +1902,7 @@ impl<'q> Graph<'q> {
         account: &'q QueryAccounting,
         input: GraphInput<'q>,
     ) -> Result<Self, ExecutionError> {
+        let storage_input = matches!(input, GraphInput::Storage);
         let (number_leaf, binary_leaf, subquery_leaf) = match input {
             GraphInput::Number(number) => (Some(number), None, None),
             GraphInput::Binary(binary) => (None, Some(binary), None),
@@ -1982,6 +1978,12 @@ impl<'q> Graph<'q> {
             _ => None,
         };
         let mut root_plan = plan.clone();
+        if storage_input && plan.fixed.is_none() && plan.first != map_grid.start_ms {
+            // The leaf advances at its physical endpoint, while its parent publishes on this grid.
+            root_plan.first = map_grid.start_ms;
+            root_plan.last =
+                map_grid.end_ms - (map_grid.end_ms - map_grid.start_ms) % map_grid.interval_ms;
+        }
         let fixed = binary_leaf.as_ref().map_or(plan.fixed.is_some(), |spec| {
             spec.left.fixed && spec.right.fixed
         });
@@ -2143,7 +2145,6 @@ impl<'q> Graph<'q> {
                     repeat: true,
                     operands: AccountedVec::new(account, MemoryKind::Workspace),
                     initial_matrix: None,
-                    future_ms: 0,
                 }),
                 projection,
                 fixed: fixed_node,

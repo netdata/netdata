@@ -706,14 +706,19 @@ impl Plan {
             } else {
                 None
             };
-            let graph_grid = if outer.is_some() { inner_grid } else { grid };
+            let graph_grid = if fixed {
+                map_grid
+            } else {
+                map_grid
+                    .offset(offset_ns / 1_000_000)
+                    .ok_or_else(unsupported)?
+            };
             let span = graph_grid.end_ms.checked_sub(graph_grid.start_ms);
             if !matches!(series_root, SeriesRoot::Values | SeriesRoot::Absent(_))
                 || lookback_ms < 0
-                || offset_ns != 0
-                || (fixed_lookup.is_none() && !plain_time(&selector.modifiers, offset_ns))
+                || offset_ns % 1_000_000 != 0
+                || (!fixed && selector.modifiers.start_or_end.is_some())
                 || (fixed && fixed_lookup.is_none())
-                || selector.modifiers.original_offset_expression.is_some()
                 || selector.anchored
                 || selector.smoothed
                 || graph_grid.interval_ms <= 0
@@ -964,7 +969,7 @@ impl Plan {
         let operator = if (instant || fixed) && aggregate.is_none() {
             let fixed_prediction =
                 fixed && function == RangeFunction::Numeric(NumericRangeFunction::PredictLinear);
-            let root_invariant = prepared.flags().invariants[query.expression.root.0];
+            let root_invariant = prepared.flags().invariants[root_ast.0];
             let dynamic_range = parameter_nodes.iter().any(Option::is_some);
             let request_maps = if fixed && dynamic_range {
                 0
@@ -1042,7 +1047,8 @@ impl Plan {
                 mapped_profile,
             );
             if (!typed_maps && !ordinary_maps)
-                || (!plain_time(&s.modifiers, offset_ns) && !(aggregate.is_some() && fixed))
+                || offset_ns % 1_000_000 != 0
+                || (!fixed && s.modifiers.start_or_end.is_some())
                 || (aggregate.is_some()
                     && !s.matchers.iter().flatten().any(|m| {
                         m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
@@ -1066,6 +1072,11 @@ impl Plan {
                 )
             }
         };
+        if !fixed && !matches!(operator, Operator::Single(_)) {
+            inner_grid = inner_grid
+                .offset(offset_ns / 1_000_000)
+                .ok_or_else(unsupported)?;
+        }
         let extra_lookback_ms = if let Some((_, smoothed)) = moving_rate {
             let interval = |end| {
                 stored_window::matrix_interval(end, range_ns, lookback_ns, smoothed)
@@ -1177,7 +1188,7 @@ impl Plan {
                 debug_assert!(graph_maps.is_empty());
                 graph_maps = window_maps;
             }
-            let mut graph = graph::Graph::raw(
+            let graph = graph::Graph::raw(
                 plan,
                 graph_maps,
                 map_grid,
@@ -1189,9 +1200,6 @@ impl Plan {
                 account,
                 graph::GraphInput::Storage,
             )?;
-            if moving_rate.is_some() {
-                graph.request_output(grid);
-            }
             return Ok(PreparedQuery::Graph(graph));
         }
         Err(unsupported().into())
@@ -1226,6 +1234,14 @@ impl Plan {
                 start_ms: self.first,
                 end_ms: self.last,
             },
+        }
+    }
+
+    fn source_shift_ms(&self) -> i64 {
+        if self.fixed.is_some() {
+            0
+        } else {
+            self.first - self.map_grid.start_ms
         }
     }
 

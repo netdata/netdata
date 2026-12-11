@@ -478,6 +478,7 @@ impl ComputedWindowState {
                 window,
                 &mut typed.input,
                 grid,
+                time,
                 range,
                 row,
                 run.control,
