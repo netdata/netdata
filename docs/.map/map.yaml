@@ -1050,6 +1050,14 @@ sidebar:
       edit_url: https://github.com/netdata/netdata/edit/master/docs/category-overview-pages/machine-learning-and-assisted-troubleshooting.md
     items:
       - meta:
+          label: AI SRE
+          edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/ai-sre.md
+          description: The AI SRE is Netdata AI working on its own. It starts the same investigations your team starts by hand, automatically and around the clock.
+          keywords:
+            - ai sre
+            - root cause analysis
+            - automated investigation
+      - meta:
           label: Conversations
           edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/conversations.md
           keywords:
