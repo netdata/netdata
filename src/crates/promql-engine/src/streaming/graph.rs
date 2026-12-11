@@ -2535,14 +2535,17 @@ impl<'q> Graph<'q> {
         prepared: &Prepared<'_>,
         root: SeriesRoot,
         mut node: NodeId,
+        root_ast: NodeId,
+        scope: Option<Grid>,
         control: &Control,
         account: &'q QueryAccounting,
     ) -> Result<Option<Self>, ExecutionError> {
-        if query.value_type() != ValueType::Vector {
+        if !matches!(query.expression.arena[root_ast].value_type, ValueType::Vector | ValueType::Scalar) {
             return Ok(None);
         }
         let header = prepared.evaluator_header();
-        let grid = Grid::from(header);
+        let grid = scope.unwrap_or_else(|| Grid::from(header));
+        let header = grid.header(header);
         if !grid.forward_without_wrap()
             || grid
                 .end_ms
@@ -2573,7 +2576,7 @@ impl<'q> Graph<'q> {
                 let smoothed = selector.smooths_values(clock_values);
                 if !smoothed
                     && graph_maps.iter().any(|(_, map)| {
-                        matches!(map, MapOperator::Sort(_))
+                        matches!(map, MapOperator::Sort(_) | MapOperator::ToScalar)
                             || matches!(map, MapOperator::HistogramCall(_))
                                 && maps.iter().any(|map| matches!(map, Map::Labels(_)))
                     })
@@ -2587,7 +2590,7 @@ impl<'q> Graph<'q> {
                 {
                     return Ok(None);
                 }
-                let request_maps = if fixed && !prepared.flags().invariants[expression.root.0] {
+                let request_maps = if fixed && !prepared.flags().invariants[root_ast.0] {
                     let Some(depth) = maps::request_map_depth(&maps, invariant_depth, root) else {
                         return Ok(None);
                     };
@@ -2641,7 +2644,7 @@ impl<'q> Graph<'q> {
                     step_ms: lookup.interval_ms,
                     lookback_ms,
                 };
-                let moving_smooth = if smoothed && !fixed && prepared.header.step_ms != 0 {
+                let moving_smooth = if smoothed && !fixed && (scope.is_some() || prepared.header.step_ms != 0) {
                     let lookback = schedule.lookback_ms;
                     let width = lookback.checked_mul(2);
                     let lower_ms = width.and_then(|width| schedule.start_ms.checked_sub(width / 2));
@@ -2764,7 +2767,8 @@ impl<'q> Graph<'q> {
                     .iter()
                     .any(|(_, map)| matches!(map, MapOperator::HistogramCall(_)));
                 let calls = AccountedVec::new(account, MemoryKind::Workspace);
-                let root_cleanup = query.options.delayed_name_removal
+                let root_cleanup = root_ast == expression.root
+                    && query.options.delayed_name_removal
                     && root.absence().is_none()
                     && graph_maps.first().map(|(ast, _)| ast) == map_nodes.first()
                     && maps
@@ -2794,7 +2798,7 @@ impl<'q> Graph<'q> {
                     query,
                     prepared,
                     control,
-                    query.expression.root,
+                    root_ast,
                     account,
                     GraphInput::Storage,
                 )?;
@@ -2819,8 +2823,8 @@ impl<'q> Graph<'q> {
             else {
                 return Ok(None);
             };
-            if let Some(sort @ MapOperator::Sort(_)) = operator {
-                graph_maps.push((node, sort));
+            if let Some(op @ (MapOperator::Sort(_) | MapOperator::ToScalar)) = operator {
+                graph_maps.push((node, op));
                 node = child;
                 continue;
             }

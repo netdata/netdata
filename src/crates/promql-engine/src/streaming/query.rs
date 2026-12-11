@@ -98,7 +98,7 @@ impl<'q> PreparedQuery<'q> {
                     parents: None,
                 }
             } else if let Some(graph) =
-                graph::Graph::selection(query, prepared, series_root, input, control, account)?
+                graph::Graph::selection(query, prepared, series_root, input, query.expression.root, None, control, account)?
             {
                 Fragment::Ready(graph)
             } else if let Some(plan) =
@@ -607,6 +607,13 @@ impl Plan {
             let Expr::Selector(selector) = &arena[node].expression else {
                 unreachable!("raw graph leaf")
             };
+            if selector.smoothed && aggregate.is_none() && force_graph
+                && let Some(graph) = graph::Graph::selection(
+                    query, prepared, series_root, input, root_ast, grid_override, control, account,
+                )?
+            {
+                return Ok(Fragment::Ready(graph));
+            }
             let root = aggregate.unwrap_or(node);
             let lookback_ms = prepared.lookback_ms(query.options.lookback_ms);
             let source = Grid::from(prepared.scope_header(node, prepared.evaluator_header()));
