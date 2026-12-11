@@ -301,6 +301,9 @@ struct TypedPoint {
     value: ValueParts,
 }
 
+#[cfg(test)]
+pub(crate) const TYPED_SLOT_BYTES: u64 = size_of::<Option<TypedPoint>>() as u64;
+
 pub(crate) struct TypedMemoryVector {
     values: AccountedVec<Option<TypedPoint>>,
     head: usize,

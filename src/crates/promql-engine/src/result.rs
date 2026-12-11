@@ -416,6 +416,11 @@ pub enum OwnedValue {
 pub struct OwnedHistogram {
     payload: AccountedBox<HistogramPayload>,
 }
+#[cfg(test)]
+pub(crate) fn histogram_payload_bytes() -> u64 {
+    AccountedBox::<HistogramPayload>::allocation_bytes() as u64
+}
+
 #[derive(Debug)]
 struct HistogramPayload {
     value: FloatHistogram,

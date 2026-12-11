@@ -18,7 +18,7 @@ pub(crate) use cursor::{
 };
 mod memory;
 #[cfg(test)]
-pub(crate) use memory::computed_floats;
+pub(crate) use memory::{TYPED_SLOT_BYTES, computed_floats};
 pub(crate) use memory::{DirectFloatReader, DirectValueReader, direct_floats, direct_values};
 mod scheduled;
 pub(crate) use scheduled::{visit_once_row, visit_retained_histogram_row, visit_selected_row};

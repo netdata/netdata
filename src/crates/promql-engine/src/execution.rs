@@ -21025,7 +21025,7 @@ mod tests {
     }
 
     #[test]
-    fn subquery_history_keeps_constant_workspace_for_fixed_float_and_native_children() {
+    fn subquery_history_charges_one_slot_per_inner_tick_for_fixed_float_and_native_children() {
         fn native(index: usize) -> crate::value::Sample {
             let mut sample = crate::test_storage::counter(index);
             sample.value =
@@ -21085,13 +21085,17 @@ mod tests {
                     drop((result, query));
                     engine.accounting.snapshot().assert_memory_released();
                 }
-                assert_eq!(peaks[0], peaks[1]);
+                // The @1 result participates once at every inner second. Each extra
+                // tick owns one slot and, for the zero-bucket histogram, one payload.
+                let point_bytes = crate::streaming::TYPED_SLOT_BYTES
+                    + if histogram { crate::result::histogram_payload_bytes() } else { 0 };
+                assert_eq!(peaks[1] - peaks[0], (100_000 - 1024) * point_bytes);
             }
         }
     }
 
     #[test]
-    fn subquery_replays_distinct_raw_history_without_retaining_either_timeline() {
+    fn subquery_keeps_one_computed_ring_and_bounded_raw_history() {
         fn seek_index(time_ms: i64) -> usize {
             usize::try_from(time_ms.saturating_sub(1).max(0) / 1000).unwrap()
         }
@@ -21157,8 +21161,45 @@ mod tests {
                 drop((result, query));
                 engine.accounting.snapshot().assert_memory_released();
             }
-            assert_eq!(peaks[0], peaks[1]);
+            // The fixture has one float per second in (0, count]. Only the
+            // computed ring grows. The stored cursor still owns a single page.
+            assert_eq!(peaks[1].0 - peaks[0].0, (100_000 - 1024) * crate::streaming::TYPED_SLOT_BYTES);
+            assert_eq!(peaks[0].1, peaks[1].1);
         }
+    }
+
+    #[test]
+    fn subquery_first_productive_tick_limits_remaining_ring_slots() {
+        fn last(_: usize) -> crate::value::Sample {
+            let mut sample = crate::test_storage::counter(0);
+            sample.time_ms = 1024_000;
+            sample
+        }
+        let engine = Engine::default();
+        let control = Control::default();
+        let mut provider = FixtureProvider::new(1, 1, 1);
+        provider.series[0].source.sample = last;
+        let mut peaks = Vec::new();
+        for width in [1, 1024] {
+            let query = engine
+                .compile(
+                    format!("count_over_time(counter_total[{width}s:1s])").as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
+            let (answer, observed) = query
+                .collect(&provider, QueryRequest::Instant { time_ms: 1024_000 }, &control)
+                .unwrap();
+            assert_eq!(answer.series.len(), 1);
+            assert_eq!(float_bits(&answer.series[0].points[0]), 1.0f64.to_bits());
+            peaks.push(observed.memory[MemoryKind::Workspace as usize].peak);
+            drop((answer, query));
+            engine.accounting.snapshot().assert_memory_released();
+        }
+        // Both grids have exactly one possible tick from first production to the end.
+        assert_eq!(peaks[0], peaks[1]);
+        provider.assert_closed();
     }
 
     #[test]

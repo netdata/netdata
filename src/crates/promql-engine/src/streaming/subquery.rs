@@ -232,6 +232,8 @@ impl SubqueryState {
         child: &mut GraphRun<'_, '_, Q>,
         ordinal: usize,
         drop_name: bool,
+        inner_time: i64,
+        last_retained: i64,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<usize, ExecutionError> {
@@ -266,12 +268,14 @@ impl SubqueryState {
                 start_ms: self.inner.start_ms,
                 end_ms: self.inner.end_ms,
             };
+            // The first productive point can leave fewer inner ticks than a full window.
+            let remaining = last_retained.max(inner_time).abs_diff(inner_time)
+                / self.inner.interval_ms as u64;
+            let capacity = self.ring_capacity.expect("outer subquery ring").min(
+                usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX),
+            );
             self.rows.push(TypedRow {
-                input: direct_values(
-                    bounds,
-                    self.ring_capacity.expect("outer subquery ring"),
-                    account,
-                )?,
+                input: direct_values(bounds, capacity, account)?,
                 labels,
                 metric_index,
                 representative: ordinal,
@@ -352,6 +356,8 @@ impl SubqueryState {
                 child,
                 sample.ordinal,
                 sample.drop_name,
+                inner_time,
+                if self.clock.fixed { outer_time } else { self.inner.end_ms },
                 run.control,
                 run.account,
             )?;
