@@ -124,6 +124,9 @@ jobs:
       - name: Validate topology fixtures
         run: python3 src/collectors/network-viewer.plugin/tests/validate_topology_container_fixtures.py
 
+      - name: Validate live TCP measurements
+        run: python3 src/collectors/network-viewer.plugin/tests/validate_tcp_info.py build/network-viewer.plugin
+
       - name: Validate topology selector metadata
         run: |
           set -euo pipefail

@@ -294,6 +294,10 @@ typedef struct local_socket {
         bool ipv46;
     } ipv6ony;
 
+#if defined(OS_LINUX)
+    uint16_t tcp_info_len; // Number of bytes actually copied from INET_DIAG_INFO.
+#endif
+
 #if defined(LOCAL_SOCKETS_HAVE_TCP_INFO)
     union {
         struct tcp_info tcp;
@@ -940,7 +944,7 @@ static inline int local_sockets_libmnl_cb_data(const struct nlmsghdr *nlh, void 
 
     struct rtattr *attr = (struct rtattr *)(diag_msg + 1);
     int rtattrlen = nlh->nlmsg_len - NLMSG_LENGTH(sizeof(*diag_msg));
-    for (; !n.ipv6ony.checked && RTA_OK(attr, rtattrlen); attr = RTA_NEXT(attr, rtattrlen)) {
+    for (; RTA_OK(attr, rtattrlen); attr = RTA_NEXT(attr, rtattrlen)) {
         switch (attr->rta_type) {
             case INET_DIAG_INFO: {
                 if(ls->tmp_protocol == IPPROTO_TCP) {
@@ -951,6 +955,7 @@ static inline int local_sockets_libmnl_cb_data(const struct nlmsghdr *nlh, void 
                             copy_len = sizeof(n.info.tcp);
 
                         memcpy(&n.info.tcp, RTA_DATA(attr), copy_len);
+                        n.tcp_info_len = (uint16_t)copy_len;
                         ls->stats.tcp_info_received++;
                     }
                 }
