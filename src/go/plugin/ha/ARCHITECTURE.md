@@ -173,15 +173,17 @@ jobs, but two other paths keep running on every member:
   consumers stop at their next renewal. Its peers do not see its units; a unit only it has has no owner.
 - The runtime keeps in memory since when each unit has had no owner in its decisions: from the first decision that
   leaves it without one until a decision gives it an owner or no longer lists it. A new runtime (a job restart, a
-  plugin or Agent restart) starts a new election, so it counts from its own first decision.
+  plugin or Agent restart) does not take these times over, even when it resumes the role of the runtime it replaces:
+  it counts from its own first decision.
   - A unit counts as without an owner past a normal election (`ha.unit_issues`, `no_owner_overdue`) once that time
     exceeds twice `hold_down` plus `failure_timeout`, 25 s at the defaults; the count is taken at each collection.
     The bound assumes every member of the group uses the same `hold_down` and `failure_timeout`.
   - A member that is not held and sees no active member takes over by its own timer within twice the hold-down, and
     from then on every unit it or a visible peer has gets an owner, except a unit only held members have.
-  - A held member waits for its peers' election instead: a peer can declare a failed active member failed later
-    than this member, by less than the failure timeout, and its takeover reaches this member after the epoch write
-    and one exchange of advertisements, within the rest of the failure timeout.
+  - A held member waits for its peers' election instead. A peer can declare a failed active member failed later
+    than this member, by less than the failure timeout, then takes over by its own timer within twice the hold-down,
+    and its takeover reaches this member after the epoch write and one exchange of advertisements. Twice the
+    hold-down covers the peer's election; the failure timeout covers its later detection, the write and the exchange.
 - A hold takes effect only while the group's runtime runs: a coordinator that is down leaves its consumers on their
   last answer, and a group that is disabled or removed is answered `PENDING` for 30 s after it stops, then `NO_GROUP`,
   so its consumers collect. Nothing fences a member.

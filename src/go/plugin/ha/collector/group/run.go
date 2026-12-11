@@ -81,7 +81,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		controlCh: make(chan controlRequest),
 		stopped:   make(chan struct{}),
 		unitsCh:   make(chan struct{}, 1),
-		// A new runtime starts a new election, so no unit carries a time without an owner from before it.
+		// A new runtime counts from its own first decision, even when it resumes its predecessor's role.
 		noOwnerSince: make(map[string]time.Time),
 		role:         resumed.role,
 		roleSince:    resumed.roleSince,
@@ -441,8 +441,9 @@ func trackNoOwner(since map[string]time.Time, units []decision.Unit, now time.Ti
 // that is not held and sees no active member takes over by its own timer within twice the hold-down of losing sight
 // of one, and from then on every unit it or a visible peer has gets an owner, except a unit only held members have.
 // A held member waits for its peers instead: a peer may declare a failed active member failed later than this member
-// does, by less than the failure timeout, and the peer's takeover reaches this member with the write of its epoch and
-// one exchange of advertisements, the rest of the failure timeout.
+// does, by less than the failure timeout, then takes over by its own timer within twice the hold-down, and its
+// takeover reaches this member with the write of its epoch and one exchange of advertisements. Twice the hold-down
+// covers the peer's election; the failure timeout covers its later detection, the write and the exchange.
 func (c *Collector) noOwnerBound() time.Duration {
 	return 2*c.HoldDown.Duration() + c.FailureTimeout.Duration()
 }
