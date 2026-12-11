@@ -25,6 +25,9 @@ ARG BUILD_ARCH
 
 ENV BUILD_ARCH=$BUILD_ARCH
 
+# Off builds the Rust plugins without LTO (pull-request CI); RUN steps see build args as environment.
+ARG NETDATA_RUST_LTO
+
 # Copy source
 COPY --exclude='**/.git' \
      --exclude='**/Dockerfile' \

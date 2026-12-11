@@ -90,6 +90,9 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
     # workspace release profile (src/crates/Cargo.toml) uses fat LTO with one
     # codegen unit.
     set(_nd_rust_release_env "")
+    # NETDATA_RUST_LTO=Off in the environment builds the Rust plugins without LTO in any build. Pull-request CI sets
+    # it, so nightlies and releases keep the workspace profile. Unset or empty changes nothing.
+    string(TOUPPER "$ENV{NETDATA_RUST_LTO}" _nd_rust_lto_env)
     if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       # On 32-bit targets that profile makes rustc-LLVM exhaust the ~3 GB process
       # address space during codegen ("rustc-LLVM ERROR: out of memory"), so the
@@ -98,7 +101,7 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
               "CARGO_PROFILE_RELEASE_DEBUG=0"
               "CARGO_PROFILE_RELEASE_LTO=off"
               "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8")
-    elseif(NOT USE_LTO AND NETDATA_PACKAGE_KIND STREQUAL "bundle")
+    elseif((NOT USE_LTO AND NETDATA_PACKAGE_KIND STREQUAL "bundle") OR _nd_rust_lto_env MATCHES "^(OFF|0|NO|FALSE)$")
       # A build that asked for no LTO builds otel-plugin and netflow-plugin
       # without it too: fat LTO is a several-minute single-core step on every
       # clean build and Rust rebuild. src/crates/jf keeps its own profile.
@@ -142,6 +145,7 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
     endif()
 
     unset(_nd_rust_release_env)
+    unset(_nd_rust_lto_env)
     unset(_nd_rust_plugin_rustflags)
     unset(_nd_rust_link_flags)
 endif()
