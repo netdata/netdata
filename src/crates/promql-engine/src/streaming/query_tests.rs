@@ -6566,6 +6566,37 @@ fn computed_window_ring_releases_only_produced_inner_ticks() {
 }
 
 #[test]
+fn disjoint_subquery_releases_gap_ticks_before_each_five_second_window() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"sum_over_time(m[5s:1s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = binary_provider(2, 1, &[b"m"]);
+    provider.series[0].source.sample = |index| Sample {
+        time_ms: index as i64 * 10_000,
+        ..crate::test_storage::counter(index)
+    };
+    let (answer, work) = collect(&query, &provider, range(0, 120_000, 60_000), true);
+    // At 0 only the first sample exists. Each later (T-5s,T] has five lookups of 2.
+    assert_eq!(
+        floats(&answer.series[0]),
+        [
+            (0, 1.0_f64.to_bits()),
+            (60_000, 10.0_f64.to_bits()),
+            (120_000, 10.0_f64.to_bits())
+        ]
+    );
+    assert_eq!(work.statistics.samples.total_queryable_samples, 11);
+    drop((answer, query));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn computed_window_histogram_hints_describe_the_sampled_subquery() {
     use crate::histogram::{COUNTER_RESET, FloatHistogram, GAUGE, NOT_RESET, UNKNOWN_RESET};
     fn counter_histogram(index: usize) -> Sample {
