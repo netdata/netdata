@@ -11,9 +11,153 @@ use crate::{
     streaming::{CursorSource, Row, SeriesReader, SeriesSource, Vector},
 };
 
-pub(super) struct RawSelector {
+pub(super) struct RawSelector<T = ValueParts> {
     widest_ms: i64,
-    seed: Option<ProjectedSeed<ValueParts>>,
+    seed: Option<ProjectedSeed<T>>,
+}
+
+/// The selector owns election, credits and source order for both consumers.
+pub(super) trait RawSelection: Sized {
+    fn lookup<S: SeriesSource>(
+        ordinal: usize,
+        reader: &mut SeriesReader<S>,
+        window: crate::instant_select::InstantWindow,
+        seed: Option<(i64, ProjectedSeed<Self>)>,
+        exact: Option<&mut dyn FnMut(SampleValueRef<'_>)>,
+        row: &mut Row,
+        run: &mut FoldRun<'_>,
+    ) -> Result<ProjectedSeed<Self>, ExecutionError>;
+
+    fn credit(
+        ordinal: usize,
+        time: i64,
+        name: &[u8],
+        state: &ProjectedSeed<Self>,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError>;
+}
+
+impl RawSelection for ValueParts {
+    fn lookup<S: SeriesSource>(
+        ordinal: usize,
+        reader: &mut SeriesReader<S>,
+        window: crate::instant_select::InstantWindow,
+        seed: Option<(i64, ProjectedSeed<Self>)>,
+        _: Option<&mut dyn FnMut(SampleValueRef<'_>)>,
+        row: &mut Row,
+        run: &mut FoldRun<'_>,
+    ) -> Result<ProjectedSeed<Self>, ExecutionError> {
+        if let Some(headers) = &mut run.raw_headers {
+            crate::streaming::visit_once_row(reader, window, row, &mut headers[ordinal], seed)
+        } else {
+            crate::streaming::visit_once_row(
+                reader,
+                window,
+                row,
+                &mut crate::streaming::selector::FullValue,
+                seed,
+            )
+        }
+    }
+
+    fn credit(
+        ordinal: usize,
+        time: i64,
+        name: &[u8],
+        state: &ProjectedSeed<Self>,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
+        let point = state.selected();
+        run.value(
+            ordinal,
+            time,
+            point.map(|point| point.parts().2.as_ref()),
+            point.map_or(0, |point| point.units()),
+            name,
+            None,
+            |_| Ok(Bytes::Borrowed(name)),
+        )?;
+        Ok(())
+    }
+}
+
+/// A histogram belongs to the provider until the aggregate consumes it on this cursor.
+pub(super) enum FoldSeed {
+    Float(f64, crate::statistics::OwnedSamples),
+    Histogram,
+}
+
+struct FoldProjection;
+
+impl crate::instant_select::Projector for FoldProjection {
+    const ACCESS_UNSELECTED: bool = false;
+    type Value = FoldSeed;
+    type Error = ExecutionError;
+
+    fn project(
+        &mut self,
+        value: SampleValueRef<'_>,
+        _: &Control,
+        account: &QueryAccounting,
+    ) -> Result<FoldSeed, ExecutionError> {
+        Ok(match value {
+            SampleValueRef::Float(value) => {
+                FoldSeed::Float(value, crate::statistics::OwnedSamples::new(account, 1))
+            }
+            _ => FoldSeed::Histogram,
+        })
+    }
+}
+
+impl RawSelection for FoldSeed {
+    fn lookup<S: SeriesSource>(
+        _: usize,
+        reader: &mut SeriesReader<S>,
+        window: crate::instant_select::InstantWindow,
+        seed: Option<(i64, ProjectedSeed<Self>)>,
+        exact: Option<&mut dyn FnMut(SampleValueRef<'_>)>,
+        row: &mut Row,
+        _: &mut FoldRun<'_>,
+    ) -> Result<ProjectedSeed<Self>, ExecutionError> {
+        let previous = seed
+            .as_ref()
+            .and_then(|(_, seed)| seed.selected())
+            .and_then(|point| {
+                let (time, _, value) = point.parts();
+                matches!(value, Self::Histogram).then_some(time)
+            });
+        let result = crate::streaming::visit_retained_histogram_row(
+            reader,
+            window,
+            row,
+            &mut FoldProjection,
+            seed,
+            previous,
+            exact,
+        )?;
+        if result.selected().is_none()
+            && let Some(through) = reader.scanned_to()
+        {
+            reader.release(through.saturating_add(1), row)?;
+        }
+        Ok(result)
+    }
+
+    fn credit(
+        _: usize,
+        time: i64,
+        _: &[u8],
+        state: &ProjectedSeed<Self>,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
+        let point = state.selected();
+        run.credit_input(
+            time,
+            point.map_or(0, |point| point.units()),
+            point.is_some(),
+            None,
+        )
+    }
 }
 
 pub(super) struct WindowInput {
@@ -64,22 +208,27 @@ pub(super) trait MemberInput: Sized {
     }
 }
 
-enum MetricName<'a> {
-    Borrowed(&'a [u8]),
-    Owned(AccountedVec<u8>),
-}
-
-/// One group binding and its diagnostic name; computed names own stable storage.
-pub(super) struct Membership<'a> {
+pub(super) struct Membership<N> {
     group: usize,
-    name: MetricName<'a>,
+    name: N,
 }
 
-impl Membership<'_> {
-    fn name(&self) -> &[u8] {
-        match &self.name {
-            MetricName::Borrowed(name) => name,
-            MetricName::Owned(name) => name,
+pub(super) enum Memberships<'a> {
+    Borrowed(AccountedVec<Membership<&'a [u8]>>),
+    Owned(AccountedVec<Membership<AccountedVec<u8>>>),
+}
+
+impl Memberships<'_> {
+    fn at(&self, ordinal: usize) -> Membership<&[u8]> {
+        match self {
+            Self::Borrowed(rows) => Membership {
+                group: rows[ordinal].group,
+                name: rows[ordinal].name,
+            },
+            Self::Owned(rows) => Membership {
+                group: rows[ordinal].group,
+                name: &rows[ordinal].name,
+            },
         }
     }
 }
@@ -143,7 +292,7 @@ impl MemberInput for WindowInput {
     }
 }
 
-impl MemberInput for RawSelector {
+impl<T: RawSelection> MemberInput for RawSelector<T> {
     type Config = ();
     type State<'a> = ();
 
@@ -183,6 +332,7 @@ impl MemberInput for RawSelector {
             time,
             publish_time,
             discard_pending,
+            None,
             row,
             run,
         )
@@ -206,12 +356,14 @@ impl<I: MemberInput> Member<'_, I> {
     }
 }
 
-impl Member<'_, RawSelector> {
-    fn restore_raw(&mut self, state: ProjectedSeed<ValueParts>) {
+impl<T: RawSelection> Member<'_, RawSelector<T>> {
+    fn restore_raw(&mut self, state: ProjectedSeed<T>) {
         debug_assert!(self.input.seed.is_none());
         self.input.seed = Some(state);
     }
+}
 
+impl Member<'_, RawSelector> {
     pub(super) fn restore_mapped(&mut self, point: crate::instant_select::ResumePoint<ValueParts>) {
         self.input
             .seed
@@ -342,20 +494,20 @@ pub(super) fn projected_collisions<Q: QueryProvider>(
     )
 }
 
-pub(super) struct SelectorState<'r, 'q, Q>
+pub(super) struct SelectorState<'r, 'q, Q, T: RawSelection = ValueParts>
 where
     Q: QueryProvider + 'q,
     crate::query_catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    members: AccountedVec<Member<'r, RawSelector>>,
+    members: AccountedVec<Member<'r, RawSelector<T>>>,
     readers: AccountedVec<RawReader<'r, 'q, Q>>,
     collisions: super::graph::CollisionState,
     check_collisions: bool,
     pub(super) output: Option<super::graph::TickVector>,
 }
 
-impl<'r, 'q, Q> SelectorState<'r, 'q, Q>
+impl<'r, 'q, Q, T: RawSelection> SelectorState<'r, 'q, Q, T>
 where
     Q: QueryProvider + 'q,
     crate::query_catalog::SelectedSeries<'q, Q>: 'r,
@@ -364,7 +516,7 @@ where
     pub(super) fn new(
         roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
-        members: AccountedVec<Member<'r, RawSelector>>,
+        members: AccountedVec<Member<'r, RawSelector<T>>>,
         check_collisions: bool,
     ) -> Result<Self, ExecutionError> {
         let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
@@ -392,12 +544,12 @@ where
         roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
         bounds: TimeBounds,
         account: &'r QueryAccounting,
-        membership: &[Membership<'_>],
+        membership: &Memberships<'_>,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         for (ordinal, row) in roster.iter().enumerate() {
             run.control.check()?;
-            let bounds = RawSelector::reader_bounds(&row.value, bounds, plan.schedule.width);
+            let bounds = RawSelector::<T>::reader_bounds(&row.value, bounds, plan.schedule.width);
             match crate::streaming::open_cursor(&row.value, bounds, run.control, account) {
                 Ok(reader) => self.readers.push(reader),
                 Err(error) => {
@@ -420,6 +572,54 @@ where
         self.members.len()
     }
 
+    fn advance_members(
+        &mut self,
+        plan: &Plan,
+        membership: &Memberships<'_>,
+        time: i64,
+        evaluation_time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut Row,
+    ) -> Result<(), ExecutionError> {
+        for ordinal in 0..self.members.len() {
+            if let Err(error) = plan.advance_group_member(
+                ordinal,
+                &mut self.members[ordinal],
+                membership.at(ordinal).name,
+                &mut self.readers[ordinal],
+                evaluation_time,
+                time,
+                false,
+                row,
+                run,
+            ) {
+                return Err(plan.arbitrate_group_failure(
+                    error,
+                    ordinal,
+                    &mut self.members,
+                    &mut self.readers,
+                    membership,
+                    None,
+                    run,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn sync_resources(&mut self) {
+        for reader in &mut *self.readers {
+            reader.sync_resources();
+        }
+    }
+
+    fn close_readers(&mut self, account: &QueryAccounting) {
+        self.sync_resources();
+        self.readers = AccountedVec::new(account, MemoryKind::Workspace);
+    }
+}
+
+impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q> {
     pub(super) fn map_output(
         &mut self,
     ) -> (
@@ -455,7 +655,7 @@ where
     pub(super) fn evaluate(
         &mut self,
         plan: &Plan,
-        membership: &[Membership<'_>],
+        membership: &Memberships<'_>,
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut Row,
@@ -476,30 +676,7 @@ where
                 )
             };
             output.time_ms = evaluation_time;
-            for ordinal in 0..self.members.len() {
-                if let Err(error) = plan.advance_group_member(
-                    ordinal,
-                    &mut self.members[ordinal],
-                    membership[ordinal].name(),
-                    &mut self.readers[ordinal],
-                    evaluation_time,
-                    time,
-                    false,
-                    row,
-                    run,
-                ) {
-                    Self::restore_output(&mut output, &mut self.members);
-                    return Err(plan.arbitrate_group_failure(
-                        error,
-                        ordinal,
-                        &mut self.members,
-                        &mut self.readers,
-                        membership,
-                        None,
-                        run,
-                    ));
-                }
-            }
+            self.advance_members(plan, membership, time, evaluation_time, run, row)?;
             for (ordinal, member) in self.members.iter_mut().enumerate() {
                 if let Some(point) = member
                     .input
@@ -514,8 +691,7 @@ where
             }
             if fixed.is_some() {
                 // A fixed lookup has no later physical work; release its readers before publication.
-                self.sync_resources();
-                self.readers.clear();
+                self.close_readers(run.account);
             }
             if self.check_collisions {
                 self.collisions.check(&output, run.control)?;
@@ -526,11 +702,131 @@ where
         output.set_request_time(time);
         Ok(output)
     }
+}
 
-    pub(super) fn sync_resources(&mut self) {
-        for reader in &mut *self.readers {
-            reader.sync_resources();
+impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
+    fn fold_into(
+        &mut self,
+        aggregate: &mut AggregateState<'_, '_>,
+        plan: &Plan,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut Row,
+    ) -> Result<(), ExecutionError> {
+        let lookup = plan
+            .fixed
+            .map_or_else(|| time + plan.source_shift_ms(), |fixed| fixed.lookup_ms);
+        let mut failure = None;
+        for ordinal in 0..self.members.len() {
+            let membership = aggregate.membership.at(ordinal);
+            let group = &mut aggregate.groups[membership.group];
+            let work_row = Row::new(row.control, row.account);
+            let work = crate::histogram_work::HistogramWork::streaming(&work_row);
+            let drop_name = run.plan.projection != LabelProjection::All;
+            let mut effect = None;
+            let mut exact = |sample: SampleValueRef<'_>| {
+                if failure.is_none() {
+                    effect =
+                        Some(group.add_sample_with(aggregate.operator, sample, drop_name, work));
+                }
+            };
+            let member = &mut self.members[ordinal];
+            if let Err(error) = plan.advance_raw_member(
+                ordinal,
+                member,
+                membership.name,
+                &mut self.readers[ordinal],
+                lookup,
+                time,
+                false,
+                Some(&mut exact),
+                row,
+                run,
+            ) {
+                return Err(plan.arbitrate_group_failure(
+                    error,
+                    ordinal,
+                    &mut self.members,
+                    &mut self.readers,
+                    aggregate.membership,
+                    None,
+                    run,
+                ));
+            }
+            if failure.is_none()
+                && effect.is_none()
+                && let Some(point) = member.input.seed.as_ref().and_then(ProjectedSeed::selected)
+            {
+                let (at, _, value) = point.parts();
+                match value {
+                    FoldSeed::Float(value, _credit) => {
+                        effect = Some(group.add_sample_with(
+                            aggregate.operator,
+                            SampleValueRef::Float(*value),
+                            drop_name,
+                            work,
+                        ));
+                    }
+                    FoldSeed::Histogram => {
+                        let replay = self.readers[ordinal].window(at, row, &mut |point| {
+                            if point.sample.time_ms != at
+                                || point.sample.value.is_stale()
+                                || matches!(point.sample.value, SampleValueRef::Float(_))
+                            {
+                                return Err(StorageError::Invalid(
+                                    "selected histogram changed during replay",
+                                )
+                                .into());
+                            }
+                            effect = Some(group.add_sample_with(
+                                aggregate.operator,
+                                point.sample.value,
+                                drop_name,
+                                work,
+                            ));
+                            Ok(ControlFlow::Break(()))
+                        });
+                        if let Err(error) = replay {
+                            failure = Some(error);
+                        } else if effect.is_none() {
+                            failure = Some(
+                                StorageError::Invalid("selected histogram missing during replay")
+                                    .into(),
+                            );
+                        }
+                    }
+                }
+            }
+            row.absorb(&work_row);
+            // The complete selector and its duplicate check precede a reduction diagnostic.
+            if let Some(result) = effect {
+                match result {
+                    Ok(Some(note)) => {
+                        if let Err(error) =
+                            run.group_annotation(aggregate.root, note, membership.name)
+                        {
+                            failure = Some(error);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => failure = Some(error.into()),
+                }
+            }
         }
+        if self.check_collisions && self.collisions.has_collisions() {
+            let present = self
+                .members
+                .iter()
+                .enumerate()
+                .filter_map(|(ordinal, member)| {
+                    member.input.seed.as_ref()?.selected().map(|_| ordinal)
+                });
+            self.collisions.check_ordinals(present, run.control)?;
+        }
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -1333,7 +1629,7 @@ where
         roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
         bounds: TimeBounds,
         account: &'r QueryAccounting,
-        membership: &[Membership<'_>],
+        membership: &Memberships<'_>,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         let plan = &spec.plan;
@@ -1394,7 +1690,7 @@ where
     pub(super) fn evaluate(
         &mut self,
         spec: &super::graph::WindowSpec,
-        membership: &[Membership<'_>],
+        membership: &Memberships<'_>,
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut Row,
@@ -1449,7 +1745,7 @@ where
                         &mut run.work,
                         &mut run.rank_bits,
                     )?;
-                    let name = membership[source].name();
+                    let name = membership.at(source).name;
                     run.annotations(&result, Some(window.parameters[0]), name)?;
                     let before = run.progress.units();
                     let produced = run.value(
@@ -1520,7 +1816,7 @@ where
                 plan.advance_group_member(
                     source,
                     &mut self.members[ordinal],
-                    membership[source].name(),
+                    membership.at(source).name,
                     &mut self.readers[ordinal],
                     time,
                     request_time,
@@ -1582,7 +1878,7 @@ where
 
 pub(super) struct AggregateState<'d, 'r> {
     pub(super) descriptors: &'d [GroupDescriptor],
-    membership: &'d [Membership<'r>],
+    membership: &'d Memberships<'r>,
     groups: AccountedVec<Group<'d>>,
     operator: TokenKind,
     root: NodeId,
@@ -1596,7 +1892,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         root: NodeId,
         fixed: bool,
         descriptors: &'d [GroupDescriptor],
-        membership: &'d [Membership<'r>],
+        membership: &'d Memberships<'r>,
         run: &mut FoldRun<'_>,
     ) -> Result<Self, ExecutionError> {
         let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
@@ -1634,6 +1930,26 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         self.descriptors.len()
     }
 
+    fn add(
+        &mut self,
+        ordinal: usize,
+        value: &OwnedValue,
+        run: &mut FoldRun<'_>,
+        row: &Row,
+    ) -> Result<(), ExecutionError> {
+        let member = self.membership.at(ordinal);
+        let annotation = self.groups[member.group].add_with(
+            self.operator,
+            value,
+            run.plan.projection != LabelProjection::All,
+            crate::histogram_work::HistogramWork::streaming(row),
+        )?;
+        if let Some(kind) = annotation {
+            run.group_annotation(self.root, kind, member.name)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn evaluate(
         &mut self,
         input: &super::graph::TickVector,
@@ -1641,23 +1957,48 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         run: &mut FoldRun<'_>,
         row: &mut Row,
     ) -> Result<&mut super::graph::TickVector, ExecutionError> {
+        self.evaluate_with(time, run, |aggregate, run| {
+            for sample in &input.samples {
+                aggregate.add(sample.ordinal, sample.value.owned(), run, row)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn evaluate_selector<Q: QueryProvider>(
+        &mut self,
+        input: &mut SelectorState<'_, '_, Q, FoldSeed>,
+        plan: &Plan,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut Row,
+    ) -> Result<&mut super::graph::TickVector, ExecutionError> {
+        self.evaluate_with(time, run, |aggregate, run| {
+            input.fold_into(aggregate, plan, time, run, row)?;
+            if aggregate.fixed
+                || (plan.fixed.is_none() && time + plan.source_shift_ms() == plan.last)
+            {
+                input.close_readers(run.account);
+            }
+            Ok(())
+        })
+    }
+
+    fn evaluate_with(
+        &mut self,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        fold: impl FnOnce(&mut Self, &mut FoldRun<'_>) -> Result<(), ExecutionError>,
+    ) -> Result<&mut super::graph::TickVector, ExecutionError> {
         if !self.fixed || self.output.is_none() {
-            let mut output = self.output.take().unwrap_or_else(|| {
+            let mut reuse = self.output.take();
+            if let Some(output) = &mut reuse {
+                output.samples.clear();
+            }
+            fold(self, run)?;
+            let mut output = reuse.unwrap_or_else(|| {
                 super::graph::TickVector::with_capacity(time, self.groups.len(), run.account)
             });
-            output.samples.clear();
-            for sample in &input.samples {
-                let member = &self.membership[sample.ordinal];
-                let annotation = self.groups[member.group].add_with(
-                    self.operator,
-                    sample.value.owned(),
-                    run.plan.projection != LabelProjection::All,
-                    crate::histogram_work::HistogramWork::streaming(row),
-                )?;
-                if let Some(kind) = annotation {
-                    run.group_annotation(self.root, kind, member.name())?;
-                }
-            }
             finish_groups(
                 self.descriptors,
                 &mut self.groups,
@@ -1685,7 +2026,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
 
 pub(super) struct ComputedAggregateState {
     pub(super) descriptors: AccountedVec<GroupDescriptor>,
-    membership: AccountedVec<Membership<'static>>,
+    membership: Memberships<'static>,
     positions: crate::position_index::PositionIndex,
     collisions: super::graph::CollisionState,
     pub(super) output: Option<super::graph::TickVector>,
@@ -1698,7 +2039,7 @@ impl ComputedAggregateState {
     pub(super) fn new(root: NodeId, fixed: bool, account: &QueryAccounting) -> Self {
         Self {
             descriptors: AccountedVec::new(account, MemoryKind::Workspace),
-            membership: AccountedVec::new(account, MemoryKind::Workspace),
+            membership: Memberships::Owned(AccountedVec::new(account, MemoryKind::Workspace)),
             positions: crate::position_index::PositionIndex::new(account),
             collisions: super::graph::CollisionState::empty_appendable(account),
             output: None,
@@ -1717,12 +2058,15 @@ impl ComputedAggregateState {
         children: &[GroupDescriptor],
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
+        let Memberships::Owned(membership) = &mut self.membership else {
+            unreachable!("computed names are owned");
+        };
         for child in children {
             Plan::append_computed_group_member(
                 self.root,
                 child,
                 &mut self.descriptors,
-                &mut self.membership,
+                membership,
                 &mut self.positions,
                 run,
             )?;
@@ -1796,15 +2140,16 @@ impl Plan {
             && self.projection != LabelProjection::All
     }
 
-    fn advance_raw_member<S: SeriesSource>(
+    fn advance_raw_member<T: RawSelection, S: SeriesSource>(
         &self,
         ordinal: usize,
-        member: &mut Member<'_, RawSelector>,
+        member: &mut Member<'_, RawSelector<T>>,
         name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
         publish_time: i64,
         discard_pending: bool,
+        mut exact: Option<&mut dyn FnMut(SampleValueRef<'_>)>,
         row: &mut Row,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
@@ -1845,34 +2190,9 @@ impl Plan {
                 },
                 false,
             );
-            let state = if let Some(headers) = &mut run.raw_headers {
-                crate::streaming::visit_once_row(reader, window, row, &mut headers[ordinal], seed)?
-            } else {
-                crate::streaming::visit_once_row(
-                    reader,
-                    window,
-                    row,
-                    &mut crate::streaming::selector::FullValue,
-                    seed,
-                )?
-            };
+            let state = T::lookup(ordinal, reader, window, seed, exact.take(), row, run)?;
             let before = run.progress.units();
-            if let Some(point) = state.selected() {
-                let (_, _, value) = point.parts();
-                run.value(
-                    ordinal,
-                    publish_time,
-                    Some(value.as_ref()),
-                    point.units(),
-                    name,
-                    None,
-                    |_| Ok(Bytes::Borrowed(name)),
-                )?;
-            } else {
-                run.value(ordinal, publish_time, None, 0, name, None, |_| {
-                    Ok(Bytes::Borrowed(name))
-                })?;
-            }
+            T::credit(ordinal, publish_time, name, &state, run)?;
             crate::statistics::add_units(
                 &mut member.logical,
                 run.progress.units().saturating_sub(before),
@@ -2027,7 +2347,7 @@ impl Plan {
         ordinal: usize,
         members: &mut [Member<'_, I>],
         readers: &mut [SeriesReader<S>],
-        membership: &[Membership<'_>],
+        membership: &Memberships<'_>,
         ordinals: Option<&[usize]>,
         run: &mut FoldRun<'_>,
     ) -> ExecutionError {
@@ -2058,7 +2378,7 @@ impl Plan {
                     self.advance_group_member(
                         source,
                         &mut members[earlier],
-                        membership[earlier].name(),
+                        membership.at(earlier).name,
                         &mut readers[earlier],
                         tick,
                         tick - self.source_shift_ms(),
@@ -2097,7 +2417,7 @@ impl Plan {
         root: NodeId,
         child: &GroupDescriptor,
         descriptors: &mut AccountedVec<GroupDescriptor>,
-        membership: &mut AccountedVec<Membership<'static>>,
+        membership: &mut AccountedVec<Membership<AccountedVec<u8>>>,
         positions: &mut crate::position_index::PositionIndex,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
@@ -2152,10 +2472,7 @@ impl Plan {
             .get_checked(b"__name__", run.account, run.control)?;
         let mut owned = AccountedVec::new(run.account, MemoryKind::Workspace);
         crate::result::append_bytes_checked(&mut owned, name, run.account, run.control)?;
-        membership.push(Membership {
-            group,
-            name: MetricName::Owned(owned),
-        });
+        membership.push(Membership { group, name: owned });
         Ok(())
     }
 
@@ -2164,13 +2481,7 @@ impl Plan {
         root: NodeId,
         children: &[GroupDescriptor],
         run: &mut FoldRun<'_>,
-    ) -> Result<
-        (
-            AccountedVec<GroupDescriptor>,
-            AccountedVec<Membership<'static>>,
-        ),
-        ExecutionError,
-    > {
+    ) -> Result<(AccountedVec<GroupDescriptor>, Memberships<'static>), ExecutionError> {
         let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
         let mut descriptors =
             AccountedVec::<GroupDescriptor>::new(run.account, MemoryKind::Workspace);
@@ -2186,20 +2497,14 @@ impl Plan {
                 run,
             )?;
         }
-        Ok((descriptors, membership))
+        Ok((descriptors, Memberships::Owned(membership)))
     }
 
     pub(super) fn prepare_selector_members<'a, 'q, Q: QueryProvider + 'q>(
         &self,
         roster: &'a [crate::query_catalog::OwnedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
-    ) -> Result<
-        (
-            AccountedVec<Member<'a, RawSelector>>,
-            AccountedVec<Membership<'a>>,
-        ),
-        ExecutionError,
-    > {
+    ) -> Result<(AccountedVec<Member<'a, RawSelector>>, Memberships<'a>), ExecutionError> {
         let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
         let mut members = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
         let mut membership = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
@@ -2216,10 +2521,10 @@ impl Plan {
             });
             membership.push(Membership {
                 group: ordinal,
-                name: MetricName::Borrowed(name),
+                name,
             });
         }
-        Ok((members, membership))
+        Ok((members, Memberships::Borrowed(membership)))
     }
 
     pub(super) fn prepare_window_members<'a, 'q, Q: QueryProvider + 'q>(
@@ -2227,13 +2532,7 @@ impl Plan {
         roster: &'a [crate::query_catalog::OwnedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
         operator: WindowOperator,
-    ) -> Result<
-        (
-            AccountedVec<Member<'a, WindowInput>>,
-            AccountedVec<Membership<'a>>,
-        ),
-        ExecutionError,
-    > {
+    ) -> Result<(AccountedVec<Member<'a, WindowInput>>, Memberships<'a>), ExecutionError> {
         let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
         let mut members = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
         let mut membership = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
@@ -2250,10 +2549,10 @@ impl Plan {
             });
             membership.push(Membership {
                 group: ordinal,
-                name: MetricName::Borrowed(name),
+                name,
             });
         }
-        Ok((members, membership))
+        Ok((members, Memberships::Borrowed(membership)))
     }
 
     pub(super) fn prepare_group_members<'a, 'q, I: MemberInput, Q: QueryProvider + 'q>(
@@ -2266,7 +2565,7 @@ impl Plan {
         (
             AccountedVec<GroupDescriptor>,
             AccountedVec<Member<'a, I>>,
-            AccountedVec<Membership<'a>>,
+            Memberships<'a>,
         ),
         ExecutionError,
     > {
@@ -2351,12 +2650,9 @@ impl Plan {
                 state,
                 logical: 0,
             });
-            membership.push(Membership {
-                group,
-                name: MetricName::Borrowed(name),
-            });
+            membership.push(Membership { group, name });
         }
-        Ok((descriptors, members, membership))
+        Ok((descriptors, members, Memberships::Borrowed(membership)))
     }
 }
 
@@ -2377,6 +2673,7 @@ mod layout_tests {
             std::mem::size_of::<Option<(i64, ValueParts)>>()
         );
         assert!(std::mem::size_of::<WindowMemberState<'static>>() < 88);
+        assert_eq!(std::mem::size_of::<Membership<&[u8]>>(), 24);
         assert_eq!(std::mem::size_of::<RawSelector>(), 80);
         assert_eq!(std::mem::size_of::<ProjectedSeed<ValueParts>>(), 72);
         assert_eq!(

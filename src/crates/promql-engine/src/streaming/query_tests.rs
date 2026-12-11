@@ -4494,6 +4494,136 @@ fn grouped_raw_selector_mixed_input_publishes_the_go_warning() {
 }
 
 #[test]
+fn a_raw_sum_retains_one_groups_buckets_when_all_members_carry() {
+    fn histogram<const N: usize>(_: usize) -> Sample {
+        Sample {
+            time_ms: 1000,
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count: N as f64,
+                sum: N as f64,
+                positive_spans: Some(
+                    vec![crate::histogram::Span {
+                        offset: 0,
+                        length: N as u32,
+                    }]
+                    .into(),
+                ),
+                positive_buckets: Some(vec![1.0; N].into()),
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn peak<const N: usize>() -> u64 {
+        let engine = Engine::default();
+        let query = engine
+            .compile(
+                b"sum(counter_total)",
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
+        let mut provider = FixtureProvider::new(1, 1, 64);
+        for series in &mut provider.series {
+            series.source.sample = histogram::<N>;
+        }
+        let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000), true);
+        assert_eq!(answer.series.len(), 1);
+        assert_eq!(answer.series[0].points.len(), 3);
+        for point in &answer.series[0].points {
+            let OwnedValue::Histogram(sum) = &point.value else {
+                panic!("expected histogram sum")
+            };
+            assert_eq!(sum.as_ref().count, (64 * N) as f64);
+        }
+        let peak = observations.memory[MemoryKind::Workspace as usize].peak;
+        drop((answer, query));
+        observations.assert_memory_released();
+        engine.accounting.snapshot().assert_memory_released();
+        peak
+    }
+
+    // One group may own its running sum, compensation and arithmetic temporaries.
+    // Its 64 source histograms belong to their respective storage cursors.
+    let (small, large) = (peak::<8>(), peak::<160>());
+    assert!(
+        large <= small + 8 * (160 - 8) * 8,
+        "eight buckets {small}, 160 buckets {large}"
+    );
+}
+
+#[test]
+fn raw_sum_borrows_exact_hits_and_replays_only_live_carried_histograms() {
+    fn histogram(index: usize) -> Sample {
+        Sample {
+            time_ms: [1000, 4000][index],
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count: 1.0,
+                sum: 3.0,
+                ..Default::default()
+            }),
+        }
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    let query = engine
+        .compile(b"sum(counter_total)", EngineOptions::default(), &control)
+        .unwrap();
+    for page in [1, 17] {
+        let mut provider = FixtureProvider::new(2, page, 1);
+        provider.series[0].source.sample = histogram;
+        provider.series[0].source.fail_seek_ms = Some(1000);
+        provider.series[0].source.failure_message = Some(b"injected replay failure");
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            range(1000, 2000, 1000),
+            &control,
+            &mut sink,
+        );
+        assert!(
+            matches!(report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(ref message)))) if message.as_ref() == b"injected replay failure"),
+            "page {page}, outcome {:?}, provisional {}",
+            report.result,
+            sink.points
+        );
+        assert_eq!((sink.points, sink.commits, sink.aborts), (1, 0, 1));
+        assert!(report.annotations.is_empty());
+        provider.assert_closed();
+        assert_eq!(report.observations.memory[MemoryKind::BorrowedView as usize].current, 0);
+        drop(report);
+
+        // A stale marker terminates the first run. A later exact hit starts a fresh one.
+        let mut stale = FixtureProvider::new(3, page, 1);
+        stale.series[0].source.sample = |index| match index {
+            0 => histogram(0),
+            1 => Sample {
+                time_ms: 2000,
+                start_time_ms: 0,
+                value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
+            },
+            _ => histogram(1),
+        };
+        stale.series[0].source.fail_seek_ms = Some(1000);
+        let (answer, observations) = collect(&query, &stale, range(1000, 4000, 1000), true);
+        assert_eq!(
+            answer.series[0]
+                .points
+                .iter()
+                .map(|p| p.time_ms)
+                .collect::<Vec<_>>(),
+            [1000, 4000]
+        );
+        drop(answer);
+        observations.assert_memory_released();
+    }
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn grouped_raw_selector_typed_sum_preserves_the_histogram() {
     let query = Engine::default()
         .compile(

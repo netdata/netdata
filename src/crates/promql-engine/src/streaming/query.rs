@@ -346,6 +346,26 @@ impl FoldRun<'_> {
         Ok(())
     }
 
+    fn credit_input(
+        &self,
+        time: i64,
+        units: u64,
+        present: bool,
+        first_label: Option<&[u8]>,
+    ) -> Result<(), ExecutionError> {
+        self.progress.add(units);
+        self.scope.prepared.sample_statistics_time(
+            self.plan.fold,
+            time,
+            self.control,
+            self.account,
+        )?;
+        if present && self.plan.projection != LabelProjection::All {
+            crate::evaluator::check_reserved_name(first_label, self.account, self.control)?;
+        }
+        Ok(())
+    }
+
     fn value<'v, 'n>(
         &mut self,
         ordinal: usize,
@@ -356,19 +376,10 @@ impl FoldRun<'_> {
         first_label: Option<&[u8]>,
         metric_at: impl Fn(NodeId) -> Result<Bytes<'n>, ExecutionError>,
     ) -> Result<Option<SelectorValue<'v>>, ExecutionError> {
-        self.progress.add(units);
-        self.scope.prepared.sample_statistics_time(
-            self.plan.fold,
-            time,
-            self.control,
-            self.account,
-        )?;
+        self.credit_input(time, units, value.is_some(), first_label)?;
         let Some(value) = value else {
             return Ok(None);
         };
-        if self.plan.projection != LabelProjection::All {
-            crate::evaluator::check_reserved_name(first_label, self.account, self.control)?;
-        }
         if let Operator::Window(WindowOperator::Rolling(
             RollingOperator::Extrapolated { kind, .. } | RollingOperator::Extended { kind, .. },
         )) = self.plan.operator

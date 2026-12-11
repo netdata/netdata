@@ -500,6 +500,8 @@ pub(crate) struct GeneratedSeries {
     pub fail_position: Option<usize>,
     #[cfg(test)]
     pub fail_acquisition: Option<usize>,
+    #[cfg(test)]
+    pub fail_seek_ms: Option<i64>,
     pub failure_message: Option<&'static [u8]>,
     pub fail_open: bool,
     /// Terminal next fails after the opening interval has been consumed.
@@ -518,6 +520,8 @@ impl GeneratedSeries {
             fail_position: None,
             #[cfg(test)]
             fail_acquisition: None,
+            #[cfg(test)]
+            fail_seek_ms: None,
             failure_message: None,
             fail_open: false,
             fail_terminal: false,
@@ -971,6 +975,12 @@ impl SampleCursor for GeneratedCursor<'_> {
     }
     fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
         control.check()?;
+        #[cfg(test)]
+        if self.source.fail_seek_ms == Some(time_ms) {
+            return Err(StorageError::Provider(
+                self.source.failure_message().to_vec().into(),
+            ));
+        }
         self.values.clear();
         if let Some(seek_index) = self.source.seek_index {
             self.index = seek_index(time_ms).min(self.source.count);

@@ -479,7 +479,7 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
                     boundary_page.first + (time_t)boundary_position * boundary_page.cadence == boundary_at;
                 if(valued) {
                     STORAGE_POINT boundary_point = STORAGE_POINT_UNSET;
-                    if(!rrdeng_reader_point(projection->reader, boundary_position, &boundary_point, &operation, &boundary_failure))
+                    if(!rrdeng_reader_point(projection->reader, boundary_position, &boundary_point, NULL, &boundary_failure))
                         return reader_error(cursor, &frame, boundary_failure, error);
                     uint64_t boundary_bits;
                     if(!projection_sample(cursor, projection, &boundary_page, boundary_position, &boundary_point, true,
@@ -617,7 +617,8 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
         time_t timestamp = page.first + (time_t)position * page.cadence;
         if(timestamp > span.last || timestamp > projection->last || timestamp > promql_floor_seconds(until_ms))
             return NETDATA_PROMQL_BEFORE_NEXT;
-        if(!rrdeng_reader_point(projection->reader, position, &point, &operation, &failure))
+        // The ABI checks cancellation on the row and on page load. Slot and promise validation still run here.
+        if(!rrdeng_reader_point(projection->reader, position, &point, NULL, &failure))
             return reader_error(cursor, &frame, failure, error);
         promql_provider_count(owner, &owner->storage_points[span.tier], 1);
         uint64_t bits;
@@ -675,6 +676,19 @@ static void start_replay(PROMQL_CURSOR *cursor, int64_t until_ms) {
         cursor->spans[i].replay_open = false;
 }
 
+// A visited gauge slot establishes the lower projection without reconstructing the discarded values.
+static bool gauge_lower_after_point(const PROMQL_CURSOR *cursor, time_t first) {
+    const PROMQL_PHYSICAL *physical = cursor->physical;
+    const PROMQL_PROJECTION *forward = &cursor->forward;
+    if(physical->incremental || physical->span_count != 1 || physical->spans[0].tier != 0 ||
+       !forward->page_retained || !forward->page.data || !forward->page.cadence ||
+       first <= physical->spans[0].first || first > physical->spans[0].last || first > forward->last)
+        return false;
+    time_t previous = first - 1;
+    return previous < forward->next && previous >= forward->page.first && previous <= forward->page.last &&
+        (previous - forward->page.first) % forward->page.cadence == 0;
+}
+
 static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64_t from_ms,
                                const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     PROMQL_CURSOR *cursor = handle;
@@ -688,6 +702,7 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
         cursor->pending_marker = false;
         cursor_advance(&cursor->forward, cursor->pending_marker_next, 1);
     }
+    time_t first = promql_ceil_seconds(from_ms);
     if(from_ms > cursor->to_ms) {
         // Fold up to the first unread successor. The point at from stays in the forward decoder.
         while(!cursor->forward.ended) {
@@ -700,6 +715,11 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
         }
         cursor->to_ms = before_timestamp(from_ms);
         cursor->from = cursor->forward;
+    }
+    else if(gauge_lower_after_point(cursor, first)) {
+        cursor->from = cursor->forward;
+        cursor->from.next = first;
+        cursor->from.ended = false;
     }
     else {
         // Folding the discarded prefix starts a new replay from the saved lower anchor.
@@ -714,7 +734,6 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
         }
         cursor->from = cursor->replay;
     }
-    time_t first = promql_ceil_seconds(from_ms);
     for(uint32_t i = 0; i < physical->span_count; i++) {
         PROMQL_SPAN_STATE *span = &cursor->spans[i];
         if(!span->reader) continue;

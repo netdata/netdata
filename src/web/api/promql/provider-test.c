@@ -470,8 +470,15 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
         }
         if(test->mode == 20) {
             test->errors += netdata_promql_control_cancel(test->control) != NETDATA_PROMQL_OK;
+            // Each native page contains four slots. Cancellation is polled on loading the next page.
+            for(unsigned k = 3; k <= 4; k++) {
+                uint32_t status = provider.cursor_next(provider.context, cursor.handle, bounds.end_ms, control, &point, error);
+                test->errors += status != NETDATA_PROMQL_OK || point.sample.time_ms != (int64_t)(PROVIDER_BASE + k) * 1000 ||
+                    point.sample.value.payload.float_bits != netdata_promql_double_bits(2.0 * k);
+            }
             test->next_error = provider.cursor_next(provider.context, cursor.handle, bounds.end_ms, control, &point, error);
             test->errors += test->next_error != NETDATA_PROMQL_CANCELLED;
+            test->errors += provider.cursor_next(provider.context, cursor.handle, bounds.end_ms, control, &point, error) != test->next_error;
             goto finished;
         }
         provider.cursor_close(provider.context, cursor.handle, account);
@@ -781,8 +788,9 @@ typedef struct {
 static uint32_t prefix_cost_begin(void *handle, const netdata_promql_output_header_t *header __maybe_unused,
                                   const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     PREFIX_COST *test = handle;
+    PROMQL_SELECTION_STATS stats = {0};
     PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-                                      .backing_directory = netdata_configured_cache_dir};
+                                      .backing_directory = netdata_configured_cache_dir, .selection_stats = &stats};
     netdata_promql_provider_t provider = promql_provider(&context);
     netdata_promql_bounds_t bounds = {(int64_t)(PROVIDER_BASE + 1) * 1000, (int64_t)(PROVIDER_BASE + 256) * 1000};
     const netdata_promql_accounting_context_t *account = NULL;
@@ -822,6 +830,28 @@ static uint32_t prefix_cost_begin(void *handle, const netdata_promql_output_head
 finished:
     test->points = context.storage_points[0];
     test->folds = context.reconstruction_points;
+    if(!test->errors && test->gauge) {
+        if(provider.cursor_open(provider.context, series.handle, bounds, control, &cursor, error) != NETDATA_PROMQL_OK) {
+            test->errors++; goto close;
+        }
+        const int64_t base = (int64_t)PROVIDER_BASE * 1000;
+        netdata_promql_point_t point;
+        for(unsigned i = 1; i <= 8; i++) {
+            if(provider.cursor_next(provider.context, cursor.handle, base + 8000, control, &point, error) != NETDATA_PROMQL_OK ||
+               point.sample.time_ms != base + i * 1000) { test->errors++; break; }
+        }
+        // Slots 6 and 7 have already been visited. Releasing to 7 must not fold slots 1–6 again.
+        uint64_t before = stats.replay_points;
+        test->errors += provider.cursor_release(provider.context, cursor.handle, base + 7000, control, error) != NETDATA_PROMQL_OK;
+        test->errors += stats.replay_points != before;
+        test->errors += provider.cursor_window(provider.context, cursor.handle, base + 7000, control, error) != NETDATA_PROMQL_OK;
+        for(unsigned i = 7; i <= 8; i++) {
+            if(provider.cursor_window_next(provider.context, cursor.handle, base + 8000, control, &point, error) != NETDATA_PROMQL_OK ||
+               point.sample.time_ms != base + i * 1000 || point.sample.value.kind != NETDATA_PROMQL_VALUE_FLOAT ||
+               point.sample.value.payload.float_bits != netdata_promql_double_bits(2.0)) { test->errors++; break; }
+        }
+    }
+close:
     if(cursor.handle) provider.cursor_close(provider.context, cursor.handle, account);
     if(series.handle) provider.series_close(provider.context, series.handle, account);
     if(query) provider.query_close(provider.context, query, account);

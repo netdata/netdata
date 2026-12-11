@@ -21,7 +21,7 @@ mod memory;
 pub(crate) use memory::computed_floats;
 pub(crate) use memory::{DirectFloatReader, DirectValueReader, direct_floats, direct_values};
 mod scheduled;
-pub(crate) use scheduled::{visit_once_row, visit_selected_row};
+pub(crate) use scheduled::{visit_once_row, visit_retained_histogram_row, visit_selected_row};
 pub(crate) mod selector;
 mod vector;
 pub(crate) use crate::point::checked_point;

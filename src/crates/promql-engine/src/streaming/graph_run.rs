@@ -98,7 +98,7 @@ pub(in crate::execution) struct ChainResources {
 pub(in crate::execution) struct ChainTables<'r> {
     progress: PrimaryProgress<'r>,
     descriptor_nodes: AccountedVec<Option<AccountedVec<crate::evaluator_roster::GroupDescriptor>>>,
-    membership_nodes: AccountedVec<Option<AccountedVec<group::Membership<'r>>>>,
+    membership_nodes: AccountedVec<Option<group::Memberships<'r>>>,
 }
 
 impl ChainResources {
@@ -130,7 +130,7 @@ where
     run: FoldRun<'r>,
     catalog: &'r Catalog<'q, Q>,
     roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
-    membership_nodes: &'r AccountedVec<Option<AccountedVec<group::Membership<'r>>>>,
+    membership_nodes: &'r AccountedVec<Option<group::Memberships<'r>>>,
     nodes: &'r [Node<'q>],
     selection: Option<&'r SelectionLabels<'q>>,
     root: usize,
@@ -270,6 +270,7 @@ where
                 skip = true;
             } else {
                 let mut members = None;
+                let mut fold_members = None;
                 let mut window_members = None;
                 let grouped_leaf = nodes.iter().any(|parent| {
                     matches!(parent.operation, Operation::Aggregate | Operation::Rule)
@@ -347,6 +348,19 @@ where
                             );
                             let (mut descriptors, membership) = if direct {
                                 match &nodes[input].operation {
+                                    Operation::Selector(spec)
+                                        if spec.direct.is_none()
+                                            && !spec.plan.statistics_only
+                                            && !plan.statistics_only
+                                            && run.map_effects.is_empty()
+                                            && nodes.iter().filter(|parent| parent.children.contains(&input)).count() == 1 =>
+                                    {
+                                        let (descriptors, selected, membership) = plan.prepare_group_members::<group::RawSelector<group::FoldSeed>, Q>(
+                                            nodes[index].ast, &roster, &mut run, (),
+                                        )?;
+                                        fold_members = Some(selected);
+                                        (descriptors, membership)
+                                    }
                                     Operation::Selector(_) => {
                                         let (descriptors, selected, membership) =
                                             plan.prepare_group_members::<group::RawSelector, Q>(
@@ -445,6 +459,14 @@ where
                                         )?)
                                     }
                                 },
+                                None if fold_members.is_some() => {
+                                    RuntimeState::AggregateSelector(group::SelectorState::new(
+                                        &roster,
+                                        &mut run,
+                                        fold_members.take().expect("direct selector aggregate"),
+                                        true,
+                                    )?)
+                                }
                                 None => RuntimeState::Selector(group::SelectorState::new(
                                     &roster,
                                     &mut run,
@@ -486,7 +508,7 @@ where
                                     node.fixed,
                                     descriptors,
                                     membership_nodes[index]
-                                        .as_deref()
+                                        .as_ref()
                                         .expect("aggregate membership"),
                                     &mut run,
                                 )?)
@@ -656,23 +678,15 @@ where
                 if has_storage {
                     for (index, state) in states.iter_mut().enumerate() {
                         match state {
-                            RuntimeState::Selector(state) => {
-                                let physical = nodes[index]
-                                    .operation
-                                    .storage_input()
-                                    .expect("selector leaf");
+                            RuntimeState::Selector(_) | RuntimeState::AggregateSelector(_) => {
+                                let physical = nodes[index].operation.storage_input().expect("selector leaf");
                                 let metadata = nodes[index].metadata.expect("selector metadata");
-                                let membership = membership_nodes[metadata]
-                                    .as_deref()
-                                    .expect("selector membership table");
-                                state.open_readers(
-                                    physical,
-                                    &roster,
-                                    scope.data_bounds,
-                                    account,
-                                    membership,
-                                    &mut run,
-                                )?;
+                                let membership = membership_nodes[metadata].as_ref().expect("selector membership table");
+                                match state {
+                                    RuntimeState::Selector(state) => state.open_readers(physical, &roster, scope.data_bounds, account, membership, &mut run)?,
+                                    RuntimeState::AggregateSelector(state) => state.open_readers(physical, &roster, scope.data_bounds, account, membership, &mut run)?,
+                                    _ => unreachable!("selector reader"),
+                                }
                             }
                             RuntimeState::Direct(state) => {
                                 state.open_readers(&roster, catalog, &mut run)?
@@ -695,7 +709,7 @@ where
                                 };
                                 let metadata = nodes[index].metadata.expect("window metadata");
                                 let membership = membership_nodes[metadata]
-                                    .as_deref()
+                                    .as_ref()
                                     .expect("window membership table");
                                 state.open_readers(
                                     spec, &roster, bounds, account, membership, &mut run,

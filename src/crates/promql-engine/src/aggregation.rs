@@ -6,14 +6,17 @@ use crate::{
     evaluator::EvaluatedSample,
     evaluator_roster::GroupDescriptor,
     frontend::{ast::Expr, token as tokens},
-    histogram::HistogramError,
+    histogram::{FloatHistogramRef, HistogramError},
     histogram_accumulator::{Finalization, NativeAccumulator},
     histogram_work::{HistogramEvaluationError, HistogramWork},
     numerical::{compensated_add, source_add, source_div, source_mul, source_sub, sqrt},
-    result::{OwnedLabels, OwnedValue},
+    result::{OwnedHistogram, OwnedLabels, OwnedValue},
     sample_labels::SampleLabels,
-    storage::{Control, StorageError},
+    storage::{Control, Interrupted, StorageError},
+
 };
+#[cfg(any(test, feature = "qualification"))]
+use crate::value::SampleValueRef;
 use tokens::TokenKind;
 
 const NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
@@ -112,12 +115,61 @@ impl<'a> Group<'a> {
         drop_name: bool,
         work: HistogramWork<'_>,
     ) -> Result<Option<AnnotationKind>, StorageError> {
-        use TokenKind::*;
-        let account = work.account();
         let (float, histogram) = match value {
             OwnedValue::Float(value) => (*value, None),
             OwnedValue::Histogram(value) => (0.0, Some(value)),
         };
+        self.accumulate(
+            operator,
+            float,
+            histogram.map(OwnedHistogram::as_ref),
+            drop_name,
+            work,
+            || histogram.expect("first native sample").copy_with(work),
+        )
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn add_sample_with(
+        &mut self,
+        operator: TokenKind,
+        value: SampleValueRef<'_>,
+        drop_name: bool,
+        work: HistogramWork<'_>,
+    ) -> Result<Option<AnnotationKind>, StorageError> {
+        let (float, histogram) = match value {
+            SampleValueRef::Float(value) => (value, None),
+            SampleValueRef::FloatHistogram(value) => (0.0, Some(value)),
+            SampleValueRef::IntegerHistogram(_) => {
+                let converted = OwnedValue::from_sample_with(
+                    value,
+                    work.account(),
+                    MemoryKind::Workspace,
+                    work,
+                )?;
+                return self.add_with(operator, &converted, drop_name, work);
+            }
+        };
+        self.accumulate(operator, float, histogram, drop_name, work, || {
+            let context = AllocationContext::new(work.account(), MemoryKind::Workspace);
+            let sum = histogram
+                .expect("first native sample")
+                .to_owned_with(Some(&context), work)?;
+            Ok(OwnedHistogram::new(sum, context))
+        })
+    }
+
+    fn accumulate(
+        &mut self,
+        operator: TokenKind,
+        float: f64,
+        histogram: Option<FloatHistogramRef<'_>>,
+        drop_name: bool,
+        work: HistogramWork<'_>,
+        copy_first: impl FnOnce() -> Result<OwnedHistogram, Interrupted>,
+    ) -> Result<Option<AnnotationKind>, StorageError> {
+        use TokenKind::*;
+        let account = work.account();
         if !self.seen {
             self.seen = true;
             self.value = float;
@@ -126,9 +178,9 @@ impl<'a> Group<'a> {
             self.drop_name = drop_name;
             match operator {
                 SUM | AVG => {
-                    if let Some(histogram) = histogram {
+                    if histogram.is_some() {
                         self.native = Some(AccountedBox::new(
-                            NativeAccumulator::new(operator == AVG, histogram.copy_with(work)?),
+                            NativeAccumulator::new(operator == AVG, copy_first()?),
                             &AllocationContext::new(account, MemoryKind::Workspace),
                         ));
                         self.has_histogram = true;
@@ -170,7 +222,7 @@ impl<'a> Group<'a> {
                 if let Some(histogram) = histogram {
                     self.has_histogram = true;
                     if let Some(native) = &mut self.native {
-                        return match native.add_with(histogram.as_ref(), self.count, work) {
+                        return match native.add_with(histogram, self.count, work) {
                             Ok(true) => Ok(Some(AnnotationKind::MismatchedCustomBuckets(
                                 HistogramOperation::Aggregation,
                             ))),

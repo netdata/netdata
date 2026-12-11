@@ -913,11 +913,7 @@ impl storage::VectorCursor for Cursor<'_> {
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         let mut charge = |amount| row.work(amount);
         let mut work = PointWork::Row(&mut charge);
-        let next = self.next_impl(until_ms, row.control, false, &mut work)?;
-        if matches!(next, storage::CursorNext::Point(_)) {
-            row.account.samples_fetched(1);
-        }
-        Ok(next)
+        self.next_impl(until_ms, row.control, false, &mut work)
     }
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
         self.release_impl(from_ms, control)
@@ -940,11 +936,7 @@ impl storage::VectorCursor for Cursor<'_> {
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         let mut charge = |amount| row.work(amount);
         let mut work = PointWork::Row(&mut charge);
-        let next = self.next_impl(until_ms, row.control, true, &mut work)?;
-        if matches!(next, storage::CursorNext::Point(_)) {
-            row.account.samples_fetched(1);
-        }
-        Ok(next)
+        self.next_impl(until_ms, row.control, true, &mut work)
     }
 }
 

@@ -445,7 +445,7 @@ impl Drop for HistogramMutation<'_> {
     }
 }
 impl OwnedHistogram {
-    fn new(value: FloatHistogram, context: AllocationContext) -> Self {
+    pub(crate) fn new(value: FloatHistogram, context: AllocationContext) -> Self {
         let samples = OwnedSamples::new(
             context.accounting(),
             crate::statistics::weight(SampleValueRef::FloatHistogram(value.as_ref())),

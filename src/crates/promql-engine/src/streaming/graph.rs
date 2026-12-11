@@ -687,6 +687,7 @@ where
     'q: 'r,
 {
     Selector(group::SelectorState<'r, 'q, Q>),
+    AggregateSelector(group::SelectorState<'r, 'q, Q, group::FoldSeed>),
     Direct(group::DirectState<'r, 'q, Q>),
     Clock(group::ClockState<'r, 'q, Q>),
     Smooth(group::SmoothState<'r, 'q, Q>),
@@ -726,6 +727,7 @@ where
     fn sync_resources(&mut self) {
         match self {
             Self::Selector(state) => state.sync_resources(),
+            Self::AggregateSelector(state) => state.sync_resources(),
             Self::Direct(state) => state.sync_resources(),
             Self::Clock(state) => state.sync_resources(),
             Self::Smooth(state) => state.sync_resources(),
@@ -757,7 +759,9 @@ where
             Self::Binary(state) => state.output(),
             Self::Subquery(state) => subquery::SubqueryState::<'_, '_, Q>::output(state),
             Self::ComputedWindow(state) => state.output(),
-            Self::Scalar(_) | Self::Info(_) => unreachable!("node has no separate vector output"),
+            Self::AggregateSelector(_) | Self::Scalar(_) | Self::Info(_) => {
+                unreachable!("node has no separate vector output")
+            }
         }
     }
 
@@ -781,7 +785,9 @@ where
             Self::Binary(state) => state.output_mut(),
             Self::Subquery(state) => state.output_mut(),
             Self::ComputedWindow(state) => state.output_mut(),
-            Self::Scalar(_) | Self::Info(_) => unreachable!("node has no separate vector output"),
+            Self::AggregateSelector(_) | Self::Scalar(_) | Self::Info(_) => {
+                unreachable!("node has no separate vector output")
+            }
         }
     }
 
@@ -804,7 +810,9 @@ where
             Self::Subquery(state) => state.take_output(),
             Self::ComputedWindow(state) => state.take_output(),
             Self::Absence(state) => state.output.take().expect("produced absence vector"),
-            Self::Scalar(_) | Self::Info(_) => unreachable!("node has no separate vector output"),
+            Self::AggregateSelector(_) | Self::Scalar(_) | Self::Info(_) => {
+                unreachable!("node has no separate vector output")
+            }
             Self::Conversion(state) => state.output.take().expect("produced conversion vector"),
             Self::Histogram(state) => state.output.take().expect("produced histogram vector"),
         }
@@ -826,7 +834,9 @@ where
             Self::Subquery(state) => state.restore_output(output),
             Self::ComputedWindow(state) => state.restore_output(output),
             Self::Absence(state) => state.output = Some(output),
-            Self::Scalar(_) | Self::Info(_) => unreachable!("node has no separate vector output"),
+            Self::AggregateSelector(_) | Self::Scalar(_) | Self::Info(_) => {
+                unreachable!("node has no separate vector output")
+            }
             Self::Conversion(state) => state.output = Some(output),
             Self::Histogram(state) => state.output = Some(output),
         }
@@ -918,9 +928,9 @@ impl CollisionState {
         for ordinal in 0..count {
             hashes.push(hash(ordinal)?);
         }
-        let mut by_ordinal = AccountedVec::with_capacity_in(count, Some(&workspace));
-        for _ in 0..count {
-            by_ordinal.push(usize::MAX);
+        let mut by_ordinal = AccountedVec::new(account, MemoryKind::Workspace);
+        if appendable {
+            by_ordinal.resize(count, usize::MAX);
         }
         let mut positions = crate::position_index::PositionIndex::new(account);
         let mut classes: usize = 0;
@@ -938,6 +948,9 @@ impl CollisionState {
                 control,
                 account,
             )? {
+                if by_ordinal.is_empty() {
+                    by_ordinal.resize(count, usize::MAX);
+                }
                 let class = if by_ordinal[prior] == usize::MAX {
                     let class = classes;
                     classes = classes.checked_add(1).expect("collision class overflow");
@@ -1060,9 +1073,20 @@ impl CollisionState {
         vector: &TickVector,
         control: &Control,
     ) -> Result<(), ExecutionError> {
+        self.check_ordinals(vector.samples.iter().map(|sample| sample.ordinal), control)
+    }
+
+    pub(super) fn check_ordinals(
+        &mut self,
+        ordinals: impl IntoIterator<Item = usize>,
+        control: &Control,
+    ) -> Result<(), ExecutionError> {
+        if !self.has_collisions() {
+            return Ok(());
+        }
         self.begin();
-        for sample in &vector.samples {
-            if self.duplicate(sample.ordinal, control)? {
+        for ordinal in ordinals {
+            if self.duplicate(ordinal, control)? {
                 return Err(
                     EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into(),
                 );
@@ -2745,7 +2769,7 @@ impl<'q> Graph<'q> {
         states: &mut [RuntimeState<'_, '_, '_, Q>],
         roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
         selection: Option<&SelectionLabels<'_>>,
-        memberships: &[Option<AccountedVec<group::Membership<'_>>>],
+        memberships: &[Option<group::Memberships<'_>>],
         effects: &mut [Option<MapEffects<'_>>],
         bound: &mut [usize],
         mut arguments: Option<&mut graph_run::Arguments<'_, '_, Q>>,
@@ -2837,9 +2861,13 @@ impl<'q> Graph<'q> {
         match (&nodes[index].operation, current) {
             (Operation::Selector(plan), RuntimeState::Selector(state)) => {
                 let membership = memberships[nodes[index].metadata.expect("selector membership")]
-                    .as_deref()
+                    .as_ref()
                     .expect("selector membership table");
                 state.evaluate(&plan.plan, membership, time, run, row)?;
+                Ok(Produced::Vector(index))
+            }
+            // The immediate aggregate consumes its selector inside this same root tick.
+            (Operation::Selector(_), RuntimeState::AggregateSelector(_)) => {
                 Ok(Produced::Vector(index))
             }
             (Operation::Selector(_), RuntimeState::Direct(state)) => {
@@ -2856,7 +2884,7 @@ impl<'q> Graph<'q> {
             }
             (Operation::Window(plan), RuntimeState::Window(state)) => {
                 let membership = memberships[nodes[index].metadata.expect("window membership")]
-                    .as_deref()
+                    .as_ref()
                     .expect("window membership table");
                 state.evaluate(plan, membership, time, run, row)?;
                 Ok(Produced::Vector(index))
@@ -2869,7 +2897,14 @@ impl<'q> Graph<'q> {
                 let Produced::Vector(owner) = input.expect("aggregate input") else {
                     unreachable!("aggregate requires vector input")
                 };
-                state.evaluate(inputs[owner].output(), time, run, row)?;
+                if let RuntimeState::AggregateSelector(selector) = &mut inputs[owner] {
+                    let Operation::Selector(spec) = &nodes[owner].operation else {
+                        unreachable!("direct selector aggregate")
+                    };
+                    state.evaluate_selector(selector, &spec.plan, time, run, row)?;
+                } else {
+                    state.evaluate(inputs[owner].output(), time, run, row)?;
+                }
                 Ok(Produced::Vector(index))
             }
             (Operation::Aggregate, RuntimeState::ComputedAggregate(state)) => {
@@ -3097,6 +3132,7 @@ impl<'q> Graph<'q> {
     {
         match &states[index] {
             RuntimeState::Selector(state) => state.len(),
+            RuntimeState::AggregateSelector(state) => state.len(),
             RuntimeState::Direct(state) => state.len(),
             RuntimeState::Clock(state) => state.len(),
             RuntimeState::Smooth(state) => state.len(),
@@ -3480,7 +3516,9 @@ impl<'q> Graph<'q> {
         let same =
             |left: usize, right: usize| Ok::<_, Interrupted>(labels[left].same(&labels[right]));
         let collisions = if let Some(mut collisions) = previous_collisions {
-            collisions.append(labels.len(), hash, same, control, account)?;
+            if start != count {
+                collisions.append(count, hash, same, control, account)?;
+            }
             collisions
         } else if nodes[input].dynamic
             || matches!(inputs[input], RuntimeState::ComputedAggregate(_))
@@ -3636,6 +3674,7 @@ impl<'q> Graph<'q> {
                 state.rebind(&children, run)?;
             }
             RuntimeState::Selector(_)
+            | RuntimeState::AggregateSelector(_)
             | RuntimeState::Direct(_)
             | RuntimeState::Clock(_)
             | RuntimeState::Smooth(_)
