@@ -30,8 +30,9 @@ import (
 //     the reduced result is nonzero the option is dropped.
 //
 // Every fixture collects one value per dimension per second over
-// T0+1..T0+20 and is read back at one point per second, so each column's
-// values and its contribution (|sum|) follow from the fixture.
+// T0+1..T0+20 (the gap fixture stores empty slots at T0+6..T0+15) and is
+// read back at one point per second, so each column's values and its
+// contribution (|sum|) follow from the fixture.
 func TestCase048CardinalityFoldRangeNonzero(t *testing.T) {
 	const (
 		contractRange    = "CASE-048/fold-view-range"
