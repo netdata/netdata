@@ -986,10 +986,7 @@ impl SampleCursor for GeneratedCursor<'_> {
             self.index = seek_index(time_ms).min(self.source.count);
             return Ok(());
         }
-        self.index = 0;
-        while self.index < self.source.count && (self.source.sample)(self.index).time_ms < time_ms {
-            self.index += 1;
-        }
+        self.index = self.source.landing(0, time_ms);
         Ok(())
     }
     fn next(
