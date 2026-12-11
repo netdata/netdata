@@ -759,11 +759,12 @@ void stream_sender_add_to_queue(struct sender_state *s) {
            "STREAM THREAD[%zu] '%s': moving host to sender queue...",
            sth->id, rrdhost_hostname(s->host));
 
+    // The dispatcher can take the sender offline as soon as it sees the queue entry.
+    pulse_host_status(s->host, PULSE_HOST_STATUS_SND_WAITING, 0);
+
     spinlock_lock(&sth->queue.spinlock);
     SENDERS_SET(&sth->queue.senders, ++sth->queue.id, s);
     spinlock_unlock(&sth->queue.spinlock);
-
-    pulse_host_status(s->host, PULSE_HOST_STATUS_SND_WAITING, 0);
 }
 
 void stream_threads_cancel(void) {

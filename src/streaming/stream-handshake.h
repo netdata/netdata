@@ -50,7 +50,7 @@ typedef enum {
     STREAM_HANDSHAKE_SND_DISCONNECT_COMPRESSION_FAILED  = -17,
     STREAM_HANDSHAKE_SND_DISCONNECT_HTTP_UPGRADE_FAILED = -18,
     STREAM_HANDSHAKE_SND_DISCONNECT_RECEIVER_LEFT       = -19, // used only in pulse
-    STREAM_HANDSHAKE_SND_VNODE_IS_STALE                 = -20, // used only in pulse
+    STREAM_HANDSHAKE_SND_VNODE_IS_STALE                 = -20,
 
     // receiver and sender codes
     STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP        = -21, // a fallback when (s|rpt)->exit.reason is not set
@@ -75,11 +75,12 @@ typedef enum {
     STREAM_HANDSHAKE_SP_NO_DESTINATION                  = -38,
     STREAM_HANDSHAKE_PARENT_VNODE_IS_LOCAL              = -39, // sent by parent - DO NOT CHANGE
 
-    // receiver-only code, appended here (out of its group) to keep the existing values unchanged
+    // Internal codes appended here to keep the existing values unchanged.
     STREAM_HANDSHAKE_RCV_DISCONNECT_LOCAL_VNODE_CLAIMED = -40,
+    STREAM_HANDSHAKE_SND_VNODE_PLUGIN_EXIT              = -41,
 
     // terminator - keep this positive, bigger than all negative values
-    STREAM_HANDSHAKE_NEGATIVE_MAX                       = 41,
+    STREAM_HANDSHAKE_NEGATIVE_MAX                       = 42,
 } STREAM_HANDSHAKE;
 
 const char *stream_handshake_error_to_string(STREAM_HANDSHAKE reason);

@@ -281,10 +281,10 @@ static void pluginsd_vnode_stale_check_cb(RRDHOST *host, void *data) {
         t->expired = host;
 }
 
-static void pluginsd_vnode_offline(RRDHOST *host) {
+static void pluginsd_vnode_offline(RRDHOST *host, STREAM_HANDSHAKE reason) {
     // Cancel pending retries as well as an established stream before allowing an incoming
     // connection. Otherwise two former collectors can stream the offline vnode to each other.
-    stream_sender_signal_to_stop_and_wait(host, STREAM_HANDSHAKE_SND_VNODE_IS_STALE, false);
+    stream_sender_signal_to_stop_and_wait(host, reason, false);
 
     // rrdhost_status_ingest() derives the ingest type from a single snapshot of both flags.
     rrdhost_flag_clear(host, RRDHOST_FLAG_VIRTUAL_HOST | RRDHOST_FLAG_COLLECTOR_ONLINE);
@@ -334,7 +334,7 @@ static void pluginsd_vnodes_stale_check(PARSER *parser) {
             min_check_interval = t.stale_after_seconds;
 
         if(t.expired) {
-            pluginsd_vnode_offline(t.expired);
+            pluginsd_vnode_offline(t.expired, STREAM_HANDSHAKE_SND_VNODE_IS_STALE);
             nd_log_daemon(NDLP_INFO, "VNODE: Marking node \"%s\" as STALE, last seen %u seconds ago", rrdhost_hostname(t.expired), t.seen_seconds_ago);
             rrdhost_pin_release(t.expired);
         }
@@ -1617,7 +1617,7 @@ static void pluginsd_vnode_teardown_cb(RRDHOST *host, void *data __maybe_unused)
         return;
 
     nd_log_daemon(NDLP_INFO, "PLUGINSD: Resetting virtual host status for %s", rrdhost_hostname(host));
-    pluginsd_vnode_offline(host);
+    pluginsd_vnode_offline(host, STREAM_HANDSHAKE_SND_VNODE_PLUGIN_EXIT);
 }
 
 inline size_t pluginsd_process(RRDHOST *host, struct plugind *cd, int fd_input, int fd_output, int trust_durations, bool *retry, bool *protocol_error)

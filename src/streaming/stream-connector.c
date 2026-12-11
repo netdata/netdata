@@ -421,7 +421,7 @@ void stream_connector_add(struct sender_state *s) {
     stream_connector_requeue(s, STRCNT_CMD_CONNECT);
 }
 
-static void stream_connector_remove(struct sender_state *s) {
+static void stream_connector_remove(struct sender_state *s, STRCNT_CMD cmd) {
     struct connector *sc = stream_connector_get(s);
     __atomic_sub_fetch(&sc->nodes, 1, __ATOMIC_RELAXED);
 
@@ -430,7 +430,9 @@ static void stream_connector_remove(struct sender_state *s) {
            rrdhost_hostname(s->host), s->remote_ip, stream_handshake_error_to_string(s->exit.reason));
 
     STREAM_HANDSHAKE reason = s->exit.reason ? s->exit.reason : STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP;
-    pulse_host_status(s->host, PULSE_HOST_STATUS_SND_OFFLINE, reason);
+    // The dispatcher already reported the disconnect for senders it returned for removal.
+    if(cmd == STRCNT_CMD_CONNECT)
+        pulse_host_status(s->host, PULSE_HOST_STATUS_SND_OFFLINE, reason);
     stream_sender_remove(s, reason);
 }
 
@@ -476,6 +478,7 @@ static void stream_connector_thread(void *ptr) {
             };
             ND_LOG_STACK_PUSH(lgs);
 
+            STRCNT_CMD cmd = idx & (STRCNT_CMD_CONNECT | STRCNT_CMD_REMOVE);
             if(stream_connector_is_signaled_to_stop(s)) {
                 cancelled_nodes++;
                 SENDERS_DEL(&sc->queue.senders, idx);
@@ -483,13 +486,12 @@ static void stream_connector_thread(void *ptr) {
 
                 // do not have the connector lock when calling these
                 stream_sender_on_disconnect(s);
-                stream_connector_remove(s);
+                stream_connector_remove(s, cmd);
 
                 spinlock_lock(&sc->queue.spinlock);
                 continue;
             }
 
-            STRCNT_CMD cmd = idx & (STRCNT_CMD_CONNECT| STRCNT_CMD_REMOVE);
             if(unlikely(exiting))
                 cmd = STRCNT_CMD_REMOVE;
 

@@ -69,6 +69,12 @@ def query(port, path):
         conn.close()
 
 
+def vnode_stream(port, guid):
+    nodes = query(port, "/api/v2/node_instances")["nodes"]
+    node = next(n for n in nodes if n["mg"] == guid)
+    return node["instances"][0]["stream"]
+
+
 def reply(conn, host_id, collecting):
     body = json.dumps(dict(
         version=1, status=200, host_id=host_id, nodes=1, receivers=0, nonce=1,
@@ -102,9 +108,7 @@ def exercise(agent, root, port, parent, guid):
 
             if first.startswith(b"GET "):
                 # Query the same parent while its stream_info request is outstanding.
-                nodes = query(port, "/api/v2/node_instances")["nodes"]
-                node = next(n for n in nodes if n["mg"] == guid)
-                parents = node["instances"][0]["stream"]["destination"]["parents"]
+                parents = vnode_stream(port, guid)["destination"]["parents"]
                 assert parents[0]["last_handshake"] == "CONNECTING", parents
                 probes += 1
                 reply(conn, host_id, probes == 1)
@@ -121,6 +125,12 @@ def exercise(agent, root, port, parent, guid):
             conn.sendall(b"Hit me baby, push them over...")  # STREAM v1
             if conn.recv(1) or agent.poll() is not None:
                 raise AssertionError("expected the running Agent to close the cancelled stream")
+
+            stream = vnode_stream(port, guid)
+            reason = stream.get("reason")
+            handshake = stream["destination"]["parents"][0].get("last_handshake")
+            if reason != "VNODE PLUGIN EXIT" or handshake != reason:
+                raise AssertionError(f"plugin exit reported as {reason!r}, parent reason {handshake!r}")
             return
     raise AssertionError(f"no retry handshake after {probes} probes, Agent exit code {agent.poll()}")
 
