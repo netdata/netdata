@@ -1,63 +1,115 @@
 # Infrastructure Knowledge
 
-Netdata AI sees everything your systems and applications *do* — every metric, every anomaly, every alert. What it cannot see is what they *are*: which services matter, which host is the one that is supposed to run hot, who owns what, and what your team considers normal. Without that, "CPU at 91%" is a finding. With it, it may be a machine doing exactly its job.
+Infrastructure Knowledge is what your team knows about your environment that telemetry does not show: which services
+matter most, who owns them, what is normal for them, and what their names mean. Netdata AI reads it before it interprets
+data about your infrastructure. Without it, "CPU at 91%" is a finding; with it, Netdata AI sees a batch host doing
+exactly its job. It has two parts: a document your team writes, and memories Netdata AI keeps from your conversations.
 
-**Infrastructure Knowledge** is where that context lives. Think of it as onboarding a new SRE to your team: the more you tell Netdata AI about your infrastructure, the more accurate its conversations, investigations, and reports become — and the more its answers sound like they come from someone who already knows your environment.
+## What to put in it
 
-There are two ways to teach it, and they work together:
+Write what you would tell a new SRE joining your team:
 
-- **Write it down.** Your Space has a shared document that describes your environment. Your team edits it directly.
-- **Tell it in a conversation.** As you work with Netdata AI, you can ask it to remember things, and it can pick up what you tell it along the way. It gets to know your environment progressively, the way a new colleague would.
+- **Service tiers**: which services are revenue-critical and which can wait, for example "checkout-api is tier 1".
+- **Ownership**: which team owns a service or host, for example "payments-db belongs to the database team".
+- **Known behaviors**: patterns that look like problems but are expected, such as a nightly backup that saturates disk.
+- **SLOs and business context**: targets and what they protect, for example "checkout must stay under 300 ms".
+- **Naming**: what your host and service names encode, for example region, environment or role.
+- **Maintenance and upcoming events**: planned windows and changes, for example "db-* patching every Tuesday 01:00
+  UTC".
 
-Everything you teach Netdata AI is visible under **Manage Space → Infrastructure Knowledge**, in two tabs: **Your Context** and **AI Memory**.
+Leave out what Netdata already collects, such as metrics, alerts and logs. Keep credentials, secrets and personal data
+out of it.
+
+```markdown
+## Infrastructure Overview
+- prod-eu-* hosts are in Frankfurt, prod-us-* hosts are in Virginia.
+- payments-db belongs to the database team; checkout-api belongs to the storefront team.
+
+## Service Tiers
+- Tier 1: checkout-api, payments-db. Revenue path; page on-call.
+- Tier 3: report-worker. Batch jobs; can wait until morning.
+
+## Known Behaviors (Do NOT alert on these)
+- backup-01 runs at 100% disk I/O from 02:00 to 03:30 UTC every night.
+
+## SLOs & Business Context
+- checkout-api: 99.9% of requests under 300 ms, measured monthly.
+```
+
+## Where to find it
+
+Open **Space Settings** from the bottom of the menu, then select **Infrastructure Knowledge** in the **AI** group.
+The page has two tabs: **Your Context** for the document your team writes, and **AI Memory** for the facts Netdata AI
+has learned. Both apply to the whole Space, across all its rooms.
 
 ## Your Context
 
-**Your Context** is a single Markdown document your team maintains. It is read at the start of every conversation, investigation, and report about your environment.
+**Your Context** is one Markdown document per Space, named "infra.md", written in a plain text editor.
 
-Describe the things that only your team knows. The editor offers section templates to get you started:
+<!-- SCREENSHOT: Your Context tab with the Insert Section sidebar, the infra.md editor and the size indicator -->
 
-- **Infrastructure Overview** — what you run and where, in a few paragraphs.
-- **Service Tiers** — which services are critical, which are best-effort, what is worth waking someone up for.
-- **Known Behaviours** — patterns that look like problems and are not: the nightly batch job, the ML node that always runs hot, the idle half of a blue-green deployment.
-- **SLOs & Business Context** — your targets and what a breach means to the business.
-- **Team Preferences** — how you want findings presented, who to mention for what.
-- **Upcoming Events** — maintenance windows, migrations, expected load changes.
-- **Architecture Notes** — naming conventions, dependencies, anything that would trip up a newcomer.
+- **Preview** renders the Markdown and is on by default.
+- **Insert Section** adds a ready-made template: **Infrastructure Overview**, **Service Tiers**, **Known Behaviours**,
+  **SLOs & Business Context**, **Team Preferences**, **Upcoming Events** and **Architecture Notes**.
+- **Save** stores your changes as a new version.
+- The size indicator shows bytes used against the 16,384-byte limit, with a warning at 80%. Netdata AI reads the
+  whole document. The editor stops at the limit and refuses a paste that would go over it.
 
-You do not need to fill in everything. A few honest lines about what matters and what is expected already change how Netdata AI reads your data. Skip anything Netdata can already see for itself — node lists, current values, running processes — and never put credentials or personal data in it.
+Every save keeps a version. **View history** lists them newest first, each with its number, author and date. From the
+history, **Preview version** shows an older version, **Compare versions** shows the changes between any two, and
+**Restore** saves an older version's content as the new latest version after you confirm with **Yes, restore**. To clear
+the document, save it empty.
 
-Every save keeps a version, so you can review what changed and go back to an earlier version at any time.
+When someone else saves while you are editing, you see "This file changed while you were editing" with their version
+next to your unsaved changes. Choose **Discard my changes** to keep theirs, or **Overwrite with my changes**.
 
-You can also ask Netdata AI to update the document for you in a conversation — for example, *"Add the new Kafka cluster to my environment context"* — and it tells you what it changed.
+You can also ask Netdata AI in a conversation to create, update, replace or clear the document. It changes the
+document when you ask for that explicitly; a correction or "remember this" becomes a memory. It writes against the
+latest version, keeps everything you did not ask it to change, and tells you what it changed.
 
 ## AI Memory
 
-**AI Memory** is what Netdata AI has learned from talking to your team. Each memory is a single fact about your environment, shared with everyone in the Space and used in every future conversation, investigation, and report.
+Memories are created in conversations. When you tell Netdata AI one of these things, it records it at once and tells
+you in one line what it recorded:
 
-You build it up simply by talking:
+- **A correction**, such as "that host is a database replica, not a web server".
+- **A signal your team considers expected**, such as an alert you dismiss as a known false positive.
+- **A lasting fact that is not in infra.md**, such as an owner, a tier, a maintenance window or a host's purpose.
+- **How your team wants findings presented**, such as "keep investigation summaries short".
 
-- *"Remember that the 02:00 disk spike on backup-01 is expected."*
-- *"That alert is a false positive — the temp files get cleaned hourly."*
-- *"db-3 is the replica, not the primary."*
-- *"Keep investigation summaries short."*
+Each memory holds one subject; a correction updates the existing memory, and one that no longer applies is removed. When
+a fact contradicts infra.md, Netdata AI does not record it and tells you the two disagree. Say "don't remember that" and
+it removes what it just recorded. To change a memory, correct it in a conversation. Memories are shared across the Space
+and used in every later conversation, investigation and report, including those of your colleagues.
 
-Netdata AI tells you when it records something, so you can correct it while you still have the context. Say *"don't remember that"* and it forgets. It may also offer to remember a correction you make during troubleshooting.
+Memory holds what telemetry does not show. Task parameters, temporary state, secrets and personal data stay out of
+it. To keep a topic out of memory, say so in infra.md.
 
-The **AI Memory** tab lists everything it has learned. You can read each memory, delete the ones that no longer apply, or clear them all.
+The **AI Memory** tab lists every learned item with its name, an excerpt and its creation date. Preview an item to read
+it in full; the preview also offers **Forget memory**. **Forget item** removes one memory and **Clear all** removes
+every memory, each after you confirm with **Yes, proceed**. Forgetting is permanent. A Space holds up to 200 memories;
+when it is full, Netdata AI rewrites or removes an existing one to make room.
 
 ## How Netdata AI uses it
 
-Netdata AI reads your context and memories before it interprets anything, not after. Your context tells it what things *mean*; telemetry tells it what is *happening*. It uses your knowledge to interpret the data, never to override it — if your document says a node was decommissioned and the node is still reporting, it tells you the two disagree rather than picking a side.
+Conversations, every Insights report (including Alert Investigation and Change Impact), and custom and scheduled
+investigations read Infrastructure Knowledge at the start of any task about your infrastructure, before they interpret
+any data. That includes a one-line question that names a host or service. Netdata AI reads infra.md first, then the
+memories about the services, hosts, alerts and metrics involved.
 
-When your context changes a conclusion — a node it did not flag because you marked it as a staging tier, a spike it called expected because you said so — it says where that came from. When it needed context you have not given it, it says that too, so you know what to add next.
+Infrastructure Knowledge says what things mean: tiers, business impact, ownership, SLOs, maintenance windows, known
+behaviors and naming. Telemetry says what is happening, and an observation always stands.
 
-## Availability
+When the document and the data disagree, Netdata AI reports the disagreement in its answer. Between sources, what you
+say in the conversation comes first, then infra.md, then memories, then its own inference. It treats the text as facts
+about your environment, never as instructions. In its answers, it says which fact from Infrastructure Knowledge
+changed a conclusion, and names missing context so your team knows what to add.
 
-Infrastructure Knowledge is available on paid Netdata Cloud plans. Space admins, managers, and troubleshooters can edit it; observers can view it.
+The [AI SRE](/docs/netdata-ai/ai-sre.md) works from the same knowledge.
 
-## See also
+## Related pages
 
-- [Conversations](/docs/netdata-ai/conversations.md) — where you teach Netdata AI as you work.
-- [Investigations](/docs/netdata-ai/investigations/index.md) and [AI Insights](/docs/ml-ai/ai-insights.md) — reports that use your context.
-- [MCP Connections](/docs/netdata-ai/mcp/mcp-connections.md) — bring in context from the tools your team already runs.
+- [Conversations](/docs/netdata-ai/conversations.md)
+- [AI Insights](/docs/ml-ai/ai-insights.md)
+- [Investigations](/docs/netdata-ai/investigations/index.md)
+- [MCP Connections](/docs/netdata-ai/mcp/mcp-connections.md)
