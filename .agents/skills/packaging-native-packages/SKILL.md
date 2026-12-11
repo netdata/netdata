@@ -18,6 +18,7 @@ its distro; a build request alone does not authorize installing packages on the 
 | Task | Read |
 |---|---|
 | Add a component or change default plugin delivery | `./SKILL.md#preserve-dependency-policy`; component registry and plugin install rules |
+| Add a script- or data-only package, or change a package's architecture | `./SKILL.md#package-architecture` |
 | Package a versioned runtime or helper | `./SKILL.md#versioned-payloads` and the component recipe |
 | Diagnose a missing account or wrong installed owner | `./SKILL.md#account-creation-and-payload-ownership`; selected scriptlets and transaction log |
 | Investigate source/updater callers or shared service integration | `.agents/skills/packaging-installers/SKILL.md`; package hook semantics stay here |
@@ -51,6 +52,18 @@ its distro; a build request alone does not authorize installing packages on the 
 - Preserve package-family conventions: the DEB suggestions list and conditional, versioned RPM suggestions have
   different forms. Validate both with the feature enabled and disabled; do not impose symmetry without evidence.
 
+## Package Architecture
+
+- Every Agent package MUST be built for its lane's architecture, including script- and data-only packages: no DEB
+  `Architecture: all` and, by the same convention, no RPM `noarch`. `packaging/cmake/Modules/Packaging.cmake` states
+  the rule at its DEB options. `all`/`noarch` fits only a package built once per distribution, such as the
+  `packaging/repoconfig/` packages.
+- Failure mode: all DEB lanes of a distribution upload into one repository directory, so an `all` package arrives from
+  each lane under one filename with different bytes (build-time archive timestamps). The signed index keeps one copy,
+  a cache can keep serving another, and APT fails with a size or hash mismatch.
+- Moving an installed package between `all` and the native architecture is a normal APT upgrade; validate such a
+  change with a real transaction from the previous package.
+
 ## Versioned Payloads
 
 - Model the three dependency edges separately. In DEM the Agent recommends the plugin, the plugin suggests the
@@ -81,6 +94,16 @@ its distro; a build request alone does not authorize installing packages on the 
 
 For repository submission, managed archives or an SRE release handoff, use
 `.agents/skills/packaging-component-releases/SKILL.md`.
+
+## Shared Data Ownership
+
+- Move a shared payload as one component, including attribution, and test the transfer from a real older package.
+  `packaging/cmake/Modules/NetdataTopologyIPIntel.cmake` owns stock installation;
+  `packaging/cmake/Modules/Packaging.cmake` owns its native dependencies. Removal of either consumer MUST leave
+  data required by the other consumer available.
+- Check emitted package headers, not just generated CPack variables. CPack RPM has no per-component license field;
+  the data-only template `packaging/cmake/pkg-files/rpm/ip-intel-data.spec.in` supplies its license while retaining
+  generated identity, conflict and file lists. A global license change would affect unrelated components.
 
 ## Transaction Inputs
 

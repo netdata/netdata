@@ -88,6 +88,9 @@ modules:
           - error: "intel_gpu_top exited: exit status 2"
             cause: "The `device` value contains characters that `ndsudo` rejects. It accepts letters, digits, spaces, and `_ - / . , : =`."
             fix: Correct the `device` value. Filters such as `pci:vendor=8086,card=0` or `drm:/dev/dri/card0` are accepted.
+          - error: "intel_gpu_top exited: exit status 5"
+            cause: "The `device` value starts with `-`, which `ndsudo` rejects."
+            fix: Correct the `device` value. Filters such as `pci:vendor=8086,card=0` or `drm:/dev/dri/card0` are accepted.
           - error: "intel_gpu_top exited: exit status 7"
             cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
             fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
