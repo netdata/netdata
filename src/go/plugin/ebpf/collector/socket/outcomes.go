@@ -18,17 +18,17 @@ func (c *Collector) collectOutcomes(ctx context.Context) error {
 	}
 	counts, err := c.outcomes.Snapshot()
 	if err != nil {
-		c.outcomeView.Store(nil)
+		c.outcomeView.clear()
 		return fmt.Errorf("read TCP outcome counters: %w", err)
 	}
 	view, detailErr := c.outcomes.Recent()
 	if err := ctx.Err(); err != nil {
-		c.outcomeView.Store(nil)
+		c.outcomeView.clear()
 		return err
 	}
 	c.outcomeMetrics.observe(counts)
 	if detailErr != nil || view == nil {
-		c.outcomeView.Store(nil)
+		c.outcomeView.clear()
 		if detailErr != nil {
 			c.Limit("socket-tcp-failures", 1, time.Minute).Warningf("collect recent TCP failures: %v", detailErr)
 		}
@@ -40,7 +40,7 @@ func (c *Collector) collectOutcomes(ctx context.Context) error {
 	if until := sample.Through.Add((time.Duration(c.UpdateEvery) + 1) * time.Second); until.Before(sample.Expires) {
 		sample.Expires = until
 	}
-	c.outcomeView.Store(&sample)
+	c.outcomeView.publish(c.chartRun, &sample)
 	return nil
 }
 

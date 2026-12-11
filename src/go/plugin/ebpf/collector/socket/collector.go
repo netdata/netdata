@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sync/atomic"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -76,16 +75,16 @@ type Collector struct {
 
 	openOutcomes   func() (tcpoutcome.Reader, error)
 	outcomes       tcpoutcome.Reader
-	outcomeView    atomic.Pointer[tcpoutcome.View]
+	outcomeView    intervalPublisher[tcpoutcome.View]
 	outcomeMetrics outcomeMetrics
 
 	openRetransmissions  func() (tcpretransmit.Reader, error)
 	retransmissions      tcpretransmit.Reader
-	retransmissionView   retransmissionPublisher
+	retransmissionView   intervalPublisher[tcpretransmit.View]
 	retransmissionWindow tcpretransmit.Window
 	retransmitMetrics    retransmissionMetrics
-	retransmissionRun    context.Context
-	failRetransmissions  context.CancelCauseFunc
+	chartRun             context.Context
+	stopCharts           context.CancelCauseFunc
 
 	store     metrix.CollectorStore
 	templates *chartengine.TemplateSet
@@ -172,12 +171,12 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		return err
 	}
 	// After readiness Cleanup owns the readers, since Collect may still be using them.
-	defer c.outcomeView.Store(nil)
+	defer c.outcomeView.clear()
 	defer c.retransmissionView.clear()
-	if c.CollectTCPRetransmissions {
-		c.retransmissionRun, c.failRetransmissions = context.WithCancelCause(ctx)
-		ctx = c.retransmissionRun
-		defer c.failRetransmissions(nil)
+	if c.CollectTCPOutcomes || c.CollectTCPRetransmissions {
+		c.chartRun, c.stopCharts = context.WithCancelCause(ctx)
+		ctx = c.chartRun
+		defer c.stopCharts(nil)
 	}
 
 	ready()
@@ -215,8 +214,8 @@ func (c *Collector) Collect(ctx context.Context) error {
 	}
 	// The runner may still be waiting for an in-flight PID read to finish.
 	// Keep collection fenced after an uncertain retransmission bank switch.
-	if c.retransmissionRun != nil {
-		if cause := context.Cause(c.retransmissionRun); errors.Is(cause, tcpretransmit.ErrUnrecoverable) {
+	if c.chartRun != nil {
+		if cause := context.Cause(c.chartRun); cause != nil {
 			return cause
 		}
 	}
@@ -228,12 +227,12 @@ func (c *Collector) Collect(ctx context.Context) error {
 		retransmissionsErr = c.collectRetransmissions(ctx)
 	}
 	if err := ctx.Err(); err != nil {
-		c.outcomeView.Store(nil)
+		c.outcomeView.clear()
 		c.retransmissionView.clear()
 		return err
 	}
 	if errors.Is(retransmissionsErr, tcpretransmit.ErrUnrecoverable) {
-		c.failRetransmissions(retransmissionsErr)
+		c.stopCharts(retransmissionsErr)
 		return retransmissionsErr
 	}
 	if !c.CollectTCPRetransmissions {
@@ -255,15 +254,15 @@ func (c *Collector) Collect(ctx context.Context) error {
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	c.outcomeView.Store(nil)
+	c.outcomeView.clear()
 	if c.outcomes != nil {
 		c.outcomes.Close()
 		c.outcomes = nil
 	}
 	c.retransmissionView.clear()
 	c.retransmissionWindow = tcpretransmit.Window{}
-	c.retransmissionRun = nil
-	c.failRetransmissions = nil
+	c.chartRun = nil
+	c.stopCharts = nil
 	if c.retransmissions != nil {
 		c.retransmissions.Close()
 		c.retransmissions = nil

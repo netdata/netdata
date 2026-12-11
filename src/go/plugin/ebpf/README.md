@@ -648,7 +648,8 @@ application request or which hop caused the retry.
 - Each row identifies the connecting task's cgroup v2 ID, socket network
   namespace cookie, address family, observed peer IP and port. Link-local
   IPv6 includes the interface index. A mapped IPv4 address counts once under
-  IPv6. Names are hints. Use IDs to distinguish repeated or unresolved names.
+  IPv6. The table shows the latest resolved workload name in the displayed
+  window. Use IDs to distinguish repeated or unresolved names.
   A shared root cgroup provides no finer breakdown. Moving the task or passing
   the descriptor does not change the origin. A proxy can hide the final peer.
 - The Function requires a signed-in user in the same Space with sensitive
@@ -668,10 +669,11 @@ application request or which hop caused the retry.
   A long pause can leave gaps in the Agent's historical rates even when
   the next table sample includes every retry. Check the actual window
   before comparing the two. See [the Debian measurements](validation-findings.md#outbound-tcp-retransmissions).
-  A failed detail read leaves healthy chart counters available. Missing or
-  stale detail returns 503. A lost interval clears the retained window and
-  the next sample reports the gap. If the reader cannot verify which map is
-  active, the job stops and requires a restart.
+  A recoverable detail read failure still allows the job to publish healthy
+  chart counters. Missing or stale detail returns 503. A lost interval clears
+  the retained window and the next sample reports the gap. If the reader
+  cannot verify which map is active, the socket job skips that chart sample,
+  stops and requires a restart.
 
 ## Per-process socket activity
 

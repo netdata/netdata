@@ -37,6 +37,31 @@ func TestWindowRetainsMinuteWithRecurringKeys(t *testing.T) {
 	assertGroupedSums(t, view)
 }
 
+func TestWindowRetainsOnlyVerifiedWorkloadNames(t *testing.T) {
+	var window Window
+	start := time.Now()
+	from := start
+	add := func(second int, workload string) Row {
+		t.Helper()
+		through := start.Add(time.Duration(second) * time.Second)
+		groups := testGroups(1, 1, 2)
+		groups[0].Workload = workload
+		view := window.Add(seal(from, through, groups, 0), 0, 1)
+		from = through
+		require.Len(t, view.Rows, 1)
+		return view.Rows[0]
+	}
+
+	assert.Equal(t, "api", add(1, "api").Workload)
+	assert.Equal(t, "api", add(2, "").Workload)
+	assert.Equal(t, "renamed", add(3, "renamed").Workload)
+	assert.Equal(t, "renamed", add(61, "").Workload)
+	row := add(63, "")
+	assert.Empty(t, row.Workload, "the last verified name has left the window")
+	assert.EqualValues(t, 4, row.WindowSegments)
+	assert.EqualValues(t, 2, row.LatestSegments)
+}
+
 func TestWindowChurnDropsOldestWholeIntervals(t *testing.T) {
 	var window Window
 	start := time.Now()

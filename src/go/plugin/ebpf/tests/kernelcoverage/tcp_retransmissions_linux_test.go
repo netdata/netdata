@@ -79,6 +79,7 @@ func TestTCPRetransmissions(t *testing.T) {
 				require.Equal(t, host, group.Address)
 				require.EqualValues(t, port, group.Port)
 				require.NotZero(t, group.CgroupID)
+				checkTCPWorkload(t, group.Workload)
 				require.NotZero(t, group.NetNS)
 				require.Zero(t, sample.Unattributed)
 
@@ -123,7 +124,13 @@ func exerciseRetry(t *testing.T, sender, receiver int) uint64 {
 	require.NoError(t, unix.SetsockoptInt(receiver, unix.SOL_SOCKET, unix.SO_DETACH_FILTER, 0))
 	require.NoError(t, unix.SetsockoptTimeval(receiver, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 5}))
 	var buf [1]byte
-	n, err = unix.Read(receiver, buf[:])
+	// A signal can interrupt a blocking read with SO_RCVTIMEO.
+	for {
+		n, err = unix.Read(receiver, buf[:])
+		if err != unix.EINTR || !time.Now().Before(deadline) {
+			break
+		}
+	}
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	require.Equal(t, byte(42), buf[0])

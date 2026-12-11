@@ -99,7 +99,7 @@ static __always_inline void identify(struct origin *origin, struct sock *sk, __u
         }
     }
     dest->family = family;
-    tcp_origin_name(dest->cgroup, origin->workload, sizeof(origin->workload));
+    tcp_origin_name(dest->cgroup, &origin->workload);
 }
 
 // Transport connect runs under the socket lock. Its successful return

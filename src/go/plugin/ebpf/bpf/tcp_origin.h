@@ -19,15 +19,18 @@ struct task_struct {
 
 // An initiating task can move or exit before transport completion. Copy a
 // verified leaf name at entry. A truncated name is not a reliable identity.
-static __always_inline void tcp_origin_name(__u64 id, char *name, __u32 size)
+static __always_inline void tcp_origin_name(__u64 id, char (*name)[64])
 {
     const struct task_struct *task = bpf_get_current_task_btf();
     const struct kernfs_node *kn = task->cgroups->dfl_cgrp->kn;
     if (!kn || kn->id != id)
         return;
-    long n = bpf_probe_read_kernel_str(name, size, kn->name);
-    if (n <= 0 || n == size)
-        name[0] = 0;
+    // The helper includes the NUL in its result. Read one extra byte to
+    // distinguish a complete 63-byte leaf from a truncated longer name.
+    char leaf[sizeof(*name) + 1] = {};
+    long n = bpf_probe_read_kernel_str(leaf, sizeof(leaf), kn->name);
+    if (n > 0 && n <= (long)sizeof(*name))
+        __builtin_memcpy(*name, leaf, sizeof(*name));
 }
 
 #endif

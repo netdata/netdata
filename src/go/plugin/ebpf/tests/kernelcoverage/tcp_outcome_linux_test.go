@@ -31,6 +31,13 @@ func ownTCPDescriptor(t *testing.T, fd int) func() {
 	return closeFD
 }
 
+func checkTCPWorkload(t *testing.T, workload string) {
+	t.Helper()
+	if want, ok := os.LookupEnv("NETDATA_EBPF_TEST_TCP_WORKLOAD"); ok {
+		require.Equal(t, want, workload)
+	}
+}
+
 func openTCPSocket(t *testing.T, family int) (int, func()) {
 	t.Helper()
 	fd := openWorkloadSocket(t, family, unix.IPPROTO_TCP)
@@ -105,6 +112,7 @@ func TestTCPOutcomes(t *testing.T) {
 		require.Len(t, view.Rows, 2)
 		for _, row := range view.Rows {
 			require.Equal(t, "refused", row.Outcome)
+			checkTCPWorkload(t, row.Workload)
 			require.EqualValues(t, 1, row.Count)
 			require.True(t, row.Address.IsLoopback())
 			require.Equal(t, row.First, row.Last)

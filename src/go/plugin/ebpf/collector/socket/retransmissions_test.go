@@ -370,13 +370,35 @@ func TestSocketRetransmissionStartupUnwind(t *testing.T) {
 func TestSocketRetransmissionUnrecoverableHandoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := New(pidpublish.New())
-		c.CollectPIDs, c.CollectTCPRetransmissions, c.UpdateEvery = true, true, 1
+		c.CollectPIDs, c.CollectTCPOutcomes, c.CollectTCPRetransmissions, c.UpdateEvery = true, true, true, 1
 		pidReads := make(chan pidRead, 1)
 		pid, output, retrans := &pidReader{samples: pidReads}, &pidTestOutput{}, &retransmissionTestReader{}
 		c.open = func() (native.Reader, error) { return pid, nil }
 		c.startPIDs = func(int) (pidOutput, error) { return output, nil }
 		c.openRetransmissions = func() (tcpretransmit.Reader, error) { return retrans, nil }
+		c.openOutcomes = func() (tcpoutcome.Reader, error) {
+			return outcomeTestReader{
+				read: func() (tcpoutcome.Counters, error) { return tcpoutcome.Counters{}, nil },
+				recent: func() (*tcpoutcome.View, error) {
+					now := time.Now()
+					return &tcpoutcome.View{
+						From: now.Add(-time.Minute), ScanStart: now, Through: now, Expires: now.Add(time.Minute),
+						Rows: []tcpoutcome.Row{{
+							Address: netip.MustParseAddr("192.0.2.1"), Port: 443, Outcome: "refused",
+							Count: 1, First: now, Last: now,
+						}},
+					}, nil
+				},
+				close: func() {},
+			}, nil
+		}
 		job := newTestJob(c, io.Discard)
+		handler := methodHandler(job).(funcapi.RawMethodHandler)
+		failures := func() *funcapi.FunctionResponse {
+			return handler.HandleRaw(t.Context(), funcapi.RawMethodRequest{
+				Method: "network-connection-failures", Permissions: "0x0013",
+			})
+		}
 		run := jobruntime.NewManagedRun(t.Context(), nil)
 		require.NoError(t, job.AutoDetectionManaged(t.Context()))
 		done := startTestJob(job, run)
@@ -393,11 +415,13 @@ func TestSocketRetransmissionUnrecoverableHandoff(t *testing.T) {
 		job.Tick(1)
 		synctest.Wait()
 		require.NotNil(t, c.retransmissionView.Load())
+		require.Len(t, failures().RawResponse["data"], 1)
 		retrans.detailErr = tcpretransmit.ErrUnrecoverable
 		job.Tick(2)
 		synctest.Wait()
 		assert.Nil(t, c.retransmissionView.Load())
 		require.True(t, job.IsRunning(), "PID read still blocks runner settlement")
+		assert.Equal(t, 503, failures().Status, "shutdown must hide failure rows before the PID reader returns")
 		retrans.detailErr = nil
 		job.Tick(3)
 		synctest.Wait()

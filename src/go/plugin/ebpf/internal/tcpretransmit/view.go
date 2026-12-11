@@ -88,6 +88,7 @@ type aggregate struct {
 	workload    string
 	total, last uint64
 	lastEnd     time.Time
+	workloadEnd time.Time
 }
 
 // Window retains the recent sealed suffix for one attachment. It is owned by
@@ -148,7 +149,10 @@ func (w *Window) Add(interval Interval, untracked uint64, updateEvery int) *View
 		entry.total += group.Count
 		entry.last = group.Count
 		entry.lastEnd = interval.Through
-		entry.workload = group.Workload
+		if group.Workload != "" {
+			entry.workload = group.Workload
+			entry.workloadEnd = interval.Through
+		}
 		w.groups[group.Key] = entry
 		latestGrouped += group.Count
 	}
@@ -189,6 +193,10 @@ func (w *Window) dropOldest() {
 		if entry.lastEnd.Equal(oldest.through) {
 			delete(w.groups, group.key)
 		} else {
+			// An unresolved observation can outlive the last verified name.
+			if entry.workloadEnd.Equal(oldest.through) {
+				entry.workload = ""
+			}
 			entry.total -= group.count
 			w.groups[group.key] = entry
 		}

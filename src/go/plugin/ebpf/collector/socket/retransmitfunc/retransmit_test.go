@@ -155,6 +155,7 @@ func TestTableRetainsScopedAndMappedPeerIdentity(t *testing.T) {
 		assert.Equal(t, "range", column["filter"], key)
 		assert.Equal(t, want, column["max"], key)
 	}
+	assert.Equal(t, "descending", columns["last_affected"].(map[string]any)["sort"])
 	assert.Equal(t, "datetime_usec", columns["last_affected"].(map[string]any)["value_options"].(map[string]any)["transform"])
 	idle := window.Add(seal(through, through.Add(100*time.Millisecond), nil), 0, 10)
 	live.Store(idle)

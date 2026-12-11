@@ -2,7 +2,7 @@
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "Socket collector configuration.",
-    "description": "Enable at least one collection mode to start the socket job.",
+    "description": "All modes are off by default. To start the socket job, enable collect_pids, collect_tcp_outcomes or collect_tcp_retransmissions. Each mode can run alone or in combination.",
     "type": "object",
     "properties": {
       "update_every": {
@@ -21,7 +21,7 @@
       },
       "collect_tcp_outcomes": {
         "title": "Collect outbound TCP outcomes",
-        "description": "Publish node-wide outbound TCP connection outcomes and retain recent failure details for callers with sensitive-data access. This mode is off by default and can run independently of per-process activity.",
+        "description": "Publish node-wide outbound TCP connection outcomes and retain recent failure details for callers with sensitive-data access.",
         "type": "boolean",
         "default": false
       },

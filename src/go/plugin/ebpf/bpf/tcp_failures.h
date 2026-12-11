@@ -77,7 +77,7 @@ static __always_inline void identify(struct attempt *origin, const struct sock *
         return;
     key->family = family;
     key->port = bpf_ntohs(port);
-    tcp_origin_name(key->cgroup, origin->workload, sizeof(origin->workload));
+    tcp_origin_name(key->cgroup, &origin->workload);
 }
 
 // Race only on a new time extreme. If contention prevents recording the

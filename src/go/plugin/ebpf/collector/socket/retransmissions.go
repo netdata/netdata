@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync/atomic"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -44,37 +43,13 @@ func (c *Collector) collectRetransmissions(ctx context.Context) error {
 		c.Limit("socket-tcp-retransmission-detail", 1, time.Minute).Warningf("collect recent TCP retransmissions: %v", detailErr)
 		return nil
 	}
-	c.retransmissionView.publish(ctx, c.retransmissionWindow.Add(interval, counts.Untracked, c.UpdateEvery))
+	c.retransmissionView.publish(c.chartRun, c.retransmissionWindow.Add(interval, counts.Untracked, c.UpdateEvery))
 	return nil
 }
 
 func (c *Collector) invalidateRetransmissions() {
 	c.retransmissionView.clear()
 	c.retransmissionWindow.Reset()
-}
-
-type retransmissionPublication struct {
-	ctx  context.Context
-	view *tcpretransmit.View
-}
-
-type retransmissionPublisher struct {
-	current atomic.Pointer[retransmissionPublication]
-}
-
-func (p *retransmissionPublisher) publish(ctx context.Context, view *tcpretransmit.View) {
-	p.current.Store(&retransmissionPublication{ctx: ctx, view: view})
-}
-
-func (p *retransmissionPublisher) clear() { p.current.Store(nil) }
-
-// Load fences a publication against cancellation even when Collect races with Run's exit.
-func (p *retransmissionPublisher) Load() *tcpretransmit.View {
-	sample := p.current.Load()
-	if sample == nil || sample.ctx.Err() != nil {
-		return nil
-	}
-	return sample.view
 }
 
 type retransmissionMetrics struct {

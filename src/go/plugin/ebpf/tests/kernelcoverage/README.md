@@ -385,6 +385,13 @@ sudo env NETDATA_EBPF_TEST_TCP_RETRANSMISSIONS=1 \
     ./coverage.test -test.v -test.run '^TestTCPRetransmissions$'
 ```
 
+Both this test and `TestTCPOutcomes` can check the connecting cgroup name.
+Run the test process in a cgroup v2 leaf of 62 or 63 bytes and set
+`NETDATA_EBPF_TEST_TCP_WORKLOAD` to the exact leaf name. Repeat with a
+64-byte or longer leaf and set the variable to an empty string to verify
+that neither probe reports a truncated name. Leaving the variable unset
+skips the name check.
+
 The capacity check holds 32,768 active opens in the handshake. It needs a
 high file descriptor limit and enough guest memory for the pending sockets.
 Verify that two more attempts produce two untracked opens, including one

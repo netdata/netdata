@@ -61,6 +61,7 @@ func tableColumns() map[string]any {
 			column.Summary = funcapi.FieldSummarySum
 			column.Sort = funcapi.FieldSortDescending
 		case "last_affected":
+			column.Sort = funcapi.FieldSortDescending
 			column.Summary = funcapi.FieldSummaryMax
 			column.ValueOptions.Transform = funcapi.FieldTransformDatetimeUsec
 		}
