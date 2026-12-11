@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/netip"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpaccept"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpoutcome"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpretransmit"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
@@ -74,24 +76,19 @@ func TestSocketRetransmissionConfiguration(t *testing.T) {
 }
 
 func TestSocketModeCombinations(t *testing.T) {
-	for name, modes := range map[string]struct{ pids, outcomes, retransmissions bool }{
-		"none":                         {},
-		"pids":                         {pids: true},
-		"outcomes":                     {outcomes: true},
-		"retransmissions":              {retransmissions: true},
-		"pids and outcomes":            {pids: true, outcomes: true},
-		"pids and retransmissions":     {pids: true, retransmissions: true},
-		"outcomes and retransmissions": {outcomes: true, retransmissions: true},
-		"all":                          {pids: true, outcomes: true, retransmissions: true},
-	} {
+	for modes := range 16 {
+		pids, outcomes, retransmissions, acceptOverflows := modes&1 != 0, modes&2 != 0, modes&4 != 0, modes&8 != 0
+		name := fmt.Sprintf("pids=%t/outcomes=%t/retransmissions=%t/accept-overflows=%t",
+			pids, outcomes, retransmissions, acceptOverflows)
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				reg := collectorapi.Registry{}
 				Register(reg, pidpublish.New())
 				creator, _ := reg.Lookup("socket")
 				c := creator.CreateV2().(*Collector)
-				c.CollectPIDs, c.CollectTCPOutcomes, c.CollectTCPRetransmissions = modes.pids, modes.outcomes, modes.retransmissions
-				var attPIDs, attOutcomes, attRetransmissions, pidPublications, outcomeReads int
+				c.CollectPIDs, c.CollectTCPOutcomes = pids, outcomes
+				c.CollectTCPRetransmissions, c.CollectTCPAcceptOverflows = retransmissions, acceptOverflows
+				var attPIDs, attOutcomes, attRetransmissions, attAcceptOverflows, pidPublications, outcomeReads int
 				c.open = func() (native.Reader, error) {
 					attPIDs++
 					return &pidReader{}, nil
@@ -115,18 +112,40 @@ func TestSocketModeCombinations(t *testing.T) {
 					attRetransmissions++
 					return reader, nil
 				}
+				acceptReader := &acceptOverflowTestReader{
+					counts: tcpaccept.Counters{
+						Grouped: 11,
+					},
+				}
+				c.openAcceptOverflows = func() (tcpaccept.Reader, error) {
+					attAcceptOverflows++
+					return acceptReader, nil
+				}
 				var out bytes.Buffer
 				job := newTestJob(c, &out)
 				run := jobruntime.NewManagedRun(t.Context(), nil)
 				require.NoError(t, job.AutoDetectionManaged(t.Context()))
-				assert.Zero(t, attPIDs+attOutcomes+attRetransmissions)
+				assert.Zero(t, attPIDs+attOutcomes+attRetransmissions+attAcceptOverflows)
 				var methods []string
 				for _, method := range creator.InstanceFunctions(job) {
 					methods = append(methods, method.FunctionName)
 					assert.Equal(t, defaultUpdateEvery, method.UpdateEvery)
 				}
-				assert.Equal(t, modes.outcomes, slices.Contains(methods, "network-connection-failures"))
-				assert.Equal(t, modes.retransmissions, slices.Contains(methods, "network-tcp-retransmissions"))
+				assert.Equal(t, outcomes, slices.Contains(methods, "network-connection-failures"))
+				assert.Equal(t, retransmissions, slices.Contains(methods, "network-tcp-retransmissions"))
+				assert.Equal(t, acceptOverflows, slices.Contains(methods, acceptOverflowMethod))
+				handler := creator.MethodHandler(job).(funcapi.RawMethodHandler)
+				query := func() *funcapi.FunctionResponse {
+					return handler.HandleRaw(t.Context(), funcapi.RawMethodRequest{
+						Method:      acceptOverflowMethod,
+						Permissions: "0x0013",
+					})
+				}
+				if acceptOverflows {
+					assert.Equal(t, 503, query().Status)
+				} else {
+					assert.Equal(t, 404, query().Status)
+				}
 
 				done := startTestJob(job, run)
 				defer func() {
@@ -135,7 +154,7 @@ func TestSocketModeCombinations(t *testing.T) {
 					job.Cleanup()
 				}()
 				<-run.StartupDone()
-				if !modes.pids && !modes.outcomes && !modes.retransmissions {
+				if modes == 0 {
 					require.ErrorContains(t, run.StartupErr(), "enable at least one socket mode")
 				} else {
 					require.NoError(t, run.StartupErr())
@@ -143,29 +162,40 @@ func TestSocketModeCombinations(t *testing.T) {
 					job.Tick(c.UpdateEvery)
 				}
 				synctest.Wait()
-				if modes.pids {
+				if pids {
 					assert.Equal(t, 1, attPIDs)
 					assert.Equal(t, 1, pidPublications)
 				} else {
 					assert.Zero(t, attPIDs)
 					assert.Zero(t, pidPublications)
 				}
-				if modes.outcomes {
+				if outcomes {
 					assert.Equal(t, 1, attOutcomes)
 					assert.Equal(t, 1, outcomeReads)
 				} else {
 					assert.Zero(t, attOutcomes)
 					assert.Zero(t, outcomeReads)
 				}
-				assert.Equal(t, modes.outcomes, strings.Contains(out.String(), "ebpf.tcp_connect_attempts"))
-				assert.Equal(t, modes.retransmissions, strings.Contains(out.String(), "ebpf.tcp_retransmissions"))
-				if modes.retransmissions {
+				assert.Equal(t, outcomes, strings.Contains(out.String(), "ebpf.tcp_connect_attempts"))
+				assert.Equal(t, retransmissions, strings.Contains(out.String(), "ebpf.tcp_retransmissions"))
+				if retransmissions {
 					assert.Equal(t, 1, attRetransmissions)
 					assert.Equal(t, []string{"interval", "counters"}, reader.reads)
 				} else {
 					assert.Zero(t, attRetransmissions)
 					assert.Empty(t, reader.reads)
 					assert.Nil(t, c.retransmissionView.Load())
+				}
+				assert.Equal(t, acceptOverflows, strings.Contains(out.String(), "ebpf.tcp_accept_overflows"))
+				assert.Equal(t, acceptOverflows, strings.Contains(out.String(), "ebpf.tcp_accept_observation_errors"))
+				if acceptOverflows {
+					assert.Equal(t, 1, attAcceptOverflows)
+					assert.Equal(t, []string{"interval", "counters"}, acceptReader.reads)
+					assert.Equal(t, 200, query().RawResponse["status"])
+				} else {
+					assert.Zero(t, attAcceptOverflows)
+					assert.Empty(t, acceptReader.reads)
+					assert.Nil(t, c.acceptOverflowView.Load())
 				}
 			})
 		})

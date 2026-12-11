@@ -94,10 +94,11 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             src = Path(temp)
             ebpf_dir = Path('src/go/plugin/ebpf')
             probe_names = ('cachestat', 'dcstat', 'disk', 'dns', 'fd', 'filesystem', 'irq', 'mdflush', 'oomkill',
-                           'process', 'shm', 'socket', 'swap', 'syscalls', 'tcpoutcome', 'tcpretransmit', 'vfs')
+                           'process', 'shm', 'socket', 'swap', 'syscalls', 'tcpaccept', 'tcpoutcome', 'tcpretransmit', 'vfs')
             probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c' for name in probe_names]
             probe_inputs = [*probes, ebpf_dir / 'bpf/probe.h', ebpf_dir / 'internal/dcstat/counters.h',
                             ebpf_dir / 'internal/socket/counters.h', ebpf_dir / 'internal/tcpoutcome/counters.h',
+                            ebpf_dir / 'internal/tcpaccept/layout.h', ebpf_dir / 'internal/tcpaccept/pair.h',
                             ebpf_dir / 'internal/tcpoutcome/details.h', ebpf_dir / 'bpf/tcp_failures.h',
                             ebpf_dir / 'bpf/tcp_origin.h', ebpf_dir / 'internal/tcpretransmit/layout.h',
                             ebpf_dir / 'internal/syscalls/counters.h', ebpf_dir / 'internal/irq/layout.h',
@@ -113,6 +114,7 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             shared_headers = [
                 ebpf_dir / 'internal/bpf_object.h',
                 ebpf_dir / 'internal/percpu_array.h',
+                ebpf_dir / 'internal/tcp_banks.h',
                 ebpf_dir / 'internal/latency/buckets.h',
                 ebpf_dir / 'internal/pidmap/layout.h',
                 ebpf_dir / 'internal/pidmap/maps.h',
