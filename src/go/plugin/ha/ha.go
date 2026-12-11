@@ -43,6 +43,10 @@ type Components struct {
 	Collectors collectorapi.Registry
 	Functions  []funcapi.ProcessFunctionProvider
 	Services   []composition.ProcessService
+
+	// DynCfgSection places the groups in their own Dynamic Configuration
+	// section, /collectors/ha/HighAvailability: they are not collectors.
+	DynCfgSection string
 }
 
 // New builds the plugin's components over one status registry shared by every
@@ -68,7 +72,8 @@ func New(deps Dependencies) Components {
 		Ownership: ownership,
 	}))
 	return Components{
-		Collectors: collectors,
+		Collectors:    collectors,
+		DynCfgSection: "HighAvailability",
 		Functions: []funcapi.ProcessFunctionProvider{
 			{
 				ID:         "ha",

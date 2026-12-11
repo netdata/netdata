@@ -446,6 +446,11 @@ A **job identity** is a module plus a job name. Its controller admits one config
 installed runtime may collect for it. Stock/user files, discovery and DynCfg commands supply configurations; the
 controller owns activation and recovery.
 
+The controller announces collector templates and jobs to the Agent as `<plugin>:collector:<module>[:<job>]` under the
+DynCfg path `/collectors/<plugin>/Jobs`, which the Dynamic Configuration UI shows as Collectors. A plugin whose jobs
+are not collectors names another last part with `composition.Config.DynCfgSection` (`ha.plugin`: `HighAvailability`);
+the IDs stay the same (`joboutput/dyncfg_jobs.go`).
+
 ### The config validation boundary
 
 External configuration is untrusted batch input. Production producers validate successfully decoded entries against

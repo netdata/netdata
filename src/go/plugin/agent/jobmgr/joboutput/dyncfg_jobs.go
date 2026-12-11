@@ -3,6 +3,7 @@
 package joboutput
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,8 +19,12 @@ import (
 const (
 	DynCfgFunctionName = "config"
 
+	// DefaultDynCfgJobsSection is the last part of the DynCfg path of the
+	// collector templates and jobs unless the plugin names another.
+	DefaultDynCfgJobsSection = "Jobs"
+
 	dynCfgCollectorPrefixFormat = "%s:collector:"
-	dynCfgCollectorPathFormat   = "/collectors/%s/Jobs"
+	dynCfgCollectorPathFormat   = "/collectors/%s/%s"
 )
 
 type DynCfgJobRequest struct {
@@ -32,6 +37,7 @@ type DynCfgJobRequest struct {
 
 type DynCfgJobControllerConfig struct {
 	PluginName    string                    // owning plugin name
+	Section       string                    // last DynCfg path part; empty means DefaultDynCfgJobsSection
 	Generation    uint64                    // owning run generation
 	Modules       collectorapi.Registry     // collector module registry
 	Defaults      confgroup.Registry        // per-module config defaults
@@ -53,7 +59,7 @@ type DynCfgJobController struct {
 	generation       uint64                    // owning run generation
 	pluginName       string                    // owning plugin
 	prefix           string                    // "<plugin>:collector:" ID prefix
-	path             string                    // "/collectors/<plugin>/jobs" config path
+	path             string                    // "/collectors/<plugin>/<section>" config path
 	modules          collectorapi.Registry     // collector registry
 	defaults         confgroup.Registry        // per-module config defaults
 	factory          *Factory                  // job construction factory
@@ -83,7 +89,7 @@ func NewDynCfgJobController(config DynCfgJobControllerConfig) (*DynCfgJobControl
 		generation:    config.Generation,
 		pluginName:    config.PluginName,
 		prefix:        DynCfgJobPrefix(config.PluginName),
-		path:          fmt.Sprintf(dynCfgCollectorPathFormat, config.PluginName),
+		path:          fmt.Sprintf(dynCfgCollectorPathFormat, config.PluginName, cmp.Or(config.Section, DefaultDynCfgJobsSection)),
 		modules:       config.Modules,
 		defaults:      config.Defaults,
 		factory:       config.Factory,

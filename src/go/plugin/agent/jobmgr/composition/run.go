@@ -30,6 +30,7 @@ import (
 type runJobServices struct {
 	SNMPVnodeAcquirer vnodes.SNMPAcquirer
 	PluginName        string                    // owning plugin name
+	DynCfgSection     string                    // last DynCfg path part of the collector jobs (optional)
 	Defaults          confgroup.Registry        // per-module config defaults
 	Runtime           runtimecomp.Service       // runtime service dependency
 	InitialVnodes     map[string]*vnodes.Config // file-configured vnodes
@@ -303,6 +304,7 @@ func newRunGeneration(
 	dynCfgJobs, err := joboutput.NewDynCfgJobController(
 		joboutput.DynCfgJobControllerConfig{
 			PluginName:    config.Jobs.PluginName,
+			Section:       config.Jobs.DynCfgSection,
 			Generation:    config.Generation,
 			Modules:       config.Modules,
 			Defaults:      config.Jobs.Defaults,
