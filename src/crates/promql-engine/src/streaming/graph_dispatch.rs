@@ -636,6 +636,10 @@ where
             }
             TickAction::Binary { node, left, child } => {
                 let result = returned.take().expect("completed binary operand");
+                if let Err(error) = &result {
+                    let (operand, descendants) = child_run(children, child);
+                    operand.record_failure(descendants, at, error);
+                }
                 let notes = children[child]
                     .as_mut()
                     .unwrap()
@@ -690,6 +694,7 @@ where
                         state.receive(child, value, at, &mut owner.run, row)
                     }) {
                         state.blocked = true;
+                        owner.run.progress.fail(0);
                         return Err(error);
                     }
                 }

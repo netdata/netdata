@@ -60,6 +60,17 @@ where
         self.count_units(runs, time, Credit::Failure)
     }
 
+    pub(super) fn record_failure(&self, runs: &Runs<'r, 'q, Q>, time: i64, error: &ExecutionError) {
+        if let Some(units) = self.failure_units(runs, time) {
+            self.run.progress.publish_total(units);
+        } else if matches!(error, ExecutionError::Evaluation(
+            EvaluationError::Invalid(_) | EvaluationError::Runtime(_) | EvaluationError::WrappedRuntime(_)
+        )) {
+            // Fixed input is private until it has successfully produced a value for replication.
+            self.run.progress.fail(if self.fixed { 0 } else { self.logical_units(runs, time) });
+        }
+    }
+
     pub(super) fn count_units(
         &self,
         runs: &Runs<'r, 'q, Q>,

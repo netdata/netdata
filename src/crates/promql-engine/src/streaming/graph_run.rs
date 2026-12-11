@@ -1353,9 +1353,7 @@ where
                     } else if let Err(error) = result.and(notes) {
                         if let RuntimeState::Subquery(state) = &mut owner.states[current.node] {
                             state.blocked = true;
-                            if owner.run.plan.dynamic_smoothing() {
-                                owner.run.progress.fail(0);
-                            }
+                            owner.run.progress.fail(0);
                         }
                         return Err(error);
                     }
@@ -1427,6 +1425,7 @@ where
                             .expect("argument credits");
                         owner.run.progress.publish_total(units);
                     }
+                    owner.record_failure(children, owner.run.plan.last, &error);
                     Err(error)
                 }
             };
