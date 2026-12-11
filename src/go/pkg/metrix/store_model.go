@@ -162,6 +162,9 @@ type collectorSnapshotState struct {
 	// attachCollectorSnapshot). It is set before publish; afterwards only the index build
 	// reads and clears it, under index.mu.
 	scalarOrderHint []*committedSeries
+	// exactOrder holds this snapshot's own fresh default-scope scalars when
+	// commit already proved their order. The first index build takes it.
+	exactOrder []*committedSeries
 	// A strong hint here would pin all synthetic children until the next flattened read.
 	flatOrderHint weak.Pointer[snapshotSeriesIndex]
 }
