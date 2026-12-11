@@ -736,7 +736,7 @@ where
                                 )?)
                             } else {
                                 RuntimeState::ComputedAggregate(group::ComputedAggregateState::new(
-                                    node.ast, node.fixed, cleanup, account,
+                                    node.ast, node.fixed, account,
                                 ))
                             }
                         }
@@ -1682,6 +1682,15 @@ where
                     Operation::Map(MapOperator::Value(Map::Labels(_)))
                 ));
         let mut invariant_mixed = false;
+        // A computed roster can acquire colliding groups after its first tick.
+        let aggregate_aliases = match &self.states[self.root] {
+            RuntimeState::Aggregate(state) => state
+                .collisions
+                .as_ref()
+                .is_some_and(|collisions| collisions.has_collisions()),
+            RuntimeState::ComputedAggregate(_) => delayed,
+            _ => false,
+        };
         let delayed_publication = delayed
             && (matches!(
                 self.nodes[self.root].name_policy,
@@ -1690,6 +1699,7 @@ where
                 || matches!(
                     self.nodes[self.root].operation,
                     Operation::Binary
+                        | Operation::Window(_)
                         | Operation::Subquery
                         | Operation::Info
                         | Operation::Map(MapOperator::Sort(_))
@@ -1698,6 +1708,7 @@ where
             || histogram_root
             || computed_window
             || group_cleanup
+            || aggregate_aliases
             || delayed_publication)
             .then(|| Publication::new(self.run.account));
         let late = delayed
@@ -1908,7 +1919,7 @@ where
                 if let Some(units) = units {
                     self.run.progress.publish_total(units);
                 }
-            } else if self.fixed && tick_result.is_ok() {
+            } else if self.fixed && tick_result.is_ok() && !(invariant_merge && cleanup_duplicate) {
                 self.run.progress.publish_total(self.own_units(time));
             }
             tick_result?;

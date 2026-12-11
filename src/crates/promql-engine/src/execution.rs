@@ -1898,6 +1898,89 @@ mod tests {
     }
 
     #[test]
+    fn publication_failed_invariant_label_call_has_no_copy_credits() {
+        // engine.go:2622-2646 transfers child stats only after the invariant call returns.
+        // Each ordinary call reads two rows in the parent before its labels collide.
+        let engine = Engine::default();
+        let control = Control::default();
+        for page in [1, 17, 1024] {
+            let provider = FixtureProvider::new(6, page, 2);
+            for (modifier, expected) in [("", 2), (" @ 3", 0)] {
+                for expression in [
+                    format!(
+                        r#"label_replace(counter_total{modifier}, "instance", "same", "job", ".*")"#
+                    ),
+                    format!(r#"label_join(counter_total{modifier}, "instance", "", "job")"#),
+                ] {
+                    let query = engine
+                        .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                        .unwrap();
+                    let report = query.collect_reported(
+                        &provider,
+                        QueryRequest::Instant { time_ms: 3000 },
+                        &control,
+                    );
+                    assert!(is_duplicate(report.result.as_ref().unwrap_err()));
+                    assert_eq!(
+                        report
+                            .observations
+                            .statistics
+                            .samples
+                            .total_queryable_samples,
+                        expected,
+                        "{expression}"
+                    );
+                    provider.assert_closed();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn publication_delayed_window_duplicate_keeps_completed_rate_infos() {
+        // engine.go:2512-2515 checks raw matrix duplicates only in immediate mode.
+        // Delayed cleanup at 1249-1252 sees the completed body and its two infos.
+        let mut provider = FixtureProvider::new(4, 1, 2);
+        for (series, name) in provider.series.iter_mut().zip([b"a", b"b"]) {
+            series.labels = vec![(b"__name__".to_vec(), name.to_vec())];
+        }
+        let engine = Engine::default();
+        let control = Control::default();
+        for function in ["rate", "increase"] {
+            for delayed in [false, true] {
+                let expression = format!(r#"{function}({{__name__=~"a|b"}}[4s])"#);
+                let query = engine
+                    .compile(expression.as_bytes(), options(delayed), &control)
+                    .unwrap();
+                let request = QueryRequest::Range {
+                    start_ms: 3000,
+                    end_ms: 4000,
+                    step_ms: 1000,
+                };
+                let report = query.collect_reported(&provider, request, &control);
+                assert!(is_duplicate(report.result.as_ref().unwrap_err()));
+                assert_eq!(
+                    report.annotations.len(),
+                    if delayed { 2 } else { 0 },
+                    "{expression}, {delayed}"
+                );
+                for (entry, name) in report.annotations.iter().zip(["a", "b"]) {
+                    assert_eq!(
+                        entry.kind,
+                        crate::annotations::AnnotationKind::PossibleNonCounter
+                    );
+                    assert!(
+                        std::str::from_utf8(entry.raw_message)
+                            .unwrap()
+                            .contains(&format!(r#""{name}""#))
+                    );
+                }
+                provider.assert_closed();
+            }
+        }
+    }
+
+    #[test]
     fn failed_statistics_keep_primary_siblings_and_private_scopes_separate() {
         let instant = QueryRequest::Instant { time_ms: 3000 };
         let range = QueryRequest::Range {

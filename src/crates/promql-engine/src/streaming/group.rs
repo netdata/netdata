@@ -1717,7 +1717,11 @@ where
         let plan = &spec.plan;
         let account = run.account;
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-        let collisions = projected_collisions::<Q>(roster, plan, run)?;
+        let collisions = if run.compiled.options.delayed_name_removal {
+            super::graph::CollisionState::empty(account)
+        } else {
+            projected_collisions::<Q>(roster, plan, run)?
+        };
         Ok(Self {
             output: Some(super::graph::TickVector::with_capacity(
                 0,
@@ -2005,13 +2009,11 @@ where
             }
         }
         output.set_computed_time(request_time);
-        if !run.compiled.options.delayed_name_removal && spec.smooth.is_none() {
+        if !run.compiled.options.delayed_name_removal {
             self.duplicate |= self.collisions.conflicting_series(output, run.control)?;
             if self.duplicate {
                 output.samples.clear();
             }
-        } else {
-            self.collisions.check(output, run.control)?;
         }
         self.fixed_complete = repeat;
         Ok(output)
@@ -2234,7 +2236,6 @@ pub(super) struct ComputedAggregateState {
     pub(super) descriptors: AccountedVec<GroupDescriptor>,
     membership: Memberships<'static>,
     positions: ComputedGroupKeys,
-    pub(super) collisions: Option<super::graph::CollisionState>,
     pub(super) output: Option<super::graph::TickVector>,
     root: NodeId,
     fixed: bool,
@@ -2246,12 +2247,11 @@ impl ComputedAggregateState {
         self.membership.at(ordinal).group
     }
 
-    pub(super) fn new(root: NodeId, fixed: bool, cleanup: bool, account: &QueryAccounting) -> Self {
+    pub(super) fn new(root: NodeId, fixed: bool, account: &QueryAccounting) -> Self {
         Self {
             descriptors: AccountedVec::new(account, MemoryKind::Workspace),
             membership: Memberships::Owned(AccountedVec::new(account, MemoryKind::Workspace)),
             positions: ComputedGroupKeys::new(account),
-            collisions: cleanup.then(|| super::graph::CollisionState::empty_appendable(account)),
             output: None,
             root,
             fixed,
@@ -2286,23 +2286,6 @@ impl ComputedAggregateState {
                 run,
             )?;
         }
-        if let Some(collisions) = &mut self.collisions {
-            collisions.append(
-                self.descriptors.len(),
-                |ordinal| {
-                    crate::label_hash::full(&self.descriptors[ordinal].labels, run.control, run.account)
-                        .map_err(Into::into)
-                },
-                |left, right| {
-                    Ok(self.descriptors[left]
-                        .labels
-                        .same(&self.descriptors[right].labels))
-                },
-                run.control,
-                run.account,
-            )?;
-        }
-        self.fixed_complete = false;
         Ok(())
     }
 

@@ -6549,85 +6549,88 @@ fn raw_count_and_group_empty_and_disappearing_membership() {
 }
 
 #[test]
-fn raw_count_and_group_report_only_coincident_duplicate_groups() {
+fn publication_group_keys_preserve_the_name_mode_and_point_overlap() {
+    // engine.go:1645-1667 groups before builder cleanup. An empty label and a missing
+    // label can produce distinct groups with identical output labels. Only delayed
+    // cleanup merges disjoint series or rejects their overlap (4316-4328, 4345-4396).
     let control = Control::default();
     let engine = Engine::default();
     for operator in ["count", "group"] {
-        let expression = format!("{operator} by(job,instance)(counter_total)");
-        let query = engine
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
-        let mut provider = FixtureProvider::new(1, 1, 2);
-        provider.series[0]
-            .labels
-            .retain(|(name, _)| name != b"instance");
-        provider.series[1]
-            .labels
-            .iter_mut()
-            .find(|(name, _)| name == b"instance")
-            .expect("instance label")
-            .1
-            .clear();
-        let mut sink = Transaction::default();
-        let report = query.execute_reported(
-            &provider,
-            QueryRequest::Instant { time_ms: 1000 },
-            &control,
-            &mut sink,
-        );
-        assert!(matches!(
-            &report.result,
-            Err(ExecutionError::Evaluation(EvaluationError::Invalid(
-                "vector cannot contain metrics with the same labelset"
-            )))
-        ));
-        assert_eq!((sink.commits, sink.aborts), (0, 1));
-        provider.assert_closed();
-        report.assert_retained_callback_error_memory();
-    }
-
-    let query = engine
-        .compile(
-            b"count by(job,instance)(counter_total)",
-            EngineOptions {
+        for delayed in [false, true] {
+            let expression = format!("{operator} by(job,instance)(counter_total)");
+            let options = EngineOptions {
+                delayed_name_removal: delayed,
                 lookback_ms: 1000,
                 ..EngineOptions::default()
-            },
-            &control,
-        )
-        .unwrap();
-    let mut provider = FixtureProvider::new(1, 1, 2);
-    provider.series[0]
-        .labels
-        .retain(|(name, _)| name != b"instance");
-    provider.series[0].source.sample = |_| Sample {
-        time_ms: 1000,
-        start_time_ms: 0,
-        value: SampleValue::Float(1.0),
-    };
-    provider.series[1]
-        .labels
-        .iter_mut()
-        .find(|(name, _)| name == b"instance")
-        .expect("instance label")
-        .1
-        .clear();
-    provider.series[1].source.sample = |_| Sample {
-        time_ms: 4000,
-        start_time_ms: 0,
-        value: SampleValue::Float(1.0),
-    };
-    let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000));
-    let times: Vec<_> = answer
-        .series
-        .iter()
-        .flat_map(|series| series.points.iter().map(|point| point.time_ms))
-        .collect();
-    assert_eq!(times, [1000, 4000]);
-    assert_eq!(observations.statistics.samples.total_queryable_samples, 2);
-    observations.assert_memory_released();
-    provider.assert_closed();
-    drop(query);
+            };
+            let query = engine
+                .compile(expression.as_bytes(), options, &control)
+                .unwrap();
+            for disjoint in [false, true] {
+                let mut provider = FixtureProvider::new(1, 1, 2);
+                provider.series[0]
+                    .labels
+                    .retain(|(name, _)| name != b"instance");
+                provider.series[1]
+                    .labels
+                    .iter_mut()
+                    .find(|(name, _)| name == b"instance")
+                    .expect("instance label")
+                    .1
+                    .clear();
+                if disjoint {
+                    provider.series[1].source.sample = |_| Sample {
+                        time_ms: 4000,
+                        start_time_ms: 0,
+                        value: SampleValue::Float(1.0),
+                    };
+                }
+                let request = if disjoint {
+                    range(1000, 4000, 1000)
+                } else {
+                    QueryRequest::Instant { time_ms: 1000 }
+                };
+                let report = query.collect_reported(&provider, request, &control);
+                if delayed && !disjoint {
+                    assert!(matches!(
+                        report.result,
+                        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                            "vector cannot contain metrics with the same labelset"
+                        )))
+                    ));
+                } else {
+                    let result = report.result.unwrap();
+                    assert_eq!(
+                        result.series.len(),
+                        if delayed { 1 } else { 2 },
+                        "{expression}, {delayed}, {disjoint}"
+                    );
+                    for series in &result.series {
+                        assert_eq!(series.labels.0.len(), 1);
+                        assert_eq!(&*series.labels.0[0].name, b"job");
+                        assert_eq!(&*series.labels.0[0].value, b"worker");
+                    }
+                    let points: Vec<_> = result.series.iter().flat_map(floats).collect();
+                    assert_eq!(
+                        points,
+                        [
+                            (1000, 1f64.to_bits()),
+                            (if disjoint { 4000 } else { 1000 }, 1f64.to_bits())
+                        ]
+                    );
+                    assert_eq!(
+                        report
+                            .observations
+                            .statistics
+                            .samples
+                            .total_queryable_samples,
+                        2
+                    );
+                }
+                provider.assert_closed();
+            }
+        }
+    }
     engine.accounting.snapshot().assert_memory_released();
 }
 

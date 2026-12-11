@@ -937,8 +937,6 @@ where
 
     fn cleanup_collisions(&mut self) -> Option<&mut CollisionState> {
         match self {
-            Self::Aggregate(state) => state.collisions.as_mut(),
-            Self::ComputedAggregate(state) => state.collisions.as_mut(),
             Self::Map(state) if state.deferred_duplicates => state.collisions(),
             Self::Stored(state) => state.cleanup_collisions(),
             _ => None,
