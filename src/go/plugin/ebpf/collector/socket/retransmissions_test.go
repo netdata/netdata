@@ -214,16 +214,18 @@ func TestSocketCombinedChartFailures(t *testing.T) {
 			})
 		}
 		assert.Equal(t, 503, query().Status)
-		poll := func(clock int) string {
+		clock := 0
+		poll := func() string {
 			t.Helper()
 			out.Reset()
 			time.Sleep(time.Second)
+			clock++
 			job.Tick(clock)
 			synctest.Wait()
 			return out.String()
 		}
 
-		first := poll(1)
+		first := poll()
 		assert.Regexp(t, `(?m)^CHART .*'segments/s' 'outbound TCP retransmissions' 'ebpf.tcp_retransmissions' 'stacked'`, first)
 		assert.Regexp(t, `(?m)^CHART .*'attempts/s' 'outbound TCP retransmissions' 'ebpf.tcp_retransmission_tracking_loss'`, first)
 		for _, dim := range []string{"grouped", "unattributed", "untracked"} {
@@ -238,35 +240,42 @@ func TestSocketCombinedChartFailures(t *testing.T) {
 		collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
 		outcomesErr = errors.New("outcomes counters unavailable")
+		// Six healthy sibling polls cross the default five-cycle chart expiry.
 		reader.counts.Grouped += 3
-		wire := poll(2)
-		assert.Contains(t, wire, "SET 'grouped' = 20")
-		assert.NotContains(t, wire, "SET 'started'")
-		assert.Contains(t, wire, "SET 'success' = 1")
-		require.Len(t, query().RawResponse["data"], 1)
+		for range 6 {
+			wire := poll()
+			assert.Contains(t, wire, "SET 'grouped' = 20")
+			assert.NotContains(t, wire, "SET 'started'")
+			assert.NotContains(t, wire, "obsolete")
+			assert.Contains(t, wire, "SET 'success' = 1")
+			require.Len(t, query().RawResponse["data"], 1)
+		}
 
 		outcomesErr = nil
 		reader.countersErr = errors.New("retransmission counters unavailable")
-		wire = poll(3)
-		assert.Contains(t, wire, "SET 'started' = 5")
-		assert.NotContains(t, wire, "SET 'grouped'")
-		assert.NotContains(t, wire, "SET 'unattributed'")
-		assert.NotContains(t, wire, "SET 'untracked'")
-		assert.Contains(t, wire, "SET 'success' = 1")
-		assert.Equal(t, 503, query().Status)
+		for range 6 {
+			wire := poll()
+			assert.Contains(t, wire, "SET 'started' = 5")
+			assert.NotContains(t, wire, "SET 'grouped'")
+			assert.NotContains(t, wire, "SET 'unattributed'")
+			assert.NotContains(t, wire, "SET 'untracked'")
+			assert.NotContains(t, wire, "obsolete")
+			assert.Contains(t, wire, "SET 'success' = 1")
+			assert.Equal(t, 503, query().Status)
+		}
 
 		reader.countersErr = nil
 		reader.groups = nil
 		reader.counts.Grouped += 3
 		reader.counts.Unattributed += 2
 		reader.unattributed = 2
-		wire = poll(4)
+		wire := poll()
 		assert.Contains(t, wire, "SET 'grouped' = 23")
 		assertRetransmissionRecovery(t, query().RawResponse, 0, 2)
 
 		reader.detailErr = errors.New("sealed generation could not be read")
 		reader.counts.Grouped += 2
-		wire = poll(5)
+		wire = poll()
 		assert.Contains(t, wire, "SET 'started' = 5")
 		assert.Contains(t, wire, "SET 'grouped' = 25")
 		assert.Contains(t, wire, "SET 'success' = 1")
@@ -275,20 +284,20 @@ func TestSocketCombinedChartFailures(t *testing.T) {
 		reader.detailErr, reader.unattributed = nil, 0
 		reader.groups = []tcpretransmit.Group{testRetransmissionGroup(1)}
 		reader.counts.Grouped++
-		wire = poll(6)
+		wire = poll()
 		assert.Contains(t, wire, "SET 'grouped' = 26")
 		assertRetransmissionRecovery(t, query().RawResponse, 1, 0)
 
 		reader.detailErr = tcpretransmit.ErrBeforeSwitch
 		reader.counts.Grouped++
-		wire = poll(7)
+		wire = poll()
 		assert.Contains(t, wire, "SET 'grouped' = 27")
 		assert.Equal(t, 503, query().Status)
 
 		reader.detailErr = nil
 		reader.groups = []tcpretransmit.Group{testRetransmissionGroup(2)}
 		reader.counts.Grouped++
-		wire = poll(8)
+		wire = poll()
 		assert.Contains(t, wire, "SET 'grouped' = 28")
 		response := query().RawResponse
 		require.NotNil(t, response)
@@ -299,7 +308,7 @@ func TestSocketCombinedChartFailures(t *testing.T) {
 
 		outcomesErr = errors.New("outcomes counters unavailable")
 		reader.countersErr = errors.New("retransmission counters unavailable")
-		wire = poll(9)
+		wire = poll()
 		assert.NotContains(t, wire, "SET 'started'")
 		assert.NotContains(t, wire, "SET 'grouped'")
 		assert.Contains(t, wire, "SET 'failed' = 1")
