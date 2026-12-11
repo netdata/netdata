@@ -2368,6 +2368,7 @@ impl<'q> Graph<'q> {
                 }
                 Operation::Map(MapOperator::HistogramCall(_)) => true,
                 Operation::Binary | Operation::Subquery => true,
+                Operation::Window(spec) if spec.computed => child_dynamic,
                 Operation::Aggregate | Operation::Map(_) => child_dynamic,
                 Operation::Selector(_)
                 | Operation::Window(_)
@@ -2486,12 +2487,22 @@ impl<'q> Graph<'q> {
             account,
             GraphInput::Storage,
         )?;
-        Self::subquery_graph(child, average, query, prepared, control, root_ast, account)
+        Self::subquery_graph(
+            child,
+            average,
+            AccountedVec::new(account, MemoryKind::Workspace),
+            query,
+            prepared,
+            control,
+            root_ast,
+            account,
+        )
     }
 
     pub(super) fn subquery_graph(
         child: Graph<'q>,
         average: subquery::Average,
+        maps: AccountedVec<(NodeId, MapOperator)>,
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
         control: &Control,
@@ -2532,7 +2543,7 @@ impl<'q> Graph<'q> {
         };
         Self::raw(
             parent,
-            AccountedVec::new(account, MemoryKind::Workspace),
+            maps,
             grid,
             query.options.delayed_name_removal,
             query,

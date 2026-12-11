@@ -2809,6 +2809,54 @@ fn dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings() {
 }
 
 #[test]
+fn parent_maps_consume_the_value_emitted_by_the_computed_range() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for (expression, histogram, expected) in [
+        (
+            "-sum_over_time(counter_total[2s:1s])",
+            false,
+            [-3., -5., -7.],
+        ),
+        (
+            "histogram_count(last_over_time(counter_total[2s:1s]))",
+            true,
+            [4., 4., 4.],
+        ),
+        (
+            "histogram_count(last_over_time(counter_total[2s:1s] @ 3))",
+            true,
+            [4., 4., 4.],
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 1);
+        if histogram {
+            provider.series[0].source.sample = zero_histogram;
+        }
+        let (answer, cost) = collect(&query, &provider, range(2000, 4000, 1000), true);
+        let points: Vec<_> = (2..=4)
+            .zip(expected)
+            .map(|(s, v): (i64, f64)| (s * 1000, v.to_bits()))
+            .collect();
+        assert_eq!(answer.series.len(), 1);
+        assert_eq!(floats(&answer.series[0]), points, "{expression}");
+        assert!(
+            answer.series[0]
+                .labels
+                .0
+                .iter()
+                .all(|label| &*label.name != b"__name__")
+        );
+        assert!(answer.annotations.is_empty());
+        drop((answer, query));
+        cost.assert_memory_released();
+    }
+}
+
+#[test]
 fn computed_ranges_consume_stored_window_values_and_empty_windows() {
     let control = Control::default();
     let engine = Engine::default();

@@ -481,13 +481,7 @@ impl Plan {
                 }
                 .ok_or_else(unsupported)?;
             let arg = arena.unparenthesized(*matrix, control, account)?;
-            if let Expr::Subquery {
-                expression,
-                range,
-                modifiers,
-                ..
-            } = &arena[arg].expression
-            {
+            if let Expr::Subquery { expression, .. } = &arena[arg].expression {
                 let count = match range_function {
                     RangeFunction::Numeric(kind) => kind.parameters(),
                     _ => 0,
@@ -517,40 +511,26 @@ impl Plan {
                     }
                     parameter_nodes[index] = Some(id);
                 }
-                let range_ns = prepared.range(arg, *range);
-                let (schedule, last) =
-                    window_schedule(grid, range_ns, 0).ok_or_else(unsupported)?;
-                let clock = subquery::Clock {
-                    parent: grid,
-                    offset_ns: prepared.subquery_offset(arg, modifiers, grid.start_ms),
-                    fixed: prepared.timestamp(arg, modifiers).is_some(),
+                let range_root = if function.name == "absent_over_time" {
+                    SeriesRoot::AbsentOverTime(arg)
+                } else {
+                    series_root
                 };
-                if clock
-                    .end(grid.start_ms)
-                    .checked_sub(schedule.width)
-                    .is_none()
-                {
-                    return Err(unsupported().into());
-                }
-                inner_grid = prepared.subquery_scope(arg, control, account)?;
-                let ring_capacity = computed_ring_capacity(schedule.width, inner_grid.interval_ms)
-                    .ok_or_else(unsupported)?;
-                outer = Some(subquery::Average {
-                    node: root,
-                    root: if function.name == "absent_over_time" {
-                        SeriesRoot::AbsentOverTime(arg)
-                    } else {
-                        SeriesRoot::Values
-                    },
-                    function: range_function,
-                    parameters: values,
+                let window = subquery::Average::prepare(
+                    query,
+                    prepared,
+                    grid,
+                    root,
+                    range_root,
+                    arg,
+                    range_function,
+                    values,
                     parameter_nodes,
-                    inner: inner_grid,
-                    clock,
-                    last,
-                    schedule,
-                    ring_capacity,
-                });
+                    control,
+                    account,
+                )?;
+                inner_grid = window.inner;
+                outer = Some(window);
                 node = arena.unparenthesized(*expression, control, account)?;
                 if let Some((_, matrix)) = crate::evaluator::matrix_argument(
                     &query.expression,
@@ -571,6 +551,7 @@ impl Plan {
                     return graph::Graph::subquery_graph(
                         child,
                         outer.expect("bound subquery"),
+                        AccountedVec::new(account, MemoryKind::Workspace),
                         query,
                         prepared,
                         control,
@@ -662,7 +643,14 @@ impl Plan {
                 )?;
                 if let Some(outer) = outer {
                     graph = graph::Graph::subquery_graph(
-                        graph, outer, query, prepared, control, root_ast, account,
+                        graph,
+                        outer,
+                        AccountedVec::new(account, MemoryKind::Workspace),
+                        query,
+                        prepared,
+                        control,
+                        root_ast,
+                        account,
                     )?;
                 }
                 return Ok(PreparedQuery::Graph(graph));
@@ -702,7 +690,14 @@ impl Plan {
                 )?;
                 if let Some(outer) = outer {
                     return Ok(PreparedQuery::Graph(graph::Graph::subquery_graph(
-                        graph, outer, query, prepared, control, root_ast, account,
+                        graph,
+                        outer,
+                        AccountedVec::new(account, MemoryKind::Workspace),
+                        query,
+                        prepared,
+                        control,
+                        root_ast,
+                        account,
                     )?));
                 }
                 return Ok(PreparedQuery::Graph(graph));
@@ -913,6 +908,43 @@ impl Plan {
         };
         if aggregate.is_some() && maps.iter().any(|map| matches!(map, Map::Labels(_))) {
             return Err(unsupported().into());
+        }
+        if let Expr::Subquery { expression, .. } = arena[argument].expression
+            && outer.is_none()
+            && aggregate.is_none()
+        {
+            let window = subquery::Average::prepare(
+                query,
+                prepared,
+                grid,
+                node,
+                series_root,
+                argument,
+                function,
+                parameters,
+                parameter_nodes,
+                control,
+                account,
+            )?;
+            let child = prepare_binary_graph(
+                query,
+                prepared,
+                expression,
+                Some(window.inner),
+                control,
+                account,
+            )?;
+            return graph::Graph::subquery_graph(
+                child,
+                window,
+                window_maps,
+                query,
+                prepared,
+                control,
+                root_ast,
+                account,
+            )
+            .map(PreparedQuery::Graph);
         }
         let Expr::Matrix {
             selector, range, ..

@@ -41,6 +41,58 @@ pub(super) struct Average {
     pub(super) last: i64,
 }
 
+impl Average {
+    pub(super) fn prepare(
+        query: &CompiledQuery,
+        prepared: &Prepared<'_>,
+        grid: Grid,
+        node: NodeId,
+        root: SeriesRoot,
+        argument: NodeId,
+        function: RangeFunction,
+        parameters: [f64; 2],
+        parameter_nodes: [Option<NodeId>; 2],
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        let Expr::Subquery {
+            range, modifiers, ..
+        } = &query.expression.arena[argument].expression
+        else {
+            unreachable!("computed window requires a subquery matrix")
+        };
+        let unsupported = || {
+            EvaluationError::Unsupported("streaming evaluator does not cover this subquery clock")
+        };
+        let (schedule, last) =
+            window_schedule(grid, prepared.range(argument, *range), 0).ok_or_else(unsupported)?;
+        let clock = Clock {
+            parent: grid,
+            offset_ns: prepared.subquery_offset(argument, modifiers, grid.start_ms),
+            fixed: prepared.timestamp(argument, modifiers).is_some(),
+        };
+        clock
+            .end(grid.start_ms)
+            .checked_sub(schedule.width)
+            .ok_or_else(unsupported)?;
+        let inner = prepared.subquery_scope(argument, control, account)?;
+        let ring_capacity =
+            computed_ring_capacity(schedule.width, inner.interval_ms).ok_or_else(unsupported)?;
+        Ok(Self {
+            node,
+            root,
+            function,
+            parameters,
+            parameter_nodes,
+            inner,
+            clock,
+            last,
+            schedule,
+            ring_capacity,
+        })
+    }
+}
+
 pub(super) struct TypedRow {
     input: DirectValueReader,
     labels: OwnedLabels,
