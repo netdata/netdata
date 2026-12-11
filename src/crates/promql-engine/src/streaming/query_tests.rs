@@ -1500,8 +1500,31 @@ fn histogram_count_over_rate_preserves_bucket_resets_before_projection() {
     }
 }
 
+fn assert_overlapping_window_rows(
+    query: &CompiledQuery,
+    provider: &FixtureProvider,
+    request: QueryRequest,
+) {
+    let mut sink = Transaction::default();
+    let report =
+        query.execute_streaming_reported(provider, request, &Control::default(), &mut sink);
+    assert!(matches!(
+        report.result,
+        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+            "vector cannot contain metrics with the same labelset"
+        )))
+    ));
+    assert_eq!(
+        (sink.begins, sink.points, sink.commits, sink.aborts),
+        (1, 0, 0, 1)
+    );
+    assert!(report.annotations.is_empty());
+    provider.assert_closed();
+    report.observations.assert_memory_released();
+}
+
 #[test]
-fn moving_windows_check_output_labels_across_metric_names_before_reading() {
+fn moving_windows_check_productive_output_labels_across_metric_names() {
     let control = Control::default();
     let engine = Engine::default();
     for delayed in [false, true] {
@@ -1523,23 +1546,12 @@ fn moving_windows_check_output_labels_across_metric_names_before_reading() {
             if colliding {
                 provider.series[1].labels[1].1 = b"0".to_vec();
             }
-            let report =
-                query.collect_streaming_reported(&provider, range(2000, 4000, 1000), &control);
-            let opened = provider.series[0]
-                .source
-                .counters
-                .opened
-                .load(Ordering::Relaxed);
+            let request = range(2000, 4000, 1000);
             if colliding {
-                assert!(matches!(
-                    report.result,
-                    Err(ExecutionError::Evaluation(EvaluationError::Unsupported(
-                        "streaming output has overlapping label keys"
-                    )))
-                ));
-                assert_eq!(opened, 0);
+                assert_overlapping_window_rows(&query, &provider, request);
             } else {
-                let answer = report.result.unwrap();
+                let (answer, cost) = collect(&query, &provider, request, true);
+                assert!(answer.annotations.is_empty());
                 assert_eq!(answer.series.len(), 2);
                 for (ordinal, row) in answer.series.iter().enumerate() {
                     let instance = ordinal.to_string();
@@ -1562,16 +1574,22 @@ fn moving_windows_check_output_labels_across_metric_names_before_reading() {
                             .map(|(time, value)| (time, value.to_bits()))
                     );
                 }
+                let samples = cost.statistics.samples;
                 assert_eq!(
-                    report
-                        .observations
-                        .statistics
-                        .samples
-                        .total_queryable_samples,
-                    12
+                    (samples.total_queryable_samples, samples.samples_read),
+                    (12, 8)
                 );
-                assert_eq!(opened, 2);
+                drop(answer);
+                cost.assert_memory_released();
             }
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                2
+            );
             provider.assert_closed();
         }
     }
@@ -1598,10 +1616,10 @@ fn label_calls_see_the_range_result_before_delayed_name_removal() {
                 member.labels[0].1 = name.to_vec();
                 member.labels[1].1 = b"same".to_vec();
             }
-            let report =
-                query.collect_streaming_reported(&provider, range(2000, 4000, 1000), &control);
+            let request = range(2000, 4000, 1000);
             if delayed {
-                let answer = report.result.unwrap();
+                let (answer, cost) = collect(&query, &provider, request, true);
+                assert!(answer.annotations.is_empty());
                 assert_eq!(answer.series.len(), 2);
                 for (series, name) in answer.series.iter().zip([b"a_total", b"b_total"]) {
                     let labels = &series.labels.0;
@@ -1616,28 +1634,25 @@ fn label_calls_see_the_range_result_before_delayed_name_removal() {
                         [2000, 3000, 4000].map(|t| (t, 1.0_f64.to_bits()))
                     );
                 }
+                let samples = cost.statistics.samples;
+                let read = if selector.ends_with("@ 3") { 4 } else { 8 };
                 assert_eq!(
-                    report
-                        .observations
-                        .statistics
-                        .samples
-                        .total_queryable_samples,
-                    12
+                    (samples.total_queryable_samples, samples.samples_read),
+                    (12, read)
                 );
+                drop(answer);
+                cost.assert_memory_released();
             } else {
-                assert!(matches!(
-                    report.result,
-                    Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
-                ));
-                assert_eq!(
-                    provider.series[0]
-                        .source
-                        .counters
-                        .opened
-                        .load(Ordering::Relaxed),
-                    0
-                );
+                assert_overlapping_window_rows(&query, &provider, request);
             }
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                2
+            );
             provider.assert_closed();
         }
     }
@@ -2367,24 +2382,32 @@ fn labels_with_the_same_delimited_hash_keep_their_distinct_rows() {
         )
         .unwrap();
     let request = range(4000, 9000, 1000);
-    let (answer, _) = collect(&q, &p, request, true);
+    let (answer, cost) = collect(&q, &p, request, true);
     assert_eq!(answer.series.len(), 2);
-    for row in &answer.series {
-        assert_eq!(row.points.len(), 6);
+    assert!(answer.annotations.is_empty());
+    let keys: [&[(&[u8], &[u8])]; 2] = [&[(b"a", b"x\xffb\xffy")], &[(b"a", b"x"), (b"b", b"y")]];
+    for (row, key) in answer.series.iter().zip(keys) {
+        assert!(
+            row.labels
+                .0
+                .iter()
+                .map(|l| (&l.name[..], &l.value[..]))
+                .eq(key.iter().copied())
+        );
+        assert_eq!(
+            floats(row),
+            [4000, 5000, 6000, 7000, 8000, 9000].map(|t| (t, 1f64.to_bits()))
+        );
     }
-    assert_ne!(
-        answer.series[0].labels.0.len(),
-        answer.series[1].labels.0.len()
+    let samples = cost.statistics.samples;
+    assert_eq!(
+        (samples.total_queryable_samples, samples.samples_read),
+        (48, 18)
     );
+    drop(answer);
+    cost.assert_memory_released();
     p.series[1].labels = p.series[0].labels.clone();
-    let mut sink = Transaction::default();
-    let report = q.execute_streaming_reported(&p, request, &Control::default(), &mut sink);
-    assert!(matches!(
-        report.result,
-        Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
-    ));
-    assert_eq!((sink.points, sink.commits, sink.aborts), (0, 0, 1));
-    p.assert_closed();
+    assert_overlapping_window_rows(&q, &p, request);
 }
 
 fn sparse_counter(i: usize) -> Sample {
@@ -6294,28 +6317,41 @@ fn computed_range_checks_its_own_output_hash_after_grouping() {
                 (b"z".to_vec(), vec![b'a' + i as u8]),
             ];
         }
-        let mut sink = Transaction::default();
-        let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
-        if outer {
-            assert!(matches!(
-                report.result,
-                Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
-            ));
+        let (answer, cost) = collect(&query, &provider, request, true);
+        assert!(answer.annotations.is_empty());
+        assert_eq!(answer.series.len(), 2);
+        for value in crate::test_storage::FULL_LABEL_HASH_COLLISION_VALUES {
+            let series = answer
+                .series
+                .iter()
+                .find(|row| {
+                    matches!(&row.labels.0[..], [label]
+                if &*label.name == b"a" && &*label.value == value)
+                })
+                .expect("distinct group");
             assert_eq!(
-                provider.series[0]
-                    .source
-                    .counters
-                    .opened
-                    .load(Ordering::Relaxed),
-                0
+                floats(series),
+                [2000, 3000, 4000].map(|t| (t, 1f64.to_bits()))
             );
-            assert_eq!((sink.points, sink.commits), (0, 0));
-        } else {
-            report.result.unwrap();
-            assert_eq!((sink.points, sink.commits), (6, 1));
         }
-        provider.assert_closed();
-        report.observations.assert_memory_released();
+        // At 1s the child rate has only one sample. The outer windows hold 1, 2 and 2 points per group.
+        let logical = if outer { 2 * (1 + 2 + 2) } else { 2 * 3 * 2 };
+        let samples = cost.statistics.samples;
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            (logical, 8)
+        );
+        assert_eq!(cost.output_samples, 6);
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            2
+        );
+        drop(answer);
+        cost.assert_memory_released();
     }
 }
 
@@ -6460,15 +6496,31 @@ fn private_execution_declines_before_open_and_aborts_late_failures_once() {
             &control,
         )
         .unwrap();
-    let mut sparse = Transaction::default();
-    let report =
-        fold.execute_streaming_reported(&p, range(4000, 40_000, 10_000), &control, &mut sparse);
-    assert!(matches!(
-        report.result,
-        Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
-    ));
-    assert_eq!((sparse.begins, sparse.aborts), (0, 1));
-    assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 0);
+    let (answer, cost) = collect(&fold, &p, range(4000, 40_000, 10_000), true);
+    let [row] = &answer.series[..] else {
+        panic!("expected one sparse output row");
+    };
+    assert!(
+        row.labels
+            .0
+            .iter()
+            .map(|l| (&l.name[..], &l.value[..]))
+            .eq([(&b"instance"[..], &b"0"[..]), (b"job", b"worker")])
+    );
+    // The second window contains 11s and 12s, with 1s of left and 0.5s of right extrapolation.
+    assert_eq!(
+        floats(row),
+        [(4000, 1.0_f64.to_bits()), (14_000, 0.625_f64.to_bits())]
+    );
+    assert!(answer.annotations.is_empty());
+    let samples = cost.statistics.samples;
+    assert_eq!(
+        (samples.total_queryable_samples, samples.samples_read),
+        (6, 6)
+    );
+    assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 1);
+    drop(answer);
+    cost.assert_memory_released();
 
     p.series[0].source.fail_position = Some(6);
     let q = engine
@@ -6483,9 +6535,12 @@ fn private_execution_declines_before_open_and_aborts_late_failures_once() {
     assert!(
         matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(message)))) if &message[..] == b"injected page failure")
     );
-    assert!(sink.points > 0);
-    assert_eq!((sink.begins, sink.commits, sink.aborts), (1, 0, 1));
-    assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        (sink.begins, sink.points, sink.commits, sink.aborts),
+        (1, 3, 0, 1)
+    );
+    assert!(report.annotations.is_empty());
+    assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 2);
     p.assert_closed();
     report.assert_retained_callback_error_memory();
 }
