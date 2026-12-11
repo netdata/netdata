@@ -46,6 +46,39 @@ func TestExpiryAcrossUnplannedCollections(t *testing.T) {
 	}
 }
 
+func TestDimensionOrderMismatchRollsBackSeenPrefix(t *testing.T) {
+	engine, err := New(WithRuntimeStore(nil))
+	require.NoError(t, err)
+	require.NoError(t, engine.LoadYAML([]byte(journalCoreYAML), 1))
+	store := metrix.NewCollectorStore()
+	cc := mustCycleController(t, store)
+	work := store.Write().SnapshotMeter("").Vec("host", "dev", "zone").Gauge("work")
+	prepare := func(devices ...string) PlanAttempt {
+		t.Helper()
+		cc.BeginCycle()
+		for _, dev := range devices {
+			work.WithLabelValues("host", dev, "zone").Observe(1)
+		}
+		require.NoError(t, cc.CommitCycleSuccess())
+		attempt, err := engine.PreparePlan(store.Read(metrix.ReadFlatten()))
+		require.NoError(t, err)
+		return attempt
+	}
+	first := prepare("a", "b")
+	require.NoError(t, first.Commit())
+	// The first dimension matches the cached order, the second is new.
+	changed := prepare("a", "c")
+	assert.Equal(t, "c", findOnlyCreateDimension(t, changed.Plan()).Name)
+	changed.Abort()
+
+	// Two cycles have passed since the committed observation of a.
+	after := prepare("b")
+	removed := findRemoveDimensionAction(after.Plan())
+	require.NotNil(t, removed)
+	assert.Equal(t, "a", removed.Name)
+	require.NoError(t, after.Commit())
+}
+
 func TestPlannerLifecycleScenarios(t *testing.T) {
 	tests := map[string]struct {
 		run func(t *testing.T)
