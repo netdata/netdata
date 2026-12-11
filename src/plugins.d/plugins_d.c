@@ -119,8 +119,13 @@ static void pluginsd_worker_thread_handle_error(struct plugind *cd, int worker_r
         return;
     }
 
-    char failure[50];
-    snprintfz(failure, sizeof(failure), "exited with error code %d", worker_ret_code);
+    // A SIGKILL from outside the agent (often the OOM killer) arrives as an error code, so the plugin
+    // follows the error-exit policy instead of being disabled as crashed.
+    char failure[100];
+    if (worker_ret_code == SPAWN_POPEN_RC_KILLED)
+        snprintfz(failure, sizeof(failure), "was killed with SIGKILL, possibly by the OOM killer (exit code %d)", worker_ret_code);
+    else
+        snprintfz(failure, sizeof(failure), "exited with error code %d", worker_ret_code);
     pluginsd_worker_thread_handle_failure(cd, failure);
 }
 

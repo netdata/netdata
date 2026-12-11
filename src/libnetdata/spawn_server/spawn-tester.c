@@ -1117,7 +1117,7 @@ static void test_cancelled_shutdown_worker(void *arg) {
     if(test->popen)
         test->status = spawn_popen_shutdown(test->popen, test->grace_ms);
     else if(test->drain_output)
-        test->status = spawn_server_exec_shutdown(test->server, test->instance, test->grace_ms);
+        test->status = spawn_server_exec_shutdown(test->server, test->instance, test->grace_ms, NULL);
     else {
         SPAWN_TIMEDWAIT_RESULT result = spawn_server_exec_timedwait(test->server, test->instance, 5000, &test->status);
         test->normal_wait_cancelled = result == SPAWN_TIMEDWAIT_RUNNING && now_monotonic_usec() - start < USEC_PER_SEC;
@@ -1197,6 +1197,110 @@ static void test_shutdown_output(SPAWN_SERVER *server, const char *argv0) {
             nd_log(NDLS_COLLECTORS, NDLP_ERR,
                    "Shutdown output failed: case=%zu status=%d elapsed=%llu cancellation_preserved=%d",
                    i, test.status, (unsigned long long)test.elapsed, test.cancellation_preserved);
+            exit(1);
+        }
+    }
+}
+
+static int plugin_wait_for_signal(void) {
+    // the shutdown classification tests kill this child with SIGSEGV too: no core files
+    struct rlimit no_core = { 0, 0 };
+    if(setrlimit(RLIMIT_CORE, &no_core) != 0)
+        return 80;
+    if(write(STDOUT_FILENO, "R", 1) != 1)
+        return 81;
+    for(;;)
+        pause();
+}
+
+static bool shutdown_signal_child_ready(int output) {
+    struct pollfd pfd = { .fd = output, .events = POLLIN };
+    char ready;
+    return poll(&pfd, 1, 5000) == 1 && read(output, &ready, 1) == 1 && ready == 'R';
+}
+
+// Signal the child from outside and wait until it is gone and reaped, so a shutdown with no grace
+// still finds its exit report.
+static void shutdown_signal_child_and_wait(pid_t pid, int output, int signo) {
+    if(kill(pid, signo) != 0) exit(1);
+    struct pollfd pfd = { .fd = output, .events = POLLIN };
+    char byte;
+    if(poll(&pfd, 1, 5000) != 1 || read(output, &byte, 1) != 0) exit(1);
+    sleep_usec(500 * USEC_PER_MS);
+}
+
+// spawn_server_exec_shutdown() reports whether it terminated the child itself.
+static void test_shutdown_signalled(SPAWN_SERVER *server, const char *argv0) {
+    struct {
+        const char *mode;
+        int signo;          // sent from outside before the shutdown; 0 for none
+        int grace_ms;
+        bool null_flag;
+        bool signalled;
+        int term_signal;
+    } cases[] = {
+        { "plugin-wait-for-signal", SIGKILL, 2000, false, false, SIGKILL },
+        { "plugin-wait-for-signal", SIGKILL, 0, false, false, SIGKILL },
+        { "plugin-wait-for-signal", SIGKILL, 0, true, false, SIGKILL },
+        // ignores SIGTERM, so the shutdown escalates to SIGKILL itself
+        { "plugin-shutdown-drain", 0, 100, false, true, SIGKILL },
+    };
+    for(size_t i = 0; i < _countof(cases); i++) {
+        const char *args[] = { argv0, cases[i].mode, "ignore", NULL };
+        SPAWN_INSTANCE *si = spawn_server_exec(server, STDERR_FILENO, 0, args, NULL, 0, SPAWN_INSTANCE_TYPE_EXEC);
+        if(!si) exit(1);
+        int output = spawn_server_instance_read_fd(si);
+        if(!shutdown_signal_child_ready(output)) {
+            spawn_server_exec_kill(server, si, 0);
+            exit(1);
+        }
+        if(cases[i].signo)
+            shutdown_signal_child_and_wait(spawn_server_instance_pid(si), output, cases[i].signo);
+
+        bool signalled = !cases[i].signalled;
+        int status = spawn_server_exec_shutdown(server, si, cases[i].grace_ms, cases[i].null_flag ? NULL : &signalled);
+        bool ok = status != -1 && WIFSIGNALED(status) && WTERMSIG(status) == cases[i].term_signal &&
+                  (cases[i].null_flag || signalled == cases[i].signalled);
+        if(!ok) {
+            nd_log(NDLS_COLLECTORS, NDLP_ERR,
+                   "Shutdown signalled report failed: case=%zu status=%d signalled=%d", i, status, signalled);
+            exit(1);
+        }
+    }
+}
+
+// spawn_popen_shutdown() reports a SIGKILL it did not send as an error exit, and keeps -1 for crashes and
+// for its own escalation.
+static void test_popen_shutdown_kill_classification(const char *argv0) {
+    struct {
+        const char *mode;
+        int signo;          // sent from outside before the shutdown; 0 for none
+        int grace_ms;
+        int code;
+    } cases[] = {
+        { "plugin-wait-for-signal", SIGKILL, 3000, SPAWN_POPEN_RC_KILLED },
+        { "plugin-wait-for-signal", SIGKILL, 0, SPAWN_POPEN_RC_KILLED },
+        { "plugin-wait-for-signal", SIGTERM, 3000, 0 },
+        { "plugin-wait-for-signal", SIGSEGV, 3000, -1 },
+        // ignores SIGTERM, so the shutdown escalates to SIGKILL itself
+        { "plugin-shutdown-drain", 0, 100, -1 },
+    };
+    for(size_t i = 0; i < _countof(cases); i++) {
+        const char *args[] = { argv0, cases[i].mode, "ignore", NULL };
+        POPEN_INSTANCE *pi = spawn_popen_run_argv(args);
+        if(!pi) exit(1);
+        int output = spawn_popen_read_fd(pi);
+        if(!shutdown_signal_child_ready(output)) {
+            spawn_popen_kill(pi, 0);
+            exit(1);
+        }
+        if(cases[i].signo)
+            shutdown_signal_child_and_wait(spawn_popen_pid(pi), output, cases[i].signo);
+
+        int code = spawn_popen_shutdown(pi, cases[i].grace_ms);
+        if(code != cases[i].code) {
+            nd_log(NDLS_COLLECTORS, NDLP_ERR,
+                   "Popen shutdown classification failed: case=%zu code=%d expected=%d", i, code, cases[i].code);
             exit(1);
         }
     }
@@ -1352,6 +1456,8 @@ int main(int argc, const char **argv) {
         return plugin_group_descendant(false);
     if(argc > 1 && strcmp(argv[1], "plugin-group-leader-exits") == 0)
         return plugin_group_descendant(true);
+    if(argc > 1 && strcmp(argv[1], "plugin-wait-for-signal") == 0)
+        return plugin_wait_for_signal();
 #endif
     if(argc > 1 && strcmp(argv[1], "plugin-kill-to-stop") == 0)
         return plugin_kill_to_stop();
@@ -1418,6 +1524,9 @@ int main(int argc, const char **argv) {
 
     fprintf(stderr, "\n\nTESTING final protocol output during shutdown\n\n");
     test_shutdown_output(server, argv[0]);
+
+    fprintf(stderr, "\n\nTESTING shutdown reports its own termination\n\n");
+    test_shutdown_signalled(server, argv[0]);
 #endif
     spawn_server_destroy(server);
 
@@ -1459,6 +1568,9 @@ int main(int argc, const char **argv) {
 #if defined(SPAWN_SERVER_VERSION_NOFORK)
     fprintf(stderr, "\n\nTESTING owned process groups\n\n");
     test_popen_groups(argv[0]);
+
+    fprintf(stderr, "\n\nTESTING popen shutdown after an outside signal\n\n");
+    test_popen_shutdown_kill_classification(argv[0]);
 #endif
     netdata_main_spawn_server_cleanup();
 

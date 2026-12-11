@@ -35,6 +35,10 @@ SPAWN_TIMEDWAIT_RESULT spawn_popen_timedwait(POPEN_INSTANCE *pi, int timeout_ms,
 int spawn_popen_kill(POPEN_INSTANCE *pi, int timeout_ms);
 // For protocol plugins using raw descriptors: drain final stdout during nofork shutdown grace.
 // FILE wrappers retain their close behavior; the parser must already have detached.
+// Returns like spawn_popen_kill(), except that a child killed with SIGKILL before this call signalled
+// it returns SPAWN_POPEN_RC_KILLED instead of -1. A SIGKILL after this call's own termination began
+// (its escalation, or one from outside during its grace) stays -1.
+#define SPAWN_POPEN_RC_KILLED (128 + SIGKILL)
 int spawn_popen_shutdown(POPEN_INSTANCE *pi, int timeout_ms);
 
 pid_t spawn_popen_pid(POPEN_INSTANCE *pi);

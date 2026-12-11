@@ -221,9 +221,20 @@ static int spawn_popen_terminate(POPEN_INSTANCE *pi, int timeout_ms, bool drain_
     if(!pi) return -1;
 
     spawn_popen_close_files(pi);
-    int status = drain_output ? spawn_server_exec_shutdown(netdata_main_spawn_server, pi->si, timeout_ms)
+    bool signalled = false;
+    int status = drain_output ? spawn_server_exec_shutdown(netdata_main_spawn_server, pi->si, timeout_ms, &signalled)
                               : spawn_server_exec_kill(netdata_main_spawn_server, pi->si, timeout_ms);
-    int rc = spawn_popen_status_rc(status, pi->strict_status);
+
+    int rc;
+    if(drain_output && !signalled && !pi->strict_status &&
+       status != -1 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL)
+        // Killed from outside (the OOM killer, an operator, a service manager), not by this call:
+        // report it the way a shell does. A child can also exit with this code by itself; both are
+        // error exits for the caller, so the value is not proof of a signal.
+        rc = SPAWN_POPEN_RC_KILLED;
+    else
+        rc = spawn_popen_status_rc(status, pi->strict_status);
+
     freez(pi);
     return rc;
 }
