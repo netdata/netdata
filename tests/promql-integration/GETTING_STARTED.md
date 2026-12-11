@@ -30,8 +30,12 @@ The commands below use system Protobuf and `protoc`; both must also be available
 a populated cache for the locked dependencies. This is a focused API build; optional Go collectors and the dashboard
 are disabled. Linux proc collection supplies the CPU, load and context-switch examples.
 
-Use a fresh trial directory and fresh DBengine data. New counter pages require this branch's reader; avoid using an
-existing production data directory for a trial followed by a downgrade.
+Use a fresh trial directory and fresh DBengine data. Commit `099529c685a7` on this branch introduced
+counter page types 3–5. Incremental collection writes them even with the PromQL API disabled.
+An older Agent can open the store but skip counter history. If a compressed extent exceeds the older
+reader's size limits, gauges in that extent can also disappear from queries. An index rebuilt by the
+older Agent can keep those gaps after upgrading again, and retention can delete the underlying files.
+For a downgrade, restore a consistent pre-upgrade backup into a separate data directory.
 
 ## Check out the source
 
