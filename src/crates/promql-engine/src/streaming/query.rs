@@ -55,7 +55,6 @@ pub(super) enum PreparedQuery<'q> {
     Scalar(streaming_scalar::ScalarPlan<'q>),
     Matrix(matrix::MatrixPlan),
     InactiveGrid,
-    InvalidModifier(crate::evaluator::MatrixModifierError),
 }
 
 impl<'q> PreparedQuery<'q> {
@@ -119,10 +118,7 @@ impl<'q> PreparedQuery<'q> {
                 )?
             }
         };
-        match fragment {
-            Fragment::InvalidModifier(error) => Ok(Self::InvalidModifier(error)),
-            root => compile_operands(root, query, prepared, control, account).map(Self::Graph),
-        }
+        compile_operands(fragment, query, prepared, control, account).map(Self::Graph)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -147,11 +143,6 @@ impl<'q> PreparedQuery<'q> {
                     .prepared
                     .activate(scope.prepared.evaluator_header(), control, account)?;
                 Ok(())
-            }
-            Self::InvalidModifier(error) => {
-                let prepared = scope.prepared;
-                prepared.activate(prepared.evaluator_header(), control, account)?;
-                Err(error.evaluation_error(control, account).into())
             }
         };
         // Plain evaluator panics discard incomplete notes. Expansion errors carry their own.
@@ -247,6 +238,29 @@ pub(super) struct FixedRaw {
     copies: i64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MatrixCall {
+    Window,
+    RejectedModifier,
+    Generic(RangeFunction),
+}
+
+impl MatrixCall {
+    fn finish_generic(self, prepared: &Prepared<'_>, control: &Control, account: &QueryAccounting) -> Result<(), ExecutionError> {
+        match self {
+            Self::Generic(RangeFunction::Rate(RateFunction::Extrapolated(_))) => {
+                let text = crate::binary_labels::formatted(format_args!(
+                    "unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.MatrixSelector"
+                ), control, account)?;
+                Err(EvaluationError::WrappedRuntime(text).into())
+            }
+            Self::Generic(RangeFunction::Rate(RateFunction::Instant { .. })) =>
+                prepared.index_error(0, 0, control, account).map_err(Into::into),
+            _ => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Plan {
     selector: NodeId,
@@ -254,6 +268,7 @@ pub(super) struct Plan {
     root: SeriesRoot,
     fold: NodeId,
     operator: Operator,
+    matrix_call: MatrixCall,
     statistics_only: bool,
     projection: LabelProjection,
     maps: AccountedVec<Map>,
@@ -460,6 +475,7 @@ impl Plan {
             root: SeriesRoot::Values,
             fold: root,
             operator: Operator::Raw,
+            matrix_call: MatrixCall::Window,
             statistics_only: false,
             projection: LabelProjection::All,
             maps: AccountedVec::new(account, MemoryKind::Workspace),
@@ -676,6 +692,7 @@ impl Plan {
                 root: series_root,
                 fold: root,
                 operator: Operator::Raw,
+                matrix_call: MatrixCall::Window,
                 statistics_only: selector.skip_histogram_buckets,
                 projection: Operator::Raw.labels(),
                 maps: AccountedVec::new(account, MemoryKind::Workspace),
@@ -799,8 +816,12 @@ impl Plan {
                 arena.unparenthesized(*matrix, control, account)?,
             );
         };
+        let (_, prepared_argument) = crate::evaluator::matrix_argument(
+            &query.expression, prepared, node, control, account,
+        )?.expect("range function matrix argument");
+        let generic = matches!(arena[prepared_argument].expression, Expr::Paren(_));
         if let Expr::Subquery { expression, .. } = arena[argument].expression {
-            let window = subquery::ComputedRange::prepare(
+            let mut window = subquery::ComputedRange::prepare(
                 query,
                 prepared,
                 grid,
@@ -813,6 +834,7 @@ impl Plan {
                 control,
                 account,
             )?;
+            if generic { window.matrix_call = MatrixCall::Generic(function); }
             return Ok(Fragment::Subquery {
                 expression,
                 window,
@@ -834,6 +856,31 @@ impl Plan {
         let Expr::Selector(s) = &arena[selector].expression else {
             return Err(unsupported().into());
         };
+        let matrix_call = if generic {
+            MatrixCall::Generic(function)
+        } else if (s.anchored || s.smoothed) && crate::evaluator::matrix_modifier_error(
+            &query.expression, prepared, node, control, account,
+        )?.is_some() {
+            MatrixCall::RejectedModifier
+        } else {
+            MatrixCall::Window
+        };
+        if matrix_call != MatrixCall::Window {
+            let mut plan = Self::computed_clock(selector, node, map_grid, account);
+            plan.argument = argument;
+            plan.matrix_call = matrix_call;
+            plan.operator = Operator::Window(WindowOperator::Present);
+            plan.parameter_nodes = parameter_nodes;
+            plan.root = series_root;
+            plan.aggregate = aggregate;
+            plan.statistics_only = s.skip_histogram_buckets;
+            plan.last = map_grid.last_or_end();
+            return graph::Graph::raw(
+                plan, if aggregate.is_some() { graph_maps } else { window_maps },
+                map_grid, query.options.delayed_name_removal, query, prepared, control,
+                root_ast, account, graph::GraphInput::Storage,
+            ).map(Fragment::Ready);
+        }
         let range_ns = prepared.range(argument, range);
         let offset_ns = prepared.offset(selector, s.modifiers.original_offset);
         let fixed = prepared.timestamp(selector, &s.modifiers).is_some();
@@ -859,19 +906,6 @@ impl Plan {
             && moving_rate.is_none()
             && (!(instant || fixed) || (extended_rate.is_none() && !anchored_transition))
         {
-            // Literal arguments have no source effects. A reached root rejects before expansion.
-            if node == root
-                && matches!(series_root, SeriesRoot::Values)
-                && let Some(error) = crate::evaluator::matrix_modifier_error(
-                    &query.expression,
-                    prepared,
-                    node,
-                    control,
-                    account,
-                )?
-            {
-                return Ok(Fragment::InvalidModifier(error));
-            }
             return Err(unsupported().into());
         }
         let lookback_ns = if extended {
@@ -1023,6 +1057,7 @@ impl Plan {
             root: series_root,
             fold: node,
             operator,
+            matrix_call: MatrixCall::Window,
             statistics_only: s.skip_histogram_buckets,
             projection,
             maps,

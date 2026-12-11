@@ -346,6 +346,19 @@ where
         if resource.private_progress {
             progress.keep_private();
         }
+        let generic_raw = matches!(plan.matrix_call, MatrixCall::Generic(_)) && storage.is_some();
+        if plan.matrix_call == MatrixCall::RejectedModifier {
+            let error = crate::evaluator::matrix_modifier_error(
+                &compiled.expression, scope.prepared, plan.fold, control, account,
+            )?.expect("bound matrix modifier");
+            return Err(error.evaluation_error(control, account).into());
+        }
+        if generic_raw && plan.map_grid.start_ms != plan.map_grid.end_ms {
+            let text = crate::binary_labels::formatted(
+                format_args!("cannot do range evaluation of matrix selector"), control, account,
+            )?;
+            return Err(EvaluationError::Runtime(text).into());
+        }
         let expansion = Graph::expand_input(
             storage,
             selection_labels,
@@ -363,8 +376,32 @@ where
                 None
             }
         };
+        if generic_raw {
+            let arena = &compiled.expression.arena;
+            let Expr::Matrix { range, .. } = arena[plan.argument].expression else {
+                unreachable!("stored matrix argument")
+            };
+            let Expr::Selector(selector) = &arena[plan.selector].expression else {
+                unreachable!("stored matrix selector")
+            };
+            let tick = plan.map_grid.start_ms;
+            let offset = scope.prepared.adjusted_offset(plan.selector, &selector.modifiers, tick);
+            let end = tick.wrapping_sub(offset / 1_000_000);
+            let width = scope.prepared.range(plan.argument, range) / 1_000_000;
+            let interval = crate::streaming::MatrixInterval::new(end.wrapping_sub(width), end);
+            let mut row = Row::new(control, account);
+            row.begin()?;
+            for member in catalog.roster_view(plan.selector) {
+                let units = crate::streaming::discard_matrix(
+                    &member.value, scope.data_bounds, interval, plan.statistics_only, &mut row,
+                )?;
+                progress.add(units);
+            }
+            row.end();
+            plan.matrix_call.finish_generic(scope.prepared, control, account)?;
+        }
         let roster = storage
-            .filter(|_| expansion_failure.is_none())
+            .filter(|_| expansion_failure.is_none() && !generic_raw)
             .map_or(&[][..], |input| catalog.roster_view(input.selector));
         let notes = &mut resource.notes;
         progress.set_publish(!*fixed);
@@ -1350,7 +1387,7 @@ where
                             let child = match (owner.states.get(current.node), *next) {
                                 (Some(RuntimeState::Binary(state)), 0) => Some((state.left, true)),
                                 (Some(RuntimeState::Binary(state)), 1) => Some((state.right, true)),
-                                (Some(RuntimeState::Subquery(state)), 0) => {
+                                (Some(RuntimeState::Subquery(state)), 0) if !state.discarded() => {
                                     Some((state.child, state.bare_child().is_some()))
                                 }
                                 _ => None,

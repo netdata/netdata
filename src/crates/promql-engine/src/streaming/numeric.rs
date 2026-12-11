@@ -429,6 +429,7 @@ mod tests {
             root: SeriesRoot::Values,
             fold: NodeId(0),
             operator: Operator::Numeric(window),
+            matrix_call: MatrixCall::Window,
             statistics_only: false,
             projection: LabelProjection::DropReserved,
             maps: AccountedVec::new(account, MemoryKind::Workspace),

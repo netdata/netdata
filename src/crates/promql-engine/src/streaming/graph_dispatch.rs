@@ -228,6 +228,16 @@ where
                                                 plan.dynamic_smoothing(),
                                                 ctx.account,
                                             )?;
+                                            if plan.matrix_call == MatrixCall::RejectedModifier {
+                                                let (child, operands) = child_run(runs, id);
+                                                if let Some(next) = time.checked_add(child.run.plan.schedule.step_ms)
+                                                    .filter(|&t| t <= child.run.plan.last)
+                                                {
+                                                    return Ok(Some((index, id, Some(next))));
+                                                }
+                                                child.finish_operators(operands)?;
+                                                child.finish_work(operands, false)?;
+                                            }
                                         } else {
                                             opened.take().expect("opened scalar operand")?;
                                         }
@@ -689,6 +699,13 @@ where
                         received: true,
                     }));
                     return Ok(Some(visit_child(stack, id, child.root, inner)));
+                }
+                if !state.blocked && state.finish_discard() {
+                    let (child, operands) = child_run(children, id);
+                    child.finish_operators(operands)?;
+                    child.finish_work(operands, false)?;
+                    child.merge_notes(&mut owner.run)?;
+                    owner.run.progress.add(child.logical_units(operands, child.run.plan.last));
                 }
                 *returned = Some(Ok(if state.blocked {
                     Produced::Blocked

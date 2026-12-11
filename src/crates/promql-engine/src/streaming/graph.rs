@@ -2746,6 +2746,7 @@ impl<'q> Graph<'q> {
                     } else {
                         Operator::Raw
                     },
+                    matrix_call: MatrixCall::Window,
                     statistics_only: selector.skip_histogram_buckets,
                     projection: LabelProjection::All,
                     maps: AccountedVec::new(account, MemoryKind::Workspace),
@@ -3172,10 +3173,7 @@ impl<'q> Graph<'q> {
                     plan,
                     query.timestamp_selectors[selector.0],
                 )),
-                Operator::Window(_) => {
-                    Operation::Window(WindowSpec::window(plan, query, prepared, account))
-                }
-                Operator::Numeric(_) => {
+                Operator::Window(_) | Operator::Numeric(_) => {
                     let mut spec = WindowSpec::window(plan, query, prepared, account);
                     spec.operands = spec
                         .plan
@@ -3479,6 +3477,7 @@ impl<'q> Graph<'q> {
             root: average.root,
             fold: average.node,
             operator,
+            matrix_call: average.matrix_call,
             statistics_only: false,
             projection: operator.labels(),
             maps: AccountedVec::new(account, MemoryKind::Workspace),
@@ -3508,7 +3507,7 @@ impl<'q> Graph<'q> {
             GraphInput::Subquery(SubquerySpec {
                 child,
                 inner,
-                ring_capacity: Some(average.ring_capacity),
+                ring_capacity: (average.matrix_call == MatrixCall::Window).then_some(average.ring_capacity),
                 outer_width_ms: average.schedule.width,
                 clock: average.clock,
                 bare: false,
@@ -4711,7 +4710,9 @@ impl<'q> Graph<'q> {
         let reordered = chains
             .iter()
             .any(|g| g.arguments.is_some() && (g.binary.is_some() || g.subquery.is_some()));
-        pending.push((chains.len() - 1, false, false, false));
+        // A generic or rejected call can fail before its sibling is expanded.
+        let defer_input = chains.iter().any(|g| g.root_plan.matrix_call != MatrixCall::Window);
+        pending.push((chains.len() - 1, defer_input, false, false));
         while let Some((id, deferred, private, visited)) = pending.pop() {
             if visited {
                 sync_order.push(id);

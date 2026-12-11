@@ -11,7 +11,6 @@ pub(super) struct BinaryParents {
 
 pub(super) enum Fragment<'q> {
     Ready(graph::Graph<'q>),
-    InvalidModifier(crate::evaluator::MatrixModifierError),
     Binary {
         ast: NodeId,
         grid: Option<Grid>,
@@ -50,12 +49,6 @@ pub(super) fn compile_operands<'q>(
         if let Some(part) = fragment.take() {
             match &part {
                 Fragment::Ready(_) => pending.push(Visit::Assemble(part)),
-                Fragment::InvalidModifier(_) => {
-                    return Err(EvaluationError::Unsupported(
-                        "streaming evaluator does not cover this binary operand",
-                    )
-                    .into());
-                }
                 Fragment::Binary { ast, grid, .. } => {
                     let Expr::Binary { left, right, .. } = query.expression.arena[*ast].expression
                     else {
@@ -115,7 +108,6 @@ pub(super) fn compile_operands<'q>(
             Visit::Assemble(part) => {
                 let chain = match part {
                     Fragment::Ready(chain) => chain,
-                    Fragment::InvalidModifier(_) => unreachable!("checked on entry"),
                     Fragment::BareSubquery { ast, inner } => {
                         let child = results.pop().expect("subquery operand");
                         graph::Graph::bare_subquery(

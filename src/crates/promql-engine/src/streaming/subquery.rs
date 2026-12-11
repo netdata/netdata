@@ -32,6 +32,7 @@ pub(super) struct ComputedRange {
     pub(super) node: NodeId,
     pub(super) root: SeriesRoot,
     pub(super) function: RangeFunction,
+    pub(super) matrix_call: MatrixCall,
     pub(super) parameters: [f64; 2],
     pub(super) parameter_nodes: [Option<NodeId>; 2],
     pub(super) schedule: WindowSchedule,
@@ -82,6 +83,7 @@ impl ComputedRange {
             node,
             root,
             function,
+            matrix_call: MatrixCall::Window,
             parameters,
             parameter_nodes,
             inner,
@@ -147,6 +149,14 @@ enum InnerValue {
     Member(i64, crate::streaming::TickLanes),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MatrixUse {
+    Publish,
+    Window,
+    Discard,
+    Discarded,
+}
+
 pub(super) struct SubqueryState {
     pub(super) child: usize,
     inner: Grid,
@@ -155,7 +165,7 @@ pub(super) struct SubqueryState {
     ring_capacity: Option<usize>,
     outer_width_ms: i64,
     clock: Clock,
-    bare: bool,
+    matrix_use: MatrixUse,
     delayed: bool,
     rows: AccountedVec<TypedRow>,
     window_names: Option<AccountedBox<WindowNames>>,
@@ -184,7 +194,13 @@ impl SubqueryState {
             ring_capacity: spec.ring_capacity,
             outer_width_ms: spec.outer_width_ms,
             clock: spec.clock,
-            bare: spec.bare,
+            matrix_use: if spec.bare {
+                MatrixUse::Publish
+            } else if spec.ring_capacity.is_some() {
+                MatrixUse::Window
+            } else {
+                MatrixUse::Discard
+            },
             delayed: compiled.options.delayed_name_removal,
             child: spec.child,
             rows: AccountedVec::new(account, MemoryKind::Workspace),
@@ -197,12 +213,28 @@ impl SubqueryState {
         })
     }
 
+    pub(super) fn discards_matrix(&self) -> bool {
+        matches!(self.matrix_use, MatrixUse::Discard | MatrixUse::Discarded)
+    }
+
+    pub(super) fn finish_discard(&mut self) -> bool {
+        if self.matrix_use != MatrixUse::Discard {
+            return false;
+        }
+        self.matrix_use = MatrixUse::Discarded;
+        true
+    }
+
+    pub(super) fn discarded(&self) -> bool {
+        self.matrix_use == MatrixUse::Discarded
+    }
+
     pub(super) fn bare_child(&self) -> Option<usize> {
-        self.bare.then_some(self.child)
+        (self.matrix_use == MatrixUse::Publish).then_some(self.child)
     }
 
     pub(super) fn len(&self) -> usize {
-        debug_assert!(!self.bare);
+        debug_assert!(self.matrix_use != MatrixUse::Publish);
         self.rows.len()
     }
 
@@ -212,7 +244,7 @@ impl SubqueryState {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
-        debug_assert!(!self.bare);
+        debug_assert!(self.matrix_use != MatrixUse::Publish);
         self.rows[ordinal]
             .labels
             .views_checked(account, control)
@@ -220,7 +252,7 @@ impl SubqueryState {
     }
 
     pub(super) fn representative(&self, ordinal: usize) -> usize {
-        if self.bare {
+        if self.matrix_use == MatrixUse::Publish {
             ordinal
         } else {
             self.rows[ordinal].representative
@@ -435,7 +467,7 @@ impl SubqueryState {
         let edge = self.clock.end(outer_time);
         // Go finishes the producer even when a fixed window consumes only its prefix.
         // Later child errors and annotations still belong to this matrix argument.
-        let through = if !self.bare && self.clock.fixed {
+        let through = if self.discards_matrix() || self.matrix_use != MatrixUse::Publish && self.clock.fixed {
             self.inner.end_ms
         } else {
             edge.min(self.inner.end_ms)
@@ -463,8 +495,11 @@ impl SubqueryState {
         let super::graph::Produced::Vector(owner) = produced else {
             return Err(ExecutionError::Internal);
         };
+        if self.discards_matrix() {
+            return Ok(());
+        }
         let vector = child.take_output(owner);
-        let result = if self.bare {
+        let result = if self.matrix_use == MatrixUse::Publish {
             self.output = Some(super::graph::TickVector::copy_checked(
                 &vector,
                 run.control,
@@ -560,6 +595,11 @@ impl ComputedWindowState {
         row: &mut crate::streaming::Row,
     ) -> Result<(), ExecutionError> {
         let plan = &spec.plan;
+        if source.discards_matrix() {
+            plan.matrix_call.finish_generic(run.scope.prepared, run.control, run.account)?;
+            self.output.as_mut().expect("generic window output").set_computed_time(time);
+            return Ok(());
+        }
         let fixed = plan.fixed.is_some();
         if fixed && self.fixed_complete {
             self.output

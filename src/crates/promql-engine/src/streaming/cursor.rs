@@ -317,6 +317,53 @@ pub(crate) fn open_matrix<'a, S: Series>(
     )
 }
 
+/// A generic call acquires its matrix argument for effects and discards every point.
+pub(crate) fn discard_matrix<S: Series>(
+    series: &S,
+    physical: TimeBounds,
+    interval: MatrixInterval,
+    statistics: bool,
+    row: &mut Row,
+) -> Result<u64, ExecutionError> {
+    let mut decoder = statistics.then(crate::histogram_stats::StatisticsDecoder::default);
+    let mut units = 0;
+    // Priming may leave its first point available on the forward cursor.
+    let mut visited = None;
+    let mut visit = |point: SampleRef<'_>| -> Result<(), ExecutionError> {
+        if point.time_ms > interval.end_ms || visited == Some(point.time_ms) {
+            return Ok(());
+        }
+        visited = Some(point.time_ms);
+        let header = decoder.as_mut().map(|decoder| {
+            decoder.next_with(point.value, crate::histogram_work::HistogramWork::streaming(row))
+        }).transpose()?;
+        if point.time_ms > interval.lower_ms && !point.value.is_stale() {
+            let value = header.as_ref().map_or(point.value, |(value, _)| value.as_ref());
+            let projected = crate::matrix_reader::window_value(value, point.time_ms, interval.end_ms);
+            let weight = weight(projected);
+            row.samples_read(weight);
+            crate::statistics::add_units(&mut units, weight, row.account);
+        }
+        Ok(())
+    };
+    let cursor = own_cursor(series, physical, row.control, row.account)?;
+    if let Some(mut matrix) = prime_matrix_observed(
+        cursor, physical, interval, row.control, row.account, &mut visit,
+    )? {
+        let mut traversal = Row::new(row.control, row.account);
+        let through = interval.end_ms.min(physical.end_ms);
+        while matrix.stream.scanned_to().is_none_or(|t| t < through) {
+            let Some(point) = matrix.stream.next_until(through, &mut traversal)? else { break };
+            let time = point.sample.time_ms;
+            visit(point.sample)?;
+            matrix.stream.release_inclusive_row(time, &mut traversal)?;
+        }
+        row.absorb(&traversal);
+        matrix.release(row)?;
+    }
+    Ok(units)
+}
+
 /// Matrix readers observe the initial reset before their forward walk.
 pub(crate) fn open_window_cursor<'a, S: Series>(
     series: &'a S,
@@ -381,11 +428,22 @@ pub(crate) fn read_matrix<S: Series>(
 }
 
 fn prime_matrix<'a, C: VectorCursor>(
+    cursor: OwnedCursor<C>,
+    physical: TimeBounds,
+    interval: MatrixInterval,
+    control: &Control,
+    account: &'a QueryAccounting,
+) -> Result<Option<MatrixStream<CursorSource<C>>>, ExecutionError> {
+    prime_matrix_observed(cursor, physical, interval, control, account, |_| Ok(()))
+}
+
+fn prime_matrix_observed<'a, C: VectorCursor>(
     mut cursor: OwnedCursor<C>,
     physical: TimeBounds,
     interval: MatrixInterval,
     control: &Control,
     account: &'a QueryAccounting,
+    mut initial: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
 ) -> Result<Option<MatrixStream<CursorSource<C>>>, ExecutionError> {
     let MatrixInterval {
         lower_ms,
@@ -409,6 +467,9 @@ fn prime_matrix<'a, C: VectorCursor>(
                     &mut row,
                 )?;
                 let time_ms = point.sample.time_ms;
+                if time_ms >= seek_ms && time_ms <= end_ms && lower_ms != end_ms {
+                    initial(point.sample)?;
+                }
                 if time_ms >= seek_ms
                     && lower_ms < time_ms
                     && time_ms <= end_ms
