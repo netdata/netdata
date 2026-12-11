@@ -883,7 +883,7 @@ where
     ordinal: usize,
     reader: Option<RawReader<'r, 'q, Q>>,
     span: SelectorSpan,
-    through: Option<i64>,
+    logical: u64,
     seed: Option<ProjectedSeed<P::Value>>,
     projector: P,
 }
@@ -901,6 +901,8 @@ where
     offset_ms: i64,
     fixed: bool,
     fixed_complete: bool,
+    // Every projected member advances on the same lookup clock.
+    last_lookup: Option<i64>,
     collisions: super::graph::CollisionState,
     output: Option<super::graph::TickVector>,
 }
@@ -926,6 +928,7 @@ where
             offset_ms: direct.offset_ms,
             fixed: plan.fixed.is_some(),
             fixed_complete: false,
+            last_lookup: None,
             collisions: selector_collisions::<Q>(roster, run)?,
             output: Some(super::graph::TickVector::with_capacity(
                 0,
@@ -959,17 +962,78 @@ where
             catalog
                 .query()
                 .set_forward_range(schedule.start_ms, schedule.step_ms, width);
-            let reader = crate::streaming::open_cursor(series, bounds, run.control, run.account)?;
+            let reader = match crate::streaming::open_cursor(series, bounds, run.control, run.account) {
+                Ok(reader) => reader,
+                Err(error) => return Err(self.arbitrate(error.into(), self.members.len(), None, run)),
+            };
             self.members.push(ProjectedMember {
                 ordinal,
                 reader: Some(reader),
                 span,
-                through: None,
+                logical: 0,
                 seed: None,
                 projector: P::default(),
             });
         }
         Ok(())
+    }
+
+    fn lookup(
+        member: &mut ProjectedMember<'r, 'q, Q, P>,
+        schedule: crate::streaming::selector::SelectorSchedule,
+        previous: Option<i64>,
+        lookup: i64,
+        row: &mut Row,
+        run: &FoldRun<'_>,
+    ) -> Result<u64, ExecutionError> {
+        let reader = member.reader.as_mut().expect("live projected reader");
+        let seed = member.seed.take().map(|seed| (previous.expect("projected selector seed"), seed));
+        let window = crate::instant_select::InstantWindow::for_selector(
+            lookup, lookup, schedule.step_ms, schedule.lookback_ms, member.span,
+            TimeBounds { start_ms: reader.bounds().start_ms, end_ms: lookup }, false,
+        );
+        let state = crate::streaming::visit_once_row(reader, window, row, &mut member.projector, seed)?;
+        let units = state.selected().map_or(0, |point| point.units());
+        crate::statistics::add_units(&mut member.logical, units, run.account);
+        member.seed = Some(state);
+        Ok(units)
+    }
+
+    fn arbitrate(
+        &mut self,
+        error: ExecutionError,
+        failed: usize,
+        through: Option<i64>,
+        run: &mut FoldRun<'_>,
+    ) -> ExecutionError {
+        let (winner, error) = first_member_failure(error, failed, |index| {
+            let member = &mut self.members[index];
+            let mut last = through;
+            while last != Some(self.schedule.end_ms) {
+                let next = match last {
+                    None => self.schedule.start_ms,
+                    Some(last) => last.checked_add(self.schedule.step_ms)
+                        .filter(|&t| t <= self.schedule.end_ms)
+                        .ok_or(StorageError::Invalid("invalid selector drain schedule"))?,
+                };
+                let mut row = Row::new(run.control, run.account);
+                row.begin()?;
+                let units = Self::lookup(member, self.schedule, last, next, &mut row, run)?;
+                run.progress.add(units);
+                member.reader.as_mut().expect("live projected reader").sync_resources();
+                row.end();
+                last = Some(next);
+            }
+            Ok(())
+        });
+        if !group_error_bypasses_arbiter(&error) {
+            let mut total = 0;
+            for member in self.members.iter().take(winner + 1) {
+                crate::statistics::add_units(&mut total, member.logical, run.account);
+            }
+            run.progress.fail(total);
+        }
+        error
     }
 
     fn evaluate(
@@ -993,36 +1057,22 @@ where
         row.work(1);
         let mut output = self.output.take().expect("projected output");
         output.samples.clear();
-        for member in &mut *self.members {
-            let reader = member.reader.as_mut().expect("live projected reader");
-            let seed = member
-                .seed
-                .take()
-                .map(|seed| (member.through.expect("projected selector seed"), seed));
-            let window = crate::instant_select::InstantWindow::for_selector(
-                lookup,
-                lookup,
-                self.schedule.step_ms,
-                self.schedule.lookback_ms,
-                member.span,
-                TimeBounds {
-                    start_ms: reader.bounds().start_ms,
-                    end_ms: lookup,
-                },
-                false,
-            );
-            let mut state =
-                crate::streaming::visit_once_row(reader, window, row, &mut member.projector, seed)?;
-            if let Some(point) = state.selected() {
-                run.progress.add(point.units());
+        // Acquire the whole tick before transferring selected points to its consumer.
+        // Earlier seeds remain available for ordinal arbitration if a peer fails.
+        for (index, member) in self.members.iter_mut().enumerate() {
+            match Self::lookup(member, self.schedule, self.last_lookup, lookup, row, run) {
+                Ok(units) => run.progress.add(units),
+                Err(error) => return Err(self.arbitrate(error, index, Some(lookup), run)),
             }
+        }
+        self.last_lookup = Some(lookup);
+        for member in &mut *self.members {
             if let Some(sample) = P::Value::tick(
-                &mut state, member.ordinal, self.fixed || lookup == self.schedule.end_ms, run,
+                member.seed.as_mut().expect("acquired selector"), member.ordinal,
+                self.fixed || lookup == self.schedule.end_ms, run,
             )? {
                 output.samples.push(sample);
             }
-            member.seed = Some(state);
-            member.through = Some(lookup);
         }
         if self.fixed {
             for member in &mut *self.members {
@@ -2281,6 +2331,22 @@ impl ComputedAggregateState {
     }
 }
 
+/// Earlier series must finish before a recoverable failure from a later series wins.
+fn first_member_failure(
+    error: ExecutionError,
+    failed: usize,
+    mut finish: impl FnMut(usize) -> Result<(), ExecutionError>,
+) -> (usize, ExecutionError) {
+    if !group_error_bypasses_arbiter(&error) {
+        for earlier in 0..failed {
+            if let Err(earlier_error) = finish(earlier) {
+                return (earlier, earlier_error);
+            }
+        }
+    }
+    (failed, error)
+}
+
 fn group_error_bypasses_arbiter(error: &ExecutionError) -> bool {
     matches!(
         error,
@@ -2511,7 +2577,7 @@ impl Plan {
 
     fn arbitrate_group_failure<I: MemberInput, S: SeriesSource>(
         &self,
-        mut error: ExecutionError,
+        error: ExecutionError,
         ordinal: usize,
         members: &mut [Member<'_, I>],
         readers: &mut [SeriesReader<S>],
@@ -2519,12 +2585,7 @@ impl Plan {
         ordinals: Option<&[usize]>,
         run: &mut FoldRun<'_>,
     ) -> ExecutionError {
-        if group_error_bypasses_arbiter(&error) {
-            return error;
-        }
-        let mut winner = ordinal;
-        for earlier in 0..ordinal {
-            let mut failure = None;
+        let (winner, error) = first_member_failure(error, ordinal, |earlier| {
             while members[earlier].through.is_none_or(|time| time < self.last) {
                 let tick = match members[earlier].through {
                     None => Ok(self.first),
@@ -2533,13 +2594,7 @@ impl Plan {
                         .filter(|tick| *tick <= self.last)
                         .ok_or(StorageError::Invalid("invalid group drain schedule")),
                 };
-                let tick = match tick {
-                    Ok(tick) => tick,
-                    Err(error) => {
-                        failure = Some(error.into());
-                        break;
-                    }
-                };
+                let tick = tick?;
                 let mut drain_row = Row::new(run.control, run.account);
                 let result = drain_row.begin().and_then(|()| {
                     let source = ordinals.map_or(earlier, |ordinals| ordinals[earlier]);
@@ -2557,17 +2612,10 @@ impl Plan {
                 });
                 readers[earlier].sync_resources();
                 drain_row.end();
-                if let Err(earlier_error) = result {
-                    failure = Some(earlier_error);
-                    break;
-                }
+                result?;
             }
-            if let Some(earlier_error) = failure {
-                winner = earlier;
-                error = earlier_error;
-                break;
-            }
-        }
+            Ok(())
+        });
         if !group_error_bypasses_arbiter(&error) {
             let mut logical = 0;
             for member in &members[..=winner] {

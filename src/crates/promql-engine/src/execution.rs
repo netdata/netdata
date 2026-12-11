@@ -2007,6 +2007,35 @@ mod tests {
     }
 
     #[test]
+    fn earlier_projected_member_terminal_error_precedes_later_open_or_read() {
+        for page in [1, 17, 1024] {
+            for fail_open in [false, true] {
+                let engine = Engine::default();
+                let control = Control::default();
+                let mut provider = FixtureProvider::new(6, page, 2);
+                // A satisfies the exact 3s lookup; its required 4s EOF fails.
+                provider.series[0].source.count = 3;
+                provider.series[0].source.fail_terminal = true;
+                provider.series[0].source.failure_message = Some(b"A terminal");
+                provider.series[1].source.fail_open = fail_open;
+                provider.series[1].source.fail_position = Some(0);
+                provider.series[1].source.failure_message = Some(b"B first");
+                let query = engine.compile(b"counter_total", EngineOptions::default(), &control).unwrap();
+                let report = query.collect_reported(&provider, QueryRequest::Range {
+                    start_ms: 3000, end_ms: 5000, step_ms: 1000,
+                }, &control);
+                assert!(matches!(&report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(bytes))))
+                    if &**bytes == b"A terminal"));
+                assert_eq!(report.observations.statistics.samples.total_queryable_samples, 1);
+                provider.assert_closed();
+                drop((report, query));
+                engine.accounting.snapshot().assert_memory_released();
+            }
+        }
+    }
+
+    #[test]
     fn failed_statistics_preserve_info_float_admission_before_histogram_error() {
         fn histogram(index: usize) -> crate::value::Sample {
             let mut sample = crate::test_storage::counter(index);
