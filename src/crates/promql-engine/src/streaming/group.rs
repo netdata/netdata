@@ -1733,6 +1733,10 @@ where
             let bounds = WindowInput::reader_bounds(&row.value, bounds, plan.schedule.width);
             match crate::streaming::open_cursor(&row.value, bounds, run.control, account) {
                 Ok(reader) => self.readers.push(reader),
+                Err(error) if plan.dynamic_smoothing() => {
+                    run.range_error(ordinal, i64::MIN, error.into())?;
+                    break;
+                }
                 Err(error) => {
                     return Err(plan.arbitrate_group_failure(
                         error.into(),
@@ -1778,116 +1782,123 @@ where
             )?),
             _ => None,
         };
-        let repeat = plan.fixed.is_some();
+        let repeat = plan.fixed.is_some() && self.operands.is_empty();
         let last_read = repeat || time == plan.last;
         for ordinal in 0..self.members.len() {
             let source = Self::source_ordinal(ordinals, ordinal);
-            let advance = if let Some(window) = numeric {
-                let evaluation_time = plan.fixed.map_or(time, |fixed| fixed.lookup_ms);
-                let range = TimeBounds {
-                    start_ms: (evaluation_time - plan.schedule.width + 1)
-                        .max(self.readers[ordinal].bounds().start_ms),
-                    end_ms: evaluation_time.min(self.readers[ordinal].bounds().end_ms),
-                };
-                if range.start_ms <= range.end_ms {
-                    let grid = Grid {
-                        start_ms: plan.source_ticks().start_ms,
-                        end_ms: evaluation_time,
-                        interval_ms: plan.schedule.step_ms,
+            if !run.visit_range_member(source) {
+                break;
+            }
+            let advance = (|| {
+                if let Some(window) = numeric {
+                    let evaluation_time = plan.fixed.map_or(time, |fixed| fixed.lookup_ms);
+                    let range = TimeBounds {
+                        start_ms: (evaluation_time - plan.schedule.width + 1)
+                            .max(self.readers[ordinal].bounds().start_ms),
+                        end_ms: evaluation_time.min(self.readers[ordinal].bounds().end_ms),
                     };
-                    let (mut result, units) = numeric::ranked_window(
-                        plan.statistics_only,
-                        window,
-                        &mut self.readers[ordinal],
-                        grid,
-                        request_time,
-                        range,
-                        row,
-                        run.control,
-                        run.account,
-                        &mut run.work,
-                        &mut run.rank_bits,
-                    )?;
-                    let name = membership.at(source).name;
-                    run.annotations(&result, Some(window.parameters[0]), name)?;
-                    let before = run.progress.units();
-                    let produced = run.value(
-                        source,
-                        request_time,
-                        result.value.as_ref().map(OwnedValue::as_ref),
-                        units,
-                        name,
-                        self.members[ordinal].state.first_label,
-                        |_| Ok(Bytes::Borrowed(name)),
-                    );
-                    crate::statistics::add_units(
-                        &mut self.members[ordinal].logical,
-                        run.progress.units().saturating_sub(before),
-                        run.account,
-                    );
-                    if let Some(value) = produced? {
-                        let parts = match value {
-                            SelectorValue::Owned(parts) => parts,
-                            SelectorValue::Borrowed(_) if run.map_effects.is_empty() => {
-                                ValueParts {
-                                    value: result.value.take().expect("numeric window value"),
-                                    float_samples: result.float_samples.take(),
-                                }
-                            }
-                            SelectorValue::Borrowed(value) => {
-                                let value = OwnedValue::from_sample_with(
-                                    value,
-                                    run.account,
-                                    MemoryKind::Workspace,
-                                    crate::histogram_work::HistogramWork::streaming(row),
-                                )?;
-                                let float_samples =
-                                    crate::statistics::hold_float(run.account, value.as_ref());
-                                ValueParts {
-                                    value,
-                                    float_samples,
-                                }
-                            }
+                    if range.start_ms <= range.end_ms {
+                        let grid = Grid {
+                            start_ms: plan.source_ticks().start_ms,
+                            end_ms: evaluation_time,
+                            interval_ms: plan.schedule.step_ms,
                         };
-                        self.members[ordinal].state.pending.put(request_time, parts);
-                    }
-                }
-                self.members[ordinal].examined(
-                    source,
-                    plan.fixed
-                        .map_or(evaluation_time, |_| plan.last.max(evaluation_time)),
-                    false,
-                    run,
-                )?;
-                let next = evaluation_time.checked_add(plan.schedule.step_ms);
-                if let Some(scanned) = self.readers[ordinal].scanned_to() {
-                    let through =
-                        next.map_or(scanned, |next| (next - plan.schedule.width).min(scanned));
-                    if self.readers[ordinal]
-                        .keep_from()
-                        .is_some_and(|first| first <= through)
-                    {
-                        crate::streaming::Vector::release(
+                        let (mut result, units) = numeric::ranked_window(
+                            plan.statistics_only,
+                            window,
                             &mut self.readers[ordinal],
-                            through.saturating_add(1),
+                            grid,
+                            request_time,
+                            range,
                             row,
+                            run.control,
+                            run.account,
+                            &mut run.work,
+                            &mut run.numeric_scratch,
                         )?;
+                        let name = membership.at(source).name;
+                        run.annotations(&result, Some(window.parameters[0]), name)?;
+                        let before = run.progress.units();
+                        let produced = run.value(
+                            source,
+                            request_time,
+                            result.value.as_ref().map(OwnedValue::as_ref),
+                            units,
+                            name,
+                            self.members[ordinal].state.first_label,
+                            |_| Ok(Bytes::Borrowed(name)),
+                        );
+                        crate::statistics::add_units(
+                            &mut self.members[ordinal].logical,
+                            run.progress.units().saturating_sub(before),
+                            run.account,
+                        );
+                        if let Some(value) = produced? {
+                            let parts = match value {
+                                SelectorValue::Owned(parts) => parts,
+                                SelectorValue::Borrowed(_) if run.map_effects.is_empty() => {
+                                    ValueParts {
+                                        value: result.value.take().expect("numeric window value"),
+                                        float_samples: result.float_samples.take(),
+                                    }
+                                }
+                                SelectorValue::Borrowed(value) => {
+                                    let value = OwnedValue::from_sample_with(
+                                        value,
+                                        run.account,
+                                        MemoryKind::Workspace,
+                                        crate::histogram_work::HistogramWork::streaming(row),
+                                    )?;
+                                    let float_samples =
+                                        crate::statistics::hold_float(run.account, value.as_ref());
+                                    ValueParts {
+                                        value,
+                                        float_samples,
+                                    }
+                                }
+                            };
+                            self.members[ordinal].state.pending.put(request_time, parts);
+                        }
                     }
+                    self.members[ordinal].examined(
+                        source,
+                        plan.fixed
+                            .map_or(evaluation_time, |_| plan.last.max(evaluation_time)),
+                        false,
+                        run,
+                    )?;
+                    let next = evaluation_time.checked_add(plan.schedule.step_ms);
+                    if plan.fixed.is_none()
+                        && let Some(scanned) = self.readers[ordinal].scanned_to()
+                    {
+                        let through =
+                            next.map_or(scanned, |next| (next - plan.schedule.width).min(scanned));
+                        if self.readers[ordinal]
+                            .keep_from()
+                            .is_some_and(|first| first <= through)
+                        {
+                            crate::streaming::Vector::release(
+                                &mut self.readers[ordinal],
+                                through.saturating_add(1),
+                                row,
+                            )?;
+                        }
+                    }
+                    Ok(())
+                } else {
+                    plan.advance_group_member(
+                        source,
+                        &mut self.members[ordinal],
+                        membership.at(source).name,
+                        &mut self.readers[ordinal],
+                        time,
+                        request_time,
+                        false,
+                        row,
+                        run,
+                    )
                 }
-                Ok(())
-            } else {
-                plan.advance_group_member(
-                    source,
-                    &mut self.members[ordinal],
-                    membership.at(source).name,
-                    &mut self.readers[ordinal],
-                    time,
-                    request_time,
-                    false,
-                    row,
-                    run,
-                )
-            };
+            })();
             let result = advance.and_then(|()| {
                 if last_read {
                     self.readers[ordinal].close(row)?;
@@ -1896,7 +1907,8 @@ where
             });
             if let Err(error) = result {
                 if numeric.is_some() {
-                    return Err(error);
+                    run.range_error(source, request_time, error)?;
+                    break;
                 }
                 return Err(plan.arbitrate_group_failure(
                     error,
@@ -1908,6 +1920,16 @@ where
                     run,
                 ));
             }
+        }
+        if let Some(failure) = &run.range_failure {
+            let mut credits = 0;
+            for (ordinal, member) in self.members.iter().enumerate() {
+                if Self::source_ordinal(ordinals, ordinal) > failure.ordinal {
+                    break;
+                }
+                crate::statistics::add_units(&mut credits, member.logical, run.account);
+            }
+            run.progress.fail(credits);
         }
         if repeat {
             self.readers.clear();

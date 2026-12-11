@@ -156,6 +156,7 @@ where
     child: AccountedBox<GraphRun<'r, 'q, Q>>,
     inner: Grid,
     next_inner: i64,
+    pub(super) blocked: bool,
     ring_capacity: Option<usize>,
     outer_width_ms: i64,
     clock: Clock,
@@ -200,6 +201,7 @@ where
         child.set_progress_publish(spec.bare);
         Ok(Self {
             inner: spec.inner,
+            blocked: false,
             next_inner: spec.inner.start_ms,
             ring_capacity: spec.ring_capacity,
             outer_width_ms: spec.outer_width_ms,
@@ -417,8 +419,13 @@ where
                 None => (0, None),
                 Some(InnerValue::OutsideWindow) => unreachable!("membership checked at this tick"),
             };
+            // A failed consumer can leave its previous window full while the producer
+            // still owes later errors. Expire the old prefix before adding a live point.
+            if retain_from > self.inner.start_ms && retain_from <= inner_time {
+                crate::streaming::Vector::release(&mut typed.input, retain_from, row)?;
+            }
             typed.input.produce(inner_time, start, value, row)?;
-            if retain_from > self.inner.start_ms {
+            if retain_from > inner_time {
                 crate::streaming::Vector::release(&mut typed.input, retain_from, row)?;
             }
         }
@@ -445,6 +452,13 @@ where
             let notes = self.child.merge_notes(run);
             let produced = result?;
             notes?;
+            self.next_inner = inner_time
+                .checked_add(self.inner.interval_ms)
+                .ok_or(ExecutionError::Internal)?;
+            if matches!(produced, super::graph::Produced::Blocked) {
+                self.blocked = true;
+                continue;
+            }
             let super::graph::Produced::Vector(owner) = produced else {
                 return Err(ExecutionError::Internal);
             };
@@ -461,9 +475,6 @@ where
             };
             self.child.restore_output(owner, vector);
             result?;
-            self.next_inner = inner_time
-                .checked_add(self.inner.interval_ms)
-                .ok_or(ExecutionError::Internal)?;
         }
         Ok(())
     }
@@ -682,7 +693,11 @@ impl ComputedWindowState {
         let physical = clock.end(time);
         let mut output = self.output.take().expect("computed numeric output");
         output.samples.clear();
-        for (ordinal, typed) in source.rows().iter_mut().enumerate() {
+        for (ordinal, typed) in source.rows.iter_mut().enumerate() {
+            let order = source.child.matrix_ordinal(typed.representative);
+            if !run.visit_range_member(order) {
+                continue;
+            }
             let range = TimeBounds {
                 start_ms: (physical - plan.schedule.width + 1).max(typed.input.bounds().start_ms),
                 end_ms: physical.min(typed.input.bounds().end_ms),
@@ -695,7 +710,7 @@ impl ComputedWindowState {
                 end_ms: physical,
                 interval_ms: plan.schedule.step_ms,
             };
-            let (mut result, units) = numeric::ranked_window(
+            let reduced = numeric::ranked_window(
                 false,
                 window,
                 &mut typed.input,
@@ -706,8 +721,16 @@ impl ComputedWindowState {
                 run.control,
                 run.account,
                 &mut run.work,
-                &mut run.rank_bits,
-            )?;
+                &mut run.numeric_scratch,
+            );
+            let (mut result, units) = match reduced {
+                Ok(result) => result,
+                Err(error) => {
+                    run.range_error(order, time, error)?;
+                    continue;
+                }
+            };
+            run.smoothing_units(order, units);
             run.annotations(&result, Some(window.parameters[0]), typed.metric())?;
             let produced = run.value(
                 ordinal,
@@ -763,6 +786,7 @@ impl ComputedWindowState {
                 }
             }
         }
+        run.credit_smoothing_prefix();
         output.set_computed_time(time);
         self.output = Some(output);
         self.fixed_complete = plan.fixed.is_some();

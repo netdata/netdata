@@ -38,7 +38,7 @@ pub(super) struct OperandPlan(Operand);
 #[derive(Clone)]
 enum Operand {
     Program(NumericPlan),
-    Vector { node: NodeId, current: Option<f64> },
+    Child { node: NodeId, current: Option<f64> },
     Sourced(NumericPlan),
 }
 
@@ -69,7 +69,7 @@ impl Instruction {
         match self {
             Self::Literal(_)
             | Self::Negate
-            | Self::Binary(ADD | SUB | MUL | DIV | MOD | POW | ATAN2) => true,
+            | Self::Binary(ADD | SUB | MUL | DIV | MOD | POW | ATAN2 | MIN | MAX) => true,
             Self::Binary(operator) => operator.is_comparison(),
             _ => false,
         }
@@ -319,15 +319,18 @@ impl<'p> ScalarPlan<'p> {
                     arguments,
                 } => match function.name {
                     "vector" => None,
-                    "scalar"
+                    "scalar" => {
+                        let child = arena.unparenthesized(arguments[0], control, account)?;
                         if mode == Preparation::GraphOperand
-                            && has_selector(compiled, arguments[0], control, account)? =>
-                    {
-                        // The argument graph owns selection, conversion, and its effects.
-                        tasks.push(Task::Apply(Instruction::Source(node)));
-                        continue;
+                            && !matches!(&arena[child].expression, Expr::Call { function: Some(f), .. }
+                                if f.name == "vector")
+                        {
+                            // Only vector(scalar) guarantees one float without evaluating a vector.
+                            tasks.push(Task::Apply(Instruction::Source(node)));
+                            continue;
+                        }
+                        Some(Instruction::ToScalar)
                     }
-                    "scalar" => Some(Instruction::ToScalar),
                     "time" => Some(Instruction::Time),
                     "pi" => Some(Instruction::Literal(std::f64::consts::PI)),
                     "start" | "end" | "range" | "step" => Some(Instruction::Literal(
@@ -503,7 +506,7 @@ impl OperandPlan {
 
     pub(super) fn sources(&self) -> impl Iterator<Item = NodeId> + '_ {
         let (single, instructions) = match &self.0 {
-            Operand::Vector { node, .. } => (Some(*node), &[][..]),
+            Operand::Child { node, .. } => (Some(*node), &[][..]),
             Operand::Sourced(program) => (None, &program.instructions[..]),
             Operand::Program(_) => (None, &[][..]),
         };
@@ -524,7 +527,7 @@ impl OperandPlan {
     ) -> Result<(), ExecutionError> {
         match &mut self.0 {
             Operand::Program(_) => {}
-            Operand::Vector { node, current } => *current = Some(resolve(*node)?),
+            Operand::Child { node, current } => *current = Some(resolve(*node)?),
             Operand::Sourced(program) => {
                 // The range kernel consumes one scalar for every member on this tick.
                 // Keep it in the already allocated expression stack until the next bind.
@@ -567,7 +570,7 @@ impl OperandPlan {
         account: &QueryAccounting,
     ) -> Result<f64, ExecutionError> {
         match &mut self.0 {
-            Operand::Vector { current, .. } => current.ok_or(ExecutionError::Internal),
+            Operand::Child { current, .. } => current.ok_or(ExecutionError::Internal),
             Operand::Sourced(program) => program
                 .values
                 .first()
@@ -590,6 +593,19 @@ pub(super) fn graph_operand(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<Option<OperandPlan>, ExecutionError> {
+    prepare_graph_number(query, prepared, node, true, control, account)
+}
+
+/// An argument owns its fallible program so its error occurs in AST argument order.
+/// The graph node executing that program resolves only its children.
+pub(super) fn prepare_graph_number(
+    query: &CompiledQuery,
+    prepared: &Prepared<'_>,
+    node: NodeId,
+    argument: bool,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<Option<OperandPlan>, ExecutionError> {
     if query.expression.arena[node].value_type != ValueType::Scalar {
         return Ok(None);
     }
@@ -604,55 +620,35 @@ pub(super) fn graph_operand(
     else {
         return Ok(None);
     };
-    let sourced = program
-        .instructions
-        .iter()
-        .any(|op| matches!(op, Instruction::Source(_)));
-    // A sourced scalar runs after its vector input and can report a reached binary error.
-    if !program.instructions.iter().all(|op| {
-        op.operand_safe()
-            || sourced
-                && matches!(
-                    op,
-                    Instruction::Binary(TokenKind::TRIM_LOWER | TokenKind::TRIM_UPPER)
-                )
-    }) {
-        return Ok(None);
+    let mut fallible = false;
+    for instruction in &*program.instructions {
+        if matches!(
+            instruction,
+            Instruction::Binary(TokenKind::TRIM_LOWER | TokenKind::TRIM_UPPER)
+        ) {
+            fallible = true;
+        } else if !instruction.operand_safe() {
+            return Ok(None);
+        }
+    }
+    if argument && fallible {
+        return Ok(Some(OperandPlan(Operand::Child {
+            node,
+            current: None,
+        })));
     }
     let operand = match &program.instructions[..] {
-        [Instruction::Source(node)] => Operand::Vector {
+        [Instruction::Source(node)] => Operand::Child {
             node: *node,
             current: None,
         },
         ops if ops.iter().any(|op| matches!(op, Instruction::Source(_))) => {
             Operand::Sourced(program)
         }
-        _ if !prepared.flags().invariants[node.0] => Operand::Program(program),
+        _ if fallible || !prepared.flags().invariants[node.0] => Operand::Program(program),
         _ => return Ok(None),
     };
     Ok(Some(OperandPlan(operand)))
-}
-
-fn has_selector(
-    query: &CompiledQuery,
-    root: NodeId,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<bool, ExecutionError> {
-    let mut pending = AccountedVec::new(account, MemoryKind::Workspace);
-    pending.push(root);
-    while let Some(child) = pending.pop() {
-        control.check()?;
-        account.work(1);
-        let expression = &query.expression.arena[child].expression;
-        if matches!(expression, Expr::Selector(_)) {
-            return Ok(true);
-        }
-        for child in expression.children().rev() {
-            pending.push(child);
-        }
-    }
-    Ok(false)
 }
 
 /// Read a scalar argument whose value is independent of every series and evaluation tick.

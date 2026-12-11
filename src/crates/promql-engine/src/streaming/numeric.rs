@@ -13,6 +13,102 @@ pub(super) struct NumericWindow {
     pub(super) parameters: [f64; 2],
 }
 
+/// A raw range call evaluates its parameters first, then each series across the request.
+/// The root tick loop can discover a later series' error first.
+pub(super) struct RangeFailure {
+    pub(super) ordinal: usize,
+    pub(super) tick: i64,
+    pub(super) error: ExecutionError,
+}
+
+impl Plan {
+    pub(super) fn dynamic_smoothing(&self) -> bool {
+        self.parameter_nodes.iter().any(Option::is_some)
+            && match self.operator {
+                Operator::Numeric(window) => window.kind == NumericRangeFunction::Smoothing,
+                Operator::Single(window) => {
+                    window.function == RangeFunction::Numeric(NumericRangeFunction::Smoothing)
+                }
+                _ => false,
+            }
+    }
+}
+
+impl FoldRun<'_> {
+    pub(super) fn smoothing_units(&mut self, ordinal: usize, units: u64) {
+        if self.plan.dynamic_smoothing() {
+            // Smoothing needs no rank scratch. Use the same allocation for completed credits.
+            if ordinal >= self.numeric_scratch.len() {
+                self.numeric_scratch.resize(ordinal + 1, 0);
+            }
+            add_units(&mut self.numeric_scratch[ordinal], units, self.account);
+        }
+    }
+
+    pub(super) fn credit_smoothing_prefix(&self) {
+        if let Some(failure) = &self.range_failure {
+            let mut credits = 0;
+            for &units in self
+                .numeric_scratch
+                .iter()
+                .take(failure.ordinal.saturating_add(1))
+            {
+                add_units(&mut credits, units, self.account);
+            }
+            self.progress.fail(credits);
+        }
+    }
+
+    pub(super) fn visit_range_member(&self, ordinal: usize) -> bool {
+        self.range_failure
+            .as_ref()
+            .is_none_or(|failure| ordinal < failure.ordinal)
+    }
+
+    pub(super) fn range_error(
+        &mut self,
+        ordinal: usize,
+        tick: i64,
+        error: ExecutionError,
+    ) -> Result<(), ExecutionError> {
+        if !self.plan.dynamic_smoothing() || !deferrable(&error) {
+            return Err(error);
+        }
+        if self
+            .range_failure
+            .as_ref()
+            .is_none_or(|prior| (ordinal, tick) < (prior.ordinal, prior.tick))
+        {
+            self.range_failure = Some(AccountedBox::new(
+                RangeFailure {
+                    ordinal,
+                    tick,
+                    error,
+                },
+                &AllocationContext::new(self.account, MemoryKind::Workspace),
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn deferrable(error: &ExecutionError) -> bool {
+    matches!(
+        error,
+        ExecutionError::Evaluation(
+            EvaluationError::Runtime(_)
+                | EvaluationError::WrappedRuntime(_)
+                | EvaluationError::Expansion(_)
+                | EvaluationError::Invalid(_)
+                | EvaluationError::Storage(
+                    StorageError::Provider(_)
+                        | StorageError::Invalid(_)
+                        | StorageError::Runtime { .. }
+                )
+        )
+    )
+}
+
 pub(super) fn at_time(
     mut window: NumericWindow,
     tick: i64,

@@ -590,10 +590,20 @@ pub(crate) struct Cache {
 }
 impl Cache {
     pub(crate) fn new(account: &QueryAccounting) -> Self {
+        Self::with_callbacks(
+            crate::annotations::CallbackAnnotations::new(account),
+            account,
+        )
+    }
+
+    pub(crate) fn with_callbacks(
+        callbacks: crate::annotations::CallbackAnnotations,
+        account: &QueryAccounting,
+    ) -> Self {
         Self {
             live: AccountedVec::new(account, MemoryKind::Workspace),
             bindings: AccountedVec::new(account, MemoryKind::Workspace),
-            callbacks: crate::annotations::CallbackAnnotations::new(account),
+            callbacks,
         }
     }
 

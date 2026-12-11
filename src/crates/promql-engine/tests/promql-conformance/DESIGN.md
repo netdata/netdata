@@ -6836,3 +6836,13 @@ while actual backing errors fail. Exact scope, exclusions, error controls and me
 - **Compatibility:** metadata's signed limits and exact `metric` filter follow the pinned upstream endpoint;
   deterministic byte order resolves unspecified subset/order boundaries. Existing series/query limit semantics
   remain unchanged. Describe counters/gauges only; histogram identification and projection remain a separate decision.
+
+### Provider operations on failing queries
+
+A query must return the same result or terminal error as pinned Prometheus. The tick-major
+evaluator may attempt a provider operation earlier on a failing query. For example, a later
+error in a smoothing factor takes precedence over expansion of the raw matrix, even if an
+earlier tick has already attempted that expansion. A subquery matrix is evaluated before
+the factors and its error takes precedence. Netdata's provider produces no operation-dependent
+output. Release every attempted read, account for its physical work, and preserve the logical
+credits of the winning evaluation path. These rules apply within the single root tick loop.

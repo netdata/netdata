@@ -64,11 +64,15 @@ impl Spec {
             }
             _ => return Ok(None),
         };
-        let literal = streaming_scalar::parameter(query, prepared, *parameter, control, account)?;
+        let parameter =
+            prepared
+                .preprocessing
+                .child(&query.expression, root, *parameter, control, account)?;
+        let literal = streaming_scalar::parameter(query, prepared, parameter, control, account)?;
         let operand = if literal.is_some() {
             None
         } else {
-            streaming_scalar::graph_operand(query, prepared, *parameter, control, account)?
+            streaming_scalar::graph_operand(query, prepared, parameter, control, account)?
         };
         if literal.is_none() && operand.is_none() {
             return Err(EvaluationError::Unsupported(
@@ -78,7 +82,7 @@ impl Spec {
         }
         Ok(Some(Self {
             operator,
-            parameter: *parameter,
+            parameter,
             literal,
             operand,
             count: None,

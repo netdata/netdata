@@ -124,12 +124,12 @@ impl<'q> PreparedQuery<'q> {
                 Err(error.evaluation_error(control, account).into())
             }
         };
-        // A failed sample read discards this evaluation's notes. Expansion errors carry their own.
+        // Plain evaluator panics discard incomplete notes. Expansion errors carry their own.
         if matches!(
             &result,
-            Err(ExecutionError::Evaluation(EvaluationError::Storage(
-                StorageError::Provider(_)
-            )))
+            Err(ExecutionError::Evaluation(
+                EvaluationError::Runtime(_) | EvaluationError::Storage(StorageError::Provider(_))
+            ))
         ) {
             *notes = Annotations::default();
         }
@@ -248,7 +248,8 @@ struct FoldRun<'a> {
     control: &'a Control,
     account: &'a QueryAccounting,
     work: WindowWork,
-    rank_bits: AccountedVec<u64>,
+    numeric_scratch: AccountedVec<u64>,
+    range_failure: Option<AccountedBox<numeric::RangeFailure>>,
     raw_headers: Option<AccountedBox<AccountedVec<crate::streaming::selector::HeaderValue>>>,
 }
 
@@ -534,10 +535,10 @@ impl Plan {
                     query, prepared, node, control, account,
                 )? {
                     Some(number) => number,
-                    None => {
-                        streaming_scalar::graph_operand(query, prepared, node, control, account)?
-                            .ok_or_else(unsupported)?
-                    }
+                    None => streaming_scalar::prepare_graph_number(
+                        query, prepared, node, false, control, account,
+                    )?
+                    .ok_or_else(unsupported)?,
                 };
                 let mut plan = Self::computed_clock(node, root, map_grid, account);
                 map_grid
@@ -600,13 +601,20 @@ impl Plan {
             };
             let root = aggregate.unwrap_or(node);
             let lookback_ms = prepared.lookback_ms(query.options.lookback_ms);
-            let offset_ns = prepared.offset(node, selector.modifiers.original_offset);
-            let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
+            let source = Grid::from(prepared.scope_header(node, prepared.evaluator_header()));
+            let reference = prepared.timestamp(node, &selector.modifiers);
+            let source_clock = query.timestamp_selectors[node.0];
+            // Aggregate parameters skip invariant wrapping. Their numeric @ establishes the
+            // initial offset, while a direct timestamp call uses the reference on each tick.
+            let fixed = reference.is_some() && (source.start_ms == source.end_ms || source_clock);
+            let offset_ns = prepared.selector_lookup_offset(
+                node,
+                &selector.modifiers,
+                source.start_ms,
+                source.start_ms,
+                source_clock,
+            );
             let fixed_lookup = if fixed {
-                let source = Grid::from(prepared.scope_header(node, prepared.evaluator_header()));
-                if source.start_ms != source.end_ms {
-                    return Err(unsupported().into());
-                }
                 // Go computes a fixed lookup through a nanosecond duration, even when it wraps.
                 let lookup = prepared.selector_lookup_ms(
                     node,
@@ -630,7 +638,9 @@ impl Plan {
             if !matches!(series_root, SeriesRoot::Values | SeriesRoot::Absent(_))
                 || lookback_ms < 0
                 || offset_ns % 1_000_000 != 0
-                || (!fixed && selector.modifiers.start_or_end.is_some())
+                || (!fixed
+                    && prepared.preprocessing.visited[node.0]
+                    && selector.modifiers.start_or_end.is_some())
                 || (fixed && fixed_lookup.is_none())
                 || selector.anchored
                 || selector.smoothed
@@ -762,14 +772,6 @@ impl Plan {
                     *slot = value;
                     continue;
                 }
-                if !matches!(
-                    function,
-                    RangeFunction::Numeric(
-                        NumericRangeFunction::PredictLinear | NumericRangeFunction::Quantile
-                    )
-                ) {
-                    return Err(unsupported().into());
-                }
                 if streaming_scalar::graph_operand(query, prepared, id, control, account)?.is_none()
                 {
                     return Err(unsupported().into());
@@ -889,7 +891,11 @@ impl Plan {
         };
         let fixed_window = if aggregate.is_some() && fixed {
             let header = prepared.evaluator_header();
-            let source = Grid::from(prepared.scope_header(selector, header));
+            let mut source = Grid::from(prepared.scope_header(selector, header));
+            // The matrix selector with @ reuses the first window at every request tick.
+            if parameter_nodes.iter().any(Option::is_some) {
+                source.end_ms = source.start_ms;
+            }
             if source.start_ms != source.end_ms
                 || !crate::evaluator::supports_selector_clock(
                     selector,

@@ -118,15 +118,19 @@ where
         if changing {
             for (ordinal, row) in roster.iter().enumerate() {
                 run.control.check()?;
-                let Some(reader) = open_matrix(
+                let reader = match open_matrix(
                     &row.value,
                     run.scope.data_bounds,
                     spec.window.matrix,
                     run.control,
                     run.account,
-                )?
-                else {
-                    continue;
+                ) {
+                    Ok(Some(reader)) => reader,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        run.range_error(ordinal, i64::MIN, error.into())?;
+                        break;
+                    }
                 };
                 members.push(StoredMember {
                     ordinal,
@@ -289,12 +293,26 @@ where
         let mut output = self.output.take().expect("stored output");
         output.samples.clear();
         for member in &mut *self.members {
-            let series = &roster[member.ordinal].value;
-            let (result, units) =
-                run.reduce_stored(window, physical, &mut member.reader, read, row)?;
-            if final_tick {
-                member.reader.close(row)?;
+            if !run.visit_range_member(member.ordinal) {
+                break;
             }
+            let series = &roster[member.ordinal].value;
+            let reduced = run
+                .reduce_stored(window, physical, &mut member.reader, read, row)
+                .and_then(|result| {
+                    if final_tick {
+                        member.reader.close(row)?;
+                    }
+                    Ok(result)
+                });
+            let (result, units) = match reduced {
+                Ok(reduced) => reduced,
+                Err(error) => {
+                    run.range_error(member.ordinal, time, error)?;
+                    break;
+                }
+            };
+            run.smoothing_units(member.ordinal, units);
             let Some(value) = run.stored_output(window, series, result, units)? else {
                 continue;
             };
@@ -315,6 +333,7 @@ where
             sample.drop_name = spec.plan.operator.labels() != LabelProjection::All;
             output.samples.push(sample);
         }
+        run.credit_smoothing_prefix();
         self.first = false;
         output.set_computed_time(time);
         if !self.defer_duplicates {
@@ -457,7 +476,7 @@ impl FoldRun<'_> {
                     control,
                     account,
                     &mut self.work,
-                    &mut self.rank_bits,
+                    &mut self.numeric_scratch,
                     &arithmetic,
                     |consume| {
                         reader.visit(Read::Replay, row, |sample| {

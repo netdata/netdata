@@ -2122,6 +2122,345 @@ fn rejected_range_modifier_precedes_storage_expansion() {
 }
 
 #[test]
+fn smoothing_factor_errors_follow_member_order_across_ticks() {
+    fn late(i: usize) -> Sample {
+        let mut sample = doubled_counter(i);
+        if i != 5 {
+            sample.value = SampleValue::Float(f64::from_bits(STALE_NAN_BITS));
+        }
+        sample
+    }
+    fn early(i: usize) -> Sample {
+        let mut sample = doubled_counter(i);
+        if i != 3 {
+            sample.value = SampleValue::Float(f64::from_bits(STALE_NAN_BITS));
+        }
+        sample
+    }
+    let control = Control::default();
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    let query = Engine::default()
+        .compile(
+            b"double_exponential_smoothing(counter_total[1s], time(), .5)",
+            options,
+            &control,
+        )
+        .unwrap();
+    // Go reaches the first series' nonempty window before testing any factor for series two.
+    for (first, second, suffix) in [
+        (
+            late as fn(usize) -> Sample,
+            early as fn(usize) -> Sample,
+            &b"6.000000"[..],
+        ),
+        (early, late, &b"4.000000"[..]),
+    ] {
+        let mut provider = FixtureProvider::new(6, 1, 2);
+        provider.series[0].source.sample = first;
+        provider.series[1].source.sample = second;
+        let account = EngineAccounting::default().query();
+        let report = query.collect_request_reported_in(
+            &provider,
+            range(4000, 6000, 1000).into(),
+            &control,
+            &account,
+            Driver::Streaming,
+        );
+        assert!(
+            matches!(&report.result,
+            Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
+            if message.starts_with(b"invalid smoothing factor") && message.ends_with(suffix)),
+            "{:?}",
+            report.result.as_ref().err()
+        );
+        assert_eq!(
+            report
+                .observations
+                .statistics
+                .samples
+                .total_queryable_samples,
+            0
+        );
+        provider.assert_closed();
+        drop(report);
+        account.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
+fn smoothing_fault_priority_follows_matrix_and_scalar_argument_phases() {
+    fn half(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 2) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(0.5),
+        }
+    }
+    let control = Control::default();
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    for (matrix, computed, body_reads) in [
+        ("m[2s]", false, 3),
+        ("m[2s] @ 2", false, 2),
+        ("m[2s:1s]", true, 4),
+    ] {
+        let query = Engine::default()
+            .compile(
+                format!("double_exponential_smoothing({matrix}, scalar(sf), .5)").as_bytes(),
+                options,
+                &control,
+            )
+            .unwrap();
+        for page in [1, 17] {
+            for (setup, factor_fails) in [
+                ("ok", true),
+                ("open", true),
+                ("expand", true),
+                ("open", false),
+                ("expand", false),
+            ] {
+                let mut provider = FixtureProvider::new(4, page, 2);
+                provider.filter_selectors = true;
+                provider.series[0].labels[0].1 = b"m".to_vec();
+                provider.series[0].source.fail_open = setup == "open";
+                provider.series[0].source.failure_message = Some(b"matrix open");
+                if setup == "expand" {
+                    provider.series[0].labels.insert(0, (vec![], vec![]));
+                }
+                provider.series[1].labels[0].1 = b"sf".to_vec();
+                let sf = &mut provider.series[1].source;
+                sf.sample = half;
+                sf.count = if factor_fails { 2 } else { 3 };
+                sf.fail_position = factor_fails.then(|| sf.count.div_ceil(page));
+                sf.failure_message = Some(b"factor EOF");
+                let mut sink = Transaction::default();
+                let account = EngineAccounting::default().query();
+                let report = query.execute_request_reported_in(
+                    &provider,
+                    range(2000, 4000, 1000).into(),
+                    &control,
+                    &mut sink,
+                    &account,
+                    Driver::Streaming,
+                );
+                let matrix_wins = setup != "ok" && (computed || !factor_fails);
+                let error = report.result.as_ref().unwrap_err();
+                if matrix_wins && setup == "expand" {
+                    assert!(
+                        matches!(
+                            error,
+                            ExecutionError::Evaluation(EvaluationError::Storage(
+                                StorageError::Invalid("empty label name")
+                            ))
+                        ),
+                        "{matrix} {error:?}"
+                    );
+                } else {
+                    let text = if matrix_wins {
+                        &b"matrix open"[..]
+                    } else {
+                        &b"factor EOF"[..]
+                    };
+                    assert!(
+                        matches!(error, ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(message))) if &message[..] == text),
+                        "{matrix} {setup} {factor_fails} {page} {error:?}"
+                    );
+                }
+                // sf contributes one point per completed tick. A failed raw function charges
+                // those factors first. A failed subquery producer precedes both factors.
+                let credits = if computed && matrix_wins {
+                    0
+                } else if factor_fails {
+                    2
+                } else {
+                    3
+                };
+                let reads = credits + if setup == "ok" { body_reads } else { 0 };
+                let samples = report.observations.statistics.samples;
+                assert_eq!(
+                    (samples.total_queryable_samples, samples.samples_read),
+                    (credits, reads),
+                    "{matrix} {setup} {factor_fails} {page}"
+                );
+                assert_eq!((sink.commits, sink.aborts), (0, 1));
+                provider.assert_closed();
+                drop(report);
+                account.snapshot().assert_memory_released();
+            }
+        }
+    }
+}
+
+#[test]
+fn smoothing_computed_matrix_order_and_late_producer_error() {
+    fn sparse_a(index: usize) -> Sample {
+        Sample {
+            time_ms: [3000, 5000][index],
+            start_time_ms: 0,
+            value: SampleValue::Float(1.),
+        }
+    }
+    fn sparse_b(_: usize) -> Sample {
+        Sample {
+            time_ms: 2000,
+            start_time_ms: 0,
+            value: SampleValue::Float(1.),
+        }
+    }
+    let control = Control::default();
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    options.lookback_ms = 1000;
+    for (matrix, expected_ordinals) in [("m[1s:1s]", [5, 2]), ("(abs(m))[1s:1s]", [2, 2])] {
+        let query = Engine::default().compile(format!(
+            "double_exponential_smoothing({matrix}, time() * (time() != bool 3) + .5 * (time() == bool 3), .5)"
+        ).as_bytes(), options, &control).unwrap();
+        for (reverse, first_invalid) in expected_ordinals.into_iter().enumerate() {
+            let mut provider = FixtureProvider::new(1, 1, 2);
+            for member in &mut provider.series {
+                member.labels[0].1 = b"m".to_vec();
+            }
+            provider.series[reverse].source.sample = sparse_a;
+            provider.series[reverse].source.count = 2;
+            provider.series[1 - reverse].source.sample = sparse_b;
+            let account = EngineAccounting::default().query();
+            let report = query.collect_request_reported_in(
+                &provider,
+                range(2000, 5000, 1000).into(),
+                &control,
+                &account,
+                Driver::Streaming,
+            );
+            let ending = format!("{first_invalid}.000000");
+            assert!(
+                matches!(&report.result,
+                Err(ExecutionError::Evaluation(EvaluationError::Runtime(message))) if message.ends_with(ending.as_bytes())),
+                "{matrix} {reverse} {:?}",
+                report.result.as_ref().err()
+            );
+            // Only m0's valid singleton at 3s precedes its 5s error; b fails on its first point.
+            assert_eq!(
+                report
+                    .observations
+                    .statistics
+                    .samples
+                    .total_queryable_samples,
+                u64::from(first_invalid == 5)
+            );
+            provider.assert_closed();
+        }
+    }
+
+    options.lookback_ms = 300000;
+    let query = Engine::default()
+        .compile(
+            b"double_exponential_smoothing(m[2s:1s],scalar(sf),.5)",
+            options,
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(3, 1, 2);
+    provider.filter_selectors = true;
+    provider.series[0].labels[0].1 = b"m".to_vec();
+    provider.series[0].source.fail_position = Some(3);
+    provider.series[0].source.failure_message = Some(b"matrix EOF");
+    provider.series[1].labels[0].1 = b"sf".to_vec();
+    provider.series[1].source.count = 1;
+    provider.series[1].source.sample = |_| Sample {
+        time_ms: 2000,
+        start_time_ms: 0,
+        value: SampleValue::Float(0.5),
+    };
+    provider.series[1].source.fail_position = Some(1);
+    let account = EngineAccounting::default().query();
+    let mut sink = Transaction::default();
+    let report = query.execute_request_reported_in(
+        &provider,
+        range(2000, 4000, 1000).into(),
+        &control,
+        &mut sink,
+        &account,
+        Driver::Streaming,
+    );
+    assert!(
+        matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(message))))
+        if &message[..] == b"matrix EOF"),
+        "{:?}",
+        report.result.as_ref().err()
+    );
+    // Go does not credit the failed subquery producer or its lower-priority arguments.
+    let samples = report.observations.statistics.samples;
+    assert_eq!(
+        (samples.total_queryable_samples, samples.samples_read),
+        (0, 4)
+    );
+    assert_eq!((sink.commits, sink.aborts), (0, 1));
+    provider.assert_closed();
+    drop(report);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
+fn smoothing_fixed_matrix_and_terminal_argument_precedence() {
+    let control = Control::default();
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    for (expression, error, credits) in [
+        (
+            "sum(double_exponential_smoothing(m[3s] @ 3, time()/4, .5))",
+            "invalid smoothing factor. Expected: 0 < sf < 1, got: 1.000000",
+            6,
+        ),
+        (
+            "double_exponential_smoothing((topk(time()/0, m))[2s:1s], 1 >/ 1, .5)",
+            "Scalar value +Inf overflows int64",
+            0,
+        ),
+        (
+            "double_exponential_smoothing((topk(1, m))[2s:1s], 1 >/ 1, .5)",
+            "operator \">/\" not allowed for Scalar operations",
+            0,
+        ),
+    ] {
+        let q = Engine::default()
+            .compile(expression.as_bytes(), options, &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 1);
+        provider.series[0].labels[0].1 = b"m".to_vec();
+        let account = EngineAccounting::default().query();
+        let mut sink = Transaction::default();
+        let report = q.execute_request_reported_in(
+            &provider,
+            range(2000, 4000, 1000).into(),
+            &control,
+            &mut sink,
+            &account,
+            Driver::Streaming,
+        );
+        assert!(
+            matches!(&report.result,
+            Err(ExecutionError::Evaluation(EvaluationError::Runtime(message))) if &message[..] == error.as_bytes()),
+            "{expression} {:?}",
+            report.result.as_ref().err()
+        );
+        assert_eq!(
+            report
+                .observations
+                .statistics
+                .samples
+                .total_queryable_samples,
+            credits,
+            "{expression}"
+        );
+        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        provider.assert_closed();
+        drop(report);
+        account.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
 fn failed_single_window_arithmetic_keeps_reads_and_stops_before_the_next_member() {
     let control = Control::default();
     let mut options = EngineOptions::default();
@@ -3347,23 +3686,43 @@ fn sum_consumes_absence_once_after_all_window_members() {
 }
 
 #[test]
-fn scalar_trim_stays_unsupported_before_source_reads() {
+fn scalar_trim_error_follows_its_argument_position() {
     let control = Control::default();
-    let expression = "counter_total + (1 >/ time())";
-    let query = Engine::default()
-        .compile(expression.as_bytes(), EngineOptions::default(), &control)
-        .unwrap();
-    let mut provider = FixtureProvider::new(4, 1, 1);
-    provider.series[0].source.fail_page = Some(0);
-    let report = query.collect_streaming_reported(&provider, range(2000, 4000, 1000), &control);
-    assert!(matches!(
-        report.result,
-        Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
-    ));
-    assert_eq!(report.observations.samples_fetched, 0);
-    assert_eq!(provider.counts.selections_opened.load(Ordering::Relaxed), 0);
-    assert_eq!(provider.counts.series_opened.load(Ordering::Relaxed), 0);
-    provider.assert_closed();
+    for (expression, members, body_error) in [
+        ("counter_total + (1 >/ time())", 1, true),
+        ("(1 >/ time()) + counter_total", 1, false),
+        ("counter_total + (1 >/ time())", 0, false),
+    ] {
+        let query = Engine::default()
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, members);
+        if let Some(series) = provider.series.first_mut() {
+            series.source.fail_acquisition = Some(1);
+            series.source.failure_message = Some(b"body");
+        }
+        let report = query.collect_streaming_reported(&provider, range(2000, 4000, 1000), &control);
+        if body_error {
+            assert!(
+                matches!(&report.result,
+                Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(message))))
+                    if &**message == b"body"),
+                "{expression}: {:?}",
+                report.result
+            );
+        } else {
+            // Prometheus scalarBinop rejects trim on scalars even when the vector is empty.
+            assert!(
+                matches!(&report.result,
+                Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
+                    if &**message == br#"operator ">/" not allowed for Scalar operations"#),
+                "{expression}: {:?}",
+                report.result
+            );
+            assert_eq!(report.observations.samples_fetched, 0);
+        }
+        provider.assert_closed();
+    }
 }
 
 #[test]
@@ -7125,30 +7484,34 @@ fn histogram_graph_classic_monotonicity_counts_shared_callbacks() {
     }
     let control = Control::default();
     let engine = Engine::default();
-    let query = engine
-        .compile(
-            b"histogram_quantile(.5, counter_total)",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
-    let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000), true);
-    // At every tick the corrected bucket counts are 2n, 2n, 4n. The median is the first bound.
-    assert_eq!(
-        floats(&answer.series[0]),
-        [1000, 2000, 3000].map(|t| (t, 1.0_f64.to_bits()))
-    );
-    assert_eq!(answer.annotations.len(), 1);
-    let note = answer.annotations.iter().next().unwrap();
-    // Go retains the same special annotation in its callback and range accumulator: 1, 2*(1+1), 2*(4+1).
-    assert!(
-        std::str::from_utf8(note.message)
-            .unwrap()
-            .contains("over 10 samples"),
-        "{:?}",
-        note.message
-    );
-    drop((answer, query));
+    for (expression, occurrences, position) in [
+        ("histogram_quantile(.5, counter_total)", 10, "(1:24)"),
+        (
+            "histogram_quantile(scalar(histogram_quantile(.5, counter_total)) / 2, counter_total)",
+            16,
+            "(1:50)",
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000), true);
+        // Corrected buckets are 2n, 2n, 4n. Both calls select the first bound.
+        assert_eq!(
+            floats(&answer.series[0]),
+            [1000, 2000, 3000].map(|t| (t, 1.0_f64.to_bits()))
+        );
+        assert_eq!(answer.annotations.len(), 1);
+        let note = answer.annotations.iter().next().unwrap();
+        // The inner shared count grows 1, 4, 10. The outer contributes 1+2+3
+        // to the existing warning and keeps its first position.
+        assert_eq!(note.occurrences, occurrences);
+        assert!(
+            std::str::from_utf8(note.message)
+                .unwrap()
+                .ends_with(position)
+        );
+    }
     engine.accounting.snapshot().assert_memory_released();
 }
 

@@ -332,10 +332,16 @@ where
         let left_notes = self.left.merge_notes(run);
         let left = left_result?;
         left_notes?;
+        if matches!(left, Produced::Blocked) {
+            return Ok(Produced::Blocked);
+        }
         let right_result = self.right.evaluate_tick(time, row);
         let right_notes = self.right.merge_notes(run);
         let right = right_result?;
         right_notes?;
+        if matches!(right, Produced::Blocked) {
+            return Ok(Produced::Blocked);
+        }
         let Produced::Vector(left_owner) = left else {
             return Err(ExecutionError::Internal);
         };

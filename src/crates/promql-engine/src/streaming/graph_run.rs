@@ -199,9 +199,12 @@ where
             )
         });
         if let Some(args) = &mut arguments {
-            args.before_open((plan.first <= plan.last).then_some(plan.first))?;
+            args.before_open(
+                (plan.first <= plan.last).then_some(plan.first),
+                plan.dynamic_smoothing(),
+            )?;
         }
-        Graph::expand_input(
+        let expansion = Graph::expand_input(
             storage,
             selection_labels,
             resource,
@@ -210,8 +213,17 @@ where
             catalog,
             control,
             account,
-        )?;
-        let roster = storage.map_or(&[][..], |input| catalog.roster_view(input.selector));
+        );
+        let expansion_failure = match expansion {
+            Err(error) if plan.dynamic_smoothing() && numeric::deferrable(&error) => Some(error),
+            other => {
+                other?;
+                None
+            }
+        };
+        let roster = storage
+            .filter(|_| expansion_failure.is_none())
+            .map_or(&[][..], |input| catalog.roster_view(input.selector));
         let notes = &mut resource.notes;
         progress.set_publish(!*fixed);
         scope
@@ -234,15 +246,21 @@ where
             control,
             account,
             work: WindowWork::default(),
-            rank_bits: AccountedVec::new(account, MemoryKind::Workspace),
+            numeric_scratch: AccountedVec::new(account, MemoryKind::Workspace),
             raw_headers: None,
+            range_failure: None,
         };
+        if let Some(error) = expansion_failure {
+            run.range_error(0, i64::MIN, error)?;
+        }
         if plan.aggregate.is_none()
             && matches!(plan.operator, Operator::Window(_) | Operator::Numeric(_))
         {
             run.map_effects.prepare_moving_trim(roster.len(), false)?;
         }
-        if let Some(selection) = selection_labels.as_mut() {
+        if let Some(selection) = selection_labels.as_mut()
+            && run.range_failure.is_none()
+        {
             selection.preflight(
                 compiled,
                 scope.prepared,
@@ -270,6 +288,7 @@ where
                 && !nested
                 && roster.is_empty()
                 && !produces_on_empty
+                && run.range_failure.is_none()
                 && arguments.is_none()
             {
                 skip = true;
@@ -655,6 +674,7 @@ where
                 }
                 for node in nodes.iter() {
                     if has_storage
+                        && run.range_failure.is_none()
                         && let Operation::Map(MapOperator::Value(map)) = &node.operation
                         && !selection_labels.as_ref().is_some_and(|labels| {
                             labels.selector_clock.is_none() && labels.depth(node.ast).is_some()
@@ -821,6 +841,16 @@ where
         )
     }
 
+    pub(in crate::execution) fn matrix_ordinal(&self, ordinal: usize) -> usize {
+        self.nodes[self.root]
+            .first_seen
+            .as_ref()
+            .map_or(ordinal, |order| {
+                let order = order.borrow();
+                order.ranks.get(ordinal).copied().unwrap_or(ordinal)
+            })
+    }
+
     pub(in crate::execution) fn cardinality(&self) -> usize {
         Graph::cardinality(self.nodes, &self.states, self.root)
     }
@@ -877,6 +907,17 @@ where
     }
 
     fn failure_units(&self, time: i64) -> Option<u64> {
+        if self.run.plan.dynamic_smoothing() {
+            if matches!(self.states.first(), Some(RuntimeState::Subquery(state)) if state.blocked) {
+                // evalSubquery only merges the producer's credits after it completes.
+                return Some(0);
+            }
+            if let Some(args) = &self.arguments
+                && args.failed()
+            {
+                return Some(args.units(time, true));
+            }
+        }
         let mut failed = self.run.progress.failure();
         if self.has_binary {
             let RuntimeState::Binary(state) = &self.states[0] else {
@@ -1022,16 +1063,45 @@ where
     }
 
     fn finish_operators(&mut self) -> Result<(), ExecutionError> {
-        if let Some(arguments) = &mut self.arguments {
-            arguments.finish(&mut self.run)?;
-        }
         for (index, node) in self.nodes.iter().enumerate() {
+            if let Some(arguments) = &mut self.arguments {
+                if let Err(error) = arguments.finish_at(index, &mut self.run) {
+                    if self.run.plan.dynamic_smoothing() {
+                        self.run
+                            .progress
+                            .publish_total(arguments.units(self.run.plan.last, true));
+                    }
+                    return Err(error);
+                }
+            }
+            if matches!(node.operation, Operation::Window(_) | Operation::Stored(_))
+                && let Some(failure) = self.run.range_failure.take()
+            {
+                let mut units = self.run.progress.failure().unwrap_or(0);
+                if let Some(args) = &self.arguments {
+                    crate::statistics::add_units(
+                        &mut units,
+                        args.units(self.run.plan.last, false),
+                        self.run.account,
+                    );
+                }
+                self.run.progress.publish_total(units);
+                return Err(failure.into_inner().error);
+            }
             // An empty roster can omit runtime state and still owe a call-site warning.
             if let Some(state) = self.states.get_mut(index) {
                 match state {
                     RuntimeState::Rule(state) => state.finish(&mut self.run)?,
                     RuntimeState::Binary(state) => state.finish(&mut self.run)?,
-                    RuntimeState::Subquery(state) => state.finish(&mut self.run)?,
+                    RuntimeState::Subquery(state) => {
+                        if let Err(error) = state.finish(&mut self.run) {
+                            state.blocked = true;
+                            if self.run.plan.dynamic_smoothing() {
+                                self.run.progress.fail(0);
+                            }
+                            return Err(error);
+                        }
+                    }
                     RuntimeState::Map(state) => {
                         if state.duplicate {
                             return Err(EvaluationError::Invalid(
@@ -1054,6 +1124,12 @@ where
                         )
                         .into());
                     }
+                    RuntimeState::Histogram(state) => state.cache.get_mut().callbacks.publish(
+                        self.run.notes,
+                        &self.run.compiled.expression.source,
+                        self.run.control,
+                        self.run.account,
+                    )?,
                     _ => {}
                 }
                 // Go merges child annotations before those of the consuming call.
@@ -1391,6 +1467,7 @@ where
             let tick_result = (|| {
                 let produced = self.evaluate_tick(time, &mut row)?;
                 let owner = match produced {
+                    Produced::Blocked => return Ok(()),
                     Produced::Scalar(value) => {
                         if self.run.scope.prepared.evaluator_header().value_type
                             == ValueType::Scalar

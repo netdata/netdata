@@ -310,15 +310,107 @@ pub(crate) struct AnnotationBuilder {
 // The non-matrix call closure and rangeEval can retain the same special error object.
 pub(crate) struct CallbackAnnotations {
     values: AnnotationBuilder,
-    shared: AccountedVec<bool>,
+    history: CallbackHistory,
+}
+
+enum CallbackHistory {
+    Live(AccountedVec<bool>),
+    Deferred(AccountedVec<CallbackCount>),
+}
+
+struct CallbackCount {
+    shared_excess: i64,
+    unshared_sum: i64,
 }
 impl CallbackAnnotations {
     pub(crate) fn new(account: &QueryAccounting) -> Self {
         Self {
             values: AnnotationBuilder::new(account),
-            shared: AccountedVec::new(account, MemoryKind::Workspace),
+            history: CallbackHistory::Live(AccountedVec::new(account, MemoryKind::Workspace)),
         }
     }
+    pub(crate) fn deferred(account: &QueryAccounting) -> Self {
+        Self {
+            values: AnnotationBuilder::new(account),
+            history: CallbackHistory::Deferred(AccountedVec::new(account, MemoryKind::Workspace)),
+        }
+    }
+
+    /// The arguments finish after the last callback in a tick-major graph. Keep both
+    /// possible totals until their annotations establish whether Go shared the counter.
+    pub(crate) fn collect(
+        &mut self,
+        local: AnnotationBuilder,
+        query: &[u8],
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), Interrupted> {
+        self.values.merge(local, query, Some(control), account)?;
+        let CallbackHistory::Deferred(counts) = &mut self.history else {
+            unreachable!("streaming callback history")
+        };
+        let mut index = 0;
+        for entry in &self.values.entries {
+            control.check()?;
+            if entry.kind == AnnotationKind::HistogramQuantileForcedMonotonicity {
+                // With a pre-existing warning, each callback adds its cumulative local
+                // count. With a shared warning, Go doubles it after merging new samples.
+                let local = entry.occurrences;
+                if let Some(count) = counts.get_mut(index) {
+                    count.shared_excess = count.shared_excess.wrapping_mul(2).wrapping_add(local);
+                    count.unshared_sum = count.unshared_sum.wrapping_add(local);
+                } else {
+                    counts.push(CallbackCount {
+                        shared_excess: 0,
+                        unshared_sum: local,
+                    });
+                }
+                index += 1;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn publish(
+        &mut self,
+        outer: &mut AnnotationBuilder,
+        query: &[u8],
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), Interrupted> {
+        let CallbackHistory::Deferred(counts) = &mut self.history else {
+            unreachable!("streaming callback history")
+        };
+        let mut counts = counts.drain(..);
+        for mut entry in self.values.entries.drain(..) {
+            if entry.kind == AnnotationKind::HistogramQuantileForcedMonotonicity {
+                let count = counts.next().expect("count for each special warning");
+                let mut inherited = false;
+                for child in &outer.entries {
+                    if child.kind == entry.kind
+                        && crate::binary_labels::equal(
+                            &child.raw_message,
+                            &entry.raw_message,
+                            control,
+                            account,
+                        )?
+                    {
+                        inherited = true;
+                        break;
+                    }
+                }
+                entry.occurrences = if inherited {
+                    count.unshared_sum
+                } else {
+                    entry.occurrences.wrapping_add(count.shared_excess)
+                };
+                entry.format(query, Some(control), account)?;
+            }
+            outer.merge_one(entry, query, Some(control), account)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn merge(
         &mut self,
         local: AnnotationBuilder,
@@ -328,10 +420,13 @@ impl CallbackAnnotations {
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
         self.values.merge(local, query, Some(control), account)?;
-        while self.shared.len() < self.values.entries.len() {
+        let CallbackHistory::Live(shared) = &mut self.history else {
+            unreachable!("eager callback history")
+        };
+        while shared.len() < self.values.entries.len() {
             control.check()?;
             account.work(1);
-            self.shared.push(false);
+            shared.push(false);
         }
         for (index, entry) in self.values.entries.iter_mut().enumerate() {
             control.check()?;
@@ -353,7 +448,7 @@ impl CallbackAnnotations {
                     break;
                 }
             }
-            if special && self.shared[index] {
+            if special && shared[index] {
                 let occurrences = entry.occurrences;
                 entry.occurrences = occurrences.wrapping_mul(2);
                 if let Err(error) = entry.format(query, Some(control), account) {
@@ -371,7 +466,7 @@ impl CallbackAnnotations {
                     Some(control),
                     account,
                 )?;
-                self.shared[index] = shares_incoming;
+                shared[index] = shares_incoming;
             }
         }
         Ok(())

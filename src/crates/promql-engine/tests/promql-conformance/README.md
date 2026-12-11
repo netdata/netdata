@@ -13196,6 +13196,21 @@ To regenerate, create an empty scratch directory and run
 The driver verifies the unmodified executable and source hashes. It writes the reference
 binaries, raw responses and compressed capture beneath the scratch directory.
 
+## Scalar argument panel
+
+Run the panel from the conformance directory with the pinned Go oracle, a qualification fixture binary,
+and a fresh output directory.
+
+```sh
+python3 netdata_scalar_arguments.py /path/to/oracle /path/to/promql-query-fixture /path/to/output
+```
+
+The generator exercises each scalar argument position on instant and range queries. Inputs include
+disk and computed vectors converted to scalars, fixed-time selectors, and nested scalar expressions
+through depth three. It compares values, labels, warnings and errors with Go and applies the numeric
+contract for each expression. The output lists every guard or difference by query ID. Use
+`--pilot` for a smaller set of nested expressions.
+
 ## Retained qualification inputs
 
 Historical measurement receipts are available at [the last revision containing the complete set](https://github.com/ktsaou/netdata/tree/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance). Files over 100,000 uncompressed bytes live under `promql/` in [netdata/testdata](https://github.com/netdata/testdata). For a local checkout, set `NETDATA_PROMQL_TESTDATA_DIR` to its `promql` directory or sparse-check out that directory under `src/go/testdata`. Commands that need external data print a skip when the checkout is absent locally. CI sets `NETDATA_PROMQL_TESTDATA_REQUIRED=1` and verifies file hashes with `python3 reference_json.py`. An explicit path or a partial checkout must contain the requested fixtures. The Rust bucket-iterator test reads compact JSON directly so that its Cargo fixture build has no decompressor dependency. Large Python-only fixtures use gzip.

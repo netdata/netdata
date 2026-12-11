@@ -915,6 +915,7 @@ pub(in crate::execution) struct Graph<'q> {
 }
 
 struct ArgumentGraph<'q> {
+    owner: usize,
     node: NodeId,
     before_input: bool,
     evaluation_time: Option<i64>,
@@ -951,6 +952,7 @@ where
 
 #[derive(Clone, Copy)]
 pub(super) enum Produced {
+    Blocked,
     Vector(usize),
     Scalar(f64),
 }
@@ -1811,7 +1813,10 @@ impl HistogramState {
         parameters.extend_from_slice(&spec.parameters);
         Self {
             plan: None,
-            cache: std::cell::RefCell::new(crate::histogram_call::Cache::new(account)),
+            cache: std::cell::RefCell::new(crate::histogram_call::Cache::with_callbacks(
+                crate::annotations::CallbackAnnotations::deferred(account),
+                account,
+            )),
             output: Some(TickVector::with_capacity(0, 0, account)),
             positions,
             parameters,
@@ -1980,9 +1985,8 @@ impl HistogramState {
                 }
                 crate::histogram_call::Action::Done(notes) => {
                     if let Some(notes) = notes {
-                        self.cache.get_mut().callbacks.merge(
+                        self.cache.get_mut().callbacks.collect(
                             notes,
-                            run.notes,
                             &compiled.expression.source,
                             control,
                             account,
@@ -2708,6 +2712,7 @@ impl<'q> Graph<'q> {
                         ..grid
                     });
                     arguments.push(ArgumentGraph {
+                        owner: index,
                         node: ast,
                         before_input: node.operation.parameters_first(),
                         evaluation_time: node.evaluation_time_ms,
@@ -2845,9 +2850,10 @@ impl<'q> Graph<'q> {
             root_plan.first = map_grid.start_ms;
             root_plan.last = map_grid.last_or_end();
         }
-        let fixed = binary_leaf.as_ref().map_or(plan.fixed.is_some(), |spec| {
-            spec.left.fixed && spec.right.fixed
-        });
+        let fixed = binary_leaf.as_ref().map_or(
+            plan.fixed.is_some() && plan.parameter_nodes.iter().all(Option::is_none),
+            |spec| spec.left.fixed && spec.right.fixed,
+        );
         if binary_leaf.is_some() {
             root_plan.fixed = if fixed { plan.fixed } else { None };
         }
@@ -3471,6 +3477,9 @@ impl<'q> Graph<'q> {
                 run,
                 row,
             )?;
+            if matches!(produced, Produced::Blocked) {
+                return Ok(Produced::Blocked);
+            }
             if is_input {
                 Self::order_matrix(&nodes[child], produced, inputs, run.control, run.account)?;
                 input = Some(produced);
@@ -3495,9 +3504,14 @@ impl<'q> Graph<'q> {
             };
             if let Some(operands) = operands {
                 for (_, operand) in operands {
-                    operand.bind(time, run.control, run.account, |ast| args.value(ast, time, row))?;
+                    operand.bind(time, run.control, run.account, |ast| {
+                        args.value(ast, time, row, run.plan.dynamic_smoothing())
+                    })?;
                 }
             }
+        }
+        if arguments.as_deref().is_some_and(|args| args.blocked(index)) {
+            return Ok(Produced::Blocked);
         }
         if matches!(input, Some(Produced::Vector(_))) {
             Self::bind_input(
@@ -3541,10 +3555,16 @@ impl<'q> Graph<'q> {
                     .as_ref()
                     .expect("window membership table");
                 state.evaluate(plan, membership, time, run, row)?;
+                if run.range_failure.is_some() {
+                    return Ok(Produced::Blocked);
+                }
                 Ok(Produced::Vector(index))
             }
             (Operation::Stored(spec), RuntimeState::Stored(state)) => {
                 state.evaluate(spec, roster, time, run, row)?;
+                if run.range_failure.is_some() {
+                    return Ok(Produced::Blocked);
+                }
                 Ok(Produced::Vector(index))
             }
             (Operation::Aggregate, RuntimeState::Aggregate(state)) => {
@@ -3571,7 +3591,9 @@ impl<'q> Graph<'q> {
             (Operation::Rule, RuntimeState::Rule(state)) => {
                 let input = match input {
                     Some(Produced::Vector(owner)) => Some(inputs[owner].output()),
-                    Some(Produced::Scalar(_)) => unreachable!("rule requires vector input"),
+                    Some(Produced::Scalar(_) | Produced::Blocked) => {
+                        unreachable!("rule requires vector input")
+                    }
                     None => None,
                 };
                 state.evaluate(nodes[index].ast, input, time, run)?;
@@ -3740,7 +3762,13 @@ impl<'q> Graph<'q> {
                 Ok(Produced::Vector(if independent { index } else { owner }))
             }
             (Operation::Subquery, RuntimeState::Subquery(state)) => {
-                state.evaluate(time, run, row)?;
+                if let Err(error) = state.evaluate(time, run, row) {
+                    state.blocked = true;
+                    return Err(error);
+                }
+                if state.blocked {
+                    return Ok(Produced::Blocked);
+                }
                 Ok(Produced::Vector(index))
             }
             (Operation::Window(spec), RuntimeState::ComputedWindow(state)) => {
@@ -3751,11 +3779,13 @@ impl<'q> Graph<'q> {
                     unreachable!("computed window requires subquery input")
                 };
                 state.evaluate(source, spec, time, run, row)?;
+                if run.range_failure.is_some() {
+                    return Ok(Produced::Blocked);
+                }
                 Ok(Produced::Vector(index))
             }
             (Operation::Binary, RuntimeState::Binary(state)) => {
-                state.evaluate(nodes[index].ast, time, run, row)?;
-                Ok(Produced::Vector(index))
+                state.evaluate(nodes[index].ast, time, run, row)
             }
             (Operation::Absence(_), RuntimeState::Absence(state)) => {
                 let Produced::Vector(owner) = input.expect("absence input") else {
@@ -3779,7 +3809,12 @@ impl<'q> Graph<'q> {
             }
             (Operation::Scalar(_), RuntimeState::Scalar(state)) => {
                 if let Some(args) = arguments {
-                    state.bind(time, run.control, run.account, |ast| args.value(ast, time, row))?;
+                    state.bind(time, run.control, run.account, |ast| {
+                        args.value(ast, time, row, false)
+                    })?;
+                    if args.blocked(index) {
+                        return Ok(Produced::Blocked);
+                    }
                 }
                 let value = state.evaluate(time, run.control, run.account)?;
                 Ok(Produced::Scalar(value))
