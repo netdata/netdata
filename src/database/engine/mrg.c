@@ -345,48 +345,16 @@ bool rrdeng_read_plan_tiers(RRDENG_READ_PROMISE *promises, uint32_t tiers, time_
     return true;
 }
 
-// Only a rollup that owns time before the ordinary lookback can contribute an older predecessor.
-static time_t retained_selector_first(RRDENG_READ_PROMISE *promises, uint32_t tiers, time_t first, time_t evaluation) {
-    if(tiers && promises[0].first > 0 && promises[0].first <= first && promises[0].last >= evaluation)
-        return first;
-    time_t earliest = first;
-    for(uint32_t tier = 1; tier < tiers; tier++) {
-        const RRDENG_READ_PROMISE *p = &promises[tier];
-        time_t start = MAX((int64_t)p->first, (int64_t)evaluation - p->selector_interval + 1);
-        if(p->first > 0 && start <= p->last && start <= evaluation)
-            earliest = MIN(earliest, start);
-    }
-    if(earliest >= first) return first;
-    RRDENG_READ_TIER_SPAN prefix[RRDENG_READ_MAX_SPANS];
-    uint32_t count;
-    rrdeng_read_plan_tiers(promises, tiers, earliest, evaluation, prefix, &count);
-    for(uint32_t i = count; i > 0; i--) {
-        const RRDENG_READ_TIER_SPAN *s = &prefix[i - 1];
-        const RRDENG_READ_PROMISE *p = &promises[s->tier];
-        if(s->tier) {
-            time_t start = MAX((int64_t)s->first, (int64_t)evaluation - p->selector_interval + 1);
-            if(start <= s->last) first = MIN(first, start);
-        }
-        // The newest stored sample wins, including an empty slot. Nothing before it can survive.
-        if(s->first == p->first || s->last == p->last) break;
-    }
-    return first;
-}
-
 static void select_stored_resolution(RRDENG_READ_PROMISE *promises, uint32_t tiers,
                                      const RRDENG_READ_RESOLUTION *resolution,
-                                     time_t query_first, time_t query_last,
                                      RRDENG_READ_TIER_SPAN *spans, uint32_t *count) {
-    if(!resolution || !resolution->max_cadence || (!*count && !resolution->implicit_lookback_at)) return;
-    time_t first = *count ? spans[0].first : query_first;
-    time_t last = MIN(resolution->last_evaluation, *count ? spans[*count - 1].last : query_last);
+    if(!resolution || !resolution->max_cadence || !*count) return;
+    time_t first = spans[0].first;
+    time_t last = MIN(resolution->last_evaluation, spans[*count - 1].last);
     uint32_t best = tiers, cadence = 0;
     for(uint32_t tier = 0; tier < tiers; tier++) {
         const RRDENG_READ_PROMISE *p = &promises[tier];
-        time_t lower = first;
-        if(tier && resolution->implicit_lookback_at)
-            lower = MIN(lower, MAX(INT64_C(1), (int64_t)resolution->implicit_lookback_at - p->cadence + 1));
-        if(lower > last || p->first <= 0 || p->last < p->first || p->last < lower || p->first > last ||
+        if(first > last || p->first <= 0 || p->last < p->first || p->last < first || p->first > last ||
            p->cadence <= cadence || p->cadence > resolution->max_cadence)
             continue;
         int64_t interval = p->cadence;
@@ -400,16 +368,6 @@ static void select_stored_resolution(RRDENG_READ_PROMISE *promises, uint32_t tie
     }
     if(best == tiers || best == 0) return;
 
-    if(resolution->implicit_lookback_at) {
-        time_t lower = MAX(INT64_C(1), (int64_t)resolution->implicit_lookback_at - cadence + 1);
-        if(lower < query_first) {
-            // Reserve only this series' needed predecessor. A declined plan retains its original counter basis.
-            rrdeng_read_plan_tiers(promises, tiers, lower, query_last, spans, count);
-            if(!*count) return;
-            first = spans[0].first;
-            last = MIN(resolution->last_evaluation, spans[*count - 1].last);
-        }
-    }
     RRDENG_READ_TIER_SPAN selected[RRDENG_READ_MAX_SPANS];
     uint32_t n = 0;
     // The first record represents (lower, first record]. Preserve older retained inputs once.
@@ -475,9 +433,9 @@ static void reserve_counter_boundaries(RRDENG_READ_PROMISE *promises, RRDENG_REA
     }
 }
 
-static bool freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
+bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
                             time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
-                            RRDENG_READ_TIER_SPAN *spans, uint32_t *count, const uint32_t *selector_widths) {
+                            RRDENG_READ_TIER_SPAN *spans, uint32_t *count) {
     *count = 0;
     if(tiers > RRD_STORAGE_TIERS || first > last) return false;
     memset(promises, 0, tiers * sizeof(*promises));
@@ -505,13 +463,10 @@ static bool freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDENG_REA
         promise->last = MAX(__atomic_load_n(&metric->latest_time_s_clean, __ATOMIC_RELAXED),
                             __atomic_load_n(&metric->latest_time_s_hot, __ATOMIC_RELAXED));
         promise->cadence = __atomic_load_n(&metric->latest_update_every_s, __ATOMIC_RELAXED);
-        promise->selector_interval = MAX(promise->cadence, selector_widths ? selector_widths[tier] : 0);
         nd_uuid_copy(promise->uuid, *mrg_metric_uuid(main_mrg, metric));
     }
-    if(resolution && resolution->implicit_lookback_at)
-        first = retained_selector_first(promises, tiers, first, resolution->implicit_lookback_at);
     (void)rrdeng_read_plan_tiers(promises, tiers, first, last, spans, count);
-    select_stored_resolution(promises, tiers, resolution, first, last, spans, count);
+    select_stored_resolution(promises, tiers, resolution, spans, count);
     if(counter) reserve_counter_boundaries(promises, spans, *count);
     for(uint32_t tier = 0; tier < tiers; tier++) {
         RRDENG_READ_PROMISE *promise = &promises[tier];
@@ -524,22 +479,13 @@ static bool freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDENG_REA
     return true;
 }
 
-bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
-                            time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
-                            RRDENG_READ_TIER_SPAN *spans, uint32_t *count) {
-    return freeze_tier_spans(metrics, tiers, promises, first, last, counter, resolution, spans, count, NULL);
-}
-
 bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
                              time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
                              RRDENG_READ_TIER_SPAN *spans, uint32_t *count,
                              const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     *error = (RRDENG_READ_ERROR){0};
-    RRDENG_READ_RESOLUTION rule = resolution ? *resolution : (RRDENG_READ_RESOLUTION){0};
-    uint32_t widths[RRD_STORAGE_TIERS] = {0};
-    bool surveyed[RRD_STORAGE_TIERS] = {0};
     for(;;) {
-        if(!freeze_tier_spans(metrics, tiers, promises, first, last, counter, resolution, spans, count, widths)) {
+        if(!rrdeng_read_freeze_tier_spans(metrics, tiers, promises, first, last, counter, resolution, spans, count)) {
             error->code = RRDENG_READ_DESCRIPTOR;
             return false;
         }
@@ -552,31 +498,13 @@ bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_REA
             bool matches;
             if(!rrdeng_read_check_cadence(p, span.first, span.last, false, operation, &matches, error)) return false;
             if(!matches) {
-                rule.max_cadence = 0;
                 replan = true;
             }
             break;
         }
-        if(!replan && rule.implicit_lookback_at) {
-            time_t at = rule.implicit_lookback_at;
-            bool need_prior = !(tiers && promises[0].first > 0 && promises[0].first <= first && promises[0].last >= at);
-            for(uint32_t t = 1; t < tiers; t++) {
-                RRDENG_READ_PROMISE *p = &promises[t];
-                if(!p->metric || !p->first || p->check_cadence || surveyed[t] ||
-                   (!p->required_count && (!need_prior || p->first > at))) continue;
-                // Every bound comes from descriptors. Certified promoted spans already have one known interval.
-                time_t begin = p->required_count ? p->required[0].first : at;
-                time_t end = p->required_count ? p->required[p->required_count - 1].last : at;
-                if(need_prior) end = MAX(end, at);
-                if(!rrdeng_read_selector_width(p, begin, end, need_prior ? at : 0, operation, &widths[t], error))
-                    return false;
-                surveyed[t] = true;
-                if(widths[t] > p->selector_interval) replan = true;
-            }
-        }
         if(!replan) break;
         for(uint32_t i = 0; i < tiers; i++) rrdeng_read_unfreeze_metric(&promises[i]);
-        resolution = rule.max_cadence || rule.implicit_lookback_at ? &rule : NULL;
+        resolution = NULL;
     }
     for(uint32_t i = 1; counter && i < *count; i++) {
         RRDENG_READ_TIER_SPAN *old = &spans[i - 1], *recent = &spans[i];

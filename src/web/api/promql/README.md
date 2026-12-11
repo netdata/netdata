@@ -145,6 +145,11 @@ does not add native histogram storage to Netdata.
 
 A stored empty slot or a missing collection interval supplies a PromQL stale marker. At that point an instant selector stops carrying the prior value forward. Consecutive samples may lie on different storage pages. The interval between consecutive samples follows the ordinary lookback rule. After an outage between pages, the preceding value expires at the first missing tick on the resumed cadence, just as it does for an empty slot. Range functions skip stale slots and omit a series when the window has no usable samples.
 
+For eligible range queries, Netdata automatically uses the coarsest available tier that satisfies the
+requested step and the selector lookback or function window. This can include hourly data. Netdata uses
+the available retained data across tier boundaries. A coarser tier can change the values because it supplies
+stored rollups. Instant queries have no step and select by retention.
+
 Use `tier=0` to read the base resolution. Higher tier indices select the records stored at that tier for each series. For example, `count_over_time` counts the numeric records in its window. A forced tier contributes no samples for times outside its retention or beyond its latest published record. The query's lookback still applies. An empty, malformed or unconfigured tier index returns HTTP 400. With `stats=all`, the storage section reports the points read per tier.
 
 Counter pages contain one 8-byte counter anchor per page at every tier. Higher-tier counter records retain aggregate

@@ -3050,13 +3050,6 @@ int mrg_read_promises_unittest(void) {
         for(unsigned i = 0; i < 3; i++) rrdeng_read_unfreeze_metric(&promises[i]);
     }
 
-    RRDENG_READ_RESOLUTION selector_age = {.max_cadence = 60, .last_evaluation = 1003,
-                                           .fine_tail = true, .implicit_lookback_at = 1003};
-    bool covered = rrdeng_read_freeze_tier_spans(metrics, 3, promises, 995, 1003, false, &selector_age, spans, &count);
-    READ_CHECK(covered && count == 1 && spans[0].tier == 1 && spans[0].first == 944 &&
-               spans[0].last == 1003 && promises[1].required[0].first == 944,
-               "implicit lookback reserves a full interval at the first evaluation");
-    for(unsigned i = 0; i < 3; i++) rrdeng_read_unfreeze_metric(&promises[i]);
     for(time_t first_fine = 900; first_fine <= 901; first_fine++) {
         mrg_metric_set_first_time_s(mrg, metrics[0], first_fine);
         bool ok = rrdeng_read_freeze_tier_spans(metrics, 3, promises, 300, 1200, true, NULL, spans, &count);

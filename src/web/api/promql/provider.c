@@ -86,7 +86,6 @@ typedef struct {
     int64_t from_ms, to_ms, pending_marker_ms;
     time_t last, pending_marker_next;
     bool replay_active, pending_marker, forward_page_retained;
-    uint32_t pending_marker_interval;
     uint32_t error_status;
 #ifdef NETDATA_PROMQL_QUALIFICATION
     uint64_t traced_positions;
@@ -135,28 +134,15 @@ static uint32_t query_open(void *context, netdata_promql_bounds_t bounds,
 }
 
 static void set_tier_plan(void *handle, int64_t ceiling_ms, int64_t last_ms, bool counter, bool average,
-                          int64_t implicit_first_ms) {
+                          int64_t implicit_first_ms __maybe_unused) {
     PROMQL_PROVIDER_QUERY *query = handle;
     query->resolution = (RRDENG_READ_RESOLUTION){
         .max_cadence = (uint32_t)MIN(ceiling_ms / 1000, (int64_t)UINT32_MAX),
         .last_evaluation = (time_t)MAX(INT64_C(0), MIN(promql_floor_seconds(last_ms), (int64_t)nd_time_t_max())),
         .fine_tail = !counter && !average,
-        .implicit_lookback_at = (time_t)MAX(INT64_C(0), MIN(promql_floor_seconds(implicit_first_ms), (int64_t)nd_time_t_max())),
     };
     query->resolution_counter = counter;
     query->resolution_average = average;
-}
-
-static netdata_promql_selector_span_t selector_span(void *handle) {
-    const PROMQL_PHYSICAL *p = ((PROMQL_SERIES *)handle)->physical;
-    uint32_t widest = 0;
-    if(p->query->resolution.implicit_lookback_at) {
-        for(uint32_t i = 0; i < p->span_count; i++) {
-            uint32_t tier = p->spans[i].tier;
-            if(tier) widest = MAX(widest, p->promises[tier].selector_interval);
-        }
-    }
-    return (netdata_promql_selector_span_t){widest ? (int64_t)p->spans[0].first * 1000 : 0, (int64_t)widest * 1000};
 }
 
 static void query_close(void *context __maybe_unused, void *handle,
@@ -359,12 +345,6 @@ static bool projection_reader(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projecti
     return true;
 }
 
-static uint32_t point_interval(PROMQL_CURSOR *cursor, uint32_t span, uint32_t cadence) {
-    if(span == UINT32_MAX || !cursor->physical->query->resolution.implicit_lookback_at) return 0;
-    uint32_t tier = cursor->physical->spans[span].tier;
-    return tier ? MIN(cadence, cursor->physical->promises[tier].selector_interval) : 0;
-}
-
 // Only positions at or after the permanent lower bound may stay retained.
 static time_t projection_keep_from(const PROMQL_CURSOR *cursor) {
     return (time_t)MAX(INT64_C(1), promql_ceil_seconds(cursor->from_ms));
@@ -421,10 +401,9 @@ static int64_t before_timestamp(int64_t value) {
     return value == INT64_MIN ? INT64_MIN : value - 1;
 }
 
-static netdata_promql_point_t point_result(time_t timestamp, uint64_t bits, uint32_t interval) {
+static netdata_promql_point_t point_result(time_t timestamp, uint64_t bits) {
     return (netdata_promql_point_t){
         .sample = sample(timestamp, bits),
-        .rollup_interval_s = interval,
     };
 }
 
@@ -482,7 +461,7 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
                 return cursor->error_status;
             cursor_advance(cursor, projection, point.end_time_s, 1);
             if(point.end_time_s < projection->wanted) continue;
-            *out = point_result(point.end_time_s, bits, point_interval(cursor, span_index, page.cadence));
+            *out = point_result(point.end_time_s, bits);
             return NETDATA_PROMQL_OK;
         }
 
@@ -525,11 +504,10 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
                         cursor->pending_marker = true;
                         cursor->pending_marker_ms = marker * 1000;
                         cursor->pending_marker_next = MIN(page.last, span.last);
-                        cursor->pending_marker_interval = point_interval(cursor, span_index, page.cadence);
                         return NETDATA_PROMQL_BEFORE_NEXT;
                     }
                     cursor_advance(cursor, projection, MIN(page.last, span.last), 1);
-                    *out = point_result(marker, PROMQL_STALE_BITS, point_interval(cursor, span_index, page.cadence));
+                    *out = point_result(marker, PROMQL_STALE_BITS);
                     return NETDATA_PROMQL_OK;
                 }
             }
@@ -588,7 +566,7 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
         cursor_advance(cursor, projection, timestamp, 1);
         if(new_page) flush_span_work(cursor, &cursor->spans[span_index]);
         if(timestamp < projection->wanted) continue;
-        *out = point_result(timestamp, bits, point_interval(cursor, span_index, page.cadence));
+        *out = point_result(timestamp, bits);
         return NETDATA_PROMQL_OK;
     }
     return NETDATA_PROMQL_END;
@@ -606,8 +584,7 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle, int64_t 
         }
         cursor->pending_marker = false;
         cursor_advance(cursor, &cursor->forward, cursor->pending_marker_next, 1);
-        *out = point_result((time_t)(cursor->pending_marker_ms / 1000), PROMQL_STALE_BITS,
-                            cursor->pending_marker_interval);
+        *out = point_result((time_t)(cursor->pending_marker_ms / 1000), PROMQL_STALE_BITS);
         cursor->to_ms = cursor->pending_marker_ms;
         return NETDATA_PROMQL_OK;
     }
@@ -828,7 +805,7 @@ netdata_promql_provider_t promql_provider(PROMQL_PROVIDER_CONTEXT *context) {
         .cursor_open = cursor_open, .cursor_close = cursor_close, .cursor_resources = resources,
         .cursor_next = cursor_next, .cursor_release = cursor_release,
         .cursor_window = cursor_window, .cursor_window_next = cursor_window_next,
-        .query_tier_plan = set_tier_plan, .series_selector_span = selector_span,
+        .query_tier_plan = set_tier_plan,
         .temporary_create = temporary_create, .temporary_read = temporary_read, .temporary_write = temporary_write,
         .temporary_resources = resources, .temporary_close = temporary_close,
     };

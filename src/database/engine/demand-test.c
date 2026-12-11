@@ -1444,10 +1444,10 @@ static int fixture_journal_pages(struct rrdengine_instance *ctx, READ_TEST_ACCOU
             rrdeng_read_expire_file(file);
             errors += !rrdeng_read_promise_valid(&gap) || rrdeng_read_promise_valid(&hit);
             RRDENG_READ_ERROR failure = {0};
-            uint32_t width;
-            // Even a gap without a stored slot cannot certify selector history in a damaged file.
-            errors += rrdeng_read_selector_width(&gap, FIXTURE_START + 25, FIXTURE_START + 29,
-                                                  FIXTURE_START + 25, NULL, &width, &failure) ||
+            bool matches;
+            // An empty interval in the damaged file cannot certify a promoted span.
+            errors += rrdeng_read_check_cadence(&gap, FIXTURE_START + 25, FIXTURE_START + 29,
+                                                false, NULL, &matches, &failure) ||
                       failure.code != RRDENG_READ_DESCRIPTOR || failure.file != file->fileno;
             checks += 3;
         }

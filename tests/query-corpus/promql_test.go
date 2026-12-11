@@ -281,12 +281,73 @@ func checkPromRowsBy(t testing.TB, doc map[string]any, kind string, wanted map[s
 	}
 }
 
-// These expectations use the generated base samples. An automatic-tier trial can choose a different input.
+// These controls have oracles in terms of the submitted one-second samples.
 func promFineQuery(host string, ranged bool, params url.Values) (map[string]any, error) {
-	if *promRequireAutoTiers {
-		params.Set("tier", "0")
-	}
+	params.Set("tier", "0")
 	return td.PromQL(host, ranged, params)
+}
+
+// Only the generated 60s selector grid and the aligned long average/rate grids
+// have enough resolution for the fixture's next tier, which stores minute buckets.
+func promCorpusTier(op string, step, window int) int {
+	switch op {
+	case "selector", "host-scope", "alias-match", "counter-level":
+		if step == 60 {
+			return 1
+		}
+	case "average", "rate":
+		if step >= 60 && window >= 5*60 {
+			return 1
+		}
+	}
+	return 0
+}
+
+const promMinute = 60
+
+func promMinuteValue(op string, dim fixture.Dimension, minutes map[int64]fixture.TierPoint, i, window int) (float64, bool) {
+	last := i - i%promMinute
+	switch op {
+	case "selector", "host-scope", "alias-match":
+		point := minutes[int64(promEpoch+last)]
+		if point.Count == 0 {
+			return 0, false
+		}
+		return fixture.TierFetchValue("average", point), true
+	case "counter-level":
+		var level float64
+		for end := promMinute; end <= last; end += promMinute {
+			point := minutes[int64(promEpoch+end)]
+			for _, sample := range dim.Points[end-promMinute : end] {
+				if sample.Flags == stream.FlagReset {
+					// The stored reset flag applies to the whole minute's contribution.
+					level = 0
+					break
+				}
+			}
+			level += (point.Sum / float64(point.Count)) * promMinute
+		}
+		return level, true
+	case "average":
+		var sum float64
+		count := 0
+		for end := last; end > i-window; end -= promMinute {
+			if point := minutes[int64(promEpoch+end)]; point.Count != 0 {
+				sum += fixture.TierFetchValue("average", point)
+				count++
+			}
+		}
+		// Each stored minute mean is one PromQL sample. The four empty fine
+		// slots reduce the affected bucket's divisor, not its weight here.
+		return sum / float64(count), count != 0
+	case "rate":
+		// The long grids align both endpoints on minute boundaries. Whole
+		// counter buckets between the endpoints preserve the integer volume
+		// across the reset, and both inputs extrapolate one second on the left.
+		return promExpectedValue(op, dim, i, window)
+	default:
+		panic("unknown PromQL minute fixture operation: " + op)
+	}
 }
 
 // Move the evaluation and its storage offset together to send identical windows through the generic path.
@@ -364,8 +425,6 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 			t.Run("tier-automatic-roles", checkPromAutomaticRoles)
 			t.Run("tier-cadence-change", checkPromHistoricalCadence)
 			t.Run("tier-single-record", checkPromStoredSingleton)
-			t.Run("tier-selector-lookback", checkPromSelectorLookback)
-			t.Run("tier-retained-selector-age", checkPromRetainedSelectorAge)
 		}
 	}
 	// Run through compile, evaluation, serialization and query teardown on the web worker.
@@ -441,41 +500,69 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 					params.Set("end", strconv.Itoa(promEpoch+end))
 					params.Set("step", strconv.Itoa(step))
 				}
-				want := map[string]promExpected{}
-				for _, c := range children {
-					if (scope != "" && scope != c.name) || (tc.op == "alias-match" && c.name != children[1].name) {
-						continue
-					}
-					ch := c.gauge
-					if tc.op == "rate" || tc.op == "irate" || tc.op == "counter-level" {
-						ch = c.counter
-					}
-					name := ""
-					if tc.window == 0 || tc.op == "last" {
-						name = ch.Context
-					}
-					if tc.op == "alias-match" {
-						name = "corpus_pressure"
-					}
-					row := promExpected{labels: promLabels(c, ch, name)}
-					for i := start; i <= end; i += step {
-						if x, present := promExpectedValue(tc.op, ch.Dimensions[0], i, g.window); present {
-							row.samples = append(row.samples, promSample{int64(promEpoch + i), x})
+				expected := func(tier int) map[string]promExpected {
+					want := map[string]promExpected{}
+					for _, c := range children {
+						if (scope != "" && scope != c.name) || (tc.op == "alias-match" && c.name != children[1].name) {
+							continue
+						}
+						ch := c.gauge
+						if tc.op == "rate" || tc.op == "irate" || tc.op == "counter-level" {
+							ch = c.counter
+						}
+						name := ""
+						if tc.window == 0 || tc.op == "last" {
+							name = ch.Context
+						}
+						if tc.op == "alias-match" {
+							name = "corpus_pressure"
+						}
+						dim := ch.Dimensions[0]
+						var minutes map[int64]fixture.TierPoint
+						if tier == 1 {
+							minutes = dim.TierWindows(promMinute, 1)
+						}
+						row := promExpected{labels: promLabels(c, ch, name)}
+						for i := start; i <= end; i += step {
+							var x float64
+							var present bool
+							if tier == 1 {
+								x, present = promMinuteValue(tc.op, dim, minutes, i, g.window)
+							} else {
+								x, present = promExpectedValue(tc.op, dim, i, g.window)
+							}
+							if present {
+								row.samples = append(row.samples, promSample{int64(promEpoch + i), x})
+							}
+						}
+						if len(row.samples) > 0 {
+							want[c.name] = row
 						}
 					}
-					if len(row.samples) > 0 {
-						want[c.name] = row
-					}
+					return want
 				}
 				compare := *promRequireForward && kind == "matrix" && (forward || tc.op == "counter-level")
-				if compare {
+				tier := promCorpusTier(tc.op, g.step, g.window)
+				if compare || tier == 1 {
 					params.Set("stats", "all")
 				}
-				doc, err := promFineQuery(scope, kind == "matrix", params)
+				want := expected(tier)
+				doc, err := td.PromQL(scope, kind == "matrix", params)
 				if err != nil {
 					t.Fatal(err)
 				}
 				checkPromRows(t, doc, kind, want, tc.op == "identity")
+				if tier == 1 {
+					onlyPromTierPoints(t, doc, tier)
+					// Keep the raw fixture arithmetic and the forced-tier override under test.
+					want = expected(0)
+					doc, err = promFineQuery(scope, true, params)
+					if err != nil {
+						t.Fatal(err)
+					}
+					checkPromRows(t, doc, kind, want, tc.op == "identity")
+					onlyPromTierPoints(t, doc, 0)
+				}
 				if tc.op == "last" && start == 1018 {
 					params.Set("query", `last_over_time(corpus_pressure{netdata_dimension_id="load"}[4s])`)
 					alias, err := promFineQuery(scope, true, params)

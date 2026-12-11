@@ -22,8 +22,6 @@ typedef struct {
     uint32_t max_cadence;
     time_t last_evaluation;
     bool fine_tail;
-    // First evaluation for an instant selector using the native age of stored rollups.
-    time_t implicit_lookback_at;
 } RRDENG_READ_RESOLUTION;
 
 typedef struct rrdeng_read_promise {
@@ -35,7 +33,6 @@ typedef struct rrdeng_read_promise {
     uint32_t required_count;
     uint32_t cadence;
     bool expired, check_cadence;
-    uint32_t selector_interval;
 } RRDENG_READ_PROMISE;
 
 typedef enum { RRDENG_DEMAND_READY, RRDENG_DEMAND_GAP, RRDENG_DEMAND_END, RRDENG_DEMAND_ERROR } RRDENG_DEMAND_STATUS;
@@ -61,9 +58,6 @@ bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_REA
 // Check recorded intervals without loading extents. A handoff also needs a common endpoint.
 bool rrdeng_read_check_cadence(RRDENG_READ_PROMISE *promise, time_t first, time_t last, bool need_endpoint,
                                const RRDENG_READ_OPERATION *operation, bool *matches, RRDENG_READ_ERROR *error);
-// Find the widest retained rollup in the query, including its latest preceding slot when needed.
-bool rrdeng_read_selector_width(RRDENG_READ_PROMISE *promise, time_t first, time_t last, time_t evaluation,
-                                const RRDENG_READ_OPERATION *operation, uint32_t *width, RRDENG_READ_ERROR *error);
 // Register the proposed spans under the registry locks. Descriptor checks run after those locks are released.
 bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
                                   time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
