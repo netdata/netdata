@@ -21,10 +21,6 @@ func (c *Collector) collectAcceptOverflows(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if errors.Is(detailErr, tcpaccept.ErrUnrecoverable) {
-		c.invalidateAcceptOverflows()
-		return fmt.Errorf("seal TCP accept overflow interval: %w", detailErr)
-	}
 	counts, err := c.acceptOverflows.Snapshot()
 	if err != nil {
 		c.invalidateAcceptOverflows()

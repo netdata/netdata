@@ -94,8 +94,8 @@ type Collector struct {
 	acceptOverflowWindow  tcpaccept.Window
 	acceptOverflowMetrics acceptOverflowMetrics
 
-	chartRun         context.Context
-	failChartReaders context.CancelCauseFunc
+	retransmissionRun   context.Context
+	failRetransmissions context.CancelCauseFunc
 
 	store     metrix.CollectorStore
 	templates *chartengine.TemplateSet
@@ -191,10 +191,10 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	}
 	// After readiness Cleanup owns the readers, since Collect may still be using them.
 	defer c.clearViews()
-	if c.CollectTCPRetransmissions || c.CollectTCPAcceptOverflows {
-		c.chartRun, c.failChartReaders = context.WithCancelCause(ctx)
-		ctx = c.chartRun
-		defer c.failChartReaders(nil)
+	if c.CollectTCPRetransmissions {
+		c.retransmissionRun, c.failRetransmissions = context.WithCancelCause(ctx)
+		ctx = c.retransmissionRun
+		defer c.failRetransmissions(nil)
 	}
 
 	ready()
@@ -245,9 +245,9 @@ func (c *Collector) Collect(ctx context.Context) error {
 		return nil
 	}
 	// The runner may still be waiting for an in-flight PID read to finish.
-	// Keep collection fenced after an uncertain detail bank switch.
-	if c.chartRun != nil {
-		if cause := context.Cause(c.chartRun); unrecoverableChartRead(cause) {
+	// Keep collection fenced after an uncertain retransmission bank switch.
+	if c.retransmissionRun != nil {
+		if cause := context.Cause(c.retransmissionRun); errors.Is(cause, tcpretransmit.ErrUnrecoverable) {
 			return cause
 		}
 	}
@@ -270,8 +270,8 @@ func (c *Collector) Collect(ctx context.Context) error {
 			continue
 		}
 		mode.err = mode.collect(ctx)
-		if unrecoverableChartRead(mode.err) {
-			c.failChartReaders(mode.err)
+		if errors.Is(mode.err, tcpretransmit.ErrUnrecoverable) {
+			c.failRetransmissions(mode.err)
 			c.clearViews()
 			return mode.err
 		}
@@ -300,10 +300,6 @@ func (c *Collector) Collect(ctx context.Context) error {
 	return nil
 }
 
-func unrecoverableChartRead(err error) bool {
-	return errors.Is(err, tcpretransmit.ErrUnrecoverable) || errors.Is(err, tcpaccept.ErrUnrecoverable)
-}
-
 func (c *Collector) clearViews() {
 	c.outcomeView.Store(nil)
 	c.retransmissionView.clear()
@@ -312,8 +308,8 @@ func (c *Collector) clearViews() {
 
 func (c *Collector) Cleanup(context.Context) {
 	c.clearViews()
-	c.chartRun = nil
-	c.failChartReaders = nil
+	c.retransmissionRun = nil
+	c.failRetransmissions = nil
 	c.retransmissionWindow = tcpretransmit.Window{}
 	c.acceptOverflowWindow = tcpaccept.Window{}
 	if c.outcomes != nil {

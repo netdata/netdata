@@ -267,7 +267,7 @@ func TestSocketAcceptOverflowStartupUnwind(t *testing.T) {
 	}
 }
 
-func TestSocketAcceptOverflowUnrecoverableHandoff(t *testing.T) {
+func TestSocketAcceptOverflowUncertainHandoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := New(pidpublish.New())
 		c.CollectPIDs, c.CollectTCPRetransmissions, c.CollectTCPAcceptOverflows, c.UpdateEvery = true, true, true, 1
@@ -280,7 +280,8 @@ func TestSocketAcceptOverflowUnrecoverableHandoff(t *testing.T) {
 		c.startPIDs = func(int) (pidOutput, error) { return output, nil }
 		c.openRetransmissions = func() (tcpretransmit.Reader, error) { return retrans, nil }
 		c.openAcceptOverflows = func() (tcpaccept.Reader, error) { return accept, nil }
-		job := newTestJob(c, io.Discard)
+		var wire bytes.Buffer
+		job := newTestJob(c, &wire)
 		run := jobruntime.NewManagedRun(t.Context(), nil)
 		require.NoError(t, job.AutoDetectionManaged(t.Context()))
 		done := startTestJob(job, run)
@@ -300,28 +301,31 @@ func TestSocketAcceptOverflowUnrecoverableHandoff(t *testing.T) {
 		require.NotNil(t, c.acceptOverflowView.Load())
 		require.NotNil(t, c.retransmissionView.Load())
 
-		accept.detailErr = tcpaccept.ErrUnrecoverable
+		accept.detailErr = tcpaccept.ErrUncertain
+		accept.counts.Grouped = 37
+		wire.Reset()
 		job.Tick(2)
 		synctest.Wait()
 		assert.Nil(t, c.acceptOverflowView.Load())
-		assert.Nil(t, c.retransmissionView.Load())
-		require.True(t, job.IsRunning(), "PID read still blocks runner settlement")
+		require.NotNil(t, c.retransmissionView.Load())
+		assert.Contains(t, wire.String(), "SET 'grouped' = 37")
+		assert.Contains(t, wire.String(), "SET 'success' = 1")
+
+		// The native reader only resumes publishing at a known clean boundary.
+		accept.detailErr = nil
+		accept.groups = []tcpaccept.Group{testAcceptOverflowGroup(2)}
+		accept.counts.Grouped += 2
 		job.Tick(3)
 		synctest.Wait()
-		assert.Equal(t, []string{"interval", "counters", "interval"}, accept.reads)
-		assert.Equal(t, []string{"interval", "counters", "interval", "counters"}, retrans.reads)
-		assert.Nil(t, c.acceptOverflowView.Load())
-		assert.Nil(t, c.retransmissionView.Load())
-
-		pidReads <- pidRead{}
-		<-done
-		require.ErrorIs(t, run.Failure(), tcpaccept.ErrUnrecoverable)
-		assert.True(t, run.Failure().AfterReady())
-		assert.False(t, job.IsRunning())
-		assert.Equal(t, 1, pid.closes)
-		assert.Equal(t, 1, output.closes)
-		assert.Zero(t, accept.closes, "cleanup owns the reader after running")
-		assert.Zero(t, retrans.closes, "cleanup owns the reader after running")
+		require.True(t, job.IsRunning())
+		view := c.acceptOverflowView.Load()
+		require.NotNil(t, view)
+		assert.True(t, view.DetailGap)
+		assert.EqualValues(t, 2, view.WindowGrouped)
+		assert.NotNil(t, c.retransmissionView.Load())
+		assert.Len(t, retrans.reads, 6)
+		assert.Zero(t, pid.closes)
+		assert.Zero(t, output.closes)
 	})
 }
 
