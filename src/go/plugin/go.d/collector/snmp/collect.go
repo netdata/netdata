@@ -146,7 +146,7 @@ func (c *Collector) ensureInitialized(ctx context.Context) error {
 // newProfileCollector creates the profile owner for the installed client,
 // profiles and identity. ping_only needs one only to enrich its generated vnode.
 func (c *Collector) newProfileCollector() ddCollector {
-	if len(c.snmpProfiles) == 0 || c.PingOnly && (!c.CreateVnode || c.Vnode != "") {
+	if len(c.snmpProfiles) == 0 || c.PingOnly && !c.createsDeviceVnode() {
 		return nil
 	}
 	return c.newDdSnmpColl(ddsnmpcollector.Config{

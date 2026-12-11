@@ -18,8 +18,9 @@ import "github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 // (ownershipunit.ConfigDecoder).
 // Secret references are not resolved: a reference is hashed as written. A
 // typed identifying value, such as a port, SHOULD decode into a string so that
-// a reference is accepted too. It is called only for a shared job whose unit
-// is not already fixed by a manual name or a configured vnode.
+// a reference is accepted too. It is called for every shared job that does not
+// report into a configured vnode. When the job's ha option sets a name, the
+// result only names the node, and an error is ignored.
 //
 // Implementations MUST NOT do I/O, read files or resolve anything, and MUST
 // NOT include credentials in the input. Return the zero value when the
