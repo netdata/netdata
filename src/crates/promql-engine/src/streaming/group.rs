@@ -1972,7 +1972,7 @@ pub(super) struct AggregateState<'d, 'r> {
     operator: TokenKind,
     root: NodeId,
     fixed: bool,
-    collisions: super::graph::CollisionState,
+    pub(super) collisions: Option<super::graph::CollisionState>,
     pub(super) output: Option<super::graph::TickVector>,
 }
 
@@ -1984,6 +1984,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
     pub(super) fn new(
         root: NodeId,
         fixed: bool,
+        cleanup: bool,
         descriptors: &'d [GroupDescriptor],
         membership: &'d Memberships<'r>,
         run: &mut FoldRun<'_>,
@@ -1997,7 +1998,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
             Expr::Aggregate { operator, .. } => *operator,
             _ => unreachable!("graph aggregate"),
         };
-        let collisions = super::graph::CollisionState::new(
+        let collisions = cleanup.then(|| super::graph::CollisionState::new(
             descriptors.len(),
             |ordinal| {
                 crate::label_hash::full(&descriptors[ordinal].labels, run.control, run.account)
@@ -2006,7 +2007,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
             |left, right| Ok(descriptors[left].labels.same(&descriptors[right].labels)),
             run.control,
             run.account,
-        )?;
+        )).transpose()?;
         Ok(Self {
             descriptors,
             membership,
@@ -2115,7 +2116,6 @@ impl<'d, 'r> AggregateState<'d, 'r> {
                     Ok(())
                 },
             )?;
-            self.collisions.check(&output, run.control)?;
             self.output = Some(output);
         }
         let output = self.output.as_mut().expect("evaluated aggregate");
@@ -2175,7 +2175,7 @@ pub(super) struct ComputedAggregateState {
     pub(super) descriptors: AccountedVec<GroupDescriptor>,
     membership: Memberships<'static>,
     positions: ComputedGroupKeys,
-    collisions: super::graph::CollisionState,
+    pub(super) collisions: Option<super::graph::CollisionState>,
     pub(super) output: Option<super::graph::TickVector>,
     root: NodeId,
     fixed: bool,
@@ -2187,12 +2187,12 @@ impl ComputedAggregateState {
         self.membership.at(ordinal).group
     }
 
-    pub(super) fn new(root: NodeId, fixed: bool, account: &QueryAccounting) -> Self {
+    pub(super) fn new(root: NodeId, fixed: bool, cleanup: bool, account: &QueryAccounting) -> Self {
         Self {
             descriptors: AccountedVec::new(account, MemoryKind::Workspace),
             membership: Memberships::Owned(AccountedVec::new(account, MemoryKind::Workspace)),
             positions: ComputedGroupKeys::new(account),
-            collisions: super::graph::CollisionState::empty_appendable(account),
+            collisions: cleanup.then(|| super::graph::CollisionState::empty_appendable(account)),
             output: None,
             root,
             fixed,
@@ -2227,20 +2227,22 @@ impl ComputedAggregateState {
                 run,
             )?;
         }
-        self.collisions.append(
-            self.descriptors.len(),
-            |ordinal| {
-                crate::label_hash::full(&self.descriptors[ordinal].labels, run.control, run.account)
-                    .map_err(Into::into)
-            },
-            |left, right| {
-                Ok(self.descriptors[left]
-                    .labels
-                    .same(&self.descriptors[right].labels))
-            },
-            run.control,
-            run.account,
-        )?;
+        if let Some(collisions) = &mut self.collisions {
+            collisions.append(
+                self.descriptors.len(),
+                |ordinal| {
+                    crate::label_hash::full(&self.descriptors[ordinal].labels, run.control, run.account)
+                        .map_err(Into::into)
+                },
+                |left, right| {
+                    Ok(self.descriptors[left]
+                        .labels
+                        .same(&self.descriptors[right].labels))
+                },
+                run.control,
+                run.account,
+            )?;
+        }
         self.fixed_complete = false;
         Ok(())
     }
@@ -2260,18 +2262,10 @@ impl ComputedAggregateState {
             return Ok(());
         }
         let mut tick =
-            AggregateState::new(self.root, false, &self.descriptors, &self.membership, run)?;
+            AggregateState::new(self.root, false, false, &self.descriptors, &self.membership, run)?;
         tick.output = self.output.take();
-        tick.collisions = std::mem::replace(
-            &mut self.collisions,
-            super::graph::CollisionState::empty(run.account),
-        );
         let result = tick.evaluate(input, time, run, row).map(|_| ());
         self.output = tick.output.take();
-        self.collisions = std::mem::replace(
-            &mut tick.collisions,
-            super::graph::CollisionState::empty(run.account),
-        );
         result?;
         self.fixed_complete = self.fixed;
         Ok(())

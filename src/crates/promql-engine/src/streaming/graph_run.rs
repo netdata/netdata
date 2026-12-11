@@ -97,7 +97,8 @@ impl Publication {
 }
 
 pub(in crate::execution) struct ChainResources {
-    operand: usize,
+    pub(super) operand: usize,
+    pub(super) expansion_failed: bool,
     pub(super) expanded: bool,
     private_progress: bool,
     pub(super) notes: AnnotationBuilder,
@@ -117,6 +118,7 @@ impl ChainResources {
     ) -> Self {
         Self {
             operand,
+            expansion_failed: false,
             expanded: false,
             private_progress,
             notes: AnnotationBuilder::new(account),
@@ -240,6 +242,7 @@ where
         resources: &'r mut [ChainResources],
         tables: &'r mut [ChainTables<'r>],
         sync_order: &[usize],
+        completed_body: &mut bool,
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
         let ctx = Context {
@@ -257,7 +260,7 @@ where
                 table: &mut tables[0],
             };
             let mut runtime = Self::enter(input, &ctx, None, false)?(&mut [])?;
-            return runtime.drive(&ctx, &mut [], &mut [], &[], sink);
+            return runtime.drive(&ctx, &mut [], &mut [], &[], completed_body, sink);
         }
         let root = chains.len() - 1;
         let mut initial = AccountedVec::new(account, MemoryKind::Workspace);
@@ -284,6 +287,7 @@ where
             &mut initial,
             children,
             sync_order,
+            completed_body,
             sink,
         );
         ctx.close_order.release(&mut runs, 0, root);
@@ -666,10 +670,12 @@ where
                             )?)
                         }
                         Operation::Aggregate => {
+                            let cleanup = !nested && index == *root && compiled.options.delayed_name_removal;
                             if let Some(descriptors) = descriptor_nodes[index].as_deref() {
                                 RuntimeState::Aggregate(group::AggregateState::new(
                                     node.ast,
                                     node.fixed,
+                                    cleanup,
                                     descriptors,
                                     membership_nodes[index]
                                         .as_ref()
@@ -678,7 +684,7 @@ where
                                 )?)
                             } else {
                                 RuntimeState::ComputedAggregate(group::ComputedAggregateState::new(
-                                    node.ast, node.fixed, account,
+                                    node.ast, node.fixed, cleanup, account,
                                 ))
                             }
                         }
@@ -1562,6 +1568,7 @@ where
         initial: &mut Inputs<'r, 'q>,
         runs: &mut Runs<'r, 'q, Q>,
         sync_order: &[usize],
+        completed_body: &mut bool,
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
         // An empty selection can omit runtime states but still owes operator annotations.
@@ -1881,6 +1888,7 @@ where
         // A failure inside the invariant expression precedes replication and its logical credits.
         self.finish_operators(runs)?;
         self.finish_work(runs, !(invariant_merge && cleanup_duplicate))?;
+        *completed_body = delayed;
         if cleanup_duplicate {
             return Err(EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into());
         }

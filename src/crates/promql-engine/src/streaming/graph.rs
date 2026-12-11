@@ -938,6 +938,8 @@ where
 
     fn cleanup_collisions(&mut self) -> Option<&mut CollisionState> {
         match self {
+            Self::Aggregate(state) => state.collisions.as_mut(),
+            Self::ComputedAggregate(state) => state.collisions.as_mut(),
             Self::Map(state) if state.deferred_duplicates => state.collisions(),
             Self::Stored(state) => state.cleanup_collisions(),
             _ => None,
@@ -4590,6 +4592,7 @@ impl<'q> Graph<'q> {
                 Ok(())
             }
             Err(failure) => {
+                resource.expansion_failed = true;
                 resource.notes = failure.annotations;
                 Err(failure.error.into())
             }
@@ -4597,16 +4600,35 @@ impl<'q> Graph<'q> {
     }
 
     fn finish_annotations(
-        resources: &mut AccountedVec<graph_run::ChainResources>,
+        chains: &[Self],
+        resources: &mut [graph_run::ChainResources],
+        completed: bool,
         compiled: &CompiledQuery,
         control: Option<&Control>,
         account: &QueryAccounting,
         annotations: &mut Annotations,
     ) -> Result<(), ExecutionError> {
         let mut notes = AnnotationBuilder::new(account);
-        for resource in resources {
+        let mut merge = |resource: &mut graph_run::ChainResources| {
             let child = std::mem::replace(&mut resource.notes, AnnotationBuilder::new(account));
-            notes.merge(child, &compiled.expression.source, control, account)?;
+            notes.merge(child, &compiled.expression.source, control, account)
+        };
+        if completed {
+            for resource in resources {
+                merge(resource)?;
+            }
+        } else if let Some(failed) = resources.iter().position(|resource| resource.expansion_failed) {
+            // Expansion carries its own warnings and those of the matrix call's earlier arguments.
+            let chain = &chains[resources[failed].operand];
+            if let Some(arguments) = &chain.arguments {
+                for arg in arguments.iter().filter(|arg| arg.before_input && arg.owner == 0) {
+                    let subtree = chains[arg.graph].subtree_start..=arg.graph;
+                    for resource in resources.iter_mut().filter(|r| subtree.contains(&r.operand)) {
+                        merge(resource)?;
+                    }
+                }
+            }
+            merge(&mut resources[failed])?;
         }
         *annotations = notes.finish();
         Ok(())
@@ -4644,6 +4666,7 @@ impl<'q> Graph<'q> {
             &mut sync_order,
         );
         let mut tables = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut completed_body = false;
         if result.is_ok() {
             for _ in 0..resources.len() {
                 tables.push(graph_run::ChainTables::new(account));
@@ -4658,12 +4681,19 @@ impl<'q> Graph<'q> {
                 &mut resources,
                 &mut tables,
                 &sync_order,
+                &mut completed_body,
                 sink,
             );
         }
-        // Preserve the annotations carried by a terminal provider error, even if it cancelled.
-        let annotation_result =
-            Self::finish_annotations(&mut resources, compiled, result.is_ok().then_some(control), account, annotations);
+        let annotation_result = Self::finish_annotations(
+            chains,
+            &mut resources,
+            completed_body || result.is_ok(),
+            compiled,
+            result.is_ok().then_some(control),
+            account,
+            annotations,
+        );
         match result {
             Err(error) => Err(error),
             Ok(()) => annotation_result,
