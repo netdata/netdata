@@ -17,6 +17,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer/peertest"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 )
 
@@ -242,6 +243,7 @@ func TestRunSavedHoldDecidesOverTheCarriedRole(t *testing.T) {
 	tests := map[string]struct {
 		carried   func(c *decision.Core)
 		saved     groupState
+		listener  bool
 		wantRole  status.Role
 		wantEpoch uint64
 	}{
@@ -262,6 +264,16 @@ func TestRunSavedHoldDecidesOverTheCarriedRole(t *testing.T) {
 			},
 			wantRole:  status.RoleActive,
 			wantEpoch: 2,
+		},
+		// A group with a listener does not promote itself, so only the saved state ends the carried hold.
+		"a carried hold the file no longer has ends in a group with a listener": {
+			carried: func(c *decision.Core) { c.Hold() },
+			saved: groupState{
+				TakeoverEpoch: 1,
+			},
+			listener:  true,
+			wantRole:  status.RolePending,
+			wantEpoch: 1,
 		},
 	}
 	for name, tc := range tests {
@@ -285,6 +297,10 @@ func TestRunSavedHoldDecidesOverTheCarriedRole(t *testing.T) {
 
 			c := newGroup(deps, "pollers")
 			c.now = func() time.Time { return stopped.Add(time.Millisecond) }
+			if tc.listener {
+				c.Listen, c.Key = peertest.FreeAddr(t), testKey
+				c.newTransport = peertest.NewNetwork().Transport
+			}
 			_, err = startGroup(t, c)
 			require.NoError(t, err)
 			role, epoch := localRole(t, c)

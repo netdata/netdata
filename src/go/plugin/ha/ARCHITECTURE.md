@@ -385,9 +385,12 @@ Three operator Functions change this Agent's member of a running group, `group:<
   within 5 s by default.
 - Access and refusals: the admin access mask (`0x7b`, permission to edit the Agent's configuration) is required. An
   info request or a call without `group` changes nothing and lists the running groups; a non-admin call (403), an
-  empty group (400) or a group that does not run here (404) changes nothing. A failed save answers 500 and changes
-  nothing; a group that stops first answers 503, and a request whose caller gives up first answers 504 or 499, in
-  which case it may still apply (check `ha-status`).
+  empty group (400) or a group that does not run here (404) changes nothing. A save of `ha-standby` or
+  `ha-resume` that fails before the file is replaced answers 500 and changes nothing; one whose directory sync fails
+  after it applies and answers that it is not confirmed durable (state file, above). A failed takeover write answers
+  500 and ends the group's runtime, the reply saying that a forced standby may have ended. A group that stops first
+  answers 503, and a request whose caller gives up first answers 504 or 499, in which case it may still apply (check
+  `ha-status`).
 
 ### Partition and operator intervention
 
