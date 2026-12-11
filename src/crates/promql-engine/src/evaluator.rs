@@ -22,57 +22,17 @@ pub(crate) fn supports_selector_clock(
     lookback_ms: i64,
     grid: crate::query_scopes::Grid,
 ) -> bool {
-    if !grid.forward_without_wrap()
-        || grid
-            .end_ms
-            .checked_sub(grid.start_ms)
-            .is_none_or(|width| width < 0)
-    {
+    if grid.start_ms != grid.end_ms || !grid.forward_without_wrap() {
         return false;
     }
-    if let Some(reference) = prepared.timestamp(selector, modifiers) {
-        let Some(offset) = grid
-            .start_ms
-            .checked_sub(reference)
-            .and_then(|delta| delta.checked_mul(1_000_000))
-            .and_then(|delta| {
-                delta.checked_add(prepared.offset(selector, modifiers.original_offset))
-            })
-        else {
-            return false;
-        };
-        if !timestamp_selector
-            && offset != prepared.adjusted_offset(selector, modifiers, grid.start_ms)
-        {
-            return false;
-        }
-        if timestamp_selector
-            && grid
-                .end_ms
-                .checked_sub(reference)
-                .and_then(|delta| delta.checked_mul(1_000_000))
-                .is_none()
-        {
-            return false;
-        }
-    }
-    let offset = prepared.adjusted_offset(selector, modifiers, grid.start_ms) / 1_000_000;
-    for time in [grid.start_ms, grid.end_ms] {
-        let lookup = if timestamp_selector
-            && let Some(reference) = prepared.timestamp(selector, modifiers)
-        {
-            reference
-        } else {
-            let Some(lookup) = time.checked_sub(offset) else {
-                return false;
-            };
-            lookup
-        };
-        if lookup.checked_sub(lookback_ms).is_none() {
-            return false;
-        }
-    }
-    true
+    // Go binds @ and offsets in signed nanoseconds. The duration may wrap even
+    // when the resulting millisecond window is entirely representable.
+    let time = grid.start_ms;
+    let offset =
+        prepared.selector_lookup_offset(selector, modifiers, time, time, timestamp_selector);
+    time.checked_sub(offset / 1_000_000)
+        .and_then(|lookup| lookup.checked_sub(lookback_ms))
+        .is_some()
 }
 
 pub(crate) fn matrix_argument(
