@@ -162,7 +162,7 @@ ALWAYS_INLINE PARSER_RC pluginsd_replay_begin(char **words, size_t num_words, PA
                 (int64_t)st->replay.after, (int64_t)st->replay.before);
 #endif
 
-        if(start_time && end_time && start_time < end_time &&
+        if(start_time > 0 && start_time < end_time &&
            nd_time_t_add_compare(wall_clock_time, tolerance, start_time) > 0 &&
            nd_time_t_add_compare(wall_clock_time, tolerance, end_time) > 0) {
             if (unlikely(end_time - start_time != st->update_every))

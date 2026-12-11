@@ -1853,6 +1853,7 @@
     "fixed_by": "#25369",
     "components": [
       "v1-empty-window",
+      "v2-empty-window",
       "v3-empty-window"
     ]
   },

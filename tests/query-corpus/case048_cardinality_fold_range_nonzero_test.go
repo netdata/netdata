@@ -41,7 +41,7 @@ func TestCase048CardinalityFoldRangeNonzero(t *testing.T) {
 		contractNotEmpty = "CASE-048/fold-nonzero-never-empty"
 	)
 	rangeScopes := []string{"v1-sum", "v2-sum", "v3-sum", "v1-percentage", "v3-shrinking", "v3-hidden-zero"}
-	emptyScopes := []string{"v1-empty-window", "v3-empty-window"}
+	emptyScopes := []string{"v1-empty-window", "v2-empty-window", "v3-empty-window"}
 	nonzeroScopes := []string{"zero-tail", "signed-cancel", "signed-cancel-raw"}
 	notEmptyScopes := []string{"limit-1-cancel", "tie-cancel"}
 	for _, c := range rangeScopes {
@@ -231,10 +231,16 @@ func TestCase048CardinalityFoldRangeNonzero(t *testing.T) {
 	gapHost, gapContext := pushWithGaps(t, "gap", 13406, series{
 		"d1": constant(1), "d2": constant(2), "d3": constant(3),
 	}, func(i int) bool { return i >= 6 && i <= 15 })
-	// d1..d3 tie at contribution 0: the id tie-break keeps d1
-	assertNoRange := func(t *testing.T, min, max any, ids []string) {
+	// d1..d3 tie at contribution 0: the id tie-break keeps d1. The range
+	// members must be present and null, not missing
+	assertNoRange := func(t *testing.T, obj map[string]any, ids []string) {
 		t.Helper()
 		assertIDs(t, result{ids: ids}, "d1", "remaining 2 dimensions")
+		min, hasMin := obj["min"]
+		max, hasMax := obj["max"]
+		if !hasMin || !hasMax {
+			t.Fatalf("range members missing (min present %v, max present %v)", hasMin, hasMax)
+		}
 		if min != nil || max != nil {
 			t.Errorf("range [%v, %v], want [null, null]: no value is returned (columns %q)", min, max, ids)
 		}
@@ -242,27 +248,31 @@ func TestCase048CardinalityFoldRangeNonzero(t *testing.T) {
 	t.Run("v1-empty-window", func(t *testing.T) {
 		trackContractComponent(t, contractEmpty, "v1-empty-window")
 		doc := queryV1Doc(t, gapHost, gapContext, fixture.T0+7, fixture.T0+14, 8, 2, "")
-		ids := case048Strings(t, doc["dimension_ids"], "dimension_ids")
-		assertNoRange(t, doc["min"], doc["max"], ids)
+		assertNoRange(t, doc, case048Strings(t, doc["dimension_ids"], "dimension_ids"))
 	})
-	t.Run("v3-empty-window", func(t *testing.T) {
-		trackContractComponent(t, contractEmpty, "v3-empty-window")
-		params := daemon.DataParams(gapContext, fixture.T0+7, fixture.T0+14, 8)
-		params.Set("cardinality_limit", "2")
-		doc, err := td.HostJSON(gapHost, "api/v3/data", params)
-		if err != nil {
-			t.Fatal(err)
-		}
-		view, ok := doc["view"].(map[string]any)
-		if !ok {
-			t.Fatalf("view: not an object")
-		}
-		dims, ok := view["dimensions"].(map[string]any)
-		if !ok {
-			t.Fatalf("view.dimensions: not an object")
-		}
-		assertNoRange(t, view["min"], view["max"], case048Strings(t, dims["ids"], "view.dimensions.ids"))
-	})
+	for _, v := range []struct{ scope, endpoint string }{
+		{"v2-empty-window", "api/v2/data"},
+		{"v3-empty-window", "api/v3/data"},
+	} {
+		t.Run(v.scope, func(t *testing.T) {
+			trackContractComponent(t, contractEmpty, v.scope)
+			params := daemon.DataParams(gapContext, fixture.T0+7, fixture.T0+14, 8)
+			params.Set("cardinality_limit", "2")
+			doc, err := td.HostJSON(gapHost, v.endpoint, params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, ok := doc["view"].(map[string]any)
+			if !ok {
+				t.Fatalf("view: not an object")
+			}
+			dims, ok := view["dimensions"].(map[string]any)
+			if !ok {
+				t.Fatalf("view.dimensions: not an object")
+			}
+			assertNoRange(t, view, case048Strings(t, dims["ids"], "view.dimensions.ids"))
+		})
+	}
 
 	// a=10, b=-9, c=8: contributions 10 > 9 > 8, a kept, b+c = -1 per row.
 	// the range shrinks: -9 and 8 are no longer returned

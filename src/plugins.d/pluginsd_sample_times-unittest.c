@@ -343,6 +343,64 @@ static int sample_times_receipt_time_behind_clock(void) {
     return errors;
 }
 
+// A child's RBEGIN carries the replayed interval. Its timestamps are decoded as unsigned 64-bit numbers, so a value
+// beyond the time_t range wraps negative (on 32-bit time_t from 2^31 on). Such an interval must be refused like any
+// other invalid one: the chart keeps its clock and the RSETs that follow store nothing. A valid interval before it
+// shows the same chart accepting replay.
+static int sample_times_replay_begin_timestamps(void) {
+    fprintf(stderr, "SAMPLE TIMES unittest: replay begin timestamps\n");
+
+    const struct sample_times_case tc = { .name = "replay", .update_every = 1 };
+    struct sample_times_plugin p;
+    sample_times_plugin_start(&p, tc.update_every);
+    parser_init_repertoire(p.parser, PARSER_INIT_PLUGINSD | PARSER_INIT_STREAMING);   // RBEGIN is streaming-only
+
+    int errors = 0;
+    RRDSET *st = sample_times_define(&p, "replay", &tc, false);
+    if(!st) {
+        sample_times_plugin_stop(&p, NULL);
+        return 1;
+    }
+
+    const long long now_s = (long long)now_realtime_sec();
+    struct {
+        const char *name;
+        const char *start, *end;
+        bool accepted;
+    } cases[] = {
+        { "valid interval", NULL, NULL, true },
+        // 2^64 - 6 and 2^64 - 1: -6 and -1 as time_t
+        { "wrapped negative interval", "18446744073709551610", "18446744073709551615", false },
+    };
+
+    char valid_start[30], valid_end[30];
+    snprintfz(valid_start, sizeof(valid_start), "%lld", now_s - 10);
+    snprintfz(valid_end, sizeof(valid_end), "%lld", now_s - 9);
+    cases[0].start = valid_start;
+    cases[0].end = valid_end;
+
+    for(size_t i = 0; i < _countof(cases); i++) {
+        time_t clock_before_s = st->last_collected_time.tv_sec;
+        if(!sample_times_command(&p, "RBEGIN sample_times.replay %s %s %lld", cases[i].start, cases[i].end, now_s)) {
+            errors++;
+            continue;
+        }
+
+        bool accepted = p.parser->user.replay.rset_enabled;
+        time_t expected_clock_s = cases[i].accepted ? (time_t)(now_s - 9) : clock_before_s;
+        if(accepted != cases[i].accepted || st->last_collected_time.tv_sec != expected_clock_s) {
+            fprintf(stderr, "SAMPLE TIMES unittest 'replay': %s: %s, chart clock %lld, expected %s and clock %lld\n",
+                    cases[i].name, accepted ? "accepted" : "refused", (long long)st->last_collected_time.tv_sec,
+                    cases[i].accepted ? "accepted" : "refused", (long long)expected_clock_s);
+            errors++;
+        }
+    }
+
+    sample_times_plugin_stop(&p, NULL);
+    rrdset_free(st);
+    return errors;
+}
+
 #define SAMPLE_TIMES_CASE(case_name, ue, first, samples_array, points_array) {  \
     .name = (case_name), .update_every = (ue), .store_first = (first),         \
     .samples = (samples_array), .samples_count = _countof(samples_array),      \
@@ -678,6 +736,7 @@ int pluginsd_sample_times_unittest(void) {
         errors += sample_times_run_case(&cases[i]);
 
     errors += sample_times_receipt_time_behind_clock();
+    errors += sample_times_replay_begin_timestamps();
     errors += sample_times_gap_cases();
 
     gap_when_lost_iterations_above = saved_gap;
