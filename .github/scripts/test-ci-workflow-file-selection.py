@@ -254,7 +254,7 @@ new AsyncFunction('github', 'context', input.script)(github, context).then(conso
             git("commit", "-qm", "move source")
             self.assertEqual(selected("HEAD^", "HEAD"), "run=true")
 
-    def test_public_skill_changes_trigger_sow_workflow(self) -> None:
+    def test_instruction_and_public_skill_changes_trigger_sow_workflow(self) -> None:
         workflow = SOW_WORKFLOW.read_text(encoding="utf-8")
         paths_block = workflow.split("    paths:\n", 1)[1].split("\n\n", 1)[0]
         patterns = [line.strip()[2:].strip('"\'') for line in paths_block.splitlines()]
@@ -262,6 +262,7 @@ new AsyncFunction('github', 'context', input.script)(github, context).then(conso
         recursive_prefixes = [pattern[:-2] for pattern in patterns if pattern.endswith("/**")]
 
         for path in (
+            ".agents/instructions/planning.md",
             "docs/netdata-ai/skills/query-netdata-agents/SKILL.md",
             "docs/netdata-ai/skills/query-netdata-cloud/how-tos/INDEX.md",
             "docs/netdata-ai/skills/query-snmp-traps/scripts/helper.sh",
@@ -269,7 +270,7 @@ new AsyncFunction('github', 'context', input.script)(github, context).then(conso
             with self.subTest(path=path):
                 self.assertTrue(any(path.startswith(prefix) for prefix in recursive_prefixes))
 
-    def test_sow_scanner_selects_canonical_public_skills(self) -> None:
+    def test_sow_scanner_selects_instructions_and_canonical_public_skills(self) -> None:
         workflow = SOW_WORKFLOW.read_text(encoding="utf-8")
         step = "\n".join(workflow_step(workflow, "Scan changed durable artifacts for sensitive data"))
         selection = re.search(r'git diff --name-only --diff-filter=ACMR "\$base\.\.\.\$head" -- (.*?)\|',
@@ -278,6 +279,7 @@ new AsyncFunction('github', 'context', input.script)(github, context).then(conso
         pathspecs = shlex.split(selection.group(1).replace("\\\n", " "))
         expected = {
             "AGENTS.md",
+            ".agents/instructions/planning.md",
             ".agents/skills/repo-pr-reviews/SKILL.md",
             ".agents/sow/SOW.template.md",
             "docs/netdata-ai/skills/query-netdata-agents/SKILL.md",

@@ -134,8 +134,8 @@ Relocated facts follow the receiving document's register and citation rules with
    frontmatter, a selective task router and only the supporting files the task needs. Use representative discovery
    terms; keep exhaustive mappings in references.
 3. Add the output-location row required by `AGENTS.md#local-only-working-directory` when the skill writes output.
-   Wire the grouped root index and required cross-area pointers. Public skills use the canonical public directory and
-   runtime symlink described by `AGENTS.md#project-skills`; output/reference skill trees retain their own contracts.
+   Update `.agents/skills/INDEX.md#skills-index` and cross-area pointers. Public skills use the canonical directory
+   and runtime symlink in `.agents/instructions/skills.md#project-skills`. Retain output and reference skill contracts.
 4. Validate facts, commands, routing and every new file/link explicitly. Review the complete new skill and its coupled
    wiring under `./change-method.md#review-round`, including representative trigger coverage, then close. No pre-change
    inventory or preservation map is needed when there is no existing material to preserve.
