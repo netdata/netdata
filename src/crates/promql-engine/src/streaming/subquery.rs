@@ -398,7 +398,7 @@ where
             value.clear_subquery_reset_hint();
             let float_samples = crate::statistics::hold_float(run.account, value.as_ref());
             self.values[binding] = Some(InnerValue::Member(
-                sample.source_start_time_ms,
+                sample.value.start_ms(),
                 ValueParts {
                     value,
                     float_samples,

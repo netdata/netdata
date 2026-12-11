@@ -312,7 +312,7 @@ where
                 float_samples: crate::statistics::hold_float(account, value.as_ref()),
                 value,
                 source_time_ms: sample.source_time_ms,
-                source_start_time_ms: sample.source_start_time_ms,
+                source_start_time_ms: sample.value.start_ms(),
                 drop_name: sample.drop_name,
             },
             control,

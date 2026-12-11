@@ -632,11 +632,8 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q> {
     ) {
         for sample in &mut output.samples {
             // Only a selected point carries resume state; empty and absent members restore nothing.
-            let super::graph::TickValue::Selected(point) = &mut sample.value else {
-                continue;
-            };
-            if let Some(point) = point.take() {
-                members[sample.ordinal]
+            if let Some((source, point)) = sample.value.take_resume() {
+                members[source]
                     .input
                     .seed
                     .as_mut()
@@ -1067,11 +1064,14 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q>
     }
 
     fn resume_output(&mut self) -> Result<(), ExecutionError> {
-        for sample in &mut self.output.as_mut().expect("direct selector output").samples {
-            if let super::graph::TickValue::Selected(point) = &mut sample.value
-                && let Some(point) = point.take()
-            {
-                Self::resume_member(&mut self.members, sample.ordinal, point)?;
+        for sample in &mut self
+            .output
+            .as_mut()
+            .expect("direct selector output")
+            .samples
+        {
+            if let Some((source, point)) = sample.value.take_resume() {
+                Self::resume_member(&mut self.members, source, point)?;
             }
         }
         Ok(())
@@ -1323,7 +1323,7 @@ where
                 if let Some(point) = member.fixed_point(lookup, *span, row)? {
                     let mut sample =
                         super::graph::TickSample::synthetic_float(*ordinal, 0.0, point.time_ms);
-                    sample.source_start_time_ms = point.start_time_ms;
+                    sample.value.set_start(point.start_time_ms);
                     output.samples.push(sample);
                     run.progress.add(1);
                 }
@@ -1334,7 +1334,7 @@ where
                 let result = member.visit(lookup, row, |_, point, units| {
                     let mut sample =
                         super::graph::TickSample::synthetic_float(*ordinal, 0.0, point.time_ms);
-                    sample.source_start_time_ms = point.start_time_ms;
+                    sample.value.set_start(point.start_time_ms);
                     output.samples.push(sample);
                     run.progress.add(units);
                     Ok(())

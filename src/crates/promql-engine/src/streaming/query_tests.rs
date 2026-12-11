@@ -6591,6 +6591,179 @@ fn instant_info_uses_source_time_and_preserves_or_drops_the_base_name() {
 }
 
 #[test]
+fn range_info_keeps_a_carried_base_and_credits_the_selected_candidates() {
+    let engine = Engine::default();
+    let options = EngineOptions {
+        parser: ParserOptions {
+            experimental_functions: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut provider = binary_provider(
+        1,
+        1,
+        &[b"metric", b"target_info", b"target_info", b"target_info"],
+    );
+    provider.filter_selectors = true;
+    for (index, tag) in [(1, b"old".as_slice()), (2, b"new")] {
+        provider.series[index].labels[1].1 = b"0".to_vec();
+        provider.series[index]
+            .labels
+            .push((b"version".to_vec(), tag.to_vec()));
+    }
+    provider.series[2].source.sample = |i| doubled_counter(i + 1);
+    // This histogram belongs to an instance the base never selects.
+    provider.series[3].source.sample = native_counter;
+    let query = engine
+        .compile(b"info(metric)", options, &Control::default())
+        .unwrap();
+    let (answer, cost) = collect(&query, &provider, range(1000, 3000, 1000), true);
+    assert_eq!(answer.series.len(), 2);
+    for series in &answer.series {
+        let version = series
+            .labels
+            .0
+            .iter()
+            .find(|label| &*label.name == b"version")
+            .unwrap();
+        let times: &[i64] = match &*version.value {
+            b"old" => &[1000],
+            b"new" => &[2000, 3000],
+            other => panic!("unexpected version {other:?}"),
+        };
+        assert_eq!(
+            floats(series),
+            times
+                .iter()
+                .map(|&t| (t, 1.0_f64.to_bits()))
+                .collect::<Vec<_>>()
+        );
+    }
+    // The base and old info point participate at all three ticks; the new info point at two.
+    assert_eq!(cost.statistics.samples.total_queryable_samples, 3 + 3 + 2);
+    drop((query, answer));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn range_info_checks_candidate_errors_against_the_completed_base() {
+    let engine = Engine::default();
+    let options = EngineOptions {
+        parser: ParserOptions {
+            experimental_functions: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let control = Control::default();
+    let query = engine.compile(b"info(metric)", options, &control).unwrap();
+    for late_base in [false, true] {
+        for open_fault in [false, true] {
+            let mut provider = binary_provider(1, 1, &[b"metric", b"metric", b"target_info"]);
+            provider.filter_selectors = true;
+            provider.series[1].source.sample = if late_base {
+                |i| doubled_counter(i + 1)
+            } else {
+                |_| Sample {
+                    time_ms: 2000,
+                    start_time_ms: 0,
+                    value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
+                }
+            };
+            provider.series[2].labels[1].1 = b"1".to_vec();
+            provider.series[2].source.sample = native_counter;
+            provider.series[2].source.fail_open = open_fault;
+            let mut sink = Transaction::default();
+            let report = query.execute_streaming_reported(
+                &provider,
+                range(1000, 2000, 1000),
+                &control,
+                &mut sink,
+            );
+            if late_base {
+                if open_fault {
+                    assert!(
+                        matches!(
+                            report.result,
+                            Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                                StorageError::Provider(_)
+                            )))
+                        ),
+                        "{:?}",
+                        report.result
+                    );
+                } else {
+                    assert!(
+                        matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Runtime(message))) if message.starts_with(b"this should be an info metric, with float samples:")),
+                        "{:?}",
+                        report.result
+                    );
+                }
+                assert_eq!((sink.commits, sink.aborts), (0, 1));
+            } else {
+                report.result.unwrap();
+                assert_eq!((sink.commits, sink.aborts), (1, 0));
+            }
+            // Instance 0 appears twice. Instance 1 first appears at the final tick, if at all.
+            // Go rejects an info histogram before charging it, and an unopened series contributes zero.
+            assert_eq!(
+                report
+                    .observations
+                    .statistics
+                    .samples
+                    .total_queryable_samples,
+                2 + u64::from(late_base)
+            );
+            provider.assert_closed();
+        }
+    }
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn range_info_builds_identifying_patterns_before_charging_candidates() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let options = EngineOptions {
+        parser: ParserOptions {
+            experimental_functions: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let query = engine.compile(b"info(metric)", options, &control).unwrap();
+    let mut provider = binary_provider(1, 1, &[b"metric", b"target_info"]);
+    provider.filter_selectors = true;
+    for member in &mut provider.series {
+        member.labels[1].1 = vec![0xff, b'+'];
+    }
+    provider.series[1].source.sample = native_counter;
+    let mut sink = Transaction::default();
+    let report =
+        query.execute_streaming_reported(&provider, range(1000, 2000, 1000), &control, &mut sink);
+    // infoIdentifyingMatcherSets quotes '+' before compiling the whole sorted pattern.
+    assert!(
+        matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Regex(message))) if &message[..] == b"error parsing regexp: invalid UTF-8: `\xff\\+`"),
+        "{:?}",
+        report.result
+    );
+    assert_eq!(
+        report
+            .observations
+            .statistics
+            .samples
+            .total_queryable_samples,
+        2
+    );
+    assert_eq!((sink.commits, sink.aborts), (0, 1));
+    provider.assert_closed();
+    drop((query, report));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn instant_info_reads_all_candidates_before_reporting_a_timestamp_conflict() {
     let control = Control::default();
     let engine = Engine::default();

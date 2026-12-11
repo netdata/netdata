@@ -360,6 +360,47 @@ fn info_keeps_upfront_selector_syntax_without_expanding_it() {
 }
 
 #[test]
+fn range_info_preserves_selection_warning_order_with_an_empty_info_roster() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let raw = br#"PromQL info: incompatible sample types encountered for binary operator "+": histogram + float"#;
+    for delayed in [false, true] {
+        let options = EngineOptions {
+            delayed_name_removal: delayed,
+            ..info_options()
+        };
+        for (expr, qualifying_base) in [("info(m + 1)", true), ("info(missing)", false)] {
+            let mut source = Source::new();
+            source.data.series[1].labels[0].1 = b"m".to_vec();
+            source.data.series[1].source.sample = |index| crate::value::Sample {
+                time_ms: (index as i64 + 1) * 1000,
+                start_time_ms: 0,
+                value: crate::value::SampleValue::FloatHistogram(Default::default()),
+            };
+            source.notes.push((1, Severity::Warning, raw.to_vec()));
+            let query = engine.compile(expr.as_bytes(), options, &control).unwrap();
+            let report = query.collect_streaming_reported(&source, request(), &control);
+            assert!(report.result.is_ok(), "{:?}", report.result);
+            let notes: Vec<_> = report
+                .annotations
+                .iter()
+                .map(|note| (note.severity, note.message))
+                .collect();
+            // evalInfo evaluates the child, then merges the reached info selection's warning.
+            // Go keys by raw text, so the provider supplies its severity and position.
+            if qualifying_base {
+                assert_eq!(notes, [(Severity::Warning, &raw[..])]);
+            } else {
+                assert!(notes.is_empty());
+            }
+            source.assert_closed();
+            drop((query, report));
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn info_implicit_failures_are_bare_and_discard_unreturned_warnings() {
     for failure in 0..3 {
         let mut source = info_source();

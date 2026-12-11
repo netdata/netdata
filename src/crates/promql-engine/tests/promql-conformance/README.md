@@ -1750,7 +1750,25 @@ preprocessing; both corrected profiles pass all 150 requests. Complete-query INF
 
 ### INFO selection and enrichment
 
-`info()` prepares its complete base row descriptors, derives the source's three identifying-label presence
+The qualification evaluator runs range `info()` on the request clock. It opens one broader info roster and
+retains a point cursor per candidate. At completion it builds the identifying matchers from the productive
+base series. Those matchers determine which candidate credits, type errors and equal-timestamp conflicts
+apply. A broader selection can encounter a physical provider failure on a member outside the identifying
+matchers. The provider contract preserves the order of the narrower roster on the same catalog snapshot.
+An external provider can also attach a terminal warning to the exact matcher expression it receives.
+Such a warning may differ from Go's narrow selection. Netdata's catalog returns an empty diagnostic list.
+When the vector argument and a reached info selection report the same diagnostic text, the selection
+supplies the severity and position. A qualifying base can receive that warning with an empty info roster.
+
+The pinned engine keys signatures and some intermediate series by the 64-bit hash of their full labels.
+For example, `a{job="BDUKdbKu"}` and `b{job="I-X9vI-U"}` both hash to `e18263be6ab211fa`.
+With metadata available only for A, a first sample from B at the second tick can change whether pinned Go
+emits the **first** tick of `absent(info({__name__=~"a|b"}, {tag="yes"}))`. The same pair can change an
+earlier match after an inner label rewrite removes distinct temporary IDs. Single-pass evaluation retains
+the point computed with the hash owner known at that tick. These two documented differences require
+distinct full labelsets with a genuine 64-bit hash collision. The original Go outcomes remain the reference.
+
+The frozen evaluator prepares the complete base row descriptors, derives the source's three identifying-label presence
 groups, and selects implicit info series through the typed query provider. Its optional selector remains part
 of upfront syntax selection but is never expanded or evaluated as an argument. All implicit groups finish
 metadata expansion before raw reads. Generated matchers filter permitted provider metadata overscan; implicit

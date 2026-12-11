@@ -32,15 +32,46 @@ impl<S: Series> crate::result::LabelSet for ProjectedLabels<'_, S> {
 }
 
 pub(super) enum TickValue {
-    Selected(Option<ResumePoint<ValueParts>>),
-    Computed(ValueParts),
+    // A label-producing node can change the output ID before the selector needs its seed back.
+    Selected {
+        source: usize,
+        point: Option<ResumePoint<ValueParts>>,
+    },
+    Computed {
+        parts: ValueParts,
+        start_ms: i64,
+    },
 }
 
 impl TickValue {
     pub(super) fn owned(&self) -> &OwnedValue {
         match self {
-            Self::Selected(point) => &point.as_ref().expect("selected tick value").parts().2.value,
-            Self::Computed(value) => &value.value,
+            Self::Selected { point, .. } => {
+                &point.as_ref().expect("selected tick value").parts().2.value
+            }
+            Self::Computed { parts, .. } => &parts.value,
+        }
+    }
+
+    pub(super) fn start_ms(&self) -> i64 {
+        match self {
+            Self::Selected { .. } => 0,
+            Self::Computed { start_ms, .. } => *start_ms,
+        }
+    }
+
+    pub(super) fn set_start(&mut self, time: i64) {
+        if let Self::Computed { start_ms, .. } = self {
+            *start_ms = time;
+        } else {
+            debug_assert_eq!(time, 0);
+        }
+    }
+
+    pub(super) fn take_resume(&mut self) -> Option<(usize, ResumePoint<ValueParts>)> {
+        match self {
+            Self::Selected { source, point } => point.take().map(|point| (*source, point)),
+            Self::Computed { .. } => None,
         }
     }
 
@@ -53,18 +84,19 @@ pub(super) struct TickSample {
     pub(super) ordinal: usize,
     pub(super) value: TickValue,
     pub(super) source_time_ms: i64,
-    pub(super) source_start_time_ms: i64,
     pub(super) drop_name: bool,
 }
 
 impl TickSample {
     pub(super) fn selected(ordinal: usize, point: ResumePoint<ValueParts>) -> Self {
-        let (source_time_ms, source_start_time_ms, _) = point.parts();
+        let (source_time_ms, _, _) = point.parts();
         Self {
             ordinal,
-            value: TickValue::Selected(Some(point)),
+            value: TickValue::Selected {
+                source: ordinal,
+                point: Some(point),
+            },
             source_time_ms,
-            source_start_time_ms,
             drop_name: false,
         }
     }
@@ -72,12 +104,14 @@ impl TickSample {
     pub(super) fn synthetic_float(ordinal: usize, value: f64, time_ms: i64) -> Self {
         Self {
             ordinal,
-            value: TickValue::Computed(ValueParts {
-                value: OwnedValue::Float(value),
-                float_samples: None,
-            }),
+            value: TickValue::Computed {
+                parts: ValueParts {
+                    value: OwnedValue::Float(value),
+                    float_samples: None,
+                },
+                start_ms: 0,
+            },
             source_time_ms: time_ms,
-            source_start_time_ms: 0,
             drop_name: false,
         }
     }
@@ -85,9 +119,11 @@ impl TickSample {
     pub(super) fn computed_value(ordinal: usize, value: ValueParts, time_ms: i64) -> Self {
         Self {
             ordinal,
-            value: TickValue::Computed(value),
+            value: TickValue::Computed {
+                parts: value,
+                start_ms: 0,
+            },
             source_time_ms: time_ms,
-            source_start_time_ms: 0,
             drop_name: false,
         }
     }
@@ -95,12 +131,14 @@ impl TickSample {
     pub(super) fn computed(sample: crate::evaluator::EvaluatedSample<'_>) -> Self {
         Self {
             ordinal: sample.ordinal,
-            value: TickValue::Computed(ValueParts {
-                value: sample.value,
-                float_samples: sample.float_samples,
-            }),
+            value: TickValue::Computed {
+                parts: ValueParts {
+                    value: sample.value,
+                    float_samples: sample.float_samples,
+                },
+                start_ms: sample.source_start_time_ms,
+            },
             source_time_ms: sample.source_time_ms,
-            source_start_time_ms: sample.source_start_time_ms,
             drop_name: sample.drop_name,
         }
     }
@@ -128,28 +166,32 @@ impl TickVector {
         let mut output = Self::with_capacity(input.time_ms, input.samples.len(), account);
         for sample in &input.samples {
             let source = match &sample.value {
-                TickValue::Selected(point) => {
+                TickValue::Selected { source, point } => {
                     let Some(point) = point else {
                         output.samples.push(TickSample {
                             ordinal: sample.ordinal,
-                            value: TickValue::Selected(None),
+                            value: TickValue::Selected {
+                                source: *source,
+                                point: None,
+                            },
                             source_time_ms: sample.source_time_ms,
-                            source_start_time_ms: sample.source_start_time_ms,
                             drop_name: sample.drop_name,
                         });
                         continue;
                     };
                     point.parts().2.value.as_ref()
                 }
-                TickValue::Computed(parts) => parts.value.as_ref(),
+                TickValue::Computed { parts, .. } => parts.value.as_ref(),
             };
             let value =
                 OwnedValue::copy_from_checked(source, control, account, MemoryKind::Workspace)?;
             output.samples.push(TickSample {
                 ordinal: sample.ordinal,
-                value: TickValue::Computed(ValueParts::new(value, account)),
+                value: TickValue::Computed {
+                    parts: ValueParts::new(value, account),
+                    start_ms: sample.value.start_ms(),
+                },
                 source_time_ms: sample.source_time_ms,
-                source_start_time_ms: sample.source_start_time_ms,
                 drop_name: sample.drop_name,
             });
         }
@@ -335,13 +377,7 @@ impl MapOperator {
                         SeriesRoot::from_expression(query, prepared, ast, control, account)?;
                     return Ok(Some((root.absence().map(Self::Absence), child)));
                 }
-                "info" => {
-                    let grid = Grid::from(prepared.scope_header(ast, prepared.evaluator_header()));
-                    if prepared.header.step_ms != 0 || grid.steps() != Ok(1) {
-                        return Ok(None);
-                    }
-                    Some(Self::Info)
-                }
+                "info" => Some(Self::Info),
                 "scalar" => Some(Self::ToScalar),
                 "vector" => Some(Self::ToVector),
                 _ => crate::vector_sort::Order::prepare(
@@ -821,7 +857,7 @@ where
     ComputedAggregate(group::ComputedAggregateState),
     Rule(rules::State),
     Map(MapState),
-    Info(AccountedVec<OwnedLabels>),
+    Info(info::State<<crate::query_catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>),
     Binary(graph_run::BinaryState<'r, 'q, Q>),
     Subquery(subquery::SubqueryState<'r, 'q, Q>),
     ComputedWindow(subquery::ComputedWindowState),
@@ -867,6 +903,7 @@ where
             Self::Smooth(state) => state.sync_resources(),
             Self::Window(state) => state.sync_resources(),
             Self::Stored(state) => state.sync_resources(),
+            Self::Info(state) => state.sync_resources(),
             Self::Binary(state) => state.sync_resources(),
             Self::Subquery(state) => state.sync_resources(),
             _ => {}
@@ -890,10 +927,11 @@ where
             Self::Conversion(state) => state.output.as_ref().expect("conversion output"),
             Self::Histogram(state) => state.output.as_ref().expect("histogram output"),
             Self::Map(state) => state.output.as_ref().expect("map output"),
+            Self::Info(state) => state.output.as_ref().expect("info output"),
             Self::Binary(state) => state.output(),
             Self::Subquery(state) => subquery::SubqueryState::<'_, '_, Q>::output(state),
             Self::ComputedWindow(state) => state.output(),
-            Self::AggregateSelector(_) | Self::Scalar(_) | Self::Info(_) => {
+            Self::AggregateSelector(_) | Self::Scalar(_) => {
                 unreachable!("node has no separate vector output")
             }
         }
@@ -916,12 +954,28 @@ where
             Self::Conversion(state) => state.output.as_mut().expect("conversion output"),
             Self::Histogram(state) => state.output.as_mut().expect("histogram output"),
             Self::Map(state) => state.output.as_mut().expect("map output"),
+            Self::Info(state) => state.output.as_mut().expect("info output"),
             Self::Binary(state) => state.output_mut(),
             Self::Subquery(state) => state.output_mut(),
             Self::ComputedWindow(state) => state.output_mut(),
-            Self::AggregateSelector(_) | Self::Scalar(_) | Self::Info(_) => {
+            Self::AggregateSelector(_) | Self::Scalar(_) => {
                 unreachable!("node has no separate vector output")
             }
+        }
+    }
+
+    fn resume(
+        &mut self,
+        ordinal: usize,
+        point: ResumePoint<ValueParts>,
+    ) -> Result<(), ExecutionError> {
+        match self {
+            Self::Selector(selector) => {
+                selector.resume_mapped(ordinal, point);
+                Ok(())
+            }
+            Self::Direct(selector) => selector.resume_mapped(ordinal, point),
+            _ => Err(ExecutionError::Internal),
         }
     }
 
@@ -940,11 +994,12 @@ where
                 .expect("produced computed aggregate vector"),
             Self::Rule(state) => state.output.take().expect("produced rule vector"),
             Self::Map(state) => state.output.take().expect("produced map vector"),
+            Self::Info(state) => state.output.take().expect("produced info vector"),
             Self::Binary(state) => state.take_output(),
             Self::Subquery(state) => state.take_output(),
             Self::ComputedWindow(state) => state.take_output(),
             Self::Absence(state) => state.output.take().expect("produced absence vector"),
-            Self::AggregateSelector(_) | Self::Scalar(_) | Self::Info(_) => {
+            Self::AggregateSelector(_) | Self::Scalar(_) => {
                 unreachable!("node has no separate vector output")
             }
             Self::Conversion(state) => state.output.take().expect("produced conversion vector"),
@@ -964,11 +1019,12 @@ where
             Self::ComputedAggregate(state) => state.output = Some(output),
             Self::Rule(state) => state.output = Some(output),
             Self::Map(state) => state.output = Some(output),
+            Self::Info(state) => state.output = Some(output),
             Self::Binary(state) => state.restore_output(output),
             Self::Subquery(state) => state.restore_output(output),
             Self::ComputedWindow(state) => state.restore_output(output),
             Self::Absence(state) => state.output = Some(output),
-            Self::AggregateSelector(_) | Self::Scalar(_) | Self::Info(_) => {
+            Self::AggregateSelector(_) | Self::Scalar(_) => {
                 unreachable!("node has no separate vector output")
             }
             Self::Conversion(state) => state.output = Some(output),
@@ -1435,10 +1491,8 @@ impl MapState {
                 }
             }
             for sample in &mut input.samples[floats..] {
-                if let TickValue::Selected(point) = &mut sample.value
-                    && let Some(point) = point.take()
-                {
-                    resume(sample.ordinal, point)?;
+                if let Some((source, point)) = sample.value.take_resume() {
+                    resume(source, point)?;
                 }
             }
             input.samples.truncate(floats);
@@ -1475,7 +1529,7 @@ impl MapState {
             let ordinal = sample.ordinal;
             let point = SelectorPoint {
                 time_ms: evaluation_time_ms.unwrap_or(sample.source_time_ms),
-                start_time_ms: sample.source_start_time_ms,
+                start_time_ms: sample.value.start_ms(),
                 value: SelectorValue::Borrowed(sample.value.as_ref()),
             };
             let values = &self.scalar_values;
@@ -1499,14 +1553,16 @@ impl MapState {
             match mapped {
                 Some(value) => {
                     if let SelectorValue::Owned(value) = value {
-                        let previous =
-                            std::mem::replace(&mut sample.value, TickValue::Computed(value));
-                        if let TickValue::Selected(Some(point)) = previous {
-                            resume(ordinal, point)?;
+                        if let Some((source, point)) = sample.value.take_resume() {
+                            resume(source, point)?;
                         }
+                        sample.value = TickValue::Computed {
+                            parts: value,
+                            start_ms: 0,
+                        };
                     }
                     sample.source_time_ms = time;
-                    sample.source_start_time_ms = 0;
+                    sample.value.set_start(0);
                     if let MapOperator::Value(map) = operator {
                         if matches!(map, Map::Labels(_)) {
                             if self.wrote_name(ordinal) {
@@ -1523,10 +1579,8 @@ impl MapState {
                     retained += 1;
                 }
                 None => {
-                    if let TickValue::Selected(point) = &mut sample.value
-                        && let Some(point) = point.take()
-                    {
-                        resume(ordinal, point)?;
+                    if let Some((source, point)) = sample.value.take_resume() {
+                        resume(source, point)?;
                     }
                 }
             }
@@ -1803,7 +1857,7 @@ impl HistogramState {
                                 ),
                                 value,
                                 source_time_ms: sample.source_time_ms,
-                                source_start_time_ms: sample.source_start_time_ms,
+                                source_start_time_ms: sample.value.start_ms(),
                                 drop_name: sample.drop_name,
                             },
                             control,
@@ -3141,9 +3195,9 @@ impl<'q> Graph<'q> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn evaluate<Q>(
+    fn evaluate<'r, Q>(
         nodes: &[Node<'_>],
-        states: &mut [RuntimeState<'_, '_, '_, Q>],
+        states: &mut [RuntimeState<'_, 'r, 'q, Q>],
         roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
         selection: Option<&SelectionLabels<'_>>,
         memberships: &[Option<group::Memberships<'_>>],
@@ -3151,14 +3205,15 @@ impl<'q> Graph<'q> {
         bound: &mut [usize],
         group_marks: &mut [GroupMarkSlot],
         mut arguments: Option<&mut graph_run::Arguments<'_, '_, Q>>,
-        catalog: &Catalog<'_, Q>,
+        catalog: &'r Catalog<'q, Q>,
         index: usize,
         time: i64,
-        run: &mut FoldRun<'_>,
+        run: &mut FoldRun<'r>,
         row: &mut Row,
     ) -> Result<Produced, ExecutionError>
     where
-        Q: QueryProvider,
+        Q: QueryProvider + 'q,
+        'q: 'r,
     {
         let (inputs, current) = states.split_at_mut(index);
         let current = &mut current[0];
@@ -3396,28 +3451,30 @@ impl<'q> Graph<'q> {
                     effects[index].as_mut().expect("prepared map effects"),
                     run.control,
                     run.account,
-                    &mut |ordinal, point| match source {
-                        RuntimeState::Selector(selector) => {
-                            selector.resume_mapped(ordinal, point);
-                            Ok(())
-                        }
-                        RuntimeState::Direct(selector) => selector.resume_mapped(ordinal, point),
-                        _ => Err(ExecutionError::Internal),
-                    },
+                    &mut |ordinal, point| source.resume(ordinal, point),
                 );
                 source.restore_output(output);
                 result?;
                 Ok(Produced::Vector(owner))
             }
-            (Operation::Info, RuntimeState::Info(labels)) => {
+            (Operation::Info, RuntimeState::Info(state)) => {
                 let Produced::Vector(owner) = input.expect("info base") else {
                     unreachable!("info requires a vector")
                 };
-                let mut output = inputs[owner].take_output();
-                let result = info::enrich(
+                if state.fixed_done {
+                    inputs[owner].output_mut().set_computed_time(time);
+                    return Ok(Produced::Vector(owner));
+                }
+                let independent = nodes[owner].fixed && !nodes[index].fixed;
+                let mut output = if independent {
+                    TickVector::copy_checked(inputs[owner].output(), run.control, run.account)?
+                } else {
+                    inputs[owner].take_output()
+                };
+                let result = info::bindings(
                     nodes[index].ast,
-                    &mut output,
-                    labels,
+                    &output,
+                    state,
                     catalog,
                     time,
                     run,
@@ -3440,10 +3497,25 @@ impl<'q> Graph<'q> {
                             control,
                         )?)
                     },
-                );
-                inputs[owner].restore_output(output);
+                )
+                .and_then(|ids| {
+                    info::apply(
+                        &mut output,
+                        ids,
+                        &state.labels,
+                        time,
+                        run.control,
+                        |source, point| inputs[owner].resume(source, point),
+                    )
+                });
+                if independent {
+                    state.output = Some(output);
+                } else {
+                    inputs[owner].restore_output(output);
+                }
                 result?;
-                Ok(Produced::Vector(owner))
+                state.fixed_done = nodes[index].fixed;
+                Ok(Produced::Vector(if independent { index } else { owner }))
             }
             (Operation::Subquery, RuntimeState::Subquery(state)) => {
                 state.evaluate(time, run, row)?;
@@ -3580,7 +3652,7 @@ impl<'q> Graph<'q> {
                 };
                 source.window_len(spec.plan.operator.labels())
             }
-            RuntimeState::Info(labels) => labels.len(),
+            RuntimeState::Info(state) => state.labels.len(),
             RuntimeState::Absence(_) => 1,
             RuntimeState::Scalar(_) => unreachable!("scalar has no vector cardinality"),
             RuntimeState::Conversion(_) => 1,
@@ -3679,7 +3751,9 @@ impl<'q> Graph<'q> {
                 .map(|(_, labels)| labels);
         }
         match (&nodes[index].operation, &mut states[index]) {
-            (Operation::Info, RuntimeState::Info(labels)) => labels[ordinal]
+            (Operation::Info, RuntimeState::Info(state)) => state
+                .labels
+                .labels(ordinal)
                 .views_checked(account, control)
                 .map_err(Into::into),
             (Operation::Aggregate, RuntimeState::Aggregate(state)) => state.descriptors[ordinal]

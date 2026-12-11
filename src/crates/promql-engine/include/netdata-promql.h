@@ -600,6 +600,10 @@ static inline double netdata_promql_double_from_bits(uint64_t bits) {
  * Successful opens (including NULL opaque tokens) receive exactly one paired close.
  * Failed opens clean their partial resources before returning; they receive no engine close.
  * Selection may conservatively prefilter; Rust remains authoritative for matching.
+ * On the same stable catalog, scope, bounds, and alias policy, filtering a broader selection
+ * to a narrower matcher set preserves the relative order of that narrower selection.
+ * Range info() uses one wider selection. A terminal diagnostic that an external provider ties
+ * to the exact narrow matcher set may therefore differ from the Prometheus response.
  * query_tier_plan and series_selector_span are optional, synchronous and infallible. Their opaque query/series
  * handles outlive each call. Tier plans use the query's current ceiling/last/counter/average/implicit-first values;
  * selector spans return first/widest milliseconds. Point.rollup_interval_s carries per-point cadence.

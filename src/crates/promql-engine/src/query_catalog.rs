@@ -23,6 +23,8 @@ type OwnedSelection<'q, Q> = ResourceOwner<
     <<Q as QueryProvider>::Selection<'q> as SeriesSelection>::Owner,
 >;
 enum SiteSelection<'q, Q: QueryProvider + 'q> {
+    #[cfg(any(test, feature = "qualification"))]
+    Unopened,
     Open(OwnedSelection<'q, Q>),
     Failed(Option<AccountedVec<u8>>),
 }
@@ -61,7 +63,11 @@ pub(crate) struct Catalog<'q, Q: QueryProvider + 'q> {
     computed_groups: RefCell<AccountedVec<(NodeId, Option<crate::computed_groups::Store<'q>>)>>,
 }
 #[derive(Clone, Copy)]
-pub(crate) struct InfoSite(usize);
+pub(crate) enum InfoSite {
+    Narrow(usize),
+    #[cfg(any(test, feature = "qualification"))]
+    Range(NodeId),
+}
 #[derive(Clone, Copy)]
 enum ExpansionMode {
     Ordinary,
@@ -116,9 +122,15 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             );
         }
         let mut sites = AccountedVec::new(account, MemoryKind::Workspace);
-        for _ in &expression.arena.nodes {
+        for _node in &expression.arena.nodes {
             control.check()?;
             account.work(1);
+            #[cfg(any(test, feature = "qualification"))]
+            if matches!(&_node.expression, Expr::Call { function: Some(f), .. } if f.name == "info")
+            {
+                sites.push(Some(Site::new(SiteSelection::Unopened)));
+                continue;
+            }
             sites.push(None);
         }
         for request in requests {
@@ -250,16 +262,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(InfoSite, AnnotationBuilder), EvaluationError> {
-        control.check()?;
-        account.provider_call();
-        let selection = self
-            .query
-            .select(request, control)
-            .map_err(|error| error.accounted(account))?;
-        let resources = selection.resources();
-        let site = Site::new(SiteSelection::Open(ResourceOwner::with_policy(
-            selection, resources, account,
-        )));
+        let site = Site::new(self.info_selection(request, control, account)?);
         let annotations = self
             .expand_site(
                 &site,
@@ -272,9 +275,55 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             )
             .map_err(|failure| failure.error)?;
         let mut sites = self.info_sites.borrow_mut();
-        let id = InfoSite(sites.len());
+        let id = InfoSite::Narrow(sites.len());
         sites.push(site);
         Ok((id, annotations))
+    }
+
+    fn info_selection(
+        &self,
+        request: SelectionRequest<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<SiteSelection<'q, Q>, EvaluationError> {
+        control.check()?;
+        account.provider_call();
+        let selection = self
+            .query
+            .select(request, control)
+            .map_err(|error| error.accounted(account))?;
+        let resources = selection.resources();
+        Ok(SiteSelection::Open(ResourceOwner::with_policy(
+            selection, resources, account,
+        )))
+    }
+
+    /// The AST site owns the broad roster for the lifetime of its point cursors.
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn range_info(
+        &self,
+        node: NodeId,
+        request: SelectionRequest<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(&[OwnedSeries<'q, Q>], AnnotationBuilder), EvaluationError> {
+        let site = self.sites[node.0].as_ref().expect("range info site");
+        if matches!(*site.selection.borrow(), SiteSelection::Unopened) {
+            let selection = self.info_selection(request, control, account)?;
+            *site.selection.borrow_mut() = selection;
+        }
+        let notes = self
+            .expand_site(
+                site,
+                #[cfg(feature = "qualification")]
+                ((node.0 << 1) | 1),
+                ExpansionMode::Info,
+                Some(request.matchers),
+                control,
+                account,
+            )
+            .map_err(|failure| failure.error)?;
+        Ok((site.rows(), notes))
     }
 
     fn expand_site(
@@ -292,6 +341,8 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         }
         let mut selection = site.selection.borrow_mut();
         let selection = match &mut *selection {
+            #[cfg(any(test, feature = "qualification"))]
+            SiteSelection::Unopened => unreachable!("selection must be open before expansion"),
             SiteSelection::Open(selection) => selection,
             SiteSelection::Failed(message) => {
                 return Err(ExpansionFailure {
@@ -458,7 +509,11 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
     }
 
     pub(crate) fn info_len(&self, site: InfoSite) -> usize {
-        self.info_sites.borrow()[site.0].rows().len()
+        match site {
+            InfoSite::Narrow(id) => self.info_sites.borrow()[id].rows().len(),
+            #[cfg(any(test, feature = "qualification"))]
+            InfoSite::Range(node) => self.roster_view(node).len(),
+        }
     }
 
     pub(crate) fn with_info_series<R>(
@@ -467,11 +522,14 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         ordinal: usize,
         visit: impl for<'s> FnOnce(&'s SelectedSeries<'q, Q>) -> R,
     ) -> Option<R> {
-        let sites = self.info_sites.borrow();
-        sites[site.0]
-            .rows()
-            .get(ordinal)
-            .map(|series| visit(&series.value))
+        match site {
+            InfoSite::Narrow(id) => self.info_sites.borrow()[id]
+                .rows()
+                .get(ordinal)
+                .map(|series| visit(&series.value)),
+            #[cfg(any(test, feature = "qualification"))]
+            InfoSite::Range(node) => self.with_series(node, ordinal, visit),
+        }
     }
 }
 

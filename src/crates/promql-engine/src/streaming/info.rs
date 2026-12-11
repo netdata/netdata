@@ -1,11 +1,155 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Enrich the productive base vector at an instant using the info metrics' source timestamps.
+//! Bind each productive base to the info series elected by its original source timestamp.
 use super::*;
 
-pub(super) fn enrich<Q: QueryProvider>(
+use crate::{
+    accounting::AllocationContext,
+    info::{Cache, range::Range},
+    storage::VectorCursor,
+};
+
+pub(super) struct State<C: VectorCursor> {
+    pub(super) labels: Cache,
+    range: Option<AccountedBox<Range<C>>>,
+    pub(super) output: Option<TickVector>,
+    pub(super) fixed_done: bool,
+    instant_notes: Option<AccountedBox<AnnotationBuilder>>,
+    pub(super) units: u64,
+}
+
+impl<C: VectorCursor> State<C> {
+    pub(super) fn new(account: &QueryAccounting) -> Self {
+        Self {
+            labels: Cache::new(account),
+            range: None,
+            output: None,
+            fixed_done: false,
+            instant_notes: None,
+            units: 0,
+        }
+    }
+
+    pub(super) fn sync_resources(&mut self) {
+        if let Some(range) = &mut self.range {
+            range.sync_resources();
+        }
+    }
+
+    pub(super) fn finish(&mut self, run: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
+        if let Some(mut range) = self.range.take() {
+            let row = Row::new(run.control, run.account);
+            let result = range.finish(&mut self.units, &row)?;
+            if result {
+                let notes =
+                    std::mem::replace(&mut range.notes, AnnotationBuilder::new(run.account));
+                run.notes.merge(
+                    notes,
+                    &run.compiled.expression.source,
+                    Some(run.control),
+                    run.account,
+                )?;
+            }
+        }
+        if let Some(notes) = self.instant_notes.take() {
+            run.notes.merge(
+                notes.into_inner(),
+                &run.compiled.expression.source,
+                Some(run.control),
+                run.account,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn bindings<'r, 'q: 'r, Q: QueryProvider + 'q>(
     node: NodeId,
-    base: &mut TickVector,
-    labels: &mut AccountedVec<OwnedLabels>,
+    base: &TickVector,
+    state: &mut State<<crate::query_catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>,
+    catalog: &'r Catalog<'q, Q>,
+    time: i64,
+    run: &mut FoldRun<'r>,
+    row: &mut Row<'_>,
+    mut base_labels: impl FnMut(
+        usize,
+        &Control,
+        &QueryAccounting,
+    ) -> Result<OwnedLabels, ExecutionError>,
+) -> Result<AccountedVec<Option<usize>>, ExecutionError> {
+    let (control, account) = (run.control, run.account);
+    let prepared = run.scope.prepared;
+    let header = prepared.scope_header(node, prepared.evaluator_header());
+    let mut ids = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut samples = base.samples.iter();
+    let mut emit = |key: Option<(OwnedLabels, u64)>| -> Result<(), ExecutionError> {
+        let sample = samples.next().expect("one info decision per active base");
+        ids.push(
+            key.map(|(labels, hash)| {
+                state.labels.intern(
+                    labels,
+                    hash,
+                    sample.ordinal,
+                    sample.drop_name,
+                    control,
+                    account,
+                )
+            })
+            .transpose()?,
+        );
+        Ok(())
+    };
+    if prepared.header.step_ms == 0 && Grid::from(header).steps() == Ok(1) {
+        let (keys, notes) = instant(node, base, catalog, time, run, row, base_labels)?;
+        for key in keys {
+            emit(key)?;
+        }
+        if !notes.is_empty() {
+            state.instant_notes = Some(AccountedBox::new(
+                notes,
+                &AllocationContext::new(account, MemoryKind::Workspace),
+            ));
+        }
+    } else {
+        if state.range.is_none() {
+            let scope = run.compiled.evaluation_options(header, time, prepared);
+            let range = crate::info::range::open(
+                (node, &run.compiled.expression, prepared),
+                catalog,
+                scope,
+                run.scope.data_bounds,
+                control,
+                account,
+            )?;
+            state.range = Some(AccountedBox::new(
+                range,
+                &AllocationContext::new(account, MemoryKind::Workspace),
+            ));
+        }
+        let range = state.range.as_mut().expect("initialized range info");
+        for sample in &base.samples {
+            range.observe_base(
+                sample.ordinal,
+                sample.drop_name,
+                || base_labels(sample.ordinal, control, account),
+                control,
+                account,
+            )?;
+        }
+        range.advance(time, row)?;
+        range.join(
+            time,
+            base.samples.iter().map(|sample| sample.ordinal),
+            control,
+            account,
+            &mut emit,
+        )?;
+    }
+    Ok(ids)
+}
+
+fn instant<Q: QueryProvider>(
+    node: NodeId,
+    base: &TickVector,
     catalog: &Catalog<'_, Q>,
     time: i64,
     run: &mut FoldRun<'_>,
@@ -15,7 +159,7 @@ pub(super) fn enrich<Q: QueryProvider>(
         &Control,
         &QueryAccounting,
     ) -> Result<OwnedLabels, ExecutionError>,
-) -> Result<(), ExecutionError> {
+) -> Result<(AccountedVec<Option<(OwnedLabels, u64)>>, AnnotationBuilder), ExecutionError> {
     let (control, account) = (run.control, run.account);
     let mut descriptors = AccountedVec::new(account, MemoryKind::Workspace);
     for sample in &base.samples {
@@ -67,26 +211,30 @@ pub(super) fn enrich<Q: QueryProvider>(
             Ok(point.map(|(timestamp, _, histogram)| (timestamp, histogram)))
         },
     )?;
-    run.notes.merge(
-        notes,
-        &run.compiled.expression.source,
-        Some(control),
-        account,
-    )?;
-    let enriched = plan.instant_labels(&timestamps, control, account)?;
+    Ok((plan.instant_labels(&timestamps, control, account)?, notes))
+}
+
+pub(super) fn apply(
+    base: &mut TickVector,
+    ids: AccountedVec<Option<usize>>,
+    labels: &Cache,
+    time: i64,
+    control: &Control,
+    mut resume: impl FnMut(usize, ResumePoint<ValueParts>) -> Result<(), ExecutionError>,
+) -> Result<(), ExecutionError> {
     let mut retained = 0;
-    for (index, output) in enriched.into_iter().enumerate() {
+    for (index, id) in ids.into_iter().enumerate() {
         control.check()?;
-        let Some(output) = output else { continue };
         let sample = &mut base.samples[index];
-        // The child's only lookup is complete. Move its value out of the cursor resume token.
-        if let TickValue::Selected(point) = &mut sample.value {
-            sample.value =
-                TickValue::Computed(point.take().ok_or(ExecutionError::Internal)?.into_value());
-        }
-        sample.ordinal = labels.len();
-        sample.source_start_time_ms = 0;
-        labels.push(output);
+        let Some(id) = id else {
+            if let Some((source, point)) = sample.value.take_resume() {
+                resume(source, point)?;
+            }
+            continue;
+        };
+        sample.ordinal = id;
+        sample.drop_name = labels.source(id).1;
+        sample.value.set_start(0);
         if index != retained {
             base.samples.swap(retained, index);
         }

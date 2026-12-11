@@ -24,6 +24,9 @@ use crate::{
 };
 use std::{cell::RefCell, fmt::Write};
 
+#[cfg(any(test, feature = "qualification"))]
+pub(crate) mod range;
+
 const NAME: &[u8] = b"__name__";
 const IDS: [&[u8]; 2] = [b"instance", b"job"];
 
@@ -32,12 +35,14 @@ struct InfoRow {
     ordinal: usize,
     labels: OwnedLabels,
     hash: u64,
-    signature: AccountedVec<u8>,
+    signature: usize,
 }
 struct Binding {
     hash: u64,
     labels: OwnedLabels,
     drop_name: bool,
+    #[cfg(any(test, feature = "qualification"))]
+    source: usize,
 }
 pub(crate) struct Cache {
     bindings: AccountedVec<Binding>,
@@ -47,6 +52,45 @@ impl Cache {
         Self {
             bindings: AccountedVec::new(account, MemoryKind::Workspace),
         }
+    }
+
+    pub(crate) fn intern(
+        &mut self,
+        labels: OwnedLabels,
+        hash: u64,
+        _source: usize,
+        drop_name: bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<usize, Interrupted> {
+        if let Some(ordinal) = binding(&self.bindings, hash, control, account)? {
+            return Ok(ordinal);
+        }
+        let ordinal = self.bindings.len();
+        self.bindings.push(Binding {
+            hash,
+            labels,
+            drop_name,
+            #[cfg(any(test, feature = "qualification"))]
+            source: _source,
+        });
+        Ok(ordinal)
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn len(&self) -> usize {
+        self.bindings.len()
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn labels(&self, ordinal: usize) -> &OwnedLabels {
+        &self.bindings[ordinal].labels
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn source(&self, ordinal: usize) -> (usize, bool) {
+        let binding = &self.bindings[ordinal];
+        (binding.source, binding.drop_name)
     }
 }
 #[derive(Clone, Copy)]
@@ -59,12 +103,70 @@ pub(crate) struct Plan {
     base_owners: AccountedVec<usize>,
     ignore: AccountedVec<u64>,
     info: AccountedVec<InfoRow>,
+    signatures: AccountedVec<AccountedVec<u8>>,
     names: AccountedVec<AccountedVec<u8>>,
     data_matchers: AccountedVec<Option<Matcher>>,
     reference: SelectorReference,
     bindings: AccountedVec<Binding>,
 }
 impl Plan {
+    fn setup(
+        rows: AccountedVec<Descriptor>,
+        (node, expression, prepared): (NodeId, &ParsedExpression, &Prepared),
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(Self, AccountedVec<Option<Matcher>>), EvaluationError> {
+        let Expr::Call { arguments, .. } = &expression.arena[node].expression else {
+            unreachable!("INFO call")
+        };
+        let reference = prepared.info_reference(expression, arguments[0], control, account)?;
+        let mut result = Self {
+            rows,
+            base_owners: AccountedVec::new(account, MemoryKind::Workspace),
+            ignore: AccountedVec::new(account, MemoryKind::Workspace),
+            info: AccountedVec::new(account, MemoryKind::Workspace),
+            signatures: AccountedVec::new(account, MemoryKind::Workspace),
+            names: AccountedVec::new(account, MemoryKind::Workspace),
+            data_matchers: AccountedVec::new(account, MemoryKind::Workspace),
+            reference,
+            bindings: AccountedVec::new(account, MemoryKind::Workspace),
+        };
+        let mut name_matchers = AccountedVec::new(account, MemoryKind::Workspace);
+        if let Some(selector) = arguments.get(1) {
+            let Expr::Selector(selector) = &expression.arena[*selector].expression else {
+                unreachable!("INFO label selector")
+            };
+            for matcher in selector.matchers.iter().flatten() {
+                control.check()?;
+                account.work(1);
+                let copy = Some(matcher.copy_for(Some(account), MemoryKind::Workspace, control)?);
+                if binary_labels::equal(&matcher.name, NAME, control, account)? {
+                    name_matchers.push(copy);
+                } else {
+                    result.data_matchers.push(copy);
+                }
+            }
+        }
+        let mut positive = false;
+        for matcher in name_matchers.iter().flatten() {
+            control.check()?;
+            account.work(1);
+            if matches!(matcher.kind, MatchType::Equal | MatchType::Regex) {
+                positive = true;
+                break;
+            }
+        }
+        if !positive {
+            let (kind, value) = if name_matchers.is_empty() {
+                (MatchType::Equal, &b"target_info"[..])
+            } else {
+                (MatchType::Regex, &b".+_info"[..])
+            };
+            name_matchers.insert(0, Some(matcher(NAME, value, kind, control, account)?));
+        }
+        Ok((result, name_matchers))
+    }
+
     pub(crate) fn prepare<Q: QueryProvider>(
         rows: AccountedVec<Descriptor>,
         call: (NodeId, &ParsedExpression, &Prepared),
@@ -107,55 +209,10 @@ impl Plan {
     where
         E: From<EvaluationError> + From<Interrupted> + From<StorageError>,
     {
-        let (node, expression, prepared) = call;
+        let (_, expression, _) = call;
         let (scope, data_bounds, progress) = scope;
-        let Expr::Call { arguments, .. } = &expression.arena[node].expression else {
-            unreachable!("INFO call")
-        };
-        let reference = prepared.info_reference(expression, arguments[0], control, account)?;
-        let mut result = Self {
-            rows,
-            base_owners: AccountedVec::new(account, MemoryKind::Workspace),
-            ignore: AccountedVec::new(account, MemoryKind::Workspace),
-            info: AccountedVec::new(account, MemoryKind::Workspace),
-            names: AccountedVec::new(account, MemoryKind::Workspace),
-            data_matchers: AccountedVec::new(account, MemoryKind::Workspace),
-            reference,
-            bindings: AccountedVec::new(account, MemoryKind::Workspace),
-        };
-        let mut name_matchers = AccountedVec::new(account, MemoryKind::Workspace);
-        if let Some(selector) = arguments.get(1) {
-            let Expr::Selector(selector) = &expression.arena[*selector].expression else {
-                unreachable!("INFO label selector")
-            };
-            for matcher in selector.matchers.iter().flatten() {
-                control.check()?;
-                account.work(1);
-                let copy = Some(matcher.copy_for(Some(account), MemoryKind::Workspace, control)?);
-                if binary_labels::equal(&matcher.name, NAME, control, account)? {
-                    name_matchers.push(copy);
-                } else {
-                    result.data_matchers.push(copy);
-                }
-            }
-        }
-        let mut positive = false;
-        for matcher in name_matchers.iter().flatten() {
-            control.check()?;
-            account.work(1);
-            if matches!(matcher.kind, MatchType::Equal | MatchType::Regex) {
-                positive = true;
-                break;
-            }
-        }
-        if !positive {
-            let (kind, value) = if name_matchers.is_empty() {
-                (MatchType::Equal, &b"target_info"[..])
-            } else {
-                (MatchType::Regex, &b".+_info"[..])
-            };
-            name_matchers.insert(0, Some(matcher(NAME, value, kind, control, account)?));
-        }
+        let (mut result, name_matchers) = Self::setup(rows, call, control, account)?;
+        let reference = result.reference;
         for (position, row) in result.rows.iter().enumerate() {
             let name = row.labels.get_checked(NAME, account, control)?;
             let mut ignore = true;
@@ -178,88 +235,13 @@ impl Plan {
         let mut sites = AccountedVec::new(account, MemoryKind::Workspace);
         let mut notes = AnnotationBuilder::new(account);
         for presence in 1..=3 {
-            let mut values: [AccountedVec<AccountedVec<u8>>; 2] =
-                std::array::from_fn(|_| AccountedVec::new(account, MemoryKind::Workspace));
-            let mut found = false;
-            for row in &*result.rows {
-                control.check()?;
-                account.work(1);
-                if ignored(row.hash, &result.ignore, control, account)? {
-                    continue;
-                }
-                let instance = row.labels.get_checked(IDS[0], account, control)?;
-                let job = row.labels.get_checked(IDS[1], account, control)?;
-                let bits = u8::from(!job.is_empty()) | (u8::from(!instance.is_empty()) << 1);
-                if bits != presence {
-                    continue;
-                }
-                found = true;
-                for (set, value) in values.iter_mut().zip([instance, job]) {
-                    if !value.is_empty() && !binary_labels::named(value, set, control, account)? {
-                        let mut copy = AccountedVec::new(account, MemoryKind::Workspace);
-                        append_bytes_checked(&mut copy, value, account, control)?;
-                        set.push(copy);
-                    }
-                }
-            }
-            if !found {
+            let Some(mut matchers) = result.identifying_matchers(presence, control, account)?
+            else {
                 continue;
-            }
-            let mut matchers = AccountedVec::new(account, MemoryKind::Workspace);
-            for (name, values) in IDS.into_iter().zip(&mut values) {
-                evaluator_order::sort_by_with(values, Some(control), Some(account), |a, b| {
-                    binary_labels::compare(a, b, control, account)
-                })?;
-                let mut pattern = AccountedVec::new(account, MemoryKind::Workspace);
-                for (index, value) in values.iter().enumerate() {
-                    if index != 0 {
-                        pattern.push(b'|');
-                    }
-                    quote_meta(&mut pattern, value, control, account)?;
-                }
-                let kind = if values.is_empty() {
-                    MatchType::Equal
-                } else {
-                    MatchType::Regex
-                };
-                matchers.push(Some(matcher(name, &pattern, kind, control, account)?));
-            }
-            for matcher in result
-                .data_matchers
-                .iter()
-                .chain(name_matchers.iter())
-                .flatten()
-            {
-                matchers.push(Some(matcher.copy_for(
-                    Some(account),
-                    MemoryKind::Workspace,
-                    control,
-                )?));
-            }
-            let offset_ms = reference.offset_ns / 1_000_000;
-            let bounds = TimeBounds {
-                start_ms: reference
-                    .timestamp_ms
-                    .unwrap_or(scope.start_ms)
-                    .wrapping_sub(scope.lookback_ms)
-                    .wrapping_add(1)
-                    .wrapping_sub(offset_ms),
-                end_ms: reference
-                    .timestamp_ms
-                    .unwrap_or(scope.end_ms)
-                    .wrapping_sub(offset_ms),
             };
+            result.append_matchers(&name_matchers, &mut matchers, control, account)?;
             let (site, warnings) = catalog.select_info(
-                SelectionRequest {
-                    matchers: &matchers,
-                    bounds,
-                    hints: SelectionHints {
-                        step_ms: scope.step_ms.max(1),
-                        function: "info",
-                        ..SelectionHints::default()
-                    },
-                    accounting: Some(account),
-                },
+                selection_request(reference, scope, &matchers, account),
                 control,
                 account,
             )?;
@@ -290,18 +272,9 @@ impl Plan {
                                 ),
                             )? {
                                 if histogram {
-                                    let rendered =
-                                        binary_labels::render(&labels, control, account)?;
-                                    let mut error =
-                                        AccountedVec::new(account, MemoryKind::Workspace);
-                                    append_bytes_checked(
-                                        &mut error,
-                                        b"this should be an info metric, with float samples: ",
-                                        account,
-                                        control,
-                                    )?;
-                                    append_bytes_checked(&mut error, &rendered, account, control)?;
-                                    return Err(E::from(EvaluationError::Runtime(error)));
+                                    return Err(E::from(info_type_error(
+                                        &labels, control, account,
+                                    )?));
                                 }
                                 progress.add(1);
                                 productive = true;
@@ -320,7 +293,7 @@ impl Plan {
                             ordinal,
                             labels,
                             hash,
-                            signature: AccountedVec::new(account, MemoryKind::Workspace),
+                            signature: 0,
                         }))
                     })
                     .expect("INFO series ordinal")?;
@@ -338,28 +311,151 @@ impl Plan {
                     owner = candidate;
                 }
             }
-            let row = &result.info[owner];
-            let name = row.labels.get_checked(NAME, account, control)?;
-            let key = signature(&row.labels, name, control, account)?;
-            result.info[position].signature = key;
-            let name = result.info[position]
-                .labels
-                .get_checked(NAME, account, control)?;
-            if !binary_labels::named(name, &result.names, control, account)? {
-                let mut copy = AccountedVec::new(account, MemoryKind::Workspace);
-                append_bytes_checked(&mut copy, name, account, control)?;
-                result.names.push(copy);
-            }
+            result.bind_signature(position, owner, control, account)?;
         }
         Ok((result, notes))
     }
+    fn identifying_matchers(
+        &self,
+        presence: u8,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<AccountedVec<Option<Matcher>>>, EvaluationError> {
+        let mut values: [AccountedVec<AccountedVec<u8>>; 2] =
+            std::array::from_fn(|_| AccountedVec::new(account, MemoryKind::Workspace));
+        let mut found = false;
+        for row in &*self.rows {
+            control.check()?;
+            account.work(1);
+            if ignored(row.hash, &self.ignore, control, account)? {
+                continue;
+            }
+            let instance = row.labels.get_checked(IDS[0], account, control)?;
+            let job = row.labels.get_checked(IDS[1], account, control)?;
+            let bits = u8::from(!job.is_empty()) | (u8::from(!instance.is_empty()) << 1);
+            if bits != presence {
+                continue;
+            }
+            found = true;
+            for (set, value) in values.iter_mut().zip([instance, job]) {
+                if !value.is_empty() && !binary_labels::named(value, set, control, account)? {
+                    let mut copy = AccountedVec::new(account, MemoryKind::Workspace);
+                    append_bytes_checked(&mut copy, value, account, control)?;
+                    set.push(copy);
+                }
+            }
+        }
+        if !found {
+            return Ok(None);
+        }
+        let mut matchers = AccountedVec::new(account, MemoryKind::Workspace);
+        for (name, values) in IDS.into_iter().zip(&mut values) {
+            evaluator_order::sort_by_with(values, Some(control), Some(account), |a, b| {
+                binary_labels::compare(a, b, control, account)
+            })?;
+            let mut pattern = AccountedVec::new(account, MemoryKind::Workspace);
+            for (index, value) in values.iter().enumerate() {
+                if index != 0 {
+                    pattern.push(b'|');
+                }
+                quote_meta(&mut pattern, value, control, account)?;
+            }
+            let kind = if values.is_empty() {
+                MatchType::Equal
+            } else {
+                MatchType::Regex
+            };
+            matchers.push(Some(matcher(name, &pattern, kind, control, account)?));
+        }
+        Ok(Some(matchers))
+    }
+
+    fn bind_signature(
+        &mut self,
+        position: usize,
+        owner: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        let row = &self.info[owner];
+        let name = row.labels.get_checked(NAME, account, control)?;
+        let key = signature(&row.labels, name, control, account)?;
+        let mut id = self.signatures.len();
+        for (index, existing) in self.signatures.iter().enumerate() {
+            if binary_labels::equal(existing, &key, control, account)? {
+                id = index;
+                break;
+            }
+        }
+        if id == self.signatures.len() {
+            self.signatures.push(key);
+        }
+        self.info[position].signature = id;
+        let name = self.info[position]
+            .labels
+            .get_checked(NAME, account, control)?;
+        if !binary_labels::named(name, &self.names, control, account)? {
+            let mut copy = AccountedVec::new(account, MemoryKind::Workspace);
+            append_bytes_checked(&mut copy, name, account, control)?;
+            self.names.push(copy);
+        }
+        Ok(())
+    }
+
+    fn tie_error(
+        &self,
+        existing_row: usize,
+        new_row: usize,
+        timestamp: i64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<EvaluationError, EvaluationError> {
+        let existing = binary_labels::render(&self.info[existing_row].labels, control, account)?;
+        let new = binary_labels::render(&self.info[new_row].labels, control, account)?;
+        let mut message = AccountedVec::new(account, MemoryKind::Workspace);
+        append_bytes_checked(
+            &mut message,
+            b"found duplicate series for info metric: existing ",
+            account,
+            control,
+        )?;
+        append_bytes_checked(&mut message, &existing, account, control)?;
+        write!(message, " @ {}, new ", timestamp).expect("accounted byte writer");
+        append_bytes_checked(&mut message, &new, account, control)?;
+        write!(message, " @ {timestamp}").expect("accounted byte writer");
+        account.work(64);
+        Ok(EvaluationError::Runtime(message))
+    }
+
+    fn append_matchers(
+        &self,
+        name_matchers: &[Option<Matcher>],
+        matchers: &mut AccountedVec<Option<Matcher>>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), Interrupted> {
+        for matcher in self
+            .data_matchers
+            .iter()
+            .chain(name_matchers.iter())
+            .flatten()
+        {
+            matchers.push(Some(matcher.copy_for(
+                Some(account),
+                MemoryKind::Workspace,
+                control,
+            )?));
+        }
+        Ok(())
+    }
+
     #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn instant_labels(
         &self,
         timestamps: &[i64],
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<Option<OwnedLabels>>, EvaluationError> {
+    ) -> Result<AccountedVec<Option<(OwnedLabels, u64)>>, EvaluationError> {
         debug_assert_eq!(timestamps.len(), self.info.len());
         let mut step = Step::new(self, account);
         for (position, &time) in timestamps.iter().enumerate() {
@@ -367,10 +463,7 @@ impl Plan {
         }
         let mut output = AccountedVec::new(account, MemoryKind::Workspace);
         for row in 0..self.rows.len() {
-            output.push(
-                step.output_labels(row, control, account)?
-                    .map(|(labels, _)| labels),
-            );
+            output.push(step.output_labels(row, control, account)?);
         }
         step.check_duplicates()?;
         Ok(output)
@@ -396,6 +489,23 @@ impl Plan {
         }
         Err(EvaluationError::Invalid("INFO base replay row is missing"))
     }
+}
+
+fn info_type_error(
+    labels: &OwnedLabels,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<EvaluationError, EvaluationError> {
+    let rendered = binary_labels::render(labels, control, account)?;
+    let mut error = AccountedVec::new(account, MemoryKind::Workspace);
+    append_bytes_checked(
+        &mut error,
+        b"this should be an info metric, with float samples: ",
+        account,
+        control,
+    )?;
+    append_bytes_checked(&mut error, &rendered, account, control)?;
+    Ok(EvaluationError::Runtime(error))
 }
 
 fn ignored(
@@ -484,6 +594,37 @@ fn signature(
     let mut result = AccountedVec::new(account, MemoryKind::Workspace);
     binary_labels::append(&mut result, &selected, None, control, account)?;
     Ok(result)
+}
+
+fn selection_request<'a>(
+    reference: SelectorReference,
+    scope: EvaluationOptions,
+    matchers: &'a [Option<Matcher>],
+    account: &'a QueryAccounting,
+) -> SelectionRequest<'a> {
+    let offset_ms = reference.offset_ns / 1_000_000;
+    let bounds = TimeBounds {
+        start_ms: reference
+            .timestamp_ms
+            .unwrap_or(scope.start_ms)
+            .wrapping_sub(scope.lookback_ms)
+            .wrapping_add(1)
+            .wrapping_sub(offset_ms),
+        end_ms: reference
+            .timestamp_ms
+            .unwrap_or(scope.end_ms)
+            .wrapping_sub(offset_ms),
+    };
+    SelectionRequest {
+        matchers,
+        bounds,
+        hints: SelectionHints {
+            step_ms: scope.step_ms.max(1),
+            function: "info",
+            ..SelectionHints::default()
+        },
+        accounting: Some(account),
+    }
 }
 
 fn info_window(
@@ -664,22 +805,14 @@ impl<'a> Step<'a> {
                     };
                     if let Some(preparation) = preparation.filter(|value| value.node == node) {
                         let mut cache = preparation.cache.borrow_mut();
-                        let ordinal = binding(&cache.bindings, hash, control, account)?;
-                        let ordinal = if let Some(ordinal) = ordinal {
-                            ordinal
-                        } else {
-                            let ordinal = cache.bindings.len();
-                            cache.bindings.push(Binding {
-                                hash,
-                                labels: labels.copy_checked(
-                                    account,
-                                    MemoryKind::Workspace,
-                                    control,
-                                )?,
-                                drop_name: sample.drop_name,
-                            });
-                            ordinal
-                        };
+                        let ordinal = cache.intern(
+                            labels,
+                            hash,
+                            sample.ordinal,
+                            sample.drop_name,
+                            control,
+                            account,
+                        )?;
                         sample.ordinal = ordinal;
                         sample.labels = cache.bindings[ordinal]
                             .labels
@@ -736,16 +869,28 @@ impl<'a> Step<'a> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
+        if let Some((existing, time)) = self.choose(position, timestamp, control, account)? {
+            return Err(self
+                .plan
+                .tie_error(existing, position, time, control, account)?);
+        }
+        Ok(())
+    }
+
+    fn choose(
+        &mut self,
+        position: usize,
+        timestamp: i64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<(usize, i64)>, EvaluationError> {
         let row = &self.plan.info[position];
         let timestamp = number::go_i64(timestamp as f64);
         let mut found = None;
         for (index, previous) in self.winners.iter().enumerate() {
-            if binary_labels::equal(
-                &self.plan.info[previous.row].signature,
-                &row.signature,
-                control,
-                account,
-            )? {
+            control.check()?;
+            account.work(1);
+            if self.plan.info[previous.row].signature == row.signature {
                 found = Some(index);
                 break;
             }
@@ -753,22 +898,7 @@ impl<'a> Step<'a> {
         if let Some(index) = found {
             let previous = &mut self.winners[index];
             if previous.timestamp == timestamp {
-                let existing =
-                    binary_labels::render(&self.plan.info[previous.row].labels, control, account)?;
-                let new = binary_labels::render(&row.labels, control, account)?;
-                let mut message = AccountedVec::new(account, MemoryKind::Workspace);
-                append_bytes_checked(
-                    &mut message,
-                    b"found duplicate series for info metric: existing ",
-                    account,
-                    control,
-                )?;
-                append_bytes_checked(&mut message, &existing, account, control)?;
-                write!(message, " @ {}, new ", previous.timestamp).expect("accounted byte writer");
-                append_bytes_checked(&mut message, &new, account, control)?;
-                write!(message, " @ {timestamp}").expect("accounted byte writer");
-                account.work(64);
-                return Err(EvaluationError::Runtime(message));
+                return Ok(Some((previous.row, timestamp)));
             }
             if previous.timestamp < timestamp {
                 *previous = Winner {
@@ -782,7 +912,7 @@ impl<'a> Step<'a> {
                 timestamp,
             });
         }
-        Ok(())
+        Ok(None)
     }
 
     fn enrich(
@@ -806,7 +936,7 @@ impl<'a> Step<'a> {
             for winner in &*self.winners {
                 if binary_labels::equal(
                     &signature,
-                    &self.plan.info[winner.row].signature,
+                    &self.plan.signatures[self.plan.info[winner.row].signature],
                     control,
                     account,
                 )? {

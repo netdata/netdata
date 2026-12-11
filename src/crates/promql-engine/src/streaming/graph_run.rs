@@ -143,6 +143,7 @@ where
     skip: bool,
     complete: Option<i64>,
     has_binary: bool,
+    has_info: bool,
     arguments: Option<AccountedBox<Arguments<'r, 'q, Q>>>,
 }
 
@@ -175,6 +176,9 @@ where
             selection_labels,
         } = graph;
         let has_binary = binary.is_some();
+        let has_info = nodes
+            .iter()
+            .any(|node| matches!(node.operation, Operation::Info));
         let storage = nodes[0].operation.storage_input();
         let has_storage = storage.is_some();
         let resource = resources.next().expect("one resource owner per graph");
@@ -549,9 +553,7 @@ where
                                 account,
                             ))
                         }
-                        Operation::Info => {
-                            RuntimeState::Info(AccountedVec::new(account, MemoryKind::Workspace))
-                        }
+                        Operation::Info => RuntimeState::Info(info::State::new(account)),
                         Operation::Map(_) => RuntimeState::Map(MapState::new(
                             node.fixed,
                             compiled.options.delayed_name_removal
@@ -776,6 +778,7 @@ where
             skip,
             complete: None,
             has_binary,
+            has_info,
             arguments,
         })
     }
@@ -830,23 +833,36 @@ where
     }
 
     fn logical_units(&self, time: i64) -> u64 {
+        let copies = self.run.plan.fixed.map_or(0, |fixed| {
+            let elapsed = time.saturating_sub(self.run.plan.first);
+            if elapsed < 0 {
+                return 0;
+            }
+            let step = self.run.plan.schedule.step_ms;
+            let prior = if step > 0 { elapsed / step } else { 0 };
+            prior
+                .saturating_add(i64::from(self.complete == Some(time)))
+                .min(fixed.copies)
+        });
         let own = if self.fixed {
-            let copies = self.run.plan.fixed.map_or(0, |fixed| {
-                let elapsed = time.saturating_sub(self.run.plan.first);
-                if elapsed < 0 {
-                    return 0;
-                }
-                let step = self.run.plan.schedule.step_ms;
-                let prior = if step > 0 { elapsed / step } else { 0 };
-                prior
-                    .saturating_add(i64::from(self.complete == Some(time)))
-                    .min(fixed.copies)
-            });
             crate::statistics::repeated_units(self.run.progress.units(), copies, self.run.account)
         } else {
             self.run.progress.units()
         };
         let mut total = own;
+        if self.has_info {
+            for state in &self.states {
+                let RuntimeState::Info(info) = state else {
+                    continue;
+                };
+                let units = if self.fixed && info.fixed_done {
+                    crate::statistics::repeated_units(info.units, copies, self.run.account)
+                } else {
+                    info.units
+                };
+                crate::statistics::add_units(&mut total, units, self.run.account);
+            }
+        }
         if let Some(arguments) = &self.arguments {
             crate::statistics::add_units(
                 &mut total,
@@ -982,6 +998,10 @@ where
         match &self.states[index] {
             RuntimeState::Binary(state) => state.drop_name(ordinal),
             RuntimeState::Subquery(state) => state.final_drop_name(ordinal, fallback),
+            RuntimeState::Info(state) => {
+                let (source, mark) = state.labels.source(ordinal);
+                self.name_at(node.children[0], source, mark)
+            }
             RuntimeState::Map(state) => {
                 let (source, mark) = state.name_source(ordinal, fallback);
                 !state.wrote_name(source) && self.name_at(node.children[0], source, mark)
@@ -1001,12 +1021,19 @@ where
         if let Some(arguments) = &mut self.arguments {
             arguments.finish(&mut self.run)?;
         }
-        for state in &mut *self.states {
+        for (index, state) in self.states.iter_mut().enumerate() {
             match state {
                 RuntimeState::Rule(state) => state.finish(&mut self.run)?,
                 RuntimeState::Binary(state) => state.finish(&mut self.run)?,
                 RuntimeState::Subquery(state) => state.finish(&mut self.run)?,
                 RuntimeState::Map(state) => state.finish_names(self.run.control)?,
+                RuntimeState::Info(state) => {
+                    if let Err(error) = state.finish(&mut self.run) {
+                        let total = self.logical_units(self.run.plan.last);
+                        self.run.progress.fail(total);
+                        return Err(error);
+                    }
+                }
                 RuntimeState::Histogram(state) if state.duplicate => {
                     return Err(EvaluationError::Invalid(
                         crate::histogram_call::DUPLICATE_LABELSET,
@@ -1014,6 +1041,25 @@ where
                     .into());
                 }
                 _ => {}
+            }
+            // Go merges child annotations before those of the consuming call.
+            if let Some(effect) = self.effects[index].take() {
+                effect.finish(self.run.notes)?;
+            }
+            let node = &self.nodes[index];
+            if matches!(node.operation, Operation::Map(MapOperator::Sort(_))) {
+                let prepared = self.run.scope.prepared;
+                let header = prepared.scope_header(node.ast, prepared.evaluator_header());
+                if header.start_ms != header.end_ms {
+                    self.run.notes.add(
+                        AnnotationKind::SortInRangeQuery,
+                        b"",
+                        self.run.compiled.expression.arena[node.ast].span,
+                        &self.run.compiled.expression.source,
+                        self.run.control,
+                        self.run.account,
+                    )?;
+                }
             }
         }
         if self.group_marks.is_some() {
@@ -1031,33 +1077,11 @@ where
                 self.group_marks.as_mut().expect("group marks")[index] = Some(marks);
             }
         }
-        for effect in &mut *self.effects {
-            if let Some(effect) = effect.take() {
-                effect.finish(self.run.notes)?;
-            }
-        }
-        for node in self.nodes {
-            if !matches!(node.operation, Operation::Map(MapOperator::Sort(_))) {
-                continue;
-            }
-            let prepared = self.run.scope.prepared;
-            let header = prepared.scope_header(node.ast, prepared.evaluator_header());
-            if header.start_ms != header.end_ms {
-                self.run.notes.add(
-                    AnnotationKind::SortInRangeQuery,
-                    b"",
-                    self.run.compiled.expression.arena[node.ast].span,
-                    &self.run.compiled.expression.source,
-                    self.run.control,
-                    self.run.account,
-                )?;
-            }
-        }
         Ok(())
     }
 
     fn finish_work(&mut self, publish: bool) -> Result<(), ExecutionError> {
-        if publish && (self.has_binary || self.arguments.is_some()) {
+        if publish && (self.has_binary || self.arguments.is_some() || self.has_info) {
             let units = self.logical_units(self.run.plan.last);
             self.run.progress.publish_total(units);
         } else if publish && self.fixed {
