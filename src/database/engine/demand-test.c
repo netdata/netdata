@@ -967,6 +967,100 @@ static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_ACCOU
     return errors;
 }
 
+static uint64_t fixture_memory(READ_TEST_ACCOUNT *account, RRDENG_READ_MEMORY_KIND kind) {
+    netdata_mutex_lock(&account->lock);
+    uint64_t bytes = account->current[kind];
+    netdata_mutex_unlock(&account->lock);
+    return bytes;
+}
+
+static int fixture_shared_pin(struct rrdengine_instance *ctx, METRIC *metric, bool private,
+                              const RRDENG_READ_OPERATION *op, READ_TEST_ACCOUNT *account) {
+    time_t first = fixture_time(0, 0, 65), last = fixture_time(0, 0, 170);
+    Word_t id = mrg_metric_id(main_mrg, metric);
+    int errors = 0;
+    PGC_PAGE *collision = NULL;
+    if(private) {
+        errors += fixture_evict_clean(main_cache, (Word_t)ctx, id, first);
+        RRDENG_PAGE_PROVENANCE provenance = {.origin = RRDENG_PAGE_FAILED, .error = {.code = RRDENG_READ_PAYLOAD}};
+        bool added = false;
+        collision = pgc_page_add_and_acquire(main_cache, (PGC_ENTRY){
+            .section = (Word_t)ctx, .metric_id = id, .start_time_s = first, .end_time_s = last,
+            .update_every_s = 1, .data = PGD_EMPTY, .custom_data = (uint8_t *)&provenance,
+        }, &added);
+        errors += !collision || !added;
+    }
+    RRDENG_READER *readers[2] = {0};
+    RRDENG_DEMAND_PAGE pages[2] = {0};
+    RRDENG_READ_ERROR err;
+    for(size_t i = 0; i < _countof(readers); i++)
+        errors += !rrdeng_reader_open(metric, NULL, first, last, op, &readers[i], &err) ||
+            rrdeng_reader_window_next(readers[i], first, op, &pages[i], &err) != RRDENG_DEMAND_READY;
+    RRDENG_READ_MEMORY_KIND kind = private ? RRDENG_READ_MEMORY_PAGE : RRDENG_READ_MEMORY_BORROWED;
+    uint64_t both = fixture_memory(account, kind);
+    if(pages[0].data && pages[1].data) {
+        errors += (pages[0].data == pages[1].data) == private;
+        errors += both != (uint64_t)pgd_memory_footprint(pages[0].data) + pgd_memory_footprint(pages[1].data);
+    }
+    rrdeng_reader_close(readers[0], op);
+    uint64_t one = fixture_memory(account, kind);
+    if(pages[1].data) {
+        STORAGE_POINT point = STORAGE_POINT_UNSET;
+        errors += one != pgd_memory_footprint(pages[1].data) ||
+            !rrdeng_reader_window_begin(readers[1], first + 1, last, op, &err) ||
+            rrdeng_reader_window_read(readers[1], &point, op, &err) != RRDENG_DEMAND_READY ||
+            point.end_time_s != first + 1 || point.sum != 2 || point.counter != 132;
+    }
+    rrdeng_reader_close(readers[1], op);
+    read_test_drain(account);
+    if(collision) errors += !pgc_page_to_clean_evict_or_release(main_cache, collision);
+    fixture_json("{\"same_page_readers\":\"%s\",\"both\":%" PRIu64 ",\"one\":%" PRIu64
+                 ",\"after_close\":%" PRIu64 ",\"errors\":%d}\n",
+                 private ? "private" : "shared", both, one, fixture_memory(account, kind), errors);
+    return errors;
+}
+
+static int fixture_compact_pages(struct rrdengine_instance *ctx, READ_TEST_ACCOUNT *account) {
+    nd_uuid_t uuid;
+    fixture_uuid(0, &uuid);
+    METRIC *metric = mrg_metric_get_and_acquire_by_uuid(main_mrg, &uuid, (Word_t)ctx);
+    if(!metric) return 1;
+    time_t first = fixture_time(0, 0, 1), last = fixture_time(0, 0, FIXTURE_POINTS);
+    RRDENG_READ_OPERATION op = {.context = account, .poll = read_test_poll, .acquire = read_test_acquire};
+    read_test_drain(account);
+    struct page_details *worker = pdc_demand_page(&op, false);
+    if(!worker) { mrg_metric_release(main_mrg, metric); return 1; }
+    uint64_t full = fixture_memory(account, RRDENG_READ_MEMORY_WORKSPACE);
+    pdc_release_page_details(worker);
+    uint64_t bytes[4] = {0};
+    int errors = 0;
+    for(unsigned pass = 0; pass < 2; pass++) {
+        // Warm the actual codec's three pages before measuring metadata alone.
+        RRDENG_READER *reader = NULL;
+        RRDENG_READ_ERROR err;
+        if(!rrdeng_reader_open(metric, NULL, first, last, &op, &reader, &err)) { errors++; break; }
+        bytes[0] = fixture_memory(account, RRDENG_READ_MEMORY_WORKSPACE);
+        for(size_t n = 1; n < _countof(bytes); n++) {
+            RRDENG_DEMAND_PAGE page;
+            if(rrdeng_reader_window_next(reader, first, &op, &page, &err) != RRDENG_DEMAND_READY) { errors++; break; }
+            bytes[n] = fixture_memory(account, RRDENG_READ_MEMORY_WORKSPACE);
+            if(n == 3) errors += page.last != last;
+        }
+        rrdeng_reader_close(reader, &op);
+        read_test_drain(account);
+    }
+    uint64_t record = bytes[1] - bytes[0];
+    errors += !record || record >= full;
+    for(size_t n = 2; n < _countof(bytes); n++) errors += bytes[n] != bytes[0] + n * record;
+    fixture_json("{\"retained_page_workspace\":true,\"worker\":%" PRIu64 ",\"reader\":%" PRIu64
+                 ",\"one\":%" PRIu64 ",\"two\":%" PRIu64 ",\"three\":%" PRIu64 ",\"errors\":%d}\n",
+                 full, bytes[0], bytes[1], bytes[2], bytes[3], errors);
+    errors += fixture_shared_pin(ctx, metric, false, &op, account);
+    errors += fixture_shared_pin(ctx, metric, true, &op, account);
+    mrg_metric_release(main_mrg, metric);
+    return errors;
+}
+
 static bool fixture_overlap_point(void *data, const STORAGE_POINT *point) {
     time_t *expected = data;
     if(point->end_time_s != *expected || point->sum != (point->end_time_s <= FIXTURE_START + 8 ? 4 : 9))
@@ -1533,6 +1627,7 @@ int promql_dbengine_storage_fixture(void) {
     if(!errors && reading_fixture) {
         errors += fixture_reader_failures(contexts[0], &account);
         errors += promql_dbengine_collection_fixture();
+        errors += fixture_compact_pages(contexts[0], &account);
     }
     // Keep the static tier contexts live until their caches and retained file references are destroyed.
     bool saved_unittest = unittest_running;
