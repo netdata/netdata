@@ -42,6 +42,7 @@ const (
 	maxFailureTimeout     = time.Minute
 )
 
+// Config is a group job's configuration: the group's name, its peer network and its timing.
 type Config struct {
 	Name               string `yaml:"name,omitempty"                json:"name"`
 	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
@@ -62,7 +63,7 @@ type Config struct {
 
 // Dependencies are the process-owned inputs every group job borrows.
 type Dependencies struct {
-	// Registry receives the group's member rows while its runtime runs.
+	// Registry receives the group's member and unit rows while its runtime runs.
 	Registry *status.Registry
 	// StateDir holds one state file per group.
 	StateDir string
@@ -88,6 +89,7 @@ func newProcess() *process {
 	}
 }
 
+// Creator returns the creator of the group module's jobs. They share deps and one process state.
 func Creator(deps Dependencies) collectorapi.Creator {
 	proc := newProcess()
 	return collectorapi.Creator{

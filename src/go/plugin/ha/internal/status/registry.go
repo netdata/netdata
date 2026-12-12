@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package status holds the in-memory state every running group publishes for the plugin's Functions: the member rows
-// the status Function shows, and the control hook the operator Functions call. The binary owns one Registry and passes
-// it to every group job and to the Functions; nothing in it is package-global.
+// Package status holds the in-memory state every running group publishes for the plugin's Functions: the member and
+// unit rows the status Function shows, and the control hook the operator Functions call. ha.New creates one Registry
+// and passes it to every group job and to the Functions; nothing in it is package-global.
 package status
 
 import (
