@@ -233,7 +233,42 @@ where
         for (ordinal, series_row) in roster.iter().enumerate() {
             run.control.check()?;
             let series = &series_row.value;
-            let value = if spec.plan.statistics_only
+            let value = if let Some((kind, smoothed)) = window.extended_rate {
+                let (request, offset) = run.rate_clock(&spec.plan, physical.end_ms);
+                let input = crate::range_float::RateInput::for_offset(physical, request, offset);
+                let mut rate = ForwardRange::new(input, kind, smoothed, run.account);
+                let mut native = crate::range_extended::NativeRange::default();
+                let mut units = 0;
+                let Some(reader) = crate::streaming::visit_extended_once(
+                    series,
+                    run.scope.data_bounds,
+                    window.matrix,
+                    spec.plan.statistics_only,
+                    row,
+                    |sample, row| {
+                        add_units(&mut units, weight(sample.value), row.account);
+                        rate.capture(&mut native, sample, row);
+                        Ok(())
+                    },
+                )?
+                else {
+                    continue;
+                };
+                if !window.invariant {
+                    row.samples_read(units);
+                }
+                if units != 0 {
+                    run.scope.prepared.sample_statistics_time(
+                        spec.plan.fold,
+                        window.value_time_ms,
+                        run.control,
+                        run.account,
+                    )?;
+                }
+                let output = rate.finish_captured(row, native)?;
+                reader.release(row)?;
+                run.stored_output(window, series, output.into(), units)?
+            } else if spec.plan.statistics_only
                 && let RangeFunction::Rate(RateFunction::Instant { counter }) = window.function
                 && let Some(width) = window.matrix.end_ms.checked_sub(window.matrix.lower_ms)
                     .filter(|width| *width > 0)
@@ -562,14 +597,7 @@ impl FoldRun<'_> {
                 RangeFunction::Numeric(NumericRangeFunction::Quantile | NumericRangeFunction::Mad)
                     | RangeFunction::Rate(RateFunction::Extrapolated(RateKind::Rate | RateKind::Increase))
             );
-            if consume_input && !self.plan.statistics_only && window.extended_rate.is_some() {
-                let mut seen_float = false;
-                reader.visit_consuming_members(row, true, |sample| {
-                    seen_float |= matches!(sample.value, SampleValueRef::Float(_));
-                    receive(sample);
-                    seen_float
-                })?;
-            } else if consume_input
+            if consume_input
                 && !needs_input_replay
                 && !self.plan.statistics_only
                 && window.extended_rate.is_none()

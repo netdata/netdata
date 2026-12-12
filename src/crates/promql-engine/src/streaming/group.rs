@@ -291,9 +291,17 @@ impl MemberInput for WindowInput {
                 window_transitions::AnchoredTransitions::default(),
                 &AllocationContext::new(account, MemoryKind::Workspace),
             ))
-        } else if moving && matches!(config, WindowOperator::Rolling(RollingOperator::Extended { .. })) {
+        } else if plan.fixed.is_none()
+            && plan.schedule.width > 0
+            && matches!(
+                config,
+                WindowOperator::Rolling(RollingOperator::Extended { .. })
+            )
+            && (!plan.statistics_only
+                || window_special::MovingSpecial::disjoint(&plan.series_scan()))
+        {
             WindowInputState::Special(AccountedBox::new(
-                window_special::MovingSpecial::default(),
+                window_special::MovingSpecial::new(&plan.series_scan()),
                 &AllocationContext::new(account, MemoryKind::Workspace),
             ))
         } else if matches!(config, WindowOperator::Instant { .. })
@@ -1571,10 +1579,14 @@ where
         };
         for (ordinal, row) in self.roster.iter().enumerate() {
             run.control.check()?;
-            let mut forward = (!self.statistics_only).then(|| AccountedBox::new(
-                window_special::MovingSpecial::default(),
-                &AllocationContext::new(run.account, MemoryKind::Workspace),
-            ));
+            let mut forward = (!self.statistics_only
+                || window_special::MovingSpecial::disjoint(&scan))
+            .then(|| {
+                AccountedBox::new(
+                    window_special::MovingSpecial::new(&scan),
+                    &AllocationContext::new(run.account, MemoryKind::Workspace),
+                )
+            });
             let Some(reader) = crate::streaming::open_window_cursor(
                 &row.value,
                 run.scope.data_bounds,
@@ -1582,9 +1594,9 @@ where
                 self.statistics_only,
                 run.control,
                 run.account,
-                |sample, _| {
+                |sample, row| {
                     if let Some(forward) = &mut forward {
-                        forward.seed(sample, &scan);
+                        forward.seed(sample, &scan, row);
                     }
                     Ok(())
                 },
@@ -1860,8 +1872,12 @@ where
                     |sample, row| {
                         match &mut self.members[ordinal].input.state {
                             WindowInputState::HeaderWindow(fold) => fold.seed(sample, row),
-                            WindowInputState::Special(special) => special.seed(sample, &plan.series_scan()),
-                            WindowInputState::Anchored(anchored) => anchored.seed(sample, &plan.series_scan(), row),
+                            WindowInputState::Special(special) => {
+                                special.seed(sample, &plan.series_scan(), row)
+                            }
+                            WindowInputState::Anchored(anchored) => {
+                                anchored.seed(sample, &plan.series_scan(), row)
+                            }
                             _ => {}
                         }
                         Ok(())

@@ -14,7 +14,8 @@ use std::ops::ControlFlow;
 mod cursor;
 pub(crate) use cursor::{CursorSource, discard_matrix, open_cursor};
 pub(crate) use cursor::{
-    MatrixInterval, MatrixStream, open_matrix, open_matrix_observed, open_window_cursor, read_matrix,
+    MatrixInterval, MatrixStream, open_matrix, open_matrix_observed, open_window_cursor,
+    read_matrix, visit_extended_once,
 };
 mod memory;
 pub(crate) use memory::{DirectFloatReader, DirectValueReader, TickLanes, direct_floats, direct_values};

@@ -4358,6 +4358,137 @@ fn smoothed_native_selector_reads_the_widened_population_once() {
 }
 
 #[test]
+fn disjoint_native_extensions_release_each_member_without_replay() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut options = EngineOptions {
+        lookback_ms: 2000,
+        ..Default::default()
+    };
+    options.parser.extended_range_selectors = true;
+    let mut provider = FixtureProvider::new(24, 1, 1);
+    provider.series[0].source.sample = |index| {
+        let count = (index + 1) as f64;
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count,
+                zero_count: count,
+                sum: count,
+                // Inactive custom bounds are discarded before a nonterminal
+                // exponential point is charged (matrixIterSlice's copy).
+                custom_values: (index == 2).then(|| vec![1., 2.].into()),
+                ..Default::default()
+            }),
+            ..crate::test_storage::counter(index)
+        }
+    };
+    // At 10s the anchored read covers (0,10] and smoothing covers (0,12].
+    // The vector alone spans (8,12]. Each second adds one count. At the
+    // physical width the next window begins exactly where the first ends.
+    for (expr, width, expected) in [
+        ("rate(counter_total[8s] anchored)", 10, [1.0, 1.0]),
+        ("increase(counter_total[8s] smoothed)", 12, [8.0, 8.0]),
+        ("delta(counter_total[8s] smoothed)", 12, [8.0, 8.0]),
+        ("counter_total smoothed", 4, [10.0, 14.0]),
+    ] {
+        for expression in [expr.to_string(), format!("histogram_count({expr})")] {
+            let query = engine
+                .compile(expression.as_bytes(), options, &control)
+                .unwrap();
+            let step = width * 1000;
+            for (request, ticks) in [
+                (QueryRequest::Instant { time_ms: 10000 }, 1),
+                (range(10000, 10000 + step, step), 2),
+            ] {
+                let (answer, work) = collect(&query, &provider, request);
+                let points = &answer.series[0].points;
+                assert_eq!(points.len(), ticks);
+                for (point, expected) in points.iter().zip(expected) {
+                    let count = match &point.value {
+                        OwnedValue::Float(value) => *value,
+                        OwnedValue::Histogram(value) => value.as_ref().count,
+                    };
+                    assert_eq!(count, expected, "{expression}");
+                }
+                let delivered = width as u64 * ticks as u64;
+                assert_eq!(work.samples_fetched, delivered, "{expression}");
+                // Go charges 176 / 16 units per empty native histogram.
+                // Smoothed vector selectors have no logical matrix credit.
+                let stats = work.statistics.samples;
+                if width == 4 {
+                    assert_eq!(stats.total_queryable_samples, 0, "{expression}");
+                } else {
+                    assert_eq!(
+                        stats.total_queryable_samples,
+                        11 * delivered,
+                        "{expression}"
+                    );
+                    assert_eq!(stats.samples_read, 11 * delivered, "{expression}");
+                }
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn smoothed_native_validation_stops_at_the_selected_right_neighbor_on_error() {
+    use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span};
+    let mut provider = FixtureProvider::new(3, 1, 1);
+    provider.series[0].source.sample = |index| {
+        let histogram = if index == 2 {
+            FloatHistogram::default()
+        } else {
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: 1.,
+                positive_spans: Some(
+                    vec![Span {
+                        offset: -(index as i32),
+                        length: 1,
+                    }]
+                    .into(),
+                ),
+                positive_buckets: Some(vec![1.].into()),
+                custom_values: Some(vec![1. + index as f64].into()),
+                ..Default::default()
+            }
+        };
+        Sample {
+            time_ms: [2000, 11000, 12000][index],
+            value: SampleValue::FloatHistogram(histogram),
+            start_time_ms: 0,
+        }
+    };
+    let control = Control::default();
+    let mut options = EngineOptions {
+        lookback_ms: 2000,
+        ..Default::default()
+    };
+    options.parser.extended_range_selectors = true;
+    let engine = Engine::default();
+    let query = engine
+        .compile(b"delta(counter_total[8s] smoothed)", options, &control)
+        .unwrap();
+    // At 10s the custom buckets at 2s and 11s must be reconciled. The negative
+    // index at 11s fails before the exponential histogram at 12s can intervene.
+    let report = query.collect_reported(
+        &provider,
+        QueryRequest::Instant { time_ms: 10000 },
+        &control,
+    );
+    assert!(
+        matches!(&report.result,
+        Err(ExecutionError::Evaluation(EvaluationError::WrappedRuntime(msg)))
+            if msg.ends_with(b"index out of range [-1]")),
+        "{:?}",
+        report.result
+    );
+    provider.assert_closed();
+}
+
+#[test]
 fn stored_extended_rates_keep_boundary_resets_in_reference_order() {
     fn sample(index: usize) -> Sample {
         let (time_ms, value) = [

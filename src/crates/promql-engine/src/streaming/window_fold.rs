@@ -56,9 +56,21 @@ impl HeaderKernel {
 
 pub(super) struct HeaderWindow {
     kernel: HeaderKernel,
-    acquisition: StatisticsDecoder,
+    input: PrimedWindow,
+}
+
+enum Prime {
+    Full(OwnedValue),
+    Header(Projection),
+    Position,
+}
+
+/// A consumed prime owns its operand until the first eligible tick. Header
+/// decoding and full decoding have the same release and end-probe rules.
+pub(super) struct PrimedWindow {
+    acquisition: Option<StatisticsDecoder>,
     initial_epoch: Option<StatisticsDecoder>,
-    initial: Option<(i64, i64, Result<Projection, StorageError>)>,
+    initial: Option<(i64, i64, Result<Prime, StorageError>)>,
 }
 
 impl HeaderWindow {
@@ -76,21 +88,12 @@ impl HeaderWindow {
         };
         Some(Self {
             kernel,
-            acquisition: StatisticsDecoder::default(),
-            initial_epoch: None,
-            initial: None,
+            input: PrimedWindow::new(true),
         })
     }
 
     pub(super) fn seed(&mut self, sample: SampleRef<'_>, row: &Row) {
-        let mut decoder = StatisticsDecoder::default();
-        let projected = decoder
-            .next_with(sample.value, HistogramWork::streaming(row))
-            .map(|(projection, _)| projection);
-        if !sample.value.is_stale() && !matches!(sample.value, SampleValueRef::Float(_)) {
-            self.initial_epoch = Some(decoder);
-        }
-        self.initial = Some((sample.time_ms, sample.start_time_ms, projected));
+        self.input.seed_header(sample, row);
     }
 
     pub(super) fn advance<S: SeriesSource>(
@@ -104,16 +107,107 @@ impl HeaderWindow {
         row: &mut Row,
         work: &mut WindowWork,
     ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
+        self.input
+            .visit(scan, reader, tick, credit_reads, row, |sample, row| {
+                self.kernel.receive(scan, operator, tick, sample, row, work)
+            })?;
+        let (output, units) = match &mut self.kernel {
+            HeaderKernel::Fold(fold) => {
+                fold.settle_computed(operator, tick == scan.ticks.end_ms, row)?
+            }
+            HeaderKernel::Rate(rate) => {
+                return rate.settle_at(scan, operator, tick, range_clock, row);
+            }
+            HeaderKernel::Endpoint(endpoint) => endpoint.settle_computed(scan, tick, None, row)?,
+            HeaderKernel::Instant(tail) => {
+                let WindowOperator::Instant { counter, .. } = operator else {
+                    unreachable!("instant header window");
+                };
+                return InstantTail::settle(tail, scan, tick, counter, row);
+            }
+        };
+        Ok((output, units, None))
+    }
+}
+
+impl PrimedWindow {
+    pub(super) fn new(headers: bool) -> Self {
+        Self {
+            acquisition: headers.then(StatisticsDecoder::default),
+            initial_epoch: None,
+            initial: None,
+        }
+    }
+
+    fn seed_header(&mut self, sample: SampleRef<'_>, row: &Row) {
+        let mut decoder = StatisticsDecoder::default();
+        let projected = decoder
+            .next_with(sample.value, HistogramWork::streaming(row))
+            .map(|(projection, _)| Prime::Header(projection));
+        if !sample.value.is_stale() && !matches!(sample.value, SampleValueRef::Float(_)) {
+            self.initial_epoch = Some(decoder);
+        }
+        self.initial = Some((sample.time_ms, sample.start_time_ms, projected));
+    }
+
+    pub(super) fn seed(&mut self, sample: SampleRef<'_>, scan: &MovingScan, row: &Row) {
+        if sample.time_ms > scan.ticks.end_ms {
+            return;
+        }
+        if self.acquisition.is_some() {
+            return self.seed_header(sample, row);
+        }
+        let tick = crate::range_rolling::first_window_tick(
+            sample.time_ms,
+            scan.ticks.start_ms,
+            scan.ticks.end_ms,
+            scan.schedule.step_ms,
+        );
+        // A gap or stale prime still establishes the reader position.
+        let value = if sample.time_ms <= tick - scan.schedule.width || sample.value.is_stale() {
+            Ok(Prime::Position)
+        } else {
+            let sample = numeric::at_tick(sample, tick);
+            OwnedValue::from_sample_with(
+                sample.value,
+                row.account,
+                MemoryKind::Workspace,
+                HistogramWork::streaming(row),
+            )
+            .map(Prime::Full)
+            .map_err(Into::into)
+        };
+        self.initial = Some((sample.time_ms, sample.start_time_ms, value));
+    }
+
+    pub(super) fn visit<S: SeriesSource>(
+        &mut self,
+        scan: &MovingScan,
+        reader: &mut SeriesReader<S>,
+        tick: i64,
+        credit_reads: bool,
+        row: &mut Row,
+        mut receive: impl FnMut(SampleRef<'_>, &Row) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
         let mut fault = None;
         let mut released_seed = None;
         if let Some((time_ms, start_time_ms, value)) = self.initial.take_if(|seed| seed.0 <= tick) {
             released_seed = Some(time_ms);
+            let mut offer = |value: SampleValueRef<'_>| {
+                receive(
+                    SampleRef {
+                        time_ms,
+                        start_time_ms,
+                        value,
+                    },
+                    row,
+                )
+                .err()
+            };
             fault = match value {
-                Ok(value) => self.kernel.receive(
-                    scan, operator, tick,
-                    SampleRef { time_ms, start_time_ms, value: value.as_ref() },
-                    row, work,
-                ).err(),
+                Ok(Prime::Full(value)) => offer(value.as_ref()),
+                Ok(Prime::Header(value)) => offer(value.as_ref()),
+                Ok(Prime::Position) => None,
                 Err(error) => Some(error.into()),
             };
         }
@@ -124,10 +218,20 @@ impl HeaderWindow {
             reader.release_inclusive_row(seed, row)?;
             released_seed = None;
         }
-        scan.advance_forward(reader, tick, row, |sample, lower, _, row| {
+        scan.advance_forward(reader, tick, row, |sample, lower, grid, row| {
+            let Some(acquisition) = &mut self.acquisition else {
+                let sample = numeric::first_window_view(sample, grid);
+                if credit_reads && sample.time_ms > lower && !sample.value.is_stale() {
+                    row.samples_read(weight(sample.value));
+                }
+                if fault.is_none() {
+                    fault = receive(sample, row).err();
+                }
+                return Ok(Some(sample.time_ms));
+            };
             let histogram = !matches!(sample.value, SampleValueRef::Float(_));
-            let (acquired, _acquired_samples) = self.acquisition
-                .next_with(sample.value, HistogramWork::streaming(row))?;
+            let (acquired, _acquired_samples) =
+                acquisition.next_with(sample.value, HistogramWork::streaming(row))?;
             if credit_reads && sample.time_ms > lower && !sample.value.is_stale() {
                 row.samples_read(weight(acquired.as_ref()));
             }
@@ -143,10 +247,14 @@ impl HeaderWindow {
                     Ok(acquired)
                 };
                 fault = match projected {
-                    Ok(value) => self.kernel.receive(
-                        scan, operator, tick, SampleRef { value: value.as_ref(), ..sample },
-                        row, work,
-                    ).err(),
+                    Ok(value) => receive(
+                        SampleRef {
+                            value: value.as_ref(),
+                            ..sample
+                        },
+                        row,
+                    )
+                    .err(),
                     Err(error) => Some(error.into()),
                 };
             }
@@ -162,20 +270,7 @@ impl HeaderWindow {
         if let Some(error) = fault {
             return Err(error);
         }
-        let (output, units) = match &mut self.kernel {
-            HeaderKernel::Fold(fold) => fold.settle_computed(operator, tick == scan.ticks.end_ms, row)?,
-            HeaderKernel::Rate(rate) => {
-                return rate.settle_at(scan, operator, tick, range_clock, row);
-            }
-            HeaderKernel::Endpoint(endpoint) => endpoint.settle_computed(scan, tick, None, row)?,
-            HeaderKernel::Instant(tail) => {
-                let WindowOperator::Instant { counter, .. } = operator else {
-                    unreachable!("instant header window");
-                };
-                return InstantTail::settle(tail, scan, tick, counter, row);
-            }
-        };
-        Ok((output, units, None))
+        Ok(())
     }
 }
 

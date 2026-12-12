@@ -64,14 +64,82 @@ struct Seed {
     units: u64,
 }
 
+pub(super) enum MovingSpecial {
+    Disjoint(window_fold::PrimedWindow),
+    Overlap(Overlap),
+}
+
+impl MovingSpecial {
+    pub(super) fn disjoint(scan: &MovingScan) -> bool {
+        scan.ticks.start_ms == scan.ticks.end_ms || scan.schedule.step_ms >= scan.schedule.width
+    }
+
+    pub(super) fn new(scan: &MovingScan) -> Self {
+        if Self::disjoint(scan) {
+            Self::Disjoint(window_fold::PrimedWindow::new(scan.statistics_only))
+        } else {
+            Self::Overlap(Overlap::default())
+        }
+    }
+
+    pub(super) fn seed(&mut self, sample: SampleRef<'_>, scan: &MovingScan, row: &Row) {
+        match self {
+            Self::Disjoint(input) => input.seed(sample, scan, row),
+            Self::Overlap(overlap) => overlap.seed(sample, scan),
+        }
+    }
+
+    pub(super) fn advance<S: SeriesSource>(
+        &mut self,
+        scan: &MovingScan,
+        operator: WindowOperator,
+        reader: &mut SeriesReader<S>,
+        tick: i64,
+        range_clock: Option<(i64, i64)>,
+        row: &mut Row,
+        work: &mut WindowWork,
+    ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
+        let input = match self {
+            Self::Overlap(overlap) => {
+                return overlap.advance(scan, operator, reader, tick, range_clock, row, work);
+            }
+            Self::Disjoint(input) => input,
+        };
+        // At most one physical window can own each point, including lookback.
+        // Keep only this tick's native operands and release the raw position.
+        let mut reducer = Reducer::new(scan, operator, tick, range_clock, row.account);
+        let mut native = crate::range_extended::NativeRange::default();
+        let mut neighbors = crate::range_extended::SmoothNeighbors::default();
+        let mut units = 0;
+        input.visit(scan, reader, tick, true, row, |sample, row| {
+            if sample.time_ms <= tick - scan.schedule.width || sample.value.is_stale() {
+                return Ok(());
+            }
+            add_units(&mut units, weight(sample.value), row.account);
+            match &mut reducer {
+                Reducer::Rate(rate) => rate.capture(&mut native, sample, row),
+                Reducer::Smooth(smooth) => smooth.capture_neighbors(&mut neighbors, sample, row)?,
+            }
+            work.folds = work.folds.saturating_add(1);
+            work.max_windows = work.max_windows.max(1);
+            Ok(())
+        })?;
+        let output = match reducer {
+            Reducer::Rate(rate) => rate.finish_captured(row, native)?,
+            Reducer::Smooth(smooth) => smooth.finish_captured(row, neighbors)?,
+        };
+        Ok((output.into(), units, None))
+    }
+}
+
 #[derive(Default)]
-pub(super) struct MovingSpecial {
+pub(super) struct Overlap {
     slots: Option<LiveSlots<Option<Pending>>>,
     seed: Option<Seed>,
     native: NativeSuffix,
 }
 
-impl MovingSpecial {
+impl Overlap {
     pub(super) fn seed(&mut self, sample: SampleRef<'_>, scan: &MovingScan) {
         if sample.time_ms > scan.ticks.end_ms || sample.value.is_stale() {
             return;

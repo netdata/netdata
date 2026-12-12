@@ -451,6 +451,65 @@ pub(crate) fn open_matrix_observed<'a, S: Series>(
     )
 }
 
+/// Project the observed prime and its successors in one decoder epoch. Lower
+/// edge points may affect inferred reset hints without becoming members.
+pub(crate) fn visit_extended_once<'a, S: Series>(
+    series: &'a S,
+    bounds: TimeBounds,
+    interval: MatrixInterval,
+    statistics_only: bool,
+    row: &Row<'a>,
+    mut consume: impl FnMut(SampleRef<'_>, &Row) -> Result<(), StorageError>,
+) -> Result<Option<MatrixStream<CursorSource<S::Vector<'a>>>>, ExecutionError> {
+    let mut decoder = statistics_only.then(crate::histogram_stats::StatisticsDecoder::default);
+    let mut failure = None;
+    let mut receive = |sample: SampleRef<'_>, row: &Row| {
+        if failure.is_some() || sample.time_ms > interval.end_ms {
+            return;
+        }
+        failure = (|| {
+            let projected = decoder
+                .as_mut()
+                .map(|decoder| {
+                    decoder.next_with(
+                        sample.value,
+                        crate::histogram_work::HistogramWork::streaming(row),
+                    )
+                })
+                .transpose()?;
+            if sample.time_ms > interval.lower_ms && !sample.value.is_stale() {
+                let value = projected
+                    .as_ref()
+                    .map_or(sample.value, |(value, _)| value.as_ref());
+                let value =
+                    crate::matrix_reader::window_value(value, sample.time_ms, interval.end_ms);
+                consume(SampleRef { value, ..sample }, row)?;
+            }
+            Ok::<_, StorageError>(())
+        })()
+        .err();
+    };
+    let Some(mut reader) = open_matrix_observed(
+        series,
+        bounds,
+        interval,
+        row.control,
+        row.account,
+        |sample, row| {
+            receive(sample, row);
+            Ok(())
+        },
+    )?
+    else {
+        return Ok(None);
+    };
+    reader.visit_after_consuming_prime(row, |sample| receive(sample, row))?;
+    if let Some(error) = failure {
+        return Err(error.into());
+    }
+    Ok(Some(reader))
+}
+
 /// A generic call acquires its matrix argument for effects and discards every point.
 pub(crate) fn discard_matrix<S: Series>(
     series: &S,

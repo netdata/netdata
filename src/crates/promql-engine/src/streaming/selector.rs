@@ -25,7 +25,6 @@ pub(crate) fn smooth_once(
     statistics_only: bool,
     row: &mut Row,
 ) -> Result<crate::range_rates::RateOutput, ExecutionError> {
-    let control = row.control;
     let account = row.account;
     let interval = super::MatrixInterval::new(input.window.start_ms, input.window.end_ms);
     let bounds = input
@@ -33,34 +32,20 @@ pub(crate) fn smooth_once(
         .expect("prepared smoothed selector bounds");
     let mut smooth = crate::range_extended::ForwardSmooth::new(input, account);
     let mut neighbors = crate::range_extended::SmoothNeighbors::default();
-    let mut decoder = statistics_only.then(crate::histogram_stats::StatisticsDecoder::default);
-    let mut failure = None;
-    let mut receive = |sample: SampleRef<'_>, row: &Row| {
-        if failure.is_some() || sample.time_ms > interval.end_ms {
-            return;
-        }
-        failure = (|| {
-            let projected = decoder.as_mut().map(|decoder| {
-                decoder.next_with(sample.value, crate::histogram_work::HistogramWork::streaming(row))
-            }).transpose()?;
-            if sample.time_ms > interval.lower_ms && !sample.value.is_stale()
-            {
-                let value = projected.as_ref().map_or(sample.value, |(value, _)| value.as_ref());
-                let value = crate::matrix_reader::window_value(value, sample.time_ms, interval.end_ms);
-                row.samples_read(statistics::weight(value));
-                smooth.capture_neighbors(&mut neighbors, SampleRef { value, ..sample }, row)?;
-            }
-            Ok::<_, StorageError>(())
-        })().err();
-    };
-    let Some(mut reader) = super::open_matrix_observed(series, bounds, interval, control, account, |sample, row| {
-        receive(sample, row);
-        Ok(())
-    })? else {
+    let Some(reader) = super::visit_extended_once(
+        series,
+        bounds,
+        interval,
+        statistics_only,
+        row,
+        |sample, row| {
+            row.samples_read(statistics::weight(sample.value));
+            smooth.capture_neighbors(&mut neighbors, sample, row)
+        },
+    )?
+    else {
         return Ok(crate::range_rates::RateOutput::default());
     };
-    reader.visit_after_consuming_prime(row, |sample| receive(sample, row))?;
-    if let Some(error) = failure { return Err(error.into()); }
     let result = smooth.finish_captured(row, neighbors)?;
     reader.release(row)?;
     Ok(result)
