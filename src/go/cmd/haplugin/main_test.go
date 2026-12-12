@@ -417,28 +417,45 @@ func TestKeyStaysAReference(t *testing.T) {
 	assert.NotContains(t, a.wire.String(), key)
 }
 
-// The Agent log shows a group's role changes as written, also when the key is a secret reference, for which the
-// framework redacts every other line of the job; the key appears nowhere.
-func TestRoleChangesAreLogged(t *testing.T) {
+// The Agent log shows a group's role changes, its listener failing and then listening as written, also when the key
+// and the listen address are secret references, for which the framework redacts every other line of the job; no
+// configured value but the group name appears.
+func TestGroupLogLines(t *testing.T) {
 	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x5a}, 32))
 	t.Setenv("HA_TEST_GROUP_KEY", key)
 	tests := map[string]struct {
-		key string
+		references bool
 	}{
-		"key as a secret reference": {key: "${env:HA_TEST_GROUP_KEY}"},
-		"literal key":               {key: key},
+		"key and listen as secret references": {references: true},
+		"literal key and listen":              {references: false},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			l, err := net.Listen("tcp", "127.0.0.1:0")
+			// The port is taken until the group has failed to open its listener once.
+			busy, err := net.Listen("tcp", "127.0.0.1:0")
 			require.NoError(t, err)
-			listen := l.Addr().String()
-			require.NoError(t, l.Close())
-			conf := fmt.Sprintf("jobs:\n  - name: roles\n    hold_down: 2\n    listen: %q\n    key: %q\n", listen, test.key)
+			listen := busy.Addr().String()
+			t.Cleanup(func() { _ = busy.Close() })
+			keyValue, listenValue := key, listen
+			if test.references {
+				t.Setenv("HA_TEST_GROUP_LISTEN", listen)
+				keyValue, listenValue = "${env:HA_TEST_GROUP_KEY}", "${env:HA_TEST_GROUP_LISTEN}"
+			}
+			conf := fmt.Sprintf("jobs:\n  - name: roles\n    hold_down: 2\n    failure_timeout: 2s\n    listen: %q\n"+
+				"    key: %q\n", listenValue, keyValue)
 
 			logged := captureStderr(t)
 			a := startAgent(t, configDir(t, conf), t.TempDir())
 			a.enable(t, "ha:collector:group:roles")
+			const (
+				failing   = `msg="group roles: cannot open the peer listener; ha-status shows the error"`
+				listening = `msg="group roles: listening for peers"`
+			)
+			require.Eventually(t, func() bool { return strings.Contains(logged(), failing) }, 10*time.Second,
+				50*time.Millisecond, "the listener failure is logged")
+			require.NoError(t, busy.Close())
+			require.Eventually(t, func() bool { return strings.Contains(logged(), listening) }, 10*time.Second,
+				50*time.Millisecond, "the listener is logged once open")
 			a.waitEpochs(t, map[string]uint64{"roles": 1})
 			a.stop(t)
 
@@ -446,6 +463,7 @@ func TestRoleChangesAreLogged(t *testing.T) {
 			assert.Contains(t, log, `msg="group roles: member poller-a is pending with takeover epoch 0"`)
 			assert.Contains(t, log, `msg="group roles: member poller-a is active with takeover epoch 1"`)
 			assert.NotContains(t, log, key)
+			assert.NotContains(t, log, listen)
 			assert.NotContains(t, a.wire.String(), key)
 		})
 	}

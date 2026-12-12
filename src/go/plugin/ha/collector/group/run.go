@@ -363,11 +363,13 @@ func (r *groupRuntime) startNetwork() <-chan time.Time {
 	c := r.c
 	if err := r.membership.Start(); err != nil {
 		r.status = fmt.Sprintf("listener error: %v", err)
-		c.Limit("ha-group-listener:"+c.Name, 1, time.Minute).Warningf("group %s: %v", c.Name, err)
+		// The error holds the bind address, which may come from a secret reference: ha-status shows it.
+		c.Limit("ha-group-listener:"+c.Name, 1, time.Minute).Warning(
+			publicLine("group %s: cannot open the peer listener; ha-status shows the error", c.Name))
 		return time.After(c.FailureTimeout.Duration())
 	}
 	r.status = statusListening
-	c.Infof("group %s: listening on %s", c.Name, c.Listen)
+	c.Info(publicLine("group %s: listening for peers", c.Name))
 	return nil
 }
 
@@ -405,19 +407,18 @@ func (r *groupRuntime) evaluate() error {
 			nodes = unitNodes(units)
 		}
 		if err := r.membership.Advertise(d.Self, nodes); err != nil {
-			c.Limit("ha-group-advertise:"+c.Name, 1, time.Minute).Warningf("group %s: advertise: %v", c.Name, err)
+			// The encoding errors hold fixed text and counts only, no configured value.
+			c.Limit("ha-group-advertise:"+c.Name, 1, time.Minute).Warning(
+				publicLine("group %s: advertise: %v", c.Name, err))
 		}
 	}
 	// A takeover starts a new term even when the role it replaces, carried over from a stopped runtime, was active.
 	if r.roleSince.IsZero() || d.Self.State != r.role || d.PersistEpoch {
 		r.role = d.Self.State
 		r.roleSince = now
-		// A public message keeps the line as written when the job's configuration holds a secret reference, which
-		// replaces every other line the group logs. No value in it can be a configured secret: a reference needs ':',
-		// which job names reject; the member name is the Agent's host name; the role and the epoch are code values.
-		line := fmt.Sprintf("group %s: member %s is %s with takeover epoch %d", c.Name, c.deps.Member.Name,
-			d.Self.State, d.Self.Epoch)
-		c.Info(dyncfg.NewPublicError(line, errors.New(line)))
+		// The member name is the Agent's host name; the role and the epoch are code values.
+		c.Info(publicLine("group %s: member %s is %s with takeover epoch %d", c.Name, c.deps.Member.Name,
+			d.Self.State, d.Self.Epoch))
 	}
 	r.ownership.Publish(units.Version, answers(d, units))
 	r.decision = d
@@ -817,3 +818,12 @@ func (c *Collector) localState() (localState, bool) {
 
 // transportFactory creates a peer transport for a listen address; tests use it to inject network faults.
 type transportFactory func(listen string) func() (memberlist.NodeAwareTransport, error)
+
+// publicLine returns a log line the job's log keeps as written when the job's configuration holds a secret
+// reference, which otherwise replaces every line the group logs. The caller ensures the line holds no configured value
+// but the group name, which is the job name and cannot hold a reference: a reference needs ':', which job names
+// reject.
+func publicLine(format string, args ...any) error {
+	line := fmt.Sprintf(format, args...)
+	return dyncfg.NewPublicError(line, errors.New(line))
+}
