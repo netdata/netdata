@@ -506,3 +506,50 @@ int simple_connector_end_batch(struct instance *instance)
 
     return 0;
 }
+
+/**
+ * Prepare the HTTP header of a simple connector batch
+ *
+ * @param instance an instance data structure.
+ * @param content_type the Content-Type of the batch.
+ */
+void simple_connector_http_prepare_header(struct instance *instance, const char *content_type)
+{
+    struct simple_connector_data *simple_connector_data = instance->connector_specific_data;
+
+    buffer_sprintf(
+        simple_connector_data->last_buffer->header,
+        "POST /api/put HTTP/1.1\r\n"
+        "Host: %s\r\n"
+        "%s"
+        "Content-Type: %s\r\n"
+        "Content-Length: %lu\r\n"
+        "\r\n",
+        instance->config.destination,
+        simple_connector_data->auth_string ? simple_connector_data->auth_string : "",
+        content_type,
+        (unsigned long int) buffer_strlen(simple_connector_data->last_buffer->buffer));
+}
+
+/**
+ * Format the hostname a host is exported under
+ *
+ * localhost is exported under the configured hostname, any other host under its own.
+ *
+ * @param instance an instance data structure.
+ * @param host a data collecting host.
+ * @param wb the buffer to format into.
+ * @param format writes the hostname into the buffer.
+ */
+void exporting_hostname_to_buffer(
+    struct instance *instance, RRDHOST *host, BUFFER *wb, void (*format)(BUFFER *wb, const char *hostname))
+{
+    if (host == localhost) {
+        format(wb, instance->config.hostname);
+        return;
+    }
+
+    RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
+    format(wb, string2str(identity.hostname));
+    rrdhost_identity_release(&identity);
+}

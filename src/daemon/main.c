@@ -283,6 +283,7 @@ int exporting_json_connector_unittest(void);
 int exporting_graphite_unittest(void);
 int exporting_opentsdb_http_unittest(void);
 int exporting_opentsdb_telnet_unittest(void);
+int exporting_simple_connector_init_unittest(void);
 #ifdef ENABLE_ML
 int ml_unittest(void);
 #endif
@@ -554,6 +555,7 @@ int netdata_main(int argc, char **argv) {
                             if (exporting_graphite_unittest()) return 1;
                             if (exporting_opentsdb_http_unittest()) return 1;
                             if (exporting_opentsdb_telnet_unittest()) return 1;
+                            if (exporting_simple_connector_init_unittest()) return 1;
                             if (ringbuffer_unittest()) return 1;
                             if (nd_work_queue_unittest()) return 1;
                             if (onewayalloc_unittest()) return 1;
