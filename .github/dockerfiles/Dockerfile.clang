@@ -1,4 +1,7 @@
+FROM rust:1.91.1-slim-bookworm AS rust
 FROM debian:12 AS build
+
+COPY --from=rust /usr/local/rustup/toolchains/*/ /usr/local/
 
 # Disable apt/dpkg interactive mode
 ENV DEBIAN_FRONTEND=noninteractive

@@ -2,6 +2,9 @@
 # CI checks that require a non-empty or valid base image name. See more details here:
 # https://docs.docker.com/go/dockerfile/rule/invalid-default-arg-in-from/
 ARG BASE="netdata"
+ARG RUST_VARIANT="slim-bookworm"
+
+FROM rust:1.91.1-${RUST_VARIANT} AS rust
 
 FROM ${BASE}
 
@@ -16,6 +19,8 @@ RUN echo "${PRE}" > /prep-cmd.sh && \
     echo "${RMJSONC}" > /rmjsonc.sh && chmod +x /rmjsonc.sh && \
     /bin/sh /prep-cmd.sh
 
+# Use the matching libc toolchain on distros whose packaged rustc predates the engine's MSRV.
+COPY --from=rust /usr/local/rustup/toolchains/*/ /usr/local/
 COPY . /netdata
 
 RUN /netdata/packaging/installer/install-required-packages.sh --dont-wait --non-interactive netdata
