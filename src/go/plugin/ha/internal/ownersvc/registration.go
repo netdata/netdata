@@ -42,8 +42,6 @@ type Registration struct {
 // Unit is one unit of the group on this member, as its local consumers hold it.
 type Unit struct {
 	ID string
-	// Consumers is the number of live leases: consumers and group spellings.
-	Consumers int
 	// Module and Job label the unit's job, from the latest renewal.
 	Module string
 	Job    string
@@ -98,7 +96,6 @@ func (r *Registration) Units(now time.Time) Units {
 			a = &acc{unit: Unit{ID: key.unit}}
 			units[key.unit] = a
 		}
-		a.unit.Consumers++
 		// The latest renewal labels the unit; of equal renewals the smaller value wins, so the result does not
 		// depend on map order.
 		label := l.module + "\x00" + l.job
