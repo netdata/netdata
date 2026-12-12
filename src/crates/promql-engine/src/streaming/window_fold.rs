@@ -14,6 +14,101 @@ use crate::{
     streaming::{Row, SeriesReader, SeriesSource},
 };
 
+use crate::histogram_stats::{Projection, StatisticsDecoder};
+
+pub(super) struct HeaderFold {
+    fold: MovingFold,
+    acquisition: StatisticsDecoder,
+    initial_epoch: Option<StatisticsDecoder>,
+    initial: Option<(i64, i64, Result<Projection, StorageError>)>,
+}
+
+impl HeaderFold {
+    pub(super) fn new(fold: MovingFold) -> Self {
+        Self {
+            fold,
+            acquisition: StatisticsDecoder::default(),
+            initial_epoch: None,
+            initial: None,
+        }
+    }
+
+    pub(super) fn seed(&mut self, sample: SampleRef<'_>, row: &Row) {
+        let mut decoder = StatisticsDecoder::default();
+        let projected = decoder
+            .next_with(sample.value, HistogramWork::streaming(row))
+            .map(|(projection, _)| projection);
+        if !sample.value.is_stale() && !matches!(sample.value, SampleValueRef::Float(_)) {
+            self.initial_epoch = Some(decoder);
+        }
+        self.initial = Some((sample.time_ms, sample.start_time_ms, projected));
+    }
+
+    pub(super) fn advance<S: SeriesSource>(
+        &mut self,
+        scan: &MovingScan,
+        operator: WindowOperator,
+        reader: &mut SeriesReader<S>,
+        tick: i64,
+        row: &mut Row,
+        work: &mut WindowWork,
+    ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
+        let mut fault = None;
+        let mut released_seed = None;
+        if let Some((time_ms, start_time_ms, value)) = self.initial.take_if(|seed| seed.0 <= tick) {
+            released_seed = Some(time_ms);
+            fault = match value {
+                Ok(value) => self.fold.receive_computed(
+                    scan, operator, tick,
+                    SampleRef { time_ms, start_time_ms, value: value.as_ref() },
+                    false, row, work,
+                ).err(),
+                Err(error) => Some(error.into()),
+            };
+        }
+        scan.advance_forward(reader, tick, row, |sample, lower, _, row| {
+            let histogram = !matches!(sample.value, SampleValueRef::Float(_));
+            let (acquired, _acquired_samples) = self.acquisition
+                .next_with(sample.value, HistogramWork::streaming(row))?;
+            if sample.time_ms > lower && !sample.value.is_stale() {
+                row.samples_read(weight(acquired.as_ref()));
+            }
+            if fault.is_none() {
+                // Acquisition starts at the successor. The logical epoch includes the
+                // prime until both decoders have the same previous live histogram.
+                let projected = if histogram && !sample.value.is_stale()
+                    && let Some(mut decoder) = self.initial_epoch.take()
+                {
+                    decoder.next_with(sample.value, HistogramWork::streaming(row))
+                        .map(|(value, _)| value)
+                } else {
+                    Ok(acquired)
+                };
+                fault = match projected {
+                    Ok(value) => self.fold.receive_computed(
+                        scan, operator, tick, SampleRef { value: value.as_ref(), ..sample },
+                        false, row, work,
+                    ).err(),
+                    Err(error) => Some(error.into()),
+                };
+            }
+            Ok(Some(sample.time_ms))
+        })?;
+        // A seed at the exact upper edge still needs the provider's end proof.
+        if let Some(seed) = released_seed
+            && reader.scanned_to().is_some_and(|through| seed <= through)
+        {
+            reader.release_inclusive_row(seed, row)?;
+        }
+        row.control.check()?;
+        if let Some(error) = fault {
+            return Err(error);
+        }
+        let (output, units) = self.fold.settle_computed(operator, tick == scan.ticks.end_ms, row)?;
+        Ok((output, units, None))
+    }
+}
+
 pub(super) enum MovingFold {
     Count(Option<AccountedBox<FoldSlots<Tally<1>>>>),
     Present(Option<AccountedBox<FoldSlots<Tally<0>>>>),

@@ -771,6 +771,7 @@ fn moving_header_replay_keeps_the_first_members_inferred_reset() {
             assert_eq!(stats.total_queryable_samples, 22 * steps as u64);
             // At 7s the first window consumes two headers. At 8s one more is new.
             assert_eq!(stats.samples_read, 11 * (1 + steps as u64));
+            assert_eq!(work.samples_fetched, 1 + steps as u64);
             assert_eq!(
                 provider.series[0]
                     .source

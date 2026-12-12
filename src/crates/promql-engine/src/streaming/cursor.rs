@@ -400,7 +400,7 @@ pub(crate) fn discard_matrix<S: Series>(
     };
     let cursor = own_cursor(series, physical, row.control, row.account)?;
     if let Some(mut matrix) = prime_matrix_observed(
-        cursor, physical, interval, row.control, row.account, &mut visit,
+        cursor, physical, interval, row.control, row.account, |point, _| visit(point),
     )? {
         let mut traversal = Row::new(row.control, row.account);
         let through = interval.end_ms.min(physical.end_ms);
@@ -424,10 +424,11 @@ pub(crate) fn open_window_cursor<'a, S: Series>(
     statistics_only: bool,
     control: &Control,
     account: &'a QueryAccounting,
+    initial: impl FnMut(SampleRef<'_>, &Row) -> Result<(), ExecutionError>,
 ) -> Result<Option<SeriesReader<CursorSource<S::Vector<'a>>>>, ExecutionError> {
     control.check()?;
     let cursor = own_cursor(series, bounds, control, account)?;
-    let reader = prime_matrix(cursor, bounds, initial_matrix, control, account)?;
+    let reader = prime_matrix_observed(cursor, bounds, initial_matrix, control, account, initial)?;
     Ok(reader.map(|matrix| {
         if let Some(initial) = matrix.initial_read {
             // A float retains its one unit. A projected histogram contributes its header.
@@ -484,7 +485,7 @@ fn prime_matrix<'a, C: VectorCursor>(
     control: &Control,
     account: &'a QueryAccounting,
 ) -> Result<Option<MatrixStream<CursorSource<C>>>, ExecutionError> {
-    prime_matrix_observed(cursor, physical, interval, control, account, |_| Ok(()))
+    prime_matrix_observed(cursor, physical, interval, control, account, |_, _| Ok(()))
 }
 
 fn prime_matrix_observed<'a, C: VectorCursor>(
@@ -493,7 +494,7 @@ fn prime_matrix_observed<'a, C: VectorCursor>(
     interval: MatrixInterval,
     control: &Control,
     account: &'a QueryAccounting,
-    mut initial: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
+    mut initial: impl FnMut(SampleRef<'_>, &Row) -> Result<(), ExecutionError>,
 ) -> Result<Option<MatrixStream<CursorSource<C>>>, ExecutionError> {
     let MatrixInterval {
         lower_ms,
@@ -518,8 +519,8 @@ fn prime_matrix_observed<'a, C: VectorCursor>(
                     &mut row,
                 )?;
                 let time_ms = point.sample.time_ms;
-                if time_ms >= seek_ms && time_ms <= end_ms && lower_ms != end_ms {
-                    initial(point.sample)?;
+                if time_ms >= seek_ms && lower_ms != end_ms {
+                    initial(point.sample, &row)?;
                 }
                 if time_ms >= seek_ms
                     && lower_ms < time_ms

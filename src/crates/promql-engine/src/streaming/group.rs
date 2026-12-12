@@ -176,6 +176,7 @@ enum WindowInputState {
     Instant(Option<AccountedBox<window::InstantTail>>),
     Rate(window_rate::MovingRate),
     Fold(window_fold::MovingFold),
+    HeaderFold(AccountedBox<window_fold::HeaderFold>),
     Transition(Option<AccountedBox<window_transitions::Transitions>>),
     Regression(Option<AccountedBox<numeric::MovingRegression>>),
     Endpoint(window_endpoint::MovingEndpoint),
@@ -264,7 +265,7 @@ impl MemberInput for WindowInput {
         config: Self::Config,
         plan: &Plan,
         series: &'a impl Series,
-        _account: &QueryAccounting,
+        account: &QueryAccounting,
     ) -> (Self, Self::State<'a>) {
         let moving = plan.fixed.is_none() && !plan.statistics_only && plan.schedule.width > 0;
         let overlap = moving && plan.schedule.step_ms < plan.schedule.width;
@@ -289,6 +290,13 @@ impl MemberInput for WindowInput {
             && overlap
         {
             WindowInputState::Instant(None)
+        } else if plan.statistics_only && plan.fixed.is_none() && plan.schedule.width > 0
+            && let Some(fold) = window_fold::MovingFold::new(config)
+        {
+            WindowInputState::HeaderFold(AccountedBox::new(
+                window_fold::HeaderFold::new(fold),
+                &AllocationContext::new(account, MemoryKind::Workspace),
+            ))
         } else if overlap
             && let Some(fold) = window_fold::MovingFold::new(config)
         {
@@ -1556,6 +1564,7 @@ where
                 self.statistics_only,
                 run.control,
                 run.account,
+                |_, _| Ok(()),
             )?
             else {
                 continue;
@@ -1813,6 +1822,12 @@ where
                     plan.statistics_only,
                     run.control,
                     account,
+                    |sample, row| {
+                        if let WindowInputState::HeaderFold(fold) = &mut self.members[ordinal].input.state {
+                            fold.seed(sample, row);
+                        }
+                        Ok(())
+                    },
                 )? {
                     Some(reader) => {
                         readers.push(reader);
@@ -2547,6 +2562,9 @@ impl Plan {
                     state, &scan, operator, reader, tick, row, &mut run.work,
                 )?),
                 WindowInputState::Fold(fold) => Some(fold.advance(
+                    &scan, operator, reader, tick, row, &mut run.work,
+                )?),
+                WindowInputState::HeaderFold(fold) => Some(fold.advance(
                     &scan, operator, reader, tick, row, &mut run.work,
                 )?),
                 WindowInputState::Rate(rate) => Some(rate.advance(
