@@ -5,7 +5,10 @@ package dnshistory
 import (
 	"context"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -103,4 +106,83 @@ func TestRecordCreditSplitsBatchBeforeNextExposure(t *testing.T) {
 	require.Equal(t, uint64(batchLimit-1), c.exposed)
 	require.Zero(t, c.pending())
 	require.Empty(t, s.Proof())
+
+	// Stop precisely at the credit limit. No following event or checkpoint
+	// should be needed to trigger settlement.
+	for left := unsettledLimit - (batchLimit - 1); left > 0; left -= batchLimit {
+		n := min(left, batchLimit)
+		done = dispatch(n)
+		accept(recordEvents, n, unsettledLimit)
+		if left == n {
+			accept(recordFlush, 0, 2*unsettledLimit)
+		}
+		require.NoError(t, <-done)
+	}
+	c, _, _ = historySnapshot(s)
+	require.Equal(t, uint64(2*unsettledLimit), c.synced)
+	require.Zero(t, c.exposed)
+}
+
+func TestOffProbeRecoversBeforeFirstEnable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewIsolated()
+		LaunchTestOwner(t, s, serveIdle)
+		logs := filepath.Join(s.boot.State, "logs")
+		s.dir = filepath.Join(logs, Namespace, Owner)
+		s.boot.Dir = s.dir
+		ctx, cancel := context.WithCancel(t.Context())
+		defer func() { cancel(); _ = s.Finalize(t.Context()) }()
+		go s.Run(ctx)
+		synctest.Wait()
+		_, id, ready := historySnapshot(s)
+		require.False(t, ready)
+		require.NoError(t, os.Mkdir(logs, 0750))
+		r := s.Begin(defaultPolicy())
+		r.Record(transaction(time.Now().UnixMicro(), "after-restore.example"))
+		r.End()
+		time.Sleep(2*retryInterval + time.Second)
+		synctest.Wait()
+		c, current, ready := historySnapshot(s)
+		require.Equal(t, id, current)
+		require.True(t, ready)
+		require.Equal(t, uint64(1), c.synced)
+		cancel()
+		require.NoError(t, s.Finalize(t.Context()))
+	})
+}
+
+func TestOffClockGuardsNextCaptureDuringLaunch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewIsolated()
+		LaunchTestOwner(t, s, serveIdle)
+		c := newClock()
+		s.now = c.now
+		ctx, cancel := context.WithCancel(t.Context())
+		defer func() { cancel(); _ = s.Finalize(t.Context()) }()
+		entered, resume := make(chan struct{}), make(chan struct{})
+		launch := s.launch
+		s.launch = func(ctx context.Context) (*companion, error) {
+			close(entered)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-resume:
+			}
+			return launch(ctx)
+		}
+		go s.Run(ctx)
+		<-entered
+		high := c.step(time.Minute)
+		time.Sleep(workerTick + time.Second)
+		c.step(-30 * time.Second)
+		r := s.Begin(defaultPolicy())
+		close(resume)
+		r.checkpointAt(c.step(15*time.Second), dns.Stats{})
+		synctest.Wait()
+		r.checkpointAt(c.step(30*time.Second), dns.Stats{})
+		synctest.Wait()
+		p := s.Proof()
+		require.True(t, p.covers(high+1, high+2))
+		require.False(t, p.covers(high-2, high-1))
+	})
 }

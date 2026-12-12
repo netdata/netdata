@@ -44,10 +44,25 @@ func (s *Store) supervise() {
 	defer close(s.done)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go s.diagnostics()
+	go s.diagnostics(logger.New())
 	stopped := make(chan error, 1)
 	go func() { stopped <- (&pump{s: s}).restart(ctx) }()
-	<-s.stop
+	// Track wall time in the capture process even when no owner can run.
+	tick := time.NewTicker(workerTick)
+idle:
+	for {
+		select {
+		case <-s.stop:
+			break idle
+		case <-tick.C:
+			s.gate.Lock()
+			if s.current.Load() == nil {
+				s.sampleOff(s.now().UnixMicro())
+			}
+			s.gate.Unlock()
+		}
+	}
+	tick.Stop()
 	timer := time.NewTimer(drainBudget)
 	defer timer.Stop()
 	select {
@@ -173,12 +188,11 @@ func (p *pump) session(parent context.Context, id uint64) error {
 
 // Sample aggregates off the producer and transport paths. Never put records,
 // request contents, paths or helper stderr into the plugin's diagnostics.
-func (s *Store) diagnostics() {
-	log := logger.New()
+func (s *Store) diagnostics(log *logger.Logger) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	var last historyCounts
-	var lastReady bool
+	var degraded bool
 	var lastSession uint64
 	var lastReport time.Time
 	for {
@@ -198,15 +212,21 @@ func (s *Store) diagnostics() {
 		}
 		lost := c.full != last.full || c.rejected != last.rejected || c.uncertain != last.uncertain || c.missed != last.missed
 		restarted := session > 1 && session != lastSession
-		if lost || (!stopping && (!ready || age >= 5*time.Second || restarted) && (lastReady || time.Since(lastReport) >= time.Minute)) {
+		// The DNS collector permits up to 20 seconds between checkpoints.
+		// Leave one sampling tick of slack before calling normal batching a stall.
+		stalled := !ready || age >= 25*time.Second
+		due := lastReport.IsZero() || time.Since(lastReport) >= time.Minute
+		if (stopping && lost) || (!stopping && due && (lost || restarted || stalled)) {
 			log.Warningf("DNS history ready=%t session=%d stage=%s queue=%d pending=%d exposed=%d unconfirmed_age=%s synced=%d queue_rejected=%d missed_checkpoints=%d unsubmitted=%d uncertain=%d", ready, session, stage, depth, c.pending(), c.exposed, age, c.synced, c.full, c.missed, c.rejected, c.uncertain)
 			lastReport = time.Now()
-		} else if ready && !lastReady && !lastReport.IsZero() {
+			last = c
+			lastSession = session
+		} else if !stopping && !stalled && degraded {
 			log.Infof("DNS history resumed session=%d", session)
 		}
 		if stopping {
 			return
 		}
-		last, lastReady, lastSession = c, ready, session
+		degraded = stalled
 	}
 }

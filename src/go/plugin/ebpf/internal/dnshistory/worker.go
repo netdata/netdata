@@ -81,7 +81,17 @@ func (s *Store) work() {
 			}
 			return
 		}
+		// An idle poll or query may acquire or lose storage without a recording frame.
+		if s.incoming != nil {
+			s.gate.Lock()
+			s.ready = w.available()
+			s.gate.Unlock()
+		}
 	}
+}
+
+func (w *worker) available() bool {
+	return !w.storageFailed && (w.writer != nil || w.absent && w.run == nil)
 }
 
 // Snapshot the admitted prefix and desired generation together. Release the

@@ -86,7 +86,7 @@ func (w *worker) applyRecord(r *ownerRequest) ownerReply {
 		return ownerReply{err: errProtocol}
 	}
 	s.gate.Lock()
-	s.ready = !w.storageFailed && (w.writer != nil || w.absent && w.run == nil)
+	s.ready = w.available()
 	a := w.receipt
 	a.Ready = flag(s.ready)
 	if s.ready {

@@ -179,12 +179,6 @@ func (l *recordingLink) dispatch(ctx context.Context) error {
 			continue
 		}
 		credit := unsettledLimit - (l.attempted - l.ack.settled())
-		if credit == 0 {
-			if err := l.exchange(recordFlush, nil); err != nil {
-				return err
-			}
-			continue
-		}
 		l.payload = l.payload[:0]
 		n := 0
 		for _, item := range l.pending {
@@ -213,6 +207,11 @@ func (l *recordingLink) dispatch(ctx context.Context) error {
 		l.pending = l.pending[n:]
 		if err := l.exchange(recordEvents, l.payload); err != nil {
 			return err
+		}
+		if l.attempted-l.ack.settled() == unsettledLimit {
+			if err := l.exchange(recordFlush, nil); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

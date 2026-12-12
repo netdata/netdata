@@ -172,3 +172,54 @@ func testIsolatedHistoryQuery(t *testing.T) {
 	disabled := search()
 	require.Equal(t, dnshistory.StateDisabled, disabled["dns_coverage"].(dnshistory.Coverage).State)
 }
+
+func TestReplacementPreservesMissingQuestionHorizon(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := dns.NewHistory()
+		var first net.Conn
+		dnshistory.LaunchTestOwner(t, s, func(ctx context.Context, conn net.Conn, id uint64, owner *dnshistory.Store) error {
+			if id == 1 {
+				first = conn
+			}
+			return dns.ServeHistoryQueries(ctx, conn, id, owner)
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer func() { cancel(); _ = s.Finalize(t.Context()) }()
+		go s.Run(ctx)
+		policy := eventjournal.Policy{MaxSize: dnshistory.DefaultMaxSize, MaxDuration: dnshistory.DefaultMaxDuration,
+			RotationSize: dnshistory.DefaultMaxSize / 4, RotationDuration: dnshistory.DefaultRotationDuration}
+		run, err := s.BeginCapture(ctx, policy, func(native.HistorySink) {})
+		require.NoError(t, err)
+		synctest.Wait()
+		time.Sleep(7 * time.Second)
+		base := time.Now().Unix()
+		at := time.Now().UnixMicro()
+		run.Record(native.Event{StartUsec: at - 5, TimestampUsec: at, LatencyUsec: 5, MonotonicUsec: 1,
+			Domain: "baseline.example", Protocol: 17, IPVersion: 4, QueryType: 1})
+		time.Sleep(25 * time.Millisecond)
+		// Simulate a clock step back after the drop sample. The replacement
+		// becomes ready before this sample, but a missed timeout can fall at T+9.
+		stats := native.Stats{SocketDrops: 1}
+		checkpoint := func(sample int64, through int64) {
+			run.Checkpoint(native.HistoryCheckpoint{AtUsec: sample, VerifiedThroughUsec: sample, SocketStatsThroughUsec: through, Stats: stats})
+			synctest.Wait()
+		}
+		checkpoint(at+4e6, at+5e6)
+		require.NoError(t, first.Close())
+		synctest.Wait()
+		time.Sleep(13 * time.Second)
+		checkpoint(time.Now().UnixMicro(), time.Now().UnixMicro())
+		h := dns.HistoryProvider(s).NewHandler().(funcapi.RawMethodHandler)
+		search := func(sec int64) map[string]any {
+			res := h.HandleRaw(ctx, funcapi.RawMethodRequest{Method: dnshistory.QueryMethod, Permissions: "0x0013",
+				Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d}`, sec, sec))})
+			require.Equal(t, 200, res.RawResponse["status"])
+			return res.RawResponse
+		}
+		gap := search(base + 8)
+		require.NotEqual(t, dnshistory.StateVerified, gap["dns_coverage"].(dnshistory.Coverage).State)
+		require.Equal(t, dnshistory.StateVerified, search(base + 11)["dns_coverage"].(dnshistory.Coverage).State)
+		cancel()
+		require.NoError(t, s.Finalize(t.Context()))
+	})
+}

@@ -440,11 +440,13 @@ func TestHistoryFunctionWaitsForInitialPagingInventory(t *testing.T) {
 		require.NoError(t, store.Finalize(ctx))
 	})
 	stable := newHistoryHandler(store)
-	// Let the startup sweep remove one of the overlapping legacy files only
-	// after the SDK reads both of them.
-	duringOpen := &historyHandler{store: store, historyLogsHandler: afterJournalRead{stable.historyLogsHandler, start}}
+	// Do not dispatch even a read while the first inventory is outstanding.
+	read := false
+	duringOpen := &historyHandler{store: store, historyLogsHandler: afterJournalRead{stable.historyLogsHandler, func() { read = true }}}
 	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d,"last":2}`, old, now))}
 	first := duringOpen.HandleRaw(t.Context(), req).RawResponse
+	require.False(t, read)
+	start()
 	require.Equal(t, 503, first["status"])
 	require.NotContains(t, first, "data")
 

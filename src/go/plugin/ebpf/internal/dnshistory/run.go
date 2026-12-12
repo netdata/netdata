@@ -21,12 +21,11 @@ type Run struct {
 
 	// These fields are protected by Store.gate. Checkpoints copy their
 	// outstanding guard into the queue before clearing it for the next sample.
-	revision           uint64
-	last               checkpoint
-	lastReply          int64
-	wallHigh           int64
-	missedStartThrough int64
-	gap                captureGap
+	revision  uint64
+	last      checkpoint
+	lastReply int64
+	wallHigh  int64
+	gap       captureGap
 }
 
 type message struct {
@@ -165,7 +164,8 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 				through = max(through, socketStatsThrough)
 			}
 			recoverAt := afterQueryDeadline(through)
-			r.missedStartThrough = max(r.missedStartThrough, recoverAt)
+			// A replacement may need this horizon while the same run is active.
+			s.captureRecoverAt = max(s.captureRecoverAt, recoverAt)
 			r.noteGap(ReasonCaptureLossTail, recoverAt)
 		}
 		r.last = *p
@@ -218,7 +218,6 @@ func (r *Run) noteGap(reason string, recoverAt int64) {
 
 func (s *Store) retire(r *Run, end int64) {
 	s.wallHigh = max(s.wallHigh, r.wallHigh, end)
-	s.captureRecoverAt = max(s.captureRecoverAt, r.missedStartThrough)
 	s.offSince = end
 	if end < s.wallHigh {
 		s.offSince = afterUsec(s.wallHigh)

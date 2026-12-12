@@ -99,8 +99,11 @@ func (h *historyHandler) scan(ctx context.Context, req funcapi.RawMethodRequest)
 	if view == nil {
 		// The initial writer open can sweep overlapping legacy files. Wait
 		// for its inventory before accepting any page from the SDK.
-		h.store.Coverage(ctx, 0, 0)
+		initial := h.store.Coverage(ctx, 0, 0)
 		view = h.store.QueryView()
+		if view == nil {
+			return dnshistory.QueryResult{Response: unavailableHistory(initial)}
+		}
 	}
 	proof := h.store.Proof()
 	scan := eventjournal.ReadWithLiveMetadata(ctx, req, h.HandleRawWithFiles)
