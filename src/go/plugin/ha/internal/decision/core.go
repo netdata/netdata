@@ -191,7 +191,7 @@ func (c *Core) updateRole(now time.Time, view []Member) {
 	}
 	activePeer, hasActivePeer := firstRanked(view, func(m Member) bool { return m.Role == RoleActive })
 
-	// A released member leaves forced standby by the branches below: standby when it sees an active member, otherwise
+	// A resumed member leaves forced standby by the branches below: standby when it sees an active member, otherwise
 	// pending from now.
 	switch {
 	case c.promote && c.role != RoleActive:

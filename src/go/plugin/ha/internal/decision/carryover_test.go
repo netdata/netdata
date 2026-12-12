@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestResume(t *testing.T) {
+func TestFromSnapshot(t *testing.T) {
 	cfg := Config{
 		Self:     "a",
 		HoldDown: testHoldDown,
@@ -30,7 +30,7 @@ func TestResume(t *testing.T) {
 	}
 
 	tests := map[string]struct {
-		resumeAfter   time.Duration
+		startAfter    time.Duration
 		cfg           Config
 		peers         []Member
 		want          Member
@@ -38,7 +38,7 @@ func TestResume(t *testing.T) {
 		wantErr       bool
 	}{
 		"within the lifetime an active member stays active with its epoch and claims": {
-			resumeAfter:   lifetime - time.Millisecond,
+			startAfter:    lifetime - time.Millisecond,
 			cfg:           cfg,
 			wantContinued: true,
 			want: Member{
@@ -49,8 +49,8 @@ func TestResume(t *testing.T) {
 			},
 		},
 		"at the lifetime it starts pending, keeps its epoch, and claims nothing": {
-			resumeAfter: lifetime,
-			cfg:         cfg,
+			startAfter: lifetime,
+			cfg:        cfg,
 			want: Member{
 				ID:    "a",
 				Role:  RolePending,
@@ -59,7 +59,7 @@ func TestResume(t *testing.T) {
 			},
 		},
 		"a shorter successor hold-down shortens the lifetime": {
-			resumeAfter: testHoldDown / 4,
+			startAfter: testHoldDown / 4,
 			cfg: Config{
 				Self:     "a",
 				HoldDown: testHoldDown / 2,
@@ -72,8 +72,8 @@ func TestResume(t *testing.T) {
 			},
 		},
 		"an expired member does not fight the member that took over": {
-			resumeAfter: testHoldDown,
-			cfg:         cfg,
+			startAfter: testHoldDown,
+			cfg:        cfg,
 			peers: []Member{{
 				ID:    "b",
 				Role:  RoleActive,
@@ -98,7 +98,7 @@ func TestResume(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			snapshot, stop := activeSnapshot(t)
-			now := stop.Add(tc.resumeAfter)
+			now := stop.Add(tc.startAfter)
 			core, continued, err := FromSnapshot(tc.cfg, snapshot, now)
 			assert.Equal(t, tc.wantContinued, continued)
 			if tc.wantErr {
@@ -116,7 +116,7 @@ func TestResume(t *testing.T) {
 	}
 }
 
-func TestResumeKeepsHighestEpochSeen(t *testing.T) {
+func TestFromSnapshotKeepsHighestEpochSeen(t *testing.T) {
 	cfg := Config{
 		Self:     "a",
 		HoldDown: testHoldDown,
@@ -143,7 +143,7 @@ func TestResumeKeepsHighestEpochSeen(t *testing.T) {
 
 // A pending member continued from a snapshot waits a full hold-down from its start: its first evaluation comes before
 // it sees any peer, so the time it waited before the stop cannot let it take over blind.
-func TestResumedPendingMemberWaitsAgain(t *testing.T) {
+func TestFromSnapshotPendingMemberWaitsAgain(t *testing.T) {
 	cfg := Config{
 		Self:     "a",
 		HoldDown: testHoldDown,
@@ -168,16 +168,16 @@ func TestResumedPendingMemberWaitsAgain(t *testing.T) {
 	}, next.Evaluate(start, nil))
 }
 
-func TestResumeKeepsHold(t *testing.T) {
+func TestFromSnapshotKeepsHold(t *testing.T) {
 	cfg := Config{
 		Self:     "a",
 		HoldDown: testHoldDown,
 	}
 	tests := map[string]struct {
-		resumeAfter time.Duration
+		startAfter time.Duration
 	}{
-		"within the lifetime": {resumeAfter: time.Millisecond},
-		"after the lifetime":  {resumeAfter: testHoldDown},
+		"within the lifetime": {startAfter: time.Millisecond},
+		"after the lifetime":  {startAfter: testHoldDown},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -189,7 +189,7 @@ func TestResumeKeepsHold(t *testing.T) {
 			require.Equal(t, RoleForcedStandby, core.Evaluate(stop, nil).Self.Role)
 			snapshot := core.Snapshot(stop)
 
-			now := stop.Add(tc.resumeAfter)
+			now := stop.Add(tc.startAfter)
 			next, _, err := FromSnapshot(cfg, snapshot, now)
 			require.NoError(t, err)
 			next.SetUnits([]string{"u"})

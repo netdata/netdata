@@ -280,7 +280,7 @@ func TestGroupExpiredReplacementDoesNotFight(t *testing.T) {
 
 	tc.stop(old)
 	tc.waitOneActive(testHoldDown+testSlack, next)
-	// It starts pending (TestResume in internal/decision), and may already show standby if it joined quickly.
+	// It starts pending (TestFromSnapshot in internal/decision), and may already show standby if it joined quickly.
 	tc.start(old)
 	assert.Equal(t, []string{next}, tc.watch(testHoldDown+testSlack, ids...), "it never takes the role back")
 	m, _ := tc.local(old)
@@ -422,7 +422,7 @@ func sorted(s []string) []string {
 	return s
 }
 
-// A runtime that resumes a pending member within the carry-over lifetime keeps the time it became pending; one that
+// A runtime that continues a pending member within the carry-over lifetime keeps the time it became pending; one that
 // starts after the lifetime reports the role from its own start.
 func TestGroupPendingTimeIsCarriedOnlyWithinTheLifetime(t *testing.T) {
 	stopped := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)

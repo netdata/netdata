@@ -88,7 +88,7 @@ flowchart LR
 - `Init` and `Check` validate configuration only: names, options, key format, timing bounds, and whether another
   group holds the listen port. They run for DynCfg `test` and for a replacement candidate while the incumbent runtime
   is live, so they never open a socket or touch the state directory.
-- `Run` claims the port, reads the group's state file, and starts the decision core: resumed from the carry-over
+- `Run` claims the port, reads the group's state file, and starts the decision core: continued from the carry-over
   registry when the previous runtime of the group stopped within the carry-over lifetime, `pending` otherwise. The state
   file's forced standby is applied before the first decision, whatever the previous runtime left. A group without a
   listener promotes itself at once, unless it is held. `Run` registers with the ownership service, makes the first
@@ -118,10 +118,10 @@ process. Without carry-over the active member would start `pending` and stop its
   its decision state (state, epochs, claims) and the time it took its role, keyed by group and member ID. The next
   runtime of that group takes it, if its epoch is the persisted one.
 - Within the carry-over lifetime, half the shorter of the two runtimes' hold-downs after the stop, the new runtime
-  resumes: an active member stays active with the same epoch, and `Time In Role` continues; a `pending` member waits
+  continues: an active member stays active with the same epoch, and `Time In Role` continues; a `pending` member waits
   a full hold-down again, as it has not seen any peer yet. Later it starts `pending`, with its epochs. In both cases
   the state file decides the forced standby.
-- Margin: peers start their hold-down no earlier than they see the member leave, so with equal hold-downs a resumed
+- Margin: peers start their hold-down no earlier than they see the member leave, so with equal hold-downs a carried-over
   member has at least half a hold-down to rejoin and advertise before any peer can take over. Members of a group
   SHOULD use the same `hold_down`. A replacement that takes longer starts `pending` and turns `standby` under the
   member that took over; it does not fight it.
@@ -199,7 +199,7 @@ jobs, but two other paths keep running on every member:
   consumers stop at their next renewal. Its peers do not see its units; a unit only it has has no owner.
 - The runtime keeps in memory since when each unit has had no owner in its decisions: from the first decision that
   leaves it without one until a decision gives it an owner or no longer lists it. A new runtime (a job restart, a
-  plugin or Agent restart) does not take these times over, even when it resumes the role of the runtime it replaces:
+  plugin or Agent restart) does not take these times over, even when it continues the role of the runtime it replaces:
   it counts from its own first decision.
   - A unit counts as without an owner past a normal election (`ha.unit_issues`, `no_owner_overdue`) once that time
     exceeds twice `hold_down` plus `failure_timeout`, 25 s at the defaults; the count is taken at each collection.

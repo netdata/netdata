@@ -20,7 +20,7 @@ type carryOvers struct {
 type carryOver struct {
 	member   string
 	snapshot decision.Snapshot
-	// role and roleSince are the role the stopped runtime reported and when it took it, so a runtime that resumes
+	// role and roleSince are the role the stopped runtime reported and when it took it, so a runtime that continues
 	// the role keeps reporting how long the member has held it.
 	role      decision.Role
 	roleSince time.Time
