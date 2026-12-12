@@ -41,8 +41,17 @@ def protocol_document(ledger):
                     corrected = not early and quantile and request["buckets"][-1]["upper_bound"] == encoded(math.inf)
                     value = declaration["value"] if declaration else encoded(1.0)
                     if quantile and not corrected:
-                        value = "7ff8000000000001" if not early or math.isnan(q) else encoded(-math.inf if q < 0 else math.inf)
-                    result = scalar(value, details(bool(declaration and declaration["fixed_precision"]), not corrected) if quantile else None)
+                        value = (
+                            "7ff8000000000001"
+                            if not early or math.isnan(q)
+                            else encoded(-math.inf if q < 0 else math.inf)
+                        )
+                    result = scalar(
+                        value,
+                        details(bool(declaration and declaration["fixed_precision"]), not corrected)
+                        if quantile
+                        else None,
+                    )
                 steps.append({"panicked": panicked, "result": result, "input_after": copy.deepcopy(request["buckets"])})
             row["actual"] = {"steps": steps}
         rows.append(row)
@@ -62,10 +71,14 @@ class ClassicReferenceTests(unittest.TestCase):
         self.assertEqual(len(roster()), 4176)
         for action in ("missing", "duplicate", "extra"):
             document = copy.deepcopy(self.document)
-            if action == "missing": document["cases"].pop()
-            elif action == "duplicate": document["cases"][-1] = copy.deepcopy(document["cases"][0])
-            else: document["cases"][0]["id"] = "unexpected"
-            with self.assertRaises(ValueError): validate_cases(document, self.ledger)
+            if action == "missing":
+                document["cases"].pop()
+            elif action == "duplicate":
+                document["cases"][-1] = copy.deepcopy(document["cases"][0])
+            else:
+                document["cases"][0]["id"] = "unexpected"
+            with self.assertRaises(ValueError):
+                validate_cases(document, self.ledger)
 
     def test_resealed_original_source_and_scope_drift_are_rejected(self):
         mutations = (
@@ -78,37 +91,45 @@ class ClassicReferenceTests(unittest.TestCase):
             ledger, document = copy.deepcopy(self.ledger), copy.deepcopy(self.document)
             for rows in (ledger["cases"], document["cases"]):
                 mutate(next(row for row in rows if row["id"] == identity))
-            with self.assertRaises(ValueError): validate_cases(document, ledger)
+            with self.assertRaises(ValueError):
+                validate_cases(document, ledger)
 
     def test_numeric_boolean_and_original_almost_contracts_are_exact(self):
         row = copy.deepcopy(self.rows["original-almost:09"])
         output = [{"id": row["id"], "actual": False}]
         self.assertFalse(compare_outcomes([row], output)["semantic_pass"])
         for actual in (0, 1, None, "true"):
-            with self.assertRaises(ValueError): validate_outcome(row["mode"], row["request"], actual)
+            with self.assertRaises(ValueError):
+                validate_outcome(row["mode"], row["request"], actual)
 
     def test_special_quantile_preserves_input_and_precedes_empty_panic(self):
         row = copy.deepcopy(self.rows["supplement:bucket:006:q:00"])
         row["actual"]["steps"][0]["input_after"].reverse()
-        with self.assertRaises(ValueError): validate_outcome(row["mode"], row["request"], row["actual"])
+        with self.assertRaises(ValueError):
+            validate_outcome(row["mode"], row["request"], row["actual"])
         empty = copy.deepcopy(self.rows["supplement:bucket:000:q:00"])
         empty["actual"]["steps"][0]["panicked"] = True
-        with self.assertRaises(ValueError): validate_outcome(empty["mode"], empty["request"], empty["actual"])
+        with self.assertRaises(ValueError):
+            validate_outcome(empty["mode"], empty["request"], empty["actual"])
 
     def test_backing_tail_length_and_nil_state_are_preserved(self):
         row = copy.deepcopy(self.rows["supplement:bucket:006:sequence"])
         row["actual"]["steps"][1]["input_after"].pop()
-        with self.assertRaises(ValueError): validate_outcome(row["mode"], row["request"], row["actual"])
+        with self.assertRaises(ValueError):
+            validate_outcome(row["mode"], row["request"], row["actual"])
         empty = copy.deepcopy(self.rows["supplement:bucket:000:q:00"])
         empty["actual"]["steps"][0]["input_after"] = []
-        with self.assertRaises(ValueError): validate_outcome(empty["mode"], empty["request"], empty["actual"])
+        with self.assertRaises(ValueError):
+            validate_outcome(empty["mode"], empty["request"], empty["actual"])
 
     def test_signed_zero_reciprocal_change_rejects_numerical_tolerance(self):
         row = copy.deepcopy(self.rows["supplement:bucket:007:q:04"])
         after = [{"upper_bound": encoded(0.0), "count": encoded(3.0)},
                  {"upper_bound": encoded(math.inf), "count": encoded(3.0)},
                  {"upper_bound": encoded(math.inf), "count": encoded(3.0)}]
-        row["actual"] = {"steps": [{"panicked": False, "input_after": after, "result": scalar(encoded(0.0), details())}]}
+        row["actual"] = {
+            "steps": [{"panicked": False, "input_after": after, "result": scalar(encoded(0.0), details())}]
+        }
         candidate = copy.deepcopy(row["actual"])
         candidate["steps"][0]["result"] = scalar(encoded(-0.0), details())
         self.assertFalse(compare_outcomes([row], [{"id": row["id"], "actual": candidate}])["semantic_pass"])
@@ -123,11 +144,17 @@ class ClassicReferenceTests(unittest.TestCase):
     def test_repeated_coalescing_go_witness_keeps_full_mutated_tail(self):
         row = copy.deepcopy(self.rows["supplement:bucket:006:sequence"])
         steps = []
-        for index, (count, value) in enumerate(((4.0, .25), (8.0, 1.0), (12.0, 1/6), (16.0, 1.0))):
+        for index, (count, value) in enumerate(((4.0, .25), (8.0, 1.0), (12.0, 1 / 6), (16.0, 1.0))):
             after = [{"upper_bound": encoded(1.0), "count": encoded(2.0)},
                      {"upper_bound": encoded(math.inf), "count": encoded(count)},
                      {"upper_bound": encoded(math.inf), "count": encoded(4.0)}]
-            steps.append({"panicked": False, "input_after": after, "result": scalar(encoded(value), None if index == 2 else details())})
+            steps.append(
+                {
+                    "panicked": False,
+                    "input_after": after,
+                    "result": scalar(encoded(value), None if index == 2 else details()),
+                }
+            )
         row["actual"] = {"steps": steps}
         candidate = copy.deepcopy(row["actual"])
         candidate["steps"][1]["result"] = scalar(encoded(.5), details())
@@ -138,10 +165,14 @@ class ClassicReferenceTests(unittest.TestCase):
         for path in ("details", "flag", "sentinel"):
             candidate = copy.deepcopy(row["actual"])
             result = candidate["steps"][0]["result"]
-            if path == "details": result["quantile"]["fixed_precision"] = 0
-            elif path == "flag": result["less_than_positive_infinity"] = 1
-            else: result["quantile"]["min_bound"] = encoded(0.0)
-            with self.assertRaises(ValueError): validate_outcome(row["mode"], row["request"], candidate)
+            if path == "details":
+                result["quantile"]["fixed_precision"] = 0
+            elif path == "flag":
+                result["less_than_positive_infinity"] = 1
+            else:
+                result["quantile"]["min_bound"] = encoded(0.0)
+            with self.assertRaises(ValueError):
+                validate_outcome(row["mode"], row["request"], candidate)
 
     def test_forced_extrema_cannot_be_nan_or_invented_bounds(self):
         row = copy.deepcopy(self.rows["supplement:bucket:011:q:08"])
@@ -154,7 +185,8 @@ class ClassicReferenceTests(unittest.TestCase):
             for value in ("7ff8000000000001", "7ff0000000000001", encoded(154.0)):
                 candidate = copy.deepcopy(row["actual"])
                 candidate["steps"][0]["result"]["quantile"][key] = value
-                with self.assertRaises(ValueError): validate_outcome(row["mode"], row["request"], candidate)
+                with self.assertRaises(ValueError):
+                    validate_outcome(row["mode"], row["request"], candidate)
 
 
 if __name__ == "__main__":

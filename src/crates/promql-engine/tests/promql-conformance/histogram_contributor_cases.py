@@ -85,5 +85,8 @@ def cases():
     for destination in ("le", "job", "__name__", ""):
         add(f"quantiles-destination-{destination}",
             f'histogram_quantiles(sum by(job,le)(buckets),"{destination}",.25,.75)')
-    add("scalar-argument", "histogram_quantile(scalar(sum(histogram_fraction(0,2,sum by(job,le)(buckets))))/4,sum by(job,le)(buckets))")
+    add(
+        "scalar-argument",
+        "histogram_quantile(scalar(sum(histogram_fraction(0,2,sum by(job,le)(buckets))))/4,sum by(job,le)(buckets))",
+    )
     return {"schema_version": 1, "series": records}, requests

@@ -30,15 +30,26 @@ class HistogramReferenceTests(unittest.TestCase):
                 for index, operation in enumerate(case["request"]["operations"]):
                     expectation = (case["declared"]["operations"][index] if case["declared"] is not None else
                                    {"error": "", "flags": None, "final": copy.deepcopy(operation["left"])})
-                    raw = {"result": None if expectation["error"] else copy.deepcopy(operation["left"]),
-                        "receiver_after": copy.deepcopy(operation["left"]), "argument_after": copy.deepcopy(operation["right"]),
-                        "compensation_after": copy.deepcopy(operation["compensation"]), "error": expectation["error"],
-                        "histogram_error": bool(expectation["error"]), "counter_reset_collision": False,
-                        "nhcb_bounds_reconciled": False}
+                    raw = {
+                        "result": None if expectation["error"] else copy.deepcopy(operation["left"]),
+                        "receiver_after": copy.deepcopy(operation["left"]),
+                        "argument_after": copy.deepcopy(operation["right"]),
+                        "compensation_after": copy.deepcopy(operation["compensation"]),
+                        "error": expectation["error"],
+                        "histogram_error": bool(expectation["error"]),
+                        "counter_reset_collision": False,
+                        "nhcb_bounds_reconciled": False,
+                    }
                     if expectation["flags"] is not None:
                         raw.update(expectation["flags"])
-                    fold = copy.deepcopy(raw) if operation["operation"] == "kahan" and raw["result"] is not None else None
-                    final = copy.deepcopy(expectation["final"]) if operation["compact"] and raw["result"] is not None else None
+                    fold = (
+                        copy.deepcopy(raw) if operation["operation"] == "kahan" and raw["result"] is not None else None
+                    )
+                    final = (
+                        copy.deepcopy(expectation["final"])
+                        if operation["compact"] and raw["result"] is not None
+                        else None
+                    )
                     results.append({"raw": raw, "fold": fold, "final": final})
                 case["actual"] = {"operations": results}
             elif case["mode"] == "float-kahan-compact":
@@ -47,13 +58,18 @@ class HistogramReferenceTests(unittest.TestCase):
                 if case["declared"] is not None:
                     for key in ("positive_spans", "positive_buckets"):
                         case["actual"]["input_after"][key] = copy.deepcopy(case["declared"][key])
-                    case["actual"]["compensation_after"]["positive_buckets"] = copy.deepcopy(case["declared"]["compensation_positive_buckets"])
+                    case["actual"]["compensation_after"]["positive_buckets"] = copy.deepcopy(
+                        case["declared"]["compensation_positive_buckets"]
+                    )
             elif case["declared"] is not None:
                 case["actual"] = copy.deepcopy(case["declared"])
             elif case["mode"] in {"compensated-add", "compensated-sub"}:
                 case["actual"] = {"sum": "0000000000000000", "compensation": "0000000000000000"}
             elif case["mode"] == "float-copy-to-schema":
-                case["actual"] = {"result": copy.deepcopy(empty_float), "input_after": copy.deepcopy(case["request"]["input"])}
+                case["actual"] = {
+                    "result": copy.deepcopy(empty_float),
+                    "input_after": copy.deepcopy(case["request"]["input"]),
+                }
             elif case["mode"] == "float-reduce-resolution":
                 case["actual"] = {"result": copy.deepcopy(empty_float), "error": "", "histogram_error": False}
             elif case["mode"] == "exponential-bound":
@@ -63,17 +79,36 @@ class HistogramReferenceTests(unittest.TestCase):
             elif case["mode"] == "float-iterator-set":
                 case["actual"] = {"buckets": {route: None for route in case["request"]["routes"]}, "panic": ""}
             elif case["mode"] == "float-zero-bucket":
-                case["actual"] = {"bucket": {"lower": "0000000000000000", "upper": "0000000000000000",
-                    "count": "0000000000000000", "index": 0, "lower_inclusive": True, "upper_inclusive": True}, "panic": ""}
+                case["actual"] = {
+                    "bucket": {
+                        "lower": "0000000000000000",
+                        "upper": "0000000000000000",
+                        "count": "0000000000000000",
+                        "index": 0,
+                        "lower_inclusive": True,
+                        "upper_inclusive": True,
+                    },
+                    "panic": "",
+                }
             elif case["mode"] == "custom-bounds-match":
                 case["actual"] = {"forward": False, "reverse": False}
             elif case["mode"] == "float-detect-reset":
-                case["actual"] = {"reset": False, "current_after": copy.deepcopy(case["request"]["current"]),
-                    "previous_after": copy.deepcopy(case["request"]["previous"])}
+                case["actual"] = {
+                    "reset": False,
+                    "current_after": copy.deepcopy(case["request"]["current"]),
+                    "previous_after": copy.deepcopy(case["request"]["previous"]),
+                }
             elif case["mode"] == "float-zero-threshold":
-                case["actual"] = {"result": {"count": "0000000000000000", "threshold": "0000000000000000",
-                    "compensation": "0000000000000000"}, "panic": "", "input_after": copy.deepcopy(case["request"]["input"]),
-                    "compensation_after": copy.deepcopy(case["request"]["compensation"])}
+                case["actual"] = {
+                    "result": {
+                        "count": "0000000000000000",
+                        "threshold": "0000000000000000",
+                        "compensation": "0000000000000000",
+                    },
+                    "panic": "",
+                    "input_after": copy.deepcopy(case["request"]["input"]),
+                    "compensation_after": copy.deepcopy(case["request"]["compensation"]),
+                }
             else:
                 case["actual"] = copy.deepcopy(empty_float)
             if case["mode"] == "float-reduce-resolution" and case["actual"]["result"] is None:
@@ -94,7 +129,10 @@ class HistogramReferenceTests(unittest.TestCase):
             ("supplement:compensated-add:0:0", lambda case: case["request"].update(compensation="0000000000000000")),
             ("TestFloatHistogramCompact:000", lambda case: case["request"].update(max_empty=1)),
             ("TestFloatHistogramCopyToSchema:001", lambda case: case["request"].update(target_schema=-1)),
-            ("TestFloatHistogramReduceResolution:negative offset", lambda case: case["request"]["input"]["positive_spans"][1].update(Offset=0)),
+            (
+                "TestFloatHistogramReduceResolution:negative offset",
+                lambda case: case["request"]["input"]["positive_spans"][1].update(Offset=0),
+            ),
             ("TestGetBoundExponential:000", lambda case: case["request"].update(index=0)),
             ("supplement:bound:8:255:-1075", lambda case: case["request"].update(schema=7)),
             ("TestFloatBucketIteratorTargetSchema:regular", lambda case: case["request"].update(target_schema=0)),
@@ -102,9 +140,15 @@ class HistogramReferenceTests(unittest.TestCase):
             ("supplement:iterator:1:3", lambda case: case["request"].update(start="0000000000000000")),
             ("TestFloatHistogramDetectReset:000", lambda case: case["request"]["current"].update(reset_hint=1)),
             ("TestCustomBucketBoundsMatch:000", lambda case: case["request"].update(left=[])),
-            ("supplement:zero-threshold:15", lambda case: case["request"]["compensation"].update(zero_count="0000000000000000")),
+            (
+                "supplement:zero-threshold:15",
+                lambda case: case["request"]["compensation"].update(zero_count="0000000000000000"),
+            ),
             ("TestFloatHistogramAdd:000", lambda case: case["request"]["operations"][0].update(operation="sub")),
-            ("TestKahanAddWithCompHistogram:000", lambda case: case["request"]["operations"][0].update(compensation=None)),
+            (
+                "TestKahanAddWithCompHistogram:000",
+                lambda case: case["request"]["operations"][0].update(compensation=None),
+            ),
             ("TestFloatHistogramKahanCompactSpanMerge:000", lambda case: case["request"].update(max_empty=0)),
             ("TestFloatHistogramEquals:000", lambda case: case["request"]["left"].update(count="0000000000000000")),
             ("supplement:equality:28", lambda case: case["request"]["left"]["positive_spans"][0].update(Offset=0)),

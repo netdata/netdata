@@ -21,6 +21,7 @@ def declarations(inputs):
                          else f"wrapped-derived-fallback-{profile}-{operator}")
                 child = "abs(m_total*2)" if mapped else "last_over_time((n_total*1)[3s:1s])"
                 left, right = (child, "n_total") if mapped else ("m_total", child)
+
                 def parent(first, second):
                     return (f"abs({operator} by(cluster,zone)({first}) / on(cluster,zone) "
                             f"{operator} by(cluster,zone)({second}))")
@@ -32,9 +33,14 @@ def declarations(inputs):
                 case = deepcopy(original)
                 case["request"].update(id="inner:" + ident, query=child)
                 children.append(case)
-                declared.append({"id": ident, "child": child,
-                    "retained_metric": "n_total" if mapped else "m_total",
-                    "outer": parent(selector, right) if mapped else parent(left, selector)})
+                declared.append(
+                    {
+                        "id": ident,
+                        "child": child,
+                        "retained_metric": "n_total" if mapped else "m_total",
+                        "outer": parent(selector, right) if mapped else parent(left, selector),
+                    }
+                )
     return declared, children
 
 

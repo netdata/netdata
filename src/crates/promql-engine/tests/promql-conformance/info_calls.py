@@ -144,10 +144,20 @@ def capture(upstream, oracle):
     if verify_facade(upstream, upstream) != source:
         raise ValueError("original INFO source changed during capture")
     (task / "original.json").write_text(json.dumps({"schema_version": 1, "results": results}, indent=2) + "\n")
-    (task / "manifest.json").write_text(json.dumps({"cases": len(results), "groups": len(groups),
-        "source_manifest_sha256": manifest_digest(source), "oracle_sha256": sha(oracle),
-        "case_source_sha256": sha(HERE / "info_cases.py"),
-        "artifacts": {name: sha(task / name) for name in sorted(artifact_names(groups))}}, indent=2) + "\n")
+    (task / "manifest.json").write_text(
+        json.dumps(
+            {
+                "cases": len(results),
+                "groups": len(groups),
+                "source_manifest_sha256": manifest_digest(source),
+                "oracle_sha256": sha(oracle),
+                "case_source_sha256": sha(HERE / "info_cases.py"),
+                "artifacts": {name: sha(task / name) for name in sorted(artifact_names(groups))},
+            },
+            indent=2,
+        )
+        + "\n"
+    )
     load_reference(task)
     print(json.dumps({"capture": str(task), "groups": len(groups), "cases": len(results)}), flush=True)
     return task
@@ -174,8 +184,9 @@ def qualify(reference, binary, page_size=1024):
         raise ValueError(f"INFO candidate failed; evidence: {task}")
     responses = [json.loads(line) for line in (task / "candidate.jsonl").read_text().splitlines()]
     actual = checked_candidate(responses, groups)
-    report = compare(expected, actual, [{"id": row["id"], "ordered": False, "exact_numeric": False}
-                                       for row in requests])
+    report = compare(
+        expected, actual, [{"id": row["id"], "ordered": False, "exact_numeric": False} for row in requests]
+    )
     report.update(cases=len(requests), groups=len(groups), page_size=page_size,
                   binary_sha256=sha(binary), reference_sha256=sha(reference / "original.json"),
                   input_sha256=sha(task / "requests.jsonl"), output_sha256=sha(task / "candidate.jsonl"))

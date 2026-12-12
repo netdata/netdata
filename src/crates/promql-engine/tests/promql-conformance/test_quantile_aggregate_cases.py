@@ -7,22 +7,13 @@ from quantile_aggregate_cases import cases
 
 
 def labels(record):
-    return {
-        base64.b64decode(label["name"]): base64.b64decode(label["value"])
-        for label in record["labels"]
-    }
+    return {base64.b64decode(label["name"]): base64.b64decode(label["value"]) for label in record["labels"]}
 
 
 class QuantileAggregateCases(unittest.TestCase):
     def test_parameter_extrema_controls_keep_infinities_nan_and_empty_bodies(self):
         inputs = cases()
-        extra = [
-            row
-            for row in inputs
-            if row["request"]["id"].startswith(
-                "aggregate-quantile:parameter-infinity-nan-"
-            )
-        ]
+        extra = [row for row in inputs if row["request"]["id"].startswith("aggregate-quantile:parameter-infinity-nan-")]
         self.assertEqual(len(extra), 360)
         checked = set()
         for row in extra:
@@ -30,11 +21,7 @@ class QuantileAggregateCases(unittest.TestCase):
             if family in checked:
                 continue
             checked.add(family)
-            parameter = next(
-                record
-                for record in row["dataset"]["series"]
-                if labels(record)[b"__name__"] == b"p"
-            )
+            parameter = next(record for record in row["dataset"]["series"] if labels(record)[b"__name__"] == b"p")
             self.assertEqual(
                 {point["float"] for point in parameter["points"]},
                 {"7ff0000000000000", "fff0000000000000", "7ff8000000000063"},
@@ -50,18 +37,16 @@ class QuantileAggregateCases(unittest.TestCase):
             ("empty-group-label", False),
         ):
             row = next(
-                row
-                for row in inputs
-                if row["request"]["id"]
-                == f"aggregate-quantile:{family}:server-default:0:0"
+                row for row in inputs if row["request"]["id"] == f"aggregate-quantile:{family}:server-default:0:0"
             )
             left, right = [labels(record) for record in row["dataset"]["series"]]
             self.assertNotEqual(left, right)
-            grouping = lambda record: b"".join(
-                name + b"\xff" + value + b"\xff"
-                for name, value in sorted(record.items())
-                if name in (b"a", b"x")
-            )
+
+            def grouping(record):
+                return b"".join(
+                    name + b"\xff" + value + b"\xff" for name, value in sorted(record.items()) if name in (b"a", b"x")
+                )
+
             self.assertEqual(grouping(left) == grouping(right), collision)
             if not collision:
                 self.assertIn(b"a", left)
@@ -95,8 +80,7 @@ class QuantileAggregateCases(unittest.TestCase):
             row = next(
                 row
                 for row in inputs
-                if row["request"]["id"]
-                == f"aggregate-quantile:native-{kind}-only:server-default:0:3"
+                if row["request"]["id"] == f"aggregate-quantile:native-{kind}-only:server-default:0:3"
             )
             self.assertEqual(
                 [point["kind"] for point in row["dataset"]["series"][0]["points"]],
@@ -105,17 +89,11 @@ class QuantileAggregateCases(unittest.TestCase):
         row = next(
             row
             for row in inputs
-            if row["request"]["id"]
-            == "aggregate-quantile:mixed-heads-3-limitk:upstream-tests:0:3"
+            if row["request"]["id"] == "aggregate-quantile:mixed-heads-3-limitk:upstream-tests:0:3"
         )
-        self.assertNotEqual(
-            *[labels(record)[b"a"] for record in row["dataset"]["series"]]
-        )
+        self.assertNotEqual(*[labels(record)[b"a"] for record in row["dataset"]["series"]])
         self.assertEqual(
-            [
-                [point["kind"] for point in record["points"]]
-                for record in row["dataset"]["series"]
-            ],
+            [[point["kind"] for point in record["points"]] for record in row["dataset"]["series"]],
             [
                 ["float_histogram", "float", "float_histogram"],
                 ["float_histogram", "float_histogram", "float"],
@@ -125,23 +103,11 @@ class QuantileAggregateCases(unittest.TestCase):
     def test_parameter_and_body_faults_are_separate_and_not_shared_between_calls(self):
         inputs = cases()
         rows = [
-            row
-            for row in inputs
-            if row["request"]["id"].startswith(
-                "aggregate-quantile:selection-fault-scalar(p)-"
-            )
+            row for row in inputs if row["request"]["id"].startswith("aggregate-quantile:selection-fault-scalar(p)-")
         ]
         self.assertEqual({tuple(row["faults"]) for row in rows}, {("p",), ("m",)})
-        selected = next(
-            row
-            for row in rows
-            if row["request"]["id"].endswith(":0:0") and "p" in row["faults"]
-        )
-        other = next(
-            row
-            for row in rows
-            if row["request"]["id"].endswith(":0:3") and "p" in row["faults"]
-        )
+        selected = next(row for row in rows if row["request"]["id"].endswith(":0:0") and "p" in row["faults"])
+        other = next(row for row in rows if row["request"]["id"].endswith(":0:3") and "p" in row["faults"])
         selected["faults"]["p"]["set_error"] = "changed"
         self.assertEqual(other["faults"]["p"]["set_error"], "selection fault")
 

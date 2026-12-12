@@ -29,20 +29,40 @@ def empty_result(ident):
 class CursorCaptureTests(unittest.TestCase):
     def setUp(self):
         # These are decoder falsifiers, never numerical expectations for an engine.
-        self.inputs = [{"request": {"id": f"case-{index}", "query": "m", "profile": "server-default",
-                                   "mode": "instant", "time_ms": 1000},
-                        "dataset": {"schema_version": 1, "series": []},
-                        "faults": {"m": {"message": f"fault-{index}", "next_eof": bool(index)}}}
-                       for index in range(2)]
+        self.inputs = [
+            {
+                "request": {
+                    "id": f"case-{index}",
+                    "query": "m",
+                    "profile": "server-default",
+                    "mode": "instant",
+                    "time_ms": 1000,
+                },
+                "dataset": {"schema_version": 1, "series": []},
+                "faults": {"m": {"message": f"fault-{index}", "next_eof": bool(index)}},
+            }
+            for index in range(2)
+        ]
         self.source = {"promql/engine.go": "0" * 64}
         self.task = directory(tempfile.mkdtemp(prefix="cursor-capture-falsification-", dir=directory(HERE / ".tmp")))
         for name, raw in helper_files().items():
             path = self.task / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)
-        self.original = PROFILE | {"cases": [{"request": wire_request(row["request"]),
-            "result": empty_result(row["request"]["id"]), "events": [], "header": {},
-            "raw_ast": [], "prepared_ast": [], "executed_ast": []} for row in self.inputs]}
+        self.original = PROFILE | {
+            "cases": [
+                {
+                    "request": wire_request(row["request"]),
+                    "result": empty_result(row["request"]["id"]),
+                    "events": [],
+                    "header": {},
+                    "raw_ast": [],
+                    "prepared_ast": [],
+                    "executed_ast": [],
+                }
+                for row in self.inputs
+            ]
+        }
         for name, value in (("inputs.json", self.inputs), ("source.json", self.source),
                             ("original.json", self.original), ("build-command.json", [
                                 "go", "build", "-p", "4", "-o", "../cursor-oracle", "."])):
@@ -195,10 +215,14 @@ class CursorPacketTests(unittest.TestCase):
         groups, rows = candidate_packets(inputs, 17)
         self.assertEqual(groups, [{"id": "next", "requests": [inputs[0]["request"]]},
                                   {"id": "seek", "requests": [inputs[1]["request"]]}])
-        self.assertEqual(rows[0], {"op": "dataset", "dataset_id": "next", "page_size": 17,
-                                 "dataset": dataset, "faults": inputs[0]["faults"]})
-        self.assertEqual(rows[2], {"op": "dataset", "dataset_id": "seek", "page_size": 17,
-                                 "dataset": dataset, "faults": inputs[1]["faults"]})
+        self.assertEqual(
+            rows[0],
+            {"op": "dataset", "dataset_id": "next", "page_size": 17, "dataset": dataset, "faults": inputs[0]["faults"]},
+        )
+        self.assertEqual(
+            rows[2],
+            {"op": "dataset", "dataset_id": "seek", "page_size": 17, "dataset": dataset, "faults": inputs[1]["faults"]},
+        )
         self.assertEqual(rows[1], {"id": "next", "expression": "6d", "dataset_id": "next"})
         self.assertEqual(rows[3], {"id": "seek", "expression": "6d", "dataset_id": "seek"})
         self.assertEqual(inputs, before)

@@ -25,10 +25,19 @@ class TrimReferenceTests(unittest.TestCase):
             if row["mode"] == "float-trim-equality":
                 request = row["request"]
                 receiver = copy.deepcopy(request["peer"])
-                row["actual"] = {"trim": {"receiver_after": receiver, "input_after": copy.deepcopy(receiver),
-                                  "returned_receiver": True, "panic": ""},
-                                 "forward": True, "reverse": True, "borrowed_forward": True,
-                                 "borrowed_reverse": True, "peer_after": copy.deepcopy(request["peer"])}
+                row["actual"] = {
+                    "trim": {
+                        "receiver_after": receiver,
+                        "input_after": copy.deepcopy(receiver),
+                        "returned_receiver": True,
+                        "panic": "",
+                    },
+                    "forward": True,
+                    "reverse": True,
+                    "borrowed_forward": True,
+                    "borrowed_reverse": True,
+                    "peer_after": copy.deepcopy(request["peer"]),
+                }
             elif row["mode"] == "bucket-fraction":
                 row["actual"] = declared["value"] if declared else encoded(0)
             else:

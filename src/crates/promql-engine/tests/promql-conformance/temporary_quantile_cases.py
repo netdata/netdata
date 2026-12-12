@@ -143,14 +143,31 @@ def derived_kind_cases():
         "sparse": [series(labels, dense[::2])],
         "stale": [series(labels, [(time, STALE, kind) for time, _, kind in dense])],
         "empty-selector": [series({"__name__": "n", "job": "one"}, dense)],
-        "nonfinite": [series(labels, [(time, value, kind) for (time, _, kind), value in zip(
-            dense, [bits(float("inf")), bits(float("-inf")), "7ff8000000012345", bits(-0.0)] * 4)])],
+        "nonfinite": [
+            series(
+                labels,
+                [
+                    (time, value, kind)
+                    for (time, _, kind), value in zip(
+                        dense, [bits(float("inf")), bits(float("-inf")), "7ff8000000012345", bits(-0.0)] * 4
+                    )
+                ],
+            )
+        ],
         "integer-native": [series(labels, [(time, value, "histogram") for time, value, _ in dense])],
         "float-native": [series(labels, [(time, value, "float_histogram") for time, value, _ in dense])],
-        "mixed": [series(labels, [(time, value, "float" if index % 2 else "float_histogram")
-                                 for index, (time, value, _) in enumerate(dense)])],
-        "native-then-float": [series(labels, [(time, value, "histogram" if time < 8000 else "float")
-                                             for time, value, _ in dense])],
+        "mixed": [
+            series(
+                labels,
+                [
+                    (time, value, "float" if index % 2 else "float_histogram")
+                    for index, (time, value, _) in enumerate(dense)
+                ],
+            )
+        ],
+        "native-then-float": [
+            series(labels, [(time, value, "histogram" if time < 8000 else "float") for time, value, _ in dense])
+        ],
         "aliases": [series(labels, dense), series(labels | {"empty": ""}, dense)],
         "plural-late": [series(labels, dense), series(labels | {"job": "two"}, dense[8:])],
         "negative-clock": [series(labels, [(time - 20000, value, kind) for time, value, kind in dense])],
@@ -209,16 +226,26 @@ def plain_lookup_cases():
              for index in range(1, 17)]
     populations = {
         "dense-starts": [series(labels, dense)],
-        "sparse-starts": [series(labels, [(time, float(index + 1), "float")
-                                          for index, time in enumerate((900, 2000, 5000, 8000, 16000))])],
-        "stale-starts": [series(labels, [(time, STALE if time == 8000 else value, kind)
-                                         for time, value, kind in dense])],
+        "sparse-starts": [
+            series(
+                labels, [(time, float(index + 1), "float") for index, time in enumerate((900, 2000, 5000, 8000, 16000))]
+            )
+        ],
+        "stale-starts": [
+            series(labels, [(time, STALE if time == 8000 else value, kind) for time, value, kind in dense])
+        ],
         "integer-native": [series(labels, [(time, value, "histogram") for time, value, _ in dense])],
         "float-native": [series(labels, [(time, value, "float_histogram") for time, value, _ in dense])],
-        "mixed": [series(labels, [(time, value, "float" if index % 2 else "float_histogram")
-                                 for index, (time, value, _) in enumerate(dense)])],
-        "native-future": [series(labels, [(900, 8.0, "float_histogram"),
-                                          (5000, 4.0, "float_histogram")])],
+        "mixed": [
+            series(
+                labels,
+                [
+                    (time, value, "float" if index % 2 else "float_histogram")
+                    for index, (time, value, _) in enumerate(dense)
+                ],
+            )
+        ],
+        "native-future": [series(labels, [(900, 8.0, "float_histogram"), (5000, 4.0, "float_histogram")])],
     }
     for records in populations.values():
         for record in records:
@@ -318,8 +345,10 @@ def derived_completion_cases():
     dense = points()
     ordinary = [series(labels, dense)]
     timed_contexts = (("instant", 16000, 16000, 1000), ("range", 16000, 18000, 1000))
-    for name, expression in (("sum", "sum_over_time((m*1)[16s:1s])"),
-                              ("quantile", "quantile_over_time(0.5,(m*1)[16s:1s])")):
+    for name, expression in (
+        ("sum", "sum_over_time((m*1)[16s:1s])"),
+        ("quantile", "quantile_over_time(0.5,(m*1)[16s:1s])"),
+    ):
         add("timed:scheduled:" + name, ordinary, expression, contexts=timed_contexts,
             timing=True, family="scheduled:" + name)
     native = [series(labels, [(time, value, "float_histogram") for time, value, _ in dense])]
@@ -366,22 +395,41 @@ def derived_completion_cases():
 
     populations = {
         "sparse": [series(labels, dense[::2])],
-        "stale": [series(labels, [(time, STALE if time == 8000 else value, kind)
-                                  for time, value, kind in dense])],
-        "nonfinite": [series(labels, [(time, value, kind) for (time, _, kind), value in zip(
-            dense, [bits(float("inf")), bits(float("-inf")), "7ff8000000012345", bits(-0.0)] * 4)])],
-        "integer-native": [series(labels, [(time, value, "histogram")
-                                            for time, value, _ in dense])],
+        "stale": [series(labels, [(time, STALE if time == 8000 else value, kind) for time, value, kind in dense])],
+        "nonfinite": [
+            series(
+                labels,
+                [
+                    (time, value, kind)
+                    for (time, _, kind), value in zip(
+                        dense, [bits(float("inf")), bits(float("-inf")), "7ff8000000012345", bits(-0.0)] * 4
+                    )
+                ],
+            )
+        ],
+        "integer-native": [series(labels, [(time, value, "histogram") for time, value, _ in dense])],
         "float-native": native,
-        "mixed": [series(labels, [(time, value, "float_histogram" if index in (7, 8) else "float")
-                                   for index, (time, value, _) in enumerate(dense)])],
+        "mixed": [
+            series(
+                labels,
+                [
+                    (time, value, "float_histogram" if index in (7, 8) else "float")
+                    for index, (time, value, _) in enumerate(dense)
+                ],
+            )
+        ],
         "plural-aliases": aliases,
-        "alternating-aliases": [series(labels | {"__name__": name}, [
-            (time, value if index % 2 == side else STALE, kind)
-            for index, (time, value, kind) in enumerate(dense)])
-            for side, name in enumerate(("m", "n"))],
-        "negative-clock": [series(labels, [(time - 20000, value, kind)
-                                            for time, value, kind in dense])],
+        "alternating-aliases": [
+            series(
+                labels | {"__name__": name},
+                [
+                    (time, value if index % 2 == side else STALE, kind)
+                    for index, (time, value, kind) in enumerate(dense)
+                ],
+            )
+            for side, name in enumerate(("m", "n"))
+        ],
+        "negative-clock": [series(labels, [(time - 20000, value, kind) for time, value, kind in dense])],
     }
     fallback_expressions = (
         "sum_over_time((m or m)[16s:1s])",

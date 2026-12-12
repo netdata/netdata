@@ -10,9 +10,20 @@ from build import directory
 from build_frontend import build
 from histogram_reference import compare_declared, compare_value, fields, load
 
-BORROWED = {"float-copy", "float-copy-to", "integer-copy", "integer-copy-to", "integer-to-float", "float-copy-to-schema",
-            "float-iterator-set", "float-zero-bucket", "float-detect-reset", "float-zero-threshold",
-            "float-equality-pair", "float-overflow"}
+BORROWED = {
+    "float-copy",
+    "float-copy-to",
+    "integer-copy",
+    "integer-copy-to",
+    "integer-to-float",
+    "float-copy-to-schema",
+    "float-iterator-set",
+    "float-zero-bucket",
+    "float-detect-reset",
+    "float-zero-threshold",
+    "float-equality-pair",
+    "float-overflow",
+}
 
 
 def requests(data):
@@ -44,9 +55,11 @@ def compare_results(expected, output, exact_bits_ids=()):
 
 
 def compare_kernels(inputs, expected, output):
-    exact_bits_ids = {row["id"] for row in inputs
-                     if row["mode"] in {"exponential-bound", "exponential-bound-table",
-                                        "float-equality-pair", "float-overflow"}}
+    exact_bits_ids = {
+        row["id"]
+        for row in inputs
+        if row["mode"] in {"exponential-bound", "exponential-bound-table", "float-equality-pair", "float-overflow"}
+    }
     return compare_results(expected, output, exact_bits_ids)
 
 

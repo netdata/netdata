@@ -20,14 +20,21 @@ class SortReferenceTests(unittest.TestCase):
         for change in ("missing", "duplicate", "bits", "ordinal", "id", "extra"):
             altered = copy.deepcopy(self.reference)
             items = altered[0]["actual"]["items"]
-            if change == "missing": items.pop()
-            elif change == "duplicate": items[1] = copy.deepcopy(items[0])
-            elif change == "bits": items[2]["bound"] = "7ff8000000000044"
-            elif change == "ordinal": items[2]["ordinal"] = -1
-            elif change == "id": altered[0]["id"] = "unknown"
-            else: altered.append(copy.deepcopy(altered[0]))
+            if change == "missing":
+                items.pop()
+            elif change == "duplicate":
+                items[1] = copy.deepcopy(items[0])
+            elif change == "bits":
+                items[2]["bound"] = "7ff8000000000044"
+            elif change == "ordinal":
+                items[2]["ordinal"] = -1
+            elif change == "id":
+                altered[0]["id"] = "unknown"
+            else:
+                altered.append(copy.deepcopy(altered[0]))
             raw = b"\n".join(json.dumps(case).encode() for case in altered)
-            with self.assertRaises(ValueError): outcomes(raw, self.requests)
+            with self.assertRaises(ValueError):
+                outcomes(raw, self.requests)
 
     def test_valid_changed_permutation_is_an_exact_failure(self):
         altered = copy.deepcopy(self.reference)
@@ -41,7 +48,8 @@ class SortReferenceTests(unittest.TestCase):
             altered[0]["actual"][key] = value
             self.assertEqual(compare_outcomes(self.reference, altered), [{"id": "group", "path": "actual." + key}])
         altered[0]["id"] = "unknown"
-        with self.assertRaises(ValueError): compare_outcomes(self.reference, altered)
+        with self.assertRaises(ValueError):
+            compare_outcomes(self.reference, altered)
 
 
 if __name__ == "__main__":

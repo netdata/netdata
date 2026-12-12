@@ -30,11 +30,17 @@ def configuration(root, codec):
     text = "[directories]\n" + "".join(f"    {key} = {safe_parent(root / value)}\n" for key, value in names)
     text += "[global]\n    hostname = promql-fixture-main\n    libuv worker threads = 16\n"
     text += f"[db]\n    db = dbengine\n    update every = 1\n    storage tiers = 1\n    dbengine page type = {codec}\n"
-    text += "    dbengine page cache size = 16MiB\n    dbengine extent cache size = 16MiB\n    dbengine tier 0 retention time = 0\n"
+    text += (
+        "    dbengine page cache size = 16MiB\n    dbengine extent cache size = 16MiB\n"
+        "    dbengine tier 0 retention time = 0\n"
+    )
     text += "[web]\n    mode = static-threaded\n    bind to = 127.0.0.1:0\n    web server threads = 2\n"
     for feature in ["connections", "dashboard", "badges", "netdata.conf", "management"]:
         text += f"    allow {feature} from = localhost 127.0.0.1\n    allow {feature} by dns = no\n"
-    text += "[logs]\n    daemon = stderr\n    collector = stderr\n    access = stderr\n    health = stderr\n    debug = stderr\n"
+    text += (
+        "[logs]\n    daemon = stderr\n    collector = stderr\n    access = stderr\n    health = stderr\n"
+        "    debug = stderr\n"
+    )
     text += "[health]\n    enabled = no\n[ml]\n    enabled = no\n[registry]\n    enabled = no\n"
     text += "[stream]\n    enabled = no\n[plugins]\n    enable running new plugins = no\n"
     for plugin in ["proc", "diskspace", "cgroups", "tc", "idlejitter", "statsd", "apps", "go.d", "charts.d",
@@ -134,7 +140,11 @@ def qualify(binary, codec, run, observe=None):
             port, base = ready["port"], ready["base"]
             info, body = request(port, "/api/v1/info")
             identity = json.loads(body)
-            if info["status"] != 200 or identity.get("uid") != ready["host"] or "promql-fixture-main" not in identity.get("mirrored_hosts", []):
+            if (
+                info["status"] != 200
+                or identity.get("uid") != ready["host"]
+                or "promql-fixture-main" not in identity.get("mirrored_hosts", [])
+            ):
                 raise RuntimeError("HTTP instance identity differs from the owned fixture")
             identified = True
             item["ready"] = ready
@@ -143,12 +153,27 @@ def qualify(binary, codec, run, observe=None):
             item["runtime"] = {"directory": str(runtime.relative_to(root)), "pipe": str(pipe.relative_to(root)),
                                "private_pipe_created": True}
 
-            def check(name, endpoint, parameters, expected=None, method="GET", payload=None, prefix="", status=200, compressed=False, inspect=None):
+            def check(
+                name,
+                endpoint,
+                parameters,
+                expected=None,
+                method="GET",
+                payload=None,
+                prefix="",
+                status=200,
+                compressed=False,
+                inspect=None,
+            ):
                 observed, body = request(port, target(endpoint, parameters, prefix), method, payload, compressed)
                 value = json.loads(body)
                 record = {"name": name, **observed, "passed": False}
                 item["checks"].append(record)
-                if observed["status"] != status or (expected is not None and value != expected) or (inspect is not None and not inspect(value)):
+                if (
+                    observed["status"] != status
+                    or (expected is not None and value != expected)
+                    or (inspect is not None and not inspect(value))
+                ):
                     capture = root / f"failed-response-{len(item['checks'])}.json.gz"
                     capture.write_bytes(gzip.compress(body, mtime=0))
                     record["failed_response"] = {"file": capture.name, "sha256": sha256(capture)}
@@ -187,9 +212,13 @@ def qualify(binary, codec, run, observe=None):
                     for compressed in (False, True):
                         check(f"metadata-large-{scope_name}-{metric}-{compressed}", "metadata", {"metric": metric},
                               {"status": "success", "data": {metric: wanted}}, prefix=scope, compressed=compressed)
-                    check(f"metadata-per-limit-{scope_name}-{metric}", "metadata",
-                          {"metric": metric, "limit_per_metric": 2}, {"status": "success", "data": {metric: wanted[:2]}},
-                          prefix=scope)
+                    check(
+                        f"metadata-per-limit-{scope_name}-{metric}",
+                        "metadata",
+                        {"metric": metric, "limit_per_metric": 2},
+                        {"status": "success", "data": {metric: wanted[:2]}},
+                        prefix=scope,
+                    )
             for compressed in (False, True):
                 check(f"metadata-zero-{compressed}", "metadata", {"limit": 0},
                       {"status": "success", "data": {}}, compressed=compressed)
@@ -200,27 +229,46 @@ def qualify(binary, codec, run, observe=None):
             gauge, counter = expressions["gauge"], expressions["counter"]
             for name, scope, value in [("fleet-gauge", "", 12), ("local-gauge", local, 5), ("child-gauge", child, 7)]:
                 check(name, "query", {"query": f"scalar({gauge})", "time": base + 4}, scalar(value), prefix=scope)
+
             def resource_stats(value, failed=False):
                 stats = value.get("stats", {}) if failed else value.get("data", {}).get("stats", {})
                 resources = stats.get("netdata", {})
                 memory = resources.get("memoryBytes", {})
                 selection = resources.get("selection", {})
-                return (resources.get("snapshot") == ("execution-report" if failed else "evaluation-before-output-commit") and
-                        selection.get("contextsVisited", -1) >= selection.get("contextsAdmitted", -2) >=
-                        selection.get("candidateContexts", -3) >= 0 and
-                        selection.get("instancesVisited", -1) >= selection.get("candidateInstances", -2) >= 0 and
-                        selection.get("metricsVisited", -1) >= selection.get("candidateMetrics", -2) >= 0 and
-                        len(memory) == 8 and all(set(v) == {"current", "peak", "acquired", "released", "overflowed"}
-                                                and v["peak"] >= v["current"] for v in memory.values()) and
-                        len(resources.get("storage", {}).get("tiers", [])) > 0)
+                return (
+                    resources.get("snapshot") == ("execution-report" if failed else "evaluation-before-output-commit")
+                    and selection.get("contextsVisited", -1)
+                    >= selection.get("contextsAdmitted", -2)
+                    >= selection.get("candidateContexts", -3)
+                    >= 0
+                    and selection.get("instancesVisited", -1) >= selection.get("candidateInstances", -2) >= 0
+                    and selection.get("metricsVisited", -1) >= selection.get("candidateMetrics", -2) >= 0
+                    and len(memory) == 8
+                    and all(
+                        set(v) == {"current", "peak", "acquired", "released", "overflowed"}
+                        and v["peak"] >= v["current"]
+                        for v in memory.values()
+                    )
+                    and len(resources.get("storage", {}).get("tiers", [])) > 0
+                )
 
             for mode in ["true", "all", "false"]:
                 for compressed in [False, True]:
-                    check(f"statistics-{mode}-{compressed}", "query",
-                          {"query": f"scalar({gauge})", "time": base + 4, "stats": mode}, compressed=compressed,
-                          inspect=lambda value, mode=mode: (value["data"]["result"] == [base + 4, "12"] and
-                              (resource_stats(value) if mode == "all" else
-                               set(value["data"]["stats"]) == {"timings", "samples"})))
+                    check(
+                        f"statistics-{mode}-{compressed}",
+                        "query",
+                        {"query": f"scalar({gauge})", "time": base + 4, "stats": mode},
+                        compressed=compressed,
+                        inspect=lambda value, mode=mode: (
+                            value["data"]["result"] == [base + 4, "12"]
+                            and (
+                                resource_stats(value)
+                                if mode == "all"
+                                else set(value["data"]["stats"]) == {"timings", "samples"}
+                            )
+                        ),
+                    )
+
             def selection_result(value, hit):
                 selection = value["data"]["stats"]["netdata"]["selection"]
                 return (resource_stats(value) and bool(value["data"]["result"]) == hit and
@@ -252,7 +300,7 @@ def qualify(binary, codec, run, observe=None):
                     reply = check(f"range-equivalent-{name}-{shift}", "query_range",
                                   {"query": expression.format(leaf), "start": base + 3 + shift,
                                    "end": base + 7 + shift, "step": 1, "stats": "all"},
-                                  inspect=lambda doc, path=1-shift: len(doc["data"]["result"]) == 2)
+                                  inspect=lambda doc, path=1 - shift: len(doc["data"]["result"]) == 2)
                     rows = [(row["metric"], [(t - shift, value) for t, value in row["values"]])
                             for row in reply["data"]["result"]]
                     packets.append((rows, reply.get("infos"), reply.get("warnings"),
@@ -275,11 +323,24 @@ def qualify(binary, codec, run, observe=None):
             check("statistics-parse-error", "query", {"query": "(", "stats": "all"}, status=400,
                   inspect=lambda value: "stats" not in value)
             average = expressions["average"]
-            for name, scope, value in [("fleet-average", "", 12), ("local-average", local, 5), ("child-average", child, 7)]:
+            for name, scope, value in [
+                ("fleet-average", "", 12),
+                ("local-average", local, 5),
+                ("child-average", child, 7),
+            ]:
                 check(name, "query", {"query": f"scalar({average})", "time": base + 4}, scalar(value), prefix=scope)
-            check("fleet-average-range", "query_range", {"query": average, "start": base + 3, "end": base + 5, "step": 1},
-                  {"status": "success", "data": {"resultType": "matrix", "result": [
-                      {"metric": {}, "values": [[base + index, "12"] for index in range(3, 6)]}]}})
+            check(
+                "fleet-average-range",
+                "query_range",
+                {"query": average, "start": base + 3, "end": base + 5, "step": 1},
+                {
+                    "status": "success",
+                    "data": {
+                        "resultType": "matrix",
+                        "result": [{"metric": {}, "values": [[base + index, "12"] for index in range(3, 6)]}],
+                    },
+                },
+            )
             counted = 'count by(netdata_host_id)(count_over_time(fixture_http{netdata_dimension_id="gauge"}[3s]))'
             current = ('count by(netdata_host_id)(fixture_http{netdata_dimension_id="gauge",'
                        f'netdata_host_id="{ready["child"]}"' + '})')
@@ -300,18 +361,55 @@ def qualify(binary, codec, run, observe=None):
                       {"query": f"(({counted})) {operation} on(netdata_host_id) (({current}))",
                        "start": base + 3, "end": base + 5, "step": 1}, inspect=counted_result)
             quantile = expressions["quantile"]
-            for name, scope, value in [("fleet-histogram-quantile", "", 1), ("local-histogram-quantile", local, 0.5), ("child-histogram-quantile", child, 0.5)]:
+            for name, scope, value in [
+                ("fleet-histogram-quantile", "", 1),
+                ("local-histogram-quantile", local, 0.5),
+                ("child-histogram-quantile", child, 0.5),
+            ]:
                 check(name, "query", {"query": f"scalar({quantile})", "time": base + 4}, scalar(value), prefix=scope)
-            check("fleet-histogram-quantile-range", "query_range", {"query": quantile, "start": base + 3, "end": base + 5, "step": 1},
-                  {"status": "success", "data": {"resultType": "matrix", "result": [
-                      {"metric": {}, "values": [[base + index, "1"] for index in range(3, 6)]}]}})
+            check(
+                "fleet-histogram-quantile-range",
+                "query_range",
+                {"query": quantile, "start": base + 3, "end": base + 5, "step": 1},
+                {
+                    "status": "success",
+                    "data": {
+                        "resultType": "matrix",
+                        "result": [{"metric": {}, "values": [[base + index, "1"] for index in range(3, 6)]}],
+                    },
+                },
+            )
             grouped_quantile = expressions["grouped_quantile"]
-            for name, scope, value in [("fleet-grouped-histogram", "", 3), ("local-grouped-histogram", local, 1.5), ("child-grouped-histogram", child, 1.5)]:
-                check(name, "query", {"query": f"scalar({grouped_quantile})", "time": base + 4}, scalar(value), prefix=scope)
-            check("fleet-grouped-histogram-range", "query_range", {"query": grouped_quantile, "start": base + 3, "end": base + 5, "step": 1},
-                  {"status": "success", "data": {"resultType": "matrix", "result": [
-                      {"metric": {}, "values": [[base + index, "3"] for index in range(3, 6)]}]}})
-            check("context-name", "query", {"query": 'scalar(sum({__name__="fixture.http",netdata_dimension_id="gauge"}))', "time": base + 4}, scalar(12))
+            for name, scope, value in [
+                ("fleet-grouped-histogram", "", 3),
+                ("local-grouped-histogram", local, 1.5),
+                ("child-grouped-histogram", child, 1.5),
+            ]:
+                check(
+                    name,
+                    "query",
+                    {"query": f"scalar({grouped_quantile})", "time": base + 4},
+                    scalar(value),
+                    prefix=scope,
+                )
+            check(
+                "fleet-grouped-histogram-range",
+                "query_range",
+                {"query": grouped_quantile, "start": base + 3, "end": base + 5, "step": 1},
+                {
+                    "status": "success",
+                    "data": {
+                        "resultType": "matrix",
+                        "result": [{"metric": {}, "values": [[base + index, "3"] for index in range(3, 6)]}],
+                    },
+                },
+            )
+            check(
+                "context-name",
+                "query",
+                {"query": 'scalar(sum({__name__="fixture.http",netdata_dimension_id="gauge"}))', "time": base + 4},
+                scalar(12),
+            )
             check("collected-counter", "query", {"query": counter, "time": base + 4}, scalar(8), prefix=local)
             check("counter-reset", "query", {"query": counter, "time": base + 6}, scalar(0, base + 6), prefix=local)
             check("counter-rate", "query", {"query": expressions["rate"], "time": base + 4}, prefix=local,
@@ -319,24 +417,61 @@ def qualify(binary, codec, run, observe=None):
                   len(v.get("infos", [])) == 1 and "metric might not be a counter" in v["infos"][0] and
                   "fixture_http" in v["infos"][0] and v["infos"][0].endswith("(1:13)"))
             check("form-post", "query", {"query": "2", "time": base + 4}, scalar(1), method="POST", payload="query=1")
-            check("label-values", "label/netdata_units/values", {"match[]": "fixture_http"}, {"status": "success", "data": ["KiB"]})
+            check(
+                "label-values",
+                "label/netdata_units/values",
+                {"match[]": "fixture_http"},
+                {"status": "success", "data": ["KiB"]},
+            )
             for name, scope in [("fleet-names", ""), ("local-names", local), ("child-names", child)]:
                 check(name, "label/__name__/values", {"match[]": '{__name__=~"fixture[._]http"}'},
                       {"status": "success", "data": ["fixture.http", "fixture_http"]}, prefix=scope)
-            check("unfiltered-names", "label/__name__/values", {"start": base, "end": base + 10},
-                  {"status": "success", "data": ["fixture.descriptions", "fixture.http", "fixture_descriptions", "fixture_http"]})
+            check(
+                "unfiltered-names",
+                "label/__name__/values",
+                {"start": base, "end": base + 10},
+                {
+                    "status": "success",
+                    "data": ["fixture.descriptions", "fixture.http", "fixture_descriptions", "fixture_http"],
+                },
+            )
             check("filtered-names", "label/__name__/values", {"match[]": 'fixture_http{netdata_dimension_id="gauge"}'},
                   {"status": "success", "data": ["fixture_http"]})
-            check("dimension-values", "label/netdata_dimension_id/values", {"match[]": "fixture_http"}, {"status": "success", "data": ["counter", "gauge"]})
-            check("labels", "labels", {"match[]": "fixture_http"}, inspect=lambda v: v["status"] == "success" and {"__name__", "netdata_host_id", "netdata_units", "fixture_role"} <= set(v["data"]))
+            check(
+                "dimension-values",
+                "label/netdata_dimension_id/values",
+                {"match[]": "fixture_http"},
+                {"status": "success", "data": ["counter", "gauge"]},
+            )
+            check(
+                "labels",
+                "labels",
+                {"match[]": "fixture_http"},
+                inspect=lambda v: (
+                    v["status"] == "success"
+                    and {"__name__", "netdata_host_id", "netdata_units", "fixture_role"} <= set(v["data"])
+                ),
+            )
             for name, scope, count in [("fleet-series", "", 4), ("local-series", local, 2)]:
                 check(name, "series", {"match[]": "fixture_http", "start": base, "end": base + 10}, prefix=scope,
                       inspect=lambda v, count=count: v["status"] == "success" and len(v["data"]) == count)
             for compressed in [False, True]:
-                check("range-gzip" if compressed else "range-plain", "query_range", {"query": "vector(1)", "start": base, "end": base + 99999, "step": 1}, compressed=compressed,
-                      inspect=lambda v: v["status"] == "success" and v["data"]["resultType"] == "matrix" and len(v["data"]["result"]) == 1 and
-                      v["data"]["result"][0]["metric"] == {} and len(v["data"]["result"][0]["values"]) == 100000 and
-                      all(point == [base + index, "1"] for index, point in enumerate(v["data"]["result"][0]["values"])))
+                check(
+                    "range-gzip" if compressed else "range-plain",
+                    "query_range",
+                    {"query": "vector(1)", "start": base, "end": base + 99999, "step": 1},
+                    compressed=compressed,
+                    inspect=lambda v: (
+                        v["status"] == "success"
+                        and v["data"]["resultType"] == "matrix"
+                        and len(v["data"]["result"]) == 1
+                        and v["data"]["result"][0]["metric"] == {}
+                        and len(v["data"]["result"][0]["values"]) == 100000
+                        and all(
+                            point == [base + index, "1"] for index, point in enumerate(v["data"]["result"][0]["values"])
+                        )
+                    ),
+                )
             check("expired-timeout", "query", {"query": "1", "time": base, "timeout": "0"}, status=503,
                   inspect=lambda v: v["status"] == "error" and v["errorType"] == "timeout")
             check("parse-error", "query", {"query": "sum(", "time": base}, status=400,
@@ -369,9 +504,15 @@ def qualify(binary, codec, run, observe=None):
                     raise RuntimeError(f"owned Agent exited with status {item['exit']}")
             finally:
                 stdout.flush()
-                rows = [json.loads(line) for line in (root / "agent.stdout").read_text().splitlines() if line.startswith("{")]
+                rows = [
+                    json.loads(line)
+                    for line in (root / "agent.stdout").read_text().splitlines()
+                    if line.startswith("{")
+                ]
                 item["host_readiness"] = rows
-                if {row.get("host_readiness_case") for row in rows} != HOST_CASES or any(row.get("errors") for row in rows):
+                if {row.get("host_readiness_case") for row in rows} != HOST_CASES or any(
+                    row.get("errors") for row in rows
+                ):
                     item["passed"] = False
                 (root / "result.json").write_text(json.dumps(item, indent=2) + "\n")
     if not item["passed"]:

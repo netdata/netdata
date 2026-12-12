@@ -107,7 +107,9 @@ def binary_result_cases():
         for original in inputs:
             supplied = original["request"]
             profiles = (supplied["profile"],) if family != "set" else ("server-default", "upstream-tests")
-            delayed_options = (supplied["delayed_name_removal"],) if "delayed_name_removal" in supplied else (False, True)
+            delayed_options = (
+                (supplied["delayed_name_removal"],) if "delayed_name_removal" in supplied else (False, True)
+            )
             for profile in profiles:
                 for delayed in delayed_options:
                     case = deepcopy(original)
@@ -155,8 +157,12 @@ def binary_result_cases():
                     for index, expression in enumerate(expressions):
                         case = _case(f"binary-labels:owners:{state}:{profile}:d{int(delayed)}:i{int(instant)}:{index}",
                                      expression, records)
-                        case["request"].update(profile=profile, delayed_name_removal=delayed,
-                            mode="instant" if instant else "range", time_ms=2000)
+                        case["request"].update(
+                            profile=profile,
+                            delayed_name_removal=delayed,
+                            mode="instant" if instant else "range",
+                            time_ms=2000,
+                        )
                         output.append(case)
     assert len({case["request"]["id"] for case in output}) == len(output)
     return output

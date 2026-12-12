@@ -77,7 +77,7 @@ def histogram_buckets(histogram, side):
     buckets = histogram[side + "_buckets"] or []
     for span in histogram[side + "_spans"] or []:
         index += span["Offset"]
-        for value in buckets[cursor : cursor + span["Length"]]:
+        for value in buckets[cursor:cursor + span["Length"]]:
             if index in out:
                 raise ValueError("overlapping histogram buckets")
             out[index] = value
@@ -88,10 +88,7 @@ def histogram_buckets(histogram, side):
 
 def checked_results(document):
     record(document, "result document")
-    if (
-        type(document.get("schema_version")) is not int
-        or document["schema_version"] != 1
-    ):
+    if type(document.get("schema_version")) is not int or document["schema_version"] != 1:
         raise ValueError("unsupported result schema")
     if not isinstance(document.get("results"), list):
         raise ValueError("results must be a list")  # noqa: TRY004 - Unified wire-validation error contract.
@@ -128,25 +125,17 @@ def checked_results(document):
         elif result.get("error") is not None:
             raise ValueError("successful result contains error")
         elif result["kind"] in {"scalar", "string"}:
-            if (
-                len(result["rows"]) != 1
-                or keys[0]
-                or len(result["rows"][0]["points"]) != 1
-            ):
+            if len(result["rows"]) != 1 or keys[0] or len(result["rows"][0]["points"]) != 1:
                 raise ValueError("malformed scalar/string result")
         for row in result["rows"]:
             array(row["points"], "points")
-            if not row["points"] or (
-                result["kind"] == "vector" and len(row["points"]) != 1
-            ):
+            if not row["points"] or (result["kind"] == "vector" and len(row["points"]) != 1):
                 raise ValueError("empty row or invalid vector point count")
             previous = None
             for point in row["points"]:
                 record(point, "point")
                 timestamp = point["time_ms"]
-                if type(timestamp) is not int or not -(1 << 63) <= timestamp < (
-                    1 << 63
-                ):
+                if type(timestamp) is not int or not -(1 << 63) <= timestamp < (1 << 63):
                     raise ValueError("invalid sample timestamp")
                 if previous is not None and timestamp < previous:
                     raise ValueError("timestamps are not increasing")
@@ -171,19 +160,12 @@ def checked_results(document):
                     byte_value(point.get("string", ""))
                 elif kind == "float_histogram":
                     histogram = record(point["float_histogram"], "float histogram")
-                    if type(histogram["schema"]) is not int or not -(
-                        1 << 31
-                    ) <= histogram["schema"] < (1 << 31):
+                    if type(histogram["schema"]) is not int or not -(1 << 31) <= histogram["schema"] < (1 << 31):
                         raise ValueError("invalid histogram schema")
-                    if (
-                        type(histogram["reset_hint"]) is not int
-                        or not 0 <= histogram["reset_hint"] <= 3
-                    ):
+                    if type(histogram["reset_hint"]) is not int or not 0 <= histogram["reset_hint"] <= 3:
                         raise ValueError("invalid histogram reset hint")
                     for side in ["positive", "negative"]:
-                        spans = array(
-                            histogram[side + "_spans"], side + " spans", nullable=True
-                        )
+                        spans = array(histogram[side + "_spans"], side + " spans", nullable=True)
                         buckets = array(
                             histogram[side + "_buckets"],
                             side + " buckets",
@@ -248,9 +230,7 @@ def difference(expected, actual, ordered=False, exact_numeric=False):
         left_bits, a = bits(left)
         right_bits, b = bits(right)
         if left_bits != right_bits:
-            bit_differences.append(
-                {"path": path, "reference": left, "candidate": right}
-            )
+            bit_differences.append({"path": path, "reference": left, "candidate": right})
         unequal_exact = a != b and not (math.isnan(a) and math.isnan(b))
         if (exact_numeric and unequal_exact) or not same_number(left, right):
             failures.append(path)
@@ -258,9 +238,7 @@ def difference(expected, actual, ordered=False, exact_numeric=False):
     def boundary(path, left, right):
         # Native bucket boundaries use exact equality in upstream tests.
         if bits(left)[0] != bits(right)[0]:
-            bit_differences.append(
-                {"path": path, "reference": left, "candidate": right}
-            )
+            bit_differences.append({"path": path, "reference": left, "candidate": right})
         if bits(left)[1] != bits(right)[1]:
             failures.append(path)
 
@@ -288,7 +266,10 @@ def difference(expected, actual, ordered=False, exact_numeric=False):
         if ar is None:
             continue
         exact(f"row[{row_index}].point count", len(er["points"]), len(ar["points"]))
-        identity = lambda point: (point["time_ms"], point["kind"])
+
+        def identity(point):
+            return (point["time_ms"], point["kind"])
+
         # Go sorts by timestamp alone; equal-time float/histogram tie order is unspecified.
         exact(
             f"row[{row_index}].typed timestamps",
@@ -335,12 +316,11 @@ def difference(expected, actual, ordered=False, exact_numeric=False):
                     boundary(f"{path}.histogram.custom_values[{j}]", eb, ab)
                 for side in ["positive", "negative"]:
                     e, a = histogram_buckets(eh, side), histogram_buckets(ah, side)
-                    active = lambda buckets: [
-                        i for i, value in buckets.items() if bits(value)[1] != 0
-                    ]
-                    exact(
-                        path + ".histogram." + side + ".indices", active(e), active(a)
-                    )
+
+                    def active(buckets):
+                        return [i for i, value in buckets.items() if bits(value)[1] != 0]
+
+                    exact(path + ".histogram." + side + ".indices", active(e), active(a))
                     for j in sorted(e.keys() & a.keys()):
                         numeric(f"{path}.histogram.{side}_bucket[{j}]", e[j], a[j])
     return failures, bit_differences

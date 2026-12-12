@@ -62,15 +62,22 @@ def cases():
 
     records = ordinary(2)
     for index in [0, 2]:
-        records[index]['points'] = series({}, [(0, stale, 'float'), (2000, stale, 'float'),
-            (3000, index + 2, 'float'), (4000, stale, 'float')])['points']
+        records[index]['points'] = series(
+            {}, [(0, stale, 'float'), (2000, stale, 'float'), (3000, index + 2, 'float'), (4000, stale, 'float')]
+        )['points']
     add('changing-membership', records)
 
     records = ordinary(2)[:-1]
-    records += [series({'__name__': 'n', 'host': 'h', 'site': 'old'},
-                      [(0, 4, 'float'), (2000, 4, 'float'), (3000, stale, 'float'), (4000, stale, 'float')]),
-                series({'__name__': 'n', 'host': 'h', 'site': 'new'},
-                      [(0, stale, 'float'), (2000, stale, 'float'), (3000, 8, 'float'), (4000, 8, 'float')])]
+    records += [
+        series(
+            {'__name__': 'n', 'host': 'h', 'site': 'old'},
+            [(0, 4, 'float'), (2000, 4, 'float'), (3000, stale, 'float'), (4000, stale, 'float')],
+        ),
+        series(
+            {'__name__': 'n', 'host': 'h', 'site': 'new'},
+            [(0, stale, 'float'), (2000, stale, 'float'), (3000, 8, 'float'), (4000, 8, 'float')],
+        ),
+    ]
     add('one-side-history', records)
     records = ordinary(2)
     records.append(series({'__name__': 'n', 'host': 'h', 'site': 'duplicate'}, points(8)))
@@ -103,8 +110,16 @@ def cases():
         records[0]['points'] = series({}, [(time, 2, kind) for time in times])['points']
         add('native-' + kind, records)
     records = ordinary(2)
-    records[0]['points'] = series({}, [(0, 2, 'float_histogram'), (1000, 2, 'float'),
-        (2000, 2, 'float_histogram'), (3000, 3, 'float'), (4000, 4, 'float')])['points']
+    records[0]['points'] = series(
+        {},
+        [
+            (0, 2, 'float_histogram'),
+            (1000, 2, 'float'),
+            (2000, 2, 'float_histogram'),
+            (3000, 3, 'float'),
+            (4000, 4, 'float'),
+        ],
+    )['points']
     add('mixed-history', records)
 
     records = ordinary(2)
@@ -176,8 +191,16 @@ def ordered_parent_cases():
                     for index, expression in enumerate(expressions):
                         case = _case(f"ordered-parent:direct:{state}:{profile}:d{int(delayed)}:{mode}:{index}",
                                      expression, records)
-                        case["request"].update(profile=profile, delayed_name_removal=delayed, mode=mode,
-                            time_ms=4000, start_ms=2000, end_ms=4000, step_ms=1000, lookback_ms=1000)
+                        case["request"].update(
+                            profile=profile,
+                            delayed_name_removal=delayed,
+                            mode=mode,
+                            time_ms=4000,
+                            start_ms=2000,
+                            end_ms=4000,
+                            step_ms=1000,
+                            lookback_ms=1000,
+                        )
                         output.append(case)
     assert len({case["request"]["id"] for case in output}) == len(output)
     return output

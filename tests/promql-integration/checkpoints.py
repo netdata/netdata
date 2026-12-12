@@ -168,7 +168,8 @@ static int finish(const char *name, PROMQL_CHECKPOINTS **owners, unsigned count,
            ",\"remaining_bytes\":%"PRIu64",\"remaining_files\":%u,\"file_peak\":%u"
            ",\"scratch_bytes\":%zu,\"backing_length\":%"PRIu64",\"read_calls\":%"PRIu64
            ",\"write_calls\":%"PRIu64",\"read_bytes\":%"PRIu64",\"write_bytes\":%"PRIu64"}\n",
-           name, failures, peak, held, files, file_peak, scratch, length, read_calls, write_calls, read_bytes, write_bytes);
+           name, failures, peak, held, files, file_peak, scratch, length,
+           read_calls, write_calls, read_bytes, write_bytes);
     peak = read_calls = write_calls = read_bytes = write_bytes = file_peak = 0;
     return failures;
 }
@@ -186,7 +187,8 @@ static int basic(const char *directory) {
     failures += !append(&owners[0], &bank, NULL, 0, 1, &frame, &error) || owners[0]->count != 16;
     failures += !append(&owners[0], &bank, directory, 16, 0, &frame, &error) || bank.window != NULL;
     for(unsigned stream = 1; stream < 3; stream++)
-        for(uint64_t i = 0; i < 17; i++) failures += !append(&owners[stream], &bank, directory, i, stream, &frame, &error);
+        for(uint64_t i = 0; i < 17; i++)
+            failures += !append(&owners[stream], &bank, directory, i, stream, &frame, &error);
     for(uint64_t i = 17; i < 129; i++)
         for(unsigned stream = 0; stream < 3; stream++)
             failures += !append(&owners[stream], &bank, directory, i, stream, &frame, &error);
@@ -242,7 +244,8 @@ static int fault(const char *directory, const char *name, unsigned mode) {
     int expected = mode == 0 || mode == 8 ? ENOMEM : mode == 1 ? ENOENT : mode == 4 || mode == 5 ? ECANCELED :
         mode == 7 ? EIO : ENOSPC;
     failures += error != expected || owner != pointer || memcmp(owner, &before, sizeof(before)) != 0;
-    refuse_allocation = refuse_open = refuse_size = refuse_read = refuse_write = partial_write = cancel_write = cancel_error = false;
+    refuse_allocation = refuse_open = refuse_size = refuse_read = refuse_write =
+        partial_write = cancel_write = cancel_error = false;
     frame.ready = true;
     failures += check_prefix(owner, &bank, count, 0, &frame);
     failures += !append(&owner, &bank, directory, count, 0, &frame, &error);
@@ -277,13 +280,16 @@ static int large_offsets(const char *directory) {
     failures += check_prefix(owner, &bank, 65, 0, &frame);
     failures += __real_ftruncate64(bank.file->fd, 0) != 0;
     PROMQL_CHECKPOINT point; bool found;
-    failures += promql_checkpoints_find(owner, &bank, record(20, 0).next, &point, &found, &frame, &error) || error != EIO;
+    failures += promql_checkpoints_find(owner, &bank, record(20, 0).next, &point, &found, &frame, &error) ||
+        error != EIO;
     return finish("wide-short-truncated", &owner, 1, &bank, failures);
 }
 int main(int argc, char **argv) {
     if(argc != 2) return 1;
-    printf("{\"checkpoint_layout\":true,\"record_bytes\":%zu,\"owner_bytes\":%zu,\"bank_bytes\":%zu,\"wrapper_bytes\":%zu}\n",
-           sizeof(PROMQL_CHECKPOINT), sizeof(PROMQL_CHECKPOINTS), sizeof(PROMQL_CHECKPOINT_BACKING), sizeof(TEST_ALLOCATION));
+    printf("{\"checkpoint_layout\":true,\"record_bytes\":%zu,\"owner_bytes\":%zu,"
+           "\"bank_bytes\":%zu,\"wrapper_bytes\":%zu}\n",
+           sizeof(PROMQL_CHECKPOINT), sizeof(PROMQL_CHECKPOINTS),
+           sizeof(PROMQL_CHECKPOINT_BACKING), sizeof(TEST_ALLOCATION));
     int failures = basic(argv[1]) + long_history(argv[1]) + exact_first(argv[1]);
     const char *names[] = {"compact-refusal", "missing-directory", "full-reservation", "partial-prefix-write",
         "cancel-prefix", "cancel-after-append", "io-error-before-cancel", "relocation-read-error", "scratch-refusal"};
@@ -294,9 +300,19 @@ int main(int argc, char **argv) {
 """
 
 CASES = {
-    "shared-exact-bits", "bounded-history", "exact-first-no-io", "compact-refusal", "missing-directory", "full-reservation",
-    "partial-prefix-write", "cancel-prefix", "cancel-after-append", "io-error-before-cancel",
-    "relocation-read-error", "scratch-refusal", "wide-short-truncated",
+    "shared-exact-bits",
+    "bounded-history",
+    "exact-first-no-io",
+    "compact-refusal",
+    "missing-directory",
+    "full-reservation",
+    "partial-prefix-write",
+    "cancel-prefix",
+    "cancel-after-append",
+    "io-error-before-cancel",
+    "relocation-read-error",
+    "scratch-refusal",
+    "wide-short-truncated",
 }
 
 

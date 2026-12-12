@@ -74,7 +74,10 @@ def capture(upstream):
     payload = json.dumps(requests, separators=(",", ":")).encode() + b"\n"
     (task / "requests.json").write_bytes(payload)
     (task / "reference.jsonl").write_bytes(invoke([task / "order-go"], task, env, "reference", payload))
-    if any(digest(runtime / name) != expected for name, expected in SOURCES.items()) or digest(owner) != PROMETHEUS_SOURCE:
+    if (
+        any(digest(runtime / name) != expected for name, expected in SOURCES.items())
+        or digest(owner) != PROMETHEUS_SOURCE
+    ):
         raise ValueError("original ordering source changed during capture")
     manifest = {"schema_version": 1, "runtime_commit": COMMIT, "prometheus_commit": PROMETHEUS_COMMIT,
                 "profile": profile, "sources": SOURCES, "prometheus_source": PROMETHEUS_SOURCE,
@@ -94,12 +97,18 @@ def outcomes(raw, requests):
         if set(case) != {"id", "actual"} or case["id"] != request["id"]:
             raise ValueError("unbound selection ordering identity")
         actual = case["actual"]
-        if (set(actual) != {"items", "comparisons", "swaps", "trace", "result"}
-                or type(actual["items"]) is not list
-                or any(type(actual[key]) is not int or actual[key] < 0 for key in ("comparisons", "swaps"))
-                or type(actual["trace"]) is not str or not re.fullmatch(r"[0-9a-f]{16}", actual["trace"])
-                or actual["result"] is not None and (type(actual["result"]) is not list
-                    or any(type(value) is not int or value < 0 for value in actual["result"]))):
+        if (
+            set(actual) != {"items", "comparisons", "swaps", "trace", "result"}
+            or type(actual["items"]) is not list
+            or any(type(actual[key]) is not int or actual[key] < 0 for key in ("comparisons", "swaps"))
+            or type(actual["trace"]) is not str
+            or not re.fullmatch(r"[0-9a-f]{16}", actual["trace"])
+            or actual["result"] is not None
+            and (
+                type(actual["result"]) is not list
+                or any(type(value) is not int or value < 0 for value in actual["result"])
+            )
+        ):
             raise ValueError("malformed selection ordering outcome")
         items = actual["items"]
         if len(items) != len(request["values"]):

@@ -27,8 +27,9 @@ def qualify():
                            ("NANOSECONDS", "0", str(case["nanoseconds"]))]
         expected[ident] += [("ERROR", "0", base64.b64decode(error, validate=True).hex())
                             for error in case["errors"]]
-    output = subprocess.check_output([HERE / ".tmp/core-target/release/promql-frontend-fixture"],
-                                    input=("\n".join(requests)+"\n").encode()).decode()
+    output = subprocess.check_output(
+        [HERE / ".tmp/core-target/release/promql-frontend-fixture"], input=("\n".join(requests) + "\n").encode()
+    ).decode()
     actual, ended = {}, set()
     for line in output.splitlines():
         fields = line.split("\t")
@@ -45,7 +46,7 @@ def qualify():
         raise ValueError("missing literal candidate case")
     failed = [{"id": ident, "expected": items, "actual": actual.get(ident)}
               for ident, items in expected.items() if actual.get(ident) != items]
-    print(json.dumps({"literal_cases": len(expected), "passed": len(expected)-len(failed),
+    print(json.dumps({"literal_cases": len(expected), "passed": len(expected) - len(failed),
                       "architecture": reference["architecture"], "failed": failed}))
     if failed:
         raise SystemExit(1)

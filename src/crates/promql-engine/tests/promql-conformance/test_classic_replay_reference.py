@@ -15,8 +15,14 @@ class ReplayReferenceTests(unittest.TestCase):
                   "quantile": {"forced_monotonicity": False, "fixed_precision": False,
                                "min_bound": bits(float("inf")), "max_bound": bits(-float("inf")),
                                "max_decrease": bits(0)}}
-        self.cases = [{"id": "q", "request": {"buckets": self.buckets, "operation": {"kind": "quantile", "quantile": bits(0.5)}},
-                       "original_after": self.buckets, "expected": {"panicked": False, "result": result}}]
+        self.cases = [
+            {
+                "id": "q",
+                "request": {"buckets": self.buckets, "operation": {"kind": "quantile", "quantile": bits(0.5)}},
+                "original_after": self.buckets,
+                "expected": {"panicked": False, "result": result},
+            }
+        ]
         self.output = [{"id": "q", "actual": {"panicked": False, "result": result, "reads": 5, "polls": 10}}]
 
     def test_scalar_notes_compositions_and_id_changes_cannot_pass(self):
@@ -27,8 +33,10 @@ class ReplayReferenceTests(unittest.TestCase):
             changed[0]["actual"]["result"][key] = value
             self.assertFalse(compare_outcomes(self.cases, changed)["bitwise_pass"])
         changed[0]["id"] = "other"
-        with self.assertRaises(ValueError): compare_outcomes(self.cases, changed)
-        with self.assertRaises(ValueError): compare_outcomes(self.cases, self.output * 2)
+        with self.assertRaises(ValueError):
+            compare_outcomes(self.cases, changed)
+        with self.assertRaises(ValueError):
+            compare_outcomes(self.cases, self.output * 2)
 
     def test_read_bounds_and_nonboolean_types_are_rejected(self):
         for key, value in (("reads", 13), ("reads", True), ("reads", -1), ("polls", -1), ("panicked", 0)):

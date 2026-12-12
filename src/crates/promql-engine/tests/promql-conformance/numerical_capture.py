@@ -41,8 +41,13 @@ def capture(histogram_capture, write_input_ledger=False):
     env.update(GOCACHE=str(parent / "go-build"), GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local",
                GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1",
                TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
-    profile = json.loads(subprocess.check_output(["go", "env", "-json", "GOROOT", "GOVERSION", "GOOS", "GOARCH",
-                                                "GOAMD64", "GOEXPERIMENT"], cwd=HERE / "oracle", env=env))
+    profile = json.loads(
+        subprocess.check_output(
+            ["go", "env", "-json", "GOROOT", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
+            cwd=HERE / "oracle",
+            env=env,
+        )
+    )
     root = directory(profile.pop("GOROOT"))
     if profile != {"GOVERSION": "go1.27.1", "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "GOEXPERIMENT": ""}:
         raise ValueError("unexpected Go numerical build profile")
@@ -64,7 +69,9 @@ def capture(histogram_capture, write_input_ledger=False):
     (task / "hook_test.go").write_bytes(hook)
     overlay = {"Replace": {str(root / HOOK): str(task / "hook_test.go")}}
     (task / "overlay.json").write_text(json.dumps(overlay) + "\n")
-    env.update(NETDATA_NUMERICAL_CAPTURE=str(task / "numerical.json"), NETDATA_NUMERICAL_BOUNDS=str(task / "bounds.json"))
+    env.update(
+        NETDATA_NUMERICAL_CAPTURE=str(task / "numerical.json"), NETDATA_NUMERICAL_BOUNDS=str(task / "bounds.json")
+    )
     run(["go", "test", "-p", "4", "-count=1", "-timeout", "10m", "-overlay", task / "overlay.json",
          "-run", "^TestNetdataCaptureNumerical$", "math"], HERE / "oracle", env)
     if source_manifest(root) != manifest or (task / "hook_test.go").read_bytes() != hook:
@@ -83,8 +90,12 @@ def capture(histogram_capture, write_input_ledger=False):
     data = json.loads(output)
     source = {"source_manifest_sha256": digest(manifest), "definitions": definitions,
               "histogram_source_manifest_sha256": histogram_ledger()["source_manifest_sha256"], "bounds": bounds}
-    ledger = source | {"schema_version": 1, "go_version": "go1.27.1", "profile": profile,
-                      "cases": [{key: row[key] for key in ("id", "mode", "request", "declared")} for row in data["cases"]]}
+    ledger = source | {
+        "schema_version": 1,
+        "go_version": "go1.27.1",
+        "profile": profile,
+        "cases": [{key: row[key] for key in ("id", "mode", "request", "declared")} for row in data["cases"]],
+    }
     if not write_input_ledger:
         ledger = reference_json.load(old_path)
         if any(ledger[key] != value for key, value in source.items()):
@@ -93,7 +104,10 @@ def capture(histogram_capture, write_input_ledger=False):
     if write_input_ledger:
         if old_path.exists():
             old = reference_json.load(old_path)
-            if any(old[key] != ledger[key] for key in ("source_manifest_sha256", "histogram_source_manifest_sha256", "bounds")):
+            if any(
+                old[key] != ledger[key]
+                for key in ("source_manifest_sha256", "histogram_source_manifest_sha256", "bounds")
+            ):
                 raise ValueError("earlier numerical source or bound bindings changed")
             if any(ledger["definitions"].get(name) != value for name, value in old["definitions"].items()):
                 raise ValueError("earlier numerical declarations changed")
@@ -115,7 +129,11 @@ def capture(histogram_capture, write_input_ledger=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--histogram-capture", required=True, help="verified Go histogram capture supplies compiled bound inputs")
-    parser.add_argument("--write-input-ledger", action="store_true", help="explicitly regenerate bindings from verified Go execution")
+    parser.add_argument(
+        "--histogram-capture", required=True, help="verified Go histogram capture supplies compiled bound inputs"
+    )
+    parser.add_argument(
+        "--write-input-ledger", action="store_true", help="explicitly regenerate bindings from verified Go execution"
+    )
     args = parser.parse_args()
     capture(args.histogram_capture, args.write_input_ledger)

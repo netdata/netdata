@@ -103,14 +103,25 @@ def empty_owner_cases():
         for profile, index, expression in declarations:
             for delayed in (False, True):
                 for mode in ("instant", "equal", "range"):
-                    output.append({
-                        "request": {"id": f"empty-owner:{shape}:{profile}:{delayed}:{mode}:{index}",
-                            "query": expression, "profile": profile, "delayed_name_removal": delayed,
-                            "mode": "instant" if mode == "instant" else "range", "time_ms": 3000,
-                            "start_ms": 0 if mode == "range" else 3000, "end_ms": 3000, "step_ms": 1000,
-                            "lookback_ms": 1, "subquery_step_ms": 1000},
-                        "dataset": {"schema_version": 1, "series": deepcopy(records)}, "faults": {},
-                    })
+                    output.append(
+                        {
+                            "request": {
+                                "id": f"empty-owner:{shape}:{profile}:{delayed}:{mode}:{index}",
+                                "query": expression,
+                                "profile": profile,
+                                "delayed_name_removal": delayed,
+                                "mode": "instant" if mode == "instant" else "range",
+                                "time_ms": 3000,
+                                "start_ms": 0 if mode == "range" else 3000,
+                                "end_ms": 3000,
+                                "step_ms": 1000,
+                                "lookback_ms": 1,
+                                "subquery_step_ms": 1000,
+                            },
+                            "dataset": {"schema_version": 1, "series": deepcopy(records)},
+                            "faults": {},
+                        }
+                    )
     if len(output) != len({case["request"]["id"] for case in output}):
         raise ValueError("duplicate empty group owner input identity")
     return output
@@ -154,8 +165,19 @@ def cases():
                 output.append(_case(f"contributors-{profile}-{operator}-{name}", expression, _records(), profile))
             for state in ("stale", "late", "empty", "native", "mixed", "all-native", "nan", "infinity", "zero"):
                 for name in ("raw", "rate", "boolean"):
-                    output.append(_case(f"contributors-{profile}-{operator}-{state}-{name}", expressions[name], _records(state), profile))
-            output.append(_case(f"contributors-{profile}-{operator}-instant", expressions["raw"], _records(), profile, instant=True))
+                    output.append(
+                        _case(
+                            f"contributors-{profile}-{operator}-{state}-{name}",
+                            expressions[name],
+                            _records(state),
+                            profile,
+                        )
+                    )
+            output.append(
+                _case(
+                    f"contributors-{profile}-{operator}-instant", expressions["raw"], _records(), profile, instant=True
+                )
+            )
     return output
 
 
@@ -188,7 +210,14 @@ def performance_cases():
                 expression = left
                 if joined:
                     expression += " / on(cluster,zone) " + left.replace("m_total", "n_total")
-                output.append(_case(f"contributors-perf-{name}-{'join' if joined else 'alone'}-g{groups}-m{members}", expression, records, end=3000))
+                output.append(
+                    _case(
+                        f"contributors-perf-{name}-{'join' if joined else 'alone'}-g{groups}-m{members}",
+                        expression,
+                        records,
+                        end=3000,
+                    )
+                )
     return output
 
 
@@ -233,7 +262,7 @@ def mapped_cases():
                 f"5 < ({grouped})",
                 f"abs({grouped})",
                 f"sum(abs({grouped}))",
-                f"abs(avg by(cluster)(sum by(cluster,zone)(m_total)))",
+                "abs(avg by(cluster)(sum by(cluster,zone)(m_total)))",
                 "abs(sum by(cluster,zone)(rate(m_total[3s])))",
                 "abs(sum by(cluster,zone)(sum_over_time(m_total[3s])))",
             )):
@@ -271,7 +300,11 @@ def identity_cases():
                   'disjoint', 'filtered', 'special', 'empty'):
         records = []
         for index in range(4):
-            labels = {'__name__': f'm{index}', 'instance': str(index if state == 'unique' else index // 2), 'job': 'worker'}
+            labels = {
+                '__name__': f'm{index}',
+                'instance': str(index if state == 'unique' else index // 2),
+                'job': 'worker',
+            }
             points = []
             for tick in range(6):
                 kind, value = 'float', float((index + 1) * (tick + 1))
@@ -289,7 +322,15 @@ def identity_cases():
         for profile in ('server-default', 'upstream-tests'):
             for instant in (False, True):
                 for index, expression in enumerate(expressions):
-                    output.append(_case(f'map-identity:{state}:{profile}:{instant}:{index}', expression, records, profile, instant=instant))
+                    output.append(
+                        _case(
+                            f'map-identity:{state}:{profile}:{instant}:{index}',
+                            expression,
+                            records,
+                            profile,
+                            instant=instant,
+                        )
+                    )
     return output
 
 
@@ -362,9 +403,14 @@ def projected_cases():
             grouped = "sum by(cluster,zone)(m_total)"
             for state in ("stale", "late", "empty", "native", "mixed", "all-native", "nan", "infinity", "zero"):
                 records = _records(state, groups=4, members=2)
-                for shape, expression in enumerate((joined(grouped), replaced(grouped),
+                for shape, expression in enumerate(
+                    (
+                        joined(grouped),
+                        replaced(grouped),
                         joined("sum by(cluster,zone)(rate(m_total[3s]))"),
-                        replaced("avg by(cluster,zone)(sum_over_time(m_total[3s]))"))):
+                        replaced("avg by(cluster,zone)(sum_over_time(m_total[3s]))"),
+                    )
+                ):
                     add(f"state:{state}:{shape}", expression, records, profile, delayed)
             fallbacks = (
                 joined("sum by(cluster,zone)(m_total @ 2)"),

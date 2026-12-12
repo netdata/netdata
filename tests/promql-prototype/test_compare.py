@@ -3,9 +3,11 @@ import unittest
 
 from compare import numeric_difference_report
 
+
 def result(value, bits):
     return {"results": [{"id": "case", "kind": 1, "rows": [
         {"labels": {}, "points": [[10, value]], "point_bits": [bits]}]}]}
+
 
 class NumericBitsTest(unittest.TestCase):
     def test_signed_zero_and_nan_bits_are_visible(self):
@@ -18,7 +20,10 @@ class NumericBitsTest(unittest.TestCase):
 
     def test_metadata_cannot_disagree_with_values(self):
         with self.assertRaises(ValueError):
-            numeric_difference_report(result("1", "0000000000000000"), result("1", "3ff0000000000000"), [{"id": "case"}])
+            numeric_difference_report(
+                result("1", "0000000000000000"), result("1", "3ff0000000000000"), [{"id": "case"}]
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

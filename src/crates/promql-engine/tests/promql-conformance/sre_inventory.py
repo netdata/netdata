@@ -172,7 +172,13 @@ def comprehension_bindings(header, environment, microservices, urls):
         return [{variables[0]: value} for value in literal_list(rhs, 0, matching)]
     if rhs_values[0] == "concat":
         list_end = matching[2]
-        if rhs_values[:3] != ["concat", "(", "["] or rhs_values[list_end + 1:] != [",", "local", ".", "microservices", ")"]:
+        if rhs_values[:3] != ["concat", "(", "["] or rhs_values[list_end + 1:] != [
+            ",",
+            "local",
+            ".",
+            "microservices",
+            ")",
+        ]:
             raise ValueError("unexpected concat comprehension")
         fixed = literal_list(rhs, 2, matching)
         return [{variables[0]: value} for value in fixed + microservices]
@@ -221,10 +227,17 @@ def common_expressions(source):
         contexts = [(start, colon, end) for start, colon, end in comprehensions if colon < i < end]
         if len(contexts) > 1:
             raise ValueError("nested comprehension needs an explicit renderer update")
-        templates.append({"id": f"hcl:{token.line}", "source": ALERTS, "line": token.line,
-            "query": value.value, "parameters": sorted(set(re.findall(r"\$\{([^}]*)\}", value.value))),
-            "production_only": token.start > production_start,
-            "header": tokens[contexts[0][0]:contexts[0][1]] if contexts else None})
+        templates.append(
+            {
+                "id": f"hcl:{token.line}",
+                "source": ALERTS,
+                "line": token.line,
+                "query": value.value,
+                "parameters": sorted(set(re.findall(r"\$\{([^}]*)\}", value.value))),
+                "production_only": token.start > production_start,
+                "header": tokens[contexts[0][0]:contexts[0][1]] if contexts else None,
+            }
+        )
     if len(templates) != 107 or len(comprehensions) != 6:
         raise ValueError("pinned HCL source closure changed")
     org = scan(source.read(ORG))
@@ -242,8 +255,11 @@ def common_expressions(source):
             env_bindings[f"local.{key}"] = env_tokens[assignment(env_tokens, key)].value
         url_start = assignment(env_tokens, "http_checks_urls")
         url_tokens = env_tokens[url_start:env_pairs[url_start] + 1]
-        urls = [render(url_tokens[i + 2].value, env_bindings) for i in range(len(url_tokens) - 2)
-                if url_tokens[i].value == "url" and url_tokens[i + 1].value == "=" and url_tokens[i + 2].kind == "string"]
+        urls = [
+            render(url_tokens[i + 2].value, env_bindings)
+            for i in range(len(url_tokens) - 2)
+            if url_tokens[i].value == "url" and url_tokens[i + 1].value == "=" and url_tokens[i + 2].kind == "string"
+        ]
         base = {"local.pulsar_namespace": render(namespace, env_bindings)}
         for key in ["max_consumers", "max_producers"]:
             value = env_tokens[assignment(env_tokens, key)]
@@ -254,15 +270,28 @@ def common_expressions(source):
         for template in templates:
             if template["production_only"] and environment != "production":
                 continue
-            bindings = comprehension_bindings(template["header"], environment, microservices, urls) if template["header"] else [{}]
+            bindings = (
+                comprehension_bindings(template["header"], environment, microservices, urls)
+                if template["header"]
+                else [{}]
+            )
             for index, binding in enumerate(bindings):
                 for value in binding.values():
                     if any(char in str(value) for char in "\"'\\\r\n"):
                         raise ValueError("query binding needs an explicit escaping review")
                 query = render(template["query"], base | binding)
-                requests.append({"id": f"{template['id']}:{environment}:{index}", "query": query,
-                    "profile": "server-default", "mode": "instant", "time_ms": 25200000,
-                    "source_slot": template["id"], "environment": environment, "bindings": base | binding})
+                requests.append(
+                    {
+                        "id": f"{template['id']}:{environment}:{index}",
+                        "query": query,
+                        "profile": "server-default",
+                        "mode": "instant",
+                        "time_ms": 25200000,
+                        "source_slot": template["id"],
+                        "environment": environment,
+                        "bindings": base | binding,
+                    }
+                )
         counts[environment] = len(requests) - before
     if counts != {"production": 147, "staging": 140, "testing": 140}:
         raise ValueError("pinned expression expansion count changed")
@@ -273,6 +302,7 @@ def common_expressions(source):
 
 def yaml_expressions(text, path, line_offset=0):
     document = yaml.compose(text)
+
     def fields(node):
         return {key.value: value for key, value in node.value}
     root = fields(document)
@@ -286,11 +316,22 @@ def yaml_expressions(text, path, line_offset=0):
             expression = values["expr"]
             kind = "recording" if "record" in values else "alert"
             line = expression.start_mark.line + line_offset + 1
-            out.append({"id": f"yaml:{path}:{line}", "source": path, "line": line,
-                        "query": expression.value, "kind": kind,
-                        "rule_name": values["record" if kind == "recording" else "alert"].value,
-                        "group": group_fields["name"].value, "group_index": index,
-                        "labels": {key.value: value.value for key, value in values.get("labels", yaml.MappingNode("tag:yaml.org,2002:map", [])).value}})
+            out.append(
+                {
+                    "id": f"yaml:{path}:{line}",
+                    "source": path,
+                    "line": line,
+                    "query": expression.value,
+                    "kind": kind,
+                    "rule_name": values["record" if kind == "recording" else "alert"].value,
+                    "group": group_fields["name"].value,
+                    "group_index": index,
+                    "labels": {
+                        key.value: value.value
+                        for key, value in values.get("labels", yaml.MappingNode("tag:yaml.org,2002:map", [])).value
+                    },
+                }
+            )
     return out
 
 
@@ -322,13 +363,28 @@ def inventory(root, module_root):
         body = module.read(path)
         if path.endswith("values.tpl") and not re.search(r"^defaultRules:\s*\n\s+create:\s*false\b", body):
             raise ValueError("additional default rules require source closure")
-    return {"schema_version": 1, "source": {"repository": "netdata/infra", "commit": source.commit, "files": source.files},
-        "loader_source": {"repository": "netdata/infra-terraform-module-eks-resources", "commit": module.commit, "files": module.files},
-        "expression_slots": slots, "rendered_expressions": rendered,
-        "summary": {"slots": len(slots), "hcl_templates": len(templates), "slo_rules": len(slos),
-            "slo_recording_rules": 608, "slo_alerts": 72, "explicit_rules": len(explicit),
-            "hcl_expansions": counts, "rendered_requests": len(rendered),
-            "distinct_slo_texts": len({e['query'] for e in slos})}}
+    return {
+        "schema_version": 1,
+        "source": {"repository": "netdata/infra", "commit": source.commit, "files": source.files},
+        "loader_source": {
+            "repository": "netdata/infra-terraform-module-eks-resources",
+            "commit": module.commit,
+            "files": module.files,
+        },
+        "expression_slots": slots,
+        "rendered_expressions": rendered,
+        "summary": {
+            "slots": len(slots),
+            "hcl_templates": len(templates),
+            "slo_rules": len(slos),
+            "slo_recording_rules": 608,
+            "slo_alerts": 72,
+            "explicit_rules": len(explicit),
+            "hcl_expansions": counts,
+            "rendered_requests": len(rendered),
+            "distinct_slo_texts": len({e['query'] for e in slos}),
+        },
+    }
 
 
 def write_inventory(root, module_root):
@@ -350,6 +406,8 @@ def write_inventory(root, module_root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--infra", required=True, help="existing infra checkout containing the pinned commit")
-    parser.add_argument("--eks-module", required=True, help="existing EKS resources module checkout containing the pinned commit")
+    parser.add_argument(
+        "--eks-module", required=True, help="existing EKS resources module checkout containing the pinned commit"
+    )
     args = parser.parse_args()
     write_inventory(args.infra, args.eks_module)

@@ -38,18 +38,47 @@ def cases():
         for profile in ("server-default", "upstream-tests"):
             for qi, query in enumerate(queries):
                 for wi, (mode, time, start, end, step) in enumerate(windows):
-                    inputs.append({"request": {"id": f"count-values:{ident}:{profile}:{qi}:{wi}",
-                        "query": query, "profile": profile, "mode": mode, "time_ms": time,
-                        "start_ms": start, "end_ms": end, "step_ms": step,
-                        "lookback_ms": 1, "subquery_step_ms": 1000},
-                        "dataset": {"schema_version": 1, "series": deepcopy(records)},
-                        "faults": deepcopy(faults or {})})
+                    inputs.append(
+                        {
+                            "request": {
+                                "id": f"count-values:{ident}:{profile}:{qi}:{wi}",
+                                "query": query,
+                                "profile": profile,
+                                "mode": mode,
+                                "time_ms": time,
+                                "start_ms": start,
+                                "end_ms": end,
+                                "step_ms": step,
+                                "lookback_ms": 1,
+                                "subquery_step_ms": 1000,
+                            },
+                            "dataset": {"schema_version": 1, "series": deepcopy(records)},
+                            "faults": deepcopy(faults or {}),
+                        }
+                    )
 
-    specials = [0, 1 << 63, 1, (1 << 63) | 1, 0x000fffffffffffff, 0x0010000000000000,
-        0x0010000000000001, 0x3ff0000000000000, 0xbff0000000000000,
-        0x7fefffffffffffff, 0xffefffffffffffff, 0x7ff0000000000000, 0xfff0000000000000,
-        0x7ff8000000000000, 0x7ff8000000000001, 0xfff8000000000042,
-        0x7ff0000000000001, 0xfff0000000000044, 0x7fffffffffffffff, 0xffffffffffffffff]
+    specials = [
+        0,
+        1 << 63,
+        1,
+        (1 << 63) | 1,
+        0x000FFFFFFFFFFFFF,
+        0x0010000000000000,
+        0x0010000000000001,
+        0x3FF0000000000000,
+        0xBFF0000000000000,
+        0x7FEFFFFFFFFFFFFF,
+        0xFFEFFFFFFFFFFFFF,
+        0x7FF0000000000000,
+        0xFFF0000000000000,
+        0x7FF8000000000000,
+        0x7FF8000000000001,
+        0xFFF8000000000042,
+        0x7FF0000000000001,
+        0xFFF0000000000044,
+        0x7FFFFFFFFFFFFFFF,
+        0xFFFFFFFFFFFFFFFF,
+    ]
     add("float-specials", [series({"__name__": "m", "z": str(index)},
         [(0, f"{value:016x}", "float")]) for index, value in enumerate(specials)])
     decades = []
@@ -58,28 +87,56 @@ def cases():
         for delta in (-1, 0, 1):
             if 0 <= center + delta <= 0x7fefffffffffffff:
                 for sign in (0, 1 << 63):
-                    decades.append(series({"__name__": "m", "z": str(len(decades))},
-                        [(0, f"{sign | (center + delta):016x}", "float")]))
+                    decades.append(
+                        series(
+                            {"__name__": "m", "z": str(len(decades))}, [(0, f"{sign | (center + delta):016x}", "float")]
+                        )
+                    )
     add("float-decades", decades, windows=WINDOWS[:1])
     carries = [0.0000995, 0.0009995, 0.00995, 0.0995, 0.995, 1.25, 1.35,
                9.95, 12.5, 13.5, 99.5, 125.0, 135.0, 995.0, 999500.0]
     add("float-carries", [series({"__name__": "m", "z": str(index)}, [(0, value, "float")])
                           for index, value in enumerate(carries)], windows=WINDOWS[:1])
-    ordinary = [series({"__name__": "m", "job": "one", "z": "a", "v": "old", "empty": ""},
-                      [(0, 1, "float"), (1000, 2, "float"), (2000, -0.0, "float")]),
-                series({"__name__": "m", "job": "one", "z": "b", "v": ""},
-                      [(0, 1, "float"), (1000, 2, "float"), (2000, "fff8000000000042", "float")]),
-                series({"__name__": "m", "job": "two", "z": "c"},
-                      [(0, 2, "float"), (1000, STALE, "float"), (2000, 1, "float")])]
-    add("grouping", ordinary, ('count_values by(job)("v",m)',
-        'count_values by(job,v,v)("v",m)', 'count_values without(z,v)("v",m)',
-        'count_values without()("v",m)', 'count_values by(__name__)("__name__",m)',
-        'count_values without(v)("__name__",m)', 'count_values by(job)("job",m)'))
-    add("consumers", ordinary, ('sum(count_values("v",m))', 'count(count_values("v",m))',
-        'timestamp(count_values("v",m))', 'abs(count_values("v",m))',
-        'count_values("w",count_values("v",m))', 'sum by(v)(count_values("v",m))',
-        'count_values("v",m) + on(v) count_values("v",m)',
-        'label_replace(count_values("v",m),"new","$1","v","(.*)")'))
+    ordinary = [
+        series(
+            {"__name__": "m", "job": "one", "z": "a", "v": "old", "empty": ""},
+            [(0, 1, "float"), (1000, 2, "float"), (2000, -0.0, "float")],
+        ),
+        series(
+            {"__name__": "m", "job": "one", "z": "b", "v": ""},
+            [(0, 1, "float"), (1000, 2, "float"), (2000, "fff8000000000042", "float")],
+        ),
+        series(
+            {"__name__": "m", "job": "two", "z": "c"}, [(0, 2, "float"), (1000, STALE, "float"), (2000, 1, "float")]
+        ),
+    ]
+    add(
+        "grouping",
+        ordinary,
+        (
+            'count_values by(job)("v",m)',
+            'count_values by(job,v,v)("v",m)',
+            'count_values without(z,v)("v",m)',
+            'count_values without()("v",m)',
+            'count_values by(__name__)("__name__",m)',
+            'count_values without(v)("__name__",m)',
+            'count_values by(job)("job",m)',
+        ),
+    )
+    add(
+        "consumers",
+        ordinary,
+        (
+            'sum(count_values("v",m))',
+            'count(count_values("v",m))',
+            'timestamp(count_values("v",m))',
+            'abs(count_values("v",m))',
+            'count_values("w",count_values("v",m))',
+            'sum by(v)(count_values("v",m))',
+            'count_values("v",m) + on(v) count_values("v",m)',
+            'label_replace(count_values("v",m),"new","$1","v","(.*)")',
+        ),
+    )
     add("fixed", ordinary, ('count_values(("v"),m @0)', 'count_values("v",m @end())',
         'count_values("v",m offset 1s)', '(count_values("v",m))'))
     add("empty", [], ('count_values("v",m)', 'count_values("",m)'))
@@ -90,22 +147,35 @@ def cases():
         "empty": native(),
         "negative-prefix": native(negative_spans=[span(-1, 3)], negative_buckets=[bits(1), bits(0)]),
         "excess-counts": native(negative_spans=[span(-1, 1)], negative_buckets=[bits(2), bits(5)]),
-        "empty-spans": native(negative_spans=[span(-3, 0), span(1, 2), span(2, 0), span(1, 1)],
-                              negative_buckets=[bits(1), bits(0), bits(2)]),
+        "empty-spans": native(
+            negative_spans=[span(-3, 0), span(1, 2), span(2, 0), span(1, 1)],
+            negative_buckets=[bits(1), bits(0), bits(2)],
+        ),
         "uint-length": native(negative_spans=[span(-1, (1 << 32) - 1)], negative_buckets=[bits(1)]),
-        "wrap-positive": native(positive_spans=[span((1 << 31) - 1, 2)],
-                                positive_buckets=[bits(1), bits(2)]),
-        "wrap-negative": native(negative_spans=[span((1 << 31) - 1, 2)],
-                                negative_buckets=[bits(1), bits(2)]),
+        "wrap-positive": native(positive_spans=[span((1 << 31) - 1, 2)], positive_buckets=[bits(1), bits(2)]),
+        "wrap-negative": native(negative_spans=[span((1 << 31) - 1, 2)], negative_buckets=[bits(1), bits(2)]),
         "zero-negative": native(zero_count=bits(-2), zero_threshold=bits(1)),
         "zero-nan": native(zero_count="fff8000000000042"),
-        "nonfinite": native(count="fff8000000000042", sum="7ff0000000000000",
-                            positive_spans=[span(0, 3)], positive_buckets=[bits(-1), bits(-0.0), "fff0000000000000"]),
-        "unclipped": native(zero_count=bits(1), zero_threshold=bits(2),
-            positive_spans=[span(0, 2)], positive_buckets=[bits(1), bits(2)],
-            negative_spans=[span(0, 2)], negative_buckets=[bits(1), bits(2)]),
-        "custom": native(schema=-53, custom_values=[bits(-1), bits(1)],
-            positive_spans=[span(0, 3)], positive_buckets=[bits(1), bits(2), bits(3)]),
+        "nonfinite": native(
+            count="fff8000000000042",
+            sum="7ff0000000000000",
+            positive_spans=[span(0, 3)],
+            positive_buckets=[bits(-1), bits(-0.0), "fff0000000000000"],
+        ),
+        "unclipped": native(
+            zero_count=bits(1),
+            zero_threshold=bits(2),
+            positive_spans=[span(0, 2)],
+            positive_buckets=[bits(1), bits(2)],
+            negative_spans=[span(0, 2)],
+            negative_buckets=[bits(1), bits(2)],
+        ),
+        "custom": native(
+            schema=-53,
+            custom_values=[bits(-1), bits(1)],
+            positive_spans=[span(0, 3)],
+            positive_buckets=[bits(1), bits(2), bits(3)],
+        ),
         "custom-zero": native(schema=-53, zero_count=bits(1)),
         "custom-zero-nan": native(schema=-53, zero_count="fff8000000000042"),
         "custom-negative-at-zero": native(schema=-53, negative_spans=[span(1, 1)], negative_buckets=[bits(0)]),
@@ -115,10 +185,10 @@ def cases():
         "schema-empty-nine": native(schema=9),
     }.items():
         add("native-" + ident, [native_series(payload)])
-    integer = native("histogram", count=4, zero_count=1,
-        negative_spans=[span(-1, 3)], negative_buckets=[1, -1, 2])
-    floating = native(count=bits(4), zero_count=bits(1),
-        negative_spans=[span(-1, 3)], negative_buckets=[bits(1), bits(0), bits(2)])
+    integer = native("histogram", count=4, zero_count=1, negative_spans=[span(-1, 3)], negative_buckets=[1, -1, 2])
+    floating = native(
+        count=bits(4), zero_count=bits(1), negative_spans=[span(-1, 3)], negative_buckets=[bits(1), bits(0), bits(2)]
+    )
     add("integer-and-float", [native_series(integer, "histogram", {"__name__": "m", "z": "int"}),
         native_series(floating, labels={"__name__": "m", "z": "float"})])
     for schema in (-4, -1, 1, 4, 8):
@@ -133,10 +203,17 @@ def cases():
     for overlap in (False, True):
         records = [series({"a": FIRST, "id": "first"}, [(0, 1, "float"), (1000, 1 if overlap else STALE, "float")]),
                    series({"a": SECOND, "id": "second"}, [(0, 2 if overlap else STALE, "float"), (1000, 2, "float")])]
-        add("full-hash-" + str(overlap), records, (inner, f'sum({inner})',
-            'count_values("w",' + inner + ')',
-            'count_values without(id,v)("v",{id=~".+"} @0)',
-            'sum(count_values without(id,v)("v",{id=~".+"} @0))'))
+        add(
+            "full-hash-" + str(overlap),
+            records,
+            (
+                inner,
+                f'sum({inner})',
+                'count_values("w",' + inner + ')',
+                'count_values without(id,v)("v",{id=~".+"} @0)',
+                'sum(count_values without(id,v)("v",{id=~".+"} @0))',
+            ),
+        )
     for name in ('"v"', '""', '"a\\xc5z"'):
         add("set-error-" + name.encode().hex(), ordinary, (f"count_values({name},m)",),
             faults={"m": {"set_error": "selection fault"}})
@@ -172,8 +249,10 @@ def lookup_cases():
 
     ordinary_windows = (("instant", 1000, 0, 0, 0), ("range", 0, 0, 2000, 1000))
     for count in (0, 1, 2, 16, 64, 128, 256, 512):
-        records = [series({"__name__": "m", "id": str(index)},
-            [(0, 7, "float"), (1000, 8, "float"), (2000, 7, "float")]) for index in range(count)]
+        records = [
+            series({"__name__": "m", "id": str(index)}, [(0, 7, "float"), (1000, 8, "float"), (2000, 7, "float")])
+            for index in range(count)
+        ]
         add("plural-" + str(count), records, (
             'count_values by(id)("value",m)', 'count_values("value",m)',
             'count_values by(id)("outer",count_values by(id)("value",m))'), ordinary_windows)
@@ -189,8 +268,13 @@ def lookup_cases():
                               {"__name__": "m", "a": SECOND, "id": "second"}]
                 records = [series(labels[0], [(0, 7, "float"), (1000, 7 if overlap else STALE, "float")]),
                            series(labels[1], [(0, 7 if overlap else STALE, "float"), (1000, 7, "float")])]
-                records += [series({"__name__": "m", "a": "filler" + str(index), "id": str(index)},
-                    [(0, 7, "float"), (1000, 7, "float")]) for index in range(fillers)]
+                records += [
+                    series(
+                        {"__name__": "m", "a": "filler" + str(index), "id": str(index)},
+                        [(0, 7, "float"), (1000, 7, "float")],
+                    )
+                    for index in range(fillers)
+                ]
                 body = 'count_values without(id,v)("v",m)'
                 add(f"{collision}-{fillers}-{overlap}", records,
                     (body, "sum(" + body + ")", 'count_values("outer",' + body + ")"),
@@ -229,8 +313,13 @@ def borrowed_input_cases():
     windows = (("instant", 1000, 0, 0, 0), ("range", 0, 0, 2000, 1000))
     for count in (0, 1, 16, 64):
         for padding in (0, 4096):
-            records = [series({"__name__": "m", "id": str(index), "padding": b'p' * padding},
-                [(0, 7, "float"), (1000, 8, "float"), (2000, 7, "float")]) for index in range(count)]
+            records = [
+                series(
+                    {"__name__": "m", "id": str(index), "padding": b'p' * padding},
+                    [(0, 7, "float"), (1000, 8, "float"), (2000, 7, "float")],
+                )
+                for index in range(count)
+            ]
             for family, expression in expressions:
                 for delayed in (False, True):
                     for mode, time, start, end, step in windows:

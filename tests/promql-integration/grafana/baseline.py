@@ -140,8 +140,11 @@ def manifest(end=None):
     add('controls', 'fleet4', 'broad-metadata', '{netdata_dimension_id="__baseline_absent__"}', 'control')
     add('controls-host', 'focus-host', 'cheap-storage', USED, 'extracted', [CAPACITY_PANEL])
     # Choose controls whose original response completed. Deadline-censored peaks are partial.
-    heavy = [('instant-fleet', 'nd-promql-apps/9/A', 'providerHeld'), ('instant-fleet', 'nd-promql-apps/9/A', 'workspace'),
-             ('fleet4', 'nd-pql-fleet-applications/12/A', 'result')]
+    heavy = [
+        ('instant-fleet', 'nd-promql-apps/9/A', 'providerHeld'),
+        ('instant-fleet', 'nd-promql-apps/9/A', 'workspace'),
+        ('fleet4', 'nd-pql-fleet-applications/12/A', 'result'),
+    ]
     controls = []
     for grid, panel, category in heavy:
         row = next(r for r in reference if r.get('cohort') == grid and r.get('id') == panel)

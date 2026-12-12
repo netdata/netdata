@@ -42,7 +42,12 @@ def digest(value):
 
 
 def owners():
-    paths = [Path(__file__), HERE / "portable_arithmetic_cases.py", HERE / "portable_arithmetic_native.py", *PROBES.values()]
+    paths = [
+        Path(__file__),
+        HERE / "portable_arithmetic_cases.py",
+        HERE / "portable_arithmetic_native.py",
+        *PROBES.values(),
+    ]
     return {path.relative_to(HERE).as_posix(): sha(path) for path in paths}
 
 
@@ -78,12 +83,23 @@ def capture(upstream):
     private.mkdir(mode=0o700)
     directory(private)
     before = owners()
-    env = os.environ.copy() | {"GOMODCACHE": str(directory(source.parents[2])),
-                              "GOCACHE": str(directory(HERE / ".tmp/go-build")),
-                              "GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local", "GOWORK": "off",
-                              "GOFLAGS": "-mod=readonly", "GOAMD64": "v1", "GODEBUG": "", "GOMAXPROCS": "2",
-                              "TMPDIR": str(private), "GOTMPDIR": str(private)}
-    profile = json.loads(subprocess.check_output(["go", "env", "-json", "GOROOT", *PROFILE], cwd=HERE / "oracle", env=env))
+    env = os.environ.copy() | {
+        "GOMODCACHE": str(directory(source.parents[2])),
+        "GOCACHE": str(directory(HERE / ".tmp/go-build")),
+        "GOPROXY": "off",
+        "GOSUMDB": "off",
+        "GOTOOLCHAIN": "local",
+        "GOWORK": "off",
+        "GOFLAGS": "-mod=readonly",
+        "GOAMD64": "v1",
+        "GODEBUG": "",
+        "GOMAXPROCS": "2",
+        "TMPDIR": str(private),
+        "GOTMPDIR": str(private),
+    }
+    profile = json.loads(
+        subprocess.check_output(["go", "env", "-json", "GOROOT", *PROFILE], cwd=HERE / "oracle", env=env)
+    )
     runtime = directory(profile.pop("GOROOT"))
     if profile != PROFILE:
         raise ValueError("original portable runtime profile changed")
@@ -94,7 +110,9 @@ def capture(upstream):
         shutil.copy2(probe, copied)
         binary = task / (kind + "-original")
         command = ["go", "build", "-p", "4", "-o", binary, copied]
-        (task / (kind + "-build-command.json")).write_text(json.dumps(["go", "build", "-p", "4", "-o", binary.name, copied.name]) + "\n")
+        (task / (kind + "-build-command.json")).write_text(
+            json.dumps(["go", "build", "-p", "4", "-o", binary.name, copied.name]) + "\n"
+        )
         run(command, task, kind + "-build", env)
         for path in (copied, binary, task / (kind + "-build-command.json")):
             files[path.name] = sha(path)
@@ -105,7 +123,9 @@ def capture(upstream):
         command = [task / (kind + "-original"), path]
         if kind == "queries":
             command.append("false" if panel == "engine" else "true")
-        (task / (panel + "-command.json")).write_text(json.dumps([Path(command[0]).name, path.name, *command[2:]]) + "\n")
+        (task / (panel + "-command.json")).write_text(
+            json.dumps([Path(command[0]).name, path.name, *command[2:]]) + "\n"
+        )
         run(command, task, panel, env)
         for path in (path, task / (panel + ".stdout"), task / (panel + "-command.json")):
             files[path.name] = sha(path)
@@ -190,7 +210,11 @@ def load(reference):
         if inputs != generate():
             raise ValueError("portable independent input roster changed")
         rows = [json.loads(line) for line in (reference / (panel + ".stdout")).read_bytes().splitlines()]
-        if len(rows) != COUNTS[panel] or len({row["id"] for row in rows}) != len(rows) or any("panic" in row for row in rows):
+        if (
+            len(rows) != COUNTS[panel]
+            or len({row["id"] for row in rows}) != len(rows)
+            or any("panic" in row for row in rows)
+        ):
             raise ValueError("portable original result roster changed or panicked")
         if panel in NATIVE_PANELS:
             actual_inputs = [row["input"] for row in rows]
@@ -214,9 +238,14 @@ def load(reference):
 def execute(binary, rows, task, name):
     binary = Path(binary).resolve(strict=True)
     before = sha(binary)
-    (task / (name + "-requests.jsonl")).write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows))
-    with (task / (name + "-requests.jsonl")).open("rb") as inputs, (task / (name + "-candidate.jsonl")).open("xb") as out, \
-            (task / (name + "-candidate.stderr")).open("xb") as err:
+    (task / (name + "-requests.jsonl")).write_text(
+        "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows)
+    )
+    with (
+        (task / (name + "-requests.jsonl")).open("rb") as inputs,
+        (task / (name + "-candidate.jsonl")).open("xb") as out,
+        (task / (name + "-candidate.stderr")).open("xb") as err,
+    ):
         result = subprocess.run([str(binary)], stdin=inputs, stdout=out, stderr=err, timeout=600, check=False)
     if result.returncode or sha(binary) != before:
         raise ValueError(f"portable candidate failed or changed; evidence: {task}")
@@ -224,10 +253,15 @@ def execute(binary, rows, task, name):
 
 
 def histogram_wire(value):
-    return {key: value[key] for key in ("count", "sum", "schema", "zero_count", "zero_threshold",
-                                       "positive_spans", "negative_spans")} | {
-        "reset_hint": value["hint"], "positive_buckets": value["positive"],
-        "negative_buckets": value["negative"], "custom_values": value["custom"]}
+    return {
+        key: value[key]
+        for key in ("count", "sum", "schema", "zero_count", "zero_threshold", "positive_spans", "negative_spans")
+    } | {
+        "reset_hint": value["hint"],
+        "positive_buckets": value["positive"],
+        "negative_buckets": value["negative"],
+        "custom_values": value["custom"],
+    }
 
 
 def qualify(reference, kernel, query, frontend, page_size):
@@ -242,9 +276,18 @@ def qualify(reference, kernel, query, frontend, page_size):
         case = row["request"]
         if case["Mode"] == "fraction":
             mode = "bucket-fraction"
-            request = {"bucket": {"lower": case["Lower"], "upper": case["Upper"], "count": "3ff0000000000000",
-                                   "index": 0, "lower_inclusive": False, "upper_inclusive": False},
-                       "value": case["Value"], "linear": case["Linear"]}
+            request = {
+                "bucket": {
+                    "lower": case["Lower"],
+                    "upper": case["Upper"],
+                    "count": "3ff0000000000000",
+                    "index": 0,
+                    "lower_inclusive": False,
+                    "upper_inclusive": False,
+                },
+                "value": case["Value"],
+                "linear": case["Linear"],
+            }
             expected[row["id"]] = row["result"]
         else:
             if case["Mode"] != "trim" or histogram_wire(row["before"]) != case["Histogram"]:
@@ -253,8 +296,18 @@ def qualify(reference, kernel, query, frontend, page_size):
             after = histogram_wire(row["after"])
             histogram(after, False)
             mode = "float-trim"
-            request = {"input": case["Histogram"], "threshold": case["Value"], "upper_trim": case["UpperTrim"], "copy": False}
-            expected[row["id"]] = {"receiver_after": after, "input_after": after, "returned_receiver": True, "panic": ""}
+            request = {
+                "input": case["Histogram"],
+                "threshold": case["Value"],
+                "upper_trim": case["UpperTrim"],
+                "copy": False,
+            }
+            expected[row["id"]] = {
+                "receiver_after": after,
+                "input_after": after,
+                "returned_receiver": True,
+                "panic": "",
+            }
         requests.append({"id": row["id"], "mode": mode, "request": request, "borrowed": False})
     responses = execute(kernel, requests, task, "histogram")
     if [row["id"] for row in responses] != list(expected):
@@ -294,7 +347,9 @@ def qualify(reference, kernel, query, frontend, page_size):
     before = sha(frontend)
     (task / "decimal-requests.tsv").write_text(payload)
     with (task / "decimal-candidate.jsonl").open("xb") as out, (task / "decimal-candidate.stderr").open("xb") as err:
-        result = subprocess.run([str(frontend)], input=payload.encode(), stdout=out, stderr=err, timeout=600, check=False)
+        result = subprocess.run(
+            [str(frontend)], input=payload.encode(), stdout=out, stderr=err, timeout=600, check=False
+        )
     if result.returncode or sha(frontend) != before:
         raise ValueError("portable decimal candidate failed or changed")
     actual = [json.loads(line) for line in (task / "decimal-candidate.jsonl").read_bytes().splitlines()]
@@ -310,9 +365,20 @@ def qualify(reference, kernel, query, frontend, page_size):
               "binary_sha256": {"kernel": sha(kernel), "query": sha(query), "frontend": sha(frontend)},
               "reference_binding_sha256": sha(Path(reference) / "binding.json")}
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({"passed": report["passed"], "page_size": page_size, "evidence": str(task),
-                      "families": {name: {"passed": result["passed"], "cases": result.get("cases", result.get("kernel_cases"))}
-                                   for name, result in reports.items()}}), flush=True)
+    print(
+        json.dumps(
+            {
+                "passed": report["passed"],
+                "page_size": page_size,
+                "evidence": str(task),
+                "families": {
+                    name: {"passed": result["passed"], "cases": result.get("cases", result.get("kernel_cases"))}
+                    for name, result in reports.items()
+                },
+            }
+        ),
+        flush=True,
+    )
     return report
 
 

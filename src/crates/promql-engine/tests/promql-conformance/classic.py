@@ -38,16 +38,36 @@ def compare_outcomes(cases, output):
             path = f"actual.steps[{index}]"
             for key in ("panicked", "input_after"):
                 if go[key] != candidate[key]:
-                    failures.append({"id": identity, "path": path + "." + key, "reason": "changed exact backing mutation or panic"})
+                    failures.append(
+                        {"id": identity, "path": path + "." + key, "reason": "changed exact backing mutation or panic"}
+                    )
             if go["result"] is None or candidate["result"] is None:
                 if go["result"] != candidate["result"]:
                     failures.append({"id": identity, "path": path + ".result", "reason": "changed result existence"})
                 continue
             for key in ("value", "reciprocal"):
-                compare_value(go["result"][key], candidate["result"][key], identity, path + ".result." + key, failures, differences)
-            for key in ("quantile", "negative_reciprocal_infinite", "positive_reciprocal_infinite", "less_than_positive_infinity"):
+                compare_value(
+                    go["result"][key],
+                    candidate["result"][key],
+                    identity,
+                    path + ".result." + key,
+                    failures,
+                    differences,
+                )
+            for key in (
+                "quantile",
+                "negative_reciprocal_infinite",
+                "positive_reciprocal_infinite",
+                "less_than_positive_infinity",
+            ):
                 if go["result"][key] != candidate["result"][key]:
-                    failures.append({"id": identity, "path": path + ".result." + key, "reason": "changed diagnostic or composed outcome"})
+                    failures.append(
+                        {
+                            "id": identity,
+                            "path": path + ".result." + key,
+                            "reason": "changed diagnostic or composed outcome",
+                        }
+                    )
     return {"semantic_pass": not failures, "bitwise_pass": not failures and not differences,
             "cases": len(expected), "failures": failures, "bit_differences": differences}
 
@@ -69,10 +89,30 @@ def compare(capture, binary=None):
     report["source_counts"], report["declared_bit_differences"] = counts, []
     for row in cases:
         if row["mode"] == "classic-buckets" and row["declared"] is not None:
-            compare_value(row["declared"]["value"], row["actual"]["steps"][0]["result"]["value"], row["id"], "declared.value", [], report["declared_bit_differences"])
+            compare_value(
+                row["declared"]["value"],
+                row["actual"]["steps"][0]["result"]["value"],
+                row["id"],
+                "declared.value",
+                [],
+                report["declared_bit_differences"],
+            )
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({key: value for key, value in report.items() if key not in {"failures", "bit_differences", "declared_bit_differences"}} |
-                     {"bit_differences": len(report["bit_differences"]), "declared_bit_differences": len(report["declared_bit_differences"]), "evidence": str(task)}), flush=True)
+    print(
+        json.dumps(
+            {
+                key: value
+                for key, value in report.items()
+                if key not in {"failures", "bit_differences", "declared_bit_differences"}
+            }
+            | {
+                "bit_differences": len(report["bit_differences"]),
+                "declared_bit_differences": len(report["declared_bit_differences"]),
+                "evidence": str(task),
+            }
+        ),
+        flush=True,
+    )
     return report
 
 

@@ -15,13 +15,23 @@ from compare import checked_results
 from upstream_inventory import inventory
 
 HERE = Path(__file__).resolve().parent
-BUILTIN_OPTIONS = {"max_samples": 10000, "timeout_ns": 100_000_000_000,
-                   "lookback_ns": 300_000_000_000, "subquery_step_ms": 60000,
-                   "enable_at": True, "enable_negative_offset": True,
-                   "enable_delayed_name_removal": True, "use_start_timestamps": True,
-                   "per_step_stats": False, "parser": {"EnableExperimentalFunctions": True,
-                       "ExperimentalDurationExpr": True, "EnableExtendedRangeSelectors": True,
-                       "EnableBinopFillModifiers": True}}
+BUILTIN_OPTIONS = {
+    "max_samples": 10000,
+    "timeout_ns": 100_000_000_000,
+    "lookback_ns": 300_000_000_000,
+    "subquery_step_ms": 60000,
+    "enable_at": True,
+    "enable_negative_offset": True,
+    "enable_delayed_name_removal": True,
+    "use_start_timestamps": True,
+    "per_step_stats": False,
+    "parser": {
+        "EnableExperimentalFunctions": True,
+        "ExperimentalDurationExpr": True,
+        "EnableExtendedRangeSelectors": True,
+        "EnableBinopFillModifiers": True,
+    },
+}
 
 
 def verify_facade(source, facade):
@@ -59,6 +69,7 @@ def validate_frontend(data):
     ids = [c["id"] for c in lexers]
     if len(set(ids)) != len(ids):
         raise ValueError("duplicate lexer ordinal")
+
     def check_bytes(value):
         if not isinstance(value, str):
             raise ValueError("captured bytes must be base64 strings")
@@ -74,8 +85,9 @@ def validate_frontend(data):
             raise ValueError("declared lexer failure has no error token")
         if not case["declared_failure"] and case["tokens"][:-1] != case["declared_tokens"]:
             raise ValueError("captured successful token stream differs from declared expectations")
-        if not case["declared_failure"] and (not case["tokens"] or
-                data["token_catalog"][str(case["tokens"][-1]["type"])] != "EOF"):
+        if not case["declared_failure"] and (
+            not case["tokens"] or data["token_catalog"][str(case["tokens"][-1]["type"])] != "EOF"
+        ):
             raise ValueError("successful lexer stream has no terminal EOF")
     for case in expressions:
         check_bytes(case["input"])
@@ -159,10 +171,12 @@ def validate_evaluation(metadata, task, expected_commands):
 
 
 def source_commands(source):
-    return {f"testdata/{path.name}:{line}": ("range" if re.match(r"^[ \t]*eval(?:_[a-z]+)?\s+range\s", text) else "instant")
-            for path in sorted((source / "promql/promqltest/testdata").glob("*.test"))
-            for line, text in enumerate(path.read_text().splitlines(), 1)
-            if re.match(r"^[ \t]*eval(?:_[a-z]+)?(?:\s|$)", text)}
+    return {
+        f"testdata/{path.name}:{line}": ("range" if re.match(r"^[ \t]*eval(?:_[a-z]+)?\s+range\s", text) else "instant")
+        for path in sorted((source / "promql/promqltest/testdata").glob("*.test"))
+        for line, text in enumerate(path.read_text().splitlines(), 1)
+        if re.match(r"^[ \t]*eval(?:_[a-z]+)?(?:\s|$)", text)
+    }
 
 
 def capture(upstream, mod_cache, surface="all"):
@@ -188,6 +202,7 @@ def capture(upstream, mod_cache, surface="all"):
         path.chmod(path.stat().st_mode | 0o200)
     hashes = verify_facade(source, facade)
     added = {}
+
     def add(relative, raw):
         target = facade / relative
         if target.exists():
@@ -204,8 +219,10 @@ def capture(upstream, mod_cache, surface="all"):
         add("promql/promqltest/netdata_capture_test.go", (HERE / "capture/evaluation_test.go").read_bytes())
         for package, target in [("wire", "netdatawire"), ("codec", "netdatacodec")]:
             for path in sorted((HERE / "oracle" / package).glob("*.go")):
-                raw = path.read_bytes().replace(b'"netdata-promql-conformance-oracle/wire"',
-                                               b'"github.com/prometheus/prometheus/internal/netdatawire"')
+                raw = path.read_bytes().replace(
+                    b'"netdata-promql-conformance-oracle/wire"',
+                    b'"github.com/prometheus/prometheus/internal/netdatawire"',
+                )
                 add(f"internal/{target}/{path.name}", raw)
         env["NETDATA_PROMQL_CAPTURE_EVALUATION"] = str(task)
         private_tmp = task / "tmp"
@@ -229,7 +246,10 @@ def capture(upstream, mod_cache, surface="all"):
             r"^const (\w+) = (\d+)$", generated, re.M)}
         counts.update(validate_frontend(frontend))
         frontend_path.write_text(json.dumps(frontend, indent=2) + "\n")
-        outputs["frontend"] = {"path": "frontend.json", "sha256": hashlib.sha256(frontend_path.read_bytes()).hexdigest()}
+        outputs["frontend"] = {
+            "path": "frontend.json",
+            "sha256": hashlib.sha256(frontend_path.read_bytes()).hexdigest(),
+        }
     if surface in {"evaluation", "all"}:
         metadata = json.loads((task / "evaluation-metadata.json").read_text())
         counts.update(validate_evaluation(metadata, task, source_commands(source)))
@@ -237,12 +257,16 @@ def capture(upstream, mod_cache, surface="all"):
             with (task / name).open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             outputs[name] = {"path": name, "sha256": digest}
-    manifest = {"schema_version": 1, "reference": "prometheus/prometheus",
-                "commit": "5241a27fe3c6983549fccc32f6e65917408c63cd",
-                "source_sha256": hashes, "added_sha256": {relative: hashlib.sha256(raw).hexdigest() for relative, raw in added.items()},
-                "outputs": outputs,
-                "counts": counts,
-                "qualification": "Original upstream assertions and fixture capture; no Rust candidate pass."}
+    manifest = {
+        "schema_version": 1,
+        "reference": "prometheus/prometheus",
+        "commit": "5241a27fe3c6983549fccc32f6e65917408c63cd",
+        "source_sha256": hashes,
+        "added_sha256": {relative: hashlib.sha256(raw).hexdigest() for relative, raw in added.items()},
+        "outputs": outputs,
+        "counts": counts,
+        "qualification": "Original upstream assertions and fixture capture; no Rust candidate pass.",
+    }
     (task / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps({"capture_directory": str(task), **counts}), flush=True)
     return task

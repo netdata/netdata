@@ -10,16 +10,39 @@ from classic_capture import COMMIT, GO_FILES, HERE, HOOK, MODULE, PROFILE, TEMPL
 from compare import bits, same_number
 from histogram_reference import fields, input_ledger as histogram_ledger, integer, number
 
-OWNERS = {name: source for source, names in {
-    "promql/quantile.go": ("BucketQuantile", "BucketFraction", "coalesceBuckets", "ensureMonotonicAndIgnoreSmallDeltas", "smallDeltaTolerance"),
-    "promql/quantile_test.go": ("TestBucketQuantile_ForcedMonotonicity",),
-    "util/almost/almost.go": ("Equal", "minNormal"), "util/almost/almost_test.go": ("TestEqual",),
-    "src/slices/sort.go": ("SortFunc", "sortedHint", "unknownHint", "xorshift", "Next", "nextPowerOfTwo"),
-    "src/slices/zsortanyfunc.go": ("insertionSortCmpFunc", "siftDownCmpFunc", "heapSortCmpFunc", "pdqsortCmpFunc", "partitionCmpFunc",
-                                 "partitionEqualCmpFunc", "partialInsertionSortCmpFunc", "breakPatternsCmpFunc", "choosePivotCmpFunc",
-                                 "order2CmpFunc", "medianCmpFunc", "medianAdjacentCmpFunc", "reverseRangeCmpFunc"),
-    "src/sort/search.go": ("Search",),
-}.items() for name in names}
+OWNERS = {
+    name: source
+    for source, names in {
+        "promql/quantile.go": (
+            "BucketQuantile",
+            "BucketFraction",
+            "coalesceBuckets",
+            "ensureMonotonicAndIgnoreSmallDeltas",
+            "smallDeltaTolerance",
+        ),
+        "promql/quantile_test.go": ("TestBucketQuantile_ForcedMonotonicity",),
+        "util/almost/almost.go": ("Equal", "minNormal"),
+        "util/almost/almost_test.go": ("TestEqual",),
+        "src/slices/sort.go": ("SortFunc", "sortedHint", "unknownHint", "xorshift", "Next", "nextPowerOfTwo"),
+        "src/slices/zsortanyfunc.go": (
+            "insertionSortCmpFunc",
+            "siftDownCmpFunc",
+            "heapSortCmpFunc",
+            "pdqsortCmpFunc",
+            "partitionCmpFunc",
+            "partitionEqualCmpFunc",
+            "partialInsertionSortCmpFunc",
+            "breakPatternsCmpFunc",
+            "choosePivotCmpFunc",
+            "order2CmpFunc",
+            "medianCmpFunc",
+            "medianAdjacentCmpFunc",
+            "reverseRangeCmpFunc",
+        ),
+        "src/sort/search.go": ("Search",),
+    }.items()
+    for name in names
+}
 QUANTILE_FIXTURES = {"simple - monotonic": False, "simple - non-monotonic middle": True,
                      "real example - monotonic": False, "real example - non-monotonic": True,
                      "real example 2 - monotonic": False, "real example 2 - non-monotonic": True}
@@ -121,11 +144,17 @@ def validate_outcome(mode, request, actual):
                 if details != {"forced_monotonicity": False, "fixed_precision": False, "min_bound": encoded(0.0),
                                "max_bound": encoded(0.0), "max_decrease": encoded(0.0)}:
                     raise ValueError("classic early return produced monotonicity metadata")
-                expected = "7ff8000000000001" if math.isnan(q) or not early else encoded(-math.inf if q < 0 else math.inf)
+                expected = (
+                    "7ff8000000000001" if math.isnan(q) or not early else encoded(-math.inf if q < 0 else math.inf)
+                )
                 if result["value"] != expected:
                     raise ValueError("classic early return changed its source scalar")
             elif not details["forced_monotonicity"]:
-                if (details["min_bound"], details["max_bound"], details["max_decrease"]) != (encoded(math.inf), encoded(-math.inf), encoded(0.0)):
+                if (details["min_bound"], details["max_bound"], details["max_decrease"]) != (
+                    encoded(math.inf),
+                    encoded(-math.inf),
+                    encoded(0.0),
+                ):
                     raise ValueError("uncorrected classic quantile changed diagnostic sentinels")
             else:
                 if not bits(details["max_decrease"])[1] > 0:
@@ -150,15 +179,19 @@ def validate_declaration(row):
             raise ValueError("original almost.Equal assertion failed")
         return
     fields(declaration, ("comparison", "value", "epsilon", "forced_monotonicity", "fixed_precision"))
-    if (declaration["comparison"] != "relative_epsilon" or declaration["epsilon"] != encoded(1e-12)
-            or type(declaration["forced_monotonicity"]) is not bool or type(declaration["fixed_precision"]) is not bool):
+    if (
+        declaration["comparison"] != "relative_epsilon"
+        or declaration["epsilon"] != encoded(1e-12)
+        or type(declaration["forced_monotonicity"]) is not bool
+        or type(declaration["fixed_precision"]) is not bool
+    ):
         raise ValueError("original classic assertion scope changed")
     number(declaration["value"])
     step = row["actual"]["steps"][0]
     if step["panicked"]:
         raise ValueError("original classic assertion panicked")
     expected, actual = bits(declaration["value"])[1], bits(step["result"]["value"])[1]
-    if expected == 0 or not abs(expected-actual)/abs(expected) <= 1e-12:
+    if expected == 0 or not abs(expected - actual) / abs(expected) <= 1e-12:
         raise ValueError("original classic relative-epsilon assertion failed")
     for flag in ("forced_monotonicity", "fixed_precision"):
         if step["result"]["quantile"][flag] != declaration[flag]:
@@ -182,9 +215,16 @@ def roster():
 
 
 def validate_cases(document, ledger):
-    fields(ledger, ("schema_version", "commit", "module", "source_manifest_sha256", "go_manifest", "definitions", "cases"))
-    if (type(ledger["schema_version"]) is not int or ledger["schema_version"] != 1 or ledger["commit"] != COMMIT
-            or ledger["module"] != MODULE or ledger["source_manifest_sha256"] != histogram_ledger()["source_manifest_sha256"]):
+    fields(
+        ledger, ("schema_version", "commit", "module", "source_manifest_sha256", "go_manifest", "definitions", "cases")
+    )
+    if (
+        type(ledger["schema_version"]) is not int
+        or ledger["schema_version"] != 1
+        or ledger["commit"] != COMMIT
+        or ledger["module"] != MODULE
+        or ledger["source_manifest_sha256"] != histogram_ledger()["source_manifest_sha256"]
+    ):
         raise ValueError("classic input attribution changed")
     fields(ledger["go_manifest"], GO_FILES)
     fields(ledger["definitions"], OWNERS)
@@ -201,7 +241,9 @@ def validate_cases(document, ledger):
     for name, lines in (("TestBucketQuantile_ForcedMonotonicity", [315]), ("TestEqual", [45])):
         if ledger["definitions"][name]["call_lines"] != lines:
             raise ValueError("classic original helper call position changed")
-    fields(document, ("schema_version", "commit", "go_version", "go_os", "go_arch", "original_assertions_passed", "cases"))
+    fields(
+        document, ("schema_version", "commit", "go_version", "go_os", "go_arch", "original_assertions_passed", "cases")
+    )
     if (type(document["schema_version"]) is not int or document["schema_version"] != 1 or document["commit"] != COMMIT
             or document["go_version"] != "go1.27.1" or document["go_os"] != "linux" or document["go_arch"] != "amd64"
             or document["original_assertions_passed"] is not True):
@@ -221,8 +263,12 @@ def validate_cases(document, ledger):
     for row in document["cases"]:
         fields(row, ("id", "mode", "request", "declared", "source", "actual"))
         identity = row["id"]
-        if (type(identity) is not str or identity in seen or expected.get(identity) != row["mode"]
-                or {key: row[key] for key in ("id", "mode", "request", "declared", "source")} != bindings.get(identity)):
+        if (
+            type(identity) is not str
+            or identity in seen
+            or expected.get(identity) != row["mode"]
+            or {key: row[key] for key in ("id", "mode", "request", "declared", "source")} != bindings.get(identity)
+        ):
             raise ValueError("classic result/input binding changed")
         validate_outcome(row["mode"], row["request"], row["actual"])
         validate_declaration(row)
@@ -242,7 +288,10 @@ def validate_cases(document, ledger):
             fields(row["source"], ("file", "line", "row"))
             integer(row["source"]["line"], 45, 45)
             integer(row["source"]["row"], index, index)
-            if row["source"] != {"file": "util/almost/almost_test.go", "line": 45, "row": index} or type(row["declared"]) is not bool:
+            if (
+                row["source"] != {"file": "util/almost/almost_test.go", "line": 45, "row": index}
+                or type(row["declared"]) is not bool
+            ):
                 raise ValueError("classic original almost.Equal scope changed")
         elif row["source"] is not None or row["declared"] is not None:
             raise ValueError("supplemental classic case was attributed as an original assertion")
@@ -258,21 +307,45 @@ def validate_cases(document, ledger):
 def load(path):
     path = directory(path)
     metadata = json.loads((path / "metadata.json").read_bytes())
-    fields(metadata, ("schema_version", "commit", "profile", "counts", "generator_sha256", "definitions_sha256", "templates",
-                      "source_files", "go_manifest_sha256", "hook_sha256", "output_sha256"))
+    fields(
+        metadata,
+        (
+            "schema_version",
+            "commit",
+            "profile",
+            "counts",
+            "generator_sha256",
+            "definitions_sha256",
+            "templates",
+            "source_files",
+            "go_manifest_sha256",
+            "hook_sha256",
+            "output_sha256",
+        ),
+    )
     ledger = input_ledger()
     definitions = json.loads((path / "definitions.json").read_bytes())
     manifest = json.loads((path / "source-manifest.json").read_bytes())
     go_manifest = json.loads((path / "go-manifest.json").read_bytes())
     hook, raw = generate_hook(definitions), (path / "observations.json").read_bytes()
-    if (type(metadata["schema_version"]) is not int or metadata["schema_version"] != 1 or metadata["commit"] != COMMIT
-            or metadata["profile"] != PROFILE or metadata["source_files"] != len(manifest)
-            or digest(manifest) != ledger["source_manifest_sha256"] or definitions != ledger["definitions"]
-            or go_manifest != ledger["go_manifest"] or metadata["go_manifest_sha256"] != digest(go_manifest)
-            or metadata["definitions_sha256"] != digest(definitions) or metadata["hook_sha256"] != hashlib.sha256(hook).hexdigest()
-            or metadata["output_sha256"] != hashlib.sha256(raw).hexdigest()
-            or metadata["generator_sha256"] != hashlib.sha256((HERE / "capture/classic_sources.go").read_bytes()).hexdigest()
-            or metadata["templates"] != {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES}):
+    if (
+        type(metadata["schema_version"]) is not int
+        or metadata["schema_version"] != 1
+        or metadata["commit"] != COMMIT
+        or metadata["profile"] != PROFILE
+        or metadata["source_files"] != len(manifest)
+        or digest(manifest) != ledger["source_manifest_sha256"]
+        or definitions != ledger["definitions"]
+        or go_manifest != ledger["go_manifest"]
+        or metadata["go_manifest_sha256"] != digest(go_manifest)
+        or metadata["definitions_sha256"] != digest(definitions)
+        or metadata["hook_sha256"] != hashlib.sha256(hook).hexdigest()
+        or metadata["output_sha256"] != hashlib.sha256(raw).hexdigest()
+        or metadata["generator_sha256"]
+        != hashlib.sha256((HERE / "capture/classic_sources.go").read_bytes()).hexdigest()
+        or metadata["templates"]
+        != {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES}
+    ):
         raise ValueError("classic reference source/artifact attribution changed")
     facade, go_facade = directory(path / "reference"), directory(path / "go-reference")
     for base, expected in ((facade, manifest | {HOOK: hashlib.sha256(hook).hexdigest()}), (go_facade, go_manifest)):
@@ -286,7 +359,7 @@ def load(path):
     for definition in definitions.values():
         base = go_facade if definition["source"].startswith("src/") else facade
         lines = (base / definition["source"]).read_text().splitlines(keepends=True)
-        if not "".join(lines[definition["line"]-1:]).startswith(definition["body"]):
+        if not "".join(lines[definition["line"] - 1:]).startswith(definition["body"]):
             raise ValueError("classic definition differs from its source position")
     document = json.loads(raw)
     counts = validate_cases(document, ledger)

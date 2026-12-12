@@ -17,12 +17,37 @@ from query import checked_candidate_packets, dataset_hex, request_hex
 
 HERE = Path(__file__).resolve().parent
 CRATE = HERE.parents[1]
-SOURCES = ("src/lib.rs", "src/streaming/query_tests.rs", "src/streaming.rs", "src/streaming/vector.rs", "src/streaming/cursor.rs", "src/streaming/memory.rs",
-           "src/streaming/query.rs", "src/streaming/group.rs", "src/streaming/subquery.rs", "src/streaming/numeric.rs",
-           "src/range_step.rs", "src/matrix_reader.rs", "src/mad.rs", "src/range_numeric.rs", "src/temporal_quantile.rs", "src/temporary_float_bits.rs", "src/storage.rs", "src/c_abi/provider.rs", "src/aggregation.rs",
-           "src/range_rolling.rs", "src/range_windows.rs", "src/range_float.rs", "src/range_rates.rs",
-           "src/forward_range.rs", "src/range_reduce.rs", "src/float_functions.rs", "src/evaluator.rs", "src/execution.rs",
-           "src/bin/query_fixture.rs")
+SOURCES = (
+    "src/lib.rs",
+    "src/streaming/query_tests.rs",
+    "src/streaming.rs",
+    "src/streaming/vector.rs",
+    "src/streaming/cursor.rs",
+    "src/streaming/memory.rs",
+    "src/streaming/query.rs",
+    "src/streaming/group.rs",
+    "src/streaming/subquery.rs",
+    "src/streaming/numeric.rs",
+    "src/range_step.rs",
+    "src/matrix_reader.rs",
+    "src/mad.rs",
+    "src/range_numeric.rs",
+    "src/temporal_quantile.rs",
+    "src/temporary_float_bits.rs",
+    "src/storage.rs",
+    "src/c_abi/provider.rs",
+    "src/aggregation.rs",
+    "src/range_rolling.rs",
+    "src/range_windows.rs",
+    "src/range_float.rs",
+    "src/range_rates.rs",
+    "src/forward_range.rs",
+    "src/range_reduce.rs",
+    "src/float_functions.rs",
+    "src/evaluator.rs",
+    "src/execution.rs",
+    "src/bin/query_fixture.rs",
+)
 
 
 def source_hashes():
@@ -80,6 +105,7 @@ MEDIAN_CASES = [
     ("abs(quantile_over_time(0.5,median_g[4s]))", -2000, 3000, 1000, [1., 1.5, 2.]),
     ("quantile_over_time(0.5,median_edge[13s])", 13000, 13000, 1000, ["7ff80000000fc009"]),
 ]
+
 
 def window_inputs():
     definitions = [

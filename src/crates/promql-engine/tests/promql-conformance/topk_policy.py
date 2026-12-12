@@ -112,10 +112,19 @@ def capture(base):
             json.loads((task / f"{phase}-original.json").read_bytes()), phase_inputs)
     if any(cursor_calls.sha(base / name) != digest for name, digest in bindings.items()):
         raise ValueError("policy original executable or source changed during capture")
-    (task / "manifest.json").write_text(json.dumps({"required": len(declared),
-        "base_ids": [row[0] for row in declared], "original_bindings": bindings,
-        "canonicalization": "raw label-byte order only at declared derived matrix map boundary",
-        "files": {name: cursor_calls.sha(task / name) for name in sorted(FILES)}}, indent=2) + "\n")
+    (task / "manifest.json").write_text(
+        json.dumps(
+            {
+                "required": len(declared),
+                "base_ids": [row[0] for row in declared],
+                "original_bindings": bindings,
+                "canonicalization": "raw label-byte order only at declared derived matrix map boundary",
+                "files": {name: cursor_calls.sha(task / name) for name in sorted(FILES)},
+            },
+            indent=2,
+        )
+        + "\n"
+    )
     load(task, base)
     print(json.dumps({"capture": str(task), "controls": len(declared)}), flush=True)
     return task

@@ -29,7 +29,9 @@ TEST_FILES = ("extended_vectors.test", "histograms.test", "native_histograms.tes
 def generate_hook():
     previous = (HERE / "capture" / TEMPLATES[1]).read_text()
     start, end = previous.index("\tnan :="), previous.index("\tquantiles :=")
-    supplemental = (HERE / "capture" / TEMPLATES[3]).read_text().replace("/* PRIOR_HISTOGRAM_FIXTURES */", previous[start:end])
+    supplemental = (
+        (HERE / "capture" / TEMPLATES[3]).read_text().replace("/* PRIOR_HISTOGRAM_FIXTURES */", previous[start:end])
+    )
     template = (HERE / "capture" / TEMPLATES[0]).read_text()
     replacements = {
         "PACKAGE": "promqltest",
@@ -39,7 +41,9 @@ def generate_hook():
             "github.com/prometheus/prometheus/schema"
             "github.com/prometheus/prometheus/promql"
             "github.com/prometheus/prometheus/promql/parser"''',
-        "HELPER_ALIASES": "var netdataHelperFraction = promql.HistogramFraction\nvar netdataHelperQuantile = promql.HistogramQuantile",
+        "HELPER_ALIASES": (
+            "var netdataHelperFraction = promql.HistogramFraction\nvar netdataHelperQuantile = promql.HistogramQuantile"
+        ),
         "CAPTURE_FUNCTIONS": (HERE / "capture" / TEMPLATES[2]).read_text() + "\n" + supplemental,
         "CAPTURE_BODY": '''engine := NewTestEngine(t, false, 5*time.Minute, DefaultMaxSamplesPerQuery)
             cases := []map[string]any{}
@@ -73,10 +77,25 @@ def capture(mod_cache, write_input_ledger=False):
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
     env = os.environ.copy()
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(parent / "go-build"), GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local",
-               GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1", TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
-    profile = json.loads(subprocess.check_output(["go", "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
-                                               cwd=HERE / "oracle", env=env))
+    env.update(
+        GOMODCACHE=str(cache),
+        GOCACHE=str(parent / "go-build"),
+        GOPROXY="off",
+        GOSUMDB="off",
+        GOTOOLCHAIN="local",
+        GOWORK="off",
+        GOFLAGS="-mod=readonly",
+        GOAMD64="v1",
+        TMPDIR=str(directory(private_tmp)),
+        GOTMPDIR=str(private_tmp),
+    )
+    profile = json.loads(
+        subprocess.check_output(
+            ["go", "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
+            cwd=HERE / "oracle",
+            env=env,
+        )
+    )
     if profile != PROFILE:
         raise ValueError("unexpected native statistic compiler profile")
     run(["go", "mod", "verify"], HERE / "oracle", env)
@@ -108,10 +127,21 @@ def capture(mod_cache, write_input_ledger=False):
             or any(path.is_symlink() for path in paths)):
         raise ValueError("unlisted native statistic reference source")
     document = json.loads((task / "observations.json").read_bytes())
-    ledger = {"schema_version": 1, "commit": COMMIT, "module": MODULE, "source_manifest_sha256": digest(manifest),
-              "definitions": sources["definitions"], "source_commands": sources["commands"], "commands": document["commands"],
-              "cases": [{key: row[key] for key in ("id", "mode", "request", "declared", "source")} for row in document["cases"]]}
-    ledger_path = reference_json.fixture_path("histogram-statistics-original-inputs.json.gz", for_capture=write_input_ledger)
+    ledger = {
+        "schema_version": 1,
+        "commit": COMMIT,
+        "module": MODULE,
+        "source_manifest_sha256": digest(manifest),
+        "definitions": sources["definitions"],
+        "source_commands": sources["commands"],
+        "commands": document["commands"],
+        "cases": [
+            {key: row[key] for key in ("id", "mode", "request", "declared", "source")} for row in document["cases"]
+        ],
+    }
+    ledger_path = reference_json.fixture_path(
+        "histogram-statistics-original-inputs.json.gz", for_capture=write_input_ledger
+    )
     if not write_input_ledger and ledger != reference_json.load(ledger_path):
         raise ValueError("native statistic source/input bindings changed")
     from histogram_statistics_reference import validate_cases
@@ -125,11 +155,18 @@ def capture(mod_cache, write_input_ledger=False):
         reference_json.store(ledger_path, ledger)
     for name, value in (("sources.json", sources), ("source-manifest.json", manifest)):
         (task / name).write_text(json.dumps(value, indent=2) + "\n")
-    metadata = {"schema_version": 1, "commit": COMMIT, "profile": profile, "counts": counts,
-                "generator_sha256": hashlib.sha256(generator.read_bytes()).hexdigest(), "sources_sha256": digest(sources),
-                "templates": {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES},
-                "source_files": len(manifest), "hook_sha256": hashlib.sha256(hook).hexdigest(),
-                "output_sha256": hashlib.sha256((task / "observations.json").read_bytes()).hexdigest()}
+    metadata = {
+        "schema_version": 1,
+        "commit": COMMIT,
+        "profile": profile,
+        "counts": counts,
+        "generator_sha256": hashlib.sha256(generator.read_bytes()).hexdigest(),
+        "sources_sha256": digest(sources),
+        "templates": {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES},
+        "source_files": len(manifest),
+        "hook_sha256": hashlib.sha256(hook).hexdigest(),
+        "output_sha256": hashlib.sha256((task / "observations.json").read_bytes()).hexdigest(),
+    }
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     print(json.dumps({"capture": str(task), "counts": counts}), flush=True)
     return task
@@ -138,6 +175,8 @@ def capture(mod_cache, write_input_ledger=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mod-cache", required=True, help="existing pinned Go module cache; downloads disabled")
-    parser.add_argument("--write-input-ledger", action="store_true", help="explicitly extend independent Go source/input bindings")
+    parser.add_argument(
+        "--write-input-ledger", action="store_true", help="explicitly extend independent Go source/input bindings"
+    )
     args = parser.parse_args()
     capture(args.mod_cache, args.write_input_ledger)

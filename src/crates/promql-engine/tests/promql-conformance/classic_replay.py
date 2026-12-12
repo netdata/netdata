@@ -37,7 +37,9 @@ def capture(mod_cache):
         raise ValueError("original replay runtime changed")
     shutil.copy2(HERE / "capture/classic_replay.go", task / "capture.go")
     inputs = requests()
-    (task / "original-requests.jsonl").write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in inputs))
+    (task / "original-requests.jsonl").write_text(
+        "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in inputs)
+    )
     commands = (("verify", ["go", "mod", "verify"]),
                 ("build", ["go", "build", "-p", "4", "-o", str(task / "original-probe"), str(task / "capture.go")]))
     for label, command in commands:
@@ -70,10 +72,13 @@ def load_supplement(task):
     if metadata["commit"] != COMMIT or metadata["profile"] != PROFILE or metadata["cases"] != 15000:
         raise ValueError("original replay supplement binding changed")
     manifest = json.loads((task / "source-manifest.json").read_text())
-    if (metadata["source_manifest_sha256"] != input_ledger()["source_manifest_sha256"]
-            or digest(manifest) != metadata["source_manifest_sha256"]
-            or len(manifest) != metadata["source_files_verified"]
-            or metadata["files"]["capture.go"] != hashlib.sha256((HERE / "capture/classic_replay.go").read_bytes()).hexdigest()):
+    if (
+        metadata["source_manifest_sha256"] != input_ledger()["source_manifest_sha256"]
+        or digest(manifest) != metadata["source_manifest_sha256"]
+        or len(manifest) != metadata["source_files_verified"]
+        or metadata["files"]["capture.go"]
+        != hashlib.sha256((HERE / "capture/classic_replay.go").read_bytes()).hexdigest()
+    ):
         raise ValueError("original replay supplement source pin changed")
     for name, expected in metadata["files"].items():
         if Path(name).name != name or hashlib.sha256((task / name).read_bytes()).hexdigest() != expected:
@@ -124,15 +129,29 @@ def compare_outcomes(cases, output):
         actual, source = row["actual"], expected[identity]
         fields(actual, ("panicked", "result", "reads", "polls"))
         count = len(source["request"]["buckets"] or [])
-        bound = 2 * count if source["request"]["operation"]["kind"] == "fraction" else count * (2 + (count - 1).bit_length())
+        bound = (
+            2 * count
+            if source["request"]["operation"]["kind"] == "fraction"
+            else count * (2 + (count - 1).bit_length())
+        )
         if (type(actual["panicked"]) is not bool or type(actual["reads"]) is not int or type(actual["polls"]) is not int
                 or not 0 <= actual["reads"] <= bound or actual["polls"] < 0):
             failures.append({"id": identity, "path": "actual", "reason": "invalid shape or count-read bound"})
             continue
         try:
-            validate_outcome("classic-buckets", {"buckets": source["request"]["buckets"], "operations": [source["request"]["operation"]]},
-                             {"steps": [{"panicked": actual["panicked"], "result": actual["result"],
-                                         "input_after": source["original_after"]}]})
+            validate_outcome(
+                "classic-buckets",
+                {"buckets": source["request"]["buckets"], "operations": [source["request"]["operation"]]},
+                {
+                    "steps": [
+                        {
+                            "panicked": actual["panicked"],
+                            "result": actual["result"],
+                            "input_after": source["original_after"],
+                        }
+                    ]
+                },
+            )
         except ValueError as error:
             failures.append({"id": identity, "path": "actual", "reason": str(error)})
             continue
@@ -143,10 +162,19 @@ def compare_outcomes(cases, output):
         if go["result"] is None:
             continue
         for key in ("value", "reciprocal"):
-            compare_value(go["result"][key], actual["result"][key], identity, "actual.result." + key, failures, differences)
-        for key in ("quantile", "negative_reciprocal_infinite", "positive_reciprocal_infinite", "less_than_positive_infinity"):
+            compare_value(
+                go["result"][key], actual["result"][key], identity, "actual.result." + key, failures, differences
+            )
+        for key in (
+            "quantile",
+            "negative_reciprocal_infinite",
+            "positive_reciprocal_infinite",
+            "less_than_positive_infinity",
+        ):
             if go["result"][key] != actual["result"][key]:
-                failures.append({"id": identity, "path": "actual.result." + key, "reason": "changed notes or composed outcome"})
+                failures.append(
+                    {"id": identity, "path": "actual.result." + key, "reason": "changed notes or composed outcome"}
+                )
     return {"cases": len(cases), "semantic_pass": not failures, "bitwise_pass": not failures and not differences,
             "failures": failures, "bit_differences": differences}
 

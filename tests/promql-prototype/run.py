@@ -12,8 +12,10 @@ from compare import compare, difference, numeric_difference_report
 
 HERE = Path(__file__).resolve().parent
 
+
 def load(path):
     return json.loads(path.read_text())
+
 
 def invoke(command, output=None, env=None):
     print(shlex.join(map(str, command)), flush=True)
@@ -26,6 +28,7 @@ def invoke(command, output=None, env=None):
         output.write_text(result.stdout)
         return json.loads(result.stdout)
     return result.stdout.strip()
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -47,29 +50,43 @@ def main():
         assert ref["B036"]["rows"][0]["points"] == [[600000, "175"]]
         assert ref["B045"]["rows"][0]["points"] == [[600000, "5"]]
         assert ref["B067"]["kind"] == 3 and [p[0] for p in ref["B067"]["rows"][0]["points"]] == [480000, 540000, 600000]
-    summary = {"dataset_sha256": hashlib.sha256(args.dataset.read_bytes()).hexdigest(),
-               "cases_sha256": hashlib.sha256(args.cases.read_bytes()).hexdigest(), "mode": mode, "candidates": {},
-               "oracle_annotations": {r["id"]:{"warnings":r.get("warnings",[]),"infos":r.get("infos",[])} for r in reference["results"] if r.get("warnings") or r.get("infos")}}
+    summary = {
+        "dataset_sha256": hashlib.sha256(args.dataset.read_bytes()).hexdigest(),
+        "cases_sha256": hashlib.sha256(args.cases.read_bytes()).hexdigest(),
+        "mode": mode,
+        "candidates": {},
+        "oracle_annotations": {
+            r["id"]: {"warnings": r.get("warnings", []), "infos": r.get("infos", [])}
+            for r in reference["results"]
+            if r.get("warnings") or r.get("infos")
+        },
+    }
     environment = os.environ.copy()
     if args.sanitize:
-        environment.update(ASAN_OPTIONS="detect_leaks=1:abort_on_error=1", UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1")
+        environment.update(
+            ASAN_OPTIONS="detect_leaks=1:abort_on_error=1", UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
+        )
     regression_reference = risk_reference = None
     if not args.baseline_only:
-        regression_reference = invoke([oracle, args.dataset, HERE / "regression.json"], output / "regression-reference.json")
+        regression_reference = invoke(
+            [oracle, args.dataset, HERE / "regression.json"], output / "regression-reference.json"
+        )
         risk_reference = invoke([oracle, args.dataset, HERE / "risk.json"], output / "risk-reference.json")
     failed = False
     for language in ["c", "cpp", "rust"]:
         host = HERE / "build" / mode / f"{language}-host"
         got = invoke([host, args.dataset, args.cases], output / f"{language}-baseline.json", environment)
         failures = compare(reference, got, cases)
-        evidence = {"profile_passed": len(cases)-len(failures), "profile_total": len(cases), "failures": failures}
+        evidence = {"profile_passed": len(cases) - len(failures), "profile_total": len(cases), "failures": failures}
         evidence["numeric_bits"] = {"profile": numeric_difference_report(reference, got, cases)}
         if not args.baseline_only:
             evidence["ownership"] = invoke([HERE / "build" / mode / f"{language}-ownership"], env=environment)
             regression = load(HERE / "regression.json")
-            got = invoke([host, args.dataset, HERE / "regression.json"], output / f"{language}-regression.json", environment)
+            got = invoke(
+                [host, args.dataset, HERE / "regression.json"], output / f"{language}-regression.json", environment
+            )
             evidence["regression_failures"] = compare(regression_reference, got, regression)
-            evidence["regression_passed"] = len(regression)-len(evidence["regression_failures"])
+            evidence["regression_passed"] = len(regression) - len(evidence["regression_failures"])
             evidence["numeric_bits"]["regressions"] = numeric_difference_report(regression_reference, got, regression)
             got = invoke([host, args.dataset, HERE / "risk.json"], output / f"{language}-risk.json", environment)
             refs = {r["id"]: r for r in risk_reference["results"]}
@@ -79,8 +96,20 @@ def main():
                 if ident in ["R068", "R069", "R-after"]:
                     err = difference(refs[ident], r)
                 else:
-                    needles = {"R-cancel": "cancelled", "R-budget": "budget", "R-fault": "allocation", "R-invalid": "expected", "R-deep": "depth limit", "R-long": "token limit", "R-unwind": "panic contained" if language == "rust" else "evaluation"}
-                    err = None if r["kind"] == 4 and needles[ident] in r.get("error", "") else "expected controlled failure"
+                    needles = {
+                        "R-cancel": "cancelled",
+                        "R-budget": "budget",
+                        "R-fault": "allocation",
+                        "R-invalid": "expected",
+                        "R-deep": "depth limit",
+                        "R-long": "token limit",
+                        "R-unwind": "panic contained" if language == "rust" else "evaluation",
+                    }
+                    err = (
+                        None
+                        if r["kind"] == 4 and needles[ident] in r.get("error", "")
+                        else "expected controlled failure"
+                    )
                     if ident == "R-cancel" and r["work"] != 30:
                         err = "cancellation must happen after temporary rows exist"
                 if err:
@@ -90,6 +119,7 @@ def main():
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
     raise SystemExit(bool(failed))
+
 
 if __name__ == "__main__":
     main()

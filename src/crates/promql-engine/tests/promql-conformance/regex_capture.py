@@ -85,14 +85,24 @@ def capture(mod_cache):
         raise ValueError("regex hook changed during capture")
     digests = {name: hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
                for name, manifest in manifests.items()}
-    metadata = {"schema_version": 1, "source_file_counts": {name: len(rows) for name, rows in manifests.items()},
-                "source_digests": digests, "hook_digests": {path.name + ":" + path.parent.name:
-                    hashlib.sha256(raw).hexdigest() for path, raw in hooks.items()}, "requests_sha256": request_digest,
-                    "outputs": {}}
-    (task / "source-manifests.json").write_text(json.dumps(manifests, indent=2)+"\n")
+    metadata = {
+        "schema_version": 1,
+        "source_file_counts": {name: len(rows) for name, rows in manifests.items()},
+        "source_digests": digests,
+        "hook_digests": {
+            path.name + ":" + path.parent.name: hashlib.sha256(raw).hexdigest() for path, raw in hooks.items()
+        },
+        "requests_sha256": request_digest,
+        "outputs": {},
+    }
+    (task / "source-manifests.json").write_text(json.dumps(manifests, indent=2) + "\n")
     counts = {}
     expected_counts = {name: len(rows) for name, rows in expected_bindings.items()}
-    for name, expected_commit in (("syntax", GRAFANA_COMMIT), ("regexp", GRAFANA_COMMIT), ("selectors", PROMETHEUS_COMMIT)):
+    for name, expected_commit in (
+        ("syntax", GRAFANA_COMMIT),
+        ("regexp", GRAFANA_COMMIT),
+        ("selectors", PROMETHEUS_COMMIT),
+    ):
         expected_count = expected_counts[name]
         raw = (task / f"{name}.json").read_bytes()
         data = json.loads(raw)
@@ -107,7 +117,7 @@ def capture(mod_cache):
         metadata["outputs"][name] = {"sha256": hashlib.sha256(raw).hexdigest(), "cases": expected_count}
     if reference_json.fixture_path("regex-requests.json").read_bytes() != request_bytes:
         raise ValueError("targeted requests changed during regex capture")
-    (task / "metadata.json").write_text(json.dumps(metadata, indent=2)+"\n")
+    (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     print(json.dumps({"capture": str(task), "cases": counts, "source_files": metadata["source_file_counts"]}))
     return task
 

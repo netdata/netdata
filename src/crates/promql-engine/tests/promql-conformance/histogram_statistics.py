@@ -58,12 +58,30 @@ def compare(capture, binary=None):
     report["source_counts"], report["declared_bit_differences"] = counts, []
     for row in cases:
         if row["declared"] is not None:
-            compare_value(row["declared"]["value"], row["actual"]["value"], row["id"], "declared.value", [], report["declared_bit_differences"])
+            compare_value(
+                row["declared"]["value"],
+                row["actual"]["value"],
+                row["id"],
+                "declared.value",
+                [],
+                report["declared_bit_differences"],
+            )
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({key: value for key, value in report.items() if key not in
-                     {"failures", "bit_differences", "declared_bit_differences"}} |
-                     {"bit_differences": len(report["bit_differences"]),
-                      "declared_bit_differences": len(report["declared_bit_differences"]), "evidence": str(task)}), flush=True)
+    print(
+        json.dumps(
+            {
+                key: value
+                for key, value in report.items()
+                if key not in {"failures", "bit_differences", "declared_bit_differences"}
+            }
+            | {
+                "bit_differences": len(report["bit_differences"]),
+                "declared_bit_differences": len(report["declared_bit_differences"]),
+                "evidence": str(task),
+            }
+        ),
+        flush=True,
+    )
     return report
 
 

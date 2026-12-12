@@ -10,7 +10,10 @@ def capture_fixture():
     eof = {"type": 57352, "position": 1, "value": ""}
     bad = {"type": 57353, "position": 0, "value": "ZXJyb3I="}
     error = {"start": 0, "end": 1, "line_offset": 0, "message": "ZXJyb3I=", "query_ref": "input"}
-    ast = {"root": {"node_ref": 0}, "nodes": [{"node": "NumberLiteral", "fields": {"Val": {"float_bits": "3ff0000000000000"}}}]}
+    ast = {
+        "root": {"node_ref": 0},
+        "nodes": [{"node": "NumberLiteral", "fields": {"Val": {"float_bits": "3ff0000000000000"}}}],
+    }
     return {"schema_version": 1, "original_assertions_passed": True,
             "commit": "5241a27fe3c6983549fccc32f6e65917408c63cd",
             "token_catalog": {"57361": "NUMBER", "57352": "EOF", "57353": "ERROR"},

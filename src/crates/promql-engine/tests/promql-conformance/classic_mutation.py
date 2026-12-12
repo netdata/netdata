@@ -22,7 +22,9 @@ def quantile_runs(original):
             continue
         before = row["request"]["buckets"]
         run = None
-        for index, (operation, outcome) in enumerate(zip(row["request"]["operations"], row["actual"]["steps"], strict=True)):
+        for index, (operation, outcome) in enumerate(
+            zip(row["request"]["operations"], row["actual"]["steps"], strict=True)
+        ):
             if operation["kind"] != "quantile":
                 run = None
             else:
@@ -69,9 +71,12 @@ def qualify(reference, binary):
         if (actual["producers"] > q * (n // 2)
                 or actual["reads"] > q * (2 * n + math.ceil(math.log2(max(n, 1))) + 3)):
             raise ValueError("mutation producer or raw-read bound changed")
-        observations.append({"id": row["id"], **{key: actual[key] for key in ["reads", "producers", "work", "workspace_peak"]}})
-    report = compare_outcomes(cases, [{"id": row["id"], "actual": {"steps": row["actual"]["steps"]}}
-                                    for row in responses])
+        observations.append(
+            {"id": row["id"], **{key: actual[key] for key in ["reads", "producers", "work", "workspace_peak"]}}
+        )
+    report = compare_outcomes(
+        cases, [{"id": row["id"], "actual": {"steps": row["actual"]["steps"]}} for row in responses]
+    )
     load(reference)
     report.update(source_counts=counts, steps=sum(len(row["request"]["operations"]) for row in cases),
                   binary_sha256=binary_sha,

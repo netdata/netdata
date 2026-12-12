@@ -33,16 +33,34 @@ def replace_once(text, old, new):
 
 def generate_hook(definitions):
     quantile = definitions["TestBucketQuantile_ForcedMonotonicity"]["body"]
-    quantile = replace_once(quantile, "func TestBucketQuantile_ForcedMonotonicity(", "func TestNetdataCopiedBucketQuantile(")
-    quantile = replace_once(quantile, "quantile, forced, fixed, _, _, _ := BucketQuantile(q, tc.getInput())", """input := tc.getInput()
-                request := netdataClassicFreeze(map[string]any{"buckets": netdataClassicBuckets(input), "operations": []map[string]any{netdataClassicQuantile(q)}})
-                quantile, forced, fixed, min, max, decrease := BucketQuantile(q, input)""")
-    quantile = replace_once(quantile, "require.InEpsilon(t, v, quantile, eps)", """require.InEpsilon(t, v, quantile, eps)
-                netdataClassicOriginal(name, q, v, eps, tc.expectedForced, tc.expectedFixed, request, input, quantile, forced, fixed, min, max, decrease)""")
+    quantile = replace_once(
+        quantile, "func TestBucketQuantile_ForcedMonotonicity(", "func TestNetdataCopiedBucketQuantile("
+    )
+    quantile = replace_once(
+        quantile,
+        "quantile, forced, fixed, _, _, _ := BucketQuantile(q, tc.getInput())",
+        (
+            'input := tc.getInput()\n'
+            '                request := netdataClassicFreeze(map[string]any{"buckets": '
+            'netdataClassicBuckets(input), "operations": []map[string]any{netdataClassicQuantile(q)}})\n'
+            '                quantile, forced, fixed, min, max, decrease := BucketQuantile(q, input)'
+        ),
+    )
+    quantile = replace_once(
+        quantile,
+        "require.InEpsilon(t, v, quantile, eps)",
+        (
+            'require.InEpsilon(t, v, quantile, eps)\n'
+            '                netdataClassicOriginal(name, q, v, eps, tc.expectedForced, tc.expectedFixed, request, '
+            'input, quantile, forced, fixed, min, max, decrease)'
+        ),
+    )
     almost = definitions["TestEqual"]["body"]
     almost = replace_once(almost, "func TestEqual(", "func TestNetdataCopiedAlmost(")
     almost = replace_once(almost, "for _, tt := range tests", "for index, tt := range tests")
-    almost = replace_once(almost, "if got := Equal(tt.a, tt.b, tt.epsilon)", "if got := almost.Equal(tt.a, tt.b, tt.epsilon)")
+    almost = replace_once(
+        almost, "if got := Equal(tt.a, tt.b, tt.epsilon)", "if got := almost.Equal(tt.a, tt.b, tt.epsilon)"
+    )
     almost = replace_once(almost, "\t\t\t}\n\t\t})", """\t\t\t}
             netdataClassicEqual(fmt.Sprintf("original-almost:%02d", index), tt.a, tt.b, tt.epsilon, tt.want,
                 map[string]any{"file": "util/almost/almost_test.go", "line": 45, "row": index})
@@ -65,9 +83,21 @@ def capture(mod_cache, write_input_ledger=False):
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
     env = os.environ.copy()
-    env.update(GOMODCACHE=str(cache), GOCACHE=str(parent / "go-build"), GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local",
-               GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1", TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
-    profile = json.loads(subprocess.check_output(["go", "env", "-json", *PROFILE, "GOROOT"], cwd=HERE / "oracle", env=env))
+    env.update(
+        GOMODCACHE=str(cache),
+        GOCACHE=str(parent / "go-build"),
+        GOPROXY="off",
+        GOSUMDB="off",
+        GOTOOLCHAIN="local",
+        GOWORK="off",
+        GOFLAGS="-mod=readonly",
+        GOAMD64="v1",
+        TMPDIR=str(directory(private_tmp)),
+        GOTMPDIR=str(private_tmp),
+    )
+    profile = json.loads(
+        subprocess.check_output(["go", "env", "-json", *PROFILE, "GOROOT"], cwd=HERE / "oracle", env=env)
+    )
     goroot = directory(profile.pop("GOROOT"))
     if profile != PROFILE:
         raise ValueError("unexpected classic compiler profile")
@@ -99,7 +129,11 @@ def capture(mod_cache, write_input_ledger=False):
     destination.write_bytes(hook)
     run(["go", "test", "-p", "4", "-count=1", "-timeout", "10m", "-run", "^TestEqual$", "./util/almost"], facade, env)
     env["NETDATA_CLASSIC_CAPTURE"] = str(task / "observations.json")
-    run(["go", "test", "-p", "4", "-count=1", "-timeout", "10m", "-run", "^TestNetdataCaptureClassic$", "./promql"], facade, env)
+    run(
+        ["go", "test", "-p", "4", "-count=1", "-timeout", "10m", "-run", "^TestNetdataCaptureClassic$", "./promql"],
+        facade,
+        env,
+    )
     if (verify_facade(source, facade) != manifest or destination.read_bytes() != hook
             or go_manifest != {name: hashlib.sha256((goroot / name).read_bytes()).hexdigest() for name in GO_FILES}):
         raise ValueError("classic reference source changed during capture")
@@ -108,9 +142,17 @@ def capture(mod_cache, write_input_ledger=False):
             or any(path.is_symlink() for path in paths)):
         raise ValueError("unlisted classic reference source")
     document = json.loads((task / "observations.json").read_bytes())
-    ledger = {"schema_version": 1, "commit": COMMIT, "module": MODULE, "source_manifest_sha256": digest(manifest),
-              "go_manifest": go_manifest, "definitions": definitions,
-              "cases": [{key: row[key] for key in ("id", "mode", "request", "declared", "source")} for row in document["cases"]]}
+    ledger = {
+        "schema_version": 1,
+        "commit": COMMIT,
+        "module": MODULE,
+        "source_manifest_sha256": digest(manifest),
+        "go_manifest": go_manifest,
+        "definitions": definitions,
+        "cases": [
+            {key: row[key] for key in ("id", "mode", "request", "declared", "source")} for row in document["cases"]
+        ],
+    }
     ledger_path = reference_json.fixture_path("classic-original-inputs.json.gz", for_capture=write_input_ledger)
     if not write_input_ledger and ledger != reference_json.load(ledger_path):
         raise ValueError("classic original source/input bindings changed")
@@ -123,13 +165,25 @@ def capture(mod_cache, write_input_ledger=False):
             if any(bindings.get(row["id"]) != row for row in previous["cases"]):
                 raise ValueError("earlier classic bindings changed")
         reference_json.store(ledger_path, ledger)
-    for name, obj in (("definitions.json", definitions), ("source-manifest.json", manifest), ("go-manifest.json", go_manifest)):
+    for name, obj in (
+        ("definitions.json", definitions),
+        ("source-manifest.json", manifest),
+        ("go-manifest.json", go_manifest),
+    ):
         (task / name).write_text(json.dumps(obj, indent=2) + "\n")
-    metadata = {"schema_version": 1, "commit": COMMIT, "profile": profile, "counts": counts,
-                "generator_sha256": hashlib.sha256(generator.read_bytes()).hexdigest(), "definitions_sha256": digest(definitions),
-                "templates": {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES},
-                "source_files": len(manifest), "go_manifest_sha256": digest(go_manifest), "hook_sha256": hashlib.sha256(hook).hexdigest(),
-                "output_sha256": hashlib.sha256((task / "observations.json").read_bytes()).hexdigest()}
+    metadata = {
+        "schema_version": 1,
+        "commit": COMMIT,
+        "profile": profile,
+        "counts": counts,
+        "generator_sha256": hashlib.sha256(generator.read_bytes()).hexdigest(),
+        "definitions_sha256": digest(definitions),
+        "templates": {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES},
+        "source_files": len(manifest),
+        "go_manifest_sha256": digest(go_manifest),
+        "hook_sha256": hashlib.sha256(hook).hexdigest(),
+        "output_sha256": hashlib.sha256((task / "observations.json").read_bytes()).hexdigest(),
+    }
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     print(json.dumps({"capture": str(task), "counts": counts}), flush=True)
     return task
@@ -138,6 +192,8 @@ def capture(mod_cache, write_input_ledger=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mod-cache", required=True, help="existing pinned Go module cache; downloads disabled")
-    parser.add_argument("--write-input-ledger", action="store_true", help="explicitly extend independent Go source/input bindings")
+    parser.add_argument(
+        "--write-input-ledger", action="store_true", help="explicitly extend independent Go source/input bindings"
+    )
     args = parser.parse_args()
     capture(args.mod_cache, args.write_input_ledger)

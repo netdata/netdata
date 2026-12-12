@@ -18,26 +18,44 @@ def inventory(root):
     for path in sorted((root / "promql/promqltest/testdata").glob("*.test")):
         raw = path.read_bytes()
         text = raw.decode()
-        sources.append({"path": path.relative_to(root).as_posix(), "sha256": hashlib.sha256(raw).hexdigest(),
-            "physical_lines": len(text.splitlines()),
-            "eval_commands": len(re.findall(r"^[ \t]*eval(?:_[a-z]+)?(?:\s|$)", text, re.M)),
-            "ordinary_eval_commands": len(re.findall(r"^[ \t]*eval(?:\s|$)", text, re.M)),
-            "negative_eval_commands": len(re.findall(r"^[ \t]*eval_fail(?:\s|$)", text, re.M)),
-            "profile": "upstream-tests"})
+        sources.append(
+            {
+                "path": path.relative_to(root).as_posix(),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "physical_lines": len(text.splitlines()),
+                "eval_commands": len(re.findall(r"^[ \t]*eval(?:_[a-z]+)?(?:\s|$)", text, re.M)),
+                "ordinary_eval_commands": len(re.findall(r"^[ \t]*eval(?:\s|$)", text, re.M)),
+                "negative_eval_commands": len(re.findall(r"^[ \t]*eval_fail(?:\s|$)", text, re.M)),
+                "profile": "upstream-tests",
+            }
+        )
     if len(sources) != 21 or sum(s["eval_commands"] for s in sources) != 2243:
         raise ValueError("upstream corpus differs from the reviewed v3.15 snapshot")
     parser_sources = []
     for name in ["parse_test.go", "lex_test.go"]:
         path = root / "promql/parser" / name
-        parser_sources.append({"path": path.relative_to(root).as_posix(), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "import_requirement": "Include computed inputs and structured expectations; tables are unexported."})
-    result = {"schema_version": 1, "reference": "prometheus/prometheus", "commit": REFERENCE,
-        "evaluation_sources": sources, "parser_sources": parser_sources,
-        "summary": {"files": len(sources), "eval_commands": sum(s["eval_commands"] for s in sources),
-                    "ordinary_eval_commands": sum(s["ordinary_eval_commands"] for s in sources),
-                    "negative_eval_commands": sum(s["negative_eval_commands"] for s in sources),
-                    "physical_lines": sum(s["physical_lines"] for s in sources)},
-        "qualification": "Inventory only. This does not execute or qualify the Rust engine."}
+        parser_sources.append(
+            {
+                "path": path.relative_to(root).as_posix(),
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "import_requirement": "Include computed inputs and structured expectations; tables are unexported.",
+            }
+        )
+    result = {
+        "schema_version": 1,
+        "reference": "prometheus/prometheus",
+        "commit": REFERENCE,
+        "evaluation_sources": sources,
+        "parser_sources": parser_sources,
+        "summary": {
+            "files": len(sources),
+            "eval_commands": sum(s["eval_commands"] for s in sources),
+            "ordinary_eval_commands": sum(s["ordinary_eval_commands"] for s in sources),
+            "negative_eval_commands": sum(s["negative_eval_commands"] for s in sources),
+            "physical_lines": sum(s["physical_lines"] for s in sources),
+        },
+        "qualification": "Inventory only. This does not execute or qualify the Rust engine.",
+    }
     expected = json.loads((HERE / "upstream-sources.json").read_text())
     if result != expected:
         raise ValueError("upstream source digests differ from the pinned manifest")

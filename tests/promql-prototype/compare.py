@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Compare typed results without hiding duplicate labelsets or point/order errors."""
+
 import json
 import math
 import struct
 import sys
+
 
 def same_number(a, b):
     a, b = float(a), float(b)
@@ -11,19 +13,23 @@ def same_number(a, b):
         return math.isnan(a) and math.isnan(b)
     return a == b or (math.isfinite(a) and math.isfinite(b) and math.isclose(a, b, rel_tol=1e-6, abs_tol=1e-6))
 
+
 def row_key(row):
     return tuple(sorted(row["labels"].items()))
+
 
 def difference(expected, actual, ordered=False):
     if expected["kind"] != actual["kind"]:
         return f'kind {actual["kind"]}, expected {expected["kind"]}: {actual.get("error", "")}'
     if expected["kind"] == 4:
+
         def category(error):
             if "many-to" in error or "duplicate series" in error:
                 return "cardinality"
             if "same labelset" in error or "duplicate output labelset" in error:
                 return "duplicate-labelset"
             return "other"
+
         e, a = category(expected.get("error", "")), category(actual.get("error", ""))
         return None if actual.get("error") and e == a else f'error class {a}, expected {e}: {actual.get("error")}'
     e, a = expected["rows"], actual["rows"]
@@ -41,6 +47,7 @@ def difference(expected, actual, ordered=False):
                 return f"point {ap}, expected {ep}"
     return None
 
+
 def compare(reference, candidate, cases):
     ref = {r["id"]: r for r in reference["results"]}
     got = {r["id"]: r for r in candidate["results"]}
@@ -55,13 +62,18 @@ def compare(reference, candidate, cases):
             failures[ident] = error
     return failures
 
+
 def numeric_difference_report(reference, candidate, cases):
     """Report actual binary64 bits after typed tolerance comparison, without changing its acceptance."""
     refs = {r["id"]: r for r in reference["results"]}
     got = {r["id"]: r for r in candidate["results"]}
-    report = {"finite_values": 0, "bitwise_differences": [], "nonfinite_values": 0,
-              "skipped_non_equivalent_cases": [],
-              "method": "raw IEEE-754 binary64 output bits before NaN/string normalization; tolerance acceptance unchanged"}
+    report = {
+        "finite_values": 0,
+        "bitwise_differences": [],
+        "nonfinite_values": 0,
+        "skipped_non_equivalent_cases": [],
+        "method": "raw IEEE-754 binary64 output bits before NaN/string normalization; tolerance acceptance unchanged",
+    }
     for case in cases:
         ident = case["id"]
         if ident not in refs or ident not in got or difference(refs[ident], got[ident], case.get("ordered", False)):
@@ -92,10 +104,19 @@ def numeric_difference_report(reference, candidate, cases):
                 else:
                     report["finite_values"] += 1
                 if abits != bbits:
-                    report["bitwise_differences"].append({"id": ident, "labels": er["labels"],
-                        "time_ms": ep[0], "reference": ep[1], "candidate": ap[1],
-                        "reference_bits": abits, "candidate_bits": bbits})
+                    report["bitwise_differences"].append(
+                        {
+                            "id": ident,
+                            "labels": er["labels"],
+                            "time_ms": ep[0],
+                            "reference": ep[1],
+                            "candidate": ap[1],
+                            "reference_bits": abits,
+                            "candidate_bits": bbits,
+                        }
+                    )
     return report
+
 
 if __name__ == "__main__":
     reference, candidate, cases = (json.load(open(p)) for p in sys.argv[1:])

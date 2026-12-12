@@ -27,10 +27,21 @@ def inputs():
                         for window in range(4)]
             queries += [(f"body-producers-{operator}", 5, 3, f"{operator}(2,abs(m))")]
             for family, query_index, window, query in queries:
-                output.append({"request": {"id": f"topk:{family}:{profile}:{query_index}:{window}",
-                    "query": query, "profile": profile, "mode": "range", "start_ms": 1000,
-                    "end_ms": 2000, "step_ms": 1000, "lookback_ms": 1},
-                    "dataset": {"schema_version": 1, "id": "policy-control", "series": [row("z")]}})
+                output.append(
+                    {
+                        "request": {
+                            "id": f"topk:{family}:{profile}:{query_index}:{window}",
+                            "query": query,
+                            "profile": profile,
+                            "mode": "range",
+                            "start_ms": 1000,
+                            "end_ms": 2000,
+                            "step_ms": 1000,
+                            "lookback_ms": 1,
+                        },
+                        "dataset": {"schema_version": 1, "id": "policy-control", "series": [row("z")]},
+                    }
+                )
     return output
 
 

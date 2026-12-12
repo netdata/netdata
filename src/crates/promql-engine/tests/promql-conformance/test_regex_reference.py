@@ -18,11 +18,26 @@ def b(value):
 
 
 def find_case():
-    return {"id": "test", "mode": "find", "profile": "leftmost-first", "pattern": b(b"(?P<x>a)(?P<x>b)?"),
-            "subject": b(b"a"), "lookups": [b(b"x"), b(b"missing")], "templates": [b(b"$x")],
-            "expected": {"error": None, "num_subexp": 2, "names": ["", b(b"x"), b(b"x")], "indices": [1, -1],
-                "match_string": True, "first": [0, 1, 0, 1, -1, -1], "matches": [[0, 1, 0, 1, -1, -1]],
-                "expansions": [[b(b"a")]], "replacements": [b(b"a")]}}
+    return {
+        "id": "test",
+        "mode": "find",
+        "profile": "leftmost-first",
+        "pattern": b(b"(?P<x>a)(?P<x>b)?"),
+        "subject": b(b"a"),
+        "lookups": [b(b"x"), b(b"missing")],
+        "templates": [b(b"$x")],
+        "expected": {
+            "error": None,
+            "num_subexp": 2,
+            "names": ["", b(b"x"), b(b"x")],
+            "indices": [1, -1],
+            "match_string": True,
+            "first": [0, 1, 0, 1, -1, -1],
+            "matches": [[0, 1, 0, 1, -1, -1]],
+            "expansions": [[b(b"a")]],
+            "replacements": [b(b"a")],
+        },
+    }
 
 
 class RegexReferenceTests(unittest.TestCase):
@@ -107,7 +122,10 @@ class RegexReferenceTests(unittest.TestCase):
             (facade / "source.go").write_bytes(raw)
             manifest = {"source.go": hashlib.sha256(raw).hexdigest()}
             manifests[name] = manifest
-            baseline[name] = {"files": 1, "digest": hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()}
+            baseline[name] = {
+                "files": 1,
+                "digest": hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest(),
+            }
             for relative, source_name in entries.items():
                 destination = facade / relative
                 destination.parent.mkdir(exist_ok=True, parents=True)
@@ -115,12 +133,17 @@ class RegexReferenceTests(unittest.TestCase):
                 original = task / "capture" / source_name
                 original.parent.mkdir(exist_ok=True, parents=True)
                 original.write_bytes(source_name.encode())
-                hooks[destination.name+":"+destination.parent.name] = hashlib.sha256(source_name.encode()).hexdigest()
+                hooks[destination.name + ":" + destination.parent.name] = hashlib.sha256(
+                    source_name.encode()
+                ).hexdigest()
         reference_json.store(task / "regex-original-inputs.json.gz", {"sources": baseline})
         (task / "source-manifests.json").write_text(json.dumps(manifests))
         metadata = {"source_file_counts": {name: 1 for name in manifests},
                     "source_digests": {name: row["digest"] for name, row in baseline.items()}, "hook_digests": hooks}
-        with patch.object(reference, "HERE", task), patch.object(reference_json, "fixture_path", side_effect=lambda name: task / name):
+        with (
+            patch.object(reference, "HERE", task),
+            patch.object(reference_json, "fixture_path", side_effect=lambda name: task / name),
+        ):
             reference.validate_sources(task, metadata)
             for field in metadata:
                 changed = deepcopy(metadata)

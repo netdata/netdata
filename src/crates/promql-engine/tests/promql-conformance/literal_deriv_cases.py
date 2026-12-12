@@ -2,8 +2,6 @@
 """Literal Deriv preparation, exact regression values and empty mixed warnings."""
 import reference_json
 from copy import deepcopy
-from pathlib import Path
-import json
 import re
 from info_cases import series
 from literal_rate_cases import literal_rate_cases, literal_rate_performance_cases
@@ -15,6 +13,7 @@ from native_endpoint_cases import _records as native_records
 
 def _supplement():
     packed = reference_json.load(reference_json.fixture_path("literal_deriv_inputs.json.gz"))
+
     def expand(case):
         case = deepcopy(case)
         case['dataset'] = packed['datasets'][case.pop('dataset_index')]
@@ -71,8 +70,13 @@ def literal_deriv_C_cases():
             for left in (False, True):
                 expressions.append((f'{operator}-{left}', f'2 {operator} {child}' if left else f'{child} {operator} 2'))
         for suffix, query in expressions:
-            cases.append({'shape': 'C-expectation', 'dataset': dataset,
-                'request': _request(f'deriv-C-{profile}-{suffix}', query, 4, 'instant', profile)})
+            cases.append(
+                {
+                    'shape': 'C-expectation',
+                    'dataset': dataset,
+                    'request': _request(f'deriv-C-{profile}-{suffix}', query, 4, 'instant', profile),
+                }
+            )
     return cases
 
 
@@ -86,8 +90,13 @@ def literal_deriv_cases():
             for left in (False, True):
                 child = 'deriv(m_total[4s])'
                 query = f'1 {operator} bool {child}' if left else f'{child} {operator} bool 1'
-                controls.append({'shape': 'edge', 'dataset': _records(4, 4),
-                    'request': _request(f'deriv-bool-{profile}-{operator}-{left}', query, 4, 'instant', profile)})
+                controls.append(
+                    {
+                        'shape': 'edge',
+                        'dataset': _records(4, 4),
+                        'request': _request(f'deriv-bool-{profile}-{operator}-{left}', query, 4, 'instant', profile),
+                    }
+                )
         for pattern in ('singleton', 'empty-series', 'incompatible-native', 'one-float-mixed'):
             data = _records(4, 4)
             if pattern == 'singleton':
@@ -106,14 +115,29 @@ def literal_deriv_cases():
                 for row, other in zip(data['series'], native['series'], strict=True):
                     row['points'] = [row['points'][0], other['points'][1]]
             for suffix in ('+ 2', '* 2', '> bool 0'):
-                controls.append({'shape': 'edge', 'dataset': data,
-                    'request': _request(f'deriv-edge-{pattern}-{profile}-{suffix}',
-                                        f'deriv(m_total[4s]) {suffix}', 4, 'instant', profile)})
+                controls.append(
+                    {
+                        'shape': 'edge',
+                        'dataset': data,
+                        'request': _request(
+                            f'deriv-edge-{pattern}-{profile}-{suffix}',
+                            f'deriv(m_total[4s]) {suffix}',
+                            4,
+                            'instant',
+                            profile,
+                        ),
+                    }
+                )
         for query in ('deriv((m_total[4s])) + 2', '2 * deriv((m_total[4s]))',
                       'deriv((m_total[4s])) > bool 0', 'deriv((m_total[4s] anchored)) + 2',
                       'deriv((m_total[4s] smoothed)) + 2'):
-            controls.append({'shape': 'edge', 'dataset': _records(4, 4),
-                'request': _request(f'deriv-parenthesized-{profile}-{query}', query, 4, 'instant', profile)})
+            controls.append(
+                {
+                    'shape': 'edge',
+                    'dataset': _records(4, 4),
+                    'request': _request(f'deriv-parenthesized-{profile}-{query}', query, 4, 'instant', profile),
+                }
+            )
     for source in _supplement()['controls']:
         case = deepcopy(source)
         case['shape'] = 'historical-control'

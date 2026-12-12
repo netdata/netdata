@@ -35,7 +35,11 @@ def generate(original):
     for byte in range(256):
         for prefix, suffix in [(b"", b""), (b"1", b""), (b"0x1", b"p0"), (b"0x1p", b"0")]:
             add("byte", prefix + bytes([byte]) + suffix)
-    exponents = sorted(set(range(-1100, -1008)) | set(range(968, 1038)) | {-999999999, -4000, -2000, -1000, -53, -1, 0, 1, 52, 100, 500, 999999999})
+    exponents = sorted(
+        set(range(-1100, -1008))
+        | set(range(968, 1038))
+        | {-999999999, -4000, -2000, -1000, -53, -1, 0, 1, 52, 100, 500, 999999999}
+    )
     for exponent in exponents:
         for mantissa in ["0", "1", "2", "3", "0.1", ".1", "1.fffffffffffff", "1.fffffffffffff7fff",
                          "1.fffffffffffff8", "1.00000000000008", "1.000000000000081", "1.00000000000018",

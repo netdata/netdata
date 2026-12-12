@@ -122,9 +122,14 @@ def compare(task, binary):
     binary = Path(binary).expanduser().resolve(strict=True)
     binary_hash = digest(binary)
     output = directory(tempfile.mkdtemp(prefix="go-sort-compare-", dir=directory(HERE / ".tmp")))
-    payload = b"".join(json.dumps({"id": case["id"], "mode": "sort-metadata", "borrowed": True,
-                                 "request": {"bounds": case["bounds"]}},
-                                separators=(",", ":")).encode() + b"\n" for case in requests)
+    payload = b"".join(
+        json.dumps(
+            {"id": case["id"], "mode": "sort-metadata", "borrowed": True, "request": {"bounds": case["bounds"]}},
+            separators=(",", ":"),
+        ).encode()
+        + b"\n"
+        for case in requests
+    )
     (output / "requests.jsonl").write_bytes(payload)
     actual = outcomes(invoke([binary], output, os.environ.copy(), "candidate", payload), requests)
     if digest(binary) != binary_hash:

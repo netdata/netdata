@@ -7,10 +7,17 @@ ROOT = Path(__file__).resolve().parent
 regular = list(range(0, 601, 60))
 series = []
 
+
 def add(name, labels, points):
     series.append({"labels": {"__name__": name, **labels}, "points": [[t * 1000, v] for t, v in points]})
 
-for instance, zone, mode, value in [("a", "east", "user", 2), ("a", "east", "system", 4), ("b", "west", "user", 6), ("b", "west", "system", 8)]:
+
+for instance, zone, mode, value in [
+    ("a", "east", "user", 2),
+    ("a", "east", "system", 4),
+    ("b", "west", "user", 6),
+    ("b", "west", "system", 8),
+]:
     labels = dict(instance=instance, job="web", mode=mode, zone=zone)
     for name in ["system.cpu", "system_cpu"]:
         add(name, labels, [(t, value) for t in regular])
@@ -61,8 +68,13 @@ queries = [
     'abs(-system_cpu)', 'round(vector(-0.5))', 'scalar(system_cpu{instance="a",mode="user"})',
     'vector(3)', 'sort(system_cpu)', 'sort_desc(system_cpu)', 'trend offset 2m',
 ]
-cases = [{"id": f"B{i:03}", "query": q, "time_ms": 600000, "ordered": i in [28, 29, 64, 65], "expect_error": i in [34, 58]} for i, q in enumerate(queries, 1)]
-cases.append({"id": "B067", "query": "sum(trend)", "time_ms": 600000, "start_ms": 480000, "end_ms": 600000, "step_ms": 60000})
+cases = [
+    {"id": f"B{i:03}", "query": q, "time_ms": 600000, "ordered": i in [28, 29, 64, 65], "expect_error": i in [34, 58]}
+    for i, q in enumerate(queries, 1)
+]
+cases.append(
+    {"id": "B067", "query": "sum(trend)", "time_ms": 600000, "start_ms": 480000, "end_ms": 600000, "step_ms": 60000}
+)
 risk = [{"id": "R068", "query": "trend @ 480", "time_ms": 600000},
         {"id": "R069", "query": "sum_over_time((sum(trend))[2m:1m])", "time_ms": 600000},
         {"id": "R-cancel", "query": "sum(system_cpu)", "time_ms": 600000, "cancel_at": 30},
@@ -101,5 +113,10 @@ regression.extend([
 ])
 
 if __name__ == "__main__":
-    for name, obj in [("dataset.json", {"series": series}), ("cases.json", cases), ("risk.json", risk), ("regression.json", regression)]:
+    for name, obj in [
+        ("dataset.json", {"series": series}),
+        ("cases.json", cases),
+        ("risk.json", risk),
+        ("regression.json", regression),
+    ]:
         (ROOT / name).write_text(json.dumps(obj, indent=2) + "\n")

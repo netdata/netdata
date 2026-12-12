@@ -35,13 +35,13 @@ def positions():
                 for slot in range(count):
                     qs = [str((i + 1) / 12) for i in range(count)]
                     qs[slot] = CONSUMER
-                    yield f"{name}-{count}-{slot+1}", f'{name}({VECTOR}, "q", {", ".join(qs)})'
+                    yield f"{name}-{count}-{slot + 1}", f'{name}({VECTOR}, "q", {", ".join(qs)})'
         else:
             for index, typ in enumerate(types):
                 if typ == "Scalar":
                     args = arguments.copy()
                     args[index] = CONSUMER
-                    yield f"{name}-{index+1}", f'{name}({", ".join(args)})'
+                    yield f"{name}-{index + 1}", f'{name}({", ".join(args)})'
     for name in ("limitk", "limit_ratio", "topk", "bottomk", "quantile"):
         yield name, f"{name}({CONSUMER}, {VECTOR})"
     for op in ARITHMETIC + TRIMS + COMPARISONS + [op + " bool" for op in COMPARISONS]:
@@ -94,7 +94,10 @@ def forms(pilot=False):
             yield f"convert/{basis}/v{op}v", f"scalar(({vector}) {op} ({vector}))"
         for name, child in positions():
             if name.startswith("binary-"):
-                yield f"convert/{basis}/{name}", "scalar(" + child.replace(VECTOR, vector).replace(CONSUMER, "0.5") + ")"
+                yield (
+                    f"convert/{basis}/{name}",
+                    "scalar(" + child.replace(VECTOR, vector).replace(CONSUMER, "0.5") + ")",
+                )
     yield "independent/sources", f"min_of(scalar({VECTOR}), scalar(fixture_missing))"
 
 
@@ -148,8 +151,19 @@ def main():
                 counts["required"] += 1
                 counts[reason or "matched"] += 1
                 if reason:
-                    failures.write(json.dumps(dict(id=ident, query=entry["request"]["query"], reason=reason,
-                        expected=entry["result"], actual=actual.get(ident), open=report["open"].get(ident))) + "\n")
+                    failures.write(
+                        json.dumps(
+                            dict(
+                                id=ident,
+                                query=entry["request"]["query"],
+                                reason=reason,
+                                expected=entry["result"],
+                                actual=actual.get(ident),
+                                open=report["open"].get(ident),
+                            )
+                        )
+                        + "\n"
+                    )
             if index % 20 == 0:
                 print(counts, flush=True)
     (args.output / "counts.json").write_text(json.dumps(counts) + "\n")

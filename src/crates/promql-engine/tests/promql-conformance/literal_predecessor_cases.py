@@ -2,8 +2,6 @@
 """Literal Changes/Resets preparation with native, timestamp and predecessor controls."""
 import reference_json
 from copy import deepcopy
-from pathlib import Path
-import json
 import re
 from info_cases import series
 from literal_rate_cases import literal_rate_cases, literal_rate_performance_cases
@@ -17,6 +15,7 @@ FUNCTIONS = ('changes', 'resets')
 
 def _supplement():
     packed = reference_json.load(reference_json.fixture_path("literal_predecessor_inputs.json.gz"))
+
     def expand(case):
         case = deepcopy(case)
         case['dataset'] = packed['datasets'][case.pop('dataset_index')]
@@ -74,10 +73,19 @@ def literal_predecessor_C_cases():
             expressions = [('bare', child)]
             for operator in ('+', '-', '*', '/', '^', '%', 'atan2'):
                 for left in (False, True):
-                    expressions.append((f'{operator}-{left}', f'2 {operator} {child}' if left else f'{child} {operator} 2'))
+                    expressions.append(
+                        (f'{operator}-{left}', f'2 {operator} {child}' if left else f'{child} {operator} 2')
+                    )
             for suffix, query in expressions:
-                cases.append({'shape': 'C-expectation', 'dataset': dataset,
-                    'request': _request(f'predecessor-C-{function}-{profile}-{suffix}', query, 4, 'instant', profile)})
+                cases.append(
+                    {
+                        'shape': 'C-expectation',
+                        'dataset': dataset,
+                        'request': _request(
+                            f'predecessor-C-{function}-{profile}-{suffix}', query, 4, 'instant', profile
+                        ),
+                    }
+                )
     return cases
 
 
@@ -92,8 +100,15 @@ def literal_predecessor_cases():
                 for left in (False, True):
                     child = function + '(m_total[4s])'
                     query = f'2.5 {operator} bool {child}' if left else f'{child} {operator} bool 2.5'
-                    controls.append({'shape': 'edge', 'dataset': _records(4, 4),
-                        'request': _request(f'predecessor-bool-{function}-{profile}-{operator}-{left}', query, 4, 'instant', profile)})
+                    controls.append(
+                        {
+                            'shape': 'edge',
+                            'dataset': _records(4, 4),
+                            'request': _request(
+                                f'predecessor-bool-{function}-{profile}-{operator}-{left}', query, 4, 'instant', profile
+                            ),
+                        }
+                    )
             for pattern in ('singleton', 'empty-series', 'incompatible-native'):
                 data = _records(4, 4)
                 if pattern == 'singleton':
@@ -108,9 +123,19 @@ def literal_predecessor_cases():
                     for record, other in zip(data['series'], custom['series'], strict=True):
                         record['points'][1] = other['points'][1]
                 for suffix in ('+ 2', '* 2', '> bool 0'):
-                    controls.append({'shape': 'edge', 'dataset': data,
-                        'request': _request(f'predecessor-edge-{pattern}-{function}-{profile}-{suffix}',
-                            f'{function}(m_total[4s]) {suffix}', 4, 'instant', profile)})
+                    controls.append(
+                        {
+                            'shape': 'edge',
+                            'dataset': data,
+                            'request': _request(
+                                f'predecessor-edge-{pattern}-{function}-{profile}-{suffix}',
+                                f'{function}(m_total[4s]) {suffix}',
+                                4,
+                                'instant',
+                                profile,
+                            ),
+                        }
+                    )
     for source in _supplement()['controls']:
         for suffix in ('+ 2', '> bool 0'):
             case = deepcopy(source)

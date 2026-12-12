@@ -3,7 +3,6 @@ import reference_json
 import hashlib
 import json
 import math
-from pathlib import Path
 import re
 
 from build import directory
@@ -12,10 +11,39 @@ from histogram_reference import fields, integer, number
 from numerical_capture import HERE, digest
 
 PROFILE = {"GOVERSION": "go1.27.1", "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "GOEXPERIMENT": ""}
-DEFINITIONS = {"vf", "frexp", "vffrexpSC", "frexpSC", "vffrexpBC", "frexpBC", "log", "log2", "vflogSC", "logSC",
-               "sqrt", "vfsqrtSC", "sqrtSC", "TestFrexp", "TestLog", "TestLog2", "TestSqrt", "tolerance", "veryclose", "alike",
-               "exp2", "vfexp2SC", "exp2SC", "TestExp2", "testExp2", "close", "vfldexpSC", "ldexpSC",
-               "vfldexpBC", "ldexpBC", "TestLdexp"}
+DEFINITIONS = {
+    "vf",
+    "frexp",
+    "vffrexpSC",
+    "frexpSC",
+    "vffrexpBC",
+    "frexpBC",
+    "log",
+    "log2",
+    "vflogSC",
+    "logSC",
+    "sqrt",
+    "vfsqrtSC",
+    "sqrtSC",
+    "TestFrexp",
+    "TestLog",
+    "TestLog2",
+    "TestSqrt",
+    "tolerance",
+    "veryclose",
+    "alike",
+    "exp2",
+    "vfexp2SC",
+    "exp2SC",
+    "TestExp2",
+    "testExp2",
+    "close",
+    "vfldexpSC",
+    "ldexpSC",
+    "vfldexpBC",
+    "ldexpBC",
+    "TestLdexp",
+}
 
 
 def input_ledger():
@@ -106,7 +134,12 @@ def assertion_matches(declared, actual, comparison):
 def validate_cases(data, ledger):
     fields(ledger, ("schema_version", "go_version", "profile", "source_manifest_sha256", "definitions",
                     "histogram_source_manifest_sha256", "bounds", "cases"))
-    if ledger["schema_version"] != 1 or type(ledger["schema_version"]) is not int or ledger["go_version"] != "go1.27.1" or ledger["profile"] != PROFILE:
+    if (
+        ledger["schema_version"] != 1
+        or type(ledger["schema_version"]) is not int
+        or ledger["go_version"] != "go1.27.1"
+        or ledger["profile"] != PROFILE
+    ):
         raise ValueError("numerical ledger profile changed")
     for key in ("source_manifest_sha256", "histogram_source_manifest_sha256"):
         if type(ledger[key]) is not str or re.fullmatch(r"[0-9a-f]{64}", ledger[key]) is None:
@@ -115,18 +148,33 @@ def validate_cases(data, ledger):
     for definition in ledger["definitions"].values():
         fields(definition, ("source", "line", "body"))
         integer(definition["line"], 1, (1 << 31) - 1)
-        if definition["source"] != "src/math/all_test.go" or type(definition["body"]) is not str or not definition["body"]:
+        if (
+            definition["source"] != "src/math/all_test.go"
+            or type(definition["body"]) is not str
+            or not definition["body"]
+        ):
             raise ValueError("invalid numerical source declaration")
     if type(ledger["bounds"]) is not list or len(ledger["bounds"]) != 511:
         raise ValueError("incomplete numerical bound inputs")
     for value in ledger["bounds"]:
         number(value)
     fields(data, ("schema_version", "go_version", "go_os", "go_arch", "original_assertions_passed", "cases"))
-    if (type(data["schema_version"]) is not int or data["schema_version"] != 1 or data["go_version"] != "go1.27.1"
-            or data["go_os"] != "linux" or data["go_arch"] != "amd64" or data["original_assertions_passed"] is not True):
+    if (
+        type(data["schema_version"]) is not int
+        or data["schema_version"] != 1
+        or data["go_version"] != "go1.27.1"
+        or data["go_os"] != "linux"
+        or data["go_arch"] != "amd64"
+        or data["original_assertions_passed"] is not True
+    ):
         raise ValueError("numerical reference profile changed")
     expected = roster()
-    if type(ledger["cases"]) is not list or type(data["cases"]) is not list or len(ledger["cases"]) != len(expected) or len(data["cases"]) != len(expected):
+    if (
+        type(ledger["cases"]) is not list
+        or type(data["cases"]) is not list
+        or len(ledger["cases"]) != len(expected)
+        or len(data["cases"]) != len(expected)
+    ):
         raise ValueError("incomplete numerical capture")
     bindings = {}
     for row in ledger["cases"]:
@@ -166,21 +214,44 @@ def validate_cases(data, ledger):
 def load(path):
     path = directory(path)
     metadata = json.loads((path / "metadata.json").read_bytes())
-    fields(metadata, ("schema_version", "go_version", "profile", "counts", "source_manifest_sha256", "definitions_sha256",
-                      "bounds_sha256", "output_sha256", "hook_sha256", "generator_sha256"))
+    fields(
+        metadata,
+        (
+            "schema_version",
+            "go_version",
+            "profile",
+            "counts",
+            "source_manifest_sha256",
+            "definitions_sha256",
+            "bounds_sha256",
+            "output_sha256",
+            "hook_sha256",
+            "generator_sha256",
+        ),
+    )
     manifest = json.loads((path / "sources.json").read_bytes())
     definitions = json.loads((path / "definitions.json").read_bytes())
     bounds = json.loads((path / "bounds.json").read_bytes())
     ledger = input_ledger()
     output = (path / "numerical.json").read_bytes()
     hook = (HERE / "capture/numerical_test.go.in").read_bytes()
-    if (type(metadata["schema_version"]) is not int or metadata["schema_version"] != 1 or metadata["go_version"] != "go1.27.1"
-            or metadata["profile"] != PROFILE or metadata["source_manifest_sha256"] != digest(manifest)
-            or ledger["source_manifest_sha256"] != digest(manifest) or definitions != ledger["definitions"] or bounds != ledger["bounds"]
-            or metadata["definitions_sha256"] != digest(definitions) or metadata["bounds_sha256"] != digest(bounds)
-            or metadata["output_sha256"] != hashlib.sha256(output).hexdigest() or metadata["hook_sha256"] != hashlib.sha256(hook).hexdigest()
-            or (path / "hook_test.go").read_bytes() != hook
-            or metadata["generator_sha256"] != hashlib.sha256((HERE / "capture/numerical_sources.go").read_bytes()).hexdigest()):
+    if (
+        type(metadata["schema_version"]) is not int
+        or metadata["schema_version"] != 1
+        or metadata["go_version"] != "go1.27.1"
+        or metadata["profile"] != PROFILE
+        or metadata["source_manifest_sha256"] != digest(manifest)
+        or ledger["source_manifest_sha256"] != digest(manifest)
+        or definitions != ledger["definitions"]
+        or bounds != ledger["bounds"]
+        or metadata["definitions_sha256"] != digest(definitions)
+        or metadata["bounds_sha256"] != digest(bounds)
+        or metadata["output_sha256"] != hashlib.sha256(output).hexdigest()
+        or metadata["hook_sha256"] != hashlib.sha256(hook).hexdigest()
+        or (path / "hook_test.go").read_bytes() != hook
+        or metadata["generator_sha256"]
+        != hashlib.sha256((HERE / "capture/numerical_sources.go").read_bytes()).hexdigest()
+    ):
         raise ValueError("numerical source, input or output attribution changed")
     reference = directory(path / "reference")
     names = {name.relative_to(reference).as_posix() for name in reference.rglob("*") if name.is_file()}

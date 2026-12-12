@@ -77,11 +77,16 @@ def _unvisited_supplement():
         floats("r", (0.5, 0.5, 0.5)),
         floats("n", (11.0, 12.0, 13.0)),
     ]
-    selection = lambda metric: {"set_error": metric + " selection fault"}
-    iteration = lambda metric: {
-        "next_times": [2000],
-        "message": metric + " iterator fault",
-    }
+
+    def selection(metric):
+        return {"set_error": metric + " selection fault"}
+
+    def iteration(metric):
+        return {
+            "next_times": [2000],
+            "message": metric + " iterator fault",
+        }
+
     calls = (
         ("quantile-generic-raw", "quantile_over_time(scalar(q),(m[2s]))"),
         ("quantile-ordinary-raw", "quantile_over_time(scalar(q),m[2s])"),
@@ -118,7 +123,10 @@ def _unvisited_supplement():
                     "promql/engine.go:2229",
                     "promql/engine.go:2237",
                 ],
-                claim="Generic arguments run in lexical order; actual subqueries run before scalars, actual raw matrices after scalars.",
+                claim=(
+                    "Generic arguments run in lexical order; actual subqueries run before scalars, "
+                    "actual raw matrices after scalars."
+                ),
             )
     for matrix_name, matrix in (("generic", "(m[2s])"), ("ordinary", "m[2s]")):
         for fault_name, injected in (
@@ -136,7 +144,10 @@ def _unvisited_supplement():
                 base,
                 injected,
                 source=["promql/engine.go:1458", "promql/functions.go:982"],
-                claim="All scalar arguments are prepared despite the nil-matrix function returning before factors are inspected.",
+                claim=(
+                    "All scalar arguments are prepared despite the nil-matrix function returning before factors are "
+                    "inspected."
+                ),
             )
     for matrix_name, matrix in (("raw", "(m[2s])"), ("derived", "((m+1)[2s:500ms])")):
         invalid = (
@@ -161,7 +172,10 @@ def _unvisited_supplement():
                         "promql/functions.go:1653",
                         "promql/functions.go:2021",
                     ],
-                    claim="The generic nil-matrix callback emits no own invalid-parameter diagnostic; outer quantile receives scalar(empty)=NaN.",
+                    claim=(
+                        "The generic nil-matrix callback emits no own invalid-parameter diagnostic; outer quantile "
+                        "receives scalar(empty)=NaN."
+                    ),
                 )
     bad = floats("bad", (1.0, 1.0, 1.0), {"le": "broken"})
     bad2 = floats("bad2", (1.0, 1.0, 1.0), {"le": "also-broken"})
@@ -199,7 +213,10 @@ def _unvisited_supplement():
                     "promql/engine.go:1468",
                     "promql/engine.go:2915",
                 ],
-                claim="Successful generic evaluation merges child warnings; later plain/runtime errors discard prior child notes; expansion errors carry only their own warning packet.",
+                claim=(
+                    "Successful generic evaluation merges child warnings; later plain/runtime errors discard prior "
+                    "child notes; expansion errors carry only their own warning packet."
+                ),
             )
     for matrix_name, matrix in (
         ("paren", "((rate(q[1s]))[2s:500ms])"),
@@ -211,7 +228,10 @@ def _unvisited_supplement():
             f"quantile(scalar(sum_over_time({matrix})),n)",
             base,
             source=["promql/engine.go:2612", "promql/functions.go:264"],
-            claim="A non-identity derived body is evaluated on the full child grid and child helper notes survive successful parent preparation.",
+            claim=(
+                "A non-identity derived body is evaluated on the full child grid and child helper notes survive "
+                "successful parent preparation."
+            ),
         )
     for body_name, body in (
         ("variable", "n"),
@@ -245,7 +265,10 @@ def _unvisited_supplement():
                         "promql/functions.go:1733",
                         "promql/functions.go:2848",
                     ],
-                    claim="Invariant aggregate bodies clamp the unvisited parameter to one local clock; generic absent_over_time returns one with empty labels independent of raw membership.",
+                    claim=(
+                        "Invariant aggregate bodies clamp the unvisited parameter to one local clock; generic "
+                        "absent_over_time returns one with empty labels independent of raw membership."
+                    ),
                 )
     for modifier in ("2", "start()", "end()"):
         add(
@@ -254,7 +277,10 @@ def _unvisited_supplement():
             f"quantile(scalar(absent_over_time((m[2s] @ {modifier}))),n)",
             base,
             source=["promql/engine.go:2606", "promql/engine.go:2638"],
-            claim="A fixed selector inside the unvisited parameter alone does not make the variable aggregate body invariant.",
+            claim=(
+                "A fixed selector inside the unvisited parameter alone does not make the variable aggregate body "
+                "invariant."
+            ),
         )
 
     def native_records(kind, state="valid"):
@@ -262,18 +288,14 @@ def _unvisited_supplement():
         values = (2.0, 3.0, 4.0)
         if state == "stale":
             values = (STALE, STALE, STALE)
-        record = series(
-            {"__name__": "h", "job": "a"}, list(zip(times, values, (kind,) * 3))
-        )
+        record = series({"__name__": "h", "job": "a"}, list(zip(times, values, (kind,) * 3)))
         integer = kind == "histogram"
         for index, point in enumerate(record["points"]):
             payload = point[kind]
             payload["zero_count"] = 1 if integer else bits(1.0)
             payload["count"] = index + 3 if integer else bits(index + 3.0)
             payload["positive_spans"] = [{"offset": 0, "length": 1}]
-            payload["positive_buckets"] = (
-                [index + 2] if integer else [bits(index + 2.0)]
-            )
+            payload["positive_buckets"] = [index + 2] if integer else [bits(index + 2.0)]
         if state in ("malformed-unknown", "malformed-known", "malformed-stale"):
             record["points"][0][kind]["positive_spans"][0]["length"] = 2
             if state == "malformed-known":
@@ -315,18 +337,14 @@ def _unvisited_supplement():
         (
             "stale-after-end",
             [
-                series(
-                    {"__name__": "h", "job": "a"}, [(2500, STALE, "float_histogram")]
-                ),
+                series({"__name__": "h", "job": "a"}, [(2500, STALE, "float_histogram")]),
                 base[-1],
             ],
         ),
         (
             "stale-beyond-end-lookback",
             [
-                series(
-                    {"__name__": "h", "job": "a"}, [(4000, STALE, "float_histogram")]
-                ),
+                series({"__name__": "h", "job": "a"}, [(4000, STALE, "float_histogram")]),
                 base[-1],
             ],
         ),
@@ -344,7 +362,12 @@ def _unvisited_supplement():
                         "promql/engine.go:2934",
                         "promql/engine.go:2251",
                     ],
-                    claim="The raw internal visitor widens acquisition and rejects any allocated histogram lane, including stale-only allocation, before the generic nil callback; actual-call safe-map guards do not apply to generic parentheses.",
+                    claim=(
+                        "The raw internal visitor widens acquisition and rejects any allocated histogram lane, "
+                        "including stale-only allocation, "
+                        "before the generic nil callback; actual-call safe-map guards do not apply to generic "
+                        "parentheses."
+                    ),
                 )
         add(
             "extended-acquisition",
@@ -401,7 +424,11 @@ def _unvisited_supplement():
                         "promql/histogram_stats_iterator.go:92",
                         "promql/histogram_stats_iterator.go:148",
                     ],
-                    claim="Whole-AST ancestry chooses stats decoding before discarded matrix acquisition. Malformed-span cases separately witness reset traversal; known-reset, stale, full-histogram and subquery blockers distinguish the phase.",
+                    claim=(
+                        "Whole-AST ancestry chooses stats decoding before discarded matrix acquisition. Malformed-span "
+                        "cases separately witness reset traversal; known-reset, stale, "
+                        "full-histogram and subquery blockers distinguish the phase."
+                    ),
                 )
     for name, call in (
         stats_calls[0],
@@ -417,7 +444,10 @@ def _unvisited_supplement():
             native_records("float_histogram", "malformed-unknown"),
             {"h": iteration("h")},
             source=["promql/histogram_stats_iterator.go:148", "promql/engine.go:3057"],
-            claim="A source reset-decoding failure on the prior point may precede a separately configured late iterator fault.",
+            claim=(
+                "A source reset-decoding failure on the prior point may precede a separately configured late iterator "
+                "fault."
+            ),
         )
     assert len({row["request"]["id"] for row in rows}) == len(rows)
     assert all(row["request"]["profile"] in PROFILES for row in rows)
@@ -455,9 +485,7 @@ def _unvisited_phases():
                     }
                 )
                 ids.append(ident)
-        groups.append(
-            {"family": family, "witness": witness, "query": query, "ids": ids}
-        )
+        groups.append({"family": family, "witness": witness, "query": query, "ids": ids})
 
     n = series(
         {"__name__": "n"},
@@ -495,20 +523,14 @@ def _unvisited_phases():
 
     def decoder_record(kind, decoder, state, times=(1000, 2000)):
         integer = kind == "histogram"
-        h = series(
-            {"__name__": "h"}, [(t, float(i + 3), kind) for i, t in enumerate(times)]
-        )
+        h = series({"__name__": "h"}, [(t, float(i + 3), kind) for i, t in enumerate(times)])
         for i, point in enumerate(h["points"]):
             payload = point[kind]
             payload["schema"] = 9 if decoder == "schema9" else -53
             payload["zero_count"] = 1 if integer else bits(1.0)
-            payload["zero_threshold"] = (
-                bits(0.001 * (i + 1)) if decoder == "custom-bound" else bits(0.001)
-            )
+            payload["zero_threshold"] = bits(0.001 * (i + 1)) if decoder == "custom-bound" else bits(0.001)
             payload["count"] = i + 3 if integer else bits(i + 3.0)
-            payload["positive_spans"] = [
-                {"offset": 0 if decoder == "schema9" else 2, "length": 1}
-            ]
+            payload["positive_spans"] = [{"offset": 0 if decoder == "schema9" else 2, "length": 1}]
             payload["positive_buckets"] = [i + 2] if integer else [bits(i + 2.0)]
             payload["custom_values"] = None if decoder == "schema9" else [bits(1.0)]
         if state == "known":
@@ -546,9 +568,7 @@ def _unvisited_phases():
                 decoder + "-" + name,
                 f"quantile(scalar({call}),n @ 2)",
                 [
-                    decoder_record(
-                        "float_histogram", decoder, "unknown", (500, 1000, 2000)
-                    ),
+                    decoder_record("float_histogram", decoder, "unknown", (500, 1000, 2000)),
                     n,
                 ],
                 {"h": {"next_times": [2000], "message": "h late iterator fault"}},
@@ -629,9 +649,7 @@ def _native_checked():
     rows, groups = ([], [])
 
     def add(family, witness, query, records, profile="upstream-tests", mode="instant"):
-        ident = (
-            f"native-checked-panel-{len(rows):04d}-{family}-{witness}-{profile}-{mode}"
-        )
+        ident = f"native-checked-panel-{len(rows):04d}-{family}-{witness}-{profile}-{mode}"
         rows.append(
             {
                 "request": {
@@ -650,9 +668,7 @@ def _native_checked():
                 "faults": {},
             }
         )
-        groups.append(
-            {"id": ident, "family": family, "witness": witness, "query": query}
-        )
+        groups.append({"id": ident, "family": family, "witness": witness, "query": query})
 
     def histogram(name="h", variant="valid", times=(2000,), reset=0, drift=False):
         value = series({"__name__": name}, [(t, 1.0, "float_histogram") for t in times])
@@ -684,9 +700,7 @@ def _native_checked():
                     negative_buckets=[bits(1.0)],
                 )
             elif variant == "custom-zero":
-                h.update(
-                    positive_spans=None, positive_buckets=None, zero_count=bits(1.0)
-                )
+                h.update(positive_spans=None, positive_buckets=None, zero_count=bits(1.0))
             elif variant == "schema9":
                 h["schema"] = 9
             elif variant == "schema-min":
@@ -725,9 +739,7 @@ def _native_checked():
             )
     for variant in ("short-counts", "extra-counts"):
         for name, query in kernels:
-            add(
-                "span-counts", variant + "-" + name, query, [histogram(variant=variant)]
-            )
+            add("span-counts", variant + "-" + name, query, [histogram(variant=variant)])
     for name, query in (kernels[0], kernels[2], kernels[3], kernels[4]):
         add("custom-zero", name, query, [histogram(variant="custom-zero")])
     add(
@@ -752,9 +764,7 @@ def _native_checked():
     zero_count = deepcopy(bad)
     zero_count["points"][0]["float_histogram"]["count"] = bits(0.0)
     empty_spans = deepcopy(bad)
-    empty_spans["points"][0]["float_histogram"].update(
-        positive_spans=None, positive_buckets=None
-    )
+    empty_spans["points"][0]["float_histogram"].update(positive_spans=None, positive_buckets=None)
     zero_bucket = deepcopy(bad)
     zero_bucket["points"][0]["float_histogram"]["positive_buckets"] = [bits(0.0)]
     guards = (
@@ -806,9 +816,7 @@ def _native_checked():
                     [history],
                 )
     for hint in (0, 2):
-        history = histogram(
-            variant="custom-upper", times=(500, 1500), reset=hint, drift=True
-        )
+        history = histogram(variant="custom-upper", times=(500, 1500), reset=hint, drift=True)
         add(
             "statistics-guards",
             "reset-hint-" + str(hint),

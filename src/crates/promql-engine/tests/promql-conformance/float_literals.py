@@ -176,7 +176,7 @@ def compare(task, binary):
         if expected != actual[case["id"]]:
             failures.append({"input": case["input"], "expected": expected, "actual": actual[case["id"]]})
     report = {"scope": "finite float-only parser qualification", "profile": manifest["profile"],
-              "required": len(actual), "passed": len(actual)-len(failures), "failures": failures,
+              "required": len(actual), "passed": len(actual) - len(failures), "failures": failures,
               "status": "FAIL" if failures else "PASS", "binary_sha256": digest(binary),
               "reference_sha256": manifest["files"]["reference.json"], "source_counts": manifest["counts"]}
     (output / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
@@ -190,7 +190,9 @@ if __name__ == "__main__":
     parser.add_argument("--capture", help="reuse an unchanged source/input-bound Go capture")
     parser.add_argument("--binary", default=HERE / ".tmp/core-target/release/promql-frontend-fixture",
                         help="existing standalone Rust frontend binary")
-    parser.add_argument("--reference-only", action="store_true", help="capture and verify only the original Go reference")
+    parser.add_argument(
+        "--reference-only", action="store_true", help="capture and verify only the original Go reference"
+    )
     args = parser.parse_args()
     task = directory(args.capture) if args.capture else capture()
     if args.reference_only:

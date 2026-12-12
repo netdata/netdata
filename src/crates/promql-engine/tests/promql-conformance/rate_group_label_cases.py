@@ -15,11 +15,17 @@ def rate_group_label_cases():
             added['request']['query'] = added['request']['query'].replace('rate(', 'increase(')
             added['child'] = 'increase'
             result.append(added)
-        if case['request']['id'].startswith('labels-') and '-w32-' in case['request']['id'] and ('-global-' in case['request']['id'] or '-byjob-' in case['request']['id']):
+        if (
+            case['request']['id'].startswith('labels-')
+            and '-w32-' in case['request']['id']
+            and ('-global-' in case['request']['id'] or '-byjob-' in case['request']['id'])
+        ):
             for function in ('rate', 'increase'):
                 added = deepcopy(case)
                 added['request']['id'] += '-' + function
-                added['request']['query'] = added['request']['query'].replace('(m_total)', '(' + function + '(m_total[2s]))')
+                added['request']['query'] = added['request']['query'].replace(
+                    '(m_total)', '(' + function + '(m_total[2s]))'
+                )
                 added['child'] = function
                 added['target'] = True
                 result.append(added)
@@ -58,7 +64,15 @@ def metadata_cases():
             for i, label in enumerate(labels)]}
         selector = '{__name__=~"first|second"}' if shape.startswith('name-') else 'm_total'
         for function in ('rate', 'increase'):
-            for grouping in ('', ' by(job)', ' by(__name__)', ' by(__type__)', ' by(__unit__)', ' by(job,id)', ' without(id)'):
+            for grouping in (
+                '',
+                ' by(job)',
+                ' by(__name__)',
+                ' by(__type__)',
+                ' by(__unit__)',
+                ' by(job,id)',
+                ' without(id)',
+            ):
                 for delayed in (False, True):
                     for mode in ('instant', 'range'):
                         query = 'sum' + grouping + '(' + function + '(' + selector + '[2s]))'

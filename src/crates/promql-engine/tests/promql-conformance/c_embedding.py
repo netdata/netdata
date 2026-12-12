@@ -152,15 +152,18 @@ def probes(task, shapes, callbacks, constants):
     rust = [
         "use netdata_promql_engine::c_abi::types;",
         "use netdata_promql_engine::storage::{AdaptedPage, PageSamples, SamplePage};",
-        "fn copy_traits<T: Copy + Clone + std::fmt::Debug + Send + Sync + std::panic::RefUnwindSafe + std::panic::UnwindSafe>() {}",
+        "fn copy_traits<T: Copy + Clone + std::fmt::Debug + Send + Sync + std::panic::RefUnwindSafe + "
+        "std::panic::UnwindSafe>() {}",
         "fn page_traits<T: std::fmt::Debug + Send + Sync + std::panic::RefUnwindSafe + std::panic::UnwindSafe>() {}",
         "fn narrow<'short, 'long: 'short>(page: PageSamples<'long>) -> PageSamples<'short> {",
-        " match page { PageSamples::Views(v) => PageSamples::Views(v), PageSamples::Samples(v) => PageSamples::Samples(v), PageSamples::Adapted(v) => PageSamples::Adapted(v) }",
+        " match page { PageSamples::Views(v) => PageSamples::Views(v), "
+        "PageSamples::Samples(v) => PageSamples::Samples(v), PageSamples::Adapted(v) => PageSamples::Adapted(v) }",
         "}",
         "fn narrow_adapted<'short, 'long: 'short>(page: AdaptedPage<'long>) -> AdaptedPage<'short> { page }",
         "fn narrow_page<'short, 'long: 'short>(page: SamplePage<'long>) -> SamplePage<'short> { page }",
         "fn layout<T>(name: &str, fields: &[(&str, usize)]) {",
-        ' print!("{{\\"name\\":\\"{}\\",\\"size\\":{},\\"align\\":{},\\"fields\\":{{", name, size_of::<T>(), align_of::<T>());',
+        ' print!("{{\\"name\\":\\"{}\\",\\"size\\":{},\\"align\\":{},\\"fields\\":{{", name, size_of::<T>(), '
+        'align_of::<T>());',
         " for (index, (field, offset)) in fields.iter().enumerate() {",
         '  if index != 0 { print!(","); } print!("\\"{}\\":{}", field, offset);',
         ' } println!("}}}}");',
@@ -195,7 +198,8 @@ def probes(task, shapes, callbacks, constants):
         rust.append(f'layout::<{kind}>("{name}", &[{offsets}]);')
         c_kind = "netdata_promql_" + name + "_t"
         c.append(
-            f'printf("{{\\"name\\":\\"{name}\\",\\"size\\":%zu,\\"align\\":%zu,\\"fields\\":{{", sizeof({c_kind}), ABI_ALIGN({c_kind}));'
+            f'printf("{{\\"name\\":\\"{name}\\",\\"size\\":%zu,\\"align\\":%zu,\\"fields\\":{{", sizeof({c_kind}), '
+            f'ABI_ALIGN({c_kind}));'
         )
         for index, field in enumerate(fields):
             c.append(
@@ -278,21 +282,31 @@ def native_records(name, output):
         {"direct_float_map_replay": "pass", "expression": "clamp(m,0,4) / on(zone) m", "cases": 9, "page_sizes": 3},
         {"direct_float_map_replay": "pass", "expression": "round(abs(m),.5) / on(zone) m", "cases": 9, "page_sizes": 3},
         {"direct_float_map_replay": "pass", "expression": "abs((m*1)) / on(zone) m", "cases": 9, "page_sizes": 3},
-        {"direct_float_map_replay": "pass", "expression": "abs(timestamp(+m)) / on(zone) abs(timestamp(+m))", "cases": 9, "page_sizes": 3},
+        {
+            "direct_float_map_replay": "pass",
+            "expression": "abs(timestamp(+m)) / on(zone) abs(timestamp(+m))",
+            "cases": 9,
+            "page_sizes": 3,
+        },
         {"direct_float_map_replay": "pass", "expression": "m / on(zone) round(abs(m),.5)", "cases": 9, "page_sizes": 3},
         {"direct_float_map_replay": "pass", "expression": "(m*1) / on(zone) m", "cases": 9, "page_sizes": 3},
         {"direct_float_map_replay": "pass", "expression": "m / on(zone) (m*1)", "cases": 9, "page_sizes": 3},
         {"direct_float_map_replay": "pass", "expression": "(+m) / on(zone) m", "cases": 9, "page_sizes": 3},
-        {"direct_float_map_replay": "pass", "expression": "label_join(m, \"zone\", \"\", \"zone\") / on(zone) m", "cases": 9, "page_sizes": 3},
+        {
+            "direct_float_map_replay": "pass",
+            "expression": "label_join(m, \"zone\", \"\", \"zone\") / on(zone) m",
+            "cases": 9,
+            "page_sizes": 3,
+        },
         {"average_read_reuse": "pass", "cases": 15, "page_sizes": 3},
         {"foreign_allocation_lifetime": "pass", "bytes": 16384, "abort_cases": 3},
         {"native_embedding": "pass"},
     ]
     at = tail.index({"instant_numeric_folds": "pass", "cases": 6, "page_sizes": 3})
-    set_witnesses = instant_set_records(name, values[12 + at : 12 + at + 55])
+    set_witnesses = instant_set_records(name, values[12 + at:12 + at + 55])
     tail[at:at] = set_witnesses
     at = tail.index({"average_read_reuse": "pass", "cases": 15, "page_sizes": 3})
-    empty = values[12 + at : 12 + at + 105]
+    empty = values[12 + at:12 + at + 105]
     expected_empty = [(shape, page, scenario) for shape in range(5)
                       for page in (1, 17, 1024) for scenario in range(7)]
     if [(row.get("shape"), row.get("page"), row.get("scenario")) for row in empty] != expected_empty:
@@ -302,12 +316,19 @@ def native_records(name, output):
         status = (0, 0, 6, 6, 7, 3, 3)[scenario]
         memory = row.get("memory", [])
         statistics = row.get("statistics", [])
-        if (set(row) != {"empty_group_owner", "shape", "page", "scenario", "status", "work", "memory", "statistics"}
-                or row["empty_group_owner"] != "pass" or row["status"] != status
-                or len(memory) != 8 or any(len(m) != 4 or any(type(n) is not int or n < 0 for n in m)
-                                          or m[0] > m[1] or m[2] - m[3] != m[0] for m in memory)
-                or len(statistics) != 3 or statistics[:2] != [0, 0]
-                or (scenario in (0, 1, 3) and statistics[2] <= 0)):
+        if (
+            set(row) != {"empty_group_owner", "shape", "page", "scenario", "status", "work", "memory", "statistics"}
+            or row["empty_group_owner"] != "pass"
+            or row["status"] != status
+            or len(memory) != 8
+            or any(
+                len(m) != 4 or any(type(n) is not int or n < 0 for n in m) or m[0] > m[1] or m[2] - m[3] != m[0]
+                for m in memory
+            )
+            or len(statistics) != 3
+            or statistics[:2] != [0, 0]
+            or (scenario in (0, 1, 3) and statistics[2] <= 0)
+        ):
             raise ValueError(name + ": invalid empty-group witness")
     tail[at:at] = empty
     expected = [(rows, size) for size in (1, 7, 1024) for rows in (8192, 65536)]

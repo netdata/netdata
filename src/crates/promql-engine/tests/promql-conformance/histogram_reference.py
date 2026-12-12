@@ -2,7 +2,6 @@
 import reference_json
 import hashlib
 import json
-from pathlib import Path
 import re
 
 from build import directory
@@ -195,10 +194,18 @@ def compare_declared(case, failures, bit_differences):
         declared = {key: declared[key] for key in ("error", "histogram_error")}
         actual = {key: actual[key] for key in declared}
     elif case["mode"] == "float-arithmetic-set":
-        actual = {"operations": [{"error": result["raw"]["error"], "final": result["final"],
-                    "flags": None if expectation["flags"] is None else
-                    {key: result["raw"][key] for key in ("counter_reset_collision", "nhcb_bounds_reconciled")}}
-                    for result, expectation in zip(actual["operations"], declared["operations"])]}
+        actual = {
+            "operations": [
+                {
+                    "error": result["raw"]["error"],
+                    "final": result["final"],
+                    "flags": None
+                    if expectation["flags"] is None
+                    else {key: result["raw"][key] for key in ("counter_reset_collision", "nhcb_bounds_reconciled")},
+                }
+                for result, expectation in zip(actual["operations"], declared["operations"])
+            ]
+        }
     elif case["mode"] == "float-kahan-compact":
         actual = {"positive_spans": actual["input_after"]["positive_spans"],
                   "positive_buckets": actual["input_after"]["positive_buckets"],
@@ -507,9 +514,17 @@ def validate_cases(data, tables, ledger=None):
         bindings[binding["id"]] = binding
     expected = {}
     for table, (test, mode, count) in zip(tables, TABLES):
-        fields(table, ("test", "file", "mode", "cases", "line", "case_lines", "source_sha256", "prefix", "variable", "case_keys"))
-        file = ("generic_test.go" if test in {"TestGetBoundExponential", "TestCustomBucketBoundsMatch"} else
-                "float_histogram_test.go" if test.startswith("TestFloat") or mode in {"float-iterator-set", "float-arithmetic-set"} else "histogram_test.go")
+        fields(
+            table,
+            ("test", "file", "mode", "cases", "line", "case_lines", "source_sha256", "prefix", "variable", "case_keys"),
+        )
+        file = (
+            "generic_test.go"
+            if test in {"TestGetBoundExponential", "TestCustomBucketBoundsMatch"}
+            else "float_histogram_test.go"
+            if test.startswith("TestFloat") or mode in {"float-iterator-set", "float-arithmetic-set"}
+            else "histogram_test.go"
+        )
         if (table["test"] != test or table["file"] != file or table["mode"] != mode
                 or type(table["cases"]) is not int or table["cases"] != count
                 or type(table["prefix"]) is not str or not table["prefix"].strip()
@@ -521,9 +536,13 @@ def validate_cases(data, tables, ledger=None):
             integer(line, table["line"] + 1, (1 << 31) - 1)
         if test in {"TestFloatHistogramReduceResolution", "TestFloatBucketIteratorTargetSchema"}:
             variable = "tcs" if test == "TestFloatHistogramReduceResolution" else "cases"
-            if (table["variable"] != variable or type(table["case_keys"]) is not list
-                    or len(table["case_keys"]) != count or any(type(key) is not str or not key for key in table["case_keys"])
-                    or len(set(table["case_keys"])) != count):
+            if (
+                table["variable"] != variable
+                or type(table["case_keys"]) is not list
+                or len(table["case_keys"]) != count
+                or any(type(key) is not str or not key for key in table["case_keys"])
+                or len(set(table["case_keys"])) != count
+            ):
                 raise ValueError("changed histogram source map keys")
             for key in table["case_keys"]:
                 expected[f"{test}:{key}"] = mode

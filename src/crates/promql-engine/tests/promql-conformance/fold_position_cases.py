@@ -12,18 +12,35 @@ def performance_cases():
         for function in functions:
             for mode in ('instant', 'range'):
                 target = count >= 64
-                cases.append({'shape': 'target' if target else 'control', 'dataset': _records(count, width),
-                    'request': _request(f'position-{count}-{width}-{function}-{mode}',
-                        f'{function}(m_total[{width}s])', width, mode)})
+                cases.append(
+                    {
+                        'shape': 'target' if target else 'control',
+                        'dataset': _records(count, width),
+                        'request': _request(
+                            f'position-{count}-{width}-{function}-{mode}', f'{function}(m_total[{width}s])', width, mode
+                        ),
+                    }
+                )
     for pattern in ('native', 'mixed'):
         for function in ('rate', 'sum_over_time', 'deriv'):
             for mode in ('instant', 'range'):
-                cases.append({'shape': 'control', 'dataset': native_records(4, 8, pattern),
-                    'request': _request(f'position-{pattern}-{function}-{mode}',
-                        f'{function}(m_total[4s])', 4, mode)})
+                cases.append(
+                    {
+                        'shape': 'control',
+                        'dataset': native_records(4, 8, pattern),
+                        'request': _request(
+                            f'position-{pattern}-{function}-{mode}', f'{function}(m_total[4s])', 4, mode
+                        ),
+                    }
+                )
     for expression in ('m_total', 'abs(m_total)', 'sum by(job)(m_total)', 'm_total / on(id) m_total'):
-        cases.append({'shape': 'control', 'dataset': _records(16, 4),
-            'request': _request('position-control-' + expression, expression, 4, 'range')})
+        cases.append(
+            {
+                'shape': 'control',
+                'dataset': _records(16, 4),
+                'request': _request('position-control-' + expression, expression, 4, 'range'),
+            }
+        )
     assert len(cases) == 56
     return cases
 

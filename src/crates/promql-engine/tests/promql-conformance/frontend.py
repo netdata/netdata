@@ -25,7 +25,7 @@ def qualify(capture_directory):
     if frontend.get("go_version") != "go1.27.1" or frontend.get("unicode_version") != "17.0.0":
         raise ValueError("Rust diagnostic tables target Go 1.27.1 / Unicode 17.0.0")
     cases = frontend["lexers"]
-    requests = [f'{case["id"]}\t{"s" if case["series_description"] else "q"}\t{len(case["tokens"])+1}\t'
+    requests = [f'{case["id"]}\t{"s" if case["series_description"] else "q"}\t{len(case["tokens"]) + 1}\t'
                 + base64.b64decode(case["input"], validate=True).hex() for case in cases]
     literals = {}
     for case in frontend["expressions"]:
@@ -42,7 +42,7 @@ def qualify(capture_directory):
                                    "value": base64.b64decode(fields["Val"], validate=True)}]
                 requests.append(f"{ident}\tu\t1\t{literal.hex()}")
     candidate = HERE / ".tmp/core-target/release/promql-frontend-fixture"
-    output = subprocess.check_output([candidate], input=("\n".join(requests)+"\n").encode()).decode()
+    output = subprocess.check_output([candidate], input=("\n".join(requests) + "\n").encode()).decode()
     actual, ended = {}, set()
     for line in output.splitlines():
         fields = line.split("\t")
@@ -54,7 +54,9 @@ def qualify(capture_directory):
             continue
         if len(fields) != 4:
             raise ValueError("malformed candidate lexer item")
-        actual.setdefault(ident, []).append({"type": fields[1], "position": int(fields[2]), "value": bytes.fromhex(fields[3])})
+        actual.setdefault(ident, []).append(
+            {"type": fields[1], "position": int(fields[2]), "value": bytes.fromhex(fields[3])}
+        )
     if ended != {case["id"] for case in cases} | set(literals) or set(actual) != ended:
         raise ValueError("missing or extra candidate lexer case")
     failed = []
@@ -67,11 +69,16 @@ def qualify(capture_directory):
     for ident, expected in literals.items():
         if actual[ident] != expected:
             failed.append({"id": ident, "expected": expected, "actual": actual[ident]})
-    report = {"commit": frontend["commit"], "lexer_cases": len(cases), "lexer_passed": len(cases)-lexer_failures,
-              "string_literal_cases": len(literals), "string_literals_passed": len(literals)-(len(failed)-lexer_failures),
-              "parser_cases": len(frontend["expressions"]),
-              "parser_status": "Execute parser.py separately; this driver qualifies lexer and string values.",
-              "failed": failed}
+    report = {
+        "commit": frontend["commit"],
+        "lexer_cases": len(cases),
+        "lexer_passed": len(cases) - lexer_failures,
+        "string_literal_cases": len(literals),
+        "string_literals_passed": len(literals) - (len(failed) - lexer_failures),
+        "parser_cases": len(frontend["expressions"]),
+        "parser_status": "Execute parser.py separately; this driver qualifies lexer and string values.",
+        "failed": failed,
+    }
     print(json.dumps(report, default=lambda b: {"bytes_hex": b.hex()}))
     if failed:
         raise SystemExit(1)

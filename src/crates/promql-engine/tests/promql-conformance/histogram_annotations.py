@@ -16,11 +16,13 @@ from histogram_annotations_cases import generate
 from numerical_reference import PROFILE
 
 HERE = Path(__file__).resolve().parent
-TIME_SOURCES = {'src/time/format.go': 'f2b75d1440a46231523d3be86925b52c59c5f23657658e24514f2daa588e575d',
- 'src/time/format_rfc3339.go': '14b2a58fa295cca1a4f99467f5a5059418ed266a2298316124af97ffa014f271',
- 'src/time/format_test.go': 'f8646ea90208c0904b5988685c2d78a5f90535ef98a2b4dcd8d53fbb45f0d9a4',
- 'src/time/time.go': '7d992810b162f65e02cea4d60fd0d90af59b3cafa2c8926ca08083d5c73451dc',
- 'src/time/zoneinfo.go': '198928e8d2573d88d8743db57b86777a26506f17ef2b0283882a9f5c884979b7'}
+TIME_SOURCES = {
+    'src/time/format.go': 'f2b75d1440a46231523d3be86925b52c59c5f23657658e24514f2daa588e575d',
+    'src/time/format_rfc3339.go': '14b2a58fa295cca1a4f99467f5a5059418ed266a2298316124af97ffa014f271',
+    'src/time/format_test.go': 'f8646ea90208c0904b5988685c2d78a5f90535ef98a2b4dcd8d53fbb45f0d9a4',
+    'src/time/time.go': '7d992810b162f65e02cea4d60fd0d90af59b3cafa2c8926ca08083d5c73451dc',
+    'src/time/zoneinfo.go': '198928e8d2573d88d8743db57b86777a26506f17ef2b0283882a9f5c884979b7',
+}
 REQUIRED = {"histogram_annotations.go", "histogram_annotations_cases.py", "histogram_annotations.py",
             "annotation-go", "requests.json", "reference.json", "go.mod", "go.sum",
             "original-tests.stdout", "original-tests.stderr", "time-tests.stdout", "time-tests.stderr"}
@@ -62,17 +64,17 @@ def capture(mod_cache=None):
     invoke(["go", "build", "-p", "4", "-o", task / "annotation-go", task / "histogram_annotations.go"],
            task, env, "build")
     requests = generate()
-    (task / "requests.json").write_text(json.dumps(requests, indent=2)+"\n")
+    (task / "requests.json").write_text(json.dumps(requests, indent=2) + "\n")
     raw = invoke([task / "annotation-go"], task, env, "source", (task / "requests.json").read_bytes())
     (task / "reference.json").write_bytes(raw)
     source = verify_facade(prometheus, parent / "capture-1usdtup9/reference")
-    (task / "prometheus-source.sha256.json").write_text(json.dumps(source, indent=2, sort_keys=True)+"\n")
+    (task / "prometheus-source.sha256.json").write_text(json.dumps(source, indent=2, sort_keys=True) + "\n")
     manifest = {"schema_version": 1, "prometheus_commit": PROMETHEUS_COMMIT, "runtime_commit": COMMIT,
                 "profile": profile, "case_count": len(requests),
                 "original_test": "util/annotations/annotations_test.go:27-62",
                 "go_sources": GO_SOURCES | TIME_SOURCES, "prometheus_sources": PROMETHEUS_SOURCES,
                 "files": {name: digest(task / name) for name in sorted(REQUIRED)}}
-    (task / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True)+"\n")
+    (task / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     load(task)
     print(json.dumps({"reference": str(task), "cases": len(requests),
                       "reference_sha256": digest(task / "reference.json")}), flush=True)
@@ -115,8 +117,9 @@ def load(task):
             raw = bytes.fromhex(note["raw"])
             bytes.fromhex(note["message"])
             keys.append(raw)
-            if note["span"] is not None and (set(note["span"]) != {"start", "end"}
-                    or any(type(n) is not int for n in note["span"].values())):
+            if note["span"] is not None and (
+                set(note["span"]) != {"start", "end"} or any(type(n) is not int for n in note["span"].values())
+            ):
                 raise ValueError("malformed original position")
         if keys != sorted(set(keys)):
             raise ValueError("source raw-key order or uniqueness changed")
@@ -127,7 +130,9 @@ def compare(reference, binary):
     requests, expected = load(reference)
     binary = Path(binary).expanduser().resolve(strict=True)
     task = directory(tempfile.mkdtemp(prefix="histogram-annotations-compare-", dir=directory(HERE / ".tmp")))
-    payload = "".join(f"{r['id']}\ta\t0\t{json.dumps(r, separators=(',', ':')).encode().hex()}\n" for r in requests).encode()
+    payload = "".join(
+        f"{r['id']}\ta\t0\t{json.dumps(r, separators=(',', ':')).encode().hex()}\n" for r in requests
+    ).encode()
     (task / "requests.txt").write_bytes(payload)
     process = subprocess.run([str(binary)], input=payload, capture_output=True, timeout=600, check=False)
     (task / "candidate.stdout").write_bytes(process.stdout)
@@ -146,9 +151,9 @@ def compare(reference, binary):
         if observed != wanted:
             differences.append({"id": wanted["id"], "expected": wanted, "actual": observed})
     report = {"status": "PASS" if not differences else "FAIL", "cases": len(expected),
-              "matching_cases": len(expected)-len(differences), "differences": differences,
+              "matching_cases": len(expected) - len(differences), "differences": differences,
               "reference_sha256": digest(Path(reference) / "reference.json"), "binary_sha256": digest(binary)}
-    (task / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True)+"\n")
+    (task / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     print(json.dumps({key: value for key, value in report.items() if key != "differences"} | {"evidence": str(task)}))
     if differences:
         raise SystemExit(1)

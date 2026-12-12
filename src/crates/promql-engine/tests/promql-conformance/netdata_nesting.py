@@ -101,9 +101,20 @@ def requests(datasets):
     groups = {name: {"id": name, "dataset": data, "requests": []} for name, data in datasets.items()}
     for scope, ident, query in cases():
         for mode in ("instant", "range"):
-            groups[scope]["requests"].append(dict(id=f"{ident}:{mode}", query=query, profile="upstream-tests",
-                mode=mode, time_ms=5000, start_ms=4000, end_ms=6000, step_ms=1000,
-                lookback_ms=300000, subquery_step_ms=1000))
+            groups[scope]["requests"].append(
+                dict(
+                    id=f"{ident}:{mode}",
+                    query=query,
+                    profile="upstream-tests",
+                    mode=mode,
+                    time_ms=5000,
+                    start_ms=4000,
+                    end_ms=6000,
+                    step_ms=1000,
+                    lookback_ms=300000,
+                    subquery_step_ms=1000,
+                )
+            )
     return groups
 
 

@@ -48,16 +48,18 @@ def load(capture, upstream):
         added[name] = raw
     for package, target in [("wire", "netdatawire"), ("codec", "netdatacodec")]:
         for path in sorted((HERE / "oracle" / package).glob("*.go")):
-            raw = path.read_bytes().replace(b'"netdata-promql-conformance-oracle/wire"',
-                                           b'"github.com/prometheus/prometheus/internal/netdatawire"')
+            raw = path.read_bytes().replace(
+                b'"netdata-promql-conformance-oracle/wire"', b'"github.com/prometheus/prometheus/internal/netdatawire"'
+            )
             added[f"internal/{target}/{path.name}"] = raw
     if {name: hashlib.sha256(raw).hexdigest() for name, raw in added.items()} != manifest["added_sha256"]:
         raise ValueError("expression capture hook binding changed")
     if any((capture / "reference" / name).read_bytes() != raw for name, raw in added.items()):
         raise ValueError("expression capture hook changed")
     paths = list((capture / "reference").rglob("*"))
-    if any(path.is_symlink() for path in paths) or {path.relative_to(capture / "reference").as_posix()
-            for path in paths if path.is_file()} != set(hashes) | set(added):
+    if any(path.is_symlink() for path in paths) or {
+        path.relative_to(capture / "reference").as_posix() for path in paths if path.is_file()
+    } != set(hashes) | set(added):
         raise ValueError("expression capture source roster changed")
     for name in ["evaluation-metadata.json", "evaluation.jsonl"]:
         if manifest["outputs"][name] != {"path": name, "sha256": digest(capture / name)}:
@@ -208,7 +210,10 @@ def qualify_outputs(entries, outputs):
 def numeric_contracts(entries, oracle, task):
     requests = task / "numeric-requests.json"
     requests.write_text(json.dumps([entry["request"] for entry in entries]) + "\n")
-    with (task / "numeric-reference.json").open("wb") as output, (task / "numeric-reference.stderr").open("wb") as errors:
+    with (
+        (task / "numeric-reference.json").open("wb") as output,
+        (task / "numeric-reference.stderr").open("wb") as errors,
+    ):
         process = subprocess.run([str(oracle), "--analyze", str(requests)], stdout=output, stderr=errors,
                                  timeout=600, check=False)
     if process.returncode:
@@ -270,13 +275,25 @@ def qualify(capture, upstream, oracle, binary=None, page_size=1024, evaluator="c
                   numeric_reference_sha256=digest(task / "numeric-reference.json"),
                   capture_manifest_sha256=digest(capture / "manifest.json"),
                   input_sha256=digest(task / "requests.jsonl"), candidate_sha256=digest(task / "candidate.jsonl"))
-    (task / "candidate-wire.json").write_text(json.dumps({"schema_version": 1, "results": list(actual.values())}) + "\n")
+    (task / "candidate-wire.json").write_text(
+        json.dumps({"schema_version": 1, "results": list(actual.values())}) + "\n"
+    )
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    reasons = Counter(base64.b64decode(reason).decode("utf-8", errors="backslashreplace") for reason in report["open"].values())
-    print(json.dumps({key: report[key] for key in ["required", "completed", "passed", "failed", "semantic_pass", "bitwise_pass"]}
-                     | {"open": len(report["open"]), "open_reasons": reasons,
-                        "bitwise_differences": len(report["bitwise_differences"]),
-                        "evidence": task.relative_to(HERE.parent.parent).as_posix()}), flush=True)
+    reasons = Counter(
+        base64.b64decode(reason).decode("utf-8", errors="backslashreplace") for reason in report["open"].values()
+    )
+    print(
+        json.dumps(
+            {key: report[key] for key in ["required", "completed", "passed", "failed", "semantic_pass", "bitwise_pass"]}
+            | {
+                "open": len(report["open"]),
+                "open_reasons": reasons,
+                "bitwise_differences": len(report["bitwise_differences"]),
+                "evidence": task.relative_to(HERE.parent.parent).as_posix(),
+            }
+        ),
+        flush=True,
+    )
     return report
 
 
@@ -288,8 +305,12 @@ if __name__ == "__main__":
     parser.add_argument("--binary", help="existing Rust query fixture binary")
     parser.add_argument("--evaluator", choices=["current", "streaming"], default="current",
                         help="select one evaluator for all captured requests, preserving their original profiles")
-    parser.add_argument("--page-size", type=int, default=1024, help="test provider page size, independent of query limits")
-    parser.add_argument("--strict-bits", action="store_true", help="also fail every paired candidate binary64 difference")
+    parser.add_argument(
+        "--page-size", type=int, default=1024, help="test provider page size, independent of query limits"
+    )
+    parser.add_argument(
+        "--strict-bits", action="store_true", help="also fail every paired candidate binary64 difference"
+    )
     args = parser.parse_args()
     report = qualify(args.capture, args.upstream, args.oracle, args.binary, args.page_size, args.evaluator)
     raise SystemExit(not report["bitwise_pass" if args.strict_bits else "semantic_pass"])

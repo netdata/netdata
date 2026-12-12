@@ -33,14 +33,18 @@ static bool rrdeng_read_operation_poll(const RRDENG_READ_OPERATION *op) {
     return ++op->context->polls != op->context->cancel_on;
 }
 typedef struct { nd_uuid_t uuid; } RRDENG_READ_PROMISE;
-typedef struct { const RRDENG_READ_PROMISE *promise; time_t last; uint32_t verified_file, verified_page; } RRDENG_READER;
+typedef struct { const RRDENG_READ_PROMISE *promise;
+                 time_t last; uint32_t verified_file, verified_page; } RRDENG_READER;
 struct rrdengine_journalfile {
     struct { void *data; uint32_t size; } mmap;
     int data_spinlock;
     bool read_directory_verified;
 };
 struct rrdengine_datafile { struct rrdengine_journalfile *journalfile; unsigned fileno, references; };
-static bool datafile_acquire(struct rrdengine_datafile *file, int reason __maybe_unused) { file->references++; return true; }
+static bool datafile_acquire(struct rrdengine_datafile *file, int reason __maybe_unused) {
+    file->references++;
+    return true;
+}
 static void datafile_release(struct rrdengine_datafile *file, int reason __maybe_unused) {
     if(!file->references) abort();
     file->references--;
@@ -124,7 +128,9 @@ def main():
         receipt["binary_sha256"] = digest(run / "fixture")
         status = execute(run, "check", [str(run / "fixture"), "reuse" if args.expect_reuse else "baseline"])
         receipt["records"] = [json.loads(line) for line in (run / "check.stdout").read_text().splitlines()]
-        receipt["passed"] = not status and len(receipt["records"]) >= 10 and all(not r["errors"] for r in receipt["records"])
+        receipt["passed"] = (
+            not status and len(receipt["records"]) >= 10 and all(not r["errors"] for r in receipt["records"])
+        )
     if sources != {str(p.relative_to(REPO)): digest(p) for p in paths}:
         raise RuntimeError("sources changed during qualification")
     receipt["exit"] = status

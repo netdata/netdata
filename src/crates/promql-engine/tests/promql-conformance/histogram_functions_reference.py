@@ -18,9 +18,21 @@ IDENTITIES = {"NativeHistogramQuantileNaNResultInfo", "NativeHistogramQuantileNa
               "NativeHistogramFractionNaNsInfo"}
 # annotations.go:164–166,193–218; finite source/supplement metric spellings use Go %q.
 INFO_MESSAGES = {
-    "NativeHistogramQuantileNaNResultInfo": b"PromQL info: input to histogram_quantile has NaN observations, result is NaN",
-    "NativeHistogramQuantileNaNSkewInfo": b"PromQL info: input to histogram_quantile has NaN observations, result is skewed higher",
-    "NativeHistogramFractionNaNsInfo": b"PromQL info: input to histogram_fraction has NaN observations, which are excluded from all fractions",
+    (
+        "NativeHistogramQuantileNaNResultInfo"
+    ): (
+        b"PromQL info: input to histogram_quantile has NaN observations, result is NaN"
+    ),
+    (
+        "NativeHistogramQuantileNaNSkewInfo"
+    ): (
+        b"PromQL info: input to histogram_quantile has NaN observations, result is skewed higher"
+    ),
+    (
+        "NativeHistogramFractionNaNsInfo"
+    ): (
+        b"PromQL info: input to histogram_fraction has NaN observations, which are excluded from all fractions"
+    ),
 }
 METRIC_QUOTES = {
     b"": b"",
@@ -95,12 +107,24 @@ def roster(source_commands):
     for metric in range(4):
         for context in range(16):
             for kind in range(3):
-                expected[f"supplement:annotation:{metric}:{context}:{kind}"] = "histogram-fraction" if kind == 2 else "histogram-quantile"
+                expected[f"supplement:annotation:{metric}:{context}:{kind}"] = (
+                    "histogram-fraction" if kind == 2 else "histogram-quantile"
+                )
     return expected
 
 
 def validate_outcome(request, actual):
-    fields(actual, ("value", "input_after", "annotations", "reciprocal", "negative_reciprocal_infinite", "positive_reciprocal_infinite"))
+    fields(
+        actual,
+        (
+            "value",
+            "input_after",
+            "annotations",
+            "reciprocal",
+            "negative_reciprocal_infinite",
+            "positive_reciprocal_infinite",
+        ),
+    )
     for key in ("value", "reciprocal"):
         number(actual[key])
     histogram(actual["input_after"], False)
@@ -156,14 +180,18 @@ def validate_declaration(row):
             number(declared[key])
         value, total, count = (bits(text)[1] for text in (actual["value"], declared["total"], declared["trim_count"]))
         expected = value * total
-        if (value == 0 and count != 0) or (value != 0 and (not math.isfinite(expected) or abs(expected-count)/abs(expected) > 1e-9)):
+        if (value == 0 and count != 0) or (
+            value != 0 and (not math.isfinite(expected) or abs(expected - count) / abs(expected) > 1e-9)
+        ):
             raise ValueError("native fraction violates the original trim cross-check")
     elif comparison == "nan":
         fields(declared, ("comparison", "annotations_empty"))
         if not math.isnan(bits(actual["value"])[1]):
             raise ValueError("native fraction violates the original NaN assertion")
     elif comparison in {"exact", "almost"}:
-        fields(declared, ("comparison", "value", "annotations_empty") if comparison == "exact" else ("comparison", "value"))
+        fields(
+            declared, ("comparison", "value", "annotations_empty") if comparison == "exact" else ("comparison", "value")
+        )
         number(declared["value"])
         if comparison == "exact":
             if bits(declared["value"])[1] != bits(actual["value"])[1]:
@@ -175,25 +203,32 @@ def validate_declaration(row):
                 raise ValueError("native helper violates its original almost.Equal assertion")
     else:
         raise ValueError("unknown native helper source assertion")
-    if "annotations_empty" in declared and (declared["annotations_empty"] is not True or actual["annotations"] not in (None, [])):
+    if "annotations_empty" in declared and (
+        declared["annotations_empty"] is not True or actual["annotations"] not in (None, [])
+    ):
         raise ValueError("native helper violates its original empty-annotation assertion")
 
 
 def validate_commands(source_commands, commands):
-    if type(source_commands) is not list or type(commands) is not list or len(source_commands) != 173 or len(commands) != 173:
+    if (
+        type(source_commands) is not list
+        or type(commands) is not list
+        or len(source_commands) != 173
+        or len(commands) != 173
+    ):
         raise ValueError("incomplete native helper original command roster")
     source_by_line = {}
     totals = {"histogram_fraction": [0, 0], "histogram_quantile": [0, 0]}
     for source in source_commands:
         fields(source, ("line", "query", "function", "argument_ranges", "row_lines"))
-        integer(source["line"], 1, (1 << 31)-1)
+        integer(source["line"], 1, (1 << 31) - 1)
         if source["line"] in source_by_line or source["function"] not in totals:
             raise ValueError("duplicate or unknown original native helper source command")
         query = hex_bytes(source["query"])
         if type(source["row_lines"]) is not list or not source["row_lines"]:
             raise ValueError("missing native helper declared rows")
         for line in source["row_lines"]:
-            integer(line, source["line"] + 1, (1 << 31)-1)
+            integer(line, source["line"] + 1, (1 << 31) - 1)
         if source["row_lines"] != sorted(set(source["row_lines"])):
             raise ValueError("duplicate native helper declared row line")
         ranges = source["argument_ranges"]
@@ -210,14 +245,30 @@ def validate_commands(source_commands, commands):
         raise ValueError("native helper original source expansion changed")
     seen = set()
     for command in commands:
-        fields(command, ("file", "line", "query", "function", "evaluation_time_ms", "argument_ranges", "argument_queries",
-                         "parser_options", "declarations"))
+        fields(
+            command,
+            (
+                "file",
+                "line",
+                "query",
+                "function",
+                "evaluation_time_ms",
+                "argument_ranges",
+                "argument_queries",
+                "parser_options",
+                "declarations",
+            ),
+        )
         source = source_by_line.get(command["line"])
-        if command["line"] in seen or source is None or any(command[key] != source[key] for key in ("query", "function", "argument_ranges")):
+        if (
+            command["line"] in seen
+            or source is None
+            or any(command[key] != source[key] for key in ("query", "function", "argument_ranges"))
+        ):
             raise ValueError("captured native helper command differs from original source")
         if command["file"] != SOURCE or command["parser_options"] != PARSER_OPTIONS:
             raise ValueError("native helper source file or parser profile changed")
-        integer(command["evaluation_time_ms"], -(1 << 63), (1 << 63)-1)
+        integer(command["evaluation_time_ms"], -(1 << 63), (1 << 63) - 1)
         queries = command["argument_queries"]
         raw = hex_bytes(command["query"])
         if type(queries) is not list or len(queries) != len(source["argument_ranges"]):
@@ -226,8 +277,17 @@ def validate_commands(source_commands, commands):
             if type(query) is not str or query.encode() != raw[pos["start"]:pos["end"]]:
                 raise ValueError("native helper argument differs from original expression")
         declaration = command["declarations"]
-        fields(declaration, ("rows", "annotation_commands", "warn", "info", "ordered", "failure", "exclude_generated_range"))
-        if any(type(declaration[key]) is not bool for key in ("warn", "info", "ordered", "failure", "exclude_generated_range")) or declaration["failure"]:
+        fields(
+            declaration,
+            ("rows", "annotation_commands", "warn", "info", "ordered", "failure", "exclude_generated_range"),
+        )
+        if (
+            any(
+                type(declaration[key]) is not bool
+                for key in ("warn", "info", "ordered", "failure", "exclude_generated_range")
+            )
+            or declaration["failure"]
+        ):
             raise ValueError("native helper original command assertion changed")
         rows = declaration["rows"]
         if type(rows) is not list or len(rows) != len(source["row_lines"]):
@@ -270,9 +330,26 @@ def validate_source_infos(rows, commands):
 
 
 def validate_cases(documents, ledger):
-    fields(ledger, ("schema_version", "commit", "module", "source_manifest_sha256", "definitions", "source_commands", "commands", "cases"))
-    if (type(ledger["schema_version"]) is not int or ledger["schema_version"] != 1 or ledger["commit"] != COMMIT
-            or ledger["module"] != MODULE or ledger["source_manifest_sha256"] != histogram_ledger()["source_manifest_sha256"]):
+    fields(
+        ledger,
+        (
+            "schema_version",
+            "commit",
+            "module",
+            "source_manifest_sha256",
+            "definitions",
+            "source_commands",
+            "commands",
+            "cases",
+        ),
+    )
+    if (
+        type(ledger["schema_version"]) is not int
+        or ledger["schema_version"] != 1
+        or ledger["commit"] != COMMIT
+        or ledger["module"] != MODULE
+        or ledger["source_manifest_sha256"] != histogram_ledger()["source_manifest_sha256"]
+    ):
         raise ValueError("native helper ledger attribution changed")
     definitions(ledger["definitions"])
     commands = validate_commands(ledger["source_commands"], ledger["commands"])
@@ -282,17 +359,40 @@ def validate_cases(documents, ledger):
     bindings = {}
     for binding in ledger["cases"]:
         fields(binding, ("id", "mode", "request", "declared", "source"))
-        if type(binding["id"]) is not str or binding["id"] in bindings or expected.get(binding["id"]) != binding["mode"]:
+        if (
+            type(binding["id"]) is not str
+            or binding["id"] in bindings
+            or expected.get(binding["id"]) != binding["mode"]
+        ):
             raise ValueError("duplicate or unknown native helper input binding")
         bindings[binding["id"]] = binding
     fields(documents, HOOKS)
     seen = set()
     for package, document in documents.items():
-        fields(document, ("schema_version", "commit", "go_version", "go_os", "go_arch", "original_assertions_passed", "cases", "commands"))
-        if (type(document["schema_version"]) is not int or document["schema_version"] != 1 or document["commit"] != COMMIT
-                or document["go_version"] != "go1.27.1" or document["go_os"] != "linux" or document["go_arch"] != "amd64"
-                or document["original_assertions_passed"] is not True or type(document["cases"]) is not list
-                or document["commands"] != (ledger["commands"] if package == "promqltest" else [])):
+        fields(
+            document,
+            (
+                "schema_version",
+                "commit",
+                "go_version",
+                "go_os",
+                "go_arch",
+                "original_assertions_passed",
+                "cases",
+                "commands",
+            ),
+        )
+        if (
+            type(document["schema_version"]) is not int
+            or document["schema_version"] != 1
+            or document["commit"] != COMMIT
+            or document["go_version"] != "go1.27.1"
+            or document["go_os"] != "linux"
+            or document["go_arch"] != "amd64"
+            or document["original_assertions_passed"] is not True
+            or type(document["cases"]) is not list
+            or document["commands"] != (ledger["commands"] if package == "promqltest" else [])
+        ):
             raise ValueError("native helper reference profile changed")
         for row in document["cases"]:
             fields(row, ("id", "mode", "request", "actual", "declared", "source"))
@@ -319,13 +419,16 @@ def validate_cases(documents, ledger):
                 if command != commands.get(command["line"]) or command["query"] != request["query"]:
                     raise ValueError("native helper outcome lost original command attribution")
                 integer(source["row"], 1, len(command["declarations"]["rows"]))
-                declared_row = command["declarations"]["rows"][source["row"]-1]
-                if (source["output_labels"] != declared_row["labels"] or row["declared"] != {"comparison": "almost", "value": declared_row["value"]}
-                        or identity != f"dsl:native_histograms.test:{command['line']}:{source['row']-1:03d}"):
+                declared_row = command["declarations"]["rows"][source["row"] - 1]
+                if (
+                    source["output_labels"] != declared_row["labels"]
+                    or row["declared"] != {"comparison": "almost", "value": declared_row["value"]}
+                    or identity != f"dsl:native_histograms.test:{command['line']}:{source['row'] - 1:03d}"
+                ):
                     raise ValueError("native helper outcome lost original row attribution")
                 labels(source["argument_labels"])
                 labels(source["output_labels"])
-                integer(source["argument_sample_time_ms"], -(1 << 63), (1 << 63)-1)
+                integer(source["argument_sample_time_ms"], -(1 << 63), (1 << 63) - 1)
                 index = 1 if mode == "histogram-quantile" else 2
                 if request["position"] != command["argument_ranges"][index]:
                     raise ValueError("native helper annotation uses the wrong argument position")
@@ -339,7 +442,7 @@ def validate_cases(documents, ledger):
                 index, threshold = source["case_index"], source["threshold_index"]
                 if direction in {"below", "above"}:
                     integer(index, 0, 4)
-                    integer(threshold, 0, (33, 15, 13, 14, 9)[index]-1)
+                    integer(threshold, 0, (33, 15, 13, 14, 9)[index] - 1)
                     expected_id = f"{TEST}:{index:03d}:{threshold:03d}:{direction}"
                 elif direction == "zero":
                     integer(index, -1, -1)
@@ -372,14 +475,23 @@ def load(path):
     source_definitions = json.loads((path / "definitions.json").read_bytes())
     source_commands = json.loads((path / "source-commands.json").read_bytes())
     hooks = {key: generate_hook(key, source_definitions) for key in HOOKS}
-    if (type(metadata["schema_version"]) is not int or metadata["schema_version"] != 1 or metadata["commit"] != COMMIT
-            or metadata["profile"] != PROFILE or metadata["source_files"] != len(manifest)
-            or digest(manifest) != ledger["source_manifest_sha256"] or source_definitions != ledger["definitions"]
-            or source_commands != ledger["source_commands"] or metadata["definitions_sha256"] != digest(source_definitions)
-            or metadata["source_commands_sha256"] != digest(source_commands)
-            or metadata["templates"] != {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES}
-            or metadata["generator_sha256"] != hashlib.sha256((HERE / "capture/histogram_functions_sources.go").read_bytes()).hexdigest()
-            or metadata["hooks"] != {key: hashlib.sha256(value).hexdigest() for key, value in hooks.items()}):
+    if (
+        type(metadata["schema_version"]) is not int
+        or metadata["schema_version"] != 1
+        or metadata["commit"] != COMMIT
+        or metadata["profile"] != PROFILE
+        or metadata["source_files"] != len(manifest)
+        or digest(manifest) != ledger["source_manifest_sha256"]
+        or source_definitions != ledger["definitions"]
+        or source_commands != ledger["source_commands"]
+        or metadata["definitions_sha256"] != digest(source_definitions)
+        or metadata["source_commands_sha256"] != digest(source_commands)
+        or metadata["templates"]
+        != {name: hashlib.sha256((HERE / "capture" / name).read_bytes()).hexdigest() for name in TEMPLATES}
+        or metadata["generator_sha256"]
+        != hashlib.sha256((HERE / "capture/histogram_functions_sources.go").read_bytes()).hexdigest()
+        or metadata["hooks"] != {key: hashlib.sha256(value).hexdigest() for key, value in hooks.items()}
+    ):
         raise ValueError("native helper source or capture attribution changed")
     facade = directory(path / "reference")
     paths = list(facade.rglob("*"))
@@ -391,20 +503,23 @@ def load(path):
             raise ValueError("native helper reference source changed")
     for definition in source_definitions.values():
         lines = (facade / definition["source"]).read_text().splitlines(keepends=True)
-        if not "".join(lines[definition["line"]-1:]).startswith(definition["body"]):
+        if not "".join(lines[definition["line"] - 1:]).startswith(definition["body"]):
             raise ValueError("native helper definition differs from its original source position")
     lines = (facade / SOURCE).read_text().splitlines()
     for command in source_commands:
         query = hex_bytes(command["query"]).decode()
-        if not lines[command["line"]-1].rstrip().endswith(query):
+        if not lines[command["line"] - 1].rstrip().endswith(query):
             raise ValueError("native helper command differs from its original source line")
-        if any(not lines[line-1].lstrip().startswith("{") for line in command["row_lines"]):
+        if any(not lines[line - 1].lstrip().startswith("{") for line in command["row_lines"]):
             raise ValueError("native helper declared row differs from its original source line")
     documents = {}
     fields(metadata["outputs"], HOOKS)
     for package, relative in HOOKS.items():
         output = (path / (package + ".json")).read_bytes()
-        if hashlib.sha256(output).hexdigest() != metadata["outputs"][package] or (facade / relative).read_bytes() != hooks[package]:
+        if (
+            hashlib.sha256(output).hexdigest() != metadata["outputs"][package]
+            or (facade / relative).read_bytes() != hooks[package]
+        ):
             raise ValueError("native helper output or additive hook changed")
         documents[package] = json.loads(output)
     counts = validate_cases(documents, ledger)

@@ -23,8 +23,7 @@ def execute(fixture, groups, page_size, evaluator):
     data = "".join(json.dumps(packet) + "\n" for packet in packets)
     result = subprocess.run([fixture.resolve()], input=data, text=True, stdout=subprocess.PIPE,
                             check=True, timeout=600)
-    return checked_candidate_ids([json.loads(line) for line in result.stdout.splitlines()],
-                                      groups.values())
+    return checked_candidate_ids([json.loads(line) for line in result.stdout.splitlines()], groups.values())
 
 
 def main():

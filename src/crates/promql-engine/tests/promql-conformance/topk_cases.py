@@ -13,23 +13,59 @@ def cases():
         for profile in profiles:
             for qi, query in enumerate(queries):
                 for wi, (mode, time, start, end, step) in enumerate(windows):
-                    inputs.append({"request": {"id": f"topk:{ident}:{profile}:{qi}:{wi}",
-                        "query": query, "profile": profile, "mode": mode, "time_ms": time,
-                        "start_ms": start, "end_ms": end, "step_ms": step,
-                        "lookback_ms": lookback_ms, "subquery_step_ms": 1000},
-                        "dataset": {"schema_version": 1, "series": deepcopy(records)},
-                        "faults": deepcopy(faults or {})})
+                    inputs.append(
+                        {
+                            "request": {
+                                "id": f"topk:{ident}:{profile}:{qi}:{wi}",
+                                "query": query,
+                                "profile": profile,
+                                "mode": mode,
+                                "time_ms": time,
+                                "start_ms": start,
+                                "end_ms": end,
+                                "step_ms": step,
+                                "lookback_ms": lookback_ms,
+                                "subquery_step_ms": 1000,
+                            },
+                            "dataset": {"schema_version": 1, "series": deepcopy(records)},
+                            "faults": deepcopy(faults or {}),
+                        }
+                    )
 
-    ordinary = [series({"__name__": "m", "job": "one" if index % 2 else "two", "z": str(index)},
-        [(0, value, "float"), (1000, 6 - index, "float"),
-         (2000, STALE if index == 0 else index % 3, "float")])
-        for index, value in enumerate((0.0, -0.0, 2, 2, -1, 6, 1))]
+    ordinary = [
+        series(
+            {"__name__": "m", "job": "one" if index % 2 else "two", "z": str(index)},
+            [(0, value, "float"), (1000, 6 - index, "float"), (2000, STALE if index == 0 else index % 3, "float")],
+        )
+        for index, value in enumerate((0.0, -0.0, 2, 2, -1, 6, 1))
+    ]
     for operator in ("topk", "bottomk"):
-        add("parameters-" + operator, ordinary,
-            tuple(f"{operator}({k},m)" for k in
-                ("-Inf", "-2", "-0.9", "-0", "0", "0.9", "1", "1.9", "2", "7", "8",
-                 "NaN", "Inf", "9223372036854774784", "9223372036854773760",
-                 "-9223372036854775808", "-9223372036854774784")))
+        add(
+            "parameters-" + operator,
+            ordinary,
+            tuple(
+                f"{operator}({k},m)"
+                for k in (
+                    "-Inf",
+                    "-2",
+                    "-0.9",
+                    "-0",
+                    "0",
+                    "0.9",
+                    "1",
+                    "1.9",
+                    "2",
+                    "7",
+                    "8",
+                    "NaN",
+                    "Inf",
+                    "9223372036854774784",
+                    "9223372036854773760",
+                    "-9223372036854775808",
+                    "-9223372036854774784",
+                )
+            ),
+        )
         add("groups-" + operator, ordinary,
             (f"{operator} by(job)(2,m)", f"{operator} without(z)(2,m)",
              f"{operator} by(job,job)(2,m)", f"{operator} without()(2,m)",
@@ -45,8 +81,11 @@ def cases():
              f"{operator}(scalar(m{{z=\"2\"}} @end()),m)",
              f"{operator}(scalar(timestamp(m{{z=\"2\"}} @0))+1,m)",
              f"{operator}(scalar(timestamp((m{{z=\"2\"}} @0)))+1,m)"))
-        add("empty-" + operator, [], (f"{operator}(2,m)", f"{operator}(NaN,m)",
-             f"{operator}(Inf,m)", f"{operator}(-Inf,m)", f"{operator}(0,m)"))
+        add(
+            "empty-" + operator,
+            [],
+            (f"{operator}(2,m)", f"{operator}(NaN,m)", f"{operator}(Inf,m)", f"{operator}(-Inf,m)", f"{operator}(0,m)"),
+        )
         add("stale-" + operator, [series({"__name__": "m"}, [(0, STALE, "float")])],
             (f"{operator}(1,m)",))
         add("body-producers-" + operator, ordinary,
@@ -56,9 +95,12 @@ def cases():
         add("contextual-parameter-" + operator, ordinary,
             tuple(f"{operator}({function}()+1,m)" for function in ("start", "end", "range", "step")),
             profiles=("upstream-tests",))
-        clock = [series({"__name__": "p"},
-            [(time, value, "float") for time, value in
-             ((-2000, 1), (-1000, 2), (0, 4), (1000, 8), (2000, 16))])]
+        clock = [
+            series(
+                {"__name__": "p"},
+                [(time, value, "float") for time, value in ((-2000, 1), (-1000, 2), (0, 4), (1000, 8), (2000, 16))],
+            )
+        ]
         add("parameter-clock-" + operator, ordinary + clock,
             (f"{operator}(scalar(timestamp(p @0))+2,m)",
              f"{operator}(scalar(timestamp((p @0)))+2,m)",
@@ -94,14 +136,22 @@ def cases():
             ("underflow", (1, "c3e0000000000000", 0)),
             ("stale", (1, STALE, 2)),
         ):
-            records = ordinary + [series({"__name__": "p"},
-                [(time, value, "float") for time, value in zip((0, 1000, 2000), values, strict=True)])]
+            records = ordinary + [
+                series(
+                    {"__name__": "p"},
+                    [(time, value, "float") for time, value in zip((0, 1000, 2000), values, strict=True)],
+                )
+            ]
             add("parameter-sequence-" + operator + "-" + ident, records,
                 (f"{operator}(scalar(p),m)", f"{operator}(scalar(p),m @0)",
                  f"count({operator}(scalar(p),m))"))
         for kind in ("histogram", "float_histogram"):
-            records = ordinary + [series({"__name__": "m", "job": "native", "z": "native"},
-                [(0, 10, kind), (1000, 20, "float"), (2000, 30, kind)])]
+            records = ordinary + [
+                series(
+                    {"__name__": "m", "job": "native", "z": "native"},
+                    [(0, 10, kind), (1000, 20, "float"), (2000, 30, kind)],
+                )
+            ]
             add("native-" + operator + "-" + kind, records,
                 (f"{operator}(2,m)", f"{operator} by(job)(2,m)", f"{operator}(0,m)",
                  f"{operator}(-Inf,m)", f"{operator}(NaN,m)", f"histogram_count({operator}(2,m))"))
@@ -115,8 +165,10 @@ def cases():
             add(f"iterator-fault-{operator}-{k}", records, (f"{operator}({k},m)",),
                 faults={"m": {"next_times": [1000], "message": "iterator fault"}})
 
-    group_collision = [series({"__name__": "m", "a": b"b\xffx\xffy", "z": "a"}, [(0, 1, "float")]),
-        series({"__name__": "m", "a": b"b", "x": "y", "z": "b"}, [(0, 2, "float")])]
+    group_collision = [
+        series({"__name__": "m", "a": b"b\xffx\xffy", "z": "a"}, [(0, 1, "float")]),
+        series({"__name__": "m", "a": b"b", "x": "y", "z": "b"}, [(0, 2, "float")]),
+    ]
     add("group-hash-alias", group_collision, ("topk by(a,x)(1,m)", "bottomk by(a,x)(1,m)"))
     for overlap in (False, True):
         records = [series({"a": FIRST}, [(0, 1, "float"), (1000, 1 if overlap else STALE, "float")]),
@@ -227,21 +279,36 @@ def grouped_input_cases():
 
 def _capacity_case(ident, operator, parameter, groups, members, kind, consumer,
                    profile, width=16, dynamic=False):
-    records = [series({"__name__": "m", "job": f"{group:03d}",
-                       "member": f"{member:02d}", "pad": "p" * width},
-        [(tick * 1000, group * members + (member + tick) % members + 1, kind)
-         for tick in range(3)]) for group in range(groups) for member in range(members)]
+    records = [
+        series(
+            {"__name__": "m", "job": f"{group:03d}", "member": f"{member:02d}", "pad": "p" * width},
+            [(tick * 1000, group * members + (member + tick) % members + 1, kind) for tick in range(3)],
+        )
+        for group in range(groups)
+        for member in range(members)
+    ]
     if dynamic:
         values = (0, .5, 1) if operator == "limit_ratio" else (0, 2, 5)
-        records.append(series({"__name__": "p"},
-            [(tick * 1000, value, "float") for tick, value in enumerate(values)]))
+        records.append(series({"__name__": "p"}, [(tick * 1000, value, "float") for tick, value in enumerate(values)]))
     inner = f"{operator} by(job)({parameter},m)"
     expression = {"bare": inner, "abs": f"abs({inner})",
                   "scalar-map": f"({inner})*1"}[consumer]
-    return {"request": {"id": ident, "query": expression, "profile": profile,
-        "mode": "range", "time_ms": 0, "start_ms": 0, "end_ms": 2000,
-        "step_ms": 1000, "lookback_ms": 1, "subquery_step_ms": 1000},
-        "dataset": {"schema_version": 1, "series": records[::-1]}, "faults": {}}
+    return {
+        "request": {
+            "id": ident,
+            "query": expression,
+            "profile": profile,
+            "mode": "range",
+            "time_ms": 0,
+            "start_ms": 0,
+            "end_ms": 2000,
+            "step_ms": 1000,
+            "lookback_ms": 1,
+            "subquery_step_ms": 1000,
+        },
+        "dataset": {"schema_version": 1, "series": records[::-1]},
+        "faults": {},
+    }
 
 
 def capacity_cases():
@@ -255,8 +322,9 @@ def capacity_cases():
             dynamic=False):
         ident = (f"ranking-capacity:{operator}:{parameter}:g{groups}:m{members}:"
                  f"{kind}:{consumer}:{profile}:{dynamic}")
-        result.append(_capacity_case(ident, operator, parameter, groups, members,
-            kind, consumer, profile, dynamic=dynamic))
+        result.append(
+            _capacity_case(ident, operator, parameter, groups, members, kind, consumer, profile, dynamic=dynamic)
+        )
 
     for operator in ("topk", "bottomk"):
         for parameter in map(str, range(6)):
@@ -264,8 +332,10 @@ def capacity_cases():
                 for profile in ("server-default", "upstream-tests"):
                     for consumer in consumers:
                         add(operator, parameter, groups, members, "float", consumer, profile)
-    for operator, parameters in (("limitk", tuple(map(str, range(6)))),
-            ("limit_ratio", ("0", ".5", "-.5", "1", "-1", "1.5", "NaN"))):
+    for operator, parameters in (
+        ("limitk", tuple(map(str, range(6)))),
+        ("limit_ratio", ("0", ".5", "-.5", "1", "-1", "1.5", "NaN")),
+    ):
         for parameter in parameters:
             for groups, members in populations:
                 for kind in kinds:
@@ -297,11 +367,26 @@ def capacity_timing_cases():
                         for consumer in ("bare", "abs", "scalar-map"):
                             ident = (f"ranking-capacity-time:g{groups}:m{members}:w{width}:"
                                      f"k{parameter}:{operator}:{consumer}")
-                            case = _capacity_case(ident, operator, str(parameter), groups,
-                                members, "float", consumer, "server-default", width=width)
-                            case.update(groups=groups, members=members, width=width,
-                                k=parameter, operator=operator, consumer=consumer,
-                                family=f"g{groups}:m{members}:k{parameter}:{consumer}")
+                            case = _capacity_case(
+                                ident,
+                                operator,
+                                str(parameter),
+                                groups,
+                                members,
+                                "float",
+                                consumer,
+                                "server-default",
+                                width=width,
+                            )
+                            case.update(
+                                groups=groups,
+                                members=members,
+                                width=width,
+                                k=parameter,
+                                operator=operator,
+                                consumer=consumer,
+                                family=f"g{groups}:m{members}:k{parameter}:{consumer}",
+                            )
                             result.append(case)
     if len(result) != 144 or len({row["request"]["id"] for row in result}) != 144:
         raise ValueError("incomplete independently declared ranking-capacity timing cases")

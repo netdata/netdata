@@ -18,29 +18,48 @@ SOURCES = {
 # Track first insertion at each map, retaining Go's original sample and diagnostic code.
 REPLACEMENTS = {
     "engine.go": [
-        ("seriess := make(map[uint64]seriesAndTimestamp, biggestLen)",
-         "var firstSeen []uint64\n\tseriess := make(map[uint64]seriesAndTimestamp, biggestLen)"),
-        ("ss = seriesAndTimestamp{Series{Metric: sample.Metric",
-         "firstSeen = append(firstSeen, h)\n\t\t\t\tss = seriesAndTimestamp{Series{Metric: sample.Metric"),
-        ("for _, ss := range seriess {\n\t\tmat = append(mat, ss.Series)",
-         "for _, h := range firstSeen {\n\t\tmat = append(mat, seriess[h].Series)"),
+        (
+            "seriess := make(map[uint64]seriesAndTimestamp, biggestLen)",
+            "var firstSeen []uint64\n\tseriess := make(map[uint64]seriesAndTimestamp, biggestLen)",
+        ),
+        (
+            "ss = seriesAndTimestamp{Series{Metric: sample.Metric",
+            "firstSeen = append(firstSeen, h)\n\t\t\t\tss = seriesAndTimestamp{Series{Metric: sample.Metric",
+        ),
+        (
+            "for _, ss := range seriess {\n\t\tmat = append(mat, ss.Series)",
+            "for _, h := range firstSeen {\n\t\tmat = append(mat, seriess[h].Series)",
+        ),
         ("var seriess map[uint64]Series", "var firstSeen []uint64\n\tvar seriess map[uint64]Series"),
         ("seriesToResult, groups, enh, seriess)", "seriesToResult, groups, enh, seriess, &firstSeen)"),
-        ("enh *EvalNodeHelper, seriess map[uint64]Series) (Matrix",
-         "enh *EvalNodeHelper, seriess map[uint64]Series, firstSeen *[]uint64) (Matrix"),
-        ("ss = Series{Metric: lbls, DropName: dropName}",
-         "*firstSeen = append(*firstSeen, hash)\n\t\t\t\tss = Series{Metric: lbls, DropName: dropName}"),
-        ("for _, ss := range seriess {\n\t\t\tresult = append(result, ss)",
-         "for _, h := range firstSeen {\n\t\t\tresult = append(result, seriess[h])"),
+        (
+            "enh *EvalNodeHelper, seriess map[uint64]Series) (Matrix",
+            "enh *EvalNodeHelper, seriess map[uint64]Series, firstSeen *[]uint64) (Matrix",
+        ),
+        (
+            "ss = Series{Metric: lbls, DropName: dropName}",
+            "*firstSeen = append(*firstSeen, hash)\n\t\t\t\tss = Series{Metric: lbls, DropName: dropName}",
+        ),
+        (
+            "for _, ss := range seriess {\n\t\t\tresult = append(result, ss)",
+            "for _, h := range firstSeen {\n\t\t\tresult = append(result, seriess[h])",
+        ),
         ("result := map[uint64]*groupCount{}", "var firstSeen []uint64\n\tresult := map[uint64]*groupCount{}"),
-        ("result[groupingKey] = &groupCount{", "firstSeen = append(firstSeen, groupingKey)\n\t\t\tresult[groupingKey] = &groupCount{"),
+        (
+            "result[groupingKey] = &groupCount{",
+            "firstSeen = append(firstSeen, groupingKey)\n\t\t\tresult[groupingKey] = &groupCount{",
+        ),
         ("for _, aggr := range result {", "for _, h := range firstSeen {\n\t\taggr := result[h]"),
     ],
     "info.go": [
-        ("seriess := make(map[uint64]seriesAndTimestamp, biggestLen)",
-         "var firstSeen []uint64\n\tseriess := make(map[uint64]seriesAndTimestamp, biggestLen)"),
-        ("ss = seriesAndTimestamp{Series{Metric: sample.Metric",
-         "firstSeen = append(firstSeen, h)\n\t\t\t\tss = seriesAndTimestamp{Series{Metric: sample.Metric"),
+        (
+            "seriess := make(map[uint64]seriesAndTimestamp, biggestLen)",
+            "var firstSeen []uint64\n\tseriess := make(map[uint64]seriesAndTimestamp, biggestLen)",
+        ),
+        (
+            "ss = seriesAndTimestamp{Series{Metric: sample.Metric",
+            "firstSeen = append(firstSeen, h)\n\t\t\t\tss = seriesAndTimestamp{Series{Metric: sample.Metric",
+        ),
         ("for _, ss := range seriess {", "for _, h := range firstSeen {\n\t\tss := seriess[h]"),
     ],
 }

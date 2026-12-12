@@ -45,7 +45,15 @@ def cases():
     controls = performance_cases()
     histogram = controls[0]["request"]["query"]
     controls.append(_case("instant-set-vector-histogram", histogram[len("scalar(sum("):-2], _records(), instant=True))
-    controls.append(_case("instant-set-vector-or", 'label_replace(fixture_http,"branch","a","netdata_dimension_id","gauge") or label_replace(fixture_http,"branch","b","netdata_dimension_id","gauge")', _records(), instant=True))
+    controls.append(
+        _case(
+            "instant-set-vector-or",
+            'label_replace(fixture_http,"branch","a","netdata_dimension_id","gauge") or label_replace(fixture_http,'
+            '"branch","b","netdata_dimension_id","gauge")',
+            _records(),
+            instant=True,
+        )
+    )
     for original in controls:
         for delayed in (False, True):
             for mode, end in (("instant", 4000), ("equal", 4000), ("one", 4001), ("range", 6000)):

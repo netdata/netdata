@@ -23,13 +23,24 @@ class StatisticReferenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.ledger = input_ledger()
-        cls.document = {"schema_version": 1, "commit": COMMIT, "go_version": "go1.27.1", "go_os": "linux", "go_arch": "amd64",
-                        "original_assertions_passed": True, "commands": cls.ledger["commands"], "cases": []}
+        cls.document = {
+            "schema_version": 1,
+            "commit": COMMIT,
+            "go_version": "go1.27.1",
+            "go_os": "linux",
+            "go_arch": "amd64",
+            "original_assertions_passed": True,
+            "commands": cls.ledger["commands"],
+            "cases": [],
+        }
         # These decoder fixtures use declarations; qualification executes Go independently.
         for binding in cls.ledger["cases"]:
             row = copy.deepcopy(binding)
-            value = row["request"]["input"][row["mode"][10:]] if row["mode"] in {"histogram-count", "histogram-sum"} else (
-                row["declared"]["value"] if row["declared"] else "3ff0000000000000")
+            value = (
+                row["request"]["input"][row["mode"][10:]]
+                if row["mode"] in {"histogram-count", "histogram-sum"}
+                else (row["declared"]["value"] if row["declared"] else "3ff0000000000000")
+            )
             row["actual"] = outcome(value, row["request"]["input"])
             cls.document["cases"].append(row)
 
@@ -92,15 +103,14 @@ class StatisticReferenceTests(unittest.TestCase):
                 actual = copy.deepcopy(row["actual"])
                 if kind == "bit":
                     value = actual["input_after"]["count"]
-                    actual["input_after"]["count"] = f"{int(value,16) ^ 1:016x}"
+                    actual["input_after"]["count"] = f"{int(value, 16) ^ 1:016x}"
                 else:
                     actual["annotations"] = []
                 with self.assertRaises(ValueError):
                     validate_outcome(row["mode"], row["request"], actual)
 
     def test_naive_compensation_and_regrouped_overflow_change_discrete_consumers(self):
-        for expected, changed in (("4317af4c4a80aab1", "4317af4c4a80aab0"),
-                                   ("7c9c847a6ebc8dfa", "7ff0000000000000")):
+        for expected, changed in (("4317af4c4a80aab1", "4317af4c4a80aab0"), ("7c9c847a6ebc8dfa", "7ff0000000000000")):
             with self.subTest(expected=expected):
                 row = copy.deepcopy(self.document["cases"][-1])
                 row["mode"] = "histogram-stdvar"

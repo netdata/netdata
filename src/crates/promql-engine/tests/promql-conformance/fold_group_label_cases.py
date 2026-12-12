@@ -2,6 +2,7 @@
 from copy import deepcopy
 from rate_group_label_cases import rate_group_label_cases
 
+
 def fold_group_label_cases():
     result = rate_group_label_cases()
     for case in result:

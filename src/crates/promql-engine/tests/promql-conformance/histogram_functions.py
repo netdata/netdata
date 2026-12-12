@@ -65,10 +65,21 @@ def compare(capture, binary=None):
             compare_value(declaration["value"], row["actual"]["value"], row["id"], "declared.value", [],
                           report["declared_bit_differences"])
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({key: value for key, value in report.items() if key not in
-                     {"failures", "bit_differences", "declared_bit_differences"}} |
-                     {"bit_differences": len(report["bit_differences"]),
-                      "declared_bit_differences": len(report["declared_bit_differences"]), "evidence": str(task)}), flush=True)
+    print(
+        json.dumps(
+            {
+                key: value
+                for key, value in report.items()
+                if key not in {"failures", "bit_differences", "declared_bit_differences"}
+            }
+            | {
+                "bit_differences": len(report["bit_differences"]),
+                "declared_bit_differences": len(report["declared_bit_differences"]),
+                "evidence": str(task),
+            }
+        ),
+        flush=True,
+    )
     return report
 
 
@@ -76,7 +87,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", required=True, help="verified native histogram helper capture directory")
     parser.add_argument("--binary", help="existing standalone Rust kernel fixture binary")
-    parser.add_argument("--strict-bits", action="store_true", help="also fail every reported candidate numerical bit difference")
+    parser.add_argument(
+        "--strict-bits", action="store_true", help="also fail every reported candidate numerical bit difference"
+    )
     args = parser.parse_args()
     report = compare(args.capture, args.binary)
     raise SystemExit(not report["bitwise_pass" if args.strict_bits else "semantic_pass"])

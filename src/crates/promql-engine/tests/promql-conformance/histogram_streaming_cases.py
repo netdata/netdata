@@ -18,8 +18,9 @@ def cases():
             dataset["series"].append(series(
                 {"__name__": "stream_equal_bucket", "job": job, "le": bound},
                 [(tick * 1000, value, "float") for tick in range(7)]))
-    dataset["series"].append(series({"__name__": "stream_q"},
-        [(tick * 1000, .25 if tick % 2 else .75, "float") for tick in range(7)]))
+    dataset["series"].append(
+        series({"__name__": "stream_q"}, [(tick * 1000, 0.25 if tick % 2 else 0.75, "float") for tick in range(7)])
+    )
     native = next(row["points"] for row in dataset["series"]
                   if row["points"] and row["points"][0]["kind"] == "float_histogram")
     for job in ("a", "b"):
@@ -55,7 +56,9 @@ def cases():
         "wrapped-number": "histogram_quantile((.5),stream_sparse_bucket)",
         "arithmetic-parameter": "histogram_quantile(1/2,stream_sparse_bucket)",
         "invalid-number": "histogram_quantile(2,stream_sparse_bucket)",
-        "selected-join": "histogram_quantile(.5,stream_sparse_bucket)+on(job)histogram_fraction(0,2,stream_sparse_bucket)",
+        "selected-join": (
+            "histogram_quantile(.5,stream_sparse_bucket)+on(job)histogram_fraction(0,2,stream_sparse_bucket)"
+        ),
         "rank-selected": "topk(1,histogram_quantile(.5,stream_sparse_bucket))",
         "fraction-both-dynamic": "histogram_fraction(scalar(stream_q),scalar(stream_q)+1,stream_sparse_bucket)",
         "empty": "histogram_quantile(.5,stream_missing)",

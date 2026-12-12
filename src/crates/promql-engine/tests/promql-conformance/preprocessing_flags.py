@@ -69,8 +69,10 @@ def same_boundaries(source, target):
         return source.get("error") == target.get("error")
     for value in (source, target):
         boundaries = value.get("boundaries")
-        if (type(boundaries) is not list or any(type(span) is not list or len(span) != 2
-                or any(type(position) is not int for position in span) for span in boundaries)):
+        if type(boundaries) is not list or any(
+            type(span) is not list or len(span) != 2 or any(type(position) is not int for position in span)
+            for span in boundaries
+        ):
             return False
     return sorted(source["boundaries"]) == sorted(target["boundaries"])
 
@@ -87,11 +89,18 @@ def capture(upstream):
         shutil.copy2(HERE / "oracle" / name, task / name)
     private = task / "tmp"
     private.mkdir(mode=0o700)
-    env = os.environ.copy() | {"GOMODCACHE": str(directory(source.parents[2])),
-                              "GOCACHE": str(directory(HERE / ".tmp/go-build")), "GOPROXY": "off",
-                              "GOSUMDB": "off", "GOTOOLCHAIN": "local", "GOWORK": "off",
-                              "GOFLAGS": "-mod=readonly", "GOAMD64": "v1", "TMPDIR": str(directory(private)),
-                              "GOTMPDIR": str(private)}
+    env = os.environ.copy() | {
+        "GOMODCACHE": str(directory(source.parents[2])),
+        "GOCACHE": str(directory(HERE / ".tmp/go-build")),
+        "GOPROXY": "off",
+        "GOSUMDB": "off",
+        "GOTOOLCHAIN": "local",
+        "GOWORK": "off",
+        "GOFLAGS": "-mod=readonly",
+        "GOAMD64": "v1",
+        "TMPDIR": str(directory(private)),
+        "GOTMPDIR": str(private),
+    }
     toolchain = subprocess.check_output(["go", "version"], env=env, text=True).strip()
     if toolchain != "go version go1.27.1 linux/amd64":
         raise ValueError("original preprocessing compiler profile changed")
@@ -131,8 +140,17 @@ def qualify(reference, binary):
     for name, expected in binding["files"].items():
         if Path(name).name != name or sha(reference / name) != expected:
             raise ValueError("original preprocessing artifact changed")
-    if set(binding["files"]) != {"preprocessing.go", "preprocessing", "go.mod", "go.sum", "toolchain.txt",
-                                  "build-command.json", "requests.json", "source.json", "original.json"}:
+    if set(binding["files"]) != {
+        "preprocessing.go",
+        "preprocessing",
+        "go.mod",
+        "go.sum",
+        "toolchain.txt",
+        "build-command.json",
+        "requests.json",
+        "source.json",
+        "original.json",
+    }:
         raise ValueError("original preprocessing owner roster changed")
     manifest = json.loads((reference / "source.json").read_text())
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

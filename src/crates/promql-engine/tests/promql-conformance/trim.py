@@ -54,10 +54,21 @@ def compare(capture, binary=None):
             actual = row["actual"] if row["mode"] == "bucket-fraction" else row["actual"]["receiver_after"]["count"]
             compare_value(declared["value"], actual, row["id"], "declared", [], report["declared_bit_differences"])
     (task / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({key: value for key, value in report.items() if key not in
-                     {"failures", "bit_differences", "declared_bit_differences"}} |
-                     {"bit_differences": len(report["bit_differences"]),
-                      "declared_bit_differences": len(report["declared_bit_differences"]), "evidence": str(task)}), flush=True)
+    print(
+        json.dumps(
+            {
+                key: value
+                for key, value in report.items()
+                if key not in {"failures", "bit_differences", "declared_bit_differences"}
+            }
+            | {
+                "bit_differences": len(report["bit_differences"]),
+                "declared_bit_differences": len(report["declared_bit_differences"]),
+                "evidence": str(task),
+            }
+        ),
+        flush=True,
+    )
     return report
 
 

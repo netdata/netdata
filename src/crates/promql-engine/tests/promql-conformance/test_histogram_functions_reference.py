@@ -26,10 +26,19 @@ class HistogramFunctionReferenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.ledger = input_ledger()
-        cls.documents = {package: {"schema_version": 1, "commit": COMMIT, "go_version": "go1.27.1",
-                                  "go_os": "linux", "go_arch": "amd64", "original_assertions_passed": True,
-                                  "cases": [], "commands": cls.ledger["commands"] if package == "promqltest" else []}
-                         for package in ("promql", "promqltest")}
+        cls.documents = {
+            package: {
+                "schema_version": 1,
+                "commit": COMMIT,
+                "go_version": "go1.27.1",
+                "go_os": "linux",
+                "go_arch": "amd64",
+                "original_assertions_passed": True,
+                "cases": [],
+                "commands": cls.ledger["commands"] if package == "promqltest" else [],
+            }
+            for package in ("promql", "promqltest")
+        }
         # These decoder fixtures emulate declarations; qualification executes Go independently.
         for binding in cls.ledger["cases"]:
             row = copy.deepcopy(binding)
@@ -137,7 +146,7 @@ class HistogramFunctionReferenceTests(unittest.TestCase):
 
     def test_positions_keep_machine_integer_precision_and_reject_bool_float_overflow(self):
         identity = "supplement:annotation:0:15:0"
-        for value in (True, 1.0, -(1 << 63)-1, 1 << 63):
+        for value in (True, 1.0, -(1 << 63) - 1, 1 << 63):
             with self.subTest(value=value):
                 data, ledger = copy.deepcopy(self.documents), copy.deepcopy(self.ledger)
                 for rows in (data["promql"]["cases"], ledger["cases"]):

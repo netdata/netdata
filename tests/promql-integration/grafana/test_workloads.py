@@ -20,7 +20,9 @@ class WorkloadTests(unittest.TestCase):
     def test_frozen_replay_and_clock(self):
         workload = manifest()
         frozen = workload['cohorts']
-        self.assertEqual([row['historical_peak_bytes'] for row in workload['memory_controls']], [18637800, 36656948, 160990])
+        self.assertEqual(
+            [row['historical_peak_bytes'] for row in workload['memory_controls']], [18637800, 36656948, 160990]
+        )
         catalogue = json.loads((HERE / 'workload-catalogue.json').read_text())
         order = {case['id']: i for i, case in enumerate(catalogue['workloads'])}
         counts = {'fleet4': 136, 'instant-fleet': 136, 'focus-host': 16, 'focus-group': 16,
@@ -82,8 +84,7 @@ class WorkloadTests(unittest.TestCase):
         self.assertNotEqual(semantic_digest(error), semantic_digest(error | {'error': 'other cause'}))
 
     def test_complete_result_fingerprints_preserve_content_and_duplicates(self):
-        for kind, field, sample in [('vector', 'value', [1, '2']),
-                                     ('matrix', 'values', [[1, '2'], [2, '3']])]:
+        for kind, field, sample in [('vector', 'value', [1, '2']), ('matrix', 'values', [[1, '2'], [2, '3']])]:
             histogram_field = 'histogram' if kind == 'vector' else 'histograms'
             histogram = [1, {'count': '2', 'sum': '3', 'buckets': [[0, '0', '1', '2']]}]
             rows = [{'metric': {'id': 'a'}, field: sample},
@@ -106,8 +107,10 @@ class WorkloadTests(unittest.TestCase):
             point[1]['buckets'][0][-1] = '3'
             changes.append(changed)
             for changed in changes:
-                self.assertNotEqual(baseline['result_unordered_sha256'],
-                                    result_fingerprints({'resultType': kind, 'result': changed})['result_unordered_sha256'])
+                self.assertNotEqual(
+                    baseline['result_unordered_sha256'],
+                    result_fingerprints({'resultType': kind, 'result': changed})['result_unordered_sha256'],
+                )
         for kind in ['scalar', 'string']:
             result = result_fingerprints({'resultType': kind, 'result': [1, '2']})
             self.assertEqual(result['result_sha256'], result['result_unordered_sha256'])

@@ -64,8 +64,10 @@ def projections(want, got):
                             labelset_matches=want["labelset_matches"][0]["probes"])
             actual.update({key: got[key] for key in ("matchers", "nonempty", "labelset_matches")})
         elif not expected["success"] and not actual["success"]:
-            expected["errors"] = [{"message": hex_bytes(item["message"]), "start": item["start"],
-                                    "end": item["end"]} for item in want["parse_error"]["parse_errors"]]
+            expected["errors"] = [
+                {"message": hex_bytes(item["message"]), "start": item["start"], "end": item["end"]}
+                for item in want["parse_error"]["parse_errors"]
+            ]
             actual["errors"] = [{key: item[key] for key in ("message", "start", "end")}
                                 for item in got["errors"]]
         return expected, actual
@@ -77,8 +79,7 @@ def projections(want, got):
         expected["error_message"] = hex_bytes(want["error_message"])
         actual["error_message"] = got["error_message"]
     elif "timestamp" in want:
-        expected["timestamp"] = {key: value for key, value in want["timestamp"].items()
-                                  if key != "rfc3339_nano"}
+        expected["timestamp"] = {key: value for key, value in want["timestamp"].items() if key != "rfc3339_nano"}
         actual["timestamp"] = got["timestamp"]
     elif "duration_ns" in want:
         expected["duration_ns"] = want["duration_ns"]
@@ -130,14 +131,24 @@ def compare(binary, reference):
         for path in sorted((HERE.parent.parent / "src").rglob("*.rs"))
     }:
         raise ValueError("candidate source or binary changed during replay")
-    result = {"schema_version": 1, "cases": len(actual), "failures": failures,
-              "selector_labelset_comparisons": sum(len(value.get("labelset_matches", [])) for value in actual),
-              "source_sha256": sources, "binary_sha256": identity, "reference_sha256": digest(reference),
-              "scope": "Typed UTC/clock projections, exact durations/limits/formatter bytes, selector matcher order/errors/spans/nonempty guard and complete label conjunctions.",
-              "caller_cases_not_executed": {
-                  "time_param": sum(value["op"] == "time_param" for value in original["helpers"]),
-                  "selector_batches": sum(value["op"] == "batch" for value in original["selectors"])},
-              "http_router_executed": False}
+    result = {
+        "schema_version": 1,
+        "cases": len(actual),
+        "failures": failures,
+        "selector_labelset_comparisons": sum(len(value.get("labelset_matches", [])) for value in actual),
+        "source_sha256": sources,
+        "binary_sha256": identity,
+        "reference_sha256": digest(reference),
+        "scope": (
+            "Typed UTC/clock projections, exact durations/limits/formatter bytes, "
+            "selector matcher order/errors/spans/nonempty guard and complete label conjunctions."
+        ),
+        "caller_cases_not_executed": {
+            "time_param": sum(value["op"] == "time_param" for value in original["helpers"]),
+            "selector_batches": sum(value["op"] == "batch" for value in original["selectors"]),
+        },
+        "http_router_executed": False,
+    }
     (task / "comparison.json").write_text(json.dumps(result, indent=2) + "\n")
     return task, result
 

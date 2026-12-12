@@ -31,8 +31,15 @@ def original_ids():
 def supplemental_ids():
     ids = {f"supplement:fraction:{i:03d}:{j:03d}:{k}": "bucket-fraction"
            for i in range(16) for j in range(13) for k in range(2)}
-    ids.update({f"supplement:trim:{i:03d}:{j:03d}:{k}:{l}": "float-trim"
-                for i in range(14) for j in range(19) for k in range(2) for l in range(2)})
+    ids.update(
+        {
+            f"supplement:trim:{i:03d}:{j:03d}:{k}:{side}": "float-trim"
+            for i in range(14)
+            for j in range(19)
+            for k in range(2)
+            for side in range(2)
+        }
+    )
     ids["supplement:trim-equality"] = "float-trim-equality"
     return ids
 
@@ -170,7 +177,9 @@ def validate_cases(documents, ledger):
     expected = originals | supplemental_ids()
     seen = set()
     for package, data in documents.items():
-        fields(data, ("schema_version", "commit", "go_version", "go_os", "go_arch", "original_assertions_passed", "cases"))
+        fields(
+            data, ("schema_version", "commit", "go_version", "go_os", "go_arch", "original_assertions_passed", "cases")
+        )
         if (type(data["schema_version"]) is not int or data["schema_version"] != 1 or data["commit"] != COMMIT
                 or data["go_version"] != "go1.27.1" or data["go_os"] != "linux" or data["go_arch"] != "amd64"
                 or data["original_assertions_passed"] is not True or type(data["cases"]) is not list):
@@ -191,7 +200,11 @@ def validate_cases(documents, ledger):
             seen.add(identity)
     if seen != expected.keys() or bindings.keys() != expected.keys():
         raise ValueError("incomplete fraction/trim source or input inventory")
-    return {"original_cases": len(originals), "supplemental_cases": len(expected) - len(originals), "total": len(expected)}
+    return {
+        "original_cases": len(originals),
+        "supplemental_cases": len(expected) - len(originals),
+        "total": len(expected),
+    }
 
 
 def load(path):
@@ -200,17 +213,37 @@ def load(path):
     manifest = json.loads((path / "source-manifest.json").read_bytes())
     source_definitions = json.loads((path / "definitions.json").read_bytes())
     metadata = json.loads((path / "metadata.json").read_bytes())
-    fields(metadata, ("schema_version", "commit", "counts", "generator_sha256", "template_sha256", "supplemental_sha256",
-                      "definitions_sha256", "source_files", "hooks", "outputs"))
+    fields(
+        metadata,
+        (
+            "schema_version",
+            "commit",
+            "counts",
+            "generator_sha256",
+            "template_sha256",
+            "supplemental_sha256",
+            "definitions_sha256",
+            "source_files",
+            "hooks",
+            "outputs",
+        ),
+    )
     fields(metadata["hooks"], TESTS)
     fields(metadata["outputs"], TESTS)
     integer(metadata["source_files"], 1, (1 << 31) - 1)
-    if (type(metadata["schema_version"]) is not int or metadata["schema_version"] != 1 or metadata["commit"] != COMMIT
-            or metadata["source_files"] != len(manifest) or digest(manifest) != ledger["source_manifest_sha256"]
-            or source_definitions != ledger["definitions"] or digest(source_definitions) != metadata["definitions_sha256"]
-            or metadata["generator_sha256"] != hashlib.sha256((HERE / "capture/trim_sources.go").read_bytes()).hexdigest()
-            or metadata["template_sha256"] != hashlib.sha256((HERE / "capture/trim_test.go.in").read_bytes()).hexdigest()
-            or metadata["supplemental_sha256"] != hashlib.sha256((HERE / "capture/trim_supplemental.go.in").read_bytes()).hexdigest()):
+    if (
+        type(metadata["schema_version"]) is not int
+        or metadata["schema_version"] != 1
+        or metadata["commit"] != COMMIT
+        or metadata["source_files"] != len(manifest)
+        or digest(manifest) != ledger["source_manifest_sha256"]
+        or source_definitions != ledger["definitions"]
+        or digest(source_definitions) != metadata["definitions_sha256"]
+        or metadata["generator_sha256"] != hashlib.sha256((HERE / "capture/trim_sources.go").read_bytes()).hexdigest()
+        or metadata["template_sha256"] != hashlib.sha256((HERE / "capture/trim_test.go.in").read_bytes()).hexdigest()
+        or metadata["supplemental_sha256"]
+        != hashlib.sha256((HERE / "capture/trim_supplemental.go.in").read_bytes()).hexdigest()
+    ):
         raise ValueError("fraction/trim source attribution or generator changed")
     facade = directory(path / "reference")
     files = {item.relative_to(facade).as_posix() for item in facade.rglob("*") if item.is_file()}
@@ -227,7 +260,9 @@ def load(path):
     documents = {}
     for package in TESTS:
         hook = generate_hook(package, source_definitions)
-        if (facade / HOOKS[package]).read_bytes() != hook or hashlib.sha256(hook).hexdigest() != metadata["hooks"][package]:
+        if (facade / HOOKS[package]).read_bytes() != hook or hashlib.sha256(hook).hexdigest() != metadata["hooks"][
+            package
+        ]:
             raise ValueError("fraction/trim observation hook changed")
         raw = (path / (package + ".json")).read_bytes()
         if hashlib.sha256(raw).hexdigest() != metadata["outputs"][package]:

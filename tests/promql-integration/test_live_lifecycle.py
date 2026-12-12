@@ -29,7 +29,10 @@ class LiveIdentityTests(unittest.TestCase):
             return process
 
         response = {"status": 200}, json.dumps({"uid": "another-fixture", "mirrored_hosts": []}).encode()
-        with patch.object(live.subprocess, "Popen", launch), patch.object(live, "request", return_value=response) as request:
+        with (
+            patch.object(live.subprocess, "Popen", launch),
+            patch.object(live, "request", return_value=response) as request,
+        ):
             with self.assertRaisesRegex(RuntimeError, "HTTP instance identity differs"):
                 live.qualify(run / "unused-netdata", "array", run)
         request.assert_called_once_with(1, "/api/v1/info")

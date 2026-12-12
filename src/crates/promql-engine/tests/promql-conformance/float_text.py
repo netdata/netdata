@@ -77,7 +77,10 @@ def capture(mod_cache=None):
     runtime = directory(profile.pop("GOROOT"))
     if profile != PROFILE:
         raise ValueError("float rendering reference requires the pinned Go 1.27.1 / AMD64 profile")
-    for base, label, sources in ((runtime, "go-source", GO_SOURCES), (prometheus, "prometheus-source", PROMETHEUS_SOURCES)):
+    for base, label, sources in (
+        (runtime, "go-source", GO_SOURCES),
+        (prometheus, "prometheus-source", PROMETHEUS_SOURCES),
+    ):
         for relative, expected in sources.items():
             if digest(base / relative) != expected:
                 raise ValueError(f"pinned original owner changed: {label}/{relative}")
@@ -88,7 +91,12 @@ def capture(mod_cache=None):
         shutil.copyfile(HERE / "capture" / name, task / name)
     invoke(["go", "test", "-count=1", "-p", "4", "internal/strconv", "-v", "-run", "^TestFtoa$"],
            task, env, "original-tests")
-    invoke(["go", "build", "-p", "4", "-o", task / "extract-go", task / "float_text_extract.go"], task, env, "extract-build")
+    invoke(
+        ["go", "build", "-p", "4", "-o", task / "extract-go", task / "float_text_extract.go"],
+        task,
+        env,
+        "extract-build",
+    )
     invoke([task / "extract-go", task / "go-source/src/internal/strconv/ftoa_test.go", task / "original.go"],
            task, env, "extract")
     invoke(["go", "build", "-p", "4", "-o", task / "format-go", task / "float_text.go", task / "original.go"],
@@ -158,7 +166,9 @@ def load(task):
             expected = 0 if req["mode"] == "openmetrics" and bits & 0x7fffffffffffffff == 0 else bits
             if case["roundtrip_error"] or int(case["roundtrip_bits"], 16) != expected:
                 raise ValueError("shortest formatting does not preserve the original binary64 value")
-    for req, row in zip(requests[:38], [r for r in original["rows"] if r["format"] == "g" and r["precision"] in (-1, 2)], strict=True):
+    for req, row in zip(
+        requests[:38], [r for r in original["rows"] if r["format"] == "g" and r["precision"] in (-1, 2)], strict=True
+    ):
         case = reference["cases"][requests.index(req)]
         if case["text"] != row["declared"]:
             raise ValueError("original formatting expectation differs from the reference")
@@ -173,7 +183,9 @@ def compare(task, binary):
     if not binary.is_file():
         raise ValueError("float formatting candidate must be an existing standalone frontend binary")
     output = directory(tempfile.mkdtemp(prefix="float-text-compare-", dir=directory(HERE / ".tmp")))
-    payload = "".join(f"{case['id']}\tg\t{MODES[case['mode']]}\t{case['bits']}\n" for case in reference["cases"]).encode()
+    payload = "".join(
+        f"{case['id']}\tg\t{MODES[case['mode']]}\t{case['bits']}\n" for case in reference["cases"]
+    ).encode()
     (output / "requests.tsv").write_bytes(payload)
     binary_sha256 = digest(binary)
     raw = invoke([binary], output, os.environ.copy(), "candidate", payload)
@@ -194,11 +206,20 @@ def compare(task, binary):
     for case in reference["cases"]:
         expected = {key: case[key] for key in ("id", "text", "roundtrip_bits", "roundtrip_error")}
         if expected != actual[case["id"]]:
-            failures.append({"bits": case["bits"], "mode": case["mode"], "expected": expected, "actual": actual[case["id"]]})
-    report = {"scope": "finite source-derived binary64 text and roundtrip qualification", "profile": manifest["profile"],
-              "required": len(actual), "passed": len(actual) - len(failures), "failures": failures,
-              "status": "FAIL" if failures else "PASS", "binary_sha256": binary_sha256,
-              "reference_sha256": manifest["files"]["reference.json"], "source_counts": manifest["counts"]}
+            failures.append(
+                {"bits": case["bits"], "mode": case["mode"], "expected": expected, "actual": actual[case["id"]]}
+            )
+    report = {
+        "scope": "finite source-derived binary64 text and roundtrip qualification",
+        "profile": manifest["profile"],
+        "required": len(actual),
+        "passed": len(actual) - len(failures),
+        "failures": failures,
+        "status": "FAIL" if failures else "PASS",
+        "binary_sha256": binary_sha256,
+        "reference_sha256": manifest["files"]["reference.json"],
+        "source_counts": manifest["counts"],
+    }
     (output / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     print(json.dumps({key: value for key, value in report.items() if key != "failures"}
                      | {"failures": len(failures), "evidence": str(output)}), flush=True)

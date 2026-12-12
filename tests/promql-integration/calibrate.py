@@ -65,7 +65,10 @@ def main():
                 (("a", args.binary), ("b", args.compare_binary or args.binary))}
     hashes = {arm: sha256(path) for arm, path in binaries.items()}
     if args.observer_cost and (args.compare_binary is not None or os.environ.get("PROMQL_QUALIFICATION_FOOTPRINT")):
-        parser.error("--observer-cost controls the observer on one executable; omit --compare-binary and the environment override")
+        parser.error(
+            "--observer-cost controls the observer on one executable; omit --compare-binary and the environment "
+            "override"
+        )
     run = safe_parent(Path(tempfile.mkdtemp(prefix="aa-", dir=safe_parent(REPO / ".tmp"))))
     sources = harness_identity()
     receipt = {"mode": "observer-off/on" if args.observer_cost else "A/A" if hashes["a"] == hashes["b"] else "A/B",

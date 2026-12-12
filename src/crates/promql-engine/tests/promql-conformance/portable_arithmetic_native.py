@@ -3,25 +3,34 @@ import hashlib
 import json
 import subprocess
 
+
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def histogram(state):
-    return {name: state[name] for name in ('count', 'sum', 'schema', 'zero_count', 'zero_threshold',
-                                          'positive_spans', 'negative_spans')} | {
-        'reset_hint': state['hint'], 'positive_buckets': state['positive'],
-        'negative_buckets': state['negative'] or None, 'custom_values': state['custom'] or None,
+    return {
+        name: state[name]
+        for name in ('count', 'sum', 'schema', 'zero_count', 'zero_threshold', 'positive_spans', 'negative_spans')
+    } | {
+        'reset_hint': state['hint'],
+        'positive_buckets': state['positive'],
+        'negative_buckets': state['negative'] or None,
+        'custom_values': state['custom'] or None,
     }
 
 
 def state(hist):
     if hist is None:
         return None
-    return {name: hist[name] for name in ('count', 'sum', 'schema', 'zero_count', 'zero_threshold',
-                                         'positive_spans', 'negative_spans')} | {
-        'hint': hist['reset_hint'], 'positive': hist['positive_buckets'] or [],
-        'negative': hist['negative_buckets'] or [], 'custom': hist['custom_values'] or [],
+    return {
+        name: hist[name]
+        for name in ('count', 'sum', 'schema', 'zero_count', 'zero_threshold', 'positive_spans', 'negative_spans')
+    } | {
+        'hint': hist['reset_hint'],
+        'positive': hist['positive_buckets'] or [],
+        'negative': hist['negative_buckets'] or [],
+        'custom': hist['custom_values'] or [],
     }
 
 
@@ -121,7 +130,6 @@ def qualify_native(panels, kernel, task):
         if mode is not None:
             requests.append({'id': identity, 'mode': mode, 'request': request, 'borrowed': False})
 
-
     def execute(binary, requests, kind):
         before = sha(binary)
         raw = ''.join(json.dumps(row, separators=(',', ':')) + '\n' for row in requests).encode()
@@ -131,14 +139,11 @@ def qualify_native(panels, kernel, task):
         assert result.returncode == 0 and sha(binary) == before
         return [json.loads(line) for line in (task / f'native-{kind}.jsonl').read_bytes().splitlines()]
 
-
     failures = []
-
 
     def equal(identity, field, actual, reference):
         if actual != reference:
             failures.append({'id': identity, 'field': field, 'expected': reference, 'actual': actual})
-
 
     responses = execute(kernel, requests, 'kernel')
     assert [row['id'] for row in responses] == [row['id'] for row in requests]
@@ -190,10 +195,17 @@ def qualify_native(panels, kernel, task):
     for response in compacted:
         equal(response['id'], 'copy_compact', state(response['actual']), expected[response['id']][1]['compact'])
 
-    return {'kernel_cases': len(requests), 'source_rows': len(all_rows),
-            'failures': failures, 'failed_cases': len({row['id'] for row in failures}),
-            'kernel_sha256': sha(kernel), 'passed': not failures,
-            'evidence_limits': ['native helper snapshots normalize nil bucket/custom payloads to empty lists',
-                               'FunctionCalls results are retained observations; full engine families qualify caller diagnostics',
-                               'decimal cases use the separate frontend transport',
-                               'source Copy then Compact uses candidate-owned intermediate states']}
+    return {
+        'kernel_cases': len(requests),
+        'source_rows': len(all_rows),
+        'failures': failures,
+        'failed_cases': len({row['id'] for row in failures}),
+        'kernel_sha256': sha(kernel),
+        'passed': not failures,
+        'evidence_limits': [
+            'native helper snapshots normalize nil bucket/custom payloads to empty lists',
+            'FunctionCalls results are retained observations; full engine families qualify caller diagnostics',
+            'decimal cases use the separate frontend transport',
+            'source Copy then Compact uses candidate-owned intermediate states',
+        ],
+    }

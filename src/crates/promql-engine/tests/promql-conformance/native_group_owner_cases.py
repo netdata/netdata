@@ -16,7 +16,10 @@ def grouped_case(groups, width, operator, child, mode, pattern='native'):
         for member in range(2):
             row = deepcopy(template['series'][member])
             labels = {'__name__': 'm_total', 'id': f'{group:03d}-{member}', 'job': f'group{group:03d}'}
-            row['labels'] = [{'name': base64.b64encode(k.encode()).decode(), 'value': base64.b64encode(v.encode()).decode()} for k,v in labels.items()]
+            row['labels'] = [
+                {'name': base64.b64encode(k.encode()).decode(), 'value': base64.b64encode(v.encode()).decode()}
+                for k, v in labels.items()
+            ]
             for point in row['points']:
                 kind = point['kind']
                 if kind == 'float':
@@ -44,14 +47,35 @@ def grouped_case(groups, width, operator, child, mode, pattern='native'):
 
 
 def new_performance_cases():
-    targets = [grouped_case(groups, width, op, child, mode)
-               for groups in (8,32) for width in (32,1024) for op in ('sum','avg')
-               for child in ('selector','rate') for mode in ('instant','range')]
-    controls = [grouped_case(8,32,op,'selector',mode,pattern)
-                for pattern in ('integer','custom','schemas','present-empty','extra-custom','stale','float-first','native-first','overflow')
-                for op in ('sum','avg') for mode in ('instant','range')]
-    controls += [grouped_case(8,32,op,'selector',mode,'float')
-                 for op in ('sum','avg','min','max','stdvar','stddev','count','group') for mode in ('instant','range')]
+    targets = [
+        grouped_case(groups, width, op, child, mode)
+        for groups in (8, 32)
+        for width in (32, 1024)
+        for op in ('sum', 'avg')
+        for child in ('selector', 'rate')
+        for mode in ('instant', 'range')
+    ]
+    controls = [
+        grouped_case(8, 32, op, 'selector', mode, pattern)
+        for pattern in (
+            'integer',
+            'custom',
+            'schemas',
+            'present-empty',
+            'extra-custom',
+            'stale',
+            'float-first',
+            'native-first',
+            'overflow',
+        )
+        for op in ('sum', 'avg')
+        for mode in ('instant', 'range')
+    ]
+    controls += [
+        grouped_case(8, 32, op, 'selector', mode, 'float')
+        for op in ('sum', 'avg', 'min', 'max', 'stdvar', 'stddev', 'count', 'group')
+        for mode in ('instant', 'range')
+    ]
     return targets + controls
 
 
@@ -63,7 +87,11 @@ def inherited_controls(cases):
 
 
 def native_group_performance_cases():
-    return new_performance_cases() + inherited_controls(native_final_performance_cases()) + inherited_controls(observed_filter_performance_cases())
+    return (
+        new_performance_cases()
+        + inherited_controls(native_final_performance_cases())
+        + inherited_controls(observed_filter_performance_cases())
+    )
 
 
 def native_group_cases():
@@ -72,4 +100,9 @@ def native_group_cases():
     for case in opposite:
         case['request']['id'] += '-upstream-tests'
         case['request']['profile'] = 'upstream-tests'
-    return cases + opposite + inherited_controls(native_final_cases()) + inherited_controls(observed_filter_performance_cases())
+    return (
+        cases
+        + opposite
+        + inherited_controls(native_final_cases())
+        + inherited_controls(observed_filter_performance_cases())
+    )

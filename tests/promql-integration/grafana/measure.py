@@ -68,7 +68,9 @@ def semantic_digest(value):
 
 def capture_response(directory, raw):
     try:
-        with tempfile.NamedTemporaryFile(dir=directory, prefix='response-', suffix='.json.gz', delete=False) as destination:
+        with tempfile.NamedTemporaryFile(
+            dir=directory, prefix='response-', suffix='.json.gz', delete=False
+        ) as destination:
             with gzip.GzipFile(fileobj=destination, mode='wb', compresslevel=1, mtime=0) as compressed:
                 compressed.write(raw)
             path = Path(destination.name)
@@ -92,8 +94,11 @@ def request(base, expression, instant, start, end, step, deadline, *, responses=
     endpoint = '/api/v1/query' if instant else '/api/v1/query_range'
     params = {'query': expression, 'timeout': f'{deadline}s', 'stats': 'all', 'options': 'absolute'}
     params.update({'time': end} if instant else {'start': start, 'end': end, 'step': step})
-    req = urllib.request.Request(base.rstrip('/') + endpoint, urllib.parse.urlencode(params).encode(),
-                                 headers={'Content-Type': 'application/x-www-form-urlencoded', 'Accept-Encoding': 'gzip'})
+    req = urllib.request.Request(
+        base.rstrip('/') + endpoint,
+        urllib.parse.urlencode(params).encode(),
+        headers={'Content-Type': 'application/x-www-form-urlencoded', 'Accept-Encoding': 'gzip'},
+    )
     before = time.monotonic()
     try:
         try:
@@ -114,14 +119,21 @@ def request(base, expression, instant, start, end, step, deadline, *, responses=
                 series = len(rows)
                 points = sum(len(row.get('values', [])) + len(row.get('histograms', [])) +
                              int('value' in row) + int('histogram' in row) for row in rows)
-            measured = {'http_status': response.status, 'status': value.get('status'),
-                    'error_type': value.get('errorType'), 'seconds': time.monotonic() - before,
-                    'wire_bytes': size, 'series': series, 'points': points,
-                    **result_fingerprints(data),
-                    'semantic_sha256': semantic_digest(value),
-                    'stats': data.get('stats', value.get('stats')), 'warning_count': len(value.get('warnings', [])),
-                    'info_count': len(value.get('infos', [])),
-                    'outcome': 'error' if value.get('status') != 'success' else ('nonempty' if series else 'empty')}
+            measured = {
+                'http_status': response.status,
+                'status': value.get('status'),
+                'error_type': value.get('errorType'),
+                'seconds': time.monotonic() - before,
+                'wire_bytes': size,
+                'series': series,
+                'points': points,
+                **result_fingerprints(data),
+                'semantic_sha256': semantic_digest(value),
+                'stats': data.get('stats', value.get('stats')),
+                'warning_count': len(value.get('warnings', [])),
+                'info_count': len(value.get('infos', [])),
+                'outcome': 'error' if value.get('status') != 'success' else ('nonempty' if series else 'empty'),
+            }
             measured['transaction_id'] = response.headers.get('X-Transaction-ID')
             if responses is not None:
                 measured['response_capture'] = capture_response(responses, raw)
@@ -135,11 +147,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--url', required=True)
     parser.add_argument('--output', type=Path, required=True, help='New .jsonl.gz evidence file; parent must exist')
-    parser.add_argument('--responses', type=Path, help='Existing private directory for complete compressed HTTP response bodies')
+    parser.add_argument(
+        '--responses', type=Path, help='Existing private directory for complete compressed HTTP response bodies'
+    )
     parser.add_argument('--host', action='append', default=[], help='Repeat for selected hosts; omitted means fleet')
     parser.add_argument('--scope', choices=['host', 'group', 'fleet'])
     parser.add_argument('--baseline-cohort', help='Named cohort in the frozen baseline manifest')
-    parser.add_argument('--select', action='append', default=[], help='Catalogue ID substring; repeat to select a cohort')
+    parser.add_argument(
+        '--select', action='append', default=[], help='Catalogue ID substring; repeat to select a cohort'
+    )
     parser.add_argument('--duration', type=int)
     parser.add_argument('--step', type=int)
     parser.add_argument('--deadline', type=int)
@@ -156,8 +172,14 @@ def main():
         parser.error('--reference-deadline requires a frozen cohort')
     if args.baseline_cohort:
         from baseline import manifest
-        if args.scope or args.select or args.instant or any(value is not None for value in
-                (args.duration, args.step, args.deadline, args.concurrency, args.repeats)):
+        if (
+            args.scope
+            or args.select
+            or args.instant
+            or any(
+                value is not None for value in (args.duration, args.step, args.deadline, args.concurrency, args.repeats)
+            )
+        ):
             parser.error('the frozen cohort supplies scope, selectors, mode, grids, deadlines and concurrency')
         frozen = manifest(args.end)
         if args.baseline_cohort not in frozen['cohorts']:
@@ -249,8 +271,14 @@ def main():
                     else:
                         measured['control_exercised'] = (measured.get('outcome') == 'nonempty' and
                                                          stats.get('samplesFetched', 0) > 0)
-                return {'id': case['id'], 'title': case['title'], 'expression_template': target['expr'], 'repeat': repeat,
-                        'template_sha256': hashlib.sha256(target['expr'].encode()).hexdigest(), **measured}
+                return {
+                    'id': case['id'],
+                    'title': case['title'],
+                    'expression_template': target['expr'],
+                    'repeat': repeat,
+                    'template_sha256': hashlib.sha256(target['expr'].encode()).hexdigest(),
+                    **measured,
+                }
             with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
                 futures = [pool.submit(run, case) for case in cases]
                 for future in as_completed(futures):
@@ -258,11 +286,16 @@ def main():
                     if record.get('control_exercised') is False:
                         unexercised.append({'id': record['id'], 'repeat': repeat})
                     emit(record)
-                    print(json.dumps({key: record.get(key) for key in ['id', 'repeat', 'outcome', 'seconds', 'series']}), flush=True)
+                    print(
+                        json.dumps({key: record.get(key) for key in ['id', 'repeat', 'outcome', 'seconds', 'series']}),
+                        flush=True,
+                    )
         elapsed = time.monotonic() - cohort_started
-        if args.baseline_cohort and (hashlib.sha256((HERE / 'baseline.py').read_bytes()).hexdigest() !=
-                binding['manifest_runner_sha256'] or hashlib.sha256(Path(__file__).read_bytes()).hexdigest() !=
-                plan['runner_sha256'] or frozen != manifest(args.end)):
+        if args.baseline_cohort and (
+            hashlib.sha256((HERE / 'baseline.py').read_bytes()).hexdigest() != binding['manifest_runner_sha256']
+            or hashlib.sha256(Path(__file__).read_bytes()).hexdigest() != plan['runner_sha256']
+            or frozen != manifest(args.end)
+        ):
             raise RuntimeError('runner or frozen capture changed during the cohort')
         summary = {'completed_requests': completed, 'seconds': elapsed,
                    'requests_per_second': completed / elapsed}

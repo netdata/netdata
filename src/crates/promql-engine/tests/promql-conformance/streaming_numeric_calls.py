@@ -107,8 +107,7 @@ def cases():
     zeroes = (-1., -0., -0., -0., -0., -0., 0., 0., 0., 0., 1., 2., 3.)
     for count, nan in ((12, "fff8000000000015"), (13, "fff8000000000011")):
         floats(f"zero{count}", zeroes[:count])
-        floats(f"nan{count}", [f"{0xfff0000000000010 + i:016x}" if i % 2 else i
-                              for i in range(1, count + 1)])
+        floats(f"nan{count}", [f"{0xFFF0000000000010 + i:016x}" if i % 2 else i for i in range(1, count + 1)])
         for kind, value in (("zero", -0.), ("nan", nan)):
             tick = count * 1000
             add(f"quantile_over_time(.25,{kind}{count}[{count}s])", (value,), clock=(tick, tick),
@@ -184,8 +183,11 @@ def compare_run(task, binary, group, outcomes, expected, contracts, index, page)
     declined = {row["id"]: bytes.fromhex(row["unsupported"]).decode(errors="replace")
                 for row in returned if "unsupported" in row}
     complete = [request for request in requests if request["id"] not in declined]
-    comparable = checked_candidate_packets([responses[0], *(row for row in returned if row["id"] not in declined)],
-                                          [group | {"requests": complete}], "streaming numeric")
+    comparable = checked_candidate_packets(
+        [responses[0], *(row for row in returned if row["id"] not in declined)],
+        [group | {"requests": complete}],
+        "streaming numeric",
+    )
     report = compare(expected, comparable, contracts)
     fetched, faults = {}, {}
     for row in returned:

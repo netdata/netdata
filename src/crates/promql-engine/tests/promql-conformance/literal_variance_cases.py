@@ -39,7 +39,9 @@ def literal_variance_C_cases():
             expressions = [('bare', child)]
             for operator in ('+', '-', '*', '/', '^', '%', 'atan2'):
                 for left in (False, True):
-                    expressions.append((f'{operator}-{left}', f'2 {operator} {child}' if left else f'{child} {operator} 2'))
+                    expressions.append(
+                        (f'{operator}-{left}', f'2 {operator} {child}' if left else f'{child} {operator} 2')
+                    )
             for suffix, query in expressions:
                 cases.append({'shape': 'C-expectation', 'dataset': dataset,
                               'request': _request(f'variance-C-{function}-{profile}-{suffix}',
@@ -85,9 +87,19 @@ def literal_variance_cases():
             for profile in ('server-default', 'upstream-tests'):
                 child = f'{function}(m[{item["range_seconds"]}s])'
                 for index, query in enumerate((child + ' + 0', '2 / ' + child, child + ' >= bool 0')):
-                    controls.append({'shape': 'numerical-edge', 'dataset': item['dataset'],
-                                     'request': _request(f'variance-numerical-{item["name"]}-{function}-{profile}-{index}',
-                                                         query, item['time_ms'] // 1000, 'instant', profile)})
+                    controls.append(
+                        {
+                            'shape': 'numerical-edge',
+                            'dataset': item['dataset'],
+                            'request': _request(
+                                f'variance-numerical-{item["name"]}-{function}-{profile}-{index}',
+                                query,
+                                item['time_ms'] // 1000,
+                                'instant',
+                                profile,
+                            ),
+                        }
+                    )
     cases = primary + controls + literal_variance_C_cases()
     assert len({c['request']['id'] for c in cases}) == len(cases)
     return cases

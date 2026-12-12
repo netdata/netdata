@@ -41,9 +41,19 @@ class InfoCaptureTests(unittest.TestCase):
             self.write(f"requests-{index}.json", group["requests"])
             results = [empty_result(group["requests"][0]["id"])]
             combined.extend(deepcopy(results))
-            self.write(f"original-{index}.json", {"schema_version": 1, "results": results,
-                       "commit": COMMIT, "reference": MODULE, "go_version": "go1.27.1",
-                       "go_os": "linux", "go_arch": "amd64", "unicode_version": "17.0.0"})
+            self.write(
+                f"original-{index}.json",
+                {
+                    "schema_version": 1,
+                    "results": results,
+                    "commit": COMMIT,
+                    "reference": MODULE,
+                    "go_version": "go1.27.1",
+                    "go_os": "linux",
+                    "go_arch": "amd64",
+                    "unicode_version": "17.0.0",
+                },
+            )
             (self.task / f"original-{index}.stderr").write_bytes(b"")
         self.expected = {"schema_version": 1, "results": combined}
         self.write("original.json", self.expected)

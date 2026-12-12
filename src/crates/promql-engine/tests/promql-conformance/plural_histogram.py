@@ -42,11 +42,19 @@ def capture(upstream):
     directory(private)
     probe = task / "original-probe.go"
     shutil.copy2(PROBE, probe)
-    env = os.environ.copy() | {"GOMODCACHE": str(directory(source.parents[2])),
-                              "GOCACHE": str(directory(HERE / ".tmp/go-build")),
-                              "GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local",
-                              "GOWORK": "off", "GOFLAGS": "-mod=readonly", "GOAMD64": "v1",
-                              "GODEBUG": "", "TMPDIR": str(private), "GOTMPDIR": str(private)}
+    env = os.environ.copy() | {
+        "GOMODCACHE": str(directory(source.parents[2])),
+        "GOCACHE": str(directory(HERE / ".tmp/go-build")),
+        "GOPROXY": "off",
+        "GOSUMDB": "off",
+        "GOTOOLCHAIN": "local",
+        "GOWORK": "off",
+        "GOFLAGS": "-mod=readonly",
+        "GOAMD64": "v1",
+        "GODEBUG": "",
+        "TMPDIR": str(private),
+        "GOTMPDIR": str(private),
+    }
     profile = json.loads(subprocess.check_output(["go", "env", "-json", *PROFILE], cwd=HERE / "oracle", env=env))
     if profile != PROFILE:
         raise ValueError("original plural runtime profile changed")
@@ -83,8 +91,11 @@ def load(reference):
     if (binding["commit"] != COMMIT or binding["profile"] != PROFILE
             or binding["source_manifest_sha256"] != input_ledger()["source_manifest_sha256"]):
         raise ValueError("original plural attribution changed")
-    if binding["owners"] != {"case_generator": sha(HERE / "plural_histogram_cases.py"),
-                              "driver": sha(Path(__file__)), "probe": sha(PROBE)}:
+    if binding["owners"] != {
+        "case_generator": sha(HERE / "plural_histogram_cases.py"),
+        "driver": sha(Path(__file__)),
+        "probe": sha(PROBE),
+    }:
         raise ValueError("plural qualification owner changed")
     for name, digest in binding["files"].items():
         if Path(name).name != name or sha(reference / name) != digest:
@@ -132,12 +143,17 @@ def qualify(reference, binary, page_size):
     if result.returncode or binary_sha != sha(binary):
         raise ValueError(f"plural candidate failed or binary changed; evidence: {task}")
     responses = [json.loads(line) for line in (task / "candidate.jsonl").read_bytes().splitlines()]
-    if responses[0] != {"dataset_id": "plural"} or [row["id"] for row in responses[1:]] != [row["id"] for row in requests]:
+    if responses[0] != {"dataset_id": "plural"} or [row["id"] for row in responses[1:]] != [
+        row["id"] for row in requests
+    ]:
         raise ValueError("candidate plural identity roster changed")
     actual = {"schema_version": 1, "results": [result_base64(row["result"]) for row in responses[1:]]}
     checked_results(actual)
-    report = compare(expected, actual, [{"id": row["id"], "ordered": row["mode"] == "range", "exact_numeric": True}
-                                       for row in requests])
+    report = compare(
+        expected,
+        actual,
+        [{"id": row["id"], "ordered": row["mode"] == "range", "exact_numeric": True} for row in requests],
+    )
     load(reference)
     report.update(cases=len(requests), binary_sha256=binary_sha, reference_sha256=sha(reference / "original.json"),
                   page_size=page_size)

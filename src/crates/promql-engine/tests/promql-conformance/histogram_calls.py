@@ -41,11 +41,18 @@ def capture(upstream, oracle, provider=False):
             shutil.copy2(HERE / "oracle" / name, task / name)
         private = task / "tmp"
         private.mkdir(mode=0o700)
-        env = os.environ.copy() | {"GOMODCACHE": str(directory(source.parents[2])),
-                                  "GOCACHE": str(directory(HERE / ".tmp/go-build")),
-                                  "GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local",
-                                  "GOWORK": "off", "GOFLAGS": "-mod=readonly", "GOAMD64": "v1",
-                                  "TMPDIR": str(directory(private)), "GOTMPDIR": str(private)}
+        env = os.environ.copy() | {
+            "GOMODCACHE": str(directory(source.parents[2])),
+            "GOCACHE": str(directory(HERE / ".tmp/go-build")),
+            "GOPROXY": "off",
+            "GOSUMDB": "off",
+            "GOTOOLCHAIN": "local",
+            "GOWORK": "off",
+            "GOFLAGS": "-mod=readonly",
+            "GOAMD64": "v1",
+            "TMPDIR": str(directory(private)),
+            "GOTMPDIR": str(private),
+        }
         toolchain = subprocess.check_output(["go", "version"], env=env, text=True).strip()
         if toolchain != "go version go1.27.1 linux/amd64":
             raise ValueError("original provider-query compiler profile changed")
@@ -148,7 +155,9 @@ def qualify(reference, binary, page_size):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", action="store_true")
-    parser.add_argument("--provider", action="store_true", help="capture ordinary provider warnings sharing a helper key")
+    parser.add_argument(
+        "--provider", action="store_true", help="capture ordinary provider warnings sharing a helper key"
+    )
     parser.add_argument("--upstream")
     parser.add_argument("--oracle")
     parser.add_argument("--reference")

@@ -14,8 +14,9 @@ def cases():
 
     def series(metric, extra, points):
         labels = {"__name__": metric, **extra}
-        dataset["series"].append({"labels": [{"name": encoded(k), "value": encoded(v)}
-                                            for k, v in sorted(labels.items())], "points": points})
+        dataset["series"].append(
+            {"labels": [{"name": encoded(k), "value": encoded(v)} for k, v in sorted(labels.items())], "points": points}
+        )
 
     def floats(values):
         return [{"time_ms": i * 1000, "kind": "float", "float": number(value)}

@@ -44,46 +44,108 @@ def geometry_cases():
             profiles = ('upstream-tests',) if function in OPTIONAL else ('server-default', 'upstream-tests')
             for profile in profiles:
                 for mode in ('instant', 'range'):
-                    cases.append({'shape': 'control', 'dataset': data,
-                        'request': _request(f'geometry-{pattern}-{function}-{profile}-{mode}',
-                            expression(function, 'm_total[4s]'), 4, mode, profile)})
+                    cases.append(
+                        {
+                            'shape': 'control',
+                            'dataset': data,
+                            'request': _request(
+                                f'geometry-{pattern}-{function}-{profile}-{mode}',
+                                expression(function, 'm_total[4s]'),
+                                4,
+                                mode,
+                                profile,
+                            ),
+                        }
+                    )
     for modifier in ('@ 4', '@ start()', '@ end()', 'offset 1s', 'offset -1s'):
         for function in ('rate', 'sum_over_time', 'deriv', 'quantile_over_time'):
             for mode in ('instant', 'range'):
-                cases.append({'shape': 'control', 'dataset': _records(4, 12, [3]),
-                    'request': _request(f'geometry-modified-{modifier}-{function}-{mode}',
-                        expression(function, f'm_total[4s] {modifier}'), 8, mode)})
+                cases.append(
+                    {
+                        'shape': 'control',
+                        'dataset': _records(4, 12, [3]),
+                        'request': _request(
+                            f'geometry-modified-{modifier}-{function}-{mode}',
+                            expression(function, f'm_total[4s] {modifier}'),
+                            8,
+                            mode,
+                        ),
+                    }
+                )
     for modifier, functions in [('anchored', ('rate', 'increase', 'delta', 'resets', 'changes')),
                                 ('smoothed', ('rate', 'increase', 'delta'))]:
         for function in functions:
             for pattern in ('float', 'native'):
                 for mode in ('instant', 'range'):
-                    cases.append({'shape': 'control', 'dataset': native_records(12, 8, pattern),
-                        'request': _request(f'geometry-{modifier}-{function}-{pattern}-{mode}',
-                            expression(function, f'm_total[4s] {modifier}'), 8, mode, 'upstream-tests')})
+                    cases.append(
+                        {
+                            'shape': 'control',
+                            'dataset': native_records(12, 8, pattern),
+                            'request': _request(
+                                f'geometry-{modifier}-{function}-{pattern}-{mode}',
+                                expression(function, f'm_total[4s] {modifier}'),
+                                8,
+                                mode,
+                                'upstream-tests',
+                            ),
+                        }
+                    )
     for function in ('rate', 'sum_over_time', 'deriv', 'quantile_over_time', 'mad_over_time'):
         for profile in (('upstream-tests',) if function in OPTIONAL else ('server-default', 'upstream-tests')):
             for mode in ('instant', 'range'):
-                cases.append({'shape': 'control', 'dataset': _records(4, 8),
-                    'request': _request(f'geometry-derived-{function}-{profile}-{mode}',
-                        expression(function, '(m_total+1)[4s:1s]'), 4, mode, profile)})
+                cases.append(
+                    {
+                        'shape': 'control',
+                        'dataset': _records(4, 8),
+                        'request': _request(
+                            f'geometry-derived-{function}-{profile}-{mode}',
+                            expression(function, '(m_total+1)[4s:1s]'),
+                            4,
+                            mode,
+                            profile,
+                        ),
+                    }
+                )
     for function in ('rate', 'sum_over_time', 'count_over_time', 'deriv', 'quantile_over_time'):
         for profile in ('server-default', 'upstream-tests'):
-            request = _request(f'geometry-disjoint-{function}-{profile}',
-                expression(function, 'm_total[2s]'), 4, 'range', profile)
+            request = _request(
+                f'geometry-disjoint-{function}-{profile}', expression(function, 'm_total[2s]'), 4, 'range', profile
+            )
             request.update(end_ms=16000, step_ms=4000)
             cases.append({'shape': 'control', 'dataset': _records(4, 18), 'request': request})
     for function in ('rate', 'sum_over_time', 'deriv'):
-        cases.append({'shape': 'control', 'dataset': _records(4, 8),
-            'request': _request(f'geometry-duration-{function}',
-                expression(function, 'm_total[2s+2s]'), 4, 'range', 'upstream-tests')})
+        cases.append(
+            {
+                'shape': 'control',
+                'dataset': _records(4, 8),
+                'request': _request(
+                    f'geometry-duration-{function}',
+                    expression(function, 'm_total[2s+2s]'),
+                    4,
+                    'range',
+                    'upstream-tests',
+                ),
+            }
+        )
     # Direct quantiles cross the fixture's temporary-storage threshold without derived replay expansion.
     for count in (1025, 2049):
-        data = {'schema_version': 1, 'series': [series({'__name__': 'm_total', 'id': '0'},
-            [(tick, ((tick * 37) % 257) - 128, 'float') for tick in range(1, count + 1)])]}
+        data = {
+            'schema_version': 1,
+            'series': [
+                series(
+                    {'__name__': 'm_total', 'id': '0'},
+                    [(tick, ((tick * 37) % 257) - 128, 'float') for tick in range(1, count + 1)],
+                )
+            ],
+        }
         for function in ('quantile_over_time', 'mad_over_time'):
-            request = _request(f'geometry-backed-{count}-{function}',
-                expression(function, f'm_total[{count}ms]'), 1, 'instant', 'upstream-tests')
+            request = _request(
+                f'geometry-backed-{count}-{function}',
+                expression(function, f'm_total[{count}ms]'),
+                1,
+                'instant',
+                'upstream-tests',
+            )
             request['time_ms'] = count
             cases.append({'shape': 'control', 'dataset': data, 'request': request})
     for case in window_ratio_cases():

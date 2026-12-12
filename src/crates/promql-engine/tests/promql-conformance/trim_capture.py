@@ -35,70 +35,148 @@ def replace(source, anchor, replacement):
 
 def instrument(name, definition):
     source = definition["body"]
-    source = replace(source, f"func {name}(t *testing.T) {{", f"func netdata{name}(t *testing.T, output *[]map[string]any) {{")
+    source = replace(
+        source, f"func {name}(t *testing.T) {{", f"func netdata{name}(t *testing.T, output *[]map[string]any) {{"
+    )
     if name == "TestBucketFractionBelow":
         source = replace(source, "for _, s := range scenarios {", "for netdataIndex, s := range scenarios {")
         anchor = "require.InDelta(t, s.want, s.bucket.FractionBelow(s.v, s.linear), 1e-12)"
-        observation = '''
-            request := map[string]any{"bucket": map[string]any{"lower": netdataTrimNumber(s.bucket.Lower),
-                "upper": netdataTrimNumber(s.bucket.Upper), "count": netdataTrimNumber(s.bucket.Count),
-                "index": s.bucket.Index, "lower_inclusive": s.bucket.LowerInclusive, "upper_inclusive": s.bucket.UpperInclusive},
-                "value": netdataTrimNumber(s.v), "linear": s.linear}
-            netdataTrimRecord(output, fmt.Sprintf("TestBucketFractionBelow:%03d", netdataIndex), "bucket-fraction",
-                request, netdataTrimNumber(s.bucket.FractionBelow(s.v, s.linear)),
-                map[string]any{"comparison": "absolute", "value": netdataTrimNumber(s.want)})'''
+        observation = (
+            '\n'
+            '            request := map[string]any{"bucket": map[string]any{"lower": netdataTrimNumber(s.bucket.'
+            'Lower),\n'
+            '                "upper": netdataTrimNumber(s.bucket.Upper), "count": netdataTrimNumber(s.bucket.Count),\n'
+            '                "index": s.bucket.Index, "lower_inclusive": s.bucket.LowerInclusive, '
+            '"upper_inclusive": s.bucket.UpperInclusive},\n'
+            '                "value": netdataTrimNumber(s.v), "linear": s.linear}\n'
+            '            netdataTrimRecord(output, fmt.Sprintf("TestBucketFractionBelow:%03d", netdataIndex), '
+            '"bucket-fraction",\n'
+            '                request, netdataTrimNumber(s.bucket.FractionBelow(s.v, s.linear)),\n'
+            '                map[string]any{"comparison": "absolute", "value": netdataTrimNumber(s.want)})'
+        )
         return replace(source, anchor, anchor + observation)
     if name == "TestFloatHistogramTrimBucketsInPlace":
-        source = replace(source, "got := h.TrimBuckets(4, true)", "request := netdataTrimRequest(h, 4, true, false)\n\t\tgot := h.TrimBuckets(4, true)")
+        source = replace(
+            source,
+            "got := h.TrimBuckets(4, true)",
+            "request := netdataTrimRequest(h, 4, true, false)\n\t\tgot := h.TrimBuckets(4, true)",
+        )
         anchor = "require.NotEqual(t, newHist(), h)"
         source = replace(source, anchor, anchor + '''
             netdataTrimRecord(output, "TestFloatHistogramTrimBucketsInPlace:000", "float-trim", request,
                 netdataTrimActual(h, h, got, ""), map[string]any{"comparison": "lifecycle", "same_receiver": true,
                     "preserved_input": nil, "changed": true})''')
-        source = replace(source, "trimmed := h.Copy().TrimBuckets(4, true)", "request := netdataTrimRequest(h, 4, true, true)\n\t\ttrimmed := h.Copy().TrimBuckets(4, true)")
+        source = replace(
+            source,
+            "trimmed := h.Copy().TrimBuckets(4, true)",
+            "request := netdataTrimRequest(h, 4, true, true)\n\t\ttrimmed := h.Copy().TrimBuckets(4, true)",
+        )
         anchor = "require.NotEqual(t, h, trimmed)"
-        return replace(source, anchor, anchor + '''
-            netdataTrimRecord(output, "TestFloatHistogramTrimBucketsInPlace:001", "float-trim", request,
-                netdataTrimActual(h, trimmed, trimmed, ""), map[string]any{"comparison": "lifecycle", "same_receiver": nil,
-                    "preserved_input": true, "changed": true})''')
+        return replace(
+            source,
+            anchor,
+            anchor
+            + (
+                '\n'
+                '            netdataTrimRecord(output, "TestFloatHistogramTrimBucketsInPlace:001", "float-trim", '
+                'request,\n'
+                '                netdataTrimActual(h, trimmed, trimmed, ""), '
+                'map[string]any{"comparison": "lifecycle", "same_receiver": nil,\n'
+                '                    "preserved_input": true, "changed": true})'
+            ),
+        )
     if name != "TestTrimBuckets_HistogramFractionCrossCheck":
         raise ValueError("unknown trim source test")
     source = replace(source, "for _, tc := range testCases {", "for netdataCase, tc := range testCases {")
     source = replace(source, "for _, x := range tc.thresholds {", "for netdataThreshold, x := range tc.thresholds {")
-    source = replace(source, "lower := tc.h.Copy().TrimBuckets(x, true)", "netdataLowerRequest := netdataTrimRequest(tc.h, x, true, true)\n\t\t\t\t\tlower := tc.h.Copy().TrimBuckets(x, true)")
+    source = replace(
+        source,
+        "lower := tc.h.Copy().TrimBuckets(x, true)",
+        "netdataLowerRequest := netdataTrimRequest(tc.h, x, true, "
+        "true)\n\t\t\t\t\tlower := tc.h.Copy().TrimBuckets(x, true)",
+    )
     anchor = "upper := tc.h.Copy().TrimBuckets(x, false)"
-    source = replace(source, anchor, '''netdataComparison := "relative"
-                    if fractionBelow == 0 { netdataComparison = "exact" }
-                    netdataTrimRecord(output, fmt.Sprintf("TestTrimBuckets_HistogramFractionCrossCheck:%03d:%03d:upper", netdataCase, netdataThreshold),
-                        "float-trim", netdataLowerRequest, netdataTrimActual(tc.h, lower, lower, ""),
-                        map[string]any{"comparison": netdataComparison, "value": netdataTrimNumber(fractionBelow * total)})
-                    netdataUpperRequest := netdataTrimRequest(tc.h, x, false, true)
-                    ''' + anchor)
+    source = replace(
+        source,
+        anchor,
+        (
+            'netdataComparison := "relative"\n'
+            '                    if fractionBelow == 0 { netdataComparison = "exact" }\n'
+            '                    netdataTrimRecord(output, '
+            'fmt.Sprintf("TestTrimBuckets_HistogramFractionCrossCheck:%03d:%03d:upper", netdataCase, '
+            'netdataThreshold),\n'
+            '                        "float-trim", netdataLowerRequest, netdataTrimActual(tc.h, lower, lower, ""),\n'
+            '                        map[string]any{"comparison": netdataComparison, '
+            '"value": netdataTrimNumber(fractionBelow * total)})\n'
+            '                    netdataUpperRequest := netdataTrimRequest(tc.h, x, false, true)\n'
+            '                    '
+        )
+        + anchor,
+    )
     anchor = "require.InEpsilon(t, fractionAbove*total, upper.Count, 1e-9)\n\t\t\t\t\t}"
-    source = replace(source, anchor, anchor + '''
-                    netdataComparison = "relative"
-                    if fractionAbove == 0 { netdataComparison = "exact" }
-                    netdataTrimRecord(output, fmt.Sprintf("TestTrimBuckets_HistogramFractionCrossCheck:%03d:%03d:lower", netdataCase, netdataThreshold),
-                        "float-trim", netdataUpperRequest, netdataTrimActual(tc.h, upper, upper, ""),
-                        map[string]any{"comparison": netdataComparison, "value": netdataTrimNumber(fractionAbove * total)})''')
-    source = replace(source, "trimmed := h.Copy().TrimBuckets(0.5, true)", "request := netdataTrimRequest(h, 0.5, true, true)\n\t\ttrimmed := h.Copy().TrimBuckets(0.5, true)")
+    source = replace(
+        source,
+        anchor,
+        anchor
+        + (
+            '\n'
+            '                    netdataComparison = "relative"\n'
+            '                    if fractionAbove == 0 { netdataComparison = "exact" }\n'
+            '                    netdataTrimRecord(output, '
+            'fmt.Sprintf("TestTrimBuckets_HistogramFractionCrossCheck:%03d:%03d:lower", netdataCase, '
+            'netdataThreshold),\n'
+            '                        "float-trim", netdataUpperRequest, netdataTrimActual(tc.h, upper, upper, ""),\n'
+            '                        map[string]any{"comparison": netdataComparison, '
+            '"value": netdataTrimNumber(fractionAbove * total)})'
+        ),
+    )
+    source = replace(
+        source,
+        "trimmed := h.Copy().TrimBuckets(0.5, true)",
+        "request := netdataTrimRequest(h, 0.5, true, true)\n\t\ttrimmed := h.Copy().TrimBuckets(0.5, true)",
+    )
     anchor = "require.Zero(t, trimmed.Count)"
-    source = replace(source, anchor, anchor + '''
-        netdataTrimRecord(output, "TestTrimBuckets_HistogramFractionCrossCheck:zero", "float-trim", request,
-            netdataTrimActual(h, trimmed, trimmed, ""), map[string]any{"comparison": "exact", "value": netdataTrimNumber(0)})''')
+    source = replace(
+        source,
+        anchor,
+        anchor
+        + (
+            '\n'
+            '        netdataTrimRecord(output, "TestTrimBuckets_HistogramFractionCrossCheck:zero", "float-trim", '
+            'request,\n'
+            '            netdataTrimActual(h, trimmed, trimmed, ""), map[string]any{"comparison": "exact", '
+            '"value": netdataTrimNumber(0)})'
+        ),
+    )
     source = replace(source, "for _, tc := range divergences {", "for netdataIndex, tc := range divergences {")
-    source = replace(source, "trimmed := tc.h.Copy().TrimBuckets(tc.x, tc.isUpperTrim)", "request := netdataTrimRequest(tc.h, tc.x, tc.isUpperTrim, true)\n\t\t\ttrimmed := tc.h.Copy().TrimBuckets(tc.x, tc.isUpperTrim)")
+    source = replace(
+        source,
+        "trimmed := tc.h.Copy().TrimBuckets(tc.x, tc.isUpperTrim)",
+        "request := netdataTrimRequest(tc.h, tc.x, tc.isUpperTrim, "
+        "true)\n\t\t\ttrimmed := tc.h.Copy().TrimBuckets(tc.x, tc.isUpperTrim)",
+    )
     anchor = 'require.Equal(t, tc.expectedFraction, fraction, "HistogramFraction handles the %s differently", tc.why)'
-    return replace(source, anchor, anchor + '''
-            netdataTrimRecord(output, fmt.Sprintf("TestTrimBuckets_HistogramFractionCrossCheck:divergence:%03d", netdataIndex),
-                "float-trim", request, netdataTrimActual(tc.h, trimmed, trimmed, ""),
-                map[string]any{"comparison": "exact", "value": netdataTrimNumber(tc.expectedCount)})''')
+    return replace(
+        source,
+        anchor,
+        anchor
+        + (
+            '\n'
+            '            netdataTrimRecord(output, '
+            'fmt.Sprintf("TestTrimBuckets_HistogramFractionCrossCheck:divergence:%03d", netdataIndex),\n'
+            '                "float-trim", request, netdataTrimActual(tc.h, trimmed, trimmed, ""),\n'
+            '                map[string]any{"comparison": "exact", "value": netdataTrimNumber(tc.expectedCount)})'
+        ),
+    )
 
 
 def generate_hook(package, definitions):
     template = (HERE / "capture/trim_test.go.in").read_text()
-    imports = ('"github.com/prometheus/prometheus/model/histogram"\n"github.com/prometheus/prometheus/promql/parser/posrange"'
-               if package == "promql" else "")
+    imports = (
+        '"github.com/prometheus/prometheus/model/histogram"\n"github.com/prometheus/prometheus/promql/parser/posrange"'
+        if package == "promql"
+        else ""
+    )
     alias = "histogram.FloatHistogram" if package == "promql" else "FloatHistogram"
     replacements = {"PACKAGE": package, "IMPORTS": imports, "ALIASES": f"type netdataTrimHistogram = {alias}",
                     "ORIGINAL_ASSERTIONS": "\n".join(f't.Run("{name}", {name})' for name in TESTS[package]),
@@ -129,8 +207,13 @@ def capture(mod_cache, write_input_ledger=False):
     env.update(GOMODCACHE=str(cache), GOCACHE=str(parent / "go-build"), GOPROXY="off", GOSUMDB="off",
                GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1",
                TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
-    profile = json.loads(subprocess.check_output(["go", "env", "-json", "GOVERSION", "GOOS", "GOARCH",
-                                                "GOAMD64", "GOEXPERIMENT"], cwd=HERE / "oracle", env=env))
+    profile = json.loads(
+        subprocess.check_output(
+            ["go", "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
+            cwd=HERE / "oracle",
+            env=env,
+        )
+    )
     if profile != {"GOVERSION": "go1.27.1", "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "GOEXPERIMENT": ""}:
         raise ValueError("unexpected trim reference compiler profile")
     run(["go", "mod", "verify"], HERE / "oracle", env)
@@ -178,13 +261,18 @@ def capture(mod_cache, write_input_ledger=False):
         reference_json.store(reference_json.fixture_path("trim-original-inputs.json.gz", for_capture=True), ledger)
     (task / "definitions.json").write_text(json.dumps(definitions, indent=2) + "\n")
     (task / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    metadata = {"schema_version": 1, "commit": COMMIT, "counts": counts,
-                "generator_sha256": hashlib.sha256((HERE / "capture/trim_sources.go").read_bytes()).hexdigest(),
-                "template_sha256": hashlib.sha256((HERE / "capture/trim_test.go.in").read_bytes()).hexdigest(),
-                "supplemental_sha256": hashlib.sha256((HERE / "capture/trim_supplemental.go.in").read_bytes()).hexdigest(),
-                "definitions_sha256": digest(definitions), "source_files": len(manifest),
-                "hooks": {key: hashlib.sha256(value).hexdigest() for key, value in hooks.items()},
-                "outputs": {key: hashlib.sha256((task / (key + ".json")).read_bytes()).hexdigest() for key in TESTS}}
+    metadata = {
+        "schema_version": 1,
+        "commit": COMMIT,
+        "counts": counts,
+        "generator_sha256": hashlib.sha256((HERE / "capture/trim_sources.go").read_bytes()).hexdigest(),
+        "template_sha256": hashlib.sha256((HERE / "capture/trim_test.go.in").read_bytes()).hexdigest(),
+        "supplemental_sha256": hashlib.sha256((HERE / "capture/trim_supplemental.go.in").read_bytes()).hexdigest(),
+        "definitions_sha256": digest(definitions),
+        "source_files": len(manifest),
+        "hooks": {key: hashlib.sha256(value).hexdigest() for key, value in hooks.items()},
+        "outputs": {key: hashlib.sha256((task / (key + ".json")).read_bytes()).hexdigest() for key in TESTS},
+    }
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     print(json.dumps({"capture": str(task), "counts": counts}), flush=True)
     return task
@@ -193,6 +281,8 @@ def capture(mod_cache, write_input_ledger=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mod-cache", required=True, help="existing pinned module cache; downloads disabled")
-    parser.add_argument("--write-input-ledger", action="store_true", help="explicitly generate bindings from verified Go execution")
+    parser.add_argument(
+        "--write-input-ledger", action="store_true", help="explicitly generate bindings from verified Go execution"
+    )
     args = parser.parse_args()
     capture(args.mod_cache, args.write_input_ledger)

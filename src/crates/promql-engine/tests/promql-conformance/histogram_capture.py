@@ -75,19 +75,31 @@ def helper(table, index):
                  '"destination": netdataFloat(c.fh)})', 'actual := h.ToFloat(c.fh)',
                  'netdataRecord(output, id, "integer-to-float", request, netdataFloat(actual), nil)']
     elif mode == "float-compact":
-        body += ['request := netdataFrozen(map[string]any{"input": netdataFloat(c.in), "max_empty": c.maxEmptyBuckets})',
-                 'declared := netdataFrozen(netdataFloat(c.expected))', 'actual := c.in.Compact(c.maxEmptyBuckets)',
-                 'netdataRecord(output, id, "float-compact", request, netdataFloat(actual), declared)']
+        body += [
+            'request := netdataFrozen(map[string]any{"input": netdataFloat(c.in), "max_empty": c.maxEmptyBuckets})',
+            'declared := netdataFrozen(netdataFloat(c.expected))',
+            'actual := c.in.Compact(c.maxEmptyBuckets)',
+            'netdataRecord(output, id, "float-compact", request, netdataFloat(actual), declared)',
+        ]
     elif mode == "float-copy-to-schema":
-        body += ['request := netdataFrozen(map[string]any{"input": netdataFloat(c.in), "target_schema": c.targetSchema})',
-                 'declared := netdataFrozen(map[string]any{"result": netdataFloat(c.expected), "input_after": netdataFloat(c.in)})',
-                 'actual := c.in.CopyToSchema(c.targetSchema)',
-                 'netdataRecord(output, id, "float-copy-to-schema", request, map[string]any{"result": netdataFloat(actual), "input_after": netdataFloat(c.in)}, declared)']
+        body += [
+            'request := netdataFrozen(map[string]any{"input": netdataFloat(c.in), "target_schema": c.targetSchema})',
+            'declared := netdataFrozen(map[string]any{"result": netdataFloat(c.expected), '
+            '"input_after": netdataFloat(c.in)})',
+            'actual := c.in.CopyToSchema(c.targetSchema)',
+            'netdataRecord(output, id, "float-copy-to-schema", request, '
+            'map[string]any{"result": netdataFloat(actual), "input_after": netdataFloat(c.in)}, declared)',
+        ]
     elif mode == "float-reduce-resolution":
-        body += ['request := netdataFrozen(map[string]any{"input": netdataFloat(c.origin), "target_schema": c.targetSchema})',
-                 'declared := netdataFrozen(map[string]any{"result": netdataFloat(c.target), "error": c.errorMsg, "histogram_error": c.errorMsg != ""})',
-                 'err := c.origin.ReduceResolution(c.targetSchema)',
-                 'netdataRecord(output, id, "float-reduce-resolution", request, netdataReductionResult(c.origin, err), declared)']
+        body += [
+            'request := netdataFrozen(map[string]any{"input": netdataFloat(c.origin), '
+            '"target_schema": c.targetSchema})',
+            'declared := netdataFrozen(map[string]any{"result": netdataFloat(c.target), "error": c.errorMsg, '
+            '"histogram_error": c.errorMsg != ""})',
+            'err := c.origin.ReduceResolution(c.targetSchema)',
+            'netdataRecord(output, id, "float-reduce-resolution", request, netdataReductionResult(c.origin, err), '
+            'declared)',
+        ]
     elif mode == "exponential-bound":
         body += ['request := map[string]any{"index": c.idx, "schema": c.schema}',
                  'declared := fmt.Sprintf("%016x", math.Float64bits(c.want))',
@@ -101,67 +113,116 @@ def helper(table, index):
         if test in {"TestAllFloatBucketIterator", "TestAllReverseFloatBucketIterator"}:
             reverse = test == "TestAllReverseFloatBucketIterator"
             route = "all-reverse" if reverse else "all"
-            body += [f'routes := []string{{"{route}"}}',
-                     f'declared := netdataIteratorDeclared(map[string][]Bucket[float64]{{"{route}": netdataDeclaredAll(&c.h, c.includeNeg, c.includeZero, c.includePos, {str(reverse).lower()})}})']
+            body += [
+                f'routes := []string{{"{route}"}}',
+                f'declared := netdataIteratorDeclared(map[string][]Bucket[float64]{{"{route}": '
+                f'netdataDeclaredAll(&c.h, c.includeNeg, c.includeZero, c.includePos, {str(reverse).lower()})}})',
+            ]
         elif test == "TestFloatBucketIteratorTargetSchema":
             target = 'int32(-1)'
-            body += ['routes := []string{"low-positive", "low-negative"}',
-                     'declared := netdataIteratorDeclared(map[string][]Bucket[float64]{"low-positive": c.expPositiveBuckets, "low-negative": c.expNegativeBuckets})']
+            body += [
+                'routes := []string{"low-positive", "low-negative"}',
+                'declared := netdataIteratorDeclared(map[string][]Bucket[float64]{"low-positive": c.'
+                'expPositiveBuckets, "low-negative": c.expNegativeBuckets})',
+            ]
         elif test == "TestFloatCustomBucketsIterators":
-            body += ['routes := netdataIteratorRoutes()',
-                     'positive := c.expPositiveBuckets', 'reverse := netdataReverseBuckets(positive)',
-                     'declared := netdataIteratorDeclared(map[string][]Bucket[float64]{"all": positive, "all-reverse": reverse, "positive": positive, "negative": nil, "positive-reverse": reverse, "negative-reverse": nil, "low-positive": positive, "low-negative": nil})']
+            body += [
+                'routes := netdataIteratorRoutes()',
+                'positive := c.expPositiveBuckets',
+                'reverse := netdataReverseBuckets(positive)',
+                'declared := netdataIteratorDeclared(map[string][]Bucket[float64]{"all": positive, '
+                '"all-reverse": reverse, "positive": positive, "negative": nil, "positive-reverse": reverse, '
+                '"negative-reverse": nil, "low-positive": positive, "low-negative": nil})',
+            ]
         elif test == "TestReverseFloatBucketIterator":
-            body += ['routes := []string{"positive", "positive-reverse", "negative", "negative-reverse"}',
-                     'positive := netdataCollectBuckets(h.PositiveBucketIterator())',
-                     'negative := netdataCollectBuckets(h.NegativeBucketIterator())',
-                     'declared := netdataIteratorDeclared(map[string][]Bucket[float64]{"positive": positive, "positive-reverse": netdataReverseBuckets(positive), "negative": negative, "negative-reverse": netdataReverseBuckets(negative)})']
+            body += [
+                'routes := []string{"positive", "positive-reverse", "negative", "negative-reverse"}',
+                'positive := netdataCollectBuckets(h.PositiveBucketIterator())',
+                'negative := netdataCollectBuckets(h.NegativeBucketIterator())',
+                'declared := netdataIteratorDeclared(map[string][]Bucket[float64]{"positive": positive, '
+                '"positive-reverse": netdataReverseBuckets(positive), "negative": negative, '
+                '"negative-reverse": netdataReverseBuckets(negative)})',
+            ]
         else:
             raise ValueError("unknown histogram iterator source table")
-        body += [f'request := netdataFrozen(map[string]any{{"input": netdataFloat({histogram}), "routes": routes, "start": fmt.Sprintf("%016x", math.Float64bits({start})), "target_schema": {target}}})',
-                 f'actual := netdataIteratorResult({histogram}, routes, {start}, {target})',
-                 'netdataRecord(output, id, "float-iterator-set", request, actual, declared)']
+        body += [
+            f'request := netdataFrozen(map[string]any{{"input": netdataFloat({histogram}), "routes": routes, '
+            f'"start": fmt.Sprintf("%016x", math.Float64bits({start})), "target_schema": {target}}})',
+            f'actual := netdataIteratorResult({histogram}, routes, {start}, {target})',
+            'netdataRecord(output, id, "float-iterator-set", request, actual, declared)',
+        ]
     elif mode == "float-detect-reset":
-        body += ['request := netdataFrozen(map[string]any{"current": netdataFloat(c.current), "previous": netdataFloat(c.previous)})',
-                 'declared := netdataFrozen(map[string]any{"reset": c.resetExpected, "current_after": netdataFloat(c.current), "previous_after": netdataFloat(c.previous)})',
-                 'actual := netdataResetResult(c.current, c.previous)',
-                 'netdataRecord(output, id, "float-detect-reset", request, actual, declared)']
+        body += [
+            'request := netdataFrozen(map[string]any{"current": netdataFloat(c.current), '
+            '"previous": netdataFloat(c.previous)})',
+            'declared := netdataFrozen(map[string]any{"reset": c.resetExpected, '
+            '"current_after": netdataFloat(c.current), "previous_after": netdataFloat(c.previous)})',
+            'actual := netdataResetResult(c.current, c.previous)',
+            'netdataRecord(output, id, "float-detect-reset", request, actual, declared)',
+        ]
     elif mode == "custom-bounds-match":
-        body += ['request := map[string]any{"left": netdataNumbers(c.c1), "right": netdataNumbers(c.c2)}',
-                 'declared := map[string]any{"forward": c.want, "reverse": c.want}',
-                 'actual := map[string]any{"forward": CustomBucketBoundsMatch(c.c1, c.c2), "reverse": CustomBucketBoundsMatch(c.c2, c.c1)}',
-                 'netdataRecord(output, id, "custom-bounds-match", request, actual, declared)']
+        body += [
+            'request := map[string]any{"left": netdataNumbers(c.c1), "right": netdataNumbers(c.c2)}',
+            'declared := map[string]any{"forward": c.want, "reverse": c.want}',
+            'actual := map[string]any{"forward": CustomBucketBoundsMatch(c.c1, c.c2), '
+            '"reverse": CustomBucketBoundsMatch(c.c2, c.c1)}',
+            'netdataRecord(output, id, "custom-bounds-match", request, actual, declared)',
+        ]
     elif mode == "float-arithmetic-set":
         test = table["test"]
         expected = 'c.expectedSum' if test == "TestKahanAddWithCompHistogram" else 'c.expected'
-        body += ['requests, actuals, declarations := []any{}, []any{}, []any{}',
-                 'capture := func(operation string, left, right, correction, expected *FloatHistogram) {',
-                 'request, actual := netdataArithmeticPair(operation, left, right, correction, expected != nil)',
-                 'var final any', 'if expected != nil { final = netdataFloat(expected.Copy().Compact(0)) }',
-                 'var flags any', 'if operation != "sub" || expected != nil {',
-                 'flags = map[string]any{"counter_reset_collision": c.expCounterResetCollision, "nhcb_bounds_reconciled": c.expNHCBBoundsReconciled}', '}',
-                 'requests = append(requests, request)', 'actuals = append(actuals, actual)',
-                 'declarations = append(declarations, netdataFrozen(map[string]any{"error": c.expErrMsg, "flags": flags, "final": final}))', '}']
+        body += [
+            'requests, actuals, declarations := []any{}, []any{}, []any{}',
+            'capture := func(operation string, left, right, correction, expected *FloatHistogram) {',
+            'request, actual := netdataArithmeticPair(operation, left, right, correction, expected != nil)',
+            'var final any',
+            'if expected != nil { final = netdataFloat(expected.Copy().Compact(0)) }',
+            'var flags any',
+            'if operation != "sub" || expected != nil {',
+            'flags = map[string]any{"counter_reset_collision": c.expCounterResetCollision, '
+            '"nhcb_bounds_reconciled": c.expNHCBBoundsReconciled}',
+            '}',
+            'requests = append(requests, request)',
+            'actuals = append(actuals, actual)',
+            'declarations = append(declarations, netdataFrozen(map[string]any{"error": c.expErrMsg, '
+            '"flags": flags, "final": final}))',
+            '}',
+        ]
         if test == "TestFloatHistogramAdd":
-            body += [f'capture("{operation}", {left}, {right}, nil, {expected})'
-                     for operation, left, right in (("add", "c.in1", "c.in2"), ("add", "c.in2", "c.in1"),
-                                                   ("kahan", "c.in1", "c.in2"), ("kahan", "c.in2", "c.in1"))]
+            body += [
+                f'capture("{operation}", {left}, {right}, nil, {expected})'
+                for operation, left, right in (
+                    ("add", "c.in1", "c.in2"),
+                    ("add", "c.in2", "c.in1"),
+                    ("kahan", "c.in1", "c.in2"),
+                    ("kahan", "c.in2", "c.in1"),
+                )
+            ]
         elif test == "TestKahanAddWithCompHistogram":
             body += ['capture("kahan", c.in1, c.in2, c.comp, c.expectedSum)']
         elif test == "TestFloatHistogramSub":
-            body += ['capture("sub", c.in1, c.in2, nil, c.expected)', 'var negative *FloatHistogram',
-                     'if c.expected != nil { negative = c.expected.Copy().Mul(-1); negative.CounterResetHint = c.expected.CounterResetHint }',
-                     'capture("sub", c.in2, c.in1, nil, negative)']
+            body += [
+                'capture("sub", c.in1, c.in2, nil, c.expected)',
+                'var negative *FloatHistogram',
+                'if c.expected != nil { negative = c.expected.Copy().Mul(-1); negative.CounterResetHint = c.'
+                'expected.CounterResetHint }',
+                'capture("sub", c.in2, c.in1, nil, negative)',
+            ]
         else:
             raise ValueError("unknown histogram arithmetic source table")
         body += ['netdataRecord(output, id, "float-arithmetic-set", map[string]any{"operations": requests},',
                  'map[string]any{"operations": actuals}, map[string]any{"operations": declarations})']
     elif mode == "float-kahan-compact":
-        body += ['request := netdataFrozen(map[string]any{"input": netdataFloat(h), "compensation": netdataFloat(c), "max_empty": 3})',
-                 'declared := map[string]any{"positive_spans": []Span{{0, 5}},',
-                 '"positive_buckets": netdataNumbers([]float64{1, 0, 2, 0, 3}), "compensation_positive_buckets": netdataNumbers([]float64{0.1, 0, 0.2, 0, 0.3})}',
-                 'h, c = h.kahanCompact(3, c)',
-                 'netdataRecord(output, id, "float-kahan-compact", request, map[string]any{"input_after": netdataFloat(h), "compensation_after": netdataFloat(c)}, declared)']
+        body += [
+            'request := netdataFrozen(map[string]any{"input": netdataFloat(h), "compensation": netdataFloat(c), '
+            '"max_empty": 3})',
+            'declared := map[string]any{"positive_spans": []Span{{0, 5}},',
+            '"positive_buckets": netdataNumbers([]float64{1, 0, 2, 0, 3}), '
+            '"compensation_positive_buckets": netdataNumbers([]float64{0.1, 0, 0.2, 0, 0.3})}',
+            'h, c = h.kahanCompact(3, c)',
+            'netdataRecord(output, id, "float-kahan-compact", request, '
+            'map[string]any{"input_after": netdataFloat(h), "compensation_after": netdataFloat(c)}, declared)',
+        ]
     else:
         raise ValueError("unknown source histogram table")
     body += ['}'] if singleton else ['}', '}']
@@ -237,11 +298,18 @@ def capture(mod_cache, write_input_ledger=False):
         digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         if digest != input_ledger()["source_manifest_sha256"]:
             raise ValueError("source pin changed during input-ledger generation")
-        ledger = {"schema_version": 1, "commit": COMMIT, "module": MODULE,
-                  "source_manifest_sha256": digest, "tables": tables,
-                  "cases": [{key: case[key] for key in ("id", "mode", "request", "declared")} for case in data["cases"]]}
+        ledger = {
+            "schema_version": 1,
+            "commit": COMMIT,
+            "module": MODULE,
+            "source_manifest_sha256": digest,
+            "tables": tables,
+            "cases": [{key: case[key] for key in ("id", "mode", "request", "declared")} for case in data["cases"]],
+        }
         counts = validate_cases(data, tables, ledger=ledger)
-        reference_json.fixture_path("histogram-original-inputs.json", for_capture=True).write_text(json.dumps(ledger, separators=(",", ":"), ensure_ascii=False) + "\n")
+        reference_json.fixture_path("histogram-original-inputs.json", for_capture=True).write_text(
+            json.dumps(ledger, separators=(",", ":"), ensure_ascii=False) + "\n"
+        )
     else:
         counts = validate_cases(data, tables)
     (task / "tables.json").write_text(json.dumps(tables, indent=2) + "\n")
@@ -260,6 +328,10 @@ def capture(mod_cache, write_input_ledger=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mod-cache", required=True, help="existing pinned module cache; downloads disabled")
-    parser.add_argument("--write-input-ledger", action="store_true", help="explicitly regenerate public input bindings from verified Go execution")
+    parser.add_argument(
+        "--write-input-ledger",
+        action="store_true",
+        help="explicitly regenerate public input bindings from verified Go execution",
+    )
     args = parser.parse_args()
     capture(args.mod_cache, args.write_input_ledger)

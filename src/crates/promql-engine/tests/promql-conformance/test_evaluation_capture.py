@@ -29,20 +29,45 @@ def fixtures():
     digest = hashlib.sha256(raw).hexdigest()
     commands, entries = [], []
     for index in range(2243):
-        command = {"id": f"testdata/synthetic.test:{index+1}", "query": "MQ==", "mode": "instant"}
+        command = {"id": f"testdata/synthetic.test:{index + 1}", "query": "MQ==", "mode": "instant"}
         ident = command["id"] + ":variant:0000"
         commands.append(command)
-        entries.append({"source_command": command, "variant_ordinal": 0, "dataset_id": digest,
-            "fixture_replay_exact": True,
-            "request": {"id": ident, "query_bytes": "MQ==", "profile": "upstream-tests",
-                "mode": "instant", "time_ms": 0, "lookback_ms": 300000, "subquery_step_ms": 60000},
-            "query_options": {"nil": True, "per_step": False, "lookback_ns": 0},
-            "effective_context": {"start_ms": 0, "end_ms": 0, "interval_ns": 0, "lookback_ns": 300_000_000_000},
-            "result": {"id": ident, "kind": "scalar", "warnings": [], "infos": [],
-                "rows": [{"labels": [], "points": [{"time_ms": 0, "kind": "float", "float": "3ff0000000000000"}]}]}})
-    metadata = {"schema_version": 1, "commit": "5241a27fe3c6983549fccc32f6e65917408c63cd",
-        "original_assertions_passed": True, "fixture_replays_exact": True,
-        "engine_options": deepcopy(BUILTIN_OPTIONS), "commands": deepcopy(commands), "entries": len(entries), "datasets": 1}
+        entries.append(
+            {
+                "source_command": command,
+                "variant_ordinal": 0,
+                "dataset_id": digest,
+                "fixture_replay_exact": True,
+                "request": {
+                    "id": ident,
+                    "query_bytes": "MQ==",
+                    "profile": "upstream-tests",
+                    "mode": "instant",
+                    "time_ms": 0,
+                    "lookback_ms": 300000,
+                    "subquery_step_ms": 60000,
+                },
+                "query_options": {"nil": True, "per_step": False, "lookback_ns": 0},
+                "effective_context": {"start_ms": 0, "end_ms": 0, "interval_ns": 0, "lookback_ns": 300_000_000_000},
+                "result": {
+                    "id": ident,
+                    "kind": "scalar",
+                    "warnings": [],
+                    "infos": [],
+                    "rows": [{"labels": [], "points": [{"time_ms": 0, "kind": "float", "float": "3ff0000000000000"}]}],
+                },
+            }
+        )
+    metadata = {
+        "schema_version": 1,
+        "commit": "5241a27fe3c6983549fccc32f6e65917408c63cd",
+        "original_assertions_passed": True,
+        "fixture_replays_exact": True,
+        "engine_options": deepcopy(BUILTIN_OPTIONS),
+        "commands": deepcopy(commands),
+        "entries": len(entries),
+        "datasets": 1,
+    }
     files = {f"datasets/{digest}.json": raw}
     expected = {c["id"]: c["mode"] for c in commands}
     return metadata, entries, files, expected
@@ -76,8 +101,10 @@ class EvaluationCaptureMutationTests(unittest.TestCase):
 
     def test_effective_options_and_time_cannot_be_dropped(self):
         metadata, entries, files, expected = fixtures()
-        for field, value in [("query_options", {"nil": False, "per_step": False, "lookback_ns": 0}),
-                             ("effective_context", {"start_ms": 1, "end_ms": 1, "interval_ns": 0, "lookback_ns": 300_000_000_000})]:
+        for field, value in [
+            ("query_options", {"nil": False, "per_step": False, "lookback_ns": 0}),
+            ("effective_context", {"start_ms": 1, "end_ms": 1, "interval_ns": 0, "lookback_ns": 300_000_000_000}),
+        ]:
             changed = deepcopy(entries)
             changed[0][field] = value
             with self.assertRaises(ValueError):
@@ -101,8 +128,13 @@ class EvaluationCaptureMutationTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp(prefix="inventory-", dir=output))
         target = root / "promql/promqltest/testdata"
         target.mkdir(parents=True)
-        (target / "synthetic.test").write_text(' eval instant at 5m increase(series[5m])\n\teval range from 0m to 1m step 1m vector(1)\n# eval instant at 0m 2\n')
-        self.assertEqual(source_commands(root), {"testdata/synthetic.test:1": "instant", "testdata/synthetic.test:2": "range"})
+        (target / "synthetic.test").write_text(
+            ' eval instant at 5m increase(series[5m])\n\teval range from 0m to 1m step 1m vector(1)\n'
+            '# eval instant at 0m 2\n'
+        )
+        self.assertEqual(
+            source_commands(root), {"testdata/synthetic.test:1": "instant", "testdata/synthetic.test:2": "range"}
+        )
 
 
 if __name__ == "__main__":

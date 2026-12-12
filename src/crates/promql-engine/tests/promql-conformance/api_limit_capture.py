@@ -52,32 +52,45 @@ def main():
         b"0000000000000000000000000000000007", b"+", b"-", b"++1", b"--1", b" 1", b"1 ", b"1.0", b"1e3",
         b"0x10", b"1_0", b"\x00", b"\xff", b"a\n\"\\", "١".encode(), "日本".encode(), b"0" * 8192 + b"1",
     ]
-    cases = [{"id": f"limit-{index:03d}", "input": base64.b64encode(value).decode()} for index, value in enumerate(inputs)]
+    cases = [
+        {"id": f"limit-{index:03d}", "input": base64.b64encode(value).decode()} for index, value in enumerate(inputs)
+    ]
     (task / "inputs.json").write_text(json.dumps(cases) + "\n")
-    program = '''// SPDX-License-Identifier: Apache-2.0
+    program = (
+        '''// SPDX-License-Identifier: Apache-2.0
 package main
 import ("encoding/base64"; "encoding/json"; "errors"; "fmt"; "os"; "runtime"; "strconv")
-''' + original.decode() + '''
-type Input struct { ID string `json:"id"`; Input string `json:"input"` }
-func main() {
- if runtime.Version() != "go1.27.1" || runtime.GOARCH != "amd64" { panic("capture requires pinned Go1.27.1 AMD64") }
- var inputs []Input
- if err := json.NewDecoder(os.Stdin).Decode(&inputs); err != nil { panic(err) }
- for _, input := range inputs {
-  raw, err := base64.StdEncoding.DecodeString(input.Input); if err != nil { panic(err) }
-  value, err := parseLimitParam(string(raw))
-  row := map[string]any{"id": input.ID, "op": "limit", "input": input.Input, "success": err == nil}
-  if err == nil { row["limit"] = strconv.FormatInt(int64(value), 10) } else { row["error_message"] = base64.StdEncoding.EncodeToString([]byte(err.Error())) }
-  encoded, err := json.Marshal(row); if err != nil { panic(err) }; fmt.Println(string(encoded))
- }
-}
 '''
+        + original.decode()
+        + (
+            '\n'
+            'type Input struct { ID string `json:"id"`; Input string `json:"input"` }\n'
+            'func main() {\n'
+            ' if runtime.Version() != "go1.27.1" || runtime.GOARCH != "amd64" { panic("capture requires pinned Go1.'
+            '27.1 AMD64") }\n'
+            ' var inputs []Input\n'
+            ' if err := json.NewDecoder(os.Stdin).Decode(&inputs); err != nil { panic(err) }\n'
+            ' for _, input := range inputs {\n'
+            '  raw, err := base64.StdEncoding.DecodeString(input.Input); if err != nil { panic(err) }\n'
+            '  value, err := parseLimitParam(string(raw))\n'
+            '  row := map[string]any{"id": input.ID, "op": "limit", "input": input.Input, "success": err == nil}\n'
+            '  if err == nil { row["limit"] = strconv.FormatInt(int64(value), '
+            '10) } else { row["error_message"] = base64.StdEncoding.EncodeToString([]byte(err.Error())) }\n'
+            '  encoded, err := json.Marshal(row); if err != nil { panic(err) }; fmt.Println(string(encoded))\n'
+            ' }\n'
+            '}\n'
+        )
+    )
     (task / "main.go").write_text(program)
     command = [str(args.go.resolve(strict=True)), "run", str(task / "main.go")]
     print(shlex.join(command), flush=True)
     environment = os.environ.copy()
     environment.update(GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off", GOWORK="off")
-    with (task / "inputs.json").open("rb") as stdin, (task / "stdout").open("xb") as stdout, (task / "stderr").open("xb") as stderr:
+    with (
+        (task / "inputs.json").open("rb") as stdin,
+        (task / "stdout").open("xb") as stdout,
+        (task / "stderr").open("xb") as stderr,
+    ):
         process = subprocess.Popen(command, cwd=task, env=environment, stdin=stdin, stdout=stdout, stderr=stderr)
         (task / "process.json").write_text(json.dumps({"pid": process.pid, "command": command}) + "\n")
         code = process.wait()
@@ -88,13 +101,27 @@ func main() {
         raise ValueError("original capture roster changed")
     result = {
         "schema_version": 1,
-        "reference": {"repository": "prometheus/prometheus", "commit": COMMIT,
-                      "module": "github.com/prometheus/prometheus@v0.315.0", "go": "go1.27.1", "architecture": "amd64",
-                      "source": "web/api/v1/api.go", "source_sha256": digest(source), "helper_sha256": digest(original)},
-        "helpers": rows, "selectors": [], "selector_labelsets": [],
+        "reference": {
+            "repository": "prometheus/prometheus",
+            "commit": COMMIT,
+            "module": "github.com/prometheus/prometheus@v0.315.0",
+            "go": "go1.27.1",
+            "architecture": "amd64",
+            "source": "web/api/v1/api.go",
+            "source_sha256": digest(source),
+            "helper_sha256": digest(original),
+        },
+        "helpers": rows,
+        "selectors": [],
+        "selector_labelsets": [],
     }
     args.output.write_text(json.dumps(result, indent=2, ensure_ascii=True) + "\n")
-    print(json.dumps({"original_cases": len(rows), "output": str(args.output), "sha256": digest(args.output.read_bytes())}), flush=True)
+    print(
+        json.dumps(
+            {"original_cases": len(rows), "output": str(args.output), "sha256": digest(args.output.read_bytes())}
+        ),
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

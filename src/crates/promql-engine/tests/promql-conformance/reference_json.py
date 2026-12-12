@@ -22,7 +22,10 @@ def fixture_path(name, *, for_capture=False):
     checkout = Path(__file__).resolve().parents[5] / "src/go/testdata"
     directory = Path(override) if override else checkout / "promql"
     if not directory.is_dir():
-        message = f"PromQL testdata missing at {directory}. Set NETDATA_PROMQL_TESTDATA_DIR to the promql directory of netdata/testdata."
+        message = (
+            f"PromQL testdata missing at {directory}. Set NETDATA_PROMQL_TESTDATA_DIR to the promql directory of "
+            "netdata/testdata."
+        )
         if override or checkout.exists() or os.environ.get("NETDATA_PROMQL_TESTDATA_REQUIRED") == "1":
             raise FileNotFoundError(message)
         print(f"SKIP: {message}", file=sys.stderr)

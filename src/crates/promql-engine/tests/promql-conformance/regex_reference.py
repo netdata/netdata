@@ -11,9 +11,10 @@ from parser import difference
 HERE = Path(__file__).resolve().parent
 GRAFANA_COMMIT = "f7b3be9d18538c56fb03caa6088db55404e784e8"
 PROMETHEUS_COMMIT = "5241a27fe3c6983549fccc32f6e65917408c63cd"
-HOOKS = {"grafana": {"syntax/netdata_capture_test.go": "regex_syntax_test.go",
-                      "netdata_capture_test.go": "regex_test.go"},
-         "prometheus": {"model/labels/netdata_capture_test.go": "regex_selector_test.go"}}
+HOOKS = {
+    "grafana": {"syntax/netdata_capture_test.go": "regex_syntax_test.go", "netdata_capture_test.go": "regex_test.go"},
+    "prometheus": {"model/labels/netdata_capture_test.go": "regex_selector_test.go"},
+}
 
 
 def byte_string(value):
@@ -61,8 +62,13 @@ def bindings(requests):
     for i, pattern in enumerate(baseline["selectors"]["patterns"]):
         for j, subject in enumerate(baseline["selectors"]["subjects"]):
             identity = f"selector:{i:03d}:{j:03d}"
-            result["selectors"][identity] = {"id": identity, "mode": "selector", "pattern": pattern,
-                "subject": subject, "profile": "Prometheus FastRegexMatcher"}
+            result["selectors"][identity] = {
+                "id": identity,
+                "mode": "selector",
+                "pattern": pattern,
+                "subject": subject,
+                "profile": "Prometheus FastRegexMatcher",
+            }
     seen_ids, seen_subjects = set(), set()
     for request in requests:
         keys(request, ("id", "pattern", "flags", "subjects", "templates", "lookups"))
@@ -78,32 +84,60 @@ def bindings(requests):
             integer(flags)
             if flags > 65535:
                 raise ValueError("invalid regex syntax flags")
-            for prefix, mode, origin in (("", "syntax", "github.com/grafana/regexp/syntax"),
-                    ("std:", "standard-syntax", "Go 1.27.1 regexp/syntax")):
+            for prefix, mode, origin in (
+                ("", "syntax", "github.com/grafana/regexp/syntax"),
+                ("std:", "standard-syntax", "Go 1.27.1 regexp/syntax"),
+            ):
                 identity = f'{prefix}syntax:targeted:{request["id"]}:{flags:03d}'
-                result["syntax"][identity] = {"id": identity, "mode": mode, "profile": "targeted",
-                    "origin": origin, "pattern": request["pattern"], "flags": flags}
+                result["syntax"][identity] = {
+                    "id": identity,
+                    "mode": mode,
+                    "profile": "targeted",
+                    "origin": origin,
+                    "pattern": request["pattern"],
+                    "flags": flags,
+                }
         for mode in ("find", "label_replace"):
             identity = f'program:targeted:{mode}:{request["id"]}'
             pattern = byte_string(request["pattern"])
             if mode == "label_replace":
-                pattern = b"^(?s:"+pattern+b")$"
-            result["regexp"][identity] = {"id": identity, "mode": "program", "profile": "Go compileOnePass",
-                "pattern": base64.b64encode(pattern).decode()}
+                pattern = b"^(?s:" + pattern + b")$"
+            result["regexp"][identity] = {
+                "id": identity,
+                "mode": "program",
+                "profile": "Go compileOnePass",
+                "pattern": base64.b64encode(pattern).decode(),
+            }
         for index, subject in enumerate(request["subjects"]):
             for mode in ("find", "label_replace"):
                 identity = f'targeted:{mode}:{request["id"]}:{index:03d}'
-                result["regexp"][identity] = {"id": identity, "mode": mode, "profile": "leftmost-first",
-                    "pattern": request["pattern"], "subject": subject, "templates": request["templates"],
-                    "lookups": request["lookups"]}
+                result["regexp"][identity] = {
+                    "id": identity,
+                    "mode": mode,
+                    "profile": "leftmost-first",
+                    "pattern": request["pattern"],
+                    "subject": subject,
+                    "templates": request["templates"],
+                    "lookups": request["lookups"],
+                }
             identity = f'targeted:selector:{request["id"]}:{index:03d}'
-            result["selectors"][identity] = {"id": identity, "mode": "selector",
-                "profile": "targeted Prometheus FastRegexMatcher", "pattern": request["pattern"], "subject": subject}
+            result["selectors"][identity] = {
+                "id": identity,
+                "mode": "selector",
+                "profile": "targeted Prometheus FastRegexMatcher",
+                "pattern": request["pattern"],
+                "subject": subject,
+            }
             if subject not in seen_subjects:
                 identity = f"normalization:{len(seen_subjects):04d}"
                 seen_subjects.add(subject)
-                result["selectors"][identity] = {"id": identity, "mode": "normalize", "profile": "Go NFKD and ToLower",
-                    "pattern": "", "subject": subject}
+                result["selectors"][identity] = {
+                    "id": identity,
+                    "mode": "normalize",
+                    "profile": "Go NFKD and ToLower",
+                    "pattern": "",
+                    "subject": subject,
+                }
     return result
 
 
@@ -141,7 +175,10 @@ def validate_case(case):
         byte_string(case["subject"])
         return
     if mode == "program":
-        keys(expected, ("error", "start", "num_cap", "one_pass", "prefix", "prefix_end", "prefix_complete", "instructions"))
+        keys(
+            expected,
+            ("error", "start", "num_cap", "one_pass", "prefix", "prefix_end", "prefix_complete", "instructions"),
+        )
         for field in ("start", "num_cap", "prefix_end"):
             integer(expected[field])
         for field in ("one_pass", "prefix_complete"):
@@ -153,8 +190,18 @@ def validate_case(case):
             raise ValueError("invalid Go program indices")
         for instruction in expected["instructions"]:
             keys(instruction, ("op", "out", "arg", "runes"))
-            if instruction["op"] not in ("InstFail", "InstNop", "InstMatch", "InstCapture", "InstEmptyWidth", "InstAlt",
-                    "InstRune", "InstRune1", "InstRuneAny", "InstRuneAnyNotNL"):
+            if instruction["op"] not in (
+                "InstFail",
+                "InstNop",
+                "InstMatch",
+                "InstCapture",
+                "InstEmptyWidth",
+                "InstAlt",
+                "InstRune",
+                "InstRune1",
+                "InstRuneAny",
+                "InstRuneAnyNotNL",
+            ):
                 raise ValueError("invalid Go instruction")
             integer(instruction["out"])
             integer(instruction["arg"])
@@ -175,7 +222,7 @@ def validate_case(case):
     integer(expected["num_subexp"])
     names = byte_list(expected["names"])
     lookups, templates = byte_list(case["lookups"]), byte_list(case["templates"])
-    if len(names) != expected["num_subexp"]+1 or names[0] != b"" or type(expected["indices"]) is not list:
+    if len(names) != expected["num_subexp"] + 1 or names[0] != b"" or type(expected["indices"]) is not list:
         raise ValueError("incorrect capture metadata")
     if len(expected["indices"]) != len(lookups):
         raise ValueError("incorrect capture-name lookup count")
@@ -187,8 +234,9 @@ def validate_case(case):
         return
     subject = byte_string(case["subject"])
     boolean(expected["match_string"])
+
     def offsets(value):
-        if type(value) is not list or len(value) != 2*len(names):
+        if type(value) is not list or len(value) != 2 * len(names):
             raise ValueError("incorrect capture width")
         for start, end in zip(value[::2], value[1::2]):
             integer(start, -1)
@@ -276,7 +324,7 @@ def validate_sources(reference, metadata):
             raw = (HERE / "capture" / hook).read_bytes()
             if (facade / relative).read_bytes() != raw:
                 raise ValueError("regex hook bytes changed")
-            key = Path(relative).name+":"+(facade / relative).parent.name
+            key = Path(relative).name + ":" + (facade / relative).parent.name
             expected_hooks[key] = hashlib.sha256(raw).hexdigest()
     if difference(expected_hooks, metadata["hook_digests"]):
         raise ValueError("regex hook digest changed")
@@ -285,7 +333,10 @@ def validate_sources(reference, metadata):
 def load(reference):
     reference = directory(reference)
     metadata = json.loads((reference / "metadata.json").read_bytes())
-    keys(metadata, ("schema_version", "source_file_counts", "source_digests", "hook_digests", "requests_sha256", "outputs"))
+    keys(
+        metadata,
+        ("schema_version", "source_file_counts", "source_digests", "hook_digests", "requests_sha256", "outputs"),
+    )
     if type(metadata["schema_version"]) is not int or metadata["schema_version"] != 1:
         raise ValueError("invalid regex metadata version")
     raw_requests = reference_json.fixture_path("regex-requests.json").read_bytes()
@@ -298,7 +349,9 @@ def load(reference):
     cases = []
     for name in expected:
         raw = (reference / f"{name}.json").read_bytes()
-        if difference(metadata["outputs"][name], {"sha256": hashlib.sha256(raw).hexdigest(), "cases": len(expected[name])}):
+        if difference(
+            metadata["outputs"][name], {"sha256": hashlib.sha256(raw).hexdigest(), "cases": len(expected[name])}
+        ):
             raise ValueError("regex capture output digest or count changed")
         cases.extend(validate_cases(name, json.loads(raw), requests))
     if len({case["id"] for case in cases}) != len(cases):

@@ -79,14 +79,19 @@ def fixtures():
         labels = [{"__name__": metric, "job": "same" if equal_after_removal else metric}
                   for metric in ("a", "b")]
         guard = SELECTOR if equal_after_removal else None
-        add_group("name-only" if equal_after_removal else "distinct-names-and-jobs", labels,
-                  "float_histogram", [
-            ("histogram-header", f"histogram_count({names})", "instant", guard, False),
-            ("nested", f"abs(histogram_count({names}))", "instant", guard, False),
-            ("nested-trim", f"abs(histogram_count({names} >/ 2))", "instant", guard, False),
-            ("filtered-header", f"histogram_count({names} > 0)", "instant", guard, False),
-            ("fixed-nested", f"abs(histogram_count({names} @ 4))", "fixed", guard, False),
-        ], dense)
+        add_group(
+            "name-only" if equal_after_removal else "distinct-names-and-jobs",
+            labels,
+            "float_histogram",
+            [
+                ("histogram-header", f"histogram_count({names})", "instant", guard, False),
+                ("nested", f"abs(histogram_count({names}))", "instant", guard, False),
+                ("nested-trim", f"abs(histogram_count({names} >/ 2))", "instant", guard, False),
+                ("filtered-header", f"histogram_count({names} > 0)", "instant", guard, False),
+                ("fixed-nested", f"abs(histogram_count({names} @ 4))", "fixed", guard, False),
+            ],
+            dense,
+        )
 
     # Aggregation keeps the requested type label. The outer range function removes it.
     for timing, ticks in [("together", dense), ("apart", ((1, 2), (5, 6))), ("one-empty", ((), range(1, 7)))]:
@@ -146,14 +151,24 @@ def compare_cell(binary, stem, streaming, page, entries, groups, guards, task):
             effects = {k: observed[k] for k in ("pages", "samples_fetched", "output_samples")}
             if (not streaming or reason != guards[row["id"]] or any(effects.values())
                     or (reason == SCOPE and observed["provider_calls"])):
-                unexpected[row["id"]] = {"reason": reason, "effects": effects, "provider_calls": observed["provider_calls"]}
+                unexpected[row["id"]] = {
+                    "reason": reason,
+                    "effects": effects,
+                    "provider_calls": observed["provider_calls"],
+                }
     passed = report["completed_semantic_pass"] and not report["bitwise_differences"] and not unexpected
     report.update(passed_cell=passed, unexpected_declines=unexpected, binary_sha256=sha(binary),
                   input_sha256=sha(task / f"{stem}.input.jsonl"), output_sha256=sha(task / f"{stem}.jsonl"))
     write_json(task / f"{stem}-report.json", report)
-    return {"passed": passed, "completed": len(actual), "open": len(report["open"]),
-            "semantic_failures": len(report["semantic_failures"]), "bit_differences": len(report["bitwise_differences"]),
-            "unexpected_declines": len(unexpected), "report_sha256": sha(task / f"{stem}-report.json")}
+    return {
+        "passed": passed,
+        "completed": len(actual),
+        "open": len(report["open"]),
+        "semantic_failures": len(report["semantic_failures"]),
+        "bit_differences": len(report["bitwise_differences"]),
+        "unexpected_declines": len(unexpected),
+        "report_sha256": sha(task / f"{stem}-report.json"),
+    }
 
 
 def qualify(oracle, binaries, output):

@@ -15,9 +15,19 @@ import time
 
 REPO = Path(__file__).resolve().parents[2]
 FAULT_CASES = {
-    "warm-success", "refuse-first-replay", "cancel-before-open", "refuse-open", "refuse-partial-page", "refuse-warm-view",
-    "cancel-point", "cold-success", "refuse-cold-routing", "refuse-worker-view", "cancel-worker-view",
-    "private-collision-success", "private-refusal-precedes-cancel",
+    "warm-success",
+    "refuse-first-replay",
+    "cancel-before-open",
+    "refuse-open",
+    "refuse-partial-page",
+    "refuse-warm-view",
+    "cancel-point",
+    "cold-success",
+    "refuse-cold-routing",
+    "refuse-worker-view",
+    "cancel-worker-view",
+    "private-collision-success",
+    "private-refusal-precedes-cancel",
 }
 COLLECTION_CASES = {(name, tier) for name in [
     "mixed-ordinary", "mixed-counter", "negative-extrema", "partial-gap",
@@ -38,22 +48,53 @@ PROVIDER_CASES |= {f"checkpoint-{mode}-{pages}" for mode in ("native", "legacy")
                    for pages in (16, 17, 33, 129, 513, 2049)}
 PROVIDER_CASES |= {"checkpoint-short-no-backing", "checkpoint-long-no-backing"}
 PROVIDER_CASES |= {"checkpoint-reset-gap", "checkpoint-reset-gap-alias", "checkpoint-negative", "checkpoint-absolute"}
-CHECKPOINT_CALLBACK_CASES = {"native-fresh-positions", "legacy-fresh-positions", "alias-basis", "two-metrics-one-provider",
-                             "native-cold-seek",
-                             "legacy-cold-seek", "reset-gap-cold-seek", "native-late-open", "legacy-late-open",
-                             "reset-gap-late-open", "mixed-late-open", "adjacent-fresh-cursors", "interleaved-fresh-cursors",
-                             "recent-legacy", "recent-negative", "recent-absolute", "recent-mixed", "recent-reset-gap",
-                             "recent-cancel-preserves-prefix", "recent-partial-native-failure", "recent-partial-legacy-failure",
-                             "release-inside-replayed-window", "release-to-adjacent-page",
-                             "immediate-release-retained", "immediate-release-anchors"}
+CHECKPOINT_CALLBACK_CASES = {
+    "native-fresh-positions",
+    "legacy-fresh-positions",
+    "alias-basis",
+    "two-metrics-one-provider",
+    "native-cold-seek",
+    "legacy-cold-seek",
+    "reset-gap-cold-seek",
+    "native-late-open",
+    "legacy-late-open",
+    "reset-gap-late-open",
+    "mixed-late-open",
+    "adjacent-fresh-cursors",
+    "interleaved-fresh-cursors",
+    "recent-legacy",
+    "recent-negative",
+    "recent-absolute",
+    "recent-mixed",
+    "recent-reset-gap",
+    "recent-cancel-preserves-prefix",
+    "recent-partial-native-failure",
+    "recent-partial-legacy-failure",
+    "release-inside-replayed-window",
+    "release-to-adjacent-page",
+    "immediate-release-retained",
+    "immediate-release-anchors",
+}
 DISCOVERY_CASES = {"negative", "reversed", "between-seconds", "zero", "positive-wide", "full-clock", "future-wide"}
 OUTPUT_CASES = {"scalar", "string-escaping", "vector", "rollback-during-assembly", "float-precision", "dense-20x360",
                 "plain-2049", "plain-100000", "gzip-2049", "gzip-100000",
                 "final-series-identity", "identity-long-label", "alternating-ids-2049", "alternating-ids-100000"}
 # Plain and alternating-ID outputs both exercise the plain socket writer.
 NATIVE_CASES = Counter({"plain-360": 1, "plain-2049": 2, "plain-100000": 2, "gzip-2049": 1, "gzip-100000": 1})
-METADATA_REF_CASES = {"retiring-chart-stored-row", "destroyed-chart-outside-retention", "context-prefilters", "immutable-source-views", "archived-cold", "archived-hit", "names-one-context", "names-archived-unloaded", "names-first-witness",
-                      "names-later-tier-witness", "names-retention-hole", "names-no-retention"}
+METADATA_REF_CASES = {
+    "retiring-chart-stored-row",
+    "destroyed-chart-outside-retention",
+    "context-prefilters",
+    "immutable-source-views",
+    "archived-cold",
+    "archived-hit",
+    "names-one-context",
+    "names-archived-unloaded",
+    "names-first-witness",
+    "names-later-tier-witness",
+    "names-retention-hole",
+    "names-no-retention",
+}
 REQUEST_CASES = {"body-first", "escaped-separators", "embedded-nul", "empty-first", "invalid-field", "semicolon-order",
                  "escaped-semicolon", "non-form-body", "mime-error-first", "mime-duplicate-same",
                  "mime-duplicate-different", "body-error-before-url", "mime-unicode-i", "mime-unicode-k"}
@@ -68,25 +109,104 @@ DESCRIPTION_COST_CASES |= {name + "-controlled" for name in DESCRIPTION_COST_CAS
 DESCRIPTION_SORT_CASES = {"empty", "single", "sorted-long", "reverse-long", "cancel-initialization",
                           "cancel-comparison", "cancel-emission", "read-failure", "zero-limit-long"}
 API_HANDLER_CASES = {
-    "scalar", "live-gauge", "counter-absolute", "counter-legacy", "fleet-aliases", "form-body-priority", "range",
-    "tier-form-priority", "tier-empty", "tier-negative", "tier-trailing-byte", "tier-out-of-range",
-    "range-end-order", "range-zero-step", "range-type", "range-submillisecond", "empty-query", "time-wrapper",
-    "limit-before-time", "timeout-before-lookback", "lookback-unwrapped", "expired-timeout", "expired-parse-first",
-    "stats-warning", "reject-shaping", "label-values", "label-unescaped", "label-name-before-limit", "label-nul-rune",
-    "label-get-only", "labels-limit", "values-union", "values-sorted", "series-requires-match",
-    "series-limit-before-match", "series-form-error-first", "series-empty-guard", "labels-empty-guard",
-    "selector-syntax-before-guard", "discovery-reversed", "execution-error-drops-infos",
-    "caller-expired", "caller-expired-before-parse", "caller-keeps-uri-deadline", "cancel-on-registration",
+    "scalar",
+    "live-gauge",
+    "counter-absolute",
+    "counter-legacy",
+    "fleet-aliases",
+    "form-body-priority",
+    "range",
+    "tier-form-priority",
+    "tier-empty",
+    "tier-negative",
+    "tier-trailing-byte",
+    "tier-out-of-range",
+    "range-end-order",
+    "range-zero-step",
+    "range-type",
+    "range-submillisecond",
+    "empty-query",
+    "time-wrapper",
+    "limit-before-time",
+    "timeout-before-lookback",
+    "lookback-unwrapped",
+    "expired-timeout",
+    "expired-parse-first",
+    "stats-warning",
+    "reject-shaping",
+    "label-values",
+    "label-unescaped",
+    "label-name-before-limit",
+    "label-nul-rune",
+    "label-get-only",
+    "labels-limit",
+    "values-union",
+    "values-sorted",
+    "series-requires-match",
+    "series-limit-before-match",
+    "series-form-error-first",
+    "series-empty-guard",
+    "labels-empty-guard",
+    "selector-syntax-before-guard",
+    "discovery-reversed",
+    "execution-error-drops-infos",
+    "caller-expired",
+    "caller-expired-before-parse",
+    "caller-keeps-uri-deadline",
+    "cancel-on-registration",
     "pooled-release",
-    "metadata-alias", "metadata-exact", "metadata-missing", "metadata-zero", "metadata-negative", "metadata-one", "metadata-per-zero", "metadata-ignore-time", "metadata-max", "metadata-min", "metadata-plus", "metadata-duplicate", "metadata-overflow", "metadata-underflow", "metadata-invalid", "metadata-space", "metadata-nul", "metadata-per-invalid",
-    "metadata-get-only", "metadata-cancel", "metadata-zero-unfiltered", "metadata-zero-per-invalid", "metadata-zero-cancel",
+    "metadata-alias",
+    "metadata-exact",
+    "metadata-missing",
+    "metadata-zero",
+    "metadata-negative",
+    "metadata-one",
+    "metadata-per-zero",
+    "metadata-ignore-time",
+    "metadata-max",
+    "metadata-min",
+    "metadata-plus",
+    "metadata-duplicate",
+    "metadata-overflow",
+    "metadata-underflow",
+    "metadata-invalid",
+    "metadata-space",
+    "metadata-nul",
+    "metadata-per-invalid",
+    "metadata-get-only",
+    "metadata-cancel",
+    "metadata-zero-unfiltered",
+    "metadata-zero-per-invalid",
+    "metadata-zero-cancel",
 }
 MQTT_SOURCE_CASES = {"short-8193", "short-1000000", "timeout-release", "reconnect-purge", "read-error-stops",
                      "compact-partial", "view-refusal", "wire-limits"}
 ACLK_SOURCE_CASES = {"plain-8193", "plain-1000000", "gzip-1000000", "long-prefix"}
-OPERATION_CASES = {"socket-close", "retired-id-same-fd", "caller-deadline-first", "uri-deadline-first",
-                   "cancel-before-activation", "watcher-retirement", "shutdown-admission"}
-API_HANDLER_CASES |= {'names-bounds', 'names-future', 'names-subsecond', 'names-negative', 'names-mixed-union', 'names-exact', 'names-fallback', 'names-reversed', 'names-conjunction-empty', 'names-fallback-empty', 'names-limit', 'names-union', 'names-regex', 'names-original'}
+OPERATION_CASES = {
+    "socket-close",
+    "retired-id-same-fd",
+    "caller-deadline-first",
+    "uri-deadline-first",
+    "cancel-before-activation",
+    "watcher-retirement",
+    "shutdown-admission",
+}
+API_HANDLER_CASES |= {
+    'names-bounds',
+    'names-future',
+    'names-subsecond',
+    'names-negative',
+    'names-mixed-union',
+    'names-exact',
+    'names-fallback',
+    'names-reversed',
+    'names-conjunction-empty',
+    'names-fallback-empty',
+    'names-limit',
+    'names-union',
+    'names-regex',
+    'names-original',
+}
 API_ROUTE_CASES = API_HANDLER_CASES - {"pooled-release"}
 
 
@@ -105,29 +225,61 @@ def source_binding():
     library = REPO / "src/crates/promql-engine"
     sources += sorted((library / "src").rglob("*.rs"))
     sources += [library / "Cargo.toml", library / "Cargo.lock", library / "include/netdata-promql.h"]
-    sources += [REPO / name for name in [
-        "src/daemon/main.c", "src/daemon/daemon-shutdown.c", "src/database/storage-engine.h", "src/database/rrddim-collection.c",
-        "src/database/sqlite/sqlite_metadata.c", "src/database/sqlite/sqlite_aclk.c",
-        "src/database/rrddim-collection.h", "src/database/rrddim.c", "src/database/rrddim.h",
-        "src/database/rrddim-backfill.c", "src/database/rrddim-backfill.h",
-        "src/database/rrdset-collection.c", "src/database/rrdset-collection.h",
-        "src/database/rrdset-index-id.c", "src/database/rrdset-index-id.h",
-        "src/database/rrdset-index-name.c", "src/database/rrdhost.c", "src/database/rrdhost.h",
-        "src/libnetdata/storage-point.h", "src/libnetdata/storage_number/storage_number.c",
-        "src/libnetdata/storage_number/storage_number.h", "src/libnetdata/aral/aral.c",
-        "packaging/cmake/Modules/NetdataSourceLists.cmake", "packaging/cmake/Modules/NetdataOptions.cmake",
-        "packaging/cmake/Modules/NetdataRust.cmake", "tests/promql-integration/storage.py",
-        "packaging/cmake/Modules/NetdataDaemon.cmake", "src/database/rrdlabels.c", "src/database/rrdlabels.h",
-        "src/web/server/web_client.c", "src/web/server/web_client.h", "src/web/api/http_header.c",
-        "src/web/api/web_api.c", "src/web/api/web_api_v1.c", "src/web/api/web_api.h",
-        "src/web/server/web_client_cache.c", "src/web/server/web_client_cache.h",
-        "src/libnetdata/query_progress/progress.c", "src/libnetdata/query_progress/progress.h",
-        "src/database/sqlite/sqlite_context.c", "src/database/sqlite/sqlite_context.h",
-        "src/aclk/mqtt_websockets/mqtt_ng.c", "src/aclk/mqtt_websockets/mqtt_ng.h",
-        "src/aclk/mqtt_websockets/mqtt_wss_client.c", "src/aclk/mqtt_websockets/mqtt_wss_client.h",
-        "src/aclk/mqtt_websockets/common_public.h", "src/aclk/mqtt_websockets/ws_client.c",
-        "src/aclk/aclk_query.c", "src/aclk/aclk_tx_msgs.c", "src/aclk/aclk_tx_msgs.h",
-    ]]
+    sources += [
+        REPO / name
+        for name in [
+            "src/daemon/main.c",
+            "src/daemon/daemon-shutdown.c",
+            "src/database/storage-engine.h",
+            "src/database/rrddim-collection.c",
+            "src/database/sqlite/sqlite_metadata.c",
+            "src/database/sqlite/sqlite_aclk.c",
+            "src/database/rrddim-collection.h",
+            "src/database/rrddim.c",
+            "src/database/rrddim.h",
+            "src/database/rrddim-backfill.c",
+            "src/database/rrddim-backfill.h",
+            "src/database/rrdset-collection.c",
+            "src/database/rrdset-collection.h",
+            "src/database/rrdset-index-id.c",
+            "src/database/rrdset-index-id.h",
+            "src/database/rrdset-index-name.c",
+            "src/database/rrdhost.c",
+            "src/database/rrdhost.h",
+            "src/libnetdata/storage-point.h",
+            "src/libnetdata/storage_number/storage_number.c",
+            "src/libnetdata/storage_number/storage_number.h",
+            "src/libnetdata/aral/aral.c",
+            "packaging/cmake/Modules/NetdataSourceLists.cmake",
+            "packaging/cmake/Modules/NetdataOptions.cmake",
+            "packaging/cmake/Modules/NetdataRust.cmake",
+            "tests/promql-integration/storage.py",
+            "packaging/cmake/Modules/NetdataDaemon.cmake",
+            "src/database/rrdlabels.c",
+            "src/database/rrdlabels.h",
+            "src/web/server/web_client.c",
+            "src/web/server/web_client.h",
+            "src/web/api/http_header.c",
+            "src/web/api/web_api.c",
+            "src/web/api/web_api_v1.c",
+            "src/web/api/web_api.h",
+            "src/web/server/web_client_cache.c",
+            "src/web/server/web_client_cache.h",
+            "src/libnetdata/query_progress/progress.c",
+            "src/libnetdata/query_progress/progress.h",
+            "src/database/sqlite/sqlite_context.c",
+            "src/database/sqlite/sqlite_context.h",
+            "src/aclk/mqtt_websockets/mqtt_ng.c",
+            "src/aclk/mqtt_websockets/mqtt_ng.h",
+            "src/aclk/mqtt_websockets/mqtt_wss_client.c",
+            "src/aclk/mqtt_websockets/mqtt_wss_client.h",
+            "src/aclk/mqtt_websockets/common_public.h",
+            "src/aclk/mqtt_websockets/ws_client.c",
+            "src/aclk/aclk_query.c",
+            "src/aclk/aclk_tx_msgs.c",
+            "src/aclk/aclk_tx_msgs.h",
+        ]
+    ]
     return {str(path.relative_to(REPO)): sha256(path) for path in sources
             if path.is_file() and path.suffix in {".c", ".h", ".cc", ".cmake", ".py", ".rs", ".toml", ".lock"}}
 
@@ -154,8 +306,14 @@ def make_fixture(parent, codec):
     directories = [("cache", "cache"), ("lib", "lib"), ("log", "log"), ("config", "config"),
                    ("stock config", "stock"), ("stock data", "stock"), ("web", "web"), ("plugins", "plugins")]
     config = "[directories]\n" + "".join(f"    {key} = {safe_parent(root / name)}\n" for key, name in directories)
-    config += "[db]\n    mode = ram\n    storage tiers = 1\n    dbengine page cache size = 16MiB\n    dbengine extent cache size = 16MiB\n"
-    config += "[health]\n    enabled = no\n[registry]\n    enabled = no\n[cloud]\n    enabled = no\n[global]\n    libuv worker threads = 16\n"
+    config += (
+        "[db]\n    mode = ram\n    storage tiers = 1\n    dbengine page cache size = 16MiB\n"
+        "    dbengine extent cache size = 16MiB\n"
+    )
+    config += (
+        "[health]\n    enabled = no\n[registry]\n    enabled = no\n[cloud]\n    enabled = no\n[global]\n"
+        "    libuv worker threads = 16\n"
+    )
     (root / "config/netdata.conf").write_text(config)
     return root
 
@@ -193,11 +351,16 @@ def check_census(rows, codec):
                 if not formats or formats[-1] != row["format"]:
                     formats.append(row["format"])
         raw = 0 if codec == "array" else 2
-        if (position != last + 1 or formats != ([raw, raw + 3, raw, raw + 3], [1, 4, 1, 4], [4], [])[i - 1]
-                or (i == 1 and "outside-retention" not in kinds)
-                or (i == 2 and ("gap" in kinds or not any(r["kind"] == "page" and
-                        r["first"] < r["page_first"] for r in records)))
-                or (i == 4 and kinds != {"unknown-retention"})):
+        if (
+            position != last + 1
+            or formats != ([raw, raw + 3, raw, raw + 3], [1, 4, 1, 4], [4], [])[i - 1]
+            or (i == 1 and "outside-retention" not in kinds)
+            or (
+                i == 2
+                and ("gap" in kinds or not any(r["kind"] == "page" and r["first"] < r["page_first"] for r in records))
+            )
+            or (i == 4 and kinds != {"unknown-retention"})
+        ):
             raise RuntimeError(f"unexpected stored format or coverage for census request {i}: {kinds}, {formats}")
 
 
@@ -215,9 +378,15 @@ def main():
         raise RuntimeError("unsafe run directory")
     initial_sources, binary_hash = source_binding(), sha256(binary)
     revision = subprocess.check_output(["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True).strip()
-    receipt = {"sources": initial_sources, "binary_sha256": binary_hash, "source_commit": revision, "phases": [], "passed": False,
-               "scope": "real five-tier storage, contexts bridge, native handlers/dispatcher and bounded delivery components; "
-                        + "no external HTTP or live Cloud connection"}
+    receipt = {
+        "sources": initial_sources,
+        "binary_sha256": binary_hash,
+        "source_commit": revision,
+        "phases": [],
+        "passed": False,
+        "scope": "real five-tier storage, contexts bridge, native handlers/dispatcher and bounded delivery components; "
+        + "no external HTTP or live Cloud connection",
+    }
     receipt_path = run / "receipt.json"
     try:
         for codec in args.codecs:
@@ -233,13 +402,17 @@ def main():
                 start = time.monotonic()
                 census_input = None
                 if phase == "census":
-                    census_input = "".join(f"{uuid} {tier} {first} {last}\n" for uuid, tier, first, last in CENSUS_REQUESTS).encode()
+                    census_input = "".join(
+                        f"{uuid} {tier} {first} {last}\n" for uuid, tier, first, last in CENSUS_REQUESTS
+                    ).encode()
                     (root / "census.stdin").write_bytes(census_input)
                 with (root / f"{phase}.stdout").open("wb") as stdout, (root / f"{phase}.stderr").open("wb") as stderr:
                     process = subprocess.Popen(command, cwd=root, env=environment, stdout=stdout, stderr=stderr,
                                                stdin=subprocess.PIPE if census_input else None)
-                    (root / f"{phase}.process.json").write_text(json.dumps({"pid": process.pid, "command": command,
-                                                                          "binary_sha256": binary_hash}, indent=2) + "\n")
+                    (root / f"{phase}.process.json").write_text(
+                        json.dumps({"pid": process.pid, "command": command, "binary_sha256": binary_hash}, indent=2)
+                        + "\n"
+                    )
                     process.communicate(input=census_input)
                     result = process.returncode
                 rows = [json.loads(line) for line in (root / f"{phase}.stdout").read_text().splitlines()
@@ -288,7 +461,11 @@ def main():
                 windows = [row for row in rows if "retained_window" in row]
                 expected_windows = [{"retained_window": True, "exit_cases": 5, "errors": 0}] if phase == "read" else []
                 anchor_windows = [row for row in rows if "anchor_window" in row or "anchor_hot_window" in row]
-                expected_anchors = [{"anchor_window": True, "errors": 0}, {"anchor_hot_window": True, "errors": 0}] if phase == "read" else []
+                expected_anchors = (
+                    [{"anchor_window": True, "errors": 0}, {"anchor_hot_window": True, "errors": 0}]
+                    if phase == "read"
+                    else []
+                )
                 overlaps = [row for row in rows if "window_overlap" in row]
                 expected_overlap = [{"window_overlap": True, "errors": 0}] if phase == "read" else []
                 if windows != expected_windows or overlaps != expected_overlap or anchor_windows != expected_anchors:
@@ -334,38 +511,75 @@ def main():
                 expected_aclk = ACLK_SOURCE_CASES if phase == "read" else set()
                 expected_operations = OPERATION_CASES if phase == "read" else set()
                 expected_routes = API_ROUTE_CASES if phase == "read" else set()
-                if (result or len(rows) != 36 + len(grouped) + len(expected_windows) + len(expected_anchors) + len(expected_overlap) + len(expected_prefix) + len(expected_geometry) + len(expected_singletons) + len(expected_faults) + len(expected_collections) + len(expected_providers) + len(expected_checkpoints) + len(expected_checkpoint_callbacks) + len(expected_discoveries) + len(expected_outputs) + sum(expected_natives.values()) + len(expected_readers) + int(phase == "read") + len(expected_refs) + len(expected_descriptions) + len(expected_description_sorts) + len(expected_description_costs) + len(expected_description_keys) + len(expected_requests) + len(expected_api) + len(expected_mqtt) + len(expected_aclk) + len(expected_operations) + len(expected_routes)
-                        or {row["storage_geometry"] for row in geometry} != expected_geometry
-                        or any(row["errors"] for row in rows)
-                        or {(row["storage_singleton"], row["tier"]) for row in singletons} != expected_singletons
-                        or {row["storage_fault"] for row in faults} != expected_faults
-                        or {(row["collection_case"], row["tier"]) for row in collections} != expected_collections
-                        or {row["provider_case"] for row in providers} != expected_providers
-                        or {row["checkpoint_memory"] for row in checkpoint_memory} != expected_checkpoints
-                        or {row["checkpoint_callback"] for row in checkpoint_callbacks} != expected_checkpoint_callbacks
-                        or {row["discovery_case"] for row in discoveries} != expected_discoveries
-                        or {row["output_case"] for row in outputs} != expected_outputs
-                        or Counter(row["native_case"] for row in natives) != expected_natives
-                        or len(retained_workspace) != int(phase == "read")
-                        or any(row["retained_page_workspace"] is not True for row in retained_workspace)
-                        or {row["same_page_readers"] for row in shared_readers} != expected_readers
-                        or any(row["after_close"] for row in shared_readers)
-                        or any(not row["short_write"] or row["bytes"] != row["received"] for row in natives)
-                        or {row["metadata_ref_case"] for row in metadata_refs} != expected_refs
-                        or {row["metadata_description_case"] for row in descriptions} != expected_descriptions
-                        or {row["metadata_sort_case"] for row in description_sorts} != expected_description_sorts
-                        or {row["metadata_cost_case"] for row in description_costs} != expected_description_costs
-                        or {row["metadata_key_case"] for row in description_keys} != expected_description_keys
-                        or any(row["rows"] and not row["pointer_checks"] for row in descriptions)
-                        or {row["request_case"] for row in requests} != expected_requests
-                        or {row["api_handler_case"] for row in api_handlers} != expected_api
-                        or {row["mqtt_source_case"] for row in mqtt_sources} != expected_mqtt
-                        or {row["aclk_source_case"] for row in aclk_sources} != expected_aclk
-                        or {row["operation_case"] for row in operations} != expected_operations
-                        or {row["api_route_case"] for row in api_routes} != expected_routes
-                        or any(row["releases"] != 1 for row in mqtt_sources)
-                        or any((row["rows"] and not row["pointer_checks"]) or row["remaining_provider"] or row["remaining_views"] for row in metadata_refs)
-                        or any(row["remaining_handles"] for row in faults)):
+                if (
+                    result
+                    or len(rows)
+                    != 36
+                    + len(grouped)
+                    + len(expected_windows)
+                    + len(expected_anchors)
+                    + len(expected_overlap)
+                    + len(expected_prefix)
+                    + len(expected_geometry)
+                    + len(expected_singletons)
+                    + len(expected_faults)
+                    + len(expected_collections)
+                    + len(expected_providers)
+                    + len(expected_checkpoints)
+                    + len(expected_checkpoint_callbacks)
+                    + len(expected_discoveries)
+                    + len(expected_outputs)
+                    + sum(expected_natives.values())
+                    + len(expected_readers)
+                    + int(phase == "read")
+                    + len(expected_refs)
+                    + len(expected_descriptions)
+                    + len(expected_description_sorts)
+                    + len(expected_description_costs)
+                    + len(expected_description_keys)
+                    + len(expected_requests)
+                    + len(expected_api)
+                    + len(expected_mqtt)
+                    + len(expected_aclk)
+                    + len(expected_operations)
+                    + len(expected_routes)
+                    or {row["storage_geometry"] for row in geometry} != expected_geometry
+                    or any(row["errors"] for row in rows)
+                    or {(row["storage_singleton"], row["tier"]) for row in singletons} != expected_singletons
+                    or {row["storage_fault"] for row in faults} != expected_faults
+                    or {(row["collection_case"], row["tier"]) for row in collections} != expected_collections
+                    or {row["provider_case"] for row in providers} != expected_providers
+                    or {row["checkpoint_memory"] for row in checkpoint_memory} != expected_checkpoints
+                    or {row["checkpoint_callback"] for row in checkpoint_callbacks} != expected_checkpoint_callbacks
+                    or {row["discovery_case"] for row in discoveries} != expected_discoveries
+                    or {row["output_case"] for row in outputs} != expected_outputs
+                    or Counter(row["native_case"] for row in natives) != expected_natives
+                    or len(retained_workspace) != int(phase == "read")
+                    or any(row["retained_page_workspace"] is not True for row in retained_workspace)
+                    or {row["same_page_readers"] for row in shared_readers} != expected_readers
+                    or any(row["after_close"] for row in shared_readers)
+                    or any(not row["short_write"] or row["bytes"] != row["received"] for row in natives)
+                    or {row["metadata_ref_case"] for row in metadata_refs} != expected_refs
+                    or {row["metadata_description_case"] for row in descriptions} != expected_descriptions
+                    or {row["metadata_sort_case"] for row in description_sorts} != expected_description_sorts
+                    or {row["metadata_cost_case"] for row in description_costs} != expected_description_costs
+                    or {row["metadata_key_case"] for row in description_keys} != expected_description_keys
+                    or any(row["rows"] and not row["pointer_checks"] for row in descriptions)
+                    or {row["request_case"] for row in requests} != expected_requests
+                    or {row["api_handler_case"] for row in api_handlers} != expected_api
+                    or {row["mqtt_source_case"] for row in mqtt_sources} != expected_mqtt
+                    or {row["aclk_source_case"] for row in aclk_sources} != expected_aclk
+                    or {row["operation_case"] for row in operations} != expected_operations
+                    or {row["api_route_case"] for row in api_routes} != expected_routes
+                    or any(row["releases"] != 1 for row in mqtt_sources)
+                    or any(
+                        (row["rows"] and not row["pointer_checks"])
+                        or row["remaining_provider"]
+                        or row["remaining_views"]
+                        for row in metadata_refs
+                    )
+                    or any(row["remaining_handles"] for row in faults)
+                ):
                     raise RuntimeError(f"{codec}/{phase} failed; retained logs in {root}")
         if source_binding() != initial_sources or sha256(binary) != binary_hash:
             raise RuntimeError("source or binary changed during qualification")

@@ -11,8 +11,16 @@ class SelectionCases(unittest.TestCase):
         self.assertEqual(first, cases())
         self.assertEqual(len(first), len({row["request"]["id"] for row in first}))
         queries = {row["request"]["query"] for row in first}
-        self.assertTrue({"topk(0,m)", "bottomk(NaN,m)", "topk(time()+1,m @0)",
-            "topk(scalar(p),m @0)", 'label_join(topk(2,{a=~".+"}),"new","","a")'} <= queries)
+        self.assertTrue(
+            {
+                "topk(0,m)",
+                "bottomk(NaN,m)",
+                "topk(time()+1,m @0)",
+                "topk(scalar(p),m @0)",
+                'label_join(topk(2,{a=~".+"}),"new","","a")',
+            }
+            <= queries
+        )
         lengths = {len(row["dataset"]["series"]) for row in first
                    if row["request"]["id"].startswith("topk:threshold-")}
         self.assertTrue({12, 13, 49, 50, 51, 1023, 1024, 1025} <= lengths)

@@ -1,4 +1,5 @@
 """Check the Python comparator against the actual pinned Go almost.Equal implementation."""
+
 import json
 from pathlib import Path
 import random
@@ -16,8 +17,17 @@ class NumericReferenceTests(unittest.TestCase):
         oracle = scratch / "oracle"
         self.assertTrue(oracle.is_file(), "build the pinned oracle before running conformance tests")
         rng = random.Random(315)
-        special = [0, 1, (1 << 63), 0x0010000000000000, 0x7FF0000000000000,
-                   0xFFF0000000000000, 0x7FF0000000000002, 0x7FF8000000000001, 0x7FF8000000000002]
+        special = [
+            0,
+            1,
+            (1 << 63),
+            0x0010000000000000,
+            0x7FF0000000000000,
+            0xFFF0000000000000,
+            0x7FF0000000000002,
+            0x7FF8000000000001,
+            0x7FF8000000000002,
+        ]
         pairs = [(a, b) for a in special for b in special]
         for _ in range(2048):
             a = rng.getrandbits(64)
@@ -34,12 +44,22 @@ class NumericReferenceTests(unittest.TestCase):
         scratch = Path(__file__).resolve().parent / ".tmp"
         oracle = scratch / "oracle"
         self.assertTrue(oracle.is_file(), "build the pinned oracle before running conformance tests")
-        raw = lambda value: struct.pack(">d", value).hex()
+
+        def raw(value):
+            return struct.pack(">d", value).hex()
+
         rng = random.Random(5241)
         histograms = []
         for _ in range(128):
-            histogram = {"reset_hint": 3, "schema": 0, "count": raw(20), "sum": raw(20),
-                         "zero_count": raw(0), "zero_threshold": raw(0), "custom_values": None}
+            histogram = {
+                "reset_hint": 3,
+                "schema": 0,
+                "count": raw(20),
+                "sum": raw(20),
+                "zero_count": raw(0),
+                "zero_threshold": raw(0),
+                "custom_values": None,
+            }
             for side in ["positive", "negative"]:
                 spans, buckets = [], []
                 for index in range(rng.randrange(1, 5)):
@@ -52,9 +72,26 @@ class NumericReferenceTests(unittest.TestCase):
         path = folder / "histograms.json"
         path.write_text(json.dumps(histograms))
         compacted = json.loads(subprocess.check_output([oracle, "--compact-histograms", path]))
+
         def document(histogram):
-            return {"schema_version": 1, "results": [{"id": "histogram", "kind": "vector", "warnings": [], "infos": [],
-                "rows": [{"labels": [], "points": [{"time_ms": 0, "kind": "float_histogram", "float_histogram": histogram}]}]}]}
+            return {
+                "schema_version": 1,
+                "results": [
+                    {
+                        "id": "histogram",
+                        "kind": "vector",
+                        "warnings": [],
+                        "infos": [],
+                        "rows": [
+                            {
+                                "labels": [],
+                                "points": [{"time_ms": 0, "kind": "float_histogram", "float_histogram": histogram}],
+                            }
+                        ],
+                    }
+                ],
+            }
+
         for index, (original, compact) in enumerate(zip(histograms, compacted)):
             with self.subTest(index=index):
                 self.assertTrue(compare(document(original), document(compact), [{"id": "histogram"}])["semantic_pass"])

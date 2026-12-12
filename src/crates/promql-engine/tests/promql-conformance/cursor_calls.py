@@ -70,12 +70,23 @@ def helper_files(construction_errors=False):
     if construction_errors:
         phase = files["helper/cursor_phase.go"]
         before = b"\t\tast, err := parser.NewParser(po).ParseExpr(text)\n\t\tif err != nil {\n\t\t\treturn err\n\t\t}"
-        after = b"\t\tast, err := parser.NewParser(po).ParseExpr(text)\n\t\tif err != nil {\n\t\t\tout = append(out, constructionRecord(c.Request, state.Events, []map[string]any{}, err))\n\t\t\teng.Close()\n\t\t\tcontinue\n\t\t}"
+        after = (
+            b"\t\tast, err := parser.NewParser(po).ParseExpr(text)\n\t\tif err != nil {\n\t\t\tout = append(out, "
+            b"constructionRecord(c.Request, state.Events, []map[string]any{}, "
+            b"err))\n\t\t\teng.Close()\n\t\t\tcontinue\n\t\t}"
+        )
         if phase.count(before) != 1:
             raise ValueError("cursor construction-error patch site changed")
         phase = phase.replace(before, after)
-        before = b'\t\tif err != nil {\n\t\t\titem["construction_error"] = encodeError("construction", err)\n\t\t\titem["events"] = state.Events\n\t\t\tout = append(out, item)\n\t\t\teng.Close()\n\t\t\tcontinue\n\t\t}'
-        after = b"\t\tif err != nil {\n\t\t\tout = append(out, constructionRecord(c.Request, state.Events, rawAST, err))\n\t\t\teng.Close()\n\t\t\tcontinue\n\t\t}"
+        before = (
+            b'\t\tif err != nil {\n\t\t\titem["construction_error"] = encodeError("construction", '
+            b'err)\n\t\t\titem["events"] = state.Events\n\t\t\tout = append(out, '
+            b'item)\n\t\t\teng.Close()\n\t\t\tcontinue\n\t\t}'
+        )
+        after = (
+            b"\t\tif err != nil {\n\t\t\tout = append(out, constructionRecord(c.Request, state.Events, rawAST, "
+            b"err))\n\t\t\teng.Close()\n\t\t\tcontinue\n\t\t}"
+        )
         if phase.count(before) != 1:
             raise ValueError("cursor construction-error patch site changed")
         files["helper/cursor_phase.go"] = phase.replace(before, after)
