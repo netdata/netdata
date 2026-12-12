@@ -38,18 +38,25 @@ type worker struct {
 	receipt recordingReceipt
 	pending uint64
 
-	proof           Proof
-	epoch           uint64
-	checkedRevision uint64
-	lastAt          int64
-	safeAfter       int64
-	gapReason       string
-	gapAfter        int64
+	proof            Proof
+	epoch            uint64
+	checkedRevision  uint64
+	lastAt           int64
+	safeAfter        int64
+	gapReason        string
+	gapAfter         int64
+	rejectedDeadline int64
 }
 
 func (s *Store) work() {
 	w := worker{store: s}
 	defer close(s.done)
+	defer func() {
+		s.shutdownErr = errors.Join(s.shutdownErr, w.closeWriter())
+		if w.lease != nil {
+			_ = w.lease.Unlock(ownerLockName)
+		}
+	}()
 	ticker := time.NewTicker(workerTick)
 	defer ticker.Stop()
 
@@ -57,7 +64,11 @@ func (s *Store) work() {
 	for {
 		select {
 		case req := <-s.incoming:
+			finish := req.kind == recordFinish
 			req.reply <- w.applyRecord(req)
+			if finish {
+				return
+			}
 		case m := <-s.queue:
 			w.handle(m)
 		case <-s.changed:
@@ -72,11 +83,7 @@ func (s *Store) work() {
 			}
 		case <-s.stop:
 			w.reconcile()
-			w.refresh()
-			w.closeWriter()
-			if w.lease != nil {
-				_ = w.lease.Unlock(ownerLockName)
-			}
+			s.shutdownErr = w.refresh()
 			return
 		}
 		// An idle poll or query may acquire or lose storage without a recording frame.
@@ -130,7 +137,7 @@ func (w *worker) transition(next *Run) {
 	w.checkedRevision = 0
 	w.writeFault = false
 	w.gapReason = ReasonNoCheckpoint
-	w.gapAfter = 0
+	w.gapAfter, w.rejectedDeadline = 0, 0
 	w.lastAt, w.safeAfter = 0, 0
 	if next == nil {
 		return
@@ -170,6 +177,11 @@ func (w *worker) checkpoint(p checkpoint) {
 			gapStart = min(gapStart, p.gap.firstRejectedDeadline)
 		}
 		w.breakWindow(reason, gapStart, recoverAt)
+		// A dropped timeout can predate the repeat. Preserve that known
+		// loss without stretching the clock overlap back to the deadline.
+		if at := p.gap.firstRejectedDeadline; reason == ReasonClockOverlap && at > 0 && at < w.gapAfter {
+			w.rejectedDeadline = at
+		}
 	}
 	w.ensureWriter(true)
 	w.refresh()
@@ -205,6 +217,8 @@ func (w *worker) resetWindow(reason string, gapAfter, safeAfter int64) {
 	// Consecutive samples of the same repeat must not move its start forward.
 	if reason == ReasonClockOverlap && w.gapReason == reason && gapAfter < w.safeAfter {
 		gapAfter = min(gapAfter, w.gapAfter)
+	} else {
+		w.rejectedDeadline = 0
 	}
 	w.safeAfter = max(w.safeAfter, safeAfter)
 	w.gapReason, w.gapAfter = reason, gapAfter

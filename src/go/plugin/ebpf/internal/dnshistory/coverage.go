@@ -96,6 +96,10 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 		}
 		return r
 	}
+	if w.gapReason == ReasonClockOverlap && w.rejectedDeadline > 0 && q.after <= w.rejectedDeadline && w.rejectedDeadline < q.before {
+		r.State, r.Reason = StatePartial, ReasonKnownLoss
+		return r
+	}
 	if q.before <= w.gapAfter || q.after >= w.safeAfter {
 		return r
 	}

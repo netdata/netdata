@@ -44,11 +44,15 @@ func (s *Store) invalidate() {
 	s.counts.since = time.Time{}
 }
 
-func (s *Store) supervise() {
+func (s *Store) supervise(log *logger.Logger) {
 	defer close(s.done)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go s.diagnostics(logger.New())
+	reported := make(chan struct{})
+	go func() {
+		defer close(reported)
+		s.diagnostics(log, ctx.Done())
+	}()
 	stopped := make(chan error, 1)
 	go func() { stopped <- (&pump{s: s}).restart(ctx) }()
 	// Track wall time in the capture process even when no owner can run.
@@ -69,8 +73,9 @@ idle:
 	tick.Stop()
 	timer := time.NewTimer(drainBudget)
 	defer timer.Stop()
+	var drainErr error
 	select {
-	case s.shutdownErr = <-stopped:
+	case drainErr = <-stopped:
 	case <-timer.C:
 		s.shutdownErr = context.DeadlineExceeded
 	case s.shutdownErr = <-s.abort:
@@ -86,6 +91,18 @@ idle:
 	c.rejected += c.pending()
 	s.gate.Unlock()
 	cancel()
+
+	// The fence can account for the first loss. Give diagnostics the rest
+	// of the same shutdown budget, even if the writer returned an error.
+	if s.shutdownErr == nil {
+		select {
+		case <-reported:
+		case <-timer.C:
+			s.shutdownErr = context.DeadlineExceeded
+		case s.shutdownErr = <-s.abort:
+		}
+		s.shutdownErr = errors.Join(drainErr, s.shutdownErr)
+	}
 }
 
 func (p *pump) restart(ctx context.Context) error {
@@ -121,7 +138,8 @@ func (p *pump) restart(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-s.stop:
-			return err
+			// The prior attempt has ended. Check for pending work at the loop head.
+			continue
 		case <-time.After(delay):
 		}
 		delay = min(30*time.Second, delay*2)
@@ -195,7 +213,7 @@ func (p *pump) session(parent context.Context, id uint64) error {
 
 // Sample aggregates off the producer and transport paths. Never put records,
 // request contents, paths or helper stderr into the plugin's diagnostics.
-func (s *Store) diagnostics(log *logger.Logger) {
+func (s *Store) diagnostics(log *logger.Logger, stop <-chan struct{}) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	var last historyCounts
@@ -207,7 +225,7 @@ func (s *Store) diagnostics(log *logger.Logger) {
 	for {
 		stopping := false
 		select {
-		case <-s.done:
+		case <-stop:
 			stopping = true
 		case <-ticker.C:
 		}

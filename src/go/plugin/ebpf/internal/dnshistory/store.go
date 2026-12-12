@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
@@ -134,11 +135,15 @@ func (s *Store) Run(ctx context.Context) {
 	}
 	s.gate.Unlock()
 	if s.isolated {
-		go s.supervise()
+		go s.supervise(logger.New())
 	} else {
 		go s.work()
 	}
 	<-ctx.Done()
+	s.stopAdmission()
+}
+
+func (s *Store) stopAdmission() {
 	s.gate.Lock()
 	defer s.gate.Unlock()
 	s.closed = true

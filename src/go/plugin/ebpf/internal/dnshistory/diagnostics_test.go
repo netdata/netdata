@@ -3,6 +3,7 @@
 package dnshistory
 
 import (
+	"context"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -16,6 +17,42 @@ type diagnosticLines chan string
 
 func (d diagnosticLines) Write(p []byte) (int, error) { d <- string(p); return len(p), nil }
 
+func TestHistoryFinalLossReport(t *testing.T) {
+	for name, block := range map[string]bool{"delivered": false, "blocked sink": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := NewIsolated()
+				s.queue = make(chan message, 1)
+				LaunchTestOwner(t, s, serveIdle)
+				r := s.Begin(defaultPolicy())
+				r.Record(transaction(time.Now().UnixMicro(), "accepted.example"))
+				r.Record(transaction(time.Now().UnixMicro(), "rejected.example"))
+				out := make(diagnosticLines)
+				go s.supervise(logger.NewWithWriter(out))
+				synctest.Wait()
+				s.stopAdmission()
+				synctest.Wait()
+				var err error
+				if block {
+					err = s.Finalize(t.Context())
+				} else {
+					select {
+					case <-s.done:
+						t.Error("finalized before the loss report was written")
+					default:
+					}
+				}
+				require.Contains(t, <-out, "queue_rejected=1")
+				if block {
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				} else {
+					require.NoError(t, s.Finalize(t.Context()))
+				}
+			})
+		})
+	}
+}
+
 func TestHistoryWarnsWhenFirstEnableStopsBeforeExposure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		out := make(diagnosticLines, 4)
@@ -25,7 +62,7 @@ func TestHistoryWarnsWhenFirstEnableStopsBeforeExposure(t *testing.T) {
 		s.ready, s.session = true, 1
 		run := s.Begin(defaultPolicy())
 		run.Record(transaction(time.Now().UnixMicro(), "waiting.example"))
-		go s.diagnostics(logger.NewWithWriter(out))
+		go s.diagnostics(logger.NewWithWriter(out), s.done)
 		defer close(s.done)
 		time.Sleep(31 * time.Second)
 		synctest.Wait()
@@ -43,7 +80,7 @@ func TestHistoryWarningsWaitForNormalCheckpointAndThrottle(t *testing.T) {
 		s.ready = true
 		s.session = 1
 		s.counts = historyCounts{offered: 1, exposed: 1, since: time.Now()}
-		go s.diagnostics(logger.NewWithWriter(out))
+		go s.diagnostics(logger.NewWithWriter(out), s.done)
 		defer close(s.done)
 		time.Sleep(20 * time.Second)
 		synctest.Wait()

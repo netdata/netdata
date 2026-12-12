@@ -245,10 +245,12 @@ func (s *Store) sampleQueryClock(admittedAt int64) int64 {
 	now := s.now().UnixMicro()
 	if run := s.current.Load(); run == nil {
 		s.sampleOff(now)
-	} else if now < max(run.wallHigh, admittedAt) {
-		run.wallHigh = max(run.wallHigh, admittedAt)
-		run.noteClockOverlap(now)
-		s.proof = Proof{}
+	} else {
+		run.queryHigh = max(run.queryHigh, now, admittedAt)
+		if now < run.highWater() {
+			run.noteClockOverlap(now)
+			s.proof = Proof{}
+		}
 	}
 	return now
 }

@@ -25,6 +25,7 @@ type Run struct {
 	last      checkpoint
 	lastReply int64
 	wallHigh  int64
+	queryHigh int64
 	gap       captureGap
 }
 
@@ -159,6 +160,12 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 			r.noteClockOverlap(p.at)
 		} else if p.verifiedThrough < r.last.verifiedThrough {
 			r.noteClockOverlap(p.verifiedThrough)
+		} else if p.at < r.queryHigh {
+			// Snapshot samples the clock before taking this gate. A query
+			// can overtake its callback, so confirm the repeat under the gate.
+			if now := s.now().UnixMicro(); now < r.queryHigh {
+				r.noteClockOverlap(now)
+			}
 		}
 		if r.last.stats != p.stats {
 			through := p.at
@@ -208,12 +215,16 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 	s.queue <- m
 }
 
+func (r *Run) highWater() int64 {
+	return max(r.wallHigh, r.queryHigh)
+}
+
 func (r *Run) noteClockOverlap(at int64) {
 	r.revision++
 	if r.gap.clockThrough == 0 || at < r.gap.clockFrom {
 		r.gap.clockFrom = at
 	}
-	r.gap.clockThrough = max(r.gap.clockThrough, r.wallHigh)
+	r.gap.clockThrough = max(r.gap.clockThrough, r.highWater())
 }
 
 func (r *Run) noteGap(reason string, recoverAt int64) {
@@ -222,7 +233,7 @@ func (r *Run) noteGap(reason string, recoverAt int64) {
 }
 
 func (s *Store) retire(r *Run, end int64) {
-	s.wallHigh = max(s.wallHigh, r.wallHigh, end)
+	s.wallHigh = max(s.wallHigh, r.highWater(), end)
 	s.offSince = end
 	if end < s.wallHigh {
 		s.offSince = afterUsec(s.wallHigh)

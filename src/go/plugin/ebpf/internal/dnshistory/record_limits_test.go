@@ -232,6 +232,68 @@ func TestRecordCreditSplitsBatchBeforeNextExposure(t *testing.T) {
 	require.False(t, c.since.Before(start))
 }
 
+func TestHistoryStopDuringRetry(t *testing.T) {
+	for name, tc := range map[string]struct {
+		launchFailure bool
+		record        bool
+	}{
+		"missing log root":                  {},
+		"missing helper":                    {launchFailure: true},
+		"missing helper with pending event": {launchFailure: true, record: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := NewIsolated()
+				LaunchTestOwner(t, s, serveIdle)
+				if tc.launchFailure {
+					s.launch = func(context.Context) (*companion, error) { return nil, os.ErrNotExist }
+				} else {
+					s.dir = filepath.Join(s.boot.State, "missing", Namespace, Owner)
+					s.boot.Dir = s.dir
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				go s.Run(ctx)
+				synctest.Wait()
+				if tc.record {
+					s.Begin(defaultPolicy()).Record(transaction(time.Now().UnixMicro(), "queued.example"))
+				}
+				cancel()
+				err := s.Finalize(t.Context())
+				if tc.record {
+					require.Error(t, err)
+					c, _, _ := historySnapshot(s)
+					require.Equal(t, uint64(1), c.rejected)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		})
+	}
+}
+
+func TestHistoryStopDrainsQueuedEvent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewIsolated()
+		LaunchTestOwner(t, s, serveIdle)
+		launch := s.launch
+		resume := make(chan struct{})
+		s.launch = func(ctx context.Context) (*companion, error) {
+			<-resume
+			return launch(ctx)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		go s.Run(ctx)
+		synctest.Wait()
+		s.Begin(defaultPolicy()).Record(transaction(time.Now().UnixMicro(), "queued.example"))
+		cancel()
+		synctest.Wait()
+		close(resume)
+		require.NoError(t, s.Finalize(t.Context()))
+		c, _, _ := historySnapshot(s)
+		require.Equal(t, historyCounts{offered: 1, synced: 1}, c)
+	})
+}
+
 func TestOffProbeRecoversBeforeFirstEnable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := NewIsolated()

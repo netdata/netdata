@@ -124,7 +124,15 @@ func (l *recordingLink) prepare(ctx context.Context, r *Run, st recordingState) 
 			return err
 		}
 		if l.ack.Ready == 0 {
+			// A state-only retry must yield to the final queue snapshot.
+			// Dispatch still needs a ready writer for its pending batch.
+			var stop <-chan struct{}
+			if len(l.pending) == 0 {
+				stop = l.s.stop
+			}
 			select {
+			case <-stop:
+				return nil
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-time.After(retryInterval):
@@ -139,7 +147,7 @@ func (l *recordingLink) prepare(ctx context.Context, r *Run, st recordingState) 
 			l.cut = s.admitted
 			high := s.wallHigh
 			if active := s.current.Load(); active != nil {
-				high = max(high, active.wallHigh)
+				high = max(high, active.highWater())
 			}
 			l.floor = max(afterQueryDeadline(s.now().UnixMicro()), afterUsec(high), s.captureRecoverAt)
 			s.gate.Unlock()
@@ -267,7 +275,7 @@ func (l *recordingLink) run(ctx context.Context) error {
 				state = recordingState{Off: s.offSince, High: s.wallHigh, Policy: s.policy}
 			} else {
 				state = stateFor(desired)
-				state.High = desired.wallHigh
+				state.High = desired.highWater()
 			}
 			s.gate.Unlock()
 		}
@@ -282,11 +290,12 @@ func (l *recordingLink) run(ctx context.Context) error {
 			l.pending = buf[:0]
 		}
 		if reconcile {
+			if stop {
+				// Finish flushes the current writer. No need to open a new one.
+				return l.exchange(recordFinish, nil)
+			}
 			if err := l.prepare(ctx, desired, state); err != nil {
 				return err
-			}
-			if stop {
-				return l.exchange(recordFinish, nil)
 			}
 			reconcile = false
 		}

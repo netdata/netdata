@@ -83,7 +83,9 @@ func (w *worker) applyRecord(r *ownerRequest) ownerReply {
 		s.gate.Unlock()
 		w.checkpoint(p)
 	case recordFinish:
-		w.refresh()
+		if err := w.refresh(); err != nil {
+			return ownerReply{err: err}
+		}
 	default:
 		return ownerReply{err: errProtocol}
 	}
@@ -235,5 +237,5 @@ func serveOwner(record, query net.Conn, serve QueryServer, checkIdentity func(bo
 	close(s.stop)
 	<-s.done
 	<-queriesDone
-	return err
+	return errors.Join(err, s.shutdownErr)
 }

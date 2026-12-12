@@ -310,6 +310,35 @@ func TestQuerySeesClockRegressionBeforeCapture(t *testing.T) {
 			return resp.Response.RawResponse["dns_coverage"].(Coverage)
 		}
 		require.Equal(t, StateVerified, query().State)
+
+		// A snapshot samples time before it delivers a checkpoint. A query
+		// in between must not turn an ordinary delivery delay into a repeat.
+		sampled := clock.step(250 * time.Millisecond)
+		clock.step(500 * time.Millisecond)
+		require.Equal(t, StateVerified, query().State)
+		run.checkpointAt(sampled, dns.Stats{})
+		synctest.Wait()
+		before = sampled
+		require.Equal(t, StateVerified, query().State)
+
+		// Two queries can observe both ends of a rollback with no intervening
+		// capture sample. A quiet checkpoint in the repeated range proves nothing.
+		revisit := clock.step(-400 * time.Millisecond)
+		require.Equal(t, StateUnknown, query().State)
+		run.checkpointAt(clock.step(200*time.Millisecond), dns.Stats{})
+		synctest.Wait()
+		after, before = revisit, revisit+1
+		require.NotEqual(t, StateVerified, query().State)
+		// The last query also saw the rollback. Flush that observation
+		// before extending the next clean interval.
+		time.Sleep(2 * time.Second)
+		after = clock.step(time.Second)
+		run.checkpointAt(after, dns.Stats{})
+		before = clock.step(time.Second)
+		run.checkpointAt(before, dns.Stats{})
+		synctest.Wait()
+		require.Equal(t, StateVerified, query().State)
+
 		clock.step(-time.Second)
 		require.Equal(t, StateUnknown, query().State)
 		require.Empty(t, s.Proof())

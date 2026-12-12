@@ -124,14 +124,17 @@ func (w *worker) writerFailed() {
 	w.closeWriter()
 }
 
-func (w *worker) closeWriter() {
-	if w.writer != nil {
-		if err := w.writer.Close(); err != nil {
-			w.failedStorage()
-		}
-		w.writer = nil
-		w.retentionBaseline = false
+func (w *worker) closeWriter() error {
+	if w.writer == nil {
+		return nil
 	}
+	err := w.writer.Close()
+	if err != nil {
+		w.failedStorage()
+	}
+	w.writer = nil
+	w.retentionBaseline = false
+	return err
 }
 
 func prepareStreamDir(dir string, create bool, syncDir func(string) error) (bool, error) {

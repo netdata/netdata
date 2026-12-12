@@ -2,14 +2,14 @@
 
 package dnshistory
 
-func (w *worker) refresh() {
+func (w *worker) refresh() error {
 	if w.writer == nil {
-		return
+		return nil
 	}
 	inventory, err := w.writer.RetentionInventory()
 	if err != nil {
 		w.writerFailed()
-		return
+		return err
 	}
 	w.store.queryFiles.Store(w.store.QueryView().WithFiles(inventory.Files))
 	retained := inventory.Summary()
@@ -37,6 +37,7 @@ func (w *worker) refresh() {
 	}
 	w.retentionBaseline = true
 	w.pending, w.retained = 0, &retained
+	return nil
 }
 
 func (w *worker) uncertainEviction() {

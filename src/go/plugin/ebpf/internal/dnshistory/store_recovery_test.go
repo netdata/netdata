@@ -216,6 +216,69 @@ func (f *failInventoryAfterWrite) RetentionInventory() (eventjournal.RetentionIn
 	return f.streamWriter.RetentionInventory()
 }
 
+type failHistoryClose struct{ streamWriter }
+
+func (f failHistoryClose) Close() error {
+	return errors.Join(f.streamWriter.Close(), errors.New("test close failed"))
+}
+
+func TestHistoryOwnerFinalBarrier(t *testing.T) {
+	for name, tc := range map[string]struct {
+		inventoryFails bool
+		closeFails     bool
+	}{
+		"success":          {},
+		"failed inventory": {inventoryFails: true},
+		"failed close":     {closeFails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClock()
+			s := storeWithJournal(testDir(t), c, 0)
+			open := s.open
+			s.open = func(ctx context.Context, policy eventjournal.Policy) (streamWriter, error) {
+				writer, err := open(ctx, policy)
+				if err != nil {
+					return nil, err
+				}
+				if tc.inventoryFails {
+					return &failInventoryAfterWrite{streamWriter: writer}, nil
+				}
+				if tc.closeFails {
+					return failHistoryClose{writer}, nil
+				}
+				return writer, nil
+			}
+			s.incoming = make(chan *ownerRequest)
+			go s.work()
+			send := func(req ownerRequest) ownerReply {
+				req.reply = make(chan ownerReply, 1)
+				s.incoming <- &req
+				return <-req.reply
+			}
+			at := c.afterWarmup()
+			state := recordingState{Generation: 1, Start: at, Safe: at, Policy: defaultPolicy()}
+			prepared := send(ownerRequest{kind: recordPrepare, state: state})
+			require.NoError(t, prepared.err)
+			require.EqualValues(t, 1, prepared.receipt.Ready)
+			batch := send(ownerRequest{kind: recordEvents, events: []dns.Event{transaction(at, "pending.example")}})
+			require.NoError(t, batch.err)
+			require.Zero(t, batch.receipt.settled())
+			finish := send(ownerRequest{kind: recordFinish})
+			close(s.stop)
+			err := errors.Join(finish.err, s.Finalize(t.Context()))
+			switch {
+			case tc.inventoryFails:
+				require.ErrorContains(t, err, "test durability unconfirmed")
+			case tc.closeFails:
+				require.ErrorContains(t, err, "test close failed")
+			default:
+				require.NoError(t, err)
+				require.Equal(t, uint64(1), finish.receipt.Synced)
+			}
+		})
+	}
+}
+
 func TestStoreAmbiguousWriteIsNotRetried(t *testing.T) {
 	dir := testDir(t)
 	c := newClock()
