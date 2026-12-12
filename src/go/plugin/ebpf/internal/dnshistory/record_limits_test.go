@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
 )
@@ -47,6 +48,44 @@ func TestStateLockPrecedesJournal(t *testing.T) {
 	deadline, stop := context.WithTimeout(t.Context(), 2*time.Second)
 	defer stop()
 	require.NoError(t, s.Finalize(deadline))
+}
+
+func TestIdleOwnerContentionBlocksScanUntilInventoryRecovers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewIsolated()
+		var scans int
+		LaunchTestOwner(t, s, func(ctx context.Context, conn net.Conn, id uint64, owner *Store) error {
+			return owner.ServeQueries(ctx, conn, id, func(context.Context, funcapi.RawMethodRequest) QueryResult {
+				scans++
+				return QueryResult{Response: funcapi.RawResponse(map[string]any{"status": 200})}
+			})
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer func() { cancel(); _ = s.Finalize(t.Context()) }()
+		go s.Run(ctx)
+		synctest.Wait()
+		_, id, ready := historySnapshot(s)
+		require.True(t, ready)
+		require.NoDirExists(t, s.dir)
+		require.NoError(t, os.MkdirAll(s.dir, 0750))
+		lease := filelock.New(s.dir)
+		locked, err := lease.Lock(ownerLockName)
+		require.NoError(t, err)
+		require.True(t, locked)
+		defer lease.UnlockAll()
+		time.Sleep(workerTick + time.Second)
+		synctest.Wait()
+		req := funcapi.RawMethodRequest{Method: QueryMethod, Permissions: "0x0013", Info: true}
+		require.Equal(t, 503, s.Query(ctx, req).Response.RawResponse["status"])
+		require.Zero(t, scans)
+		lease.UnlockAll()
+		time.Sleep(workerTick + time.Second)
+		synctest.Wait()
+		require.Equal(t, 200, s.Query(ctx, req).Response.RawResponse["status"])
+		require.Equal(t, 1, scans)
+		_, current, _ := historySnapshot(s)
+		require.Equal(t, id, current)
+	})
 }
 
 func TestRecordCreditSplitsBatchBeforeNextExposure(t *testing.T) {

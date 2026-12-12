@@ -26,7 +26,11 @@ type historyCounts struct {
 }
 
 func (c historyCounts) pending() uint64 {
-	return c.offered - c.full - c.exposed - c.synced - c.rejected - c.uncertain
+	return c.offered - c.full - c.attempted()
+}
+
+func (c historyCounts) attempted() uint64 {
+	return c.exposed + c.synced + c.rejected + c.uncertain
 }
 
 func (s *Store) invalidate() {
@@ -195,6 +199,8 @@ func (s *Store) diagnostics(log *logger.Logger) {
 	var degraded bool
 	var lastSession uint64
 	var lastReport time.Time
+	var pendingSince time.Time
+	var lastAttempted uint64
 	for {
 		stopping := false
 		select {
@@ -206,9 +212,22 @@ func (s *Store) diagnostics(log *logger.Logger) {
 		c, ready, session, stage := s.counts, s.ready, s.session, s.stage
 		depth := len(s.queue)
 		s.gate.Unlock()
+		// The first open can stall before a single batch is exposed. Track
+		// a lower bound on that wait here, without timing every admission.
+		attempted := c.attempted()
+		if c.pending() == 0 {
+			pendingSince = time.Time{}
+		} else if pendingSince.IsZero() || attempted != lastAttempted {
+			pendingSince = time.Now()
+		}
+		lastAttempted = attempted
+		since := c.since
+		if since.IsZero() {
+			since = pendingSince
+		}
 		age := time.Duration(0)
-		if !c.since.IsZero() {
-			age = time.Since(c.since).Round(time.Second)
+		if !since.IsZero() {
+			age = time.Since(since).Round(time.Second)
 		}
 		lost := c.full != last.full || c.rejected != last.rejected || c.uncertain != last.uncertain || c.missed != last.missed
 		restarted := session > 1 && session != lastSession

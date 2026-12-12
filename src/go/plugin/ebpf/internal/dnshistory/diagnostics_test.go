@@ -16,6 +16,26 @@ type diagnosticLines chan string
 
 func (d diagnosticLines) Write(p []byte) (int, error) { d <- string(p); return len(p), nil }
 
+func TestHistoryWarnsWhenFirstEnableStopsBeforeExposure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		out := make(diagnosticLines, 4)
+		s := NewIsolated()
+		// The last receipt was for an absent stream. The pump is waiting
+		// for the first open and has not exposed anything to the journal.
+		s.ready, s.session = true, 1
+		run := s.Begin(defaultPolicy())
+		run.Record(transaction(time.Now().UnixMicro(), "waiting.example"))
+		go s.diagnostics(logger.NewWithWriter(out))
+		defer close(s.done)
+		time.Sleep(31 * time.Second)
+		synctest.Wait()
+		require.Len(t, out, 1)
+		warning := <-out
+		require.Contains(t, warning, "pending=1 exposed=0")
+		require.Contains(t, warning, "unconfirmed_age=25s")
+	})
+}
+
 func TestHistoryWarningsWaitForNormalCheckpointAndThrottle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		out := make(diagnosticLines, 32)
