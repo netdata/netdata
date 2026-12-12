@@ -469,7 +469,14 @@ impl FoldRun<'_> {
                 RangeFunction::Numeric(NumericRangeFunction::Quantile | NumericRangeFunction::Mad)
                     | RangeFunction::Rate(RateFunction::Extrapolated(RateKind::Rate | RateKind::Increase))
             );
-            if consume_input
+            if consume_input && !self.plan.statistics_only && window.extended_rate.is_some() {
+                let mut seen_float = false;
+                reader.visit_consuming_members(row, |sample| {
+                    seen_float |= matches!(sample.value, SampleValueRef::Float(_));
+                    receive(sample);
+                    seen_float
+                })?;
+            } else if consume_input
                 && !needs_input_replay
                 && !self.plan.statistics_only
                 && window.extended_rate.is_none()

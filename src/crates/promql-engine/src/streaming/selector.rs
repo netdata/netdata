@@ -36,11 +36,21 @@ pub(crate) fn smooth_once(
     };
     let mut reader = reader.with_statistics(statistics_only);
     let mut smooth = crate::range_extended::ForwardSmooth::new(input, account);
-    reader.visit_members(super::Read::Forward, row, |_, sample| {
-        row.samples_read(statistics::weight(sample.value));
-        smooth.receive(sample);
-        Ok(())
-    })?;
+    if statistics_only {
+        reader.visit_members(super::Read::Forward, row, |_, sample| {
+            row.samples_read(statistics::weight(sample.value));
+            smooth.receive(sample);
+            Ok(())
+        })?;
+    } else {
+        let mut seen_float = false;
+        reader.visit_consuming_members(row, |sample| {
+            row.samples_read(statistics::weight(sample.value));
+            seen_float |= matches!(sample.value, crate::value::SampleValueRef::Float(_));
+            smooth.receive(sample);
+            seen_float
+        })?;
+    }
     let result = smooth.finish_with(row, |consume| {
         reader.visit_members(super::Read::Replay, row, |index, sample| {
             Ok(consume(index, sample)?)

@@ -142,6 +142,7 @@ pub(crate) struct MatrixStream<S: SeriesSource> {
     end_ms: i64,
     statistics_only: bool,
     primed: bool,
+    primed_float: Option<(f64, i64)>,
     initial_read: Option<u64>,
 }
 
@@ -153,6 +154,7 @@ impl<S: SeriesSource> MatrixStream<S> {
             end_ms,
             statistics_only: false,
             primed: false,
+            primed_float: None,
             initial_read: None,
         }
     }
@@ -248,6 +250,31 @@ impl<S: SeriesSource> MatrixStream<S> {
     pub(crate) fn visit_consuming(
         &mut self,
         row: &Row,
+        consume: impl FnMut(SampleRef<'_>) -> Result<bool, ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        self.visit_eager(row, false, consume)
+    }
+
+    pub(crate) fn visit_consuming_members(
+        &mut self,
+        row: &Row,
+        mut consume: impl FnMut(SampleRef<'_>) -> bool,
+    ) -> Result<(), ExecutionError> {
+        let end = self.end_ms;
+        let mut release = true;
+        self.visit_eager(row, true, |sample| {
+            if !sample.value.is_stale() {
+                let value = crate::matrix_reader::window_value(sample.value, sample.time_ms, end);
+                release = consume(SampleRef { value, ..sample });
+            }
+            Ok(release)
+        })
+    }
+
+    fn visit_eager(
+        &mut self,
+        row: &Row,
+        preserve_end_probe: bool,
         mut consume: impl FnMut(SampleRef<'_>) -> Result<bool, ExecutionError>,
     ) -> Result<(), ExecutionError> {
         debug_assert!(!self.statistics_only);
@@ -262,18 +289,34 @@ impl<S: SeriesSource> MatrixStream<S> {
             }
         };
         let outcome = (|| {
+            let mut release_after_probe = None;
             if self.primed {
                 // The initial reset has already delivered its point to the provider.
                 // Recover just that point before resuming the forward cursor.
                 self.primed = false;
                 let first = bounds.start_ms;
+                let before_prime = self.stream.scanned_to();
                 self.stream.set_scanned_to(Some(first));
-                let mut consumed = None;
-                self.stream.window_row(first, first, &mut vector_row, &mut |point| {
-                    consumed = Some(member(point.sample)?);
-                    Ok(ControlFlow::Break(()))
-                })?;
-                if consumed.ok_or(StorageError::Invalid("provider replay omitted primed point"))? {
+                let release = if preserve_end_probe
+                    && let Some((value, start_time_ms)) = self.primed_float.take()
+                {
+                    member(SampleRef {
+                        time_ms: first,
+                        start_time_ms,
+                        value: SampleValueRef::Float(value),
+                    })?
+                } else {
+                    let mut consumed = None;
+                    self.stream.window_row(first, first, &mut vector_row, &mut |point| {
+                        consumed = Some(member(point.sample)?);
+                        Ok(ControlFlow::Break(()))
+                    })?;
+                    consumed.ok_or(StorageError::Invalid("provider replay omitted primed point"))?
+                };
+                if preserve_end_probe && first == through {
+                    self.stream.set_scanned_to(before_prime);
+                    release_after_probe = release.then_some(first);
+                } else if release {
                     self.stream.release_inclusive_row(first, &mut vector_row)?;
                 }
             }
@@ -285,6 +328,9 @@ impl<S: SeriesSource> MatrixStream<S> {
                 if member(point.sample)? {
                     self.stream.release_inclusive_row(time, &mut vector_row)?;
                 }
+            }
+            if let Some(first) = release_after_probe {
+                self.stream.release_inclusive_row(first, &mut vector_row)?;
             }
             Ok(())
         })();
@@ -507,6 +553,7 @@ fn prime_matrix_observed<'a, C: VectorCursor>(
     let mut released_through = None;
     let mut initial_read = None;
     let mut primed = false;
+    let mut primed_float = None;
     if seek_ms != i64::MIN || lower_ms == end_ms || bounds.start_ms > bounds.end_ms {
         let first = match next_raw(&mut cursor, physical.end_ms, &mut row) {
             Ok(CursorNext::Point(point)) => {
@@ -519,6 +566,9 @@ fn prime_matrix_observed<'a, C: VectorCursor>(
                     &mut row,
                 )?;
                 let time_ms = point.sample.time_ms;
+                if let SampleValueRef::Float(value) = point.sample.value {
+                    primed_float = Some((value, point.sample.start_time_ms));
+                }
                 if time_ms >= seek_ms && lower_ms != end_ms {
                     initial(point.sample, &row)?;
                 }
@@ -569,6 +619,9 @@ fn prime_matrix_observed<'a, C: VectorCursor>(
     );
     result.initial_read = initial_read;
     result.primed = primed;
+    if primed {
+        result.primed_float = primed_float;
+    }
     Ok(Some(result))
 }
 
