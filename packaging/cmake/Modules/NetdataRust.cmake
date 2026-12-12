@@ -65,12 +65,22 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
     unset(_nd_rustc_version)
 
     include(FetchContent)
+    set(_nd_corrosion_patch "")
+    if(CMAKE_SYSTEM_NAME STREQUAL "MSYS")
+        # Native Cargo returns drive-letter paths. MSYS CMake treats the colon as a list separator.
+        find_program(PATCH patch REQUIRED)
+        set(_nd_corrosion_patch PATCH_COMMAND
+            ${CMAKE_SOURCE_DIR}/packaging/cmake/patches/apply-patches.sh
+            <SOURCE_DIR> ${CMAKE_SOURCE_DIR}/packaging/cmake/patches/corrosion-msys)
+    endif()
     FetchContent_Declare(
         Corrosion
         GIT_REPOSITORY https://github.com/netdata/corrosion.git
         GIT_TAG f3b91559efca32c6b54837866ef35ba98ff5b2ca # stable/v0.5
+        ${_nd_corrosion_patch}
     )
     FetchContent_MakeAvailable(Corrosion)
+    unset(_nd_corrosion_patch)
 
     # Corrosion places cargo build artifacts under ${CMAKE_BINARY_DIR}/cargo/
     # (see Corrosion.cmake cargo_target_dir). Register it for cleanup so that
@@ -122,7 +132,12 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
     set(_nd_rust_link_flags "")
     if(CMAKE_EXE_LINKER_FLAGS MATCHES "--fix-cortex-a53-843419")
         list(APPEND _nd_rust_link_flags "-Clink-arg=-Wl,--fix-cortex-a53-835769" "-Clink-arg=-Wl,--fix-cortex-a53-843419")
-        list(APPEND _nd_rust_link_flags "-Cllvm-args=-align-all-functions=3")
+        set(_nd_a53_alignment "-Cllvm-args=-align-all-functions=3")
+        list(APPEND _nd_rust_link_flags "${_nd_a53_alignment}")
+        if(ENABLE_PROMQL)
+            # The daemon links the archive with the workaround already, but its Rust sections need alignment too.
+            corrosion_add_target_rustflags(netdata_promql_engine "${_nd_a53_alignment}")
+        endif()
     endif()
 
     # Cargo release-profile overrides, applied to every Rust plugin below. The
@@ -183,4 +198,5 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
 
     unset(_nd_rust_release_env)
     unset(_nd_rust_link_flags)
+    unset(_nd_a53_alignment)
 endif()
