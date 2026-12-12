@@ -265,7 +265,23 @@ netdata_add_protobuf(netdata)
 
 if(ENABLE_PROMQL)
     target_include_directories(netdata PRIVATE "${CMAKE_SOURCE_DIR}/src/crates/promql-engine/include")
-    target_link_libraries(netdata PRIVATE netdata_promql_engine)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_INTERPROCEDURAL_OPTIMIZATION
+       AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
+        # LLVMgold before 15 tries to parse newer Rust bitcode even in native ELF objects.
+        # Strip only the link copy so Cargo's archive and C/C++ LTO remain intact.
+        set(_nd_promql_native "${CMAKE_CURRENT_BINARY_DIR}/libnetdata_promql_native.a")
+        add_custom_command(OUTPUT "${_nd_promql_native}"
+                COMMAND "${CMAKE_OBJCOPY}" -R .llvmbc "$<TARGET_FILE:netdata_promql_engine-static>" "${_nd_promql_native}"
+                DEPENDS netdata_promql_engine-static
+                VERBATIM)
+        add_custom_target(promql-native-archive DEPENDS "${_nd_promql_native}")
+        add_dependencies(netdata promql-native-archive)
+        target_link_libraries(netdata PRIVATE "${_nd_promql_native}"
+                "$<TARGET_PROPERTY:netdata_promql_engine-static,INTERFACE_LINK_LIBRARIES>")
+        target_link_options(netdata PRIVATE "$<TARGET_PROPERTY:netdata_promql_engine-static,INTERFACE_LINK_OPTIONS>")
+    else()
+        target_link_libraries(netdata PRIVATE netdata_promql_engine)
+    endif()
     if(ENABLE_PROMQL_QUALIFICATION)
         target_compile_definitions(netdata PRIVATE NETDATA_PROMQL_QUALIFICATION=1)
     endif()
