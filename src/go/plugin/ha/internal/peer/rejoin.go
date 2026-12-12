@@ -113,7 +113,7 @@ func (m *Membership) forgetDeparted() {
 	for id, r := range m.records {
 		if r.state != Alive && now.Sub(r.since) >= after {
 			delete(m.records, id)
-			delete(m.lists, id)
+			delete(m.unitLists, id)
 			forgot = true
 		}
 	}

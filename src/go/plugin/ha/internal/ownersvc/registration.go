@@ -41,7 +41,7 @@ type Registration struct {
 // Unit is one unit of the group on this member, as its local consumers hold it.
 type Unit struct {
 	ID string
-	// Consumers is the number of live lease holders: consumers and group spellings.
+	// Consumers is the number of live leases: consumers and group spellings.
 	Consumers int
 	// Module and Job label the unit's job, from the latest renewal.
 	Module string
@@ -81,7 +81,7 @@ func (r *Registration) Units(now time.Time) Units {
 	}
 	units := make(map[string]*acc)
 	var next time.Time
-	for key, h := range s.holders {
+	for key, h := range s.leases {
 		if h.group != r.group {
 			continue
 		}
@@ -157,7 +157,7 @@ func (r *Registration) Close() {
 	})
 }
 
-func (g *groupState) wake() {
+func (g *groupEntry) wake() {
 	close(g.decided)
 	g.decided = make(chan struct{})
 }

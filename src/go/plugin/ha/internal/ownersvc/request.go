@@ -23,11 +23,11 @@ func (s *Service) HandleOwnership(req *ownership.Request) (ownership.Reply, bool
 	s.mu.Lock()
 	now := s.now()
 	for i, item := range req.Items {
-		key := holderKey{consumer: req.ConsumerID, spelling: item.Unit.Group, unit: item.Unit.ID}
-		h := s.holders[key]
+		key := leaseKey{consumer: req.ConsumerID, spelling: item.Unit.Group, unit: item.Unit.ID}
+		h := s.leases[key]
 		if item.Release {
 			if h != nil {
-				s.dropAndMark(key, h, changed)
+				s.dropAndMarkLocked(key, h, changed)
 			}
 			statuses[i] = ownership.StatusReleased
 			continue
@@ -39,16 +39,16 @@ func (s *Service) HandleOwnership(req *ownership.Request) (ownership.Reply, bool
 		}
 		group, status := s.resolveLocked(item.Unit.Group, now)
 		if h != nil && h.group != group {
-			// The spelling no longer routes to the holder's group: the empty spelling resolved anew, or the group
+			// The spelling no longer routes to the lease's group: the empty spelling resolved anew, or the group
 			// is gone.
-			s.dropAndMark(key, h, changed)
+			s.dropAndMarkLocked(key, h, changed)
 			h = nil
 		}
 		if group == "" {
 			statuses[i] = status
 			continue
 		}
-		if g := s.groups[group]; h == nil && g.count[key.unit] == 0 && len(g.count) >= peer.MaxUnits {
+		if g := s.groups[group]; h == nil && g.leasesPerUnit[key.unit] == 0 && len(g.leasesPerUnit) >= peer.MaxUnits {
 			if !expired[group] {
 				if expired == nil {
 					expired = make(map[string]bool)
@@ -56,7 +56,7 @@ func (s *Service) HandleOwnership(req *ownership.Request) (ownership.Reply, bool
 				expired[group] = true
 				s.expireLocked(group, now, changed)
 			}
-			if len(g.count) >= peer.MaxUnits {
+			if len(g.leasesPerUnit) >= peer.MaxUnits {
 				s.log.Limit("ha-ownership-limit:"+group, 1, time.Minute).Warningf(
 					"group %s holds %d units, the most a group can: unit %s is refused", group, peer.MaxUnits, item.Unit.ID)
 				statuses[i] = ownership.StatusInvalidUnit
@@ -92,8 +92,8 @@ func (s *Service) HandleOwnership(req *ownership.Request) (ownership.Reply, bool
 
 	return ownership.Reply{
 		ProviderInstance: s.instance,
-		Lease:            s.lease,
-		Renew:            s.renew,
+		Lease:            s.leaseTerm,
+		Renew:            s.renewEvery,
 		Statuses:         statuses,
 	}, true
 }
@@ -135,54 +135,54 @@ func (s *Service) resolveLocked(spelling string, now time.Time) (string, ownersh
 	return "", ownership.StatusNoGroup
 }
 
-// expireLocked drops the group's holders whose lease ended, which otherwise stay until its runtime reads its units.
-// It scans every holder of the service.
+// expireLocked drops the group's leases that ended, which otherwise stay until its runtime reads its units.
+// It scans every lease of the service.
 func (s *Service) expireLocked(group string, now time.Time, changed map[string]uint64) {
-	for key, h := range s.holders {
+	for key, h := range s.leases {
 		if h.group == group && !now.Before(h.expires) {
-			s.dropAndMark(key, h, changed)
+			s.dropAndMarkLocked(key, h, changed)
 		}
 	}
 }
 
-// renewLocked starts or renews a holder of group and reports whether the group's unit list or nodes changed.
-func (s *Service) renewLocked(key holderKey, h *holder, group string, item ownership.Item, now time.Time) bool {
+// renewLocked starts or renews a lease of group and reports whether the group's unit list or nodes changed.
+func (s *Service) renewLocked(key leaseKey, h *lease, group string, item ownership.Item, now time.Time) bool {
 	g := s.groupLocked(group)
 	changed := false
 	if h == nil {
-		h = &holder{group: group}
-		s.holders[key] = h
-		g.count[key.unit]++
-		changed = g.count[key.unit] == 1
+		h = &lease{group: group}
+		s.leases[key] = h
+		g.leasesPerUnit[key.unit]++
+		changed = g.leasesPerUnit[key.unit] == 1
 	}
 	node := NodeID(item.Unit.NodeID)
 	changed = changed || node != h.node
 	h.module, h.job = item.Unit.Module, item.Unit.Job
 	h.node = node
 	h.renewed = now
-	h.expires = now.Add(s.lease)
+	h.expires = now.Add(s.leaseTerm)
 	if changed {
 		g.version++
 	}
 	return changed
 }
 
-// dropAndMark removes a holder and, when its unit left the group, records the group as changed.
-func (s *Service) dropAndMark(key holderKey, h *holder, changed map[string]uint64) {
+// dropAndMarkLocked removes a lease and, when its unit left the group, records the group as changed.
+func (s *Service) dropAndMarkLocked(key leaseKey, h *lease, changed map[string]uint64) {
 	if s.dropLocked(key, h) {
 		changed[h.group] = s.groups[h.group].version
 	}
 }
 
-// dropLocked removes a holder and reports whether its unit left the group.
-func (s *Service) dropLocked(key holderKey, h *holder) bool {
-	delete(s.holders, key)
+// dropLocked removes a lease and reports whether its unit left the group.
+func (s *Service) dropLocked(key leaseKey, h *lease) bool {
+	delete(s.leases, key)
 	g := s.groups[h.group]
-	g.count[key.unit]--
-	if g.count[key.unit] > 0 {
+	g.leasesPerUnit[key.unit]--
+	if g.leasesPerUnit[key.unit] > 0 {
 		return false
 	}
-	delete(g.count, key.unit)
+	delete(g.leasesPerUnit, key.unit)
 	g.version++
 	return true
 }

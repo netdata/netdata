@@ -47,19 +47,19 @@ type NodeID [16]byte
 
 // Service serves collection ownership for the groups of one process. It is safe for concurrent use.
 type Service struct {
-	endpoint Endpoint
-	log      *logger.Logger
-	now      func() time.Time
-	instance uint64
-	lease    time.Duration
-	renew    time.Duration
-	start    time.Time
+	endpoint   Endpoint
+	log        *logger.Logger
+	now        func() time.Time
+	instance   uint64
+	leaseTerm  time.Duration
+	renewEvery time.Duration
+	start      time.Time
 	// newServer creates the endpoint's server; tests replace it.
 	newServer func(Endpoint, ownership.Provider, *logger.Logger) server
 
 	mu        sync.Mutex
-	holders   map[holderKey]*holder
-	groups    map[string]*groupState
+	leases    map[leaseKey]*lease
+	groups    map[string]*groupEntry
 	nextToken uint64
 	wanted    chan struct{} // closed by the first registration: the endpoint is served from then on
 	listening chan struct{} // closed once the endpoint first accepts connections
@@ -71,14 +71,15 @@ type server interface {
 	Listening() <-chan struct{}
 }
 
-// holderKey names one lease holder: a consumer, the group as the consumer spells it, and the unit.
-type holderKey struct {
+// leaseKey names one lease: a consumer, the group as the consumer spells it, and the unit.
+type leaseKey struct {
 	consumer uint64
 	spelling string
 	unit     string
 }
 
-type holder struct {
+// lease is one consumer's lease on a unit under one spelling of its group.
+type lease struct {
 	// group is the group the spelling resolved to at the latest renewal.
 	group   string
 	module  string
@@ -88,14 +89,14 @@ type holder struct {
 	expires time.Time
 }
 
-// groupState is what the service knows of one group: its running runtime, if any, and the answers it published.
-type groupState struct {
+// groupEntry is what the service knows of one group: its running runtime, if any, and the answers it published.
+type groupEntry struct {
 	token  uint64 // of the running runtime's registration; 0 when none runs
 	notify func()
 	// stopped is when the last runtime stopped; zero while one runs or before any ran.
 	stopped time.Time
-	// count is the number of live holders per unit; its keys are the group's units on this member.
-	count map[string]int
+	// leasesPerUnit is the number of live leases per unit; its keys are the group's units on this member.
+	leasesPerUnit map[string]int
 	// version counts changes of the group's unit list and nodes; published is the version the runtime last decided
 	// with, and answers are its answers then.
 	version   uint64
@@ -114,18 +115,18 @@ func New(endpoint Endpoint, log *logger.Logger) *Service {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return &Service{
-		endpoint:  endpoint,
-		log:       log,
-		now:       time.Now,
-		instance:  binary.LittleEndian.Uint64(b[:]) | 1,
-		lease:     ownership.DefaultLease,
-		renew:     ownership.DefaultRenew,
-		start:     time.Now(),
-		newServer: newOwnershipServer,
-		holders:   make(map[holderKey]*holder),
-		groups:    make(map[string]*groupState),
-		wanted:    make(chan struct{}),
-		listening: make(chan struct{}),
+		endpoint:   endpoint,
+		log:        log,
+		now:        time.Now,
+		instance:   binary.LittleEndian.Uint64(b[:]) | 1,
+		leaseTerm:  ownership.DefaultLease,
+		renewEvery: ownership.DefaultRenew,
+		start:      time.Now(),
+		newServer:  newOwnershipServer,
+		leases:     make(map[leaseKey]*lease),
+		groups:     make(map[string]*groupEntry),
+		wanted:     make(chan struct{}),
+		listening:  make(chan struct{}),
 	}
 }
 
@@ -171,7 +172,7 @@ func (s *Service) serve(ctx context.Context, onListening func()) error {
 	srv := s.newServer(s.endpoint, s, s.log)
 	done := make(chan error, 1)
 	go func() { done <- srv.Run() }()
-	sweep := time.NewTicker(s.lease)
+	sweep := time.NewTicker(s.leaseTerm)
 	defer sweep.Stop()
 	listening := srv.Listening()
 	for {
@@ -192,38 +193,38 @@ func (s *Service) serve(ctx context.Context, onListening func()) error {
 	}
 }
 
-// sweep drops expired holders of groups whose runtime does not run, so leases of departed groups and consumers do
-// not accumulate, and forgets groups left with nothing. A running group's runtime expires its own holders when it
+// sweep drops expired leases of groups whose runtime does not run, so leases of departed groups and consumers do
+// not accumulate, and forgets groups left with nothing. A running group's runtime expires its own leases when it
 // reads its units.
 func (s *Service) sweep() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	for key, h := range s.holders {
+	for key, h := range s.leases {
 		if s.groups[h.group].token == 0 && !now.Before(h.expires) {
 			s.dropLocked(key, h)
 		}
 	}
 	for name, g := range s.groups {
-		if g.token == 0 && len(g.count) == 0 && !s.recentlyStopped(g, now) {
+		if g.token == 0 && len(g.leasesPerUnit) == 0 && !s.recentlyStopped(g, now) {
 			delete(s.groups, name)
 		}
 	}
 }
 
-func (s *Service) groupLocked(name string) *groupState {
+func (s *Service) groupLocked(name string) *groupEntry {
 	g := s.groups[name]
 	if g == nil {
-		g = &groupState{
-			count:   make(map[string]int),
-			answers: make(map[string]ownership.Status),
-			decided: make(chan struct{}),
+		g = &groupEntry{
+			leasesPerUnit: make(map[string]int),
+			answers:       make(map[string]ownership.Status),
+			decided:       make(chan struct{}),
 		}
 		s.groups[name] = g
 	}
 	return g
 }
 
-func (s *Service) recentlyStopped(g *groupState, now time.Time) bool {
+func (s *Service) recentlyStopped(g *groupEntry, now time.Time) bool {
 	return !g.stopped.IsZero() && now.Sub(g.stopped) < undecidedGrace
 }

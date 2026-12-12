@@ -321,11 +321,11 @@ func (g *testGroup) allAddrs() []string {
 	return addrs
 }
 
-// waitFormed waits until every member sees every other member alive and no configured peer unreached.
+// waitFormed waits until every member sees every other member alive and no configured peer unmatched.
 func (g *testGroup) waitFormed(t *testing.T) {
 	t.Helper()
 	g.waitView(t, "group formed", func(_ string, v View) bool {
-		return len(v.Peers) == len(g.ids)-1 && allState(v, Alive) && len(v.Unreached()) == 0
+		return len(v.Peers) == len(g.ids)-1 && allState(v, Alive) && len(v.Unmatched()) == 0
 	})
 }
 

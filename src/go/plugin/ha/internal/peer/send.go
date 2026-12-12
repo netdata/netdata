@@ -9,14 +9,14 @@ import (
 	"github.com/hashicorp/memberlist"
 )
 
-// publishLoop broadcasts metadata changes and sends the unit list to the alive peers when it changes or a member
+// broadcastLoop broadcasts metadata changes and sends the unit list to the alive peers when it changes or a member
 // becomes alive. Each send carries the latest list.
-func (m *Membership) publishLoop(ctx context.Context) {
+func (m *Membership) broadcastLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-m.publishCh:
+		case <-m.metaChanged:
 			m.mu.Lock()
 			ml := m.ml
 			m.mu.Unlock()
@@ -24,7 +24,7 @@ func (m *Membership) publishLoop(ctx context.Context) {
 			if err := ml.UpdateNode(leaveTimeout); err != nil {
 				m.log.Debugf("broadcast local state: %v", err)
 			}
-		case <-m.sendCh:
+		case <-m.unitsChanged:
 			m.sendUnits(ctx)
 		}
 	}

@@ -118,13 +118,13 @@ func (m *Membership) nodeAlive(n *memberlist.Node) {
 	for id, other := range m.records {
 		if id != n.Name && other.address == addr && other.state != Alive {
 			delete(m.records, id)
-			delete(m.lists, id)
+			delete(m.unitLists, id)
 		}
 	}
 	m.mu.Unlock()
 	if becameAlive {
 		// A member found through gossip has not exchanged state with this member yet.
-		notify(m.sendCh)
+		notify(m.unitsChanged)
 	}
 	notify(m.changes)
 }
@@ -169,7 +169,7 @@ func (m *Membership) receiveUnits(b []byte) {
 	m.mu.Lock()
 	_, known := m.records[l.Member]
 	if known {
-		m.lists[l.Member] = heldList{
+		m.unitLists[l.Member] = receivedUnits{
 			units:  l.Units,
 			nodes:  l.Nodes,
 			digest: digest,

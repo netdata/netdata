@@ -28,20 +28,20 @@ type Membership struct {
 	now     func() time.Time
 	changes chan struct{}
 
-	mu        sync.Mutex
-	ml        *memberlist.Memberlist
-	meta      []byte
-	units     []byte
-	digest    uint64
-	records   map[string]*record
-	lists     map[string]heldList
-	resolved  map[string][]string // configured entry -> ip:port addresses, once a lookup of it completed
-	self      map[string]bool     // ip:port addresses of this member
-	address   string              // the address this member advertises
-	stopped   bool
-	publishCh chan struct{}
-	sendCh    chan struct{}
-	cancel    context.CancelFunc
+	mu           sync.Mutex
+	ml           *memberlist.Memberlist
+	meta         []byte
+	units        []byte
+	digest       uint64
+	records      map[string]*record
+	unitLists    map[string]receivedUnits
+	resolved     map[string][]string // configured entry -> ip:port addresses, once a lookup of it completed
+	self         map[string]bool     // ip:port addresses of this member
+	address      string              // the address this member advertises
+	stopped      bool
+	metaChanged  chan struct{}
+	unitsChanged chan struct{}
+	cancel       context.CancelFunc
 }
 
 type record struct {
@@ -55,7 +55,7 @@ type record struct {
 	leaving bool
 }
 
-type heldList struct {
+type receivedUnits struct {
 	units  []decision.AdvertisedUnit
 	nodes  map[string]NodeID
 	digest uint64
@@ -81,21 +81,21 @@ func New(cfg Config) (*Membership, error) {
 	}
 	cfg.Peers = peers
 	m := &Membership{
-		cfg:       cfg,
-		log:       cfg.Logger,
-		now:       time.Now,
-		changes:   make(chan struct{}, 1),
-		records:   make(map[string]*record),
-		lists:     make(map[string]heldList),
-		resolved:  make(map[string][]string),
-		publishCh: make(chan struct{}, 1),
-		sendCh:    make(chan struct{}, 1),
+		cfg:          cfg,
+		log:          cfg.Logger,
+		now:          time.Now,
+		changes:      make(chan struct{}, 1),
+		records:      make(map[string]*record),
+		unitLists:    make(map[string]receivedUnits),
+		resolved:     make(map[string][]string),
+		metaChanged:  make(chan struct{}, 1),
+		unitsChanged: make(chan struct{}, 1),
 	}
 	if m.log == nil {
 		m.log = logger.New()
 	}
 	// A member starts pending with no units until its runtime advertises.
-	if err := m.setLocal(decision.Member{
+	if err := m.encodeLocal(decision.Member{
 		ID:   cfg.ID,
 		Role: decision.RolePending,
 	}, nil); err != nil {
@@ -131,7 +131,7 @@ func (m *Membership) Start() error {
 	m.mu.Unlock()
 
 	go m.rejoinLoop(ctx)
-	go m.publishLoop(ctx)
+	go m.broadcastLoop(ctx)
 	return nil
 }
 
@@ -178,7 +178,7 @@ func (m *Membership) Stop(graceful bool) {
 func (m *Membership) Advertise(self decision.Member, nodes map[string]NodeID) error {
 	m.mu.Lock()
 	prevMeta, prevUnits := m.meta, m.units
-	err := m.setLocal(self, nodes)
+	err := m.encodeLocal(self, nodes)
 	metaChanged := string(prevMeta) != string(m.meta)
 	unitsChanged := string(prevUnits) != string(m.units)
 	m.mu.Unlock()
@@ -186,16 +186,16 @@ func (m *Membership) Advertise(self decision.Member, nodes map[string]NodeID) er
 		return err
 	}
 	if metaChanged {
-		notify(m.publishCh)
+		notify(m.metaChanged)
 	}
 	if unitsChanged {
-		notify(m.sendCh)
+		notify(m.unitsChanged)
 	}
 	return nil
 }
 
-// setLocal encodes this member's advertisement. The caller holds mu, or is New.
-func (m *Membership) setLocal(self decision.Member, nodes map[string]NodeID) error {
+// encodeLocal encodes this member's advertisement. The caller holds mu, or is New.
+func (m *Membership) encodeLocal(self decision.Member, nodes map[string]NodeID) error {
 	units, count, digest, err := encodeUnitList(unitList{
 		Member: m.cfg.ID,
 		Units:  self.Units,

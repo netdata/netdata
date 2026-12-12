@@ -131,7 +131,7 @@ jobs, but two other paths keep running on every member:
   Leases belong to the service, not to a group's runtime, so a runtime replacement keeps them.
 - Routing: an explicit group goes to that group; the empty group to the only running group, or, while none runs, to
   the only one that stopped in the last 30 s. The empty group and the explicit name of the only group are therefore
-  one unit, with one holder per spelling.
+  one unit, with one lease per spelling.
 - The empty group is routed as soon as exactly one group runs, also within the start window, so the usual host with
   one group answers its units at once; answering `PENDING` for the whole window instead would leave every empty-group
   unit uncollected for 30 s at each start. The consequence with several groups configured: until a second group runs,

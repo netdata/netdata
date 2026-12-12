@@ -46,7 +46,7 @@ func peerStates(view peer.View) []peerState {
 		byID[p.ID] = p
 	}
 	var states []peerState
-	for _, e := range view.Entries {
+	for _, e := range view.ConfiguredPeers {
 		if !e.LookedUp || (e.Self && len(e.Members) == 0) {
 			continue
 		}
@@ -87,7 +87,7 @@ func (r *groupRuntime) localState(view peer.View, peers []peerState, shared []st
 	for _, p := range view.Peers {
 		members[membership(p.State)]++
 	}
-	members[status.MembershipFailed] += len(view.Unreached())
+	members[status.MembershipFailed] += len(view.Unmatched())
 	var units unitCounts
 	for _, u := range r.decision.Units {
 		switch u.Owner {

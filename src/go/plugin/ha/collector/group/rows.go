@@ -11,7 +11,7 @@ import (
 // rememberNames records the name of the member each configured peer entry matches, for the status view to show
 // while the entry matches no known member. An entry that matches several members keeps no name.
 func (r *groupRuntime) rememberNames(view peer.View) {
-	for _, e := range view.Entries {
+	for _, e := range view.ConfiguredPeers {
 		if len(e.Members) > 1 {
 			delete(r.names, e.Entry)
 		}
@@ -65,7 +65,7 @@ func (r *groupRuntime) rows(view peer.View) []status.MemberState {
 		}
 		rows = append(rows, row)
 	}
-	for _, entry := range view.Unreached() {
+	for _, entry := range view.Unmatched() {
 		rows = append(rows, status.MemberState{
 			// The last known name only: an ID from the past may belong to another Agent now.
 			Member: status.Member{

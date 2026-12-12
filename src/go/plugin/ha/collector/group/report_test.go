@@ -30,7 +30,7 @@ func TestPeerStates(t *testing.T) {
 			{ID: "m3", Name: "lab-m3", State: peer.Failed},
 			{ID: "m4", Name: "lab-m4", State: peer.Left},
 		},
-		Entries: []peer.Entry{
+		ConfiguredPeers: []peer.ConfiguredPeer{
 			{Entry: "lab-m2:7946", LookedUp: true, Members: []string{"m2"}},
 			{Entry: "lab-m3:7946", LookedUp: true, Members: []string{"m3"}},
 			{Entry: "lab-m4:7946", LookedUp: true, Members: []string{"m4"}},
@@ -60,14 +60,14 @@ func TestRememberedNames(t *testing.T) {
 	m3 := peer.Peer{ID: "m3", Name: "lab-m3", State: peer.Alive}
 	r.rememberNames(peer.View{
 		Peers: []peer.Peer{m3, {ID: "m4", Name: "lab-m4", State: peer.Alive}},
-		Entries: []peer.Entry{
+		ConfiguredPeers: []peer.ConfiguredPeer{
 			{Entry: "lab-m3:7946", LookedUp: true, Members: []string{"m3"}},
 			{Entry: "pollers.example:7946", LookedUp: true, Members: []string{"m3", "m4"}},
 		},
 	})
 
 	forgotten := peer.View{
-		Entries: []peer.Entry{
+		ConfiguredPeers: []peer.ConfiguredPeer{
 			{Entry: "lab-m3:7946", LookedUp: true},
 			{Entry: "pollers.example:7946", LookedUp: true},
 			{Entry: "192.0.2.14:7946", LookedUp: true},
@@ -83,15 +83,15 @@ func TestRememberedNames(t *testing.T) {
 	// A member that comes back under another name renames its entry.
 	m3.Name = "lab-m3-new"
 	r.rememberNames(peer.View{
-		Peers:   []peer.Peer{m3},
-		Entries: []peer.Entry{{Entry: "lab-m3:7946", LookedUp: true, Members: []string{"m3"}}},
+		Peers:           []peer.Peer{m3},
+		ConfiguredPeers: []peer.ConfiguredPeer{{Entry: "lab-m3:7946", LookedUp: true, Members: []string{"m3"}}},
 	})
 	assert.Equal(t, "lab-m3-new", r.names["lab-m3:7946"])
 
 	// An entry that comes to match several members drops the name it had.
 	r.rememberNames(peer.View{
-		Peers:   []peer.Peer{m3, {ID: "m4", Name: "lab-m4", State: peer.Alive}},
-		Entries: []peer.Entry{{Entry: "lab-m3:7946", LookedUp: true, Members: []string{"m3", "m4"}}},
+		Peers:           []peer.Peer{m3, {ID: "m4", Name: "lab-m4", State: peer.Alive}},
+		ConfiguredPeers: []peer.ConfiguredPeer{{Entry: "lab-m3:7946", LookedUp: true, Members: []string{"m3", "m4"}}},
 	})
 	assert.NotContains(t, r.names, "lab-m3:7946")
 }
@@ -128,8 +128,8 @@ func TestPeerStateLabelsStayTheSame(t *testing.T) {
 	const chartID = "ha_peer_state_lab-m3:7946"
 	collect := func(peers []peer.Peer, members ...string) chartengine.Plan {
 		view := peer.View{
-			Peers:   peers,
-			Entries: []peer.Entry{{Entry: "lab-m3:7946", LookedUp: true, Members: members}},
+			Peers:           peers,
+			ConfiguredPeers: []peer.ConfiguredPeer{{Entry: "lab-m3:7946", LookedUp: true, Members: members}},
 		}
 		r.rememberNames(view)
 		return p.collect(peerStates(view))

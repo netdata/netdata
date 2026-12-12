@@ -51,7 +51,7 @@ func TestViewEntries(t *testing.T) {
 	}
 	g.startAll(t)
 
-	want := []Entry{
+	want := []ConfiguredPeer{
 		{Entry: g.addrs["b"], LookedUp: true, Members: []string{"b"}},
 		{Entry: g.addrs["a"], LookedUp: true, Self: true},
 		{Entry: "both.test:" + port, LookedUp: true, Members: []string{"b", "c"}},
@@ -61,15 +61,15 @@ func TestViewEntries(t *testing.T) {
 		{Entry: "slow.test:" + port},
 	}
 	g.waitViewOf(t, []string{"a"}, "entries matched", testWait, func(_ string, v View) bool {
-		return assert.ObjectsAreEqual(want, v.Entries)
+		return assert.ObjectsAreEqual(want, v.ConfiguredPeers)
 	})
-	assert.Equal(t, want, g.members["a"].View().Entries)
-	assert.Equal(t, []string{absent, "broken.test:" + port, "slow.test:" + port}, g.members["a"].View().Unreached())
+	assert.Equal(t, want, g.members["a"].View().ConfiguredPeers)
+	assert.Equal(t, []string{absent, "broken.test:" + port, "slow.test:" + port}, g.members["a"].View().Unmatched())
 }
 
 // A configured peer that matches no member is listed once, however often or in whatever spelling the configuration
 // repeats it.
-func TestUnreachedPeers(t *testing.T) {
+func TestUnmatchedPeers(t *testing.T) {
 	g := newTestGroup(t, "g", "a")
 	absent := peertest.FreeAddr(t)
 	host, port, err := net.SplitHostPort(absent)
@@ -86,5 +86,5 @@ func TestUnreachedPeers(t *testing.T) {
 	)
 	g.cfgs["a"].lookup = lookupNames(map[string][]string{"absent.test": {absent}})
 	g.startAll(t)
-	assert.Equal(t, []string{absent, "Absent.test:" + port, "[0:0::1]:" + port}, g.members["a"].View().Unreached())
+	assert.Equal(t, []string{absent, "Absent.test:" + port, "[0:0::1]:" + port}, g.members["a"].View().Unmatched())
 }

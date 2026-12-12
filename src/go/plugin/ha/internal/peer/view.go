@@ -58,12 +58,12 @@ type Peer struct {
 type View struct {
 	// Peers are the other members memberlist reported, sorted by ID.
 	Peers []Peer
-	// Entries are the configured peer entries, one per address, in configuration order.
-	Entries []Entry
+	// ConfiguredPeers are the configured peer entries, one per address, in configuration order.
+	ConfiguredPeers []ConfiguredPeer
 }
 
-// Entry is a configured peer entry and the members at its addresses.
-type Entry struct {
+// ConfiguredPeer is a configured peer entry and the members at its addresses.
+type ConfiguredPeer struct {
 	// Entry is the entry as configured: its first spelling when several name one address.
 	Entry string
 	// LookedUp reports whether a lookup of the entry completed, successfully or not; until then it matches nothing.
@@ -74,11 +74,11 @@ type Entry struct {
 	Members []string
 }
 
-// Unreached returns the configured peer entries that match no known member and name no address of this member,
+// Unmatched returns the configured peer entries that match no known member and name no address of this member,
 // sorted.
-func (v View) Unreached() []string {
+func (v View) Unmatched() []string {
 	var entries []string
-	for _, e := range v.Entries {
+	for _, e := range v.ConfiguredPeers {
 		if !e.Self && len(e.Members) == 0 {
 			entries = append(entries, e.Entry)
 		}
@@ -107,7 +107,7 @@ func (m *Membership) View() View {
 				Epoch: r.meta.Epoch,
 			},
 		}
-		if l, ok := m.lists[r.id]; ok {
+		if l, ok := m.unitLists[r.id]; ok {
 			p.Advertised.Units = slices.Clone(l.units)
 			p.Nodes = maps.Clone(l.nodes)
 			p.UnitsCurrent = l.digest == r.meta.UnitDigest
@@ -119,7 +119,7 @@ func (m *Membership) View() View {
 	slices.SortFunc(v.Peers, func(a, b Peer) int { return strings.Compare(a.ID, b.ID) })
 	for _, entry := range m.cfg.Peers {
 		addrs, lookedUp := m.resolved[entry]
-		e := Entry{
+		e := ConfiguredPeer{
 			Entry:    entry,
 			LookedUp: lookedUp,
 		}
@@ -129,7 +129,7 @@ func (m *Membership) View() View {
 		}
 		slices.Sort(e.Members)
 		e.Members = slices.Compact(e.Members)
-		v.Entries = append(v.Entries, e)
+		v.ConfiguredPeers = append(v.ConfiguredPeers, e)
 	}
 	return v
 }

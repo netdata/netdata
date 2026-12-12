@@ -80,7 +80,7 @@ func TestNamedPeerIsJoined(t *testing.T) {
 		p, ok := peerByID(v, "b")
 		return ok && p.State == Alive
 	})
-	assert.Empty(t, g.members["a"].View().Unreached())
+	assert.Empty(t, g.members["a"].View().Unmatched())
 }
 
 // A departed member is forgotten when memberlist forgets it: a member nobody configured leaves the view, and a
@@ -116,7 +116,7 @@ func TestDepartedMembersAreForgotten(t *testing.T) {
 			_, okc := peerByID(v, "c")
 			return !okx && !okc
 		})
-	assert.Equal(t, []string{g.addrs["c"]}, g.members["a"].View().Unreached())
+	assert.Equal(t, []string{g.addrs["c"]}, g.members["a"].View().Unmatched())
 }
 
 // A lookup that changes an entry's addresses signals a change of the view, also when no join follows: here a name
@@ -136,17 +136,17 @@ func TestLookupChangeIsSignaled(t *testing.T) {
 	}
 	g.start(t, "a")
 	m := g.members["a"]
-	require.Eventually(t, func() bool { return m.View().Entries[0].LookedUp }, testWait, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return m.View().ConfiguredPeers[0].LookedUp }, testWait, 10*time.Millisecond)
 
 	resolves.Store(true)
 	for {
 		select {
 		case <-m.Changes():
-			if m.View().Entries[0].Self {
+			if m.View().ConfiguredPeers[0].Self {
 				return
 			}
 		case <-time.After(2*testFailureTimeout + testSlack):
-			t.Fatalf("no change signaled for the lookup; entry %+v", m.View().Entries[0])
+			t.Fatalf("no change signaled for the lookup; entry %+v", m.View().ConfiguredPeers[0])
 		}
 	}
 }
