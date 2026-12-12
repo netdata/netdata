@@ -225,7 +225,7 @@ Netdata is an AI SRE built on full-stack observability. Machine learning scores 
 |--------------------------|-------------------------------------|-----------------------------------|
 | **AI Chat with Netdata** | Ask questions in natural language   | Available now for all deployments |
 | **AI DevOps Copilot**    | CLI-based AI automation             | Available now with MCP tools      |
-| **AI Insights**          | Professional reports in 2-3 minutes | Paid plans have no report limit   |
+| **AI Insights**          | Professional reports in 2-3 minutes | Each report is an AI Investigation |
 | **Anomaly Advisor**      | Find root causes in minutes         | Available to all users            |
 | **ML Anomaly Detection** | Continuous anomaly detection        | Free for everyone                 |
 
@@ -282,7 +282,7 @@ Generate comprehensive reports in 2-3 minutes that explain what happened, why it
 - **Performance Optimization** - Bottleneck identification and tuning suggestions
 - **Anomaly Analysis** - Deep dive into unusual patterns and their impacts
 
-**Access:** Paid plans have no report limit, free trial users get full access during trial, Community users get 10 free reports.
+**Access:** Available on the Business plan and during the trial. Each report counts as one AI Investigation. AI Investigations are bought per investigation or as an annual bundle. See the [pricing page](https://www.netdata.cloud/pricing/).
 
 </details>
 

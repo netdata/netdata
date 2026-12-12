@@ -1,67 +1,96 @@
 # Netdata AI
 
-Netdata AI is a set of analysis and troubleshooting capabilities built into Netdata Cloud. It turns high‑fidelity telemetry into explanations, timelines, and recommendations so teams resolve issues faster and document decisions with confidence.
+Netdata AI is the AI of Netdata Cloud. It works from evidence that Netdata produces before any AI model is involved:
+machine learning on your Agents and Parents scores every sample of every metric as normal or anomalous, and a scoring
+engine ranks the metrics that were anomalous or changed in any time window. Netdata AI reads that evidence, checks its
+theories against your metrics, logs and alerts, and explains what happened, what it affected and what to do next.
 
-![Netdata AI overview](https://raw.githubusercontent.com/netdata/docs-images/refs/heads/master/netdata-cloud/netdata-ai/netdata-ai.png)
+The [AI SRE](/docs/netdata-ai/ai-sre.md) is Netdata AI working on its own. It starts the same investigations your team
+starts by hand, automatically and around the clock. Every capability it uses is in this section; the difference is who
+starts the work.
 
-## Why it’s accurate and powerful
+## How it works
 
-- Per‑second granularity: Every Netdata Agent collects metrics at 1‑second resolution, preserving short‑lived spikes and transient behavior.
-- On‑device ML: Unsupervised models run on every agent, continuously scoring anomalies for every metric with zero configuration. Clusters of anomalies reveal dependencies that would otherwise go unnoticed, show how problems cascade across systems, networks and applications, can identify issues before they become outages, steer root cause analysis with data, and surface the actual impact of failures.
-- Evidence‑based correlation: Netdata’s correlation engine relates metrics, anomalies, and events across nodes to form defendable root‑cause hypotheses.
-- Full context: Reports and investigations combine statistical summaries, anomaly timelines, alert history, and dependency information.
+Netdata knows. The AI explains. Before the AI is asked anything, Netdata has already worked out what was abnormal and
+what changed, with no playbooks, service definitions or instrumentation to set up:
 
-## Capabilities
+- **Machine learning** scores every sample of every metric as normal or anomalous, on the Agent or Parent that holds
+  the data, and stores the verdict with the sample.
+- **The scoring engine** ranks the metrics of any time window: the most anomalous, and those that changed the most
+  against a baseline.
+- **Netdata AI** builds theories from the ranked evidence, checks them against metrics, logs, alerts and live system
+  information, and writes the analysis.
 
-### 1) Conversations
+A result covers the root cause, the timeline, the impact and the next steps, with each cause graded confirmed, likely,
+possible or unknown. Root cause accuracy is 99.78%; see
+[how it was measured](https://www.netdata.cloud/blog/root-cause-analysis-from-millions-of-metrics/).
 
-[Real-Time Conversations](/docs/netdata-ai/conversations.md) provide a live, interactive dialogue with Netdata AI. Ask rapid-fire questions, explore hypotheses, and get instant visualizations (Live Exhibits) embedded directly in the chat. Use Conversations for the exploratory phase of troubleshooting, then pivot to Investigations for comprehensive reports.
+Read more: [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md),
+[Machine Learning Anomaly Detection](/docs/ml-ai/ml-anomaly-detection/ml-anomaly-detection.md),
+[ML Configuration](/src/ml/ml-configuration.md), [ML Accuracy](/docs/ml-ai/ml-anomaly-detection/ml-accuracy.md).
 
-### 2) Insights
+## What you can do
 
-Generates on‑demand, professional reports (see [AI Insights](/docs/ml-ai/ai-insights.md)):
+### An alert fired
 
-- [Infrastructure Summary](/docs/netdata-ai/insights/infrastructure-summary.md) – incident timelines, health, and prioritized actions
-- [Performance Optimization](/docs/netdata-ai/insights/performance-optimization.md) – bottlenecks, contention, and concrete tuning steps
-- [Capacity Planning](/docs/netdata-ai/insights/capacity-planning.md) – growth projections and exhaustion dates
-- [Anomaly Analysis](/docs/netdata-ai/insights/anomaly-analysis.md) – forensics on unusual behavior and likely causes
+- **[Alert Troubleshooting](/docs/troubleshooting/troubleshoot.md)**: click **Ask AI** on the alert; from the alert
+  email, **Troubleshoot Alert with AI** opens the alert in Netdata Cloud, where you click **Ask AI**. In about two
+  minutes a report says whether the alert was real, the cause, the impact and the next steps; it is kept in
+  **AI Insights** and the alert's **Reports** tab and sent by email.
 
-Each report includes an executive summary, evidence, and actionable recommendations. Reports are downloadable as PDFs and shareable with your team. You can also [schedule reports](/docs/netdata-ai/insights/scheduled-reports.md).
+### Something looks wrong, and no alert fired
 
-### 3) Investigations
+- **[Anomaly Advisor](/docs/ml-ai/anomaly-advisor.md)**: the **Anomalies** tab, under **Troubleshoot**, lists
+  **Findings**: periods when many metrics of a node turned anomalous together, whether or not an alert fired. Select
+  one to see the affected nodes and ranked metrics; **Ask AI** hands the evidence to a conversation.
+- **[Metric Correlations](/docs/metric-correlations.md)**: highlight a window on a chart to see the metrics that
+  changed the most; **AI Analysis** sends the same evidence to a conversation.
+- **[Troubleshooting](/docs/netdata-ai/troubleshooting/index.md)**: all the ways to start an investigation, on one page.
 
-Ask open‑ended questions ("what changed here?", "why did X regress?") and get a researched answer using your telemetry — see the [Investigations overview](/docs/netdata-ai/investigations/index.md). Launch from Insights → New Investigation. Create [Custom Investigations](/docs/netdata-ai/investigations/custom-investigations.md) and set up [Scheduled Investigations](/docs/netdata-ai/investigations/scheduled-investigations.md).
+### You have a question
 
-### 4) Troubleshooting
+- **[Conversations](/docs/netdata-ai/conversations.md)**: click **Ask Netdata AI** in the top bar (Ctrl+I, or Cmd+I on
+  a Mac) and get answers from your metrics, logs and alerts, with charts and tables in the reply.
+- **[Investigations](/docs/netdata-ai/investigations/index.md)**: click **New Investigation** in the **AI Insights**
+  tab, ask an open question, and get a researched report in about two minutes, which you can continue in a
+  conversation with **Add to conversation**; see
+  [Custom Investigations](/docs/netdata-ai/investigations/custom-investigations.md).
 
-- [Alert Troubleshooting](/docs/troubleshooting/troubleshoot.md) – one‑click analysis for any alert with a root‑cause hypothesis and supporting signals
-- [Anomaly Advisor](/docs/ml-ai/anomaly-advisor.md) – interactive exploration of how anomalies propagate across systems
-- [Metric Correlations](/docs/metric-correlations.md) – focus on the most relevant charts for any time window
+### You need a report, now or on a schedule
 
-See the [Troubleshooting overview](/docs/netdata-ai/troubleshooting/index.md).
+- **[AI Insights](/docs/ml-ai/ai-insights.md)**: reports on demand for a time range and a scope:
+  [Infrastructure Summary](/docs/netdata-ai/insights/infrastructure-summary.md),
+  [Performance Optimization](/docs/netdata-ai/insights/performance-optimization.md),
+  [Capacity Planning](/docs/netdata-ai/insights/capacity-planning.md),
+  [Anomaly Analysis](/docs/netdata-ai/insights/anomaly-analysis.md), and Change Impact for a deploy or a
+  configuration change.
+- **[Scheduled Reports](/docs/netdata-ai/insights/scheduled-reports.md)** and
+  **[Scheduled Investigations](/docs/netdata-ai/investigations/scheduled-investigations.md)**: run these reports, or
+  your own prompt, on a recurring schedule; each run arrives in **AI Insights** and by email.
 
-### 5) Alerts Automation
+### You want to use your own AI assistant
 
-[Alerts Automation](/docs/netdata-ai/alerts-automation/alerts-automation.md) uses AI to suggest, generate, and test alert configurations. Describe what you want to monitor in plain English, and the AI generates the complete alert definition, tests it against historical data to show how it would have triggered, and lets you deploy it to your nodes — no need to learn alert configuration syntax or manually tune thresholds.
+- **[Netdata MCP](/docs/netdata-ai/mcp/README.md)**: every Agent, Parent and Netdata Cloud runs an MCP server; your
+  assistants query metrics, logs, alerts and Functions, and get the anomaly ranking Netdata AI starts from.
+- **[Supported AI Clients](/docs/netdata-ai/mcp/mcp-clients/ai-devops-copilot.md)**: setup guides for each AI client.
+- **[Chat with Netdata](/docs/netdata-ai/mcp/ai-chat-netdata.md)**: chat with your systems through the LLM provider
+  of your choice, connected to an Agent, Parent or Netdata Cloud.
 
-### 6) Anomaly Detection
+### You want Netdata AI to know your infrastructure
 
-Local, unsupervised ML runs on every agent, learning normal behavior and scoring anomalies for all metrics in real time. Anomaly ribbons appear on charts, and historical scores are stored alongside metrics for analysis. See [ML Anomaly Detection](/docs/ml-ai/ml-anomaly-detection/ml-anomaly-detection.md), configure via [ML Configuration](/src/ml/ml-configuration.md), and review methodology in [ML Accuracy](/docs/ml-ai/ml-anomaly-detection/ml-accuracy.md).
+- **[Infrastructure Knowledge](/docs/netdata-ai/infrastructure-knowledge.md)**: write what your team knows that
+  telemetry cannot show, such as service tiers, ownership, known behaviors and SLOs, in **Your Context**, or tell
+  Netdata AI in a conversation and it keeps the fact in **AI Memory**.
+- **[MCP Connections](/docs/netdata-ai/mcp/mcp-connections.md)**: give Netdata AI read-only access to your team's
+  other tools, such as GitHub, Atlassian, PagerDuty and custom MCP servers, so it can read context from them; see the
+  [PagerDuty](/docs/netdata-ai/mcp/mcp-connections/pagerduty.md) guide.
 
-### 7) MCP (Model Context Protocol)
+### You want to create alerts
 
-Connect AI clients to Netdata’s MCP server to bring live observability into natural‑language workflows and optional automation. Options include [MCP](/docs/netdata-ai/mcp/README.md), [Chat with Netdata](/docs/netdata-ai/mcp/ai-chat-netdata.md), and [Supported AI Clients](/docs/netdata-ai/mcp/mcp-clients/ai-devops-copilot.md) like Claude Desktop, Cursor, VS Code, JetBrains IDEs, Claude Code, Gemini CLI, and the Netdata Web Client. Netdata Cloud can also act as an MCP client that connects to your own tools — see [MCP Connections](/docs/netdata-ai/mcp/mcp-connections.md).
+- **[Alerts Automation](/docs/netdata-ai/alerts-automation/alerts-automation.md)**: describe the alert in plain
+  English; Netdata AI writes the definition, tests it against the node's history, and you deploy it.
 
-### 8) Infrastructure Knowledge
+## Plans
 
-[Infrastructure Knowledge](/docs/netdata-ai/infrastructure-knowledge.md) is what Netdata AI knows about *your* environment that telemetry cannot show: service tiers, ownership, known behaviours, SLOs. Write it down in a shared document, or simply tell Netdata AI in a conversation and let it remember — every conversation, investigation, and report uses it.
-
-## Usage and credits
-
-- Eligible Spaces receive 10 free AI credits; each Insights report, investigation, or alert troubleshooting run consumes 1 AI credit.
-- Additional usage is available via AI Credits. Track usage from Settings → Usage & Billing → AI Credits.
-
-## Note
-
-- No model training on your data: information is used only to generate your outputs.
-- Despite our best efforts to eliminate inaccuracies, AI responses may sometimes be incorrect, please think carefully before making important changes or decisions.
+AI conversations are included in the Business plan for every user, subject to fair use. AI Investigations are bought
+per investigation or as an annual bundle. See [pricing](https://www.netdata.cloud/pricing/).

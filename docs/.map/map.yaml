@@ -1050,6 +1050,14 @@ sidebar:
       edit_url: https://github.com/netdata/netdata/edit/master/docs/category-overview-pages/machine-learning-and-assisted-troubleshooting.md
     items:
       - meta:
+          label: AI SRE
+          edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/ai-sre.md
+          description: The AI SRE is Netdata AI working on its own. It starts the same investigations your team starts by hand, automatically and around the clock.
+          keywords:
+            - ai sre
+            - root cause analysis
+            - automated investigation
+      - meta:
           label: Conversations
           edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/conversations.md
           keywords:
@@ -1099,6 +1107,17 @@ sidebar:
           label: Troubleshooting
           edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/troubleshooting/index.md
         items:
+          - meta:
+              label: Root Cause Analysis
+              edit_url: https://github.com/netdata/netdata/edit/master/docs/ml-ai/root-cause-analysis.md
+              description: How Netdata finds the root cause and the blast radius of an incident, starting from the evidence. Machine learning scores every metric, the scoring engine ranks what was anomalous and what changed, and Netdata AI analyzes the ranked evidence.
+              keywords:
+                - root cause analysis
+                - blast radius
+                - dependencies
+                - cascade
+                - anomaly detection
+                - AI
           - meta:
               label: Alert Troubleshooting
               edit_url: https://github.com/netdata/netdata/edit/master/docs/troubleshooting/troubleshoot.md
@@ -1191,10 +1210,6 @@ sidebar:
           - meta:
               label: Alerts
               edit_url: https://github.com/netdata/netdata/edit/master/docs/dashboards-and-charts/alerts-tab.md
-          - meta:
-              label: Anomalies
-              edit_url: https://github.com/netdata/netdata/edit/master/docs/dashboards-and-charts/anomaly-advisor-tab.md
-              description: Quickly find anomalous metrics anywhere in your infrastructure.
           - meta:
               label: Dashboards
               edit_url: https://github.com/netdata/netdata/edit/master/docs/dashboards-and-charts/dashboards-tab.md
