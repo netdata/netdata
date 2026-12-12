@@ -389,7 +389,7 @@ void cgroup_netipc_lookup_update_charts(int update_every)
             PLUGIN_CGROUPS_MODULE_CGROUPS_NAME,
             NETDATA_CHART_PRIO_CGROUPS_CONTAINERS + 3001,
             update_every,
-            RRDSET_TYPE_STACKED);
+            RRDSET_TYPE_LINE);
 
         for (size_t i = 0; i < IPC_LATENCY_HISTOGRAM_BUCKETS; i++)
             cgroup_lookup_duration_rd[i] = rrddim_add(
