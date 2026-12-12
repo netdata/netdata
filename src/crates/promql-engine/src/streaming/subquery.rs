@@ -757,6 +757,7 @@ impl ComputedWindowState {
             };
             let reduced = numeric::ranked_window(
                 false,
+                false,
                 window,
                 &mut typed.input,
                 grid,

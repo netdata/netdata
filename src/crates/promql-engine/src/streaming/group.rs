@@ -1881,6 +1881,9 @@ where
                         };
                         let (mut result, units) = numeric::ranked_window(
                             plan.statistics_only,
+                            plan.fixed.is_none()
+                                && plan.schedule.width > 0
+                                && plan.schedule.step_ms >= plan.schedule.width,
                             window,
                             &mut self.readers[ordinal],
                             grid,
@@ -2510,7 +2513,9 @@ impl Plan {
                         && self.schedule.width > 0
                         && self.schedule.step_ms >= self.schedule.width
                     {
-                        scan.advance_disjoint_window(operator, reader, tick, row, &mut run.work)?
+                        scan.advance_disjoint_window(
+                            operator, reader, tick, range_clock, row, &mut run.work,
+                        )?
                     } else {
                         None
                     };

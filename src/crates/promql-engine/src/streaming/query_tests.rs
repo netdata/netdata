@@ -2881,7 +2881,7 @@ fn disjoint_instant_rate_releases_raw_history_during_acquisition() {
         for tick in [32000, 64000] {
             scan.advance_disjoint_window(
                 WindowOperator::Instant { counter: true, start_timestamps: false },
-                &mut reader, tick, &mut row, &mut work,
+                &mut reader, tick, None, &mut row, &mut work,
             ).unwrap().expect("forward reduction");
             assert_eq!(reader.keep_from(), Some(tick + 1));
         }
@@ -2892,6 +2892,38 @@ fn disjoint_instant_rate_releases_raw_history_during_acquisition() {
         reader.close(&row).unwrap();
         drop((reader, row));
         account.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
+fn disjoint_delta_and_regression_fetch_each_input_once() {
+    // Samples equal their time in seconds. Delta extrapolates the 31s endpoint
+    // difference to 32s. The slope is one, with a one-second prediction horizon.
+    for (expression, values) in [
+        ("delta(counter_total[32s])", [32.0_f64; 2]),
+        ("deriv(counter_total[32s])", [1.0; 2]),
+        ("predict_linear(counter_total[32s], 1)", [33.0, 65.0]),
+    ] {
+        let query = Engine::default()
+            .compile(
+                expression.as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
+        for page_size in [1, 17, 1024] {
+            let provider = FixtureProvider::new(64, page_size, 1);
+            let (answer, stats) = collect(&query, &provider, range(32000, 64000, 32000));
+            assert_eq!(
+                floats(&answer.series[0]),
+                [(32000, values[0].to_bits()), (64000, values[1].to_bits())],
+                "{expression}"
+            );
+            assert_eq!(stats.statistics.samples.total_queryable_samples, 64);
+            assert_eq!(stats.samples_fetched, 64, "{expression}");
+            drop(answer);
+            stats.assert_memory_released();
+        }
     }
 }
 

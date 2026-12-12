@@ -467,14 +467,18 @@ impl FoldRun<'_> {
             let needs_input_replay = matches!(
                 window.function,
                 RangeFunction::Numeric(NumericRangeFunction::Quantile | NumericRangeFunction::Mad)
-                    | RangeFunction::Rate(RateFunction::Extrapolated(_))
+                    | RangeFunction::Rate(RateFunction::Extrapolated(RateKind::Rate | RateKind::Increase))
             );
             if consume_input
                 && !needs_input_replay
                 && !self.plan.statistics_only
                 && window.extended_rate.is_none()
             {
-                let native_replay = matches!(window.function, RangeFunction::Fold(FoldKind::Sum | FoldKind::Avg));
+                let native_replay = matches!(
+                    window.function,
+                    RangeFunction::Fold(FoldKind::Sum | FoldKind::Avg)
+                        | RangeFunction::Rate(RateFunction::Extrapolated(RateKind::Delta))
+                );
                 let end = window.matrix.end_ms;
                 let mut seen_float = false;
                 let mut retain = false;

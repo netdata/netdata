@@ -2,8 +2,8 @@
 //! Feed range kernels from the forward cursor or the remaining live interval.
 use super::*;
 use crate::{
+    range_float::{RateInput, RateKind},
     range_step::{Kernel, Output, Pass},
-    result::OwnedValue,
     statistics::{add_units, weight},
     streaming::{Row, SeriesReader, SeriesSource},
 };
@@ -77,6 +77,7 @@ impl MovingScan {
         operator: WindowOperator,
         reader: &mut SeriesReader<S>,
         tick: i64,
+        range_clock: Option<(i64, i64)>,
         row: &mut Row,
         work: &mut WindowWork,
     ) -> Result<Option<(Output, u64, Option<i64>)>, ExecutionError> {
@@ -84,7 +85,10 @@ impl MovingScan {
         if matches!(
             operator,
             WindowOperator::Rolling(
-                RollingOperator::Extrapolated { .. } | RollingOperator::Extended { .. }
+                RollingOperator::Extrapolated {
+                    kind: RateKind::Rate | RateKind::Increase,
+                    ..
+                } | RollingOperator::Extended { .. }
             ) | WindowOperator::SmoothedSelector
                 | WindowOperator::Transitions { anchored: true, .. }
         ) {
@@ -95,12 +99,16 @@ impl MovingScan {
             return Ok(None);
         }
         let function = window_function(operator);
-        let may_replay_native =
-            matches!(function, RangeFunction::Fold(FoldKind::Avg | FoldKind::Sum));
-        let input = self
-            .schedule
-            .rate_window(tick, source_starts(operator))
-            .into();
+        let may_replay_native = matches!(
+            function,
+            RangeFunction::Fold(FoldKind::Avg | FoldKind::Sum)
+                | RangeFunction::Rate(RateFunction::Extrapolated(RateKind::Delta))
+        );
+        let window = self.schedule.rate_window(tick, source_starts(operator));
+        let input = range_clock.map_or_else(
+            || window.into(),
+            |(request, offset)| RateInput::for_offset(window, request, offset),
+        );
         let arithmetic = Row::new(row.control, row.account);
         let outcome = (|| {
             let mut kernel = Kernel::new(function, [0.0; 2], tick, input, row.account);
