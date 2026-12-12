@@ -12,6 +12,7 @@ on:
       - 'packaging/cmake/Modules/NetdataPluginNetworkViewer.cmake'
       - 'src/collectors/network-viewer.plugin/**'
       - 'src/collectors/common-cgroups/**'
+      - 'src/collectors/collectors-ipc/**'
       - 'src/libnetdata/local-sockets/**'
       - 'src/libnetdata/netipc/**'
       - 'src/plugins.d/FUNCTION_UI_SCHEMA.json'
@@ -24,6 +25,7 @@ on:
       - 'packaging/cmake/Modules/NetdataPluginNetworkViewer.cmake'
       - 'src/collectors/network-viewer.plugin/**'
       - 'src/collectors/common-cgroups/**'
+      - 'src/collectors/collectors-ipc/**'
       - 'src/libnetdata/local-sockets/**'
       - 'src/libnetdata/netipc/**'
       - 'src/plugins.d/FUNCTION_UI_SCHEMA.json'
@@ -54,6 +56,7 @@ env:
     cgroup-ebpfgo-dcstat-test
     cgroup-ebpfgo-fd-rate-test
     cgroup-ebpfgo-socket-bandwidth-test
+    ipc-latency-histogram-test
     cgroups-plugin-labels-test
     local-sockets-mnl-test
     local-sockets-namespaces-test

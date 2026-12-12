@@ -49,6 +49,10 @@ if(OS_LINUX)
             src/collectors/cgroups.plugin/tests/test_cgroup_name_config.c
             src/collectors/cgroups.plugin/cgroup-name-config.c)
 
+    add_executable(ipc-latency-histogram-test EXCLUDE_FROM_ALL
+            src/collectors/collectors-ipc/tests/test_ipc_latency_histogram.c)
+    target_link_libraries(ipc-latency-histogram-test libnetdata)
+
     add_executable(cgroup-ebpfgo-fd-rate-test EXCLUDE_FROM_ALL
             src/collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_fd_rate.c)
     target_link_libraries(cgroup-ebpfgo-fd-rate-test libnetdata)

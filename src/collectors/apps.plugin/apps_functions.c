@@ -982,11 +982,7 @@ static void function_processes_locked(const char *transaction, char *function, H
 
     BUFFER *wb = buffer_create(4096, NULL);
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
-    buffer_json_member_add_uint64(wb, "status", HTTP_RESP_OK);
-    buffer_json_member_add_string(wb, "type", "table");
-    buffer_json_member_add_time_t(wb, "update_every", update_every);
-    buffer_json_member_add_boolean(wb, "has_history", false);
-    buffer_json_member_add_string(wb, "help", APPS_PLUGIN_PROCESSES_FUNCTION_DESCRIPTION);
+    buffer_rrdf_table_begin(wb, NULL, update_every, APPS_PLUGIN_PROCESSES_FUNCTION_DESCRIPTION);
 
     if(info)
         goto close_and_send;
@@ -1392,12 +1388,7 @@ static void function_processes_locked(const char *transaction, char *function, H
     fp_emit_groupby(wb);
 
 close_and_send:
-    buffer_json_member_add_time_t(wb, "expires", now_s + update_every);
-    buffer_json_finalize(wb);
-
-    wb->response_code = HTTP_RESP_OK;
-    wb->content_type = CT_APPLICATION_JSON;
-    wb->expires = now_s + update_every;
+    buffer_json_finalize_function_result_ok(wb, now_s + update_every);
     pluginsd_function_result_to_stdout(transaction, wb);
 
     buffer_free(wb);

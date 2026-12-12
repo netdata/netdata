@@ -128,12 +128,7 @@ static int freebsd_function_network_interfaces(BUFFER *wb, const char *function 
     wb->content_type = CT_APPLICATION_JSON;
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
 
-    buffer_json_member_add_string(wb, "hostname", rrdhost_hostname(localhost));
-    buffer_json_member_add_uint64(wb, "status", HTTP_RESP_OK);
-    buffer_json_member_add_string(wb, "type", "table");
-    buffer_json_member_add_time_t(wb, "update_every", network_interfaces_update_every);
-    buffer_json_member_add_boolean(wb, "has_history", false);
-    buffer_json_member_add_string(wb, "help", "Shows real-time network interface performance including traffic rates, packet counts, drops, and link status.");
+    buffer_rrdf_table_begin(wb, rrdhost_hostname(localhost), network_interfaces_update_every, "Shows real-time network interface performance including traffic rates, packet counts, drops, and link status.");
     buffer_json_member_add_array(wb, "data");
 
     network_interfaces_function_maxima maxima = {0};
@@ -181,8 +176,7 @@ static int freebsd_function_network_interfaces(BUFFER *wb, const char *function 
 
     buffer_json_array_close(wb);
     network_interfaces_function_schema(wb, &maxima);
-    buffer_json_member_add_time_t(wb, "expires", now_realtime_sec() + network_interfaces_update_every);
-    buffer_json_finalize(wb);
+    buffer_json_finalize_with_expiry(wb, now_realtime_sec() + network_interfaces_update_every);
     return HTTP_RESP_OK;
 }
 

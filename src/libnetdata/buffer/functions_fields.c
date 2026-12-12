@@ -156,3 +156,25 @@ void buffer_rrdf_table_add_field(BUFFER *wb, size_t field_id, const char *key, c
     }
     buffer_json_object_close(wb);
 }
+
+void buffer_rrdf_table_begin(BUFFER *wb, const char *hostname, time_t update_every, const char *help) {
+    if(hostname)
+        buffer_json_member_add_string(wb, "hostname", hostname);
+    buffer_json_member_add_uint64(wb, "status", HTTP_RESP_OK);
+    buffer_json_member_add_string(wb, "type", "table");
+    buffer_json_member_add_time_t(wb, "update_every", update_every);
+    buffer_json_member_add_boolean(wb, "has_history", false);
+    buffer_json_member_add_string(wb, "help", help);
+}
+
+void buffer_json_finalize_with_expiry(BUFFER *wb, time_t expires) {
+    buffer_json_member_add_time_t(wb, "expires", expires);
+    buffer_json_finalize(wb);
+}
+
+void buffer_json_finalize_function_result_ok(BUFFER *wb, time_t expires) {
+    buffer_json_finalize_with_expiry(wb, expires);
+    wb->response_code = HTTP_RESP_OK;
+    wb->content_type = CT_APPLICATION_JSON;
+    wb->expires = expires;
+}
