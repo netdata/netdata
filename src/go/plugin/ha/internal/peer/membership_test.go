@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -467,6 +468,38 @@ func TestViewEntries(t *testing.T) {
 	})
 	assert.Equal(t, want, g.members["a"].View().Entries)
 	assert.Equal(t, []string{absent, "broken.test:" + port, "slow.test:" + port}, g.members["a"].View().Unreached())
+}
+
+// A lookup that changes an entry's addresses signals a change of the view, also when no join follows: here a name
+// that did not resolve comes to name this member.
+func TestLookupChangeIsSignaled(t *testing.T) {
+	g := newTestGroup(t, "g", "a")
+	_, port, err := net.SplitHostPort(g.addrs["a"])
+	require.NoError(t, err)
+	entry := "self.test:" + port
+	var resolves atomic.Bool
+	g.cfgs["a"].Peers = []string{entry}
+	g.cfgs["a"].lookup = func(ctx context.Context, hostPort string, timeout time.Duration) ([]string, error) {
+		if !resolves.Load() {
+			return nil, errors.New("no such host")
+		}
+		return []string{g.addrs["a"]}, nil
+	}
+	g.start(t, "a")
+	m := g.members["a"]
+	require.Eventually(t, func() bool { return m.View().Entries[0].LookedUp }, testWait, 10*time.Millisecond)
+
+	resolves.Store(true)
+	for {
+		select {
+		case <-m.Changes():
+			if m.View().Entries[0].Self {
+				return
+			}
+		case <-time.After(2*testFailureTimeout + testSlack):
+			t.Fatalf("no change signaled for the lookup; entry %+v", m.View().Entries[0])
+		}
+	}
 }
 
 // A configured peer that matches no member is listed once, however often or in whatever spelling the configuration

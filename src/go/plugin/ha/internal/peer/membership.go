@@ -590,6 +590,8 @@ func (m *Membership) rejoinPeer(ctx context.Context, entry string) {
 		return
 	}
 	m.mu.Lock()
+	prev, lookedUp := m.resolved[entry]
+	changed := !lookedUp || !slices.Equal(prev, addrs)
 	m.resolved[entry] = addrs
 	// Each address on its own: a name of several members, this one included, still joins the others.
 	targets := slices.DeleteFunc(slices.Clone(addrs), func(a string) bool {
@@ -598,6 +600,11 @@ func (m *Membership) rejoinPeer(ctx context.Context, entry string) {
 	ml := m.ml
 	m.mu.Unlock()
 	if len(targets) == 0 {
+		// The view of the entry changes with its addresses even when no join follows: they may be this member's
+		// own or those of a member already alive.
+		if changed {
+			notify(m.changes)
+		}
 		return
 	}
 	// Join the addresses all at once: given the name, memberlist would look it up again, without a timeout, and try
