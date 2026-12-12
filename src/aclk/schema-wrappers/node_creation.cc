@@ -19,14 +19,7 @@ char *generate_node_instance_creation(size_t *len, const node_instance_creation_
         msg.set_hostname(data->hostname);
     msg.set_hops(data->hops);
 
-    *len = PROTO_COMPAT_MSG_SIZE(msg);
-    char *bin = (char*)mallocz(*len);
-    if (!msg.SerializeToArray(bin, *len)) {
-        freez(bin);
-        return NULL;
-    }
-
-    return bin;
+    return proto_message_to_bin(msg, len);
 }
 
 node_instance_creation_result_t parse_create_node_instance_result(const char *data, size_t len)

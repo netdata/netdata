@@ -129,14 +129,7 @@ char *generate_alarm_log_entry(size_t *len, struct alarm_log_entry *data)
 
     fill_alarm_log_entry(data, &le);
 
-    *len = PROTO_COMPAT_MSG_SIZE(le);
-    char *bin = (char*)mallocz(*len);
-    if (!le.SerializeToArray(bin, *len)) {
-        freez(bin);
-        return NULL;
-    }
-
-    return bin;
+    return proto_message_to_bin(le, len);
 }
 
 char *generate_alarm_checkpoint(size_t *len, struct alarm_checkpoint *data)
@@ -147,14 +140,7 @@ char *generate_alarm_checkpoint(size_t *len, struct alarm_checkpoint *data)
     msg.set_node_id(data->node_id);
     msg.set_checksum(data->checksum);
 
-    *len = PROTO_COMPAT_MSG_SIZE(msg);
-    char *bin = (char*)mallocz(*len);
-    if (!msg.SerializeToArray(bin, *len)) {
-        freez(bin);
-        return NULL;
-    }
-
-    return bin;
+    return proto_message_to_bin(msg, len);
 }
 
 struct send_alarm_snapshot *parse_send_alarm_snapshot(const char *data, size_t len)
@@ -220,14 +206,7 @@ void add_alarm_log_entry2snapshot(alarm_snapshot_proto_ptr_t snapshot, struct al
 char *generate_alarm_snapshot_bin(size_t *len, alarm_snapshot_proto_ptr_t snapshot)
 {
     AlarmSnapshot *alarm_snapshot = (AlarmSnapshot *)snapshot;
-    *len = PROTO_COMPAT_MSG_SIZE_PTR(alarm_snapshot);
-    char *bin = (char*)mallocz(*len);
-    if (!alarm_snapshot->SerializeToArray(bin, *len)) {
-        freez(bin);
-        destroy_alarm_snapshot_proto(snapshot);
-        return NULL;
-    }
-
+    char *bin = proto_message_to_bin(*alarm_snapshot, len);
     destroy_alarm_snapshot_proto(snapshot);
     return bin;
 }
