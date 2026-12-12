@@ -434,6 +434,9 @@ func (r *groupRuntime) evaluate() error {
 // while the entry matches no known member. An entry that matches several members keeps no name.
 func (r *groupRuntime) rememberNames(view peer.View) {
 	for _, e := range view.Entries {
+		if len(e.Members) > 1 {
+			delete(r.names, e.Entry)
+		}
 		if len(e.Members) != 1 {
 			continue
 		}

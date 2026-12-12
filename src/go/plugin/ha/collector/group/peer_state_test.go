@@ -87,6 +87,13 @@ func TestRememberedNames(t *testing.T) {
 		Entries: []peer.Entry{{Entry: "lab-m3:7946", LookedUp: true, Members: []string{"m3"}}},
 	})
 	assert.Equal(t, "lab-m3-new", r.names["lab-m3:7946"])
+
+	// An entry that comes to match several members drops the name it had.
+	r.rememberNames(peer.View{
+		Peers:   []peer.Peer{m3, {ID: "m4", Name: "lab-m4", State: peer.Alive}},
+		Entries: []peer.Entry{{Entry: "lab-m3:7946", LookedUp: true, Members: []string{"m3", "m4"}}},
+	})
+	assert.NotContains(t, r.names, "lab-m3:7946")
 }
 
 // The chart has one instance per entry, its ID built from the entry, labeled with the entry only.
@@ -178,7 +185,7 @@ func TestPeerUnreachableAlertText(t *testing.T) {
 		"192.0.2.14:7946": "HA group pollers peer 192.0.2.14:7946 unreachable",
 	}, summaries)
 	assert.True(t, strings.HasPrefix(infos["lab-m3:7946"], "Peer lab-m3:7946 of high availability group pollers is "+
-		"unreachable, or the entry matches no member; ha-status shows the name last seen at it."), infos["lab-m3:7946"])
+		"unreachable, or the entry matches no member; ha-status shows the name last seen at it, if any."), infos["lab-m3:7946"])
 }
 
 // alertFields returns the lines of a health template by key.
