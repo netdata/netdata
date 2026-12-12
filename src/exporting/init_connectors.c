@@ -250,8 +250,8 @@ static int simple_connector_init_unittest_header(
 
     int errors = 0;
     if (c->init(&instance) != 0) {
+        // init failed part-way (mutex or condition variable): leak the instance rather than clean up a partial one
         fprintf(stderr, "%s: init failed\n", c->name);
-        clean_instance(&instance);
         return 1;
     }
 
@@ -279,7 +279,7 @@ static int simple_connector_init_unittest_header(
         errors++;
     }
 
-    if (c->content_type) {
+    if (c->content_type && instance.prepare_header) {
         buffer_strcat(data->last_buffer->buffer, "0123456789");
         instance.prepare_header(&instance);
 

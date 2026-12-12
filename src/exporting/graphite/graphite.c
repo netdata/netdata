@@ -10,26 +10,19 @@
  */
 int init_graphite_instance(struct instance *instance)
 {
-    static const struct simple_connector_setup plaintext = {
+    struct simple_connector_setup setup = {
         .default_port = 2003,
         .start_host_formatting = format_host_labels_graphite_plaintext,
         .start_chart_formatting = format_chart_graphite_plaintext,
         .metric_formatting_as_collected = format_dimension_collected_graphite_plaintext,
         .metric_formatting_stored = format_dimension_stored_graphite_plaintext,
         .end_batch_formatting = simple_connector_end_batch,
-    };
-    static const struct simple_connector_setup http = {
-        .default_port = 2003,
-        .start_host_formatting = format_host_labels_graphite_plaintext,
-        .start_chart_formatting = format_chart_graphite_plaintext,
-        .metric_formatting_as_collected = format_dimension_collected_graphite_plaintext,
-        .metric_formatting_stored = format_dimension_stored_graphite_plaintext,
-        .end_batch_formatting = simple_connector_end_batch,
-        .prepare_header = graphite_http_prepare_header,
     };
 
-    return simple_connector_instance_init(
-        instance, instance->config.type == EXPORTING_CONNECTOR_TYPE_GRAPHITE_HTTP ? &http : &plaintext);
+    if (instance->config.type == EXPORTING_CONNECTOR_TYPE_GRAPHITE_HTTP)
+        setup.prepare_header = graphite_http_prepare_header;
+
+    return simple_connector_instance_init(instance, &setup);
 }
 
 /**
