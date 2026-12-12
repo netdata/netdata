@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package group
+
+import (
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
+)
+
+// localState is what the running runtime reports to Collect.
+type localState struct {
+	role          status.Role
+	epoch         uint64
+	members       map[status.Membership]int
+	activeMembers int
+	units         unitCounts
+	// noOwnerSince holds, for every unit without an owner in the latest decision, since when it has had none.
+	noOwnerSince []time.Time
+	peers        []peerState
+}
+
+// peerState is the state of a configured peer entry as the local member sees it.
+type peerState struct {
+	entry      string
+	membership status.Membership
+}
+
+// unitCounts sums up the units of the group as the local member sees them.
+type unitCounts struct {
+	ownedHere       int
+	ownedElsewhere  int
+	noOwner         int
+	singleCandidate int
+	sharedNode      int
+}
+
+// peerStates returns the state of every configured peer entry whose lookup completed, except an entry that names only
+// this member: failed while it matches no known member, otherwise the least available state of the members it matches
+// (failed, then left, then alive). An entry normally names one member, but it can name several, such as a host name
+// of several addresses.
+func peerStates(view peer.View) []peerState {
+	byID := make(map[string]peer.Peer, len(view.Peers))
+	for _, p := range view.Peers {
+		byID[p.ID] = p
+	}
+	var states []peerState
+	for _, e := range view.Entries {
+		if !e.LookedUp || (e.Self && len(e.Members) == 0) {
+			continue
+		}
+		ms := status.MembershipFailed
+		if len(e.Members) > 0 {
+			ms = status.MembershipAlive
+			for _, id := range e.Members {
+				if m := membership(byID[id].State); unavailability(m) > unavailability(ms) {
+					ms = m
+				}
+			}
+		}
+		states = append(states, peerState{
+			entry:      e.Entry,
+			membership: ms,
+		})
+	}
+	return states
+}
+
+// unavailability orders memberships from alive to failed.
+func unavailability(ms status.Membership) int {
+	switch ms {
+	case status.MembershipAlive:
+		return 0
+	case status.MembershipLeft:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func (r *groupRuntime) localState(view peer.View, peers []peerState, shared []string,
+	noOwnerSince []time.Time) *localState {
+	members := map[status.Membership]int{
+		status.MembershipAlive: 1,
+	}
+	for _, p := range view.Peers {
+		members[membership(p.State)]++
+	}
+	members[status.MembershipFailed] += len(view.Unreached())
+	var units unitCounts
+	for _, u := range r.decision.Units {
+		switch u.Owner {
+		case "":
+			units.noOwner++
+		case r.decision.Self.ID:
+			units.ownedHere++
+		default:
+			units.ownedElsewhere++
+		}
+		if u.SingleCandidate() {
+			units.singleCandidate++
+		}
+	}
+	units.sharedNode = len(shared)
+	return &localState{
+		role:          role(r.decision.Self.State),
+		epoch:         r.decision.Self.Epoch,
+		members:       members,
+		activeMembers: len(r.decision.ActiveMembers),
+		units:         units,
+		noOwnerSince:  noOwnerSince,
+		peers:         peers,
+	}
+}
+
+func (c *Collector) setLocal(s *localState) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.local = s
+}
+
+func (c *Collector) localState() (localState, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.local == nil {
+		return localState{}, false
+	}
+	return *c.local, true
+}
