@@ -93,12 +93,6 @@ struct send_alarm_checkpoint {
     uint64_t when_end;
 };
 
-struct alarm_checkpoint {
-    char *node_id;
-    char *claim_id;
-    char *checksum;
-};
-
 struct send_alarm_snapshot {
     char *node_id;
     char *claim_id;
@@ -123,7 +117,6 @@ struct send_alarm_snapshot *parse_send_alarm_snapshot(const char *data, size_t l
 void destroy_send_alarm_snapshot(struct send_alarm_snapshot *ptr);
 
 struct send_alarm_checkpoint parse_send_alarm_checkpoint(const char *data, size_t len);
-char *generate_alarm_checkpoint(size_t *len, struct alarm_checkpoint *data);
 
 alarm_snapshot_proto_ptr_t generate_alarm_snapshot_proto(struct alarm_snapshot *data);
 void destroy_alarm_snapshot_proto(alarm_snapshot_proto_ptr_t snapshot);
