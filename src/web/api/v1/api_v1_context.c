@@ -29,6 +29,7 @@ static int api_v1_context_or_contexts(RRDHOST *host, struct web_client *w, char 
 
     if(single && (!context || !*context)) {
         buffer_sprintf(w->response.data, "No context is given at the request.");
+        buffer_free(dimensions);
         return HTTP_RESP_BAD_REQUEST;
     }
 
