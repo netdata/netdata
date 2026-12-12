@@ -93,17 +93,26 @@ func (r *groupRuntime) unitRows(view peer.View) []status.UnitRow {
 		}
 		return status.Identity{ID: id, Name: names[id]}
 	}
+	// Both lists are sorted by ID, and every local unit is in the decision.
+	local := r.units.Units
 	rows := make([]status.UnitRow, 0, len(r.decision.Units))
 	for _, u := range r.decision.Units {
 		candidates := make([]status.Identity, 0, len(u.Candidates))
 		for _, id := range u.Candidates {
 			candidates = append(candidates, member(id))
 		}
-		rows = append(rows, status.UnitRow{
+		row := status.UnitRow{
 			ID:         u.ID,
 			Owner:      member(u.Owner),
 			Candidates: candidates,
-		})
+		}
+		for len(local) > 0 && local[0].ID < u.ID {
+			local = local[1:]
+		}
+		if len(local) > 0 && local[0].ID == u.ID {
+			row.Module, row.Job = local[0].Module, local[0].Job
+		}
+		rows = append(rows, row)
 	}
 	return rows
 }
