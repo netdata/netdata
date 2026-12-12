@@ -118,7 +118,8 @@ static int discovery_case(netdata_promql_engine_t *engine, netdata_promql_select
 static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *test, const char *directory,
                          netdata_promql_query_observations_t *observed) {
     bool decoded = !strcmp(test->name, "average-decoded");
-    bool average = decoded || !strcmp(test->name, "average-replay");
+    bool overlap = decoded || !strcmp(test->name, "average-replay");
+    bool average = overlap || !strcmp(test->name, "average-forward");
     PROMQL_SELECTION_STATS stats = {0};
     PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
         .backing_directory = directory, .absolute = test->absolute, .decoded_replay = decoded,
@@ -142,6 +143,12 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
         .header = {NETDATA_PROMQL_ABI_VERSION, sizeof(request)}, .kind = NETDATA_PROMQL_REQUEST_INSTANT,
         .start = {.unix_seconds = PROVIDER_BASE + test->when}, .lookback_ns = (int64_t)test->lookback * INT64_C(1000000000),
     };
+    if(overlap) {
+        request.kind = NETDATA_PROMQL_REQUEST_RANGE;
+        request.end = request.start;
+        request.start.unix_seconds--;
+        request.interval_ns = INT64_C(1000000000);
+    }
     if(status == NETDATA_PROMQL_OK)
         status = netdata_promql_collect_precise(query, &provider, &request, NULL, &result, &report);
     provider_cursor_trace = NULL;
@@ -150,10 +157,19 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
     netdata_promql_query_observations_t observations = {0};
     if(report) netdata_promql_report_observations(report, &observations);
     if(average) {
-        // Four consecutive gauge positions fill (0s, 4s]. Only the uncached pass decodes them twice.
-        errors += context.storage_points[0] != 4 || observations.samples_fetched != 8 ||
-            observations.statistics.samples.total_queryable_samples != 4 ||
-            stats.replay_points != (decoded ? 0 : 4);
+        // The instant scan reborrows one primed point from (0s, 4s].
+        // The overlapping grid reads seconds 1–5 and replays two full windows.
+        // The ordinary replay also advances its DBengine lower decoder across
+        // slot 1 when the first window releases it. The decoded path has no old
+        // decoder to advance, and both windows are inside the decoded span.
+        uint64_t replay_positions = overlap ? (decoded ? 0 : 9) : 1;
+        errors += context.storage_points[0] != (overlap ? 5 : 4) ||
+            observations.samples_fetched != (overlap ? 13 : 5) ||
+            observations.statistics.samples.total_queryable_samples != (overlap ? 8 : 4) ||
+            stats.replay_points != replay_positions;
+        if(stats.replay_points != replay_positions)
+            fprintf(stderr, "%s decoded %"PRIu64" replay positions, expected %"PRIu64"\n",
+                    test->name, stats.replay_points, replay_positions);
     }
     if(observed) *observed = observations;
     if(status == NETDATA_PROMQL_OK) {
@@ -161,11 +177,21 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
         errors += netdata_promql_result_info(result, &info) != NETDATA_PROMQL_OK;
         errors += info.series_count != test->series;
         if(test->series && info.series_count) {
+            if(average) {
+                netdata_promql_series_info_t series = {0};
+                errors += netdata_promql_result_series_info(result, 0, &series) != NETDATA_PROMQL_OK ||
+                    series.point_count != (overlap ? 2 : 1);
+            }
             netdata_promql_point_info_t point = {0};
-            errors += netdata_promql_result_point(result, 0, 0, &point) != NETDATA_PROMQL_OK;
+            errors += netdata_promql_result_point(result, 0, overlap ? 1 : 0, &point) != NETDATA_PROMQL_OK;
             errors += point.value_kind != NETDATA_PROMQL_VALUE_FLOAT ||
                 netdata_promql_double_from_bits(point.value_bits) != test->value ||
                 point.time_ms != (int64_t)(PROVIDER_BASE + test->when) * 1000;
+            if(overlap)
+                errors += netdata_promql_result_point(result, 0, 0, &point) != NETDATA_PROMQL_OK ||
+                    point.value_kind != NETDATA_PROMQL_VALUE_FLOAT ||
+                    netdata_promql_double_from_bits(point.value_bits) != test->value ||
+                    point.time_ms != (int64_t)(PROVIDER_BASE + test->when - 1) * 1000;
             if(errors) fprintf(stderr, "provider value: %s got %.17g expected %.17g\n", test->name,
                                 netdata_promql_double_from_bits(point.value_bits), test->value);
         }
@@ -1142,8 +1168,9 @@ int promql_live_provider_fixture(void) {
         {"positive-counter", "fixture_provider{netdata_dimension_id=\"negative\"}", 4, 30, false, 8, 1, 0},
         {"legacy-negative", "fixture_provider{netdata_dimension_id=\"legacy\"}", 4, 30, false, -8, 1, 0},
         {"legacy-absolute", "fixture_provider{netdata_dimension_id=\"legacy\"}", 4, 30, true, 8, 1, 0},
-        {"average-replay", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 4, 30, false, 5, 1, 0},
-        {"average-decoded", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 4, 30, false, 5, 1, 0},
+        {"average-replay", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 5, 1, 0},
+        {"average-decoded", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 5, 1, 0},
+        {"average-forward", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 4, 30, false, 5, 1, 0},
         {"gauge", "fixture_provider{netdata_dimension_id=\"gauge\"}", 4, 30, false, 5, 1, 0},
         {"fine-coarse-fine", "fixture_provider{netdata_dimension_id=\"seam\"}", 20, 30, false, 40, 1, 0},
         {"fine-coarse-first", "fixture_provider{netdata_dimension_id=\"seam\"}", 30, 40, false, 50, 1, 0},
