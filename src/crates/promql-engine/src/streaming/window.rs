@@ -2,9 +2,12 @@
 //! Feed range kernels from the forward cursor or the remaining live interval.
 use super::*;
 use crate::{
+    accounting::AccountedBox,
+    histogram_work::HistogramWork,
     range_float::{RateInput, RateKind},
+    range_rates::InstantPoint,
     range_step::{Kernel, Output, Pass},
-    statistics::{add_units, weight},
+    statistics::{OwnedSamples, add_units, weight},
     streaming::{Row, SeriesReader, SeriesSource},
 };
 
@@ -235,57 +238,73 @@ impl MovingScan {
 
     pub(super) fn advance_instant_tail<S: SeriesSource>(
         &self,
-        tail: &mut InstantTail,
+        state: &mut Option<AccountedBox<InstantTail>>,
         operator: WindowOperator,
         reader: &mut SeriesReader<S>,
         tick: i64,
         row: &mut Row,
         work: &mut WindowWork,
     ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
-        let lower = tick - self.schedule.width;
-        tail.expire(tick, lower);
-        self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
+        let WindowOperator::Instant { counter, start_timestamps } = operator else {
+            unreachable!("moving instant rate");
+        };
+        let capacity = self.live_capacity(tick);
+        let arithmetic = Row::new(row.control, row.account);
+        let mut failure = None;
+        let scan = self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
             let sample = numeric::first_window_view(sample, grid);
             if sample.time_ms > lower && !sample.value.is_stale() {
                 let units = weight(sample.value);
                 row.samples_read(units);
-                tail.observe(sample.time_ms, units, *self, row.account);
+                if failure.is_none() {
+                    let receive = (|| {
+                        if state.is_none() {
+                            let context = AllocationContext::new(row.account, MemoryKind::Workspace);
+                            *state = Some(AccountedBox::new(InstantTail::new(capacity, row.account)?, &context));
+                        }
+                        let tail = state.as_mut().expect("instant tail");
+                        let live = self.live_memberships(sample.time_ms, lower, capacity);
+                        tail.observe(sample, units, live, start_timestamps, &arithmetic)?;
+                        work.max_windows = work.max_windows.max(live as u64);
+                        work.folds = work.folds.saturating_add(live as u64);
+                        Ok::<_, ExecutionError>(())
+                    })();
+                    failure = receive.err();
+                }
             }
-            // With increasing stored timestamps, any later window that contains a
-            // discarded operand also contains the two newer eligible operands.
-            Ok(tail
-                .first()
-                .map_or(Some(sample.time_ms), |first| first.checked_sub(1)))
-        })?;
-        if let Some(through) = reader.scanned_to()
-            && let Some(consumed) = tail
-                .first()
-                .map_or(Some(through), |first| first.checked_sub(1))
-        {
-            reader.release_inclusive_row(consumed, row)?;
+            Ok(Some(sample.time_ms))
+        });
+        row.absorb(&arithmetic);
+        scan?;
+        row.control.check()?;
+        if let Some(error) = failure {
+            return Err(error);
         }
-        let result = if tail.points.iter().all(Option::is_some) {
-            let (control, account) = (row.control, row.account);
-            self.evaluate_tick(
-                operator,
-                reader,
-                tick,
-                tail.points[1],
-                None,
-                None,
-                row,
-                control,
-                account,
-                work,
-            )?
-            .0
-        } else {
-            Output {
-                nonempty: tail.first().is_some(),
-                ..Output::default()
-            }
+        let Some(tail) = state else {
+            return Ok((Output::default(), 0, None));
         };
-        Ok((result, tail.units, None))
+        let units = tail.units.settle(0);
+        let next_lower = (tick != self.ticks.end_ms)
+            .then(|| tick + self.schedule.step_ms - self.schedule.width);
+        let mut result = if let [Some(first), Some(last)] = &mut tail.points {
+            let take_last = next_lower.is_none_or(|lower| last.time_ms() <= lower);
+            let last_is_float = last.is_float();
+            let result = first.evaluate(last, counter, take_last, row.control, row.account)?;
+            // A consumed histogram becomes a placeholder which has no float lease.
+            if take_last && !last_is_float {
+                tail.points[1] = None;
+            }
+            result.into()
+        } else {
+            Output::default()
+        };
+        result.nonempty = units != 0;
+        if let Some(lower) = next_lower {
+            tail.expire(lower);
+        } else {
+            *state = None;
+        }
+        Ok((result, units, None))
     }
 
     pub(super) fn evaluate_tick<S: SeriesSource>(
@@ -293,7 +312,6 @@ impl MovingScan {
         operator: WindowOperator,
         reader: &mut SeriesReader<S>,
         tick: i64,
-        replay_through: Option<i64>,
         range_clock: Option<(i64, i64)>,
         released: Option<i64>,
         row: &mut Row,
@@ -345,7 +363,7 @@ impl MovingScan {
             let mut index = 0;
             reader.window_row(
                 replay_start,
-                replay_through.unwrap_or(tick),
+                tick,
                 row,
                 &mut |point| {
                     let sample = point.sample;
@@ -491,60 +509,50 @@ impl MovingScan {
 }
 
 pub(super) struct InstantTail {
-    points: [Option<i64>; 2],
-    units: u64,
-    head: usize,
-    expiries: AccountedVec<(i64, u64)>,
+    points: [Option<InstantPoint>; 2],
+    units: LiveSlots<u64>,
+    float_samples: OwnedSamples,
 }
 
 impl InstantTail {
-    pub(super) fn new(account: &QueryAccounting) -> Self {
-        Self {
+    fn new(capacity: usize, account: &QueryAccounting) -> Result<Self, ExecutionError> {
+        Ok(Self {
             points: [None, None],
-            units: 0,
-            head: 0,
-            expiries: AccountedVec::new(account, MemoryKind::Workspace),
-        }
+            units: LiveSlots::new(capacity, || 0, account)?,
+            float_samples: OwnedSamples::new(account, 0),
+        })
     }
 
-    fn first(&self) -> Option<i64> {
-        self.points[0].or(self.points[1])
-    }
-
-    fn expire(&mut self, tick: i64, lower: i64) {
+    fn expire(&mut self, lower: i64) {
         for point in &mut self.points {
-            *point = point.filter(|&time| time > lower);
-        }
-        while let Some(&(_, units)) = self.expiries.get(self.head).filter(|entry| entry.0 <= tick) {
-            self.units -= units;
-            self.head += 1;
-        }
-        if self.head != 0 && self.head >= self.expiries.len() - self.head {
-            self.expiries.drain(..self.head);
-            self.head = 0;
+            if let Some(point) = point.take_if(|point| point.time_ms() <= lower)
+                && point.is_float()
+            {
+                self.float_samples.resize(self.float_samples.units() - 1);
+            }
         }
     }
 
-    fn observe(&mut self, time: i64, units: u64, scan: MovingScan, account: &QueryAccounting) {
-        self.points = [self.points[1], Some(time)];
-        add_units(&mut self.units, units, account);
-        let Some(expiry) = time
-            .checked_add(scan.schedule.width)
-            .filter(|&end| end <= scan.ticks.end_ms)
-        else {
-            return;
-        };
-        let expiry = crate::range_rolling::first_window_tick(
-            expiry,
-            scan.ticks.start_ms,
-            scan.ticks.end_ms,
-            scan.schedule.step_ms,
-        );
-        if let Some(last) = self.expiries.last_mut().filter(|last| last.0 == expiry) {
-            add_units(&mut last.1, units, account);
-        } else {
-            self.expiries.push((expiry, units));
+    fn observe(
+        &mut self, sample: SampleRef<'_>, units: u64, live: usize, start_timestamps: bool, row: &Row,
+    ) -> Result<(), StorageError> {
+        let expired = self.points[0].take();
+        let removed_float = expired.as_ref().is_some_and(InstantPoint::is_float);
+        let current = InstantPoint::capture_with(
+            sample, start_timestamps, expired, HistogramWork::streaming(row),
+        )?;
+        if current.is_float() != removed_float {
+            self.float_samples.resize(
+                self.float_samples.units() + u64::from(current.is_float()) - u64::from(removed_float),
+            );
         }
+        // A later window containing an older point necessarily contains these two.
+        self.points[0] = self.points[1].take();
+        self.points[1] = Some(current);
+        for weight in self.units.live_mut(live) {
+            add_units(weight, units, row.account);
+        }
+        Ok(())
     }
 }
 

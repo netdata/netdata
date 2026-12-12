@@ -850,6 +850,14 @@ impl InstantStep {
     }
 }
 impl InstantPoint {
+    pub(crate) fn time_ms(&self) -> i64 {
+        self.time
+    }
+
+    pub(crate) fn is_float(&self) -> bool {
+        matches!(self.value, OwnedValue::Float(_))
+    }
+
     pub(crate) fn capture(
         sample: SampleRef<'_>,
         use_start: bool,

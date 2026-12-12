@@ -41,6 +41,8 @@ use stored_window::StoredWindow;
 mod subquery;
 #[path = "window.rs"]
 mod window;
+#[path = "window_endpoint.rs"]
+mod window_endpoint;
 #[path = "window_fold.rs"]
 mod window_fold;
 #[path = "window_rate.rs"]

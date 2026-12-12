@@ -178,6 +178,7 @@ enum WindowInputState {
     Fold(window_fold::MovingFold),
     Transition(Option<AccountedBox<window_transitions::Transitions>>),
     Regression(Option<AccountedBox<numeric::MovingRegression>>),
+    Endpoint(window_endpoint::MovingEndpoint),
 }
 
 struct PendingValue {
@@ -294,6 +295,10 @@ impl MemberInput for WindowInput {
             WindowInputState::Fold(fold)
         } else if overlap && matches!(config, WindowOperator::Transitions { anchored: false, .. }) {
             WindowInputState::Transition(None)
+        } else if overlap && config == WindowOperator::Select(FoldKind::First) {
+            WindowInputState::Endpoint(window_endpoint::MovingEndpoint::First(None))
+        } else if overlap && config == WindowOperator::Last {
+            WindowInputState::Endpoint(window_endpoint::MovingEndpoint::Last(None))
         } else {
             read()
         };
@@ -1626,7 +1631,6 @@ where
                     reader,
                     tick,
                     None,
-                    None,
                     released,
                     row,
                     run.control,
@@ -2531,6 +2535,9 @@ impl Plan {
             };
             let range_clock = nominal_end.map(|end| run.rate_clock(self, end));
             let forward = match &mut member.input.state {
+                WindowInputState::Endpoint(endpoint) => Some(endpoint.advance(
+                    &scan, reader, tick, row, &mut run.work,
+                )?),
                 WindowInputState::Regression(_) => {
                     // A numeric peer-open failure drains only the reached source prefix.
                     scan.advance_tick(reader, tick, &mut None, row)?;
@@ -2546,12 +2553,6 @@ impl Plan {
                     &scan, operator, reader, tick, range_clock, row, &mut run.work,
                 )?),
                 WindowInputState::Instant(tail) => {
-                    let tail = tail.get_or_insert_with(|| {
-                        AccountedBox::new(
-                            window::InstantTail::new(run.account),
-                            &AllocationContext::new(run.account, MemoryKind::Workspace),
-                        )
-                    });
                     Some(scan.advance_instant_tail(tail, operator, reader, tick, row, &mut run.work)?)
                 }
                 WindowInputState::Read(decoder) => {
@@ -2587,7 +2588,6 @@ impl Plan {
                     member.input.operator,
                     reader,
                     tick,
-                    None,
                     range_clock,
                     released,
                     row,

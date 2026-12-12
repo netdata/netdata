@@ -280,7 +280,6 @@ fn advance<S: SeriesSource, const STARTS: usize>(
             operator,
             reader,
             tick,
-            None,
             range_clock,
             None,
             row,

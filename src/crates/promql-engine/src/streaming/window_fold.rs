@@ -335,7 +335,6 @@ fn advance<S: SeriesSource, T: Slot>(
         tick,
         None,
         None,
-        None,
         row,
         row.control,
         row.account,

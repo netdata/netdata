@@ -544,6 +544,22 @@ pub(crate) struct SelectedEndpoint {
 }
 
 impl SelectedEndpoint {
+    pub(crate) fn time_ms(&self) -> Option<i64> {
+        self.time
+    }
+
+    pub(crate) fn value(&self) -> Option<SampleValueRef<'_>> {
+        self.value.as_ref().map(OwnedValue::as_ref)
+    }
+
+    pub(crate) fn take_value(&mut self) -> Option<crate::statistics::ValueParts> {
+        self.time = None;
+        self.value.take().map(|value| crate::statistics::ValueParts {
+            value,
+            float_samples: self.samples.take(),
+        })
+    }
+
     pub(crate) fn update(
         &mut self,
         kind: FoldKind,

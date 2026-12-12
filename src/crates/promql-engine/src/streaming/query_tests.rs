@@ -3000,11 +3000,11 @@ fn overlapping_instant_rates_keep_pair_operands_and_weighted_expiry() {
             let (answer, stats) = collect(&query, &provider, range(4000, 8000, 1000));
             let expected = values.map(f64::to_bits);
             assert_eq!(floats(&answer.series[0]).iter().map(|point| point.1).collect::<Vec<_>>(), expected);
-            // The five windows have 3, 3, 2, 3 and 3 live members. Six live points
-            // are read once. The pair replay crosses a stale marker at ticks 4 and 7.
+            // The five windows have 3, 3, 2, 3 and 3 live members. All eight
+            // stored positions are visited once. The two stale markers add no credits.
             assert_eq!(stats.statistics.samples.total_queryable_samples, 14);
             assert_eq!(stats.statistics.samples.samples_read, 6);
-            assert_eq!(stats.samples_fetched, 8 + 5 * 2 + 2);
+            assert_eq!(stats.samples_fetched, 8);
             drop(answer);
             stats.assert_memory_released();
         }
