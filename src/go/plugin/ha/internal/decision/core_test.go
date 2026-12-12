@@ -85,7 +85,7 @@ func TestEvaluate(t *testing.T) {
 				NextEvaluation: at(5 * time.Second),
 			},
 		},
-		"of two entries with one ID and epoch the more advanced state is used": {
+		"of two entries with one ID and epoch the more advanced role is used": {
 			now: at(time.Second),
 			peers: []Member{
 				{ID: "b", Role: RoleStandby, Epoch: 2},

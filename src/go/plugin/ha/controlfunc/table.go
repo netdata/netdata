@@ -57,7 +57,7 @@ func groupParam(choices []funcapi.ParamOption) funcapi.ParamConfig {
 }
 
 // table lists the running groups with the local member's role, and offers them in the group selector. The named
-// group's row shows the answer's state and result; the other rows show their current state.
+// group's row shows the answer's role and result; the other rows show their current role.
 func (h *handler) table(m method, a namedRow) *funcapi.FunctionResponse {
 	groups := h.deps.Groups()
 	rows := [][]any{}

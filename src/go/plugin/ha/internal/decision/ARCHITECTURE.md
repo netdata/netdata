@@ -32,7 +32,7 @@ flowchart LR
         timer[Timer]
     end
     core[decision.Core]
-    transport -- "peers: ID, state, epoch, units and claims" --> core
+    transport -- "peers: ID, role, epoch, units and claims" --> core
     server -- "SetUnits(units)" --> core
     timer -- "Evaluate(now, peers)" --> core
     core -- "Decision.Self" --> transport
@@ -50,11 +50,11 @@ flowchart LR
 | `Promote()` | An operator asked this member to take the active role. It also ends a forced standby. |
 | `Hold()`, `Resume()`, `Held()` | An operator holds this member in forced standby, or ends the hold. Of `Hold` and `Promote` called before one evaluation, the last one counts. The caller persists the hold and applies it after `New` or `FromSnapshot`. |
 | `Snapshot(now)`, `FromSnapshot(cfg, snapshot, now)` | A runtime of this member stops and another runtime of the same member in the same process replaces it (role rule 7). `FromSnapshot` reports whether it continued the snapshot or, at or past the carry-over lifetime, started `pending` with its epochs. |
-| `Evaluate(now, peers)` | The peers this member sees now, each with what it last advertised: ID, state, takeover epoch, and its units, each with whether it collects it. |
+| `Evaluate(now, peers)` | The peers this member sees now, each with what it last advertised: ID, role, takeover epoch, and its units, each with whether it collects it. |
 
 | Output (`Decision`) | Meaning |
 |---|---|
-| `Self` | What this member advertises: ID, state (`pending`, `standby`, `active` or `forced_standby`), takeover epoch, and its units sorted by ID, each with `Collecting` set when this decision makes it the owner. In forced standby it lists no units. |
+| `Self` | What this member advertises: ID, role (`pending`, `standby`, `active` or `forced_standby`), takeover epoch, and its units sorted by ID, each with `Collecting` set when this decision makes it the owner. In forced standby it lists no units. |
 | `PersistEpoch` | `Self.Epoch` changed. The caller MUST persist it before it publishes `Self`. |
 | `ActiveMembers` | Every visible active member, this member included, first-ranked first; empty when this member sees none. More than one is a split. |
 | `Units` | Every unit this member or a visible peer advertises, and in forced standby this member's own units too: owner (or empty) and candidates. |
@@ -80,16 +80,16 @@ stateDiagram-v2
     forced_standby --> active: promoted
 ```
 
-Members advertise their state, so peers can tell a member waiting to take over (`pending`) from one that sees an
+Members advertise their role, so peers can tell a member waiting to take over (`pending`) from one that sees an
 active member (`standby`). A runtime that resumes another within the carry-over lifetime (role rule 7) starts in that
-runtime's state instead of `pending`.
+runtime's role instead of `pending`.
 
 | Role | Entered when | Leaves when | Owns |
 |---|---|---|---|
 | `pending` | it starts; or, in `standby`, it stops seeing an active member (the hold-down starts then) | it takes over (to `active`) or sees an active member (to `standby`) | the units it collects, unless a higher-ranked member also claims them; nothing new |
 | `standby` | it sees an active member; or, in `active`, it sees a higher-ranked active member | it stops seeing an active member (to `pending`) or is promoted (to `active`) | units it is chosen for by the unit rules |
 | `active` | it takes over or is promoted; the takeover epoch rises | it sees a higher-ranked active member (to `standby`) or is held | every unit it has |
-| `forced_standby` | an operator holds it, in any other state; the epoch does not change | it is released (to `standby` or `pending`) or promoted (to `active`) | nothing; peers never count it as a candidate |
+| `forced_standby` | an operator holds it, in any other role; the epoch does not change | it is released (to `standby` or `pending`) or promoted (to `active`) | nothing; peers never count it as a candidate |
 
 ## Rules
 
@@ -111,11 +111,11 @@ runtime's state instead of `pending`.
 6. A promoted member takes over at its next evaluation, unless it is already active. A promotion ends a forced
    standby.
 7. A runtime that replaces a stopped runtime of the same member in the same process (a configuration change)
-   resumes its state, epochs and claims when it starts within the carry-over lifetime: half the shorter of
+   resumes its role, epochs and claims when it starts within the carry-over lifetime: half the shorter of
    the two runtimes' hold-downs after the snapshot. A resumed `pending` member waits a full hold-down from its
    resume, as it has not seen any peer yet. Later, it starts `pending` with the snapshot's epochs and no
    claims. Peers start their hold-down no earlier than they see the stopped runtime leave, so with equal
-   hold-downs a resumed member has at least half a hold-down to rejoin and advertise its state before any peer can
+   hold-downs a resumed member has at least half a hold-down to rejoin and advertise its role before any peer can
    take over; members of a group SHOULD share one hold-down. A forced standby carries over in both cases.
 8. A held member is `forced_standby` whatever it sees, until it is released or promoted. A released member follows
    rules 2 to 4 from its next evaluation: `standby` when it sees an active member, otherwise `pending` with the
@@ -136,7 +136,7 @@ runtime's state instead of `pending`.
 2. The candidates of a unit are the visible members that have it and are not in forced standby, this member included.
    A unit only held members have has no candidate and no owner. A held member advertises no units, so its peers do
    not list a unit only it has; its own decision lists its units. A held peer's last unit list may still arrive after
-   its new state, claims included; it is ignored, so it adds no unit and no candidate.
+   its new role, claims included; it is ignored, so it adds no unit and no candidate.
 3. A member claims a unit when it advertises it as collected. Its advertisement follows its own latest decision, so a
    member claims exactly the units it owns. A member that starts claims nothing.
 4. The owner of a unit is, in order:
@@ -153,7 +153,7 @@ runtime's state instead of `pending`.
 ### Inputs
 
 - Peer entries with an empty ID or this member's ID are ignored. Of two entries with one ID, the first-ranked is used,
-  and of two that rank equal, the more advanced state (`active`, then `standby`, then `forced_standby`, then
+  and of two that rank equal, the more advanced role (`active`, then `standby`, then `forced_standby`, then
   `pending`).
 - Empty unit strings are ignored. A unit repeated in one list counts once, as claimed if any entry claims it.
 - The caller passes a non-decreasing time.
@@ -215,7 +215,7 @@ the questions below open. Each is settled as follows; the alternatives were cons
 | Role across a runtime replacement in one process | Resume within half the hold-down (rule 7), so a configuration change does not stop collection. | Start `pending`, which stops the units of the active member for one hold-down on every configuration change. |
 | Role after a process restart | Always start `pending`; the persisted epoch makes the old active member first-ranked, so it regains the role after one hold-down if nobody took over. | Persist the role and resume active at once, which collects on both members if another took over meanwhile. |
 | Next takeover epoch after a restart | One more than the highest epoch seen since the runtime started (with its predecessor's, when resumed); the highest epoch seen is not persisted. | Persist it too, so a restarted member never reuses a lower epoch. |
-| How an operator keeps a member out | A fourth state set by the operator, advertised so peers can show it, with the core kept through the hold so the highest epoch seen is not lost. | Advertise plain `standby` with no units, which peers cannot tell apart; or start a fresh core on release, which forgets the highest epoch seen. |
+| How an operator keeps a member out | A fourth role set by the operator, advertised so peers can show it, with the core kept through the hold so the highest epoch seen is not lost. | Advertise plain `standby` with no units, which peers cannot tell apart; or start a fresh core on release, which forgets the highest epoch seen. |
 
 ## What peers exchange
 

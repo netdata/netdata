@@ -107,7 +107,7 @@ func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 		}
 	}
 
-	c.updateState(now, view)
+	c.updateRole(now, view)
 
 	// This member takes part in the decision with the claims of its previous decision, as its peers do. In forced
 	// standby its units are listed but it is never their candidate, and it advertises none of them.
@@ -169,7 +169,7 @@ func (c *Core) normalize(peers []Member) []Member {
 	return slices.CompactFunc(view, func(a, b Member) bool { return a.ID == b.ID })
 }
 
-// advancement orders states for the tie-break of two entries with one ID and equal rank: a member that sees an active
+// advancement orders roles for the tie-break of two entries with one ID and equal rank: a member that sees an active
 // member is more advanced than one held out of the group, which is more advanced than one that waits to take over.
 func advancement(r Role) int {
 	switch r {
@@ -184,7 +184,7 @@ func advancement(r Role) int {
 	}
 }
 
-func (c *Core) updateState(now time.Time, view []Member) {
+func (c *Core) updateRole(now time.Time, view []Member) {
 	selfRank := Member{
 		ID:    c.cfg.Self,
 		Epoch: c.epoch,

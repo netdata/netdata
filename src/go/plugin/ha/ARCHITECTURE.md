@@ -303,7 +303,7 @@ to apply once:
 | `ha-resume` | Ends a forced standby: the member is `standby` when it sees an active member, otherwise `pending`, waiting the hold-down from now. It never takes the active role at once, and it can win an election under way by its epoch. | `resumed: <role>`; `not in forced standby` changes nothing |
 
 - Each answers once the runtime has saved and made the decision that follows; its table shows the named group's role
-  and epoch then, and the other groups' current state. Collection plugins learn the new answer at their next renewal,
+  and epoch then, and the other groups' current role. Collection plugins learn the new answer at their next renewal,
   within 5 s by default.
 - Access and refusals: the admin access mask (`0x7b`, permission to edit the Agent's configuration) is required. An
   info request, a call without `group` and the `None` choice (ID `:none`, which no job name can be) change nothing
@@ -408,7 +408,7 @@ The Functions are process Function providers, so the plugin runs, and answers th
   whose port is closed may not be reached; with the port closed on every member, no member joins another, each shows
   its configured peers as failed, and each takes the active role. The Windows installer adds no firewall rule, so on
   Windows the port has to be opened by hand.
-- Metadata, gossiped with every alive message (at most 266 bytes, under memberlist's 512): format version, state
+- Metadata, gossiped with every alive message (at most 266 bytes, under memberlist's 512): format version, role
   (`pending`, `standby`, `active` or `forced_standby`), takeover epoch and the host name. It says nothing about the
   unit list, so a change of units alone sends no alive message.
 - Unit list, sent by state exchange (on join and push/pull every 30 s) and by a reliable message when it changes or a
@@ -419,7 +419,7 @@ The Functions are process Function providers, so the plugin runs, and answers th
 - Leaving notice, sent best effort right before a graceful leave. memberlist reports a leave and a failure alike, so
   this notice is what shows the member as `left`; if it is lost, peers show it `failed`.
 - Every member of a group is expected to run the same build.
-- Decoding is strict: another version or kind, an unknown state or flag, a malformed or oversized string, units out
+- Decoding is strict: another version or kind, an unknown role or flag, a malformed or oversized string, units out
   of order or repeated, a count the message cannot hold (checked before allocating) and trailing bytes are refused.
   A member whose ID or metadata does not decode is not admitted. The decoders are fuzzed (`FuzzDecodeMeta`,
   `FuzzDecodeUnitList`).
@@ -432,7 +432,7 @@ The Functions are process Function providers, so the plugin runs, and answers th
   group or another key fails authentication and is discarded.
 - Trust boundary: holding the key under the group's label. A key holder not in a member's `peers` list can still join
   through another member; the status shows every member.
-- A key holder is trusted with the group's role. It can advertise any state and epoch, and messages are not bound to
+- A key holder is trusted with the group's role. It can advertise any role and epoch, and messages are not bound to
   their sender, so it can also replace another member's unit list or mark it as leaving. One consequence outlives
   it: by advertising an epoch at or one below the maximum it makes the next takeover exhaust the epoch, and the group
   job of every member that would take over fails with "takeover epoch is exhausted". Recovery: stop the group on

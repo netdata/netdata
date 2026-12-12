@@ -87,23 +87,23 @@ func encodeMeta(m meta) ([]byte, error) {
 	return b, nil
 }
 
-// decodeMeta decodes metadata. It rejects another version, an unknown state, a malformed name and trailing bytes.
+// decodeMeta decodes metadata. It rejects another version, an unknown role, a malformed name and trailing bytes.
 func decodeMeta(b []byte) (meta, error) {
 	r := reader{b: b}
 	if v := r.byte(); r.err == nil && v != formatVersion {
 		return meta{}, fmt.Errorf("unsupported metadata version %d", v)
 	}
 	var m meta
-	state := decision.Role(r.byte())
+	role := decision.Role(r.byte())
 	m.Epoch = r.uint64()
 	m.Name = r.string()
 	if err := r.finish(); err != nil {
 		return meta{}, fmt.Errorf("metadata: %w", err)
 	}
-	if !validRole(state) {
-		return meta{}, fmt.Errorf("metadata: unknown member state %d", state)
+	if !validRole(role) {
+		return meta{}, fmt.Errorf("metadata: unknown member state %d", role)
 	}
-	m.Role = state
+	m.Role = role
 	if err := checkText(m.Name, true); err != nil {
 		return meta{}, fmt.Errorf("metadata: member name: %w", err)
 	}

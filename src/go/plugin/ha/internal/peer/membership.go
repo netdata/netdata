@@ -171,7 +171,7 @@ func (m *Membership) Stop(graceful bool) {
 	}
 }
 
-// Advertise sets what this member advertises: its state, epoch and units, with the node of each unit whose node is
+// Advertise sets what this member advertises: its role, epoch and units, with the node of each unit whose node is
 // known. Peers receive it in the background.
 func (m *Membership) Advertise(self decision.Member, nodes map[string]NodeID) error {
 	m.mu.Lock()

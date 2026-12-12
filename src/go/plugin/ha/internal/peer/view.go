@@ -48,7 +48,7 @@ type Peer struct {
 	// Nodes maps a unit of Advertised.Units to the node its jobs report into, for the units whose node the member
 	// knows; nil when it knows none.
 	Nodes map[string]NodeID
-	// Since is when the member entered its membership state or, while alive, its advertised state.
+	// Since is when the member entered its membership state or, while alive, its advertised role.
 	Since time.Time
 }
 

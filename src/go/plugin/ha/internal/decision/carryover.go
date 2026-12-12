@@ -44,7 +44,7 @@ func (s Snapshot) Epoch() uint64 {
 
 // carryOverLifetime is how long a snapshot can be continued: half the shorter of the hold-down it was taken with and
 // the successor's hold-down. Peers start their hold-down no earlier than they see the member stop, so a member that
-// continues within this lifetime has at least half a hold-down to rejoin and advertise its state before any peer can
+// continues within this lifetime has at least half a hold-down to rejoin and advertise its role before any peer can
 // take over.
 func carryOverLifetime(s Snapshot, cfg Config) time.Duration {
 	return min(s.holdDown, cfg.HoldDown) / 2
@@ -53,7 +53,7 @@ func carryOverLifetime(s Snapshot, cfg Config) time.Duration {
 // FromSnapshot returns the core of a member that continues from a snapshot of its previous runtime at now, and
 // whether it continues the snapshot's role: whether now is within the carry-over lifetime.
 //
-// Within the carry-over lifetime, the member continues in the snapshot's state, with its epochs and claims: an active
+// Within the carry-over lifetime, the member continues in the snapshot's role, with its epochs and claims: an active
 // member stays active with the same epoch. A pending member waits a full hold-down from now, as its first evaluation
 // comes before it sees any peer. After the lifetime, the member starts pending as New does, with the snapshot's
 // epochs but no claims. A forced standby carries over in both cases: it is an operator's hold, not decision state.
