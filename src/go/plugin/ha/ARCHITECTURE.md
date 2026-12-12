@@ -85,9 +85,9 @@ flowchart LR
 
 ### A group starts and stops
 
-- `Init` and `Check` validate configuration only: names, options, key format, timing bounds, and whether another
-  group holds the listen port. They run for DynCfg `test` and for a replacement candidate while the incumbent runtime
-  is live, so they never open a socket or touch the state directory.
+- `Init` validates configuration only: names, options, key format, timing bounds, and whether another group holds the
+  listen port. `Check` detects nothing, as a group has no remote source. Both run for DynCfg `test` and for a
+  replacement candidate while the incumbent runtime is live, so they never open a socket or touch the state directory.
 - `Run` claims the port, reads the group's state file, and starts the decision core: continued from the carry-over
   registry when the previous runtime of the group stopped within the carry-over lifetime, `pending` otherwise. The state
   file's forced standby is applied before the first decision, whatever the previous runtime left. A group without a
@@ -114,9 +114,10 @@ flowchart LR
 A configuration update, a DynCfg restart, a disable then enable or a rotated secret replaces the runtime in the same
 process. Without carry-over the active member would start `pending` and stop its units for a hold-down.
 
-- The stopping runtime first withdraws the group from `ha-status` and the operator Functions, then leaves a snapshot of
-  its decision state (state, epochs, claims) and the time it took its role, keyed by group and member ID. The next
-  runtime of that group takes it, if its epoch is the persisted one.
+- The stopping runtime first withdraws its ownership registration, so the group's local consumers keep their state, then
+  withdraws the group from `ha-status` and the operator Functions, then leaves a snapshot of its decision state (role,
+  epochs, claims) and the time it took its role, keyed by group and member ID. The next runtime of that group takes it,
+  if its epoch is the persisted one.
 - Within the carry-over lifetime, half the shorter of the two runtimes' hold-downs after the stop, the new runtime
   continues: an active member stays active with the same epoch, and `Time In Role` continues; a `pending` member waits
   a full hold-down again, as it has not seen any peer yet. Later it starts `pending`, with its epochs. In both cases

@@ -25,19 +25,19 @@ time and stores state, and this package turns what a member sees into what it do
 
 ```mermaid
 flowchart LR
-    subgraph caller[Coordinator, per group]
-        transport[Peer transport]
-        store[Epoch store]
-        server[Ownership server]
+    subgraph caller[Group runtime, one per group]
+        peers[Peer membership]
+        statefile[State file]
+        ownership[Ownership service]
         timer[Timer]
     end
     core[decision.Core]
-    transport -- "peers: ID, role, epoch, units and claims" --> core
-    server -- "SetUnits(units)" --> core
+    peers -- "peers: ID, role, epoch, units and claims" --> core
+    ownership -- "SetUnits(units)" --> core
     timer -- "Evaluate(now, peers)" --> core
-    core -- "Decision.Self" --> transport
-    core -- "PersistEpoch, Self.Epoch" --> store
-    core -- "Owns(unit)" --> server
+    core -- "Decision.Self" --> peers
+    core -- "PersistEpoch, Self.Epoch" --> statefile
+    core -- "Owns(unit)" --> ownership
     core -- "NextEvaluation" --> timer
 ```
 
@@ -58,7 +58,7 @@ flowchart LR
 | `PersistEpoch` | `Self.Epoch` changed. The caller MUST persist it before it publishes `Self`. |
 | `ActiveMembers` | Every visible active member, this member included, first-ranked first; empty when this member sees none. More than one is a split. |
 | `Units` | Every unit this member or a visible peer advertises, and in forced standby this member's own units too: owner (or empty) and candidates. |
-| `Unit(id)`, `Owns(id)`, `Unit.SingleCandidate()` | Lookups for the ownership server and the status view. |
+| `Unit(id)`, `Owns(id)`, `Unit.SingleCandidate()` | Lookups for the ownership service's answers and the status view. |
 | `NextEvaluation` | When the decision can change with no new view or unit list: a hold-down end. |
 
 ## Roles
@@ -183,7 +183,7 @@ runtime's role instead of `pending`.
 | The active member fails | Others turn `pending`, keep the units they collect, and the first-ranked takes over after the hold-down. The units only the failed member collected have no owner until then. |
 | Partition | Each side without an active member elects its own after the hold-down; both sides collect units both have. |
 | Heal | The first-ranked active member (higher epoch, then lower ID) stays active and the other turns `standby` at once. That is normally the member that took over last; a member that restarted during the partition may have forgotten higher epochs and lose. A unit collected on both sides stays with the active member if it has it, and otherwise with the first-ranked collector. |
-| A member starts | It claims nothing and owns nothing until it sees an active member or takes over. Units nobody owns meanwhile are answered `PENDING` by the plugin, so its consumers keep their state: units they still collect, after a restart of the coordinator alone, stay collected, and nothing new starts. A member that starts alone with plugins that start too leaves their units uncollected for one hold-down; a group without a listener promotes itself at once unless it is held (plugin `ARCHITECTURE.md`), so it has no such gap. |
+| A member starts | It claims nothing and owns nothing until it sees an active member or takes over. Units nobody owns meanwhile are answered `PENDING` by the plugin, so its consumers keep their state: units they still collect, after a restart of the coordinator alone, stay collected, and nothing new starts. A member that starts alone with plugins that start too leaves their units uncollected for one hold-down. |
 | The active member's configuration changes | Its new runtime continues active with the same epoch and claims when it starts within the carry-over lifetime. Peers go `pending` when they see it leave and return to `standby` when it rejoins and advertises; the lifetime leaves it at least half a hold-down for that, and a rejoin slower than the rest of the peers' hold-down lets a peer take over, after which it turns `standby`. A replacement longer than the lifetime starts `pending` and turns `standby` if a peer took over. |
 | The active member restarts | It returns `pending` and ranks first by its epoch, so it takes the role back after the hold-down if no other member took over meanwhile. When only its coordinator restarted, its plugins keep collecting through the hold-down (their units have no owner, so they keep their state); when the whole Agent restarted, its plugins start over and the gap equals the hold-down. A restart longer than the time others need to take over leaves the role with them, and its plugins stand by once it sees the active member. |
 | A paused active member runs again | It trusts its view: it stays active until the view shows the member that took over, then steps down. |

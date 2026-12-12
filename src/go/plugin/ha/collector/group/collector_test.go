@@ -72,9 +72,9 @@ func TestShippedArtifacts(t *testing.T) {
 	collecttest.AssertHealthAlertsTargetChartTemplate(t, healthConfig, charts)
 }
 
-// Init and Check validate configuration only: they run on configuration tests and
-// replacement candidates while the group's runtime is live, so they must not touch
-// the state directory.
+// Init validates configuration only and Check detects nothing: they run on configuration
+// tests and replacement candidates while the group's runtime is live, so they must not
+// touch the state directory.
 func TestInitCheck(t *testing.T) {
 	tests := map[string]struct {
 		name      string
