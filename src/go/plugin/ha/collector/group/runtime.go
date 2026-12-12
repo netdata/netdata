@@ -142,7 +142,7 @@ func (c *Collector) newCore(saved groupState) (*decision.Core, handoff, error) {
 	if saved.ForcedStandby {
 		core.Hold()
 	} else {
-		core.Release()
+		core.Resume()
 	}
 	return core, ho, nil
 }
@@ -155,7 +155,7 @@ func (c *Collector) resumeOrNew(epoch uint64) (*decision.Core, handoff, error) {
 	now := c.now()
 	// A snapshot whose epoch is not the persisted one is not this member's latest state.
 	if ho, ok := c.deps.Handoffs.Take(c.Name, c.deps.Member.ID); ok && ho.snapshot.Epoch() == epoch {
-		core, err := decision.Resume(cfg, ho.snapshot, now)
+		core, err := decision.FromSnapshot(cfg, ho.snapshot, now)
 		if !decision.Resumes(ho.snapshot, cfg, now) {
 			ho = handoff{}
 		}
@@ -188,7 +188,7 @@ type groupRuntime struct {
 	// names is the last known name of the member of each configured peer entry, kept while the runtime runs.
 	names map[string]string
 	// role is the role reported since roleSince; a resumed runtime starts with its predecessor's.
-	role      decision.State
+	role      decision.Role
 	roleSince time.Time
 	status    string
 }

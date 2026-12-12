@@ -67,8 +67,8 @@ func TestEvaluate(t *testing.T) {
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StatePending,
-					Units: []HeldUnit{{ID: "u"}},
+					Role:  RolePending,
+					Units: []AdvertisedUnit{{ID: "u"}},
 				},
 				Units:          []Unit{{ID: "u", Candidates: []string{"a"}}},
 				NextEvaluation: at(testHoldDown),
@@ -78,8 +78,8 @@ func TestEvaluate(t *testing.T) {
 			now: at(time.Second),
 			want: Decision{
 				Self: Member{
-					ID:    "a",
-					State: StatePending,
+					ID:   "a",
+					Role: RolePending,
 				},
 				Units:          []Unit{},
 				NextEvaluation: at(5 * time.Second),
@@ -88,13 +88,13 @@ func TestEvaluate(t *testing.T) {
 		"of two entries with one ID and epoch the more advanced state is used": {
 			now: at(time.Second),
 			peers: []Member{
-				{ID: "b", State: StateStandby, Epoch: 2},
-				{ID: "b", State: StateActive, Epoch: 2},
+				{ID: "b", Role: RoleStandby, Epoch: 2},
+				{ID: "b", Role: RoleActive, Epoch: 2},
 			},
 			want: Decision{
 				Self: Member{
-					ID:    "a",
-					State: StateStandby,
+					ID:   "a",
+					Role: RoleStandby,
 				},
 				ActiveMembers: []string{"b"},
 				Units:         []Unit{},
@@ -103,15 +103,15 @@ func TestEvaluate(t *testing.T) {
 		"invalid and duplicate peers are ignored": {
 			now: at(time.Second),
 			peers: []Member{
-				{ID: "", State: StateActive, Epoch: 9},
-				{ID: "a", State: StateActive, Epoch: 9},
-				{ID: "b", State: StateStandby, Epoch: 1, Units: []HeldUnit{{ID: "x"}, {ID: "x"}, {ID: ""}}},
-				{ID: "b", State: StateActive, Epoch: 3, Units: []HeldUnit{{ID: "y"}}},
+				{ID: "", Role: RoleActive, Epoch: 9},
+				{ID: "a", Role: RoleActive, Epoch: 9},
+				{ID: "b", Role: RoleStandby, Epoch: 1, Units: []AdvertisedUnit{{ID: "x"}, {ID: "x"}, {ID: ""}}},
+				{ID: "b", Role: RoleActive, Epoch: 3, Units: []AdvertisedUnit{{ID: "y"}}},
 			},
 			want: Decision{
 				Self: Member{
-					ID:    "a",
-					State: StateStandby,
+					ID:   "a",
+					Role: RoleStandby,
 				},
 				ActiveMembers: []string{"b"},
 				Units:         []Unit{{ID: "y", Owner: "b", Candidates: []string{"b"}}},
@@ -120,15 +120,15 @@ func TestEvaluate(t *testing.T) {
 		"a unit the active member lacks goes to its first-ranked collector, not its first-ranked holder": {
 			now: at(time.Second),
 			peers: []Member{
-				{ID: "b", State: StateActive, Epoch: 1, Units: []HeldUnit{{ID: "s", Collecting: true}}},
-				{ID: "c", State: StateStandby, Units: []HeldUnit{{ID: "x"}}},
-				{ID: "d", State: StateStandby, Units: []HeldUnit{{ID: "x", Collecting: true}}},
-				{ID: "e", State: StateStandby, Units: []HeldUnit{{ID: "x", Collecting: true}}},
+				{ID: "b", Role: RoleActive, Epoch: 1, Units: []AdvertisedUnit{{ID: "s", Collecting: true}}},
+				{ID: "c", Role: RoleStandby, Units: []AdvertisedUnit{{ID: "x"}}},
+				{ID: "d", Role: RoleStandby, Units: []AdvertisedUnit{{ID: "x", Collecting: true}}},
+				{ID: "e", Role: RoleStandby, Units: []AdvertisedUnit{{ID: "x", Collecting: true}}},
 			},
 			want: Decision{
 				Self: Member{
-					ID:    "a",
-					State: StateStandby,
+					ID:   "a",
+					Role: RoleStandby,
 				},
 				ActiveMembers: []string{"b"},
 				Units: []Unit{
@@ -140,13 +140,13 @@ func TestEvaluate(t *testing.T) {
 		"the active member owns a unit it has, whoever collects it": {
 			now: at(time.Second),
 			peers: []Member{
-				{ID: "b", State: StateActive, Epoch: 1, Units: []HeldUnit{{ID: "x"}}},
-				{ID: "c", State: StateStandby, Units: []HeldUnit{{ID: "x", Collecting: true}}},
+				{ID: "b", Role: RoleActive, Epoch: 1, Units: []AdvertisedUnit{{ID: "x"}}},
+				{ID: "c", Role: RoleStandby, Units: []AdvertisedUnit{{ID: "x", Collecting: true}}},
 			},
 			want: Decision{
 				Self: Member{
-					ID:    "a",
-					State: StateStandby,
+					ID:   "a",
+					Role: RoleStandby,
 				},
 				ActiveMembers: []string{"b"},
 				Units:         []Unit{{ID: "x", Owner: "b", Candidates: []string{"b", "c"}}},
@@ -156,14 +156,14 @@ func TestEvaluate(t *testing.T) {
 			units: []string{"x"},
 			now:   at(time.Second),
 			peers: []Member{
-				{ID: "b", State: StateActive, Epoch: 1},
-				{ID: "c", State: StateStandby, Units: []HeldUnit{{ID: "x"}}},
+				{ID: "b", Role: RoleActive, Epoch: 1},
+				{ID: "c", Role: RoleStandby, Units: []AdvertisedUnit{{ID: "x"}}},
 			},
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateStandby,
-					Units: []HeldUnit{{ID: "x", Collecting: true}},
+					Role:  RoleStandby,
+					Units: []AdvertisedUnit{{ID: "x", Collecting: true}},
 				},
 				ActiveMembers: []string{"b"},
 				Units:         []Unit{{ID: "x", Owner: "a", Candidates: []string{"a", "c"}}},
@@ -172,16 +172,16 @@ func TestEvaluate(t *testing.T) {
 		"with no active member visible a member keeps what it collects and claims nothing new": {
 			units: []string{"u"},
 			prep: func(c *Core) {
-				c.Evaluate(at(time.Second), []Member{{ID: "b", State: StateActive, Epoch: 1}})
+				c.Evaluate(at(time.Second), []Member{{ID: "b", Role: RoleActive, Epoch: 1}})
 				c.SetUnits([]string{"u", "w"})
 			},
 			now:   at(2 * time.Second),
-			peers: []Member{{ID: "c", Units: []HeldUnit{{ID: "v", Collecting: true}}}},
+			peers: []Member{{ID: "c", Units: []AdvertisedUnit{{ID: "v", Collecting: true}}}},
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StatePending,
-					Units: []HeldUnit{{ID: "u", Collecting: true}, {ID: "w"}},
+					Role:  RolePending,
+					Units: []AdvertisedUnit{{ID: "u", Collecting: true}, {ID: "w"}},
 				},
 				Units: []Unit{
 					{ID: "u", Owner: "a", Candidates: []string{"a"}},
@@ -194,14 +194,14 @@ func TestEvaluate(t *testing.T) {
 		"takeover epoch is above every epoch seen": {
 			epoch: 2,
 			prep: func(c *Core) {
-				c.Evaluate(at(time.Second), []Member{{ID: "b", State: StateActive, Epoch: 7}})
+				c.Evaluate(at(time.Second), []Member{{ID: "b", Role: RoleActive, Epoch: 7}})
 				c.Evaluate(at(2*time.Second), nil)
 			},
 			now: at(7 * time.Second),
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateActive,
+					Role:  RoleActive,
 					Epoch: 8,
 				},
 				PersistEpoch:  true,
@@ -211,11 +211,11 @@ func TestEvaluate(t *testing.T) {
 		},
 		"a pending member does not defer to a higher-ranked standby peer": {
 			now:   at(6 * time.Second),
-			peers: []Member{{ID: "b", State: StateStandby, Epoch: 1}},
+			peers: []Member{{ID: "b", Role: RoleStandby, Epoch: 1}},
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateActive,
+					Role:  RoleActive,
 					Epoch: 2,
 				},
 				PersistEpoch:  true,
@@ -225,11 +225,11 @@ func TestEvaluate(t *testing.T) {
 		},
 		"a pending member defers to a higher-ranked pending peer up to twice the hold-down": {
 			now:   at(6 * time.Second),
-			peers: []Member{{ID: "b", State: StatePending, Epoch: 1}},
+			peers: []Member{{ID: "b", Role: RolePending, Epoch: 1}},
 			want: Decision{
 				Self: Member{
-					ID:    "a",
-					State: StatePending,
+					ID:   "a",
+					Role: RolePending,
 				},
 				Units:          []Unit{},
 				NextEvaluation: at(10 * time.Second),
@@ -239,11 +239,11 @@ func TestEvaluate(t *testing.T) {
 			epoch: 4,
 			prep:  func(c *Core) { c.Promote(); c.Evaluate(at(time.Second), nil) },
 			now:   at(2 * time.Second),
-			peers: []Member{{ID: "b", State: StateActive, Epoch: 5}},
+			peers: []Member{{ID: "b", Role: RoleActive, Epoch: 5}},
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateActive,
+					Role:  RoleActive,
 					Epoch: 5,
 				},
 				ActiveMembers: []string{"a", "b"},
@@ -261,7 +261,7 @@ func TestEvaluate(t *testing.T) {
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateActive,
+					Role:  RoleActive,
 					Epoch: 5,
 				},
 				ActiveMembers: []string{"a"},
@@ -271,11 +271,11 @@ func TestEvaluate(t *testing.T) {
 		"an active member steps down for a higher-ranked active peer": {
 			prep:  func(c *Core) { c.Promote(); c.Evaluate(at(time.Second), nil) },
 			now:   at(2 * time.Second),
-			peers: []Member{{ID: "b", State: StateActive, Epoch: 2}},
+			peers: []Member{{ID: "b", Role: RoleActive, Epoch: 2}},
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateStandby,
+					Role:  RoleStandby,
 					Epoch: 1,
 				},
 				ActiveMembers: []string{"b"},
@@ -285,15 +285,15 @@ func TestEvaluate(t *testing.T) {
 		"a resumed active member trusts its view until it shows the new active member": {
 			prep: func(c *Core) {
 				c.Promote()
-				c.Evaluate(at(time.Second), []Member{{ID: "b", State: StateStandby}})
+				c.Evaluate(at(time.Second), []Member{{ID: "b", Role: RoleStandby}})
 			},
 			// A stale view after a long pause still shows b as standby.
 			now:   at(time.Minute),
-			peers: []Member{{ID: "b", State: StateStandby}},
+			peers: []Member{{ID: "b", Role: RoleStandby}},
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateActive,
+					Role:  RoleActive,
 					Epoch: 1,
 				},
 				ActiveMembers: []string{"a"},
@@ -309,8 +309,8 @@ func TestEvaluate(t *testing.T) {
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StatePending,
-					Units: []HeldUnit{{ID: "v"}},
+					Role:  RolePending,
+					Units: []AdvertisedUnit{{ID: "v"}},
 				},
 				Units:          []Unit{{ID: "v", Candidates: []string{"a"}}},
 				NextEvaluation: at(5 * time.Second),
@@ -324,7 +324,7 @@ func TestEvaluate(t *testing.T) {
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateForcedStandby,
+					Role:  RoleForcedStandby,
 					Epoch: 3,
 				},
 				Units: []Unit{{ID: "u", Candidates: []string{}}},
@@ -340,7 +340,7 @@ func TestEvaluate(t *testing.T) {
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateForcedStandby,
+					Role:  RoleForcedStandby,
 					Epoch: 1,
 				},
 				Units: []Unit{{ID: "u", Candidates: []string{}}},
@@ -350,11 +350,11 @@ func TestEvaluate(t *testing.T) {
 			units: []string{"u"},
 			prep:  func(c *Core) { c.Hold() },
 			now:   at(time.Second),
-			peers: []Member{{ID: "b", State: StateActive, Epoch: 2}},
+			peers: []Member{{ID: "b", Role: RoleActive, Epoch: 2}},
 			want: Decision{
 				Self: Member{
-					ID:    "a",
-					State: StateForcedStandby,
+					ID:   "a",
+					Role: RoleForcedStandby,
 				},
 				ActiveMembers: []string{"b"},
 				Units:         []Unit{{ID: "u", Candidates: []string{}}},
@@ -364,11 +364,11 @@ func TestEvaluate(t *testing.T) {
 			units: []string{"u"},
 			prep:  func(c *Core) { c.Hold() },
 			now:   at(time.Second),
-			peers: []Member{{ID: "b", State: StateActive, Epoch: 2, Units: []HeldUnit{{ID: "u", Collecting: true}}}},
+			peers: []Member{{ID: "b", Role: RoleActive, Epoch: 2, Units: []AdvertisedUnit{{ID: "u", Collecting: true}}}},
 			want: Decision{
 				Self: Member{
-					ID:    "a",
-					State: StateForcedStandby,
+					ID:   "a",
+					Role: RoleForcedStandby,
 				},
 				ActiveMembers: []string{"b"},
 				Units:         []Unit{{ID: "u", Owner: "b", Candidates: []string{"b"}}},
@@ -378,14 +378,14 @@ func TestEvaluate(t *testing.T) {
 			units: []string{"s"},
 			now:   at(time.Second),
 			peers: []Member{
-				{ID: "b", State: StateForcedStandby, Epoch: 5, Units: []HeldUnit{{ID: "s", Collecting: true}}},
-				{ID: "c", State: StateActive, Epoch: 2},
+				{ID: "b", Role: RoleForcedStandby, Epoch: 5, Units: []AdvertisedUnit{{ID: "s", Collecting: true}}},
+				{ID: "c", Role: RoleActive, Epoch: 2},
 			},
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateStandby,
-					Units: []HeldUnit{{ID: "s", Collecting: true}},
+					Role:  RoleStandby,
+					Units: []AdvertisedUnit{{ID: "s", Collecting: true}},
 				},
 				ActiveMembers: []string{"c"},
 				Units:         []Unit{{ID: "s", Owner: "a", Candidates: []string{"a"}}},
@@ -395,17 +395,17 @@ func TestEvaluate(t *testing.T) {
 			units: []string{"s"},
 			now:   at(time.Second),
 			peers: []Member{
-				{ID: "b", State: StateForcedStandby, Epoch: 5, Units: []HeldUnit{
+				{ID: "b", Role: RoleForcedStandby, Epoch: 5, Units: []AdvertisedUnit{
 					{ID: "only-b", Collecting: true},
 					{ID: "s", Collecting: true},
 				}},
-				{ID: "c", State: StateActive, Epoch: 2},
+				{ID: "c", Role: RoleActive, Epoch: 2},
 			},
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateStandby,
-					Units: []HeldUnit{{ID: "s", Collecting: true}},
+					Role:  RoleStandby,
+					Units: []AdvertisedUnit{{ID: "s", Collecting: true}},
 				},
 				ActiveMembers: []string{"c"},
 				Units:         []Unit{{ID: "s", Owner: "a", Candidates: []string{"a"}}},
@@ -416,15 +416,15 @@ func TestEvaluate(t *testing.T) {
 			prep: func(c *Core) {
 				c.Hold()
 				c.Evaluate(at(time.Second), nil)
-				c.Release()
+				c.Resume()
 			},
 			now:   at(2 * time.Second),
-			peers: []Member{{ID: "b", State: StateActive, Epoch: 1}},
+			peers: []Member{{ID: "b", Role: RoleActive, Epoch: 1}},
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateStandby,
-					Units: []HeldUnit{{ID: "u", Collecting: true}},
+					Role:  RoleStandby,
+					Units: []AdvertisedUnit{{ID: "u", Collecting: true}},
 				},
 				ActiveMembers: []string{"b"},
 				Units:         []Unit{{ID: "u", Owner: "a", Candidates: []string{"a"}}},
@@ -435,14 +435,14 @@ func TestEvaluate(t *testing.T) {
 			prep: func(c *Core) {
 				c.Hold()
 				c.Evaluate(at(10*time.Second), nil)
-				c.Release()
+				c.Resume()
 			},
 			now: at(11 * time.Second),
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StatePending,
-					Units: []HeldUnit{{ID: "u"}},
+					Role:  RolePending,
+					Units: []AdvertisedUnit{{ID: "u"}},
 				},
 				Units:          []Unit{{ID: "u", Candidates: []string{"a"}}},
 				NextEvaluation: at(11*time.Second + testHoldDown),
@@ -452,16 +452,16 @@ func TestEvaluate(t *testing.T) {
 			units: []string{"u"},
 			prep: func(c *Core) {
 				c.Hold()
-				c.Evaluate(at(time.Second), []Member{{ID: "b", State: StateActive, Epoch: 7}})
+				c.Evaluate(at(time.Second), []Member{{ID: "b", Role: RoleActive, Epoch: 7}})
 				c.Promote()
 			},
 			now: at(2 * time.Second),
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateActive,
+					Role:  RoleActive,
 					Epoch: 8,
-					Units: []HeldUnit{{ID: "u", Collecting: true}},
+					Units: []AdvertisedUnit{{ID: "u", Collecting: true}},
 				},
 				PersistEpoch:  true,
 				ActiveMembers: []string{"a"},
@@ -477,8 +477,8 @@ func TestEvaluate(t *testing.T) {
 			now: at(time.Second),
 			want: Decision{
 				Self: Member{
-					ID:    "a",
-					State: StateForcedStandby,
+					ID:   "a",
+					Role: RoleForcedStandby,
 				},
 				Units: []Unit{{ID: "u", Candidates: []string{}}},
 			},
@@ -493,9 +493,9 @@ func TestEvaluate(t *testing.T) {
 			want: Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateActive,
+					Role:  RoleActive,
 					Epoch: 1,
-					Units: []HeldUnit{{ID: "u", Collecting: true}},
+					Units: []AdvertisedUnit{{ID: "u", Collecting: true}},
 				},
 				PersistEpoch:  true,
 				ActiveMembers: []string{"a"},
@@ -505,14 +505,14 @@ func TestEvaluate(t *testing.T) {
 		"of two entries with one ID and rank, a standby entry is used over a held one": {
 			now: at(time.Second),
 			peers: []Member{
-				{ID: "b", State: StateForcedStandby, Epoch: 1, Units: []HeldUnit{{ID: "v"}}},
-				{ID: "b", State: StateStandby, Epoch: 1, Units: []HeldUnit{{ID: "v"}}},
-				{ID: "c", State: StateActive, Epoch: 2},
+				{ID: "b", Role: RoleForcedStandby, Epoch: 1, Units: []AdvertisedUnit{{ID: "v"}}},
+				{ID: "b", Role: RoleStandby, Epoch: 1, Units: []AdvertisedUnit{{ID: "v"}}},
+				{ID: "c", Role: RoleActive, Epoch: 2},
 			},
 			want: Decision{
 				Self: Member{
-					ID:    "a",
-					State: StateStandby,
+					ID:   "a",
+					Role: RoleStandby,
 				},
 				ActiveMembers: []string{"c"},
 				Units:         []Unit{{ID: "v", Owner: "b", Candidates: []string{"b"}}},
@@ -521,14 +521,14 @@ func TestEvaluate(t *testing.T) {
 		"of two entries with one ID and rank, a held entry is used over a pending one": {
 			now: at(time.Second),
 			peers: []Member{
-				{ID: "b", State: StatePending, Epoch: 1, Units: []HeldUnit{{ID: "v"}}},
-				{ID: "b", State: StateForcedStandby, Epoch: 1, Units: []HeldUnit{{ID: "v"}}},
-				{ID: "c", State: StateActive, Epoch: 2},
+				{ID: "b", Role: RolePending, Epoch: 1, Units: []AdvertisedUnit{{ID: "v"}}},
+				{ID: "b", Role: RoleForcedStandby, Epoch: 1, Units: []AdvertisedUnit{{ID: "v"}}},
+				{ID: "c", Role: RoleActive, Epoch: 2},
 			},
 			want: Decision{
 				Self: Member{
-					ID:    "a",
-					State: StateStandby,
+					ID:   "a",
+					Role: RoleStandby,
 				},
 				ActiveMembers: []string{"c"},
 				// The pending entry would make b the owner of v; the held one's list is stale and adds nothing.

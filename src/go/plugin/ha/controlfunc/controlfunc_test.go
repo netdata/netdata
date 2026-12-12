@@ -207,7 +207,7 @@ func TestHandleRaw(t *testing.T) {
 			req:         dashboard(methodStandby, ""),
 			payload:     `{"selections":{"group":["{choice}"]},"timeout":120000,"last":200}`,
 			wantStatus:  200,
-			wantApplied: []status.Action{status.ActionStandby},
+			wantApplied: []status.Action{status.ActionHold},
 			wantRows:    applied,
 		},
 		"the Cloud table's request fields and filters carry no input": {
@@ -216,7 +216,7 @@ func TestHandleRaw(t *testing.T) {
 				`"Takeover Epoch":["3"],"Result":[""]},"query":"poll","timeout":10,"last":200,` +
 				`"_auxiliary":{"source":"table"}}`,
 			wantStatus:  200,
-			wantApplied: []status.Action{status.ActionStandby},
+			wantApplied: []status.Action{status.ActionHold},
 			wantRows:    applied,
 		},
 		"the dashboard's search term alone changes nothing": {
@@ -246,7 +246,7 @@ func TestHandleRaw(t *testing.T) {
 				Payload:     []byte(`{"group":"pollers"}`),
 			},
 			wantStatus:  200,
-			wantApplied: []status.Action{status.ActionStandby},
+			wantApplied: []status.Action{status.ActionHold},
 			wantRows:    applied,
 		},
 		"an argument names the group directly over a selection": {
@@ -257,7 +257,7 @@ func TestHandleRaw(t *testing.T) {
 				Payload:     []byte(`{"selections":{"group":["other"]}}`),
 			},
 			wantStatus:  200,
-			wantApplied: []status.Action{status.ActionStandby},
+			wantApplied: []status.Action{status.ActionHold},
 			wantRows:    applied,
 		},
 		"a misspelled argument is refused": {
@@ -303,7 +303,7 @@ func TestHandleRaw(t *testing.T) {
 		"standby": {
 			req:         request(methodStandby, admin, "group:pollers"),
 			wantStatus:  200,
-			wantApplied: []status.Action{status.ActionStandby},
+			wantApplied: []status.Action{status.ActionHold},
 			wantRows:    applied,
 		},
 		"resume": {

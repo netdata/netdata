@@ -55,7 +55,7 @@ const MaxUnits = 10000
 
 // meta is what a member gossips about itself.
 type meta struct {
-	State      decision.State
+	Role       decision.Role
 	Epoch      uint64
 	UnitCount  uint32
 	UnitDigest uint64
@@ -69,7 +69,7 @@ type NodeID [nodeIDSize]byte
 // unitList is a member's unit list as it travels by state exchange.
 type unitList struct {
 	Member string
-	Units  []decision.HeldUnit
+	Units  []decision.AdvertisedUnit
 	// Nodes maps a unit of Units to its node, for the units whose node is known; nil when none is. A zero node
 	// counts as unknown.
 	Nodes map[string]NodeID
@@ -77,15 +77,15 @@ type unitList struct {
 
 // encodeMeta encodes metadata. A name longer than 255 bytes is cut at a character boundary.
 func encodeMeta(m meta) ([]byte, error) {
-	if !validState(m.State) {
-		return nil, fmt.Errorf("invalid member state %d", m.State)
+	if !validRole(m.Role) {
+		return nil, fmt.Errorf("invalid member state %d", m.Role)
 	}
 	name := truncate(m.Name, maxString)
 	if err := checkText(name, true); err != nil {
 		return nil, fmt.Errorf("member name: %w", err)
 	}
 	b := make([]byte, 0, metaFixedSize+1+len(name))
-	b = append(b, formatVersion, byte(m.State))
+	b = append(b, formatVersion, byte(m.Role))
 	b = binary.BigEndian.AppendUint64(b, m.Epoch)
 	b = binary.BigEndian.AppendUint32(b, m.UnitCount)
 	b = binary.BigEndian.AppendUint64(b, m.UnitDigest)
@@ -100,7 +100,7 @@ func decodeMeta(b []byte) (meta, error) {
 		return meta{}, fmt.Errorf("unsupported metadata version %d", v)
 	}
 	var m meta
-	state := decision.State(r.byte())
+	state := decision.Role(r.byte())
 	m.Epoch = r.uint64()
 	m.UnitCount = r.uint32()
 	m.UnitDigest = r.uint64()
@@ -108,10 +108,10 @@ func decodeMeta(b []byte) (meta, error) {
 	if err := r.finish(); err != nil {
 		return meta{}, fmt.Errorf("metadata: %w", err)
 	}
-	if !validState(state) {
+	if !validRole(state) {
 		return meta{}, fmt.Errorf("metadata: unknown member state %d", state)
 	}
-	m.State = state
+	m.Role = state
 	if err := checkText(m.Name, true); err != nil {
 		return meta{}, fmt.Errorf("metadata: member name: %w", err)
 	}
@@ -180,7 +180,7 @@ func decodeUnitList(b []byte) (unitList, uint64, error) {
 	if uint64(count)*3 > uint64(len(b)-r.off) {
 		return unitList{}, 0, errors.New("unit list: count exceeds the message")
 	}
-	units := make([]decision.HeldUnit, 0, count)
+	units := make([]decision.AdvertisedUnit, 0, count)
 	var nodes map[string]NodeID
 	for i := range count {
 		id := r.string()
@@ -210,7 +210,7 @@ func decodeUnitList(b []byte) (unitList, uint64, error) {
 		if n := len(units); n > 0 && strings.Compare(units[n-1].ID, id) >= 0 {
 			return unitList{}, 0, errors.New("unit list: units are not sorted without repeats")
 		}
-		units = append(units, decision.HeldUnit{
+		units = append(units, decision.AdvertisedUnit{
 			ID:         id,
 			Collecting: flags&flagCollecting != 0,
 		})
@@ -263,9 +263,9 @@ func unitDigest(b []byte) uint64 {
 	return h.Sum64()
 }
 
-func validState(s decision.State) bool {
+func validRole(s decision.Role) bool {
 	switch s {
-	case decision.StatePending, decision.StateStandby, decision.StateActive, decision.StateForcedStandby:
+	case decision.RolePending, decision.RoleStandby, decision.RoleActive, decision.RoleForcedStandby:
 		return true
 	default:
 		return false

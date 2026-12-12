@@ -14,30 +14,30 @@ import (
 	"time"
 )
 
-// State is a member's state. Members advertise it to each other.
-type State uint8
+// Role is a member's state. Members advertise it to each other.
+type Role uint8
 
 const (
-	// StatePending means no active member is visible and the member waits for the hold-down to take over.
-	StatePending State = iota
-	// StateStandby means another member is visible as active.
-	StateStandby
-	// StateActive means the member is active.
-	StateActive
-	// StateForcedStandby means an operator holds the member out of the group's decisions until it is released or
+	// RolePending means no active member is visible and the member waits for the hold-down to take over.
+	RolePending Role = iota
+	// RoleStandby means another member is visible as active.
+	RoleStandby
+	// RoleActive means the member is active.
+	RoleActive
+	// RoleForcedStandby means an operator holds the member out of the group's decisions until it is released or
 	// promoted: it is never active, never a unit's candidate or owner, and never waited for.
-	StateForcedStandby
+	RoleForcedStandby
 )
 
-func (s State) String() string {
+func (s Role) String() string {
 	switch s {
-	case StatePending:
+	case RolePending:
 		return "pending"
-	case StateStandby:
+	case RoleStandby:
 		return "standby"
-	case StateActive:
+	case RoleActive:
 		return "active"
-	case StateForcedStandby:
+	case RoleForcedStandby:
 		return "forced_standby"
 	default:
 		return "unknown"
@@ -48,13 +48,13 @@ func (s State) String() string {
 // consumers hold leases on.
 type Member struct {
 	ID    string
-	State State
+	Role  Role
 	Epoch uint64
-	Units []HeldUnit
+	Units []AdvertisedUnit
 }
 
-// HeldUnit is one unit in a member's advertisement.
-type HeldUnit struct {
+// AdvertisedUnit is one unit in a member's advertisement.
+type AdvertisedUnit struct {
 	// ID is the opaque unit identifier.
 	ID string
 	// Collecting is true when the member owns the unit by its own latest decision.

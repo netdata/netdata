@@ -81,9 +81,9 @@ func (s *groupSim) Control(_ context.Context, group string, action status.Action
 	}
 	var result string
 	switch {
-	case action == status.ActionStandby && s.local.Role == status.RoleForcedStandby:
+	case action == status.ActionHold && s.local.Role == status.RoleForcedStandby:
 		result = "already in forced standby"
-	case action == status.ActionStandby:
+	case action == status.ActionHold:
 		s.local.Role, s.local.Since, result = status.RoleForcedStandby, s.tick(), "forced standby"
 	case action == status.ActionResume && s.local.Role != status.RoleForcedStandby:
 		result = "not in forced standby"
@@ -164,7 +164,7 @@ func TestDashboardChoiceAppliesOnce(t *testing.T) {
 			assert.Equal(t, []any{"pollers", "standby", uint64(1), alreadyApplied("forced standby")},
 				row(t, h.HandleRaw(context.Background(), standby), "pollers"))
 		}
-		assert.Equal(t, []status.Action{status.ActionStandby, status.ActionResume}, sim.applied)
+		assert.Equal(t, []status.Action{status.ActionHold, status.ActionResume}, sim.applied)
 		assert.Equal(t, status.RoleStandby, sim.local.Role, "the member is not held again")
 	})
 	t.Run("peers changing do not make a choice out of date", func(t *testing.T) {
@@ -175,7 +175,7 @@ func TestDashboardChoiceAppliesOnce(t *testing.T) {
 
 		sim.peer.Membership, sim.peer.Address, sim.peer.Since = "failed", "10.0.0.2:7946", sim.tick()
 		assert.Equal(t, "forced standby", row(t, h.HandleRaw(context.Background(), req), "pollers")[3])
-		assert.Equal(t, []status.Action{status.ActionStandby}, sim.applied)
+		assert.Equal(t, []status.Action{status.ActionHold}, sim.applied)
 	})
 	t.Run("a choice that changed nothing repeats", func(t *testing.T) {
 		sim := newGroupSim()
@@ -248,7 +248,7 @@ func TestChoiceOutcome(t *testing.T) {
 				assert.Equal(t, []any{"pollers", "forced_standby", uint64(1), outcomeUnknown()}, row(t, resp, "pollers"))
 				assert.Contains(t, options(t, resp), funcapi.ParamOption{ID: choice, Name: "pollers (outcome unknown)"})
 			}
-			assert.Equal(t, []status.Action{status.ActionStandby}, sim.applied, "applied once")
+			assert.Equal(t, []status.Action{status.ActionHold}, sim.applied, "applied once")
 		})
 	}
 	t.Run("a canceled request the group did not take applies when re-sent", func(t *testing.T) {
@@ -300,7 +300,7 @@ func TestChoiceOutcome(t *testing.T) {
 		assert.Equal(t, "outcome unknown: the request ended at 2026-12-12 10:01:30 UTC before the group answered, so "+
 			"it may have applied; the role shown is current; check ha-status, or choose pollers again to repeat it",
 			row(t, h.HandleRaw(context.Background(), earlier), "pollers")[3])
-		assert.Equal(t, []status.Action{status.ActionStandby}, sim.applied)
+		assert.Equal(t, []status.Action{status.ActionHold}, sim.applied)
 	})
 	t.Run("two identical requests at once", func(t *testing.T) {
 		sim := newGroupSim()
@@ -317,7 +317,7 @@ func TestChoiceOutcome(t *testing.T) {
 		for range 2 {
 			assert.Equal(t, alreadyApplied("forced standby"), row(t, h.HandleRaw(context.Background(), req), "pollers")[3])
 		}
-		assert.Equal(t, []status.Action{status.ActionStandby}, sim.applied)
+		assert.Equal(t, []status.Action{status.ActionHold}, sim.applied)
 	})
 }
 

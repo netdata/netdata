@@ -71,7 +71,7 @@ func sharedNodeUnits(units ownersvc.Units, view peer.View) []string {
 		}
 	}
 	for _, p := range view.Peers {
-		if p.State != peer.Alive || p.Advertised.State == decision.StateForcedStandby {
+		if p.State != peer.Alive || p.Advertised.Role == decision.RoleForcedStandby {
 			continue
 		}
 		for unit, node := range p.Nodes {

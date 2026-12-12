@@ -75,7 +75,7 @@ func TestRunHoldWithoutListener(t *testing.T) {
 		Epoch:   1,
 		Result:  "forced standby",
 		Changed: true,
-	}, control(t, deps, status.ActionStandby))
+	}, control(t, deps, status.ActionHold))
 	assert.Equal(t, groupState{
 		TakeoverEpoch: 1,
 		ForcedStandby: true,
@@ -84,7 +84,7 @@ func TestRunHoldWithoutListener(t *testing.T) {
 		Role:   status.RoleForcedStandby,
 		Epoch:  1,
 		Result: "already in forced standby",
-	}, control(t, deps, status.ActionStandby))
+	}, control(t, deps, status.ActionHold))
 	r.stop(t)
 
 	c, r = start()
@@ -108,7 +108,7 @@ func TestRunHoldWithoutListener(t *testing.T) {
 	_, epoch = localRole(t, c)
 	assert.Equal(t, uint64(2), epoch)
 
-	control(t, deps, status.ActionStandby)
+	control(t, deps, status.ActionHold)
 	assert.Equal(t, status.ControlResult{
 		Role:    status.RoleActive,
 		Epoch:   3,
@@ -132,7 +132,7 @@ func TestRunHoldSaveFailures(t *testing.T) {
 		require.NoError(t, os.RemoveAll(deps.StateDir))
 		require.NoError(t, os.WriteFile(deps.StateDir, nil, 0o640))
 
-		_, err = deps.Registry.Control(context.Background(), "pollers", status.ActionStandby)
+		_, err = deps.Registry.Control(context.Background(), "pollers", status.ActionHold)
 		require.Error(t, err)
 		role, epoch := localRole(t, c)
 		assert.Equal(t, status.RoleActive, role)
@@ -157,7 +157,7 @@ func TestRunHoldSaveFailures(t *testing.T) {
 		require.NoError(t, err)
 		fail.Store(true)
 
-		res := control(t, deps, status.ActionStandby)
+		res := control(t, deps, status.ActionHold)
 		assert.Equal(t, status.RoleForcedStandby, res.Role)
 		assert.Contains(t, res.Result, "forced standby; saved, but the save is not confirmed durable: ")
 		assert.Contains(t, res.Result, "injected")
@@ -245,7 +245,7 @@ func TestRunSavedHoldDecidesOverTheCarriedRole(t *testing.T) {
 			}, 0, stopped)
 			require.NoError(t, err)
 			core.Promote()
-			require.Equal(t, decision.StateActive, core.Evaluate(stopped, nil).Self.State)
+			require.Equal(t, decision.RoleActive, core.Evaluate(stopped, nil).Self.Role)
 			tc.carried(core)
 			core.Evaluate(stopped, nil)
 			deps.Handoffs.Put("pollers", testMemberID, handoff{

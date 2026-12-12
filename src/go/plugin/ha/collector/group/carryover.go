@@ -22,7 +22,7 @@ type handoff struct {
 	snapshot decision.Snapshot
 	// role and roleSince are the role the stopped runtime reported and when it took it, so a runtime that resumes
 	// the role keeps reporting how long the member has held it.
-	role      decision.State
+	role      decision.Role
 	roleSince time.Time
 }
 

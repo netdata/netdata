@@ -37,10 +37,10 @@ func TestGroupMembership(t *testing.T) {
 	g.startAll(t)
 	g.waitFormed(t)
 
-	units := []decision.HeldUnit{{ID: "u1", Collecting: true}, {ID: "u2"}}
+	units := []decision.AdvertisedUnit{{ID: "u1", Collecting: true}, {ID: "u2"}}
 	require.NoError(t, g.members["b"].Advertise(decision.Member{
 		ID:    "b",
-		State: decision.StateActive,
+		Role:  decision.RoleActive,
 		Epoch: 3,
 		Units: units,
 	}, map[string]NodeID{"u2": {7}}))
@@ -49,12 +49,12 @@ func TestGroupMembership(t *testing.T) {
 			return true
 		}
 		p, ok := peerByID(v, "b")
-		return ok && p.UnitsCurrent && p.Advertised.State == decision.StateActive && p.Advertised.Epoch == 3
+		return ok && p.UnitsCurrent && p.Advertised.Role == decision.RoleActive && p.Advertised.Epoch == 3
 	})
 	p, _ := peerByID(g.members["a"].View(), "b")
 	assert.Equal(t, decision.Member{
 		ID:    "b",
-		State: decision.StateActive,
+		Role:  decision.RoleActive,
 		Epoch: 3,
 		Units: units,
 	}, p.Advertised)

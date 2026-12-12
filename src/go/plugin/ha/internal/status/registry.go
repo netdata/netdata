@@ -35,8 +35,8 @@ type Action int
 const (
 	// ActionTakeover makes the member active. It ends a forced standby.
 	ActionTakeover Action = iota + 1
-	// ActionStandby holds the member in forced standby.
-	ActionStandby
+	// ActionHold holds the member in forced standby.
+	ActionHold
 	// ActionResume ends a forced standby.
 	ActionResume
 )

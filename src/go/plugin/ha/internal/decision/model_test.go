@@ -247,7 +247,7 @@ func checkConverged(c *cluster) error {
 	var actives []string
 	allHeld := true
 	for _, id := range ids {
-		if c.nodes[id].last.Self.State == StateActive {
+		if c.nodes[id].last.Self.Role == RoleActive {
 			actives = append(actives, id)
 		}
 		allHeld = allHeld && c.nodes[id].held
@@ -353,7 +353,7 @@ func countLackedUnits(c *cluster) int {
 	for _, id := range c.ids() {
 		d := c.nodes[id].last
 		for _, u := range d.Units {
-			if d.Owns(u.ID) && d.Self.State != StateActive {
+			if d.Owns(u.ID) && d.Self.Role != RoleActive {
 				n++
 			}
 		}
@@ -402,7 +402,7 @@ func checkNoFailback(c *cluster) error {
 	var returning *node
 	for _, id := range c.ids() {
 		n := c.nodes[id]
-		if n.last.Self.State == StateActive {
+		if n.last.Self.Role == RoleActive {
 			continue
 		}
 		if returning == nil || compareRank(n.last.Self, returning.last.Self) < 0 {

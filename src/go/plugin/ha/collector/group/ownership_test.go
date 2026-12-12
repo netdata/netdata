@@ -464,7 +464,7 @@ func TestOwnershipForcedStandby(t *testing.T) {
 		return mine.decision("shared") == ownedAnswer && mine.decision("only") == ownedAnswer
 	})
 
-	tc.control(active, status.ActionStandby)
+	tc.control(active, status.ActionHold)
 	tc.wait(ownershipWait, "the held member's plugin stands by for every unit", func() bool {
 		return mine.decision("shared") == standbyAnswer && mine.decision("only") == standbyAnswer
 	})
@@ -527,7 +527,7 @@ func TestOwnershipForcedStandbySharedNode(t *testing.T) {
 		tc.wait(ownershipWait, "member "+id+" flags the shared node", func() bool { return sharedNode(id) == 3 })
 	}
 
-	tc.control("a", status.ActionStandby)
+	tc.control("a", status.ActionHold)
 	tc.wait(ownershipWait, "the peer stops counting the held member's units", func() bool {
 		return sharedNode("b") == 0
 	})

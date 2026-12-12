@@ -14,13 +14,13 @@ import (
 )
 
 // largestUnits returns MaxUnits units of the longest IDs, each with a node: the largest list a member advertises.
-func largestUnits() ([]decision.HeldUnit, map[string]NodeID) {
-	units := make([]decision.HeldUnit, 0, MaxUnits)
+func largestUnits() ([]decision.AdvertisedUnit, map[string]NodeID) {
+	units := make([]decision.AdvertisedUnit, 0, MaxUnits)
 	nodes := make(map[string]NodeID, MaxUnits)
 	for i := range MaxUnits {
 		id := fmt.Sprintf("%05d", i)
 		id += strings.Repeat("u", maxString-len(id))
-		units = append(units, decision.HeldUnit{ID: id, Collecting: i%2 == 0})
+		units = append(units, decision.AdvertisedUnit{ID: id, Collecting: i%2 == 0})
 		nodes[id] = NodeID{0: 1, 14: byte(i >> 8), 15: byte(i)}
 	}
 	return units, nodes
@@ -39,7 +39,7 @@ func TestLargestUnitListExchange(t *testing.T) {
 	require.NoError(t, err)
 
 	start := time.Now()
-	require.NoError(t, g.members["a"].Advertise(decision.Member{ID: "a", State: decision.StateActive, Epoch: 1, Units: units}, nodes))
+	require.NoError(t, g.members["a"].Advertise(decision.Member{ID: "a", Role: decision.RoleActive, Epoch: 1, Units: units}, nodes))
 	g.waitViewOf(t, []string{"b"}, "the largest unit list reaches the peer", testWait, func(_ string, v View) bool {
 		p, ok := peerByID(v, "a")
 		return ok && p.UnitsCurrent && len(p.Advertised.Units) == MaxUnits

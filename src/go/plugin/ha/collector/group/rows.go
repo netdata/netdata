@@ -44,7 +44,7 @@ func (r *groupRuntime) rows(view peer.View) []status.MemberState {
 		Address:    address,
 		Local:      true,
 		Membership: status.MembershipAlive,
-		Role:       role(r.decision.Self.State),
+		Role:       role(r.decision.Self.Role),
 		Epoch:      r.decision.Self.Epoch,
 		Since:      r.roleSince,
 		Status:     r.status,
@@ -61,7 +61,7 @@ func (r *groupRuntime) rows(view peer.View) []status.MemberState {
 			Since:      p.Since,
 		}
 		if p.State == peer.Alive {
-			row.Role = role(p.Advertised.State)
+			row.Role = role(p.Advertised.Role)
 		}
 		rows = append(rows, row)
 	}
@@ -108,13 +108,13 @@ func (r *groupRuntime) unitRows(view peer.View) []status.UnitState {
 	return rows
 }
 
-func role(s decision.State) status.Role {
+func role(s decision.Role) status.Role {
 	switch s {
-	case decision.StateActive:
+	case decision.RoleActive:
 		return status.RoleActive
-	case decision.StateStandby:
+	case decision.RoleStandby:
 		return status.RoleStandby
-	case decision.StateForcedStandby:
+	case decision.RoleForcedStandby:
 		return status.RoleForcedStandby
 	default:
 		return status.RolePending

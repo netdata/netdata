@@ -104,7 +104,7 @@ func (r *groupRuntime) localState(view peer.View, peers []peerState, shared []st
 	}
 	units.sharedNode = len(shared)
 	return &localState{
-		role:          role(r.decision.Self.State),
+		role:          role(r.decision.Self.Role),
 		epoch:         r.decision.Self.Epoch,
 		members:       members,
 		activeMembers: len(r.decision.ActiveMembers),

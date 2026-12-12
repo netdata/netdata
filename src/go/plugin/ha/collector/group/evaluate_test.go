@@ -22,11 +22,11 @@ func TestAnswers(t *testing.T) {
 		{ID: "theirs", Owner: "b", Candidates: []string{"a", "b"}},
 	}
 	tests := map[string]struct {
-		state decision.State
+		state decision.Role
 		want  map[string]ownership.Status
 	}{
 		"standby": {
-			state: decision.StateStandby,
+			state: decision.RoleStandby,
 			// A unit the decision does not list yet gets no answer.
 			want: map[string]ownership.Status{
 				"mine":      ownership.StatusOwned,
@@ -35,7 +35,7 @@ func TestAnswers(t *testing.T) {
 			},
 		},
 		"forced standby answers every local unit STANDBY": {
-			state: decision.StateForcedStandby,
+			state: decision.RoleForcedStandby,
 			want: map[string]ownership.Status{
 				"mine":      ownership.StatusStandby,
 				"new":       ownership.StatusStandby,
@@ -48,8 +48,8 @@ func TestAnswers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d := decision.Decision{
 				Self: decision.Member{
-					ID:    "a",
-					State: tc.state,
+					ID:   "a",
+					Role: tc.state,
 				},
 				Units: decided,
 			}

@@ -110,7 +110,7 @@ func (m *Membership) nodeAlive(n *memberlist.Node) {
 		m.records[n.Name] = r
 	}
 	becameAlive := !ok || r.state != Alive
-	if becameAlive || r.meta.State != meta.State {
+	if becameAlive || r.meta.Role != meta.Role {
 		r.since = m.now()
 	}
 	r.state, r.meta, r.address, r.leaving = Alive, meta, addr, false

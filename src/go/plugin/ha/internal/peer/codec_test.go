@@ -21,19 +21,19 @@ func TestMetaRoundTrip(t *testing.T) {
 		want meta
 	}{
 		"pending without a name": {
-			meta: meta{State: decision.StatePending},
-			want: meta{State: decision.StatePending},
+			meta: meta{Role: decision.RolePending},
+			want: meta{Role: decision.RolePending},
 		},
 		"active with units": {
 			meta: meta{
-				State:      decision.StateActive,
+				Role:       decision.RoleActive,
 				Epoch:      1<<63 + 5,
 				UnitCount:  10000,
 				UnitDigest: 0xdeadbeef,
 				Name:       "host-a",
 			},
 			want: meta{
-				State:      decision.StateActive,
+				Role:       decision.RoleActive,
 				Epoch:      1<<63 + 5,
 				UnitCount:  10000,
 				UnitDigest: 0xdeadbeef,
@@ -41,17 +41,17 @@ func TestMetaRoundTrip(t *testing.T) {
 			},
 		},
 		"forced standby keeps its epoch and has no units": {
-			meta: meta{State: decision.StateForcedStandby, Epoch: 7, Name: "host-b"},
-			want: meta{State: decision.StateForcedStandby, Epoch: 7, Name: "host-b"},
+			meta: meta{Role: decision.RoleForcedStandby, Epoch: 7, Name: "host-b"},
+			want: meta{Role: decision.RoleForcedStandby, Epoch: 7, Name: "host-b"},
 		},
 		"a long name is cut at a character boundary": {
 			meta: meta{
-				State: decision.StateStandby,
-				Name:  strings.Repeat("a", 254) + "é",
+				Role: decision.RoleStandby,
+				Name: strings.Repeat("a", 254) + "é",
 			},
 			want: meta{
-				State: decision.StateStandby,
-				Name:  strings.Repeat("a", 254),
+				Role: decision.RoleStandby,
+				Name: strings.Repeat("a", 254),
 			},
 		},
 	}
@@ -73,7 +73,7 @@ func TestMaxMetaFitsMemberlist(t *testing.T) {
 
 func TestDecodeMetaRejects(t *testing.T) {
 	valid, err := encodeMeta(meta{
-		State: decision.StateActive,
+		Role:  decision.RoleActive,
 		Epoch: 2,
 		Name:  "host",
 	})
@@ -98,8 +98,8 @@ func TestDecodeMetaRejects(t *testing.T) {
 
 func TestEncodeMetaRejects(t *testing.T) {
 	tests := map[string]meta{
-		"unknown state":   {State: 9},
-		"control in name": {State: decision.StatePending, Name: "a\x00b"},
+		"unknown state":   {Role: 9},
+		"control in name": {Role: decision.RolePending, Name: "a\x00b"},
 	}
 	for name, m := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -111,15 +111,15 @@ func TestEncodeMetaRejects(t *testing.T) {
 
 func TestUnitListRoundTrip(t *testing.T) {
 	tests := map[string]unitList{
-		"no units": {Member: "a", Units: []decision.HeldUnit{}},
-		"units": {Member: "a", Units: []decision.HeldUnit{
+		"no units": {Member: "a", Units: []decision.AdvertisedUnit{}},
+		"units": {Member: "a", Units: []decision.AdvertisedUnit{
 			{ID: "job:nginx_local", Collecting: true},
 			{ID: "job:redis"},
 			{ID: "unit with spaces and é", Collecting: true},
 		}},
 		"units with nodes": {
 			Member: "a",
-			Units:  []decision.HeldUnit{{ID: "node:x", Collecting: true}, {ID: "target:y"}, {ID: "z"}},
+			Units:  []decision.AdvertisedUnit{{ID: "node:x", Collecting: true}, {ID: "target:y"}, {ID: "z"}},
 			Nodes:  map[string]NodeID{"node:x": {1}, "target:y": {15: 0xff}},
 		},
 	}
@@ -137,18 +137,18 @@ func TestUnitListRoundTrip(t *testing.T) {
 }
 
 func TestUnitListDigestFollowsUnits(t *testing.T) {
-	encode := func(member string, units ...decision.HeldUnit) uint64 {
+	encode := func(member string, units ...decision.AdvertisedUnit) uint64 {
 		_, _, digest, err := encodeUnitList(unitList{Member: member, Units: units})
 		require.NoError(t, err)
 		return digest
 	}
-	base := encode("a", decision.HeldUnit{ID: "u"})
-	assert.Equal(t, base, encode("b", decision.HeldUnit{ID: "u"}), "the digest does not depend on the member")
-	assert.NotEqual(t, base, encode("a", decision.HeldUnit{ID: "u", Collecting: true}))
-	assert.NotEqual(t, base, encode("a", decision.HeldUnit{ID: "v"}))
+	base := encode("a", decision.AdvertisedUnit{ID: "u"})
+	assert.Equal(t, base, encode("b", decision.AdvertisedUnit{ID: "u"}), "the digest does not depend on the member")
+	assert.NotEqual(t, base, encode("a", decision.AdvertisedUnit{ID: "u", Collecting: true}))
+	assert.NotEqual(t, base, encode("a", decision.AdvertisedUnit{ID: "v"}))
 	assert.NotEqual(t, base, encode("a"))
 
-	_, _, withNode, err := encodeUnitList(unitList{Member: "a", Units: []decision.HeldUnit{{ID: "u"}}, Nodes: map[string]NodeID{"u": {1}}})
+	_, _, withNode, err := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u"}}, Nodes: map[string]NodeID{"u": {1}}})
 	require.NoError(t, err)
 	assert.NotEqual(t, base, withNode, "the digest follows the node")
 }
@@ -157,11 +157,11 @@ func TestUnitListDigestFollowsUnits(t *testing.T) {
 func TestUnitListOmitsUnknownNodes(t *testing.T) {
 	b, _, _, err := encodeUnitList(unitList{
 		Member: "a",
-		Units:  []decision.HeldUnit{{ID: "u"}},
+		Units:  []decision.AdvertisedUnit{{ID: "u"}},
 		Nodes:  map[string]NodeID{"u": {}, "v": {1}},
 	})
 	require.NoError(t, err)
-	plain, _, _, err := encodeUnitList(unitList{Member: "a", Units: []decision.HeldUnit{{ID: "u"}}})
+	plain, _, _, err := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u"}}})
 	require.NoError(t, err)
 	assert.Equal(t, plain, b)
 }
@@ -174,7 +174,7 @@ func TestLargestUnitList(t *testing.T) {
 	for i := range units {
 		id := fmt.Sprintf("%05d", i)
 		id += strings.Repeat("u", maxString-len(id))
-		l.Units = append(l.Units, decision.HeldUnit{
+		l.Units = append(l.Units, decision.AdvertisedUnit{
 			ID:         id,
 			Collecting: i%2 == 0,
 		})
@@ -193,17 +193,17 @@ func TestLargestUnitList(t *testing.T) {
 func TestEncodeUnitListRejects(t *testing.T) {
 	tests := map[string]unitList{
 		"empty member":       {Units: nil},
-		"empty unit":         {Member: "a", Units: []decision.HeldUnit{{ID: ""}}},
-		"long unit":          {Member: "a", Units: []decision.HeldUnit{{ID: strings.Repeat("u", maxString+1)}}},
-		"unsorted units":     {Member: "a", Units: []decision.HeldUnit{{ID: "b"}, {ID: "a"}}},
-		"repeated unit":      {Member: "a", Units: []decision.HeldUnit{{ID: "a"}, {ID: "a"}}},
-		"invalid UTF-8 unit": {Member: "a", Units: []decision.HeldUnit{{ID: "\xff"}}},
+		"empty unit":         {Member: "a", Units: []decision.AdvertisedUnit{{ID: ""}}},
+		"long unit":          {Member: "a", Units: []decision.AdvertisedUnit{{ID: strings.Repeat("u", maxString+1)}}},
+		"unsorted units":     {Member: "a", Units: []decision.AdvertisedUnit{{ID: "b"}, {ID: "a"}}},
+		"repeated unit":      {Member: "a", Units: []decision.AdvertisedUnit{{ID: "a"}, {ID: "a"}}},
+		"invalid UTF-8 unit": {Member: "a", Units: []decision.AdvertisedUnit{{ID: "\xff"}}},
 		"control in member":  {Member: "a\tb"},
 		"member over 255 B":  {Member: strings.Repeat("m", maxString+1)},
 		"over the unit limit": func() unitList {
 			l := unitList{Member: "a"}
 			for i := range MaxUnits + 1 {
-				l.Units = append(l.Units, decision.HeldUnit{ID: fmt.Sprintf("%05d", i)})
+				l.Units = append(l.Units, decision.AdvertisedUnit{ID: fmt.Sprintf("%05d", i)})
 			}
 			return l
 		}(),
@@ -217,7 +217,7 @@ func TestEncodeUnitListRejects(t *testing.T) {
 }
 
 func TestDecodeUnitListRejects(t *testing.T) {
-	valid, _, _, err := encodeUnitList(unitList{Member: "a", Units: []decision.HeldUnit{{ID: "u", Collecting: true}}})
+	valid, _, _, err := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u", Collecting: true}}})
 	require.NoError(t, err)
 	// Offsets in valid: version 0, kind 1, member 2-3, count 4-7, unit length 8, unit 9, flags 10.
 	// Each case names the guard that refuses it, so a case another guard happens to refuse does not hide a gap.
@@ -321,7 +321,7 @@ func TestLeavingRoundTrip(t *testing.T) {
 }
 
 func FuzzDecodeMeta(f *testing.F) {
-	valid, _ := encodeMeta(meta{State: decision.StateActive, Epoch: 1, Name: "host"})
+	valid, _ := encodeMeta(meta{Role: decision.RoleActive, Epoch: 1, Name: "host"})
 	f.Add(valid)
 	f.Fuzz(func(t *testing.T, b []byte) {
 		m, err := decodeMeta(b)
@@ -335,11 +335,11 @@ func FuzzDecodeMeta(f *testing.F) {
 }
 
 func FuzzDecodeUnitList(f *testing.F) {
-	valid, _, _, _ := encodeUnitList(unitList{Member: "a", Units: []decision.HeldUnit{{ID: "u", Collecting: true}}})
+	valid, _, _, _ := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u", Collecting: true}}})
 	f.Add(valid)
 	withNode, _, _, _ := encodeUnitList(unitList{
 		Member: "a",
-		Units:  []decision.HeldUnit{{ID: "u"}, {ID: "v", Collecting: true}},
+		Units:  []decision.AdvertisedUnit{{ID: "u"}, {ID: "v", Collecting: true}},
 		Nodes:  map[string]NodeID{"v": {1}},
 	})
 	f.Add(withNode)

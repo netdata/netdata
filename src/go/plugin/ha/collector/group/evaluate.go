@@ -42,7 +42,7 @@ func (r *groupRuntime) evaluate() error {
 	if r.membership != nil {
 		// A member in forced standby advertises no units, so no nodes either.
 		var nodes map[string]peer.NodeID
-		if d.Self.State != decision.StateForcedStandby {
+		if d.Self.Role != decision.RoleForcedStandby {
 			nodes = unitNodes(units)
 		}
 		if err := r.membership.Advertise(d.Self, nodes); err != nil {
@@ -52,12 +52,12 @@ func (r *groupRuntime) evaluate() error {
 		}
 	}
 	// A takeover starts a new term even when the role it replaces, carried over from a stopped runtime, was active.
-	if r.roleSince.IsZero() || d.Self.State != r.role || d.PersistEpoch {
-		r.role = d.Self.State
+	if r.roleSince.IsZero() || d.Self.Role != r.role || d.PersistEpoch {
+		r.role = d.Self.Role
 		r.roleSince = now
 		// The member name is the Agent's host name; the role and the epoch are code values.
 		c.Info(publicLine("group %s: member %s is %s with takeover epoch %d", c.Name, c.deps.Member.Name,
-			d.Self.State, d.Self.Epoch))
+			d.Self.Role, d.Self.Epoch))
 	}
 	r.ownership.Publish(units.Version, answers(d, units))
 	r.decision = d
@@ -74,7 +74,7 @@ func (r *groupRuntime) evaluate() error {
 // answered STANDBY, a unit only this member has included.
 func answers(d decision.Decision, units ownersvc.Units) map[string]ownership.Status {
 	out := make(map[string]ownership.Status, len(units.Units))
-	held := d.Self.State == decision.StateForcedStandby
+	held := d.Self.Role == decision.RoleForcedStandby
 	for _, lu := range units.Units {
 		if held {
 			out[lu.ID] = ownership.StatusStandby

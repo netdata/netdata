@@ -48,8 +48,8 @@ flowchart LR
 | `New(cfg, epoch, now)` | This member's persisted takeover epoch, and the start time. |
 | `SetUnits(units)` | The units this member has: those its local consumers hold a live lease on. The caller keeps the leases (per consumer, group spelling and unit) and sets the whole list whenever it changes. |
 | `Promote()` | An operator asked this member to take the active role. It also ends a forced standby. |
-| `Hold()`, `Release()`, `Held()` | An operator holds this member in forced standby, or ends the hold. Of `Hold` and `Promote` called before one evaluation, the last one counts. The caller persists the hold and applies it after `New` or `Resume`. |
-| `Snapshot(now)`, `Resume(cfg, snapshot, now)` | A runtime of this member stops and another runtime of the same member in the same process replaces it (role rule 7). |
+| `Hold()`, `Resume()`, `Held()` | An operator holds this member in forced standby, or ends the hold. Of `Hold` and `Promote` called before one evaluation, the last one counts. The caller persists the hold and applies it after `New` or `FromSnapshot`. |
+| `Snapshot(now)`, `FromSnapshot(cfg, snapshot, now)` | A runtime of this member stops and another runtime of the same member in the same process replaces it (role rule 7). |
 | `Evaluate(now, peers)` | The peers this member sees now, each with what it last advertised: ID, state, takeover epoch, and its units, each with whether it collects it. |
 
 | Output (`Decision`) | Meaning |
@@ -61,7 +61,7 @@ flowchart LR
 | `Unit(id)`, `Owns(id)`, `Unit.SingleCandidate()` | Lookups for the ownership server and the status view. |
 | `NextEvaluation` | When the decision can change with no new view or unit list: a hold-down end. |
 
-## States
+## Roles
 
 ```mermaid
 stateDiagram-v2
@@ -84,7 +84,7 @@ Members advertise their state, so peers can tell a member waiting to take over (
 active member (`standby`). A runtime that resumes another within the carry-over lifetime (role rule 7) starts in that
 runtime's state instead of `pending`.
 
-| State | Entered when | Leaves when | Owns |
+| Role | Entered when | Leaves when | Owns |
 |---|---|---|---|
 | `pending` | it starts; or, in `standby`, it stops seeing an active member (the hold-down starts then) | it takes over (to `active`) or sees an active member (to `standby`) | the units it collects, unless a higher-ranked member also claims them; nothing new |
 | `standby` | it sees an active member; or, in `active`, it sees a higher-ranked active member | it stops seeing an active member (to `pending`) or is promoted (to `active`) | units it is chosen for by the unit rules |
@@ -224,21 +224,21 @@ the questions below open. Each is settled as follows; the alternatives were cons
 | Field | Content |
 |---|---|
 | `ID` | The member identity. |
-| `State` | One of four values: `pending`, `standby`, `active`, `forced_standby`. Two values are not enough: a pending member defers only to pending peers, and a held member is nobody's candidate. |
+| `Role` | One of four values: `pending`, `standby`, `active`, `forced_standby`. Two values are not enough: a pending member defers only to pending peers, and a held member is nobody's candidate. |
 | `Epoch` | The takeover epoch, an unsigned 64-bit number. |
 | `Units` | Every unit the member has: its ID and one `Collecting` bit. |
 
 ## Caller contract
 
-- Call `Evaluate` when the view changes, after `SetUnits`, `Promote`, `Hold` or `Release`, and at `NextEvaluation`.
-- Persist a hold or its end before calling `Hold` or `Release`; after `New` or `Resume`, call `Hold` when the persisted
-  state holds one and `Release` when it does not, so the persisted state decides over a carried-over one.
+- Call `Evaluate` when the view changes, after `SetUnits`, `Promote`, `Hold` or `Resume`, and at `NextEvaluation`.
+- Persist a hold or its end before calling `Hold` or `Resume`; after `New` or `FromSnapshot`, call `Hold` when the
+  persisted state holds one and `Resume` when it does not, so the persisted state decides over a carried-over one.
 - Persist `Self.Epoch` when `PersistEpoch` is set, before publishing `Self` to peers; pass the persisted epoch to `New`
   on restart.
 - Pass a monotonic time. Serialize calls: a `Core` is not safe for concurrent use.
 - Answer a consumer from the decision that followed the `SetUnits` that included its unit.
 - When a runtime stops, take `Snapshot` after its last evaluation and before it tells its peers that it stops; hand
-  it only to a runtime of the same member in the same process, which calls `Resume` instead of `New`.
+  it only to a runtime of the same member in the same process, which calls `FromSnapshot` instead of `New`.
 
 ## Tests
 
@@ -247,5 +247,5 @@ the questions below open. Each is settled as follows; the alternatives were cons
 | `core_test.go` | Construction, one evaluation at a time: deadlines, input normalization, epochs, step-down, stale views, hold, release and promotion of a held member, held peers with stale claims. |
 | `cluster_test.go` | A simulated group in synchronous rounds, with crashes, restarts, pauses, stalls (visible but not deciding), link cuts, holds that survive restarts and per-member unit lists; every round checks the epoch, pending-time and forced standby invariants. |
 | `scenario_test.go` | Table-driven group scenarios: start alone, start together, owner loss, partition and heal, restarts, pauses, link flaps, unit list changes, handover, units the active member lacks (a returning holder, two collectors after a heal), asymmetric views, a stalled member, holds (of the active member, of a standby member, of every member), release during an election and a partition, promotion of a held member. |
-| `carryover_test.go` | Resume within and at the carry-over lifetime, a shorter successor hold-down, an expired runtime that meets the member that took over, a snapshot of another member, the highest epoch seen kept across a resume, a hold kept across a resume. |
+| `carryover_test.go` | `FromSnapshot` within and at the carry-over lifetime, a shorter successor hold-down, an expired runtime that meets the member that took over, a snapshot of another member, the highest epoch seen kept across a resume, a hold kept across a resume. |
 | `model_test.go` | Seeded random schedules (seed in the subtest name), holds and releases included: convergence to one active member unless every member is held and one owner and claimant per unit a member that is not held has, stickiness of the role and of units the active member lacks, no failback when a member is released or returns, determinism. |

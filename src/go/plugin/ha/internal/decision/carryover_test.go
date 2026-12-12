@@ -24,7 +24,7 @@ func TestResume(t *testing.T) {
 		core.SetUnits([]string{"u"})
 		stop := testStart.Add(testHoldDown)
 		d := core.Evaluate(stop, nil)
-		require.Equal(t, StateActive, d.Self.State)
+		require.Equal(t, RoleActive, d.Self.Role)
 		require.True(t, d.Owns("u"))
 		return core.Snapshot(stop), stop
 	}
@@ -41,9 +41,9 @@ func TestResume(t *testing.T) {
 			cfg:         cfg,
 			want: Member{
 				ID:    "a",
-				State: StateActive,
+				Role:  RoleActive,
 				Epoch: 5,
-				Units: []HeldUnit{{ID: "u", Collecting: true}},
+				Units: []AdvertisedUnit{{ID: "u", Collecting: true}},
 			},
 		},
 		"at the lifetime it starts pending, keeps its epoch, and claims nothing": {
@@ -51,9 +51,9 @@ func TestResume(t *testing.T) {
 			cfg:         cfg,
 			want: Member{
 				ID:    "a",
-				State: StatePending,
+				Role:  RolePending,
 				Epoch: 5,
-				Units: []HeldUnit{{ID: "u"}},
+				Units: []AdvertisedUnit{{ID: "u"}},
 			},
 		},
 		"a shorter successor hold-down shortens the lifetime": {
@@ -64,9 +64,9 @@ func TestResume(t *testing.T) {
 			},
 			want: Member{
 				ID:    "a",
-				State: StatePending,
+				Role:  RolePending,
 				Epoch: 5,
-				Units: []HeldUnit{{ID: "u"}},
+				Units: []AdvertisedUnit{{ID: "u"}},
 			},
 		},
 		"an expired member does not fight the member that took over": {
@@ -74,15 +74,15 @@ func TestResume(t *testing.T) {
 			cfg:         cfg,
 			peers: []Member{{
 				ID:    "b",
-				State: StateActive,
+				Role:  RoleActive,
 				Epoch: 6,
 			}},
 			// The active member lacks "u", so "a" collects it as its only holder.
 			want: Member{
 				ID:    "a",
-				State: StateStandby,
+				Role:  RoleStandby,
 				Epoch: 5,
-				Units: []HeldUnit{{ID: "u", Collecting: true}},
+				Units: []AdvertisedUnit{{ID: "u", Collecting: true}},
 			},
 		},
 		"another member's snapshot is refused": {
@@ -97,7 +97,7 @@ func TestResume(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			snapshot, stop := activeSnapshot(t)
 			now := stop.Add(tc.resumeAfter)
-			core, err := Resume(tc.cfg, snapshot, now)
+			core, err := FromSnapshot(tc.cfg, snapshot, now)
 			if tc.wantErr {
 				assert.Error(t, err)
 				assert.Nil(t, core)
@@ -122,17 +122,17 @@ func TestResumeKeepsHighestEpochSeen(t *testing.T) {
 	require.NoError(t, err)
 	core.Evaluate(testStart, []Member{{
 		ID:    "b",
-		State: StatePending,
+		Role:  RolePending,
 		Epoch: 9,
 	}})
 	snapshot := core.Snapshot(testStart)
 	assert.Equal(t, uint64(1), snapshot.Epoch())
 
 	// Resumed after the lifetime with no peer visible, the member takes over above the epoch it saw before.
-	resumed, err := Resume(cfg, snapshot, testStart.Add(testHoldDown))
+	resumed, err := FromSnapshot(cfg, snapshot, testStart.Add(testHoldDown))
 	require.NoError(t, err)
 	d := resumed.Evaluate(testStart.Add(3*testHoldDown), nil)
-	assert.Equal(t, StateActive, d.Self.State)
+	assert.Equal(t, RoleActive, d.Self.Role)
 	assert.Equal(t, uint64(10), d.Self.Epoch)
 	assert.True(t, d.PersistEpoch)
 }
@@ -147,16 +147,16 @@ func TestResumedPendingMemberWaitsAgain(t *testing.T) {
 	core, err := New(cfg, 4, testStart)
 	require.NoError(t, err)
 	stop := testStart.Add(testHoldDown - time.Millisecond)
-	require.Equal(t, StatePending, core.Evaluate(stop, nil).Self.State)
+	require.Equal(t, RolePending, core.Evaluate(stop, nil).Self.Role)
 	snapshot := core.Snapshot(stop)
 
 	resume := stop.Add(10 * time.Millisecond)
-	resumed, err := Resume(cfg, snapshot, resume)
+	resumed, err := FromSnapshot(cfg, snapshot, resume)
 	require.NoError(t, err)
 	assert.Equal(t, Decision{
 		Self: Member{
 			ID:    "a",
-			State: StatePending,
+			Role:  RolePending,
 			Epoch: 4,
 		},
 		Units:          []Unit{},
@@ -182,18 +182,18 @@ func TestResumeKeepsHold(t *testing.T) {
 			core.SetUnits([]string{"u"})
 			core.Hold()
 			stop := testStart.Add(time.Second)
-			require.Equal(t, StateForcedStandby, core.Evaluate(stop, nil).Self.State)
+			require.Equal(t, RoleForcedStandby, core.Evaluate(stop, nil).Self.Role)
 			snapshot := core.Snapshot(stop)
 
 			now := stop.Add(tc.resumeAfter)
-			resumed, err := Resume(cfg, snapshot, now)
+			resumed, err := FromSnapshot(cfg, snapshot, now)
 			require.NoError(t, err)
 			resumed.SetUnits([]string{"u"})
 			assert.True(t, resumed.Held())
 			assert.Equal(t, Decision{
 				Self: Member{
 					ID:    "a",
-					State: StateForcedStandby,
+					Role:  RoleForcedStandby,
 					Epoch: 4,
 				},
 				Units: []Unit{{ID: "u", Candidates: []string{}}},

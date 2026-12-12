@@ -57,8 +57,8 @@ func (r *groupRuntime) control(ctx context.Context, action status.Action) (statu
 func (r *groupRuntime) applyControl(action status.Action) (controlReply, error) {
 	var result string
 	switch action {
-	case status.ActionStandby, status.ActionResume:
-		hold := action == status.ActionStandby
+	case status.ActionHold, status.ActionResume:
+		hold := action == status.ActionHold
 		switch {
 		case hold && r.core.Held():
 			return r.reply("already in forced standby"), nil
@@ -72,20 +72,20 @@ func (r *groupRuntime) applyControl(action status.Action) (controlReply, error) 
 		if hold {
 			r.core.Hold()
 		} else {
-			r.core.Release()
+			r.core.Resume()
 		}
 		if err := r.evaluate(); err != nil {
 			return controlReply{err: err}, err
 		}
 		result = "forced standby"
 		if !hold {
-			result = "resumed: " + string(role(r.decision.Self.State))
+			result = "resumed: " + string(role(r.decision.Self.Role))
 		}
 		if note != "" {
 			result += "; " + note
 		}
 	case status.ActionTakeover:
-		if r.decision.Self.State == decision.StateActive {
+		if r.decision.Self.Role == decision.RoleActive {
 			return r.reply("already active"), nil
 		}
 		held := r.core.Held()
@@ -110,7 +110,7 @@ func (r *groupRuntime) applyControl(action status.Action) (controlReply, error) 
 
 func (r *groupRuntime) reply(result string) controlReply {
 	return controlReply{result: status.ControlResult{
-		Role:   role(r.decision.Self.State),
+		Role:   role(r.decision.Self.Role),
 		Epoch:  r.decision.Self.Epoch,
 		Result: result,
 	}}

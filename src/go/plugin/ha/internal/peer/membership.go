@@ -56,7 +56,7 @@ type record struct {
 }
 
 type heldList struct {
-	units  []decision.HeldUnit
+	units  []decision.AdvertisedUnit
 	nodes  map[string]NodeID
 	digest uint64
 }
@@ -96,8 +96,8 @@ func New(cfg Config) (*Membership, error) {
 	}
 	// A member starts pending with no units until its runtime advertises.
 	if err := m.setLocal(decision.Member{
-		ID:    cfg.ID,
-		State: decision.StatePending,
+		ID:   cfg.ID,
+		Role: decision.RolePending,
 	}, nil); err != nil {
 		return nil, err
 	}
@@ -205,7 +205,7 @@ func (m *Membership) setLocal(self decision.Member, nodes map[string]NodeID) err
 		return err
 	}
 	meta, err := encodeMeta(meta{
-		State:      self.State,
+		Role:       self.Role,
 		Epoch:      self.Epoch,
 		UnitCount:  count,
 		UnitDigest: digest,

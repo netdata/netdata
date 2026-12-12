@@ -103,7 +103,7 @@ func (m *Membership) View() View {
 			Since:   r.since,
 			Advertised: decision.Member{
 				ID:    r.id,
-				State: r.meta.State,
+				Role:  r.meta.Role,
 				Epoch: r.meta.Epoch,
 			},
 		}

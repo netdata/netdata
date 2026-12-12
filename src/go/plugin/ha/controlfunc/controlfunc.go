@@ -87,7 +87,7 @@ var methods = []method{
 			"member gives up the active role and every unit it collects, and takes no part in the election until " +
 			"ha-resume or ha-takeover; the hold survives restarts. Peers take over after their hold-down, so for a " +
 			"planned handover run ha-takeover on the target member first." + renewal + accessAndListing,
-		action:   status.ActionStandby,
+		action:   status.ActionHold,
 		canceled: "High availability forced standby request canceled",
 	},
 	{
