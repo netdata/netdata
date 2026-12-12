@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use super::window::{LiveSlots, NativeSuffix};
 use super::*;
 use crate::{
     accounting::AccountedBox,
@@ -57,12 +58,23 @@ struct RateSlot<const STARTS: usize> {
     first_start: [i64; STARTS],
 }
 
+impl<const STARTS: usize> Default for RateSlot<STARTS> {
+    fn default() -> Self {
+        Self {
+            first_time: 0,
+            first_value: 0.0,
+            float_count: 0,
+            units: 0,
+            first_start: [0; STARTS],
+        }
+    }
+}
+
 pub(super) struct RateSlots<const STARTS: usize> {
-    slots: AccountedVec<RateSlot<STARTS>>,
-    head: usize,
+    slots: LiveSlots<RateSlot<STARTS>>,
     last: Option<FloatPoint>,
     overlap_at: Option<i64>,
-    native_from: Option<i64>,
+    native: NativeSuffix,
     resets: AccountedVec<(i64, f64)>,
     reset_head: usize,
 }
@@ -74,25 +86,11 @@ fn allocation_error() -> ExecutionError {
 
 impl<const STARTS: usize> RateSlots<STARTS> {
     fn new(capacity: usize, account: &QueryAccounting) -> Result<Self, ExecutionError> {
-        let context = AllocationContext::new(account, MemoryKind::Workspace);
-        let mut slots = AccountedVec::try_with_capacity_in(capacity, Some(&context))
-            .map_err(|_| allocation_error())?;
-        slots.resize(
-            capacity,
-            RateSlot {
-                first_time: 0,
-                first_value: 0.0,
-                float_count: 0,
-                units: 0,
-                first_start: [0; STARTS],
-            },
-        );
         Ok(Self {
-            slots,
-            head: 0,
+            slots: LiveSlots::new(capacity, RateSlot::default, account)?,
             last: None,
             overlap_at: None,
-            native_from: None,
+            native: NativeSuffix::default(),
             resets: AccountedVec::new(account, MemoryKind::Workspace),
             reset_head: 0,
         })
@@ -104,13 +102,17 @@ impl<const STARTS: usize> RateSlots<STARTS> {
         units: u64,
         live: usize,
         lower: i64,
+        kind: RateKind,
         account: &QueryAccounting,
         work: &mut WindowWork,
     ) -> Result<(), ExecutionError> {
+        self.native.receive(sample);
         let float = match sample.value {
             SampleValueRef::Float(value) => {
                 let current = FloatPoint::from_sample(sample, value, STARTS != 0);
-                if let Some(previous) = self.last.filter(|previous| previous.time > lower) {
+                if kind != RateKind::Delta
+                    && let Some(previous) = self.last.filter(|previous| previous.time > lower)
+                {
                     if start_time_overlap(previous.start, previous.time, current.start) {
                         self.overlap_at = Some(previous.time);
                     }
@@ -123,18 +125,12 @@ impl<const STARTS: usize> RateSlots<STARTS> {
                             .max((self.resets.len() - self.reset_head) as u64);
                     }
                 }
-                // Every future window containing an older histogram also contains this float.
-                self.native_from = None;
                 self.last = Some(current);
                 Some(current)
             }
-            _ => {
-                self.native_from.get_or_insert(sample.time_ms);
-                None
-            }
+            _ => None,
         };
-        let (before_head, after_head) = self.slots.split_at_mut(self.head);
-        for slot in after_head.iter_mut().chain(before_head).take(live) {
+        for slot in self.slots.live_mut(live) {
             add_units(&mut slot.units, units, account);
             if let Some(point) = float {
                 if slot.float_count == 0 {
@@ -158,11 +154,9 @@ impl<const STARTS: usize> RateSlots<STARTS> {
         kind: RateKind,
         row: &Row,
     ) -> Result<(RateResult, u64), ExecutionError> {
-        let current = self.head;
-        self.head = (current + 1) % self.slots.len();
-        let slot = &mut self.slots[current];
-        let units = std::mem::take(&mut slot.units);
-        let float_count = std::mem::take(&mut slot.float_count);
+        let slot = self.slots.settle(RateSlot::default());
+        let units = slot.units;
+        let float_count = slot.float_count;
         let lower = input.window.start_ms;
         let mut overlap = false;
         let value = match (units, float_count) {
@@ -227,12 +221,7 @@ fn advance<S: SeriesSource, const STARTS: usize>(
     let WindowOperator::Rolling(RollingOperator::Extrapolated { kind, .. }) = operator else {
         unreachable!("moving counter rate state")
     };
-    let remaining_ticks = (scan.ticks.end_ms - tick) / scan.schedule.step_ms;
-    let capacity = scan.schedule.max_windows.min(
-        usize::try_from(remaining_ticks)
-            .unwrap_or(usize::MAX)
-            .saturating_add(1),
-    );
+    let capacity = scan.live_capacity(tick);
     let mut failure = None;
     scan.advance_forward(reader, tick, row, |sample, lower, grid, row| {
         let sample = numeric::first_window_view(sample, grid);
@@ -247,15 +236,13 @@ fn advance<S: SeriesSource, const STARTS: usize>(
                             &AllocationContext::new(row.account, MemoryKind::Workspace),
                         ));
                     }
-                    // A point belongs to ticks T with sample <= T < sample + width.
-                    let live = ((sample.time_ms - lower - 1) / scan.schedule.step_ms)
-                        .min(remaining_ticks)
-                        + 1;
+                    let live = scan.live_memberships(sample.time_ms, lower, capacity);
                     state.as_mut().expect("rated window slots").receive(
                         sample,
                         units,
-                        live as usize,
+                        live,
                         lower,
+                        kind,
                         row.account,
                         work,
                     )
@@ -263,11 +250,9 @@ fn advance<S: SeriesSource, const STARTS: usize>(
                 failure = receive.err();
             }
         }
-        let release = state
-            .as_ref()
-            .and_then(|state| state.native_from)
-            .map_or(Some(sample.time_ms), |first| first.checked_sub(1));
-        Ok(release)
+        Ok(Some(state.as_ref().map_or(sample.time_ms, |state| {
+            state.native.release(sample.time_ms)
+        })))
     })?;
     row.control.check()?;
     if let Some(error) = failure {

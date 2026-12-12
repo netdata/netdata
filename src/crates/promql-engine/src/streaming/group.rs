@@ -175,6 +175,7 @@ enum WindowInputState {
     Read(Option<crate::histogram_stats::StatisticsDecoder>),
     Instant(Option<AccountedBox<window::InstantTail>>),
     Rate(window_rate::MovingRate),
+    Fold(window_fold::MovingFold),
 }
 
 struct PendingValue {
@@ -263,19 +264,23 @@ impl MemberInput for WindowInput {
         _account: &QueryAccounting,
     ) -> (Self, Self::State<'a>) {
         let moving = plan.fixed.is_none() && !plan.statistics_only && plan.schedule.width > 0;
+        let overlap = moving && plan.schedule.step_ms < plan.schedule.width;
         let state = if let WindowOperator::Rolling(RollingOperator::Extrapolated {
-            kind: crate::range_float::RateKind::Rate | crate::range_float::RateKind::Increase,
+            kind,
             start_timestamps,
         }) = config
             && moving
+            && (kind != crate::range_float::RateKind::Delta || overlap)
         {
             WindowInputState::Rate(window_rate::MovingRate::new(start_timestamps))
         } else if matches!(config, WindowOperator::Instant { .. })
-            && moving
-            && plan.schedule.step_ms > 0
-            && plan.schedule.step_ms < plan.schedule.width
+            && overlap
         {
             WindowInputState::Instant(None)
+        } else if overlap
+            && let Some(fold) = window_fold::MovingFold::new(config)
+        {
+            WindowInputState::Fold(fold)
         } else {
             WindowInputState::Read(
                 plan.statistics_only.then(crate::histogram_stats::StatisticsDecoder::default),
@@ -2506,6 +2511,9 @@ impl Plan {
             };
             let range_clock = nominal_end.map(|end| run.rate_clock(self, end));
             let forward = match &mut member.input.state {
+                WindowInputState::Fold(fold) => Some(fold.advance(
+                    &scan, operator, reader, tick, row, &mut run.work,
+                )?),
                 WindowInputState::Rate(rate) => Some(rate.advance(
                     &scan, operator, reader, tick, range_clock, row, &mut run.work,
                 )?),

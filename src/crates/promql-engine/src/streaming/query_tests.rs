@@ -2806,7 +2806,7 @@ fn parsed_range_folds_and_maps_account_memberships() {
             // Each of the 41 ticks admits 300 points from each of the two sources.
             // At a 15s step, a point can be in 20 live rate windows.
             assert_eq!(p.counts.folds.load(Ordering::Relaxed), 24_600);
-            assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), if avg { 1 } else { 20 });
+            assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 20);
             stats.assert_memory_released();
         }
         assert!(
@@ -2856,18 +2856,14 @@ fn wider_steps_reduce_average_fold_work_on_the_same_source_span() {
         )
         .unwrap();
     let p = FixtureProvider::new(1_210, 17, 2);
-    let (answer, _) = collect(&q, &p, range(600_000, 1_200_000, 60_000));
+    let (answer, stats) = collect(&q, &p, range(600_000, 1_200_000, 60_000));
     assert_eq!(answer.series[0].points.len(), 11);
     assert_eq!(p.counts.folds.load(Ordering::Relaxed), 6600);
-    assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 1);
-    assert_eq!(
-        p.series[0]
-            .source
-            .counters
-            .next_calls
-            .load(Ordering::Relaxed),
-        512
-    );
+    assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 5);
+    // The union of the 11 windows is (300s, 1200s] for each source.
+    assert_eq!(stats.samples_fetched, 1800);
+    drop(answer);
+    stats.assert_memory_released();
 }
 
 #[test]

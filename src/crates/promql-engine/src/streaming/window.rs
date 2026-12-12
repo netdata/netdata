@@ -8,7 +8,69 @@ use crate::{
     streaming::{Row, SeriesReader, SeriesSource},
 };
 
+pub(super) struct LiveSlots<T> {
+    slots: AccountedVec<T>,
+    head: usize,
+}
+
+impl<T> LiveSlots<T> {
+    pub(super) fn new(
+        capacity: usize,
+        mut init: impl FnMut() -> T,
+        account: &QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        let context = AllocationContext::new(account, MemoryKind::Workspace);
+        let mut slots = AccountedVec::try_with_capacity_in(capacity, Some(&context))
+            .map_err(|_| StorageError::Invalid("cannot allocate moving window workspace"))?;
+        for _ in 0..capacity {
+            slots.push(init());
+        }
+        Ok(Self { slots, head: 0 })
+    }
+
+    pub(super) fn live_mut(&mut self, live: usize) -> impl Iterator<Item = &mut T> {
+        let (before_head, after_head) = self.slots.split_at_mut(self.head);
+        after_head.iter_mut().chain(before_head).take(live)
+    }
+
+    pub(super) fn settle(&mut self, initial: T) -> T {
+        let current = self.head;
+        self.head = (current + 1) % self.slots.len();
+        std::mem::replace(&mut self.slots[current], initial)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct NativeSuffix(Option<i64>);
+
+impl NativeSuffix {
+    pub(super) fn receive(&mut self, sample: SampleRef<'_>) {
+        // Every future window containing an older histogram also contains this float.
+        if matches!(sample.value, SampleValueRef::Float(_)) {
+            self.0 = None;
+        } else {
+            self.0.get_or_insert(sample.time_ms);
+        }
+    }
+
+    pub(super) fn release(&self, time: i64) -> i64 {
+        self.0.map_or(time, |first| first.saturating_sub(1))
+    }
+}
+
 impl MovingScan {
+    pub(super) fn live_capacity(&self, tick: i64) -> usize {
+        let later = (self.ticks.end_ms - tick) / self.schedule.step_ms;
+        self.schedule.max_windows
+            .min(usize::try_from(later).unwrap_or(usize::MAX).saturating_add(1))
+    }
+
+    pub(super) fn live_memberships(&self, time: i64, lower: i64, capacity: usize) -> usize {
+        // A point belongs to ticks T with sample <= T < sample + width.
+        let live = (time - lower - 1) / self.schedule.step_ms + 1;
+        usize::try_from(live).unwrap_or(usize::MAX).min(capacity)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn advance_tick<S: SeriesSource>(
         &self,
@@ -501,7 +563,7 @@ fn source_starts(operator: WindowOperator) -> bool {
     }
 }
 
-fn window_function(operator: WindowOperator) -> RangeFunction {
+pub(super) fn window_function(operator: WindowOperator) -> RangeFunction {
     match operator {
         WindowOperator::Rolling(RollingOperator::Numeric(kind))
         | WindowOperator::Select(kind)
