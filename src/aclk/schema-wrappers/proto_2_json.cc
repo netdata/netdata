@@ -35,8 +35,6 @@ static google::protobuf::Message *msg_name_to_protomsg(const char *msgname)
         return new nodeinstance::info::v1::UpdateNodeInfo;
     if (!strcmp(msgname, "UpdateNodeInstanceManifest"))
         return new nodeinstance::manifest::v1::UpdateNodeInstanceManifest;
-    if (!strcmp(msgname, "AlarmCheckpoint"))
-        return new alarms::v1::AlarmCheckpoint;
     if (!strcmp(msgname, "ProvideAlarmConfiguration"))
         return new alarms::v1::ProvideAlarmConfiguration;
     if (!strcmp(msgname, "AlarmSnapshot"))
