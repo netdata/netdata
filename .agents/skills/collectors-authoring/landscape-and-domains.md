@@ -43,6 +43,8 @@ Path conventions: internal C plugins → `src/collectors/<name>.plugin/`; Go orc
   `error/`. Documentation lives in `lib.rs` doc-comments — there is no README. New Rust crates go into the
   `src/crates/Cargo.toml` workspace. Reference impl: `src/crates/netflow-plugin/`. When to call
   `PluginRuntime::run()` at startup: its doc-comment and `src/plugins.d/README.md#operation`.
+  When adding a crate or changing its consumers, follow the
+  [Rust CI maintenance guidance](../../../src/crates/AGENTS.md#ci-maintenance).
 - **Internal C plugins** — mirror an adjacent collector under `src/collectors/<name>.plugin/`; reuse `src/libnetdata/`.
   `libnetdata.h` includes most of libnetdata so individual headers are usually unnecessary. Allocators with the `z`
   suffix (`mallocz`, `callocz`, `strdupz`, `freez`) handle failures via `fatal()`; `freez(NULL)` is safe. JSON parsing:
