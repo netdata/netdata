@@ -17,7 +17,7 @@ groups:
           - selector: takeover_epoch
             name: epoch
   - family: Members
-    metrics: [members_alive, members_failed, members_left, active_members]
+    metrics: [members_alive, members_failed, members_left, active_members, peer_state]
     charts:
       - context: members
         title: High availability group members
@@ -30,6 +30,14 @@ groups:
             name: failed
           - selector: members_left
             name: left
+      - context: peer_state
+        title: High availability group peer state
+        units: state
+        type: stacked
+        instances:
+          by_labels: [peer]
+        dimensions:
+          - selector: peer_state
       - context: active_members
         title: High availability group active members
         units: members

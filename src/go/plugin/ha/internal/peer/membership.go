@@ -211,8 +211,33 @@ type Peer struct {
 type View struct {
 	// Peers are the other members memberlist reported, sorted by ID.
 	Peers []Peer
-	// Unreached are the configured peer entries that match no known member, sorted.
-	Unreached []string
+	// Entries are the configured peer entries, one per address, in configuration order.
+	Entries []Entry
+}
+
+// Entry is a configured peer entry and the members at its addresses.
+type Entry struct {
+	// Entry is the entry as configured: its first spelling when several name one address.
+	Entry string
+	// LookedUp reports whether a lookup of the entry completed, successfully or not; until then it matches nothing.
+	LookedUp bool
+	// Self reports whether the entry names an address of this member.
+	Self bool
+	// Members are the IDs of the known members, in any state, at the entry's addresses, sorted.
+	Members []string
+}
+
+// Unreached returns the configured peer entries that match no known member and name no address of this member,
+// sorted.
+func (v View) Unreached() []string {
+	var entries []string
+	for _, e := range v.Entries {
+		if !e.Self && len(e.Members) == 0 {
+			entries = append(entries, e.Entry)
+		}
+	}
+	slices.Sort(entries)
+	return entries
 }
 
 // Membership is this member's connection to its group. Create it with New, then Start it; Stop ends it.
@@ -229,7 +254,7 @@ type Membership struct {
 	digest    uint64
 	records   map[string]*record
 	lists     map[string]heldList
-	resolved  map[string][]string // configured entry -> ip:port addresses
+	resolved  map[string][]string // configured entry -> ip:port addresses, once a lookup of it completed
 	self      map[string]bool     // ip:port addresses of this member
 	address   string              // the address this member advertises
 	stopped   bool
@@ -417,9 +442,9 @@ func (m *Membership) View() View {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var v View
-	known := make(map[string]bool)
+	known := make(map[string][]string) // address -> IDs of the members at it
 	for _, r := range m.records {
-		known[r.address] = true
+		known[r.address] = append(known[r.address], r.id)
 		p := Peer{
 			ID:      r.id,
 			Name:    r.meta.Name,
@@ -443,13 +468,19 @@ func (m *Membership) View() View {
 	}
 	slices.SortFunc(v.Peers, func(a, b Peer) int { return strings.Compare(a.ID, b.ID) })
 	for _, entry := range m.cfg.Peers {
-		addrs := m.resolved[entry]
-		if slices.ContainsFunc(addrs, func(a string) bool { return known[a] || m.self[a] }) {
-			continue
+		addrs, lookedUp := m.resolved[entry]
+		e := Entry{
+			Entry:    entry,
+			LookedUp: lookedUp,
 		}
-		v.Unreached = append(v.Unreached, entry)
+		for _, a := range addrs {
+			e.Self = e.Self || m.self[a]
+			e.Members = append(e.Members, known[a]...)
+		}
+		slices.Sort(e.Members)
+		e.Members = slices.Compact(e.Members)
+		v.Entries = append(v.Entries, e)
 	}
-	slices.Sort(v.Unreached)
 	return v
 }
 
@@ -548,9 +579,19 @@ func (m *Membership) rejoinPeer(ctx context.Context, entry string) {
 	addrs, err := lookup(ctx, addr, m.cfg.FailureTimeout)
 	if err != nil {
 		m.log.Limit("ha-peer-resolve:"+entry, 1, logLimitWindow).Warningf("resolve peer %s: %v", entry, err)
+		m.mu.Lock()
+		// A failed first lookup still completes the entry's lookup: it matches nothing until one succeeds. A failed
+		// later lookup keeps the previous addresses.
+		if _, ok := m.resolved[entry]; !ok {
+			m.resolved[entry] = nil
+		}
+		m.mu.Unlock()
+		notify(m.changes)
 		return
 	}
 	m.mu.Lock()
+	prev, lookedUp := m.resolved[entry]
+	changed := !lookedUp || !slices.Equal(prev, addrs)
 	m.resolved[entry] = addrs
 	// Each address on its own: a name of several members, this one included, still joins the others.
 	targets := slices.DeleteFunc(slices.Clone(addrs), func(a string) bool {
@@ -559,6 +600,11 @@ func (m *Membership) rejoinPeer(ctx context.Context, entry string) {
 	ml := m.ml
 	m.mu.Unlock()
 	if len(targets) == 0 {
+		// The view of the entry changes with its addresses even when no join follows: they may be this member's
+		// own or those of a member already alive.
+		if changed {
+			notify(m.changes)
+		}
 		return
 	}
 	// Join the addresses all at once: given the name, memberlist would look it up again, without a timeout, and try

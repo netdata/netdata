@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	stdlog "log"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -337,7 +339,7 @@ func TestNamedPeerIsJoined(t *testing.T) {
 		p, ok := peerByID(v, "b")
 		return ok && p.State == Alive
 	})
-	assert.Empty(t, g.members["a"].View().Unreached)
+	assert.Empty(t, g.members["a"].View().Unreached())
 }
 
 // A departed member is forgotten when memberlist forgets it: a member nobody configured leaves the view, and a
@@ -373,7 +375,7 @@ func TestDepartedMembersAreForgotten(t *testing.T) {
 			_, okc := peerByID(v, "c")
 			return !okx && !okc
 		})
-	assert.Equal(t, []string{g.addrs["c"]}, g.members["a"].View().Unreached)
+	assert.Equal(t, []string{g.addrs["c"]}, g.members["a"].View().Unreached())
 }
 
 func TestForeignTrafficIsRefused(t *testing.T) {
@@ -416,6 +418,90 @@ func TestForeignTrafficIsRefused(t *testing.T) {
 	}
 }
 
+// Each configured entry reports the members at its addresses: one member, several, none, this member itself, and
+// none yet while its first lookup has not completed. A failed first lookup completes it.
+func TestViewEntries(t *testing.T) {
+	g := newTestGroup(t, "g", "a", "b", "c")
+	absent := peertest.FreeAddr(t)
+	_, port, err := net.SplitHostPort(g.addrs["a"])
+	require.NoError(t, err)
+	names := map[string][]string{
+		"both.test": {g.addrs["b"], g.addrs["c"]},
+		"self.test": {g.addrs["a"]},
+	}
+	g.cfgs["a"].Peers = []string{
+		g.addrs["b"],
+		g.addrs["a"],
+		"both.test:" + port,
+		"self.test:" + port,
+		absent,
+		"broken.test:" + port,
+		"slow.test:" + port,
+	}
+	g.cfgs["a"].lookup = func(ctx context.Context, hostPort string, timeout time.Duration) ([]string, error) {
+		host, _, err := net.SplitHostPort(hostPort)
+		if err != nil {
+			return nil, err
+		}
+		switch host {
+		case "broken.test":
+			return nil, errors.New("no such host")
+		case "slow.test":
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return lookupNames(names)(ctx, hostPort, timeout)
+	}
+	g.startAll(t)
+
+	want := []Entry{
+		{Entry: g.addrs["b"], LookedUp: true, Members: []string{"b"}},
+		{Entry: g.addrs["a"], LookedUp: true, Self: true},
+		{Entry: "both.test:" + port, LookedUp: true, Members: []string{"b", "c"}},
+		{Entry: "self.test:" + port, LookedUp: true, Self: true},
+		{Entry: absent, LookedUp: true},
+		{Entry: "broken.test:" + port, LookedUp: true},
+		{Entry: "slow.test:" + port},
+	}
+	g.waitViewOf(t, []string{"a"}, "entries matched", testWait, func(_ string, v View) bool {
+		return assert.ObjectsAreEqual(want, v.Entries)
+	})
+	assert.Equal(t, want, g.members["a"].View().Entries)
+	assert.Equal(t, []string{absent, "broken.test:" + port, "slow.test:" + port}, g.members["a"].View().Unreached())
+}
+
+// A lookup that changes an entry's addresses signals a change of the view, also when no join follows: here a name
+// that did not resolve comes to name this member.
+func TestLookupChangeIsSignaled(t *testing.T) {
+	g := newTestGroup(t, "g", "a")
+	_, port, err := net.SplitHostPort(g.addrs["a"])
+	require.NoError(t, err)
+	entry := "self.test:" + port
+	var resolves atomic.Bool
+	g.cfgs["a"].Peers = []string{entry}
+	g.cfgs["a"].lookup = func(ctx context.Context, hostPort string, timeout time.Duration) ([]string, error) {
+		if !resolves.Load() {
+			return nil, errors.New("no such host")
+		}
+		return []string{g.addrs["a"]}, nil
+	}
+	g.start(t, "a")
+	m := g.members["a"]
+	require.Eventually(t, func() bool { return m.View().Entries[0].LookedUp }, testWait, 10*time.Millisecond)
+
+	resolves.Store(true)
+	for {
+		select {
+		case <-m.Changes():
+			if m.View().Entries[0].Self {
+				return
+			}
+		case <-time.After(2*testFailureTimeout + testSlack):
+			t.Fatalf("no change signaled for the lookup; entry %+v", m.View().Entries[0])
+		}
+	}
+}
+
 // A configured peer that matches no member is listed once, however often or in whatever spelling the configuration
 // repeats it.
 func TestUnreachedPeers(t *testing.T) {
@@ -435,7 +521,7 @@ func TestUnreachedPeers(t *testing.T) {
 	)
 	g.cfgs["a"].lookup = lookupNames(map[string][]string{"absent.test": {absent}})
 	g.startAll(t)
-	assert.Equal(t, []string{absent, "Absent.test:" + port, "[0:0::1]:" + port}, g.members["a"].View().Unreached)
+	assert.Equal(t, []string{absent, "Absent.test:" + port, "[0:0::1]:" + port}, g.members["a"].View().Unreached())
 }
 
 func TestStopWithoutStart(t *testing.T) {
@@ -652,7 +738,7 @@ func (g *testGroup) allAddrs() []string {
 func (g *testGroup) waitFormed(t *testing.T) {
 	t.Helper()
 	g.waitView(t, "group formed", func(_ string, v View) bool {
-		return len(v.Peers) == len(g.ids)-1 && allState(v, Alive) && len(v.Unreached) == 0
+		return len(v.Peers) == len(g.ids)-1 && allState(v, Alive) && len(v.Unreached()) == 0
 	})
 }
 

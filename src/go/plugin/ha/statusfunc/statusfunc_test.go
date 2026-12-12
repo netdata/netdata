@@ -115,3 +115,31 @@ func BenchmarkUnitsViewAtTheUnitLimit(b *testing.B) {
 	}
 	b.ReportMetric(float64(size), "response-bytes")
 }
+
+type unmatchedPeerDeps struct{}
+
+func (unmatchedPeerDeps) Groups() []status.Group {
+	return []status.Group{{
+		Name: "pollers",
+		Members: []status.MemberState{{
+			Member: status.Member{
+				Name: "lab-m3",
+			},
+			Address:    "lab-m3:7946",
+			Membership: status.MembershipFailed,
+		}},
+	}}
+}
+
+// A configured peer that matches no known member is keyed by its entry and shows the last name seen there, with no ID,
+// epoch or time in role.
+func TestUnmatchedPeerRow(t *testing.T) {
+	resp := New(unmatchedPeerDeps{}).Handle(context.Background(), methodStatus, nil)
+	require.Equal(t, 200, resp.Status)
+	rows, ok := resp.Data.([][]any)
+	require.True(t, ok)
+	require.Len(t, rows, 1)
+	assert.Equal(t, []any{
+		"pollers/lab-m3:7946", "pollers", "lab-m3", "", "lab-m3:7946", "no", "failed", "", nil, nil, nil, "",
+	}, rows[0])
+}
