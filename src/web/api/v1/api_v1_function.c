@@ -18,6 +18,9 @@ int api_v1_function(RRDHOST *host, struct web_client *w, char *url) {
         if (!name || !*name)
             continue;
 
+        if (!value || !*value)
+            continue;
+
         if (!strcmp(name, "function"))
             function = value;
 
