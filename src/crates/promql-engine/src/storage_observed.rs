@@ -690,6 +690,7 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor>
             .next_with(until_ms, row)
     }
 
+    #[inline(always)]
     fn map_next_with<'a, T>(
         &'a mut self,
         until_ms: i64,

@@ -979,7 +979,8 @@ pub trait VectorCursor {
         }
         Ok(next)
     }
-    /// Consume the borrowed point before it is returned through storage adapters.
+    /// Keep a borrowed point in the caller's frame even for an identity consumer.
+    #[inline(always)]
     fn map_next_with<'a, T>(
         &'a mut self,
         until_ms: i64,

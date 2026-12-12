@@ -684,33 +684,26 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
         self.exhausted
     }
 
+    // Do not move the window consumer's captures through each adapter.
+    // Inline the point read so validation and consumption share the borrowed view.
+    #[inline(always)]
     fn next_point(
         &mut self,
         bounds: TimeBounds,
         row: &mut Row,
     ) -> Result<CursorNext<'_>, ExecutionError> {
-        self.map_next_point(bounds, row, |next, _| next)
-    }
-
-    fn map_next_point<'a, T>(
-        &'a mut self,
-        bounds: TimeBounds,
-        row: &mut Row,
-        map: impl FnOnce(CursorNext<'a>, &Row) -> T,
-    ) -> Result<T, ExecutionError> {
-        let exhausted = &mut self.exhausted;
-        if *exhausted {
-            return Ok(map(CursorNext::End, row));
+        if self.exhausted {
+            return Ok(CursorNext::End);
         }
-        self.cursor
+        let next = self
+            .cursor
             .value
-            .map_next_with(bounds.end_ms, row, |next, row| {
-                if matches!(next, CursorNext::End) {
-                    *exhausted = true;
-                }
-                map(next, row)
-            })
-            .map_err(|error| error.accounted(row.account).into())
+            .map_next_with(bounds.end_ms, row, |next, _| next)
+            .map_err(|error| error.accounted(row.account))?;
+        if matches!(next, CursorNext::End) {
+            self.exhausted = true;
+        }
+        Ok(next)
     }
 
     fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {

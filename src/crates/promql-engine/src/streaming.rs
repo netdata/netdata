@@ -58,15 +58,6 @@ pub(crate) trait SeriesSource {
         bounds: TimeBounds,
         row: &mut Row,
     ) -> Result<CursorNext<'_>, ExecutionError>;
-    fn map_next_point<'a, T>(
-        &'a mut self,
-        bounds: TimeBounds,
-        row: &mut Row,
-        map: impl FnOnce(CursorNext<'a>, &Row) -> T,
-    ) -> Result<T, ExecutionError> {
-        let next = self.next_point(bounds, row)?;
-        Ok(map(next, row))
-    }
     /// The first retained computed successor, if one exists. Disk successors remain C-owned.
     fn next_sample_ms(&self) -> Option<i64> {
         None
@@ -495,7 +486,14 @@ impl<S: SeriesSource> SeriesReader<S> {
         let mut previous = self.previous();
         let source = self.source.as_mut().expect("checked stream");
         row.provider_call();
-        match source.value.map_next_point(bounds, row, |next, row| match next {
+        let next = match source.value.next_point(bounds, row) {
+            Ok(next) => next,
+            Err(error) => {
+                self.failed = true;
+                return Err(error);
+            }
+        };
+        match next {
             CursorNext::Point(point) => {
                 let time_ms = point.sample.time_ms;
                 let validation = validate_stream_sample(
@@ -548,12 +546,6 @@ impl<S: SeriesSource> SeriesReader<S> {
                 );
                 self.eof = true;
                 Ok(None)
-            }
-        }) {
-            Ok(result) => result,
-            Err(error) => {
-                self.failed = true;
-                Err(error)
             }
         }
     }
