@@ -67,7 +67,7 @@ func TestNewProcessRejectsVnodeInputsWhenVnodesAreDisabled(t *testing.T) {
 // The vnode entry is registered by default; a process with vnodes disabled has
 // no vnode template or entries, answers vnode commands as for any unknown
 // prefix, and rejects a job that names a vnode: a DynCfg add with 400, a file
-// job as any invalid discovered configuration (never published, logged).
+// job as any invalid discovered configuration (never published).
 func TestProcessVnodeEntry(t *testing.T) {
 	const (
 		template = "CONFIG go.d:vnode create accepted template /collectors/go.d/Vnodes "
