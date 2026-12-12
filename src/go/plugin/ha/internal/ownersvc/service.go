@@ -198,9 +198,9 @@ func (s *Service) sweep() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	for key, h := range s.leases {
-		if s.groups[h.group].token == 0 && !now.Before(h.expires) {
-			s.dropLocked(key, h)
+	for key, l := range s.leases {
+		if s.groups[l.group].token == 0 && !now.Before(l.expires) {
+			s.dropLocked(key, l)
 		}
 	}
 	for name, g := range s.groups {

@@ -267,7 +267,7 @@ func TestOwnershipSingleCandidate(t *testing.T) {
 		Owner:      tc.member("b"),
 		Candidates: []status.Identity{tc.member("b")},
 	}}
-	onHolder := []status.UnitRow{{
+	onOwner := []status.UnitRow{{
 		ID:         "manual:y",
 		Module:     "snmp",
 		Job:        "manual:y",
@@ -275,7 +275,7 @@ func TestOwnershipSingleCandidate(t *testing.T) {
 		Candidates: []status.Identity{tc.member("b")},
 	}}
 	tc.wait(testSlack, "both members show one candidate", func() bool {
-		return assert.ObjectsAreEqual(onPeer, tc.unitRows("a")) && assert.ObjectsAreEqual(onHolder, tc.unitRows("b"))
+		return assert.ObjectsAreEqual(onPeer, tc.unitRows("a")) && assert.ObjectsAreEqual(onOwner, tc.unitRows("b"))
 	})
 	for _, id := range ids {
 		got, err := collectSeries(tc, id)

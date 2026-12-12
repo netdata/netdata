@@ -82,16 +82,16 @@ func (r *Registration) Units(now time.Time) Units {
 	}
 	units := make(map[string]*acc)
 	var next time.Time
-	for key, h := range s.leases {
-		if h.group != r.group {
+	for key, l := range s.leases {
+		if l.group != r.group {
 			continue
 		}
-		if !now.Before(h.expires) {
-			s.dropLocked(key, h)
+		if !now.Before(l.expires) {
+			s.dropLocked(key, l)
 			continue
 		}
-		if next.IsZero() || h.expires.Before(next) {
-			next = h.expires
+		if next.IsZero() || l.expires.Before(next) {
+			next = l.expires
 		}
 		a := units[key.unit]
 		if a == nil {
@@ -101,16 +101,16 @@ func (r *Registration) Units(now time.Time) Units {
 		a.unit.Consumers++
 		// The latest renewal labels the unit; of equal renewals the smaller value wins, so the result does not
 		// depend on map order.
-		label := h.module + "\x00" + h.job
-		if !a.hasLabel || h.renewed.After(a.labeled) ||
-			(h.renewed.Equal(a.labeled) && label < a.unit.Module+"\x00"+a.unit.Job) {
-			a.hasLabel, a.labeled = true, h.renewed
-			a.unit.Module, a.unit.Job = h.module, h.job
+		label := l.module + "\x00" + l.job
+		if !a.hasLabel || l.renewed.After(a.labeled) ||
+			(l.renewed.Equal(a.labeled) && label < a.unit.Module+"\x00"+a.unit.Job) {
+			a.hasLabel, a.labeled = true, l.renewed
+			a.unit.Module, a.unit.Job = l.module, l.job
 		}
-		if h.node != (peer.NodeID{}) && (!a.hasNode || h.renewed.After(a.noded) ||
-			(h.renewed.Equal(a.noded) && string(h.node[:]) < string(a.unit.Node[:]))) {
-			a.hasNode, a.noded = true, h.renewed
-			a.unit.Node = h.node
+		if l.node != (peer.NodeID{}) && (!a.hasNode || l.renewed.After(a.noded) ||
+			(l.renewed.Equal(a.noded) && string(l.node[:]) < string(a.unit.Node[:]))) {
+			a.hasNode, a.noded = true, l.renewed
+			a.unit.Node = l.node
 		}
 	}
 	out := Units{
