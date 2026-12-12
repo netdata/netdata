@@ -47,6 +47,10 @@ type Components struct {
 	// DynCfgSection places the groups in their own Dynamic Configuration
 	// section, /collectors/ha/HighAvailability: they are not collectors.
 	DynCfgSection string
+
+	// DisableVnodes leaves out the plugin's virtual nodes: groups report into
+	// none, so the dashboard shows no ha entry under Virtual nodes.
+	DisableVnodes bool
 }
 
 // New builds the plugin's components over one status registry shared by every
@@ -74,6 +78,7 @@ func New(deps Dependencies) Components {
 	return Components{
 		Collectors:    collectors,
 		DynCfgSection: "HighAvailability",
+		DisableVnodes: true,
 		Functions: []funcapi.ProcessFunctionProvider{
 			{
 				ID:         "ha",

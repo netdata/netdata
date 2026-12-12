@@ -76,6 +76,7 @@ func startAgent(t *testing.T, confDir, stateDir string) *haAgent {
 			ModuleRegistry:          components.Collectors,
 			ProcessFunctions:        components.Functions,
 			DynCfgSection:           components.DynCfgSection,
+			DisableVnodes:           components.DisableVnodes,
 			Secrets:                 secrets,
 			ShutdownTimeout:         time.Second,
 			DisableServiceDiscovery: true,
@@ -337,6 +338,42 @@ func TestEpochSurvivesPluginRestart(t *testing.T) {
 		a.waitEpochs(t, map[string]uint64{"files": want})
 		a.stop(t)
 	}
+}
+
+// Groups report into no virtual node, so the plugin registers no vnode entry:
+// its startup output has the group template and the secret store templates
+// only, 'vnodes/' is not read, vnode commands find no handler, and a group
+// that names a vnode is rejected: an add answers 400, and a file group fails
+// when enabled and its restart answers the reason.
+func TestNoVnodeEntry(t *testing.T) {
+	confDir := configDir(t, "jobs:\n  - name: files\n  - name: nodeful\n    vnode: remote\n")
+	require.NoError(t, os.Mkdir(filepath.Join(confDir, "vnodes"), 0o700))
+	nodes := "- hostname: remote\n  guid: 22222222-2222-2222-2222-222222222222\n"
+	require.NoError(t, os.WriteFile(filepath.Join(confDir, "vnodes", "nodes.yaml"), []byte(nodes), 0o600))
+	a := startAgent(t, confDir, t.TempDir())
+	a.waitWire(t, "CONFIG ha:collector:group create accepted template /collectors/ha/HighAvailability ")
+	a.waitWire(t, " template /collectors/ha/SecretStores ")
+	a.enable(t, "ha:collector:group:files")
+	a.waitEpochs(t, map[string]uint64{"files": 1})
+
+	status, _ := a.request(t, "config ha:vnode schema", "")
+	assert.Equal(t, 404, status)
+	const rejected = `job output: vnode "remote": plugin "ha" has no virtual nodes`
+	status, body := a.request(t, "config ha:collector:group add dc1", `{"update_every":1,"vnode":"remote"}`)
+	assert.Equal(t, 400, status)
+	assert.Equal(t, rejected, body["errorMessage"])
+	a.mustRequest(t, "config ha:collector:group:nodeful enable", "")
+	a.waitWire(t, "CONFIG ha:collector:group:nodeful status failed")
+	status, body = a.request(t, "config ha:collector:group:nodeful restart", "")
+	assert.Equal(t, 400, status)
+	assert.Equal(t, rejected, body["errorMessage"])
+	a.waitEpochs(t, map[string]uint64{"files": 1})
+
+	wire := a.wire.String()
+	assert.NotContains(t, wire, "/collectors/ha/Vnodes")
+	assert.NotContains(t, wire, "ha:vnode")
+	assert.NotContains(t, wire, "ha:collector:group:dc1")
+	a.stop(t)
 }
 
 // With no group configured the plugin stays up and serves an empty status.
