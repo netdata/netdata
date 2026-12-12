@@ -7,7 +7,7 @@ use crate::{
     accounting::AccountedBox,
     annotations::AnnotationKind,
     histogram_work::HistogramWork,
-    range_reduce::{FoldError, HistogramFold, NumericalFold, last_timestamp_seconds},
+    range_reduce::{HistogramCandidate, NumericalFold, last_timestamp_seconds},
     range_step::{Output, fold_error},
     result::OwnedValue,
     statistics::{add_units, hold_float, weight},
@@ -277,7 +277,7 @@ pub(super) struct Number {
     units: u64,
     floats: bool,
     histograms: bool,
-    native: Option<AccountedBox<(HistogramFold, Option<FoldError>)>>,
+    native: Option<AccountedBox<HistogramCandidate>>,
 }
 
 impl Slot for Number {
@@ -308,15 +308,11 @@ impl Slot for Number {
             if !self.floats && matches!(kind, FoldKind::Sum | FoldKind::Avg) {
                 let state = self.native.get_or_insert_with(|| {
                     AccountedBox::new(
-                        (HistogramFold::default(), None),
+                        HistogramCandidate::default(),
                         &AllocationContext::new(row.account, MemoryKind::Workspace),
                     )
                 });
-                if state.1.is_none() {
-                    state.1 = state.0.receive_with(
-                        kind, sample.value, HistogramWork::streaming(row),
-                    ).err();
-                }
+                state.receive(kind, sample.value, HistogramWork::streaming(row));
             }
         }
     }
@@ -324,10 +320,7 @@ impl Slot for Number {
     fn finish(mut self, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
         let mixed = self.floats && self.histograms;
         if let Some(native) = &mut self.native {
-            if let Some(error) = native.1.take() {
-                return Err(fold_error(error).into());
-            }
-            let result = native.0.finish(row.control, row.account).map_err(fold_error)?;
+            let result = native.finish(row.control, row.account).map_err(fold_error)?;
             return Ok((result.into(), self.units));
         }
         let mixed_sum_or_avg = mixed && matches!(kind, FoldKind::Sum | FoldKind::Avg);

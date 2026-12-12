@@ -194,13 +194,13 @@ impl NativeFold {
 }
 
 #[derive(Default)]
-pub(crate) struct HistogramFold {
+struct HistogramFold {
     fold: Option<NativeFold>,
     error: Option<HistogramError>,
 }
 
 impl HistogramFold {
-    pub(crate) fn receive_with(
+    fn receive_with(
         &mut self,
         kind: FoldKind,
         value: SampleValueRef<'_>,
@@ -236,7 +236,7 @@ impl HistogramFold {
         }
     }
 
-    pub(crate) fn finish(
+    fn finish(
         &mut self,
         control: &Control,
         account: &QueryAccounting,
@@ -270,6 +270,36 @@ impl HistogramFold {
                 return Err(FoldError::Storage(error));
             }
         })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct HistogramCandidate {
+    fold: HistogramFold,
+    fault: Option<FoldError>,
+}
+
+impl HistogramCandidate {
+    pub(crate) fn receive(
+        &mut self,
+        kind: FoldKind,
+        value: SampleValueRef<'_>,
+        work: HistogramWork<'_>,
+    ) {
+        if self.fault.is_none() {
+            self.fault = self.fold.receive_with(kind, value, work).err();
+        }
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<FoldResult, FoldError> {
+        if let Some(error) = self.fault.take() {
+            return Err(error);
+        }
+        self.fold.finish(control, account)
     }
 }
 
@@ -706,7 +736,8 @@ pub(crate) struct FoldStep {
     first_time: Option<i64>,
     numerical: Option<NumericalFold>,
     native_pass: bool,
-    native: HistogramFold,
+    native: HistogramCandidate,
+    forward_native: bool,
 }
 impl FoldStep {
     pub(crate) fn new(kind: FoldKind, start_timestamps: bool) -> Self {
@@ -724,8 +755,13 @@ impl FoldStep {
             first_time: None,
             numerical: NumericalFold::new(kind),
             native_pass: false,
-            native: HistogramFold::default(),
+            native: HistogramCandidate::default(),
+            forward_native: false,
         }
+    }
+
+    pub(crate) fn consume_native(&mut self) {
+        self.forward_native = matches!(self.kind, FoldKind::Sum | FoldKind::Avg);
     }
 
     pub(crate) fn replace_transition_anchor(
@@ -778,6 +814,13 @@ impl FoldStep {
                 kind,
                 time_ms: sample.time_ms,
             });
+        }
+        if self.forward_native && self.float_last.is_none() {
+            if is_float {
+                self.native = HistogramCandidate::default();
+            } else {
+                self.native.receive(kind, sample.value, work);
+            }
         }
         self.count += 1;
         self.first_time.get_or_insert(sample.time_ms);
@@ -832,7 +875,7 @@ impl FoldStep {
         value: SampleValueRef<'_>,
         work: HistogramWork<'_>,
     ) -> Result<(), FoldError> {
-        self.native.receive_with(self.kind, value, work)
+        self.native.fold.receive_with(self.kind, value, work)
     }
 
     fn receive_native(
@@ -864,6 +907,9 @@ impl FoldStep {
                     nonempty: true,
                     annotations: [Some(AnnotationKind::MixedFloatsHistograms), None],
                 }));
+            }
+            if self.forward_native {
+                return self.native.finish(control, account).map(Some);
             }
             // Complete membership precedes native arithmetic and its diagnostics.
             self.native_pass = true;
@@ -3777,7 +3823,7 @@ mod tests {
                     &account,
                 )
                 .unwrap();
-                assert!(step.native.fold.is_none());
+                assert!(step.native.fold.fold.is_none());
                 let result = step.finish_pass(&control, &account).unwrap().unwrap();
                 assert!(result.value.is_none());
                 assert_eq!(

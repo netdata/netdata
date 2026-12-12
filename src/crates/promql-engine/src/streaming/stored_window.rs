@@ -434,6 +434,11 @@ impl FoldRun<'_> {
                     window.function, window.parameters, window.value_time_ms, input, account,
                 )),
             };
+            if consume_input && !self.plan.statistics_only
+                && let Reducer::Window(Kernel::Fold(fold)) = &mut reducer
+            {
+                fold.consume_native();
+            }
             let mut units = 0;
             let mut kernel_error = None;
             // Finish this member's matrix before surfacing an arithmetic error.
@@ -483,8 +488,7 @@ impl FoldRun<'_> {
             {
                 let native_replay = matches!(
                     window.function,
-                    RangeFunction::Fold(FoldKind::Sum | FoldKind::Avg)
-                        | RangeFunction::Rate(RateFunction::Extrapolated(RateKind::Delta))
+                    RangeFunction::Rate(RateFunction::Extrapolated(RateKind::Delta))
                 );
                 let end = window.matrix.end_ms;
                 let mut seen_float = false;

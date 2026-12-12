@@ -166,8 +166,7 @@ impl MovingScan {
         let function = window_function(operator);
         let may_replay_native = matches!(
             function,
-            RangeFunction::Fold(FoldKind::Avg | FoldKind::Sum)
-                | RangeFunction::Rate(RateFunction::Extrapolated(RateKind::Delta))
+            RangeFunction::Rate(RateFunction::Extrapolated(RateKind::Delta))
         );
         let window = self.schedule.rate_window(tick, source_starts(operator));
         let input = range_clock.map_or_else(
@@ -177,6 +176,9 @@ impl MovingScan {
         let arithmetic = Row::new(row.control, row.account);
         let outcome = (|| {
             let mut kernel = Kernel::new(function, [0.0; 2], tick, input, row.account);
+            if let Kernel::Fold(fold) = &mut kernel {
+                fold.consume_native();
+            }
             let mut units = 0;
             let mut failure = None;
             let mut seen_float = false;
