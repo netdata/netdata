@@ -51,9 +51,9 @@ const (
 
 // Public names of the Functions, next to the status Function.
 const (
-	TakeoverFunctionName = "ha-takeover"
-	StandbyFunctionName  = "ha-standby"
-	ResumeFunctionName   = "ha-resume"
+	takeoverFunctionName = "ha-takeover"
+	standbyFunctionName  = "ha-standby"
+	resumeFunctionName   = "ha-resume"
 )
 
 const (
@@ -76,7 +76,7 @@ type method struct {
 var methods = []method{
 	{
 		id:           methodTakeover,
-		functionName: TakeoverFunctionName,
+		functionName: takeoverFunctionName,
 		name:         "High Availability Takeover",
 		help: "Makes this Agent the active member of the chosen high availability group (group:<name>). The member " +
 			"takes over with a takeover epoch above every epoch it has seen, and the previous active member steps " +
@@ -87,7 +87,7 @@ var methods = []method{
 	},
 	{
 		id:           methodStandby,
-		functionName: StandbyFunctionName,
+		functionName: standbyFunctionName,
 		name:         "High Availability Forced Standby",
 		help: "Holds this Agent's member of the chosen high availability group in forced standby (group:<name>). The " +
 			"member gives up the active role and every unit it collects, and takes no part in the election until " +
@@ -98,7 +98,7 @@ var methods = []method{
 	},
 	{
 		id:           methodResume,
-		functionName: ResumeFunctionName,
+		functionName: resumeFunctionName,
 		name:         "High Availability Resume",
 		help: "Ends a forced standby in the chosen high availability group (group:<name>). The member becomes " +
 			"standby when it sees an active member; otherwise it waits the hold-down from now and takes part in the " +

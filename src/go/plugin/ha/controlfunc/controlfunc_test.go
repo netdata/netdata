@@ -120,7 +120,7 @@ func TestDeclarations(t *testing.T) {
 		assert.Empty(t, d.AcceptedParams, d.FunctionName)
 		assert.Equal(t, []funcapi.ParamConfig{groupParam(nil)}, d.RequiredParams, d.FunctionName)
 	}
-	assert.Equal(t, []string{TakeoverFunctionName, StandbyFunctionName, ResumeFunctionName}, names)
+	assert.Equal(t, []string{takeoverFunctionName, standbyFunctionName, resumeFunctionName}, names)
 }
 
 // The group list offers None, the default, then one choice per running group by name; with no running group, None

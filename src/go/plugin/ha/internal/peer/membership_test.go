@@ -580,7 +580,7 @@ func TestLeavingNotice(t *testing.T) {
 				state:   tc.state,
 				since:   departed,
 			}
-			msg, err := EncodeLeaving("b")
+			msg, err := encodeLeaving("b")
 			require.NoError(t, err)
 
 			m.receiveLeaving(msg)

@@ -42,18 +42,18 @@ func (s Snapshot) Epoch() uint64 {
 	return s.epoch
 }
 
-// CarryOverLifetime is how long a snapshot stays resumable: half the shorter of the hold-down it was taken with and
+// carryOverLifetime is how long a snapshot stays resumable: half the shorter of the hold-down it was taken with and
 // the successor's hold-down. Peers start their hold-down no earlier than they see the member stop, so a member that
 // resumes within this lifetime has at least half a hold-down to rejoin and advertise its state before any peer can
 // take over.
-func CarryOverLifetime(s Snapshot, cfg Config) time.Duration {
+func carryOverLifetime(s Snapshot, cfg Config) time.Duration {
 	return min(s.holdDown, cfg.HoldDown) / 2
 }
 
 // Resumes reports whether Resume at now continues the snapshot's state, that is, whether now is within the
 // carry-over lifetime.
 func Resumes(s Snapshot, cfg Config, now time.Time) bool {
-	return now.Sub(s.taken) < CarryOverLifetime(s, cfg)
+	return now.Sub(s.taken) < carryOverLifetime(s, cfg)
 }
 
 // Resume returns the core of a member that continues from a snapshot of its previous runtime at now.

@@ -268,7 +268,7 @@ type record struct {
 	name    string
 	address string
 	state   MemberState
-	meta    Meta
+	meta    meta
 	since   time.Time
 	// leaving is set by the member's leaving notice, so its departure shows as left rather than failed.
 	leaving bool
@@ -415,7 +415,7 @@ func (m *Membership) Advertise(self decision.Member, nodes map[string]NodeID) er
 
 // setLocal encodes this member's advertisement. The caller holds mu, or is New.
 func (m *Membership) setLocal(self decision.Member, nodes map[string]NodeID) error {
-	units, count, digest, err := EncodeUnitList(UnitList{
+	units, count, digest, err := encodeUnitList(unitList{
 		Member: m.cfg.ID,
 		Units:  self.Units,
 		Nodes:  nodes,
@@ -423,7 +423,7 @@ func (m *Membership) setLocal(self decision.Member, nodes map[string]NodeID) err
 	if err != nil {
 		return err
 	}
-	meta, err := EncodeMeta(Meta{
+	meta, err := encodeMeta(meta{
 		State:      self.State,
 		Epoch:      self.Epoch,
 		UnitCount:  count,
@@ -680,7 +680,7 @@ func (m *Membership) publishLoop(ctx context.Context) {
 // sendLeaving tells the alive members that this member leaves. memberlist reports a graceful leave and a failure
 // alike, so this notice is what tells them apart. It is best effort: if it is lost, peers show this member failed.
 func (m *Membership) sendLeaving(ml *memberlist.Memberlist) {
-	msg, err := EncodeLeaving(m.cfg.ID)
+	msg, err := encodeLeaving(m.cfg.ID)
 	if err != nil {
 		return
 	}
@@ -740,7 +740,7 @@ func (d *delegate) NodeMeta(limit int) []byte {
 	d.m.mu.Lock()
 	defer d.m.mu.Unlock()
 	if len(d.m.meta) > limit {
-		// Unreachable: MaxMetaSize is below memberlist's limit.
+		// Unreachable: maxMetaSize is below memberlist's limit.
 		return nil
 	}
 	return slices.Clone(d.m.meta)
@@ -799,7 +799,7 @@ func (d *delegate) NotifyAlive(n *memberlist.Node) error {
 		d.m.log.Limit("ha-peer-refused", 1, logLimitWindow).Warningf("refused a member at %s: %v", n.Address(), err)
 		return err
 	}
-	if _, err := DecodeMeta(n.Meta); err != nil {
+	if _, err := decodeMeta(n.Meta); err != nil {
 		d.m.log.Limit("ha-peer-refused", 1, logLimitWindow).Warningf("refused member %s at %s: %v",
 			n.Name, n.Address(), err)
 		return err
@@ -817,7 +817,7 @@ func (m *Membership) nodeAlive(n *memberlist.Node) {
 	if n.Name == m.cfg.ID {
 		return
 	}
-	meta, err := DecodeMeta(n.Meta)
+	meta, err := decodeMeta(n.Meta)
 	if err != nil {
 		// NotifyAlive refused it already; a node memberlist knows from before keeps its last advertisement.
 		return
@@ -852,7 +852,7 @@ func (m *Membership) nodeAlive(n *memberlist.Node) {
 // receiveLeaving marks a known member as leaving. A notice that arrives after memberlist reported the member
 // failed turns it left.
 func (m *Membership) receiveLeaving(b []byte) {
-	member, err := DecodeLeaving(b)
+	member, err := decodeLeaving(b)
 	if err != nil {
 		m.log.Limit("ha-peer-leaving", 1, logLimitWindow).Warningf("refused a leaving notice: %v", err)
 		return
@@ -878,7 +878,7 @@ func (m *Membership) receiveUnits(b []byte) {
 	if len(b) == 0 {
 		return
 	}
-	l, digest, err := DecodeUnitList(b)
+	l, digest, err := decodeUnitList(b)
 	if err != nil {
 		m.log.Limit("ha-peer-units", 1, logLimitWindow).Warningf("refused a unit list: %v", err)
 		return

@@ -35,7 +35,7 @@ func TestLargestUnitListExchange(t *testing.T) {
 	g.waitFormed(t)
 
 	units, nodes := largestUnits()
-	b, _, _, err := EncodeUnitList(UnitList{Member: "a", Units: units, Nodes: nodes})
+	b, _, _, err := encodeUnitList(unitList{Member: "a", Units: units, Nodes: nodes})
 	require.NoError(t, err)
 
 	start := time.Now()
@@ -52,13 +52,13 @@ func TestLargestUnitListExchange(t *testing.T) {
 
 func BenchmarkLargestUnitListCodec(b *testing.B) {
 	units, nodes := largestUnits()
-	l := UnitList{Member: "a", Units: units, Nodes: nodes}
-	enc, _, _, err := EncodeUnitList(l)
+	l := unitList{Member: "a", Units: units, Nodes: nodes}
+	enc, _, _, err := encodeUnitList(l)
 	require.NoError(b, err)
 	b.Run("encode", func(b *testing.B) {
 		b.SetBytes(int64(len(enc)))
 		for b.Loop() {
-			if _, _, _, err := EncodeUnitList(l); err != nil {
+			if _, _, _, err := encodeUnitList(l); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -66,7 +66,7 @@ func BenchmarkLargestUnitListCodec(b *testing.B) {
 	b.Run("decode", func(b *testing.B) {
 		b.SetBytes(int64(len(enc)))
 		for b.Loop() {
-			if _, _, err := DecodeUnitList(enc); err != nil {
+			if _, _, err := decodeUnitList(enc); err != nil {
 				b.Fatal(err)
 			}
 		}

@@ -19,9 +19,9 @@ const (
 	paramView    = "view"
 	viewMembers  = "members"
 	viewUnits    = "units"
-	// FunctionName is the public name. It is flat, so the UI lists it with the
+	// functionName is the public name. It is flat, so the UI lists it with the
 	// host's other system Functions.
-	FunctionName = "ha-status"
+	functionName = "ha-status"
 )
 
 // Deps is the status the Function reads.
@@ -32,7 +32,7 @@ type Deps interface {
 func Declarations() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{{
 		ID:             methodStatus,
-		FunctionName:   FunctionName,
+		FunctionName:   functionName,
 		Name:           "High Availability",
 		UpdateEvery:    1,
 		Help:           "Members of the high availability groups configured on this Agent, with their membership, role and takeover epoch, or the groups' units with their owner and candidates",
