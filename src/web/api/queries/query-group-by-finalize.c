@@ -139,69 +139,140 @@ static void rrd2rrdr_group_by_add_metric_with_raw_anomaly_contributors(
         false, true, r_tmp->gbc);
 }
 
-// stamp RRDR_VALUE_PARTIAL on every point that received fewer contributions
-// than the sources mapped into its dimension - visible sources are counted
-// by gbc, hidden (percentage denominator) sources by hgbc; this runs at
-// EVERY group-by pass, because the next pass only sees whole groups: a group
-// missing some of its own members would otherwise arrive complete-looking
-// there; visible flags propagate upward with the values through
-// rrd2rrdr_group_by_add_metric(), hidden flags through the hgbc top bit
-static void rrd2rrdr_group_by_stamp_partial(RRDR *r, const uint32_t *expected_gbc, const uint32_t *expected_hgbc) {
-    for(size_t i = 0; i < r->n ;i++) {
-        for(size_t d = 0; d < r->d ;d++) {
-            size_t idx = i * r->d + d;
+struct group_by_contributor_start {
+    size_t row;
+    uint32_t dimension;
+    bool hidden;
+};
 
-            uint32_t gbc = r->gbc[idx];
-            if(!gbc)
-                // points without visible contributions are empty, not partial
-                continue;
+struct group_by_expectations {
+    uint32_t *gbc;
+    uint32_t *hgbc;
+    struct group_by_contributor_start *starts;
+    size_t starts_used;
+};
 
-            uint32_t hgbc = r->hgbc ? r->hgbc[idx] : 0;
-            if(gbc != expected_gbc[d] ||
-               (hgbc & HGBC_COUNT_MASK) != expected_hgbc[d] ||
-               (hgbc & HGBC_PARTIAL_FLAG))
-                r->o[idx] |= RRDR_VALUE_PARTIAL;
-        }
-    }
+static void group_by_expectation_add(struct group_by_expectations *expected,
+                                     uint32_t dimension, bool hidden) {
+    uint32_t *counts = hidden ? expected->hgbc : expected->gbc;
+    if(counts)
+        counts[dimension]++;
 }
 
-void rrdr2rrdr_group_by_partial_trimming(RRDR *r) {
-    time_t trimmable_after = r->partial_data_trimming.expected_after;
-
-    // find the point just before the trimmable ones
-    ssize_t i = (ssize_t)r->n - 1;
-    for( ; i >= 0 ;i--) {
-        if (r->t[i] < trimmable_after)
-            break;
+static size_t group_by_metric_first_row(const RRDR *r, const QUERY_METRIC *qm) {
+    time_t first = 0;
+    for(size_t tier = 0; tier < nd_profile.storage_tiers; tier++) {
+        time_t tier_first = qm->tiers[tier].db_first_time_s;
+        if(tier_first && (!first || tier_first < first))
+            first = tier_first;
     }
 
-    if(unlikely(i < 0))
+    if(!r->n || !first || first <= r->t[0])
+        return 0;
+
+    // Rows are stamped at the end of their bucket. Include the bucket that
+    // contains the first sample, even for coarser views.
+    return 1 + (size_t)((first - r->t[0] - 1) / r->view.update_every);
+}
+
+static struct group_by_expectations group_by_expectations_create(RRDR *r) {
+    ONEWAYALLOC *owa = r->internal.owa;
+    if(r->group_by.r || (r->internal.qt->request.cardinality_limit &&
+                         r->d > r->internal.qt->request.cardinality_limit)) {
+        r->first_expected_row = onewayalloc_callocz(owa, r->d, sizeof(*r->first_expected_row));
+        for(size_t d = 0; d < r->d; d++)
+            r->first_expected_row[d] = r->n;
+    }
+
+    return (struct group_by_expectations) {
+        .gbc = onewayalloc_callocz(owa, r->d, sizeof(uint32_t)),
+        .hgbc = r->hgbc ? onewayalloc_callocz(owa, r->d, sizeof(uint32_t)) : NULL,
+    };
+}
+
+static void group_by_expect_contributor(RRDR *r, struct group_by_expectations *expected,
+                                        uint32_t dimension, size_t row, bool hidden) {
+    if(row >= r->n)
         return;
 
-    // internal_error(true, "Found trimmable index %zd (from 0 to %zu)", i, r->n - 1);
+    if(r->first_expected_row && !hidden)
+        r->first_expected_row[dimension] = MIN(r->first_expected_row[dimension], row);
 
-    size_t last_row_gbc = 0;
-    for (; i < (ssize_t)r->n; i++) {
-        size_t row_gbc = 0;
-        for (size_t d = 0; d < r->d; d++) {
-            if (unlikely(!(r->od[d] & RRDR_DIMENSION_QUERIED)))
-                continue;
-
-            row_gbc += r->gbc[ i * r->d + d ];
-        }
-
-        // internal_error(true, "GBC of index %zd is %zu", i, row_gbc);
-
-        if (unlikely(r->t[i] >= trimmable_after && (row_gbc < last_row_gbc || !row_gbc))) {
-            // discard the rest of the points
-            // internal_error(true, "Discarding points %zd to %zu", i, r->n - 1);
-            r->partial_data_trimming.trimmed_after = r->t[i];
-            r->rows = i;
-            break;
-        }
-        else
-            last_row_gbc = row_gbc;
+    if(!row) {
+        group_by_expectation_add(expected, dimension, hidden);
+        return;
     }
+
+    if(!expected->starts)
+        expected->starts = onewayalloc_callocz(r->internal.owa, r->internal.qt->query.used,
+                                               sizeof(*expected->starts));
+    expected->starts[expected->starts_used++] = (struct group_by_contributor_start) {
+        .row = row,
+        .dimension = dimension,
+        .hidden = hidden,
+    };
+}
+
+static int group_by_compare_contributor_starts(const void *a, const void *b) {
+    size_t row_a = ((const struct group_by_contributor_start *)a)->row;
+    size_t row_b = ((const struct group_by_contributor_start *)b)->row;
+    return (row_a > row_b) - (row_a < row_b);
+}
+
+// At each pass, distinguish an expected contributor with no value from a
+// source that had yet to start. Propagate partial flags through nonempty
+// groups and count an empty group if it was expected to contribute.
+static void rrd2rrdr_group_by_stamp_partial(RRDR *r, struct group_by_expectations *expected) {
+    if(expected->starts_used > 1)
+        qsort(expected->starts, expected->starts_used, sizeof(*expected->starts),
+              group_by_compare_contributor_starts);
+
+    QUERY_TARGET *qt = r->internal.qt;
+    time_t trim_after = r->partial_data_trimming.expected_after;
+    bool trim = r->n && !r->group_by.r && !query_target_aggregatable(qt) &&
+                r->t[0] < trim_after && trim_after < qt->window.before;
+    size_t previous_missing = 0;
+    size_t next_start = 0;
+    for(size_t row = 0; row < r->n; row++) {
+        while(next_start < expected->starts_used && expected->starts[next_start].row == row) {
+            const struct group_by_contributor_start *start = &expected->starts[next_start++];
+            group_by_expectation_add(expected, start->dimension, start->hidden);
+        }
+
+        // The previous row supplies the baseline for the live-edge trim.
+        bool check_trim = trim && (r->t[row] >= trim_after ||
+                                  (row + 1 < r->n && r->t[row + 1] >= trim_after));
+        size_t actual = 0, missing = 0;
+        for(size_t d = 0; d < r->d; d++) {
+            size_t idx = row * r->d + d;
+            uint32_t gbc = r->gbc[idx];
+            uint32_t hgbc = r->hgbc ? r->hgbc[idx] : 0;
+            uint32_t wanted = expected->gbc[d];
+            uint32_t wanted_hidden = expected->hgbc ? expected->hgbc[d] : 0;
+            uint32_t missing_hidden = wanted_hidden - MIN(wanted_hidden, hgbc & HGBC_COUNT_MASK);
+            if(check_trim && (r->od[d] & RRDR_DIMENSION_QUERIED)) {
+                actual += gbc;
+                missing += wanted - MIN(wanted, gbc);
+                missing += missing_hidden;
+            }
+
+            if(gbc && (gbc < wanted || missing_hidden || (hgbc & HGBC_PARTIAL_FLAG)))
+                r->o[idx] |= RRDR_VALUE_PARTIAL;
+        }
+
+        if(check_trim) {
+            if(r->t[row] >= trim_after && (missing > previous_missing || (!actual && missing))) {
+                r->partial_data_trimming.trimmed_after = r->t[row];
+                r->rows = row;
+                break;
+            }
+            previous_missing = missing;
+        }
+    }
+
+    onewayalloc_freez(r->internal.owa, expected->gbc);
+    onewayalloc_freez(r->internal.owa, expected->hgbc);
+    onewayalloc_freez(r->internal.owa, expected->starts);
 }
 
 void rrdr2rrdr_group_by_calculate_percentage_of_group(RRDR *r) {
@@ -340,51 +411,40 @@ RRDR *rrd2rrdr_group_by_finalize(RRDR *r_tmp) {
     }
     // v2 query
 
-    // do the additional passes on RRDRs
+    // The first pass receives actual contributions during query execution.
     RRDR *last_r = r_tmp->group_by.r;
-
-    // how many sources are expected to contribute to every point of each
-    // dimension, in the units gbc uses at that pass: metrics at the first
-    // pass; raw metrics in eligible later passes; prior-pass groups at held
-    // boundaries and on the raw wire. dgbc is used only by the eligible
-    // non-raw result path; the predicate rejects both the raw wire and paths
-    // with hidden percentage contributors.
-    // The split between expected_gbc and expected_hgbc mirrors the routing rule of
-    // rrd2rrdr_group_by_add_metric(): hidden sources feed the percentage
-    // denominator (vh) and are counted by hgbc, never by gbc
-    ONEWAYALLOC *owa = last_r->internal.owa;
-    uint32_t *expected_gbc = onewayalloc_callocz(owa, last_r->d, sizeof(*expected_gbc));
-    uint32_t *expected_hgbc = onewayalloc_callocz(owa, last_r->d, sizeof(*expected_hgbc));
-
-    // the first pass received its contributions per metric during query
-    // execution
-    for(size_t m = 0; m < qt->query.used ;m++) {
+    struct group_by_expectations expected = group_by_expectations_create(last_r);
+    for(size_t m = 0; m < qt->query.used; m++) {
         QUERY_METRIC *qm = query_metric(qt, m);
-        if((qm->status & RRDR_DIMENSION_HIDDEN) && last_r->vh)
-            expected_hgbc[qm->grouped_as.first_slot]++;
-        else
-            expected_gbc[qm->grouped_as.first_slot]++;
+        group_by_expect_contributor(last_r, &expected, qm->grouped_as.first_slot,
+                                    group_by_metric_first_row(last_r, qm),
+                                    (qm->status & RRDR_DIMENSION_HIDDEN) && last_r->vh);
     }
-    rrd2rrdr_group_by_stamp_partial(last_r, expected_gbc, expected_hgbc);
+    rrd2rrdr_group_by_stamp_partial(last_r, &expected);
 
     if(group_by_pass_calculates_percentage(qt, 0))
         rrdr2rrdr_group_by_calculate_percentage_of_group(last_r);
 
     RRDR *r = last_r->group_by.r;
-    size_t pass = 0;
-    while(r) {
-        pass++;
+    if(r) {
+        const size_t pass = 1;
         bool propagate_raw_contributor_counts = group_by_pass_propagates_raw_contributor_counts(qt, pass);
-        onewayalloc_freez(owa, expected_gbc);
-        onewayalloc_freez(owa, expected_hgbc);
-        expected_gbc = onewayalloc_callocz(owa, r->d, sizeof(*expected_gbc));
-        expected_hgbc = onewayalloc_callocz(owa, r->d, sizeof(*expected_hgbc));
+        expected = group_by_expectations_create(r);
 
-        for(size_t d = 0; d < last_r->d ;d++) {
-            if((last_r->od[d] & RRDR_DIMENSION_HIDDEN) && r->vh)
-                expected_hgbc[last_r->dgbs[d]]++;
-            else
-                expected_gbc[last_r->dgbs[d]] += propagate_raw_contributor_counts ? last_r->dgbc[d] : 1;
+        if(propagate_raw_contributor_counts) {
+            // This pass counts metrics, using the first pass's mapping to the
+            // final group. Other aggregations count one per prior group.
+            for(size_t m = 0; m < qt->query.used; m++) {
+                QUERY_METRIC *qm = query_metric(qt, m);
+                group_by_expect_contributor(r, &expected, last_r->dgbs[qm->grouped_as.first_slot],
+                                            group_by_metric_first_row(r, qm), false);
+            }
+        }
+
+        for(size_t d = 0; d < last_r->d; d++) {
+            if(!propagate_raw_contributor_counts)
+                group_by_expect_contributor(r, &expected, last_r->dgbs[d], last_r->first_expected_row[d],
+                                            (last_r->od[d] & RRDR_DIMENSION_HIDDEN) && r->vh);
 
             if(r->arc)
                 rrd2rrdr_group_by_add_metric_with_raw_anomaly_contributors(
@@ -399,17 +459,14 @@ RRDR *rrd2rrdr_group_by_finalize(RRDR *r_tmp) {
                     r, last_r->dgbs[d], last_r, d,
                     qt->request.group_by[pass].aggregation, &last_r->dqp[d], pass);
         }
-        rrd2rrdr_group_by_stamp_partial(r, expected_gbc, expected_hgbc);
+        rrd2rrdr_group_by_stamp_partial(r, &expected);
         if(group_by_pass_calculates_percentage(qt, pass))
             rrdr2rrdr_group_by_calculate_percentage_of_group(r);
 
         last_r = r;
-        r = last_r->group_by.r;
     }
 
-    onewayalloc_freez(owa, expected_gbc);
-    onewayalloc_freez(owa, expected_hgbc);
-
+    ONEWAYALLOC *owa = last_r->internal.owa;
     // the hidden contribution counters are internal to the group-by passes
     onewayalloc_freez(owa, last_r->hgbc);
     last_r->hgbc = NULL;
@@ -442,9 +499,6 @@ RRDR *rrd2rrdr_group_by_finalize(RRDR *r_tmp) {
     bool final_percentage = group_by_pass_calculates_percentage(qt, final_pass);
     uint32_t *anomaly_contributor_counts =
         (aggregation == RRDR_GROUP_BY_FUNCTION_AVERAGE || final_percentage) && r->arc ? r->arc : r->gbc;
-
-    if(!query_target_aggregatable(qt) && r->partial_data_trimming.expected_after < qt->window.before)
-        rrdr2rrdr_group_by_partial_trimming(r);
 
     // for every aggregation except AVERAGE the plotted value is already the
     // final group aggregate (the percentage, the sum, the min, the max), so
