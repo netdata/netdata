@@ -9,18 +9,18 @@
 
 #define OUTPUT_BASE INT64_C(1700002800)
 
-typedef struct { PROMQL_OUTPUT *output; const char *directory; bool gzip; int error; } OUTPUT_PREPARATION;
+typedef struct { PROMQL_OUTPUT *output; bool gzip; int error; } OUTPUT_PREPARATION;
 
 static void prepare_output(void *context, void *handle __maybe_unused,
                              const netdata_promql_accounting_context_t *account) {
     OUTPUT_PREPARATION *preparation = context;
-    preparation->output = promql_output_create(account, preparation->directory, 0, false,
+    preparation->output = promql_output_create(account, 0, false,
                                                preparation->gzip, &preparation->error);
 }
 
 typedef struct {
     const char *literal;
-    unsigned stage;
+    unsigned stage, series, row;
     uint64_t points, index;
     char fragment[192];
     size_t length, consumed;
@@ -36,15 +36,27 @@ static bool expected_next(EXPECTED_BODY *expected) {
     if(!expected->stage) {
         expected->stage = 1;
         snprintfz(expected->fragment, sizeof(expected->fragment) - 1,
-            "{\"status\":\"success\",\"data\":{\"resultType\":\"matrix\",\"result\":[{\"metric\":{},\"values\":[");
+            "{\"status\":\"success\",\"data\":{\"resultType\":\"matrix\",\"result\":[");
     }
-    else if(expected->stage == 1 && expected->index < expected->points) {
+    else if(expected->stage == 1) {
+        expected->stage = 2;
+        if(expected->series > 1)
+            snprintfz(expected->fragment, sizeof(expected->fragment) - 1, "%s{\"metric\":{\"row\":\"%02u\"},\"values\":[",
+                expected->row ? "," : "", expected->row);
+        else snprintfz(expected->fragment, sizeof(expected->fragment) - 1, "{\"metric\":{},\"values\":[");
+    }
+    else if(expected->stage == 2 && expected->index < expected->points) {
         snprintfz(expected->fragment, sizeof(expected->fragment) - 1, "%s[%"PRIu64",\"1\"]",
                   expected->index ? "," : "", (uint64_t)OUTPUT_BASE + expected->index);
         expected->index++;
     }
-    else if(expected->stage == 1) {
-        expected->stage = 2;
+    else if(expected->stage == 2 && ++expected->row < expected->series) {
+        expected->index = 0;
+        expected->stage = 1;
+        snprintfz(expected->fragment, sizeof(expected->fragment) - 1, "]}");
+    }
+    else if(expected->stage == 2) {
+        expected->stage = 3;
         snprintfz(expected->fragment, sizeof(expected->fragment) - 1, "]}]}}");
     }
     else return false;
@@ -105,7 +117,7 @@ static int identity_case(const netdata_promql_callback_control_t *control,
                          const netdata_promql_accounting_context_t *account, unsigned type,
                          bool histogram, bool overlap, bool reverse, const char *expected) {
     int error = 0;
-    PROMQL_OUTPUT *owner = promql_output_create(account, netdata_configured_cache_dir, 1, false, false, &error);
+    PROMQL_OUTPUT *owner = promql_output_create(account, 1, false, false, &error);
     if(!owner) return 1;
     netdata_promql_output_t output = promql_output_callbacks(owner);
     netdata_promql_output_header_t header = {.value_type = type};
@@ -166,11 +178,41 @@ static int identity_case(const netdata_promql_callback_control_t *control,
     return errors;
 }
 
+static int body_allocation_refusal(const netdata_promql_callback_control_t *control,
+                                   const netdata_promql_accounting_context_t *account) {
+    PROMQL_READ_FRAME frame = {.account = account, .control = control};
+    int error = 0;
+    PROMQL_BODY *body = promql_body_create(account, NETDATA_PROMQL_MEMORY_RESULT, &error);
+    if(!body) return 1;
+    uint8_t bytes[PROMQL_BODY_WINDOW] = {0};
+    bool valid = promql_body_append(body, bytes, sizeof(bytes), &frame, &error);
+    if(valid) {
+        // Keep polling a valid control while the account refuses the next block.
+        frame.account = NULL;
+        valid = !promql_body_append(body, "x", 1, &frame, &error) && error == ENOMEM &&
+            promql_body_length(body) == sizeof(bytes);
+    }
+    if(valid) {
+        frame.account = account;
+        valid = promql_body_append(body, "y", 1, &frame, &error) &&
+            promql_body_read(body, sizeof(bytes), bytes, 1, &frame, &error) && bytes[0] == 'y' &&
+            promql_body_seal(body, &frame, &error);
+    }
+    if(valid) {
+        frame.interrupted = NETDATA_PROMQL_CANCELLED;
+        PROMQL_BODY *encoded = promql_body_gzip(body, &frame, Z_DEFAULT_COMPRESSION, Z_DEFAULT_STRATEGY, &error);
+        valid = !encoded && error == ECANCELED;
+        promql_body_release(encoded);
+    }
+    promql_body_release(body);
+    return !valid;
+}
+
 static uint32_t begin_with_identity_cases(void *context, const netdata_promql_output_header_t *header,
                                           const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     const netdata_promql_accounting_context_t *account = NULL;
     if(netdata_promql_callback_accounting(control, &account) != NETDATA_PROMQL_OK) return NETDATA_PROMQL_OUTPUT_ERROR;
-    int errors = 0;
+    int errors = body_allocation_refusal(control, account);
     for(unsigned reverse = 0; reverse < 2; reverse++) {
         // The existing timestamp formatter preserves milliseconds beyond double precision,
         // including the pinned signed overflow spelling at INT64_MIN.
@@ -217,15 +259,62 @@ static uint32_t commit_alternating_ids(void *context, const netdata_promql_query
     return output.commit(context, observations, control, error);
 }
 
-static uint32_t identity_without_backing(void *context, const netdata_promql_query_observations_t *observations,
-                                         const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
-    // The existing one-point response fits inline. Only the final label needs backing.
+static uint32_t identity_long_label(void *context, const netdata_promql_query_observations_t *observations,
+                                     const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     uint8_t bytes[2 * PROMQL_BODY_WINDOW];
     memset(bytes, 'x', sizeof(bytes));
     netdata_promql_label_t label = {.name = promql_bytes("id"), .value = {.data = bytes, .len = sizeof(bytes)}};
     netdata_promql_output_t output = promql_output_callbacks(context);
     uint32_t status = output.final_identity(context, 0, 0, (netdata_promql_labels_t){.data = &label, .len = 1}, control, error);
     return status == NETDATA_PROMQL_OK ? output.commit(context, observations, control, error) : status;
+}
+
+static uint32_t duplicate_vector_row(void *context, const netdata_promql_query_observations_t *observations,
+                                       const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    netdata_promql_output_t output = promql_output_callbacks(context);
+    // The genuine row writes successfully. The second row is malformed for an instant vector.
+    const netdata_promql_sample_t points[] = {
+        {.time_ms = 1, .value.kind = NETDATA_PROMQL_VALUE_FLOAT},
+        {.time_ms = 2, .value.kind = NETDATA_PROMQL_VALUE_FLOAT},
+    };
+    netdata_promql_chunk_t chunk = {.kind = NETDATA_PROMQL_CHUNK_SERIES,
+        .payload.series = {.series_id = UINT64_MAX, .points = {.data = points, .len = 2}}};
+    uint32_t status = output.chunk(context, &chunk, control, error);
+    return status == NETDATA_PROMQL_OK ? output.commit(context, observations, control, error) : status;
+}
+
+static uint32_t dense_rows(void *context, const netdata_promql_chunk_t *chunk,
+                            const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    netdata_promql_output_t output = promql_output_callbacks(context);
+    if(chunk->kind != NETDATA_PROMQL_CHUNK_SERIES) return output.chunk(context, chunk, control, error);
+    netdata_promql_chunk_t row = *chunk;
+    for(unsigned i = 0; i < 20; i++) {
+        char label[3];
+        snprintf(label, sizeof(label), "%02u", i);
+        netdata_promql_label_t labels[] = {{promql_bytes("row"), promql_bytes(label)}};
+        row.payload.series.series_id = i;
+        row.payload.series.labels = (netdata_promql_labels_t){.data = labels, .len = 1};
+        uint32_t status = output.chunk(context, &row, control, error);
+        if(status != NETDATA_PROMQL_OK) return status;
+    }
+    return NETDATA_PROMQL_OK;
+}
+
+static uint32_t precision_row(void *context, const netdata_promql_chunk_t *chunk,
+                               const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    netdata_promql_output_t output = promql_output_callbacks(context);
+    if(chunk->kind != NETDATA_PROMQL_CHUNK_SERIES) return output.chunk(context, chunk, control, error);
+    // The original Go formatter fixture pins IEEE specials, negative zero and the least subnormal.
+    const netdata_promql_sample_t points[] = {
+        {.time_ms = -1, .value = {.kind = NETDATA_PROMQL_VALUE_FLOAT, .payload.float_bits = UINT64_C(0x8000000000000000)}},
+        {.time_ms = 0, .value = {.kind = NETDATA_PROMQL_VALUE_FLOAT, .payload.float_bits = UINT64_C(0x7ff0000000000000)}},
+        {.time_ms = 1, .value = {.kind = NETDATA_PROMQL_VALUE_FLOAT, .payload.float_bits = UINT64_C(0xfff0000000000000)}},
+        {.time_ms = 2, .value = {.kind = NETDATA_PROMQL_VALUE_FLOAT, .payload.float_bits = UINT64_C(0x7ff8000000000010)}},
+        {.time_ms = 3, .value = {.kind = NETDATA_PROMQL_VALUE_FLOAT, .payload.float_bits = 1}},
+    };
+    netdata_promql_chunk_t row = *chunk;
+    row.payload.series.points = (netdata_promql_samples_t){.data = points, .len = sizeof(points) / sizeof(*points)};
+    return output.chunk(context, &row, control, error);
 }
 
 static int native_delivery(PROMQL_BODY *body, uint64_t points) {
@@ -302,13 +391,13 @@ done:
 }
 
 static int output_case(netdata_promql_engine_t *engine, const char *name, const char *expression,
-                         uint64_t points, bool gzip, bool backing, uint32_t wanted, const char *literal,
-                         uint64_t *result_peak, uint64_t *workspace_peak) {
+                         uint64_t points, bool gzip, uint32_t wanted, const char *literal) {
     netdata_promql_query_t *query = NULL;
     netdata_promql_report_t *report = NULL;
     uint32_t status = netdata_promql_compile(engine, promql_bytes(expression), NULL, &query, &report);
     int errors = status != NETDATA_PROMQL_OK || !report;
-    OUTPUT_PREPARATION preparation = {.directory = backing ? netdata_configured_cache_dir : "", .gzip = gzip};
+    OUTPUT_PREPARATION preparation = {.gzip = gzip};
+    bool dense = strcmp(name, "dense-20x360") == 0;
     if(!errors) errors += netdata_promql_report_accounted(report, prepare_output, &preparation, NULL) != NETDATA_PROMQL_OK;
     if(report) { netdata_promql_report_release(report); report = NULL; }
     errors += !preparation.output;
@@ -322,7 +411,10 @@ static int output_case(netdata_promql_engine_t *engine, const char *name, const 
     if(!errors) {
         netdata_promql_output_t output = promql_output_callbacks(preparation.output);
         if(strcmp(name, "final-series-identity") == 0) output.begin = begin_with_identity_cases;
-        if(strcmp(name, "identity-no-backing") == 0) output.commit = identity_without_backing;
+        if(strcmp(name, "identity-long-label") == 0) output.commit = identity_long_label;
+        if(strcmp(name, "rollback-during-assembly") == 0) output.commit = duplicate_vector_row;
+        if(strcmp(name, "float-precision") == 0) output.chunk = precision_row;
+        if(dense) output.chunk = dense_rows;
         if(strncmp(name, "alternating-ids-", sizeof("alternating-ids-") - 1) == 0) {
             output.chunk = alternating_ids;
             output.commit = commit_alternating_ids;
@@ -332,21 +424,28 @@ static int output_case(netdata_promql_engine_t *engine, const char *name, const 
     errors += status != wanted || !report;
     netdata_promql_query_observations_t observations = {0};
     if(report) netdata_promql_report_observations(report, &observations);
-    if(result_peak) *result_peak = observations.memory[NETDATA_PROMQL_MEMORY_RESULT].peak;
-    if(workspace_peak) *workspace_peak = observations.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].peak;
+    // 20 × 512 float slots × 16 bytes, plus four blocks for labels, tables and the
+    // response bytes written while retiring the first row. Keeping every lane until
+    // the whole 122+ kB JSON has been assembled would exceed this bound.
+    if(dense) errors += observations.memory[NETDATA_PROMQL_MEMORY_RESULT].peak > 20 * 512 * 16 + 4 * PROMQL_BODY_WINDOW;
     PROMQL_BODY *body = promql_output_take_body(preparation.output);
     uint64_t body_bytes = promql_body_length(body);
     if(wanted == NETDATA_PROMQL_OK) {
         errors += !body || !promql_body_is_sealed(body) || promql_body_is_gzip(body) != gzip;
         if(body) {
-            EXPECTED_BODY expected = {.literal = literal, .points = points};
+            EXPECTED_BODY expected = {.literal = literal, .points = points, .series = dense ? 20 : 1};
             errors += compare_body(body, &expected);
             if(report && promql_body_attach_report(body, report)) report = NULL;
             else errors++;
-            if(points && !errors) errors += native_delivery(body, points);
+            if(points > 1 && !errors) errors += native_delivery(body, points);
         }
     }
-    else errors += body != NULL;
+    else {
+        errors += body != NULL;
+        if(report && netdata_promql_report_live_observations(report, &observations) == NETDATA_PROMQL_OK)
+            errors += observations.memory[NETDATA_PROMQL_MEMORY_RESULT].current != 0;
+        else errors++;
+    }
     if(errors && report) {
         netdata_promql_error_t failure;
         if(netdata_promql_report_error(report, 0, &failure) == NETDATA_PROMQL_OK)
@@ -365,36 +464,31 @@ static int output_case(netdata_promql_engine_t *engine, const char *name, const 
 
 int promql_output_fixture(netdata_promql_engine_t *engine) {
     int errors = 0;
-    errors += output_case(engine, "scalar-no-backing", "1", 0, false, false, NETDATA_PROMQL_OK,
-        "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[1700002800,\"1\"]}}", NULL, NULL);
-    errors += output_case(engine, "string-escaping", "\"\\x08\\x0c<&\\xff\"", 0, false, false, NETDATA_PROMQL_OK,
-        "{\"status\":\"success\",\"data\":{\"resultType\":\"string\",\"result\":[1700002800,\"\\b\\f\\u003c\\u0026\\ufffd\"]}}", NULL, NULL);
-    errors += output_case(engine, "vector-no-backing", "vector(1)", 0, false, false, NETDATA_PROMQL_OK,
-        "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[1700002800,\"1\"]}]}}", NULL, NULL);
-    errors += output_case(engine, "final-series-identity", "vector(1)", 0, false, false, NETDATA_PROMQL_OK,
-        "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[1700002800,\"1\"]}]}}", NULL, NULL);
-    errors += output_case(engine, "identity-no-backing", "vector(1)", 0, false, false, NETDATA_PROMQL_OUTPUT_ERROR,
-                          NULL, NULL, NULL);
-    errors += output_case(engine, "large-no-backing", "vector(1)", 2049, false, false, NETDATA_PROMQL_OUTPUT_ERROR, NULL, NULL, NULL);
-    uint64_t small_workspace = 0, large_workspace = 0, small_result = 0, large_result = 0;
-    errors += output_case(engine, "alternating-ids-2049", "vector(1)", 2049, false, true, NETDATA_PROMQL_OK,
-                          NULL, &small_result, &small_workspace);
-    errors += output_case(engine, "alternating-ids-100000", "vector(1)", 100000, false, true, NETDATA_PROMQL_OK,
-                          NULL, &large_result, &large_workspace);
-    errors += small_workspace != large_workspace || small_result != large_result;
+    errors += output_case(engine, "scalar", "1", 0, false, NETDATA_PROMQL_OK,
+        "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[1700002800,\"1\"]}}");
+    errors += output_case(engine, "string-escaping", "\"\\x08\\x0c<&\\xff\"", 0, false, NETDATA_PROMQL_OK,
+        "{\"status\":\"success\",\"data\":{\"resultType\":\"string\",\"result\":[1700002800,\"\\b\\f\\u003c\\u0026\\ufffd\"]}}");
+    const char *vector = "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[1700002800,\"1\"]}]}}";
+    errors += output_case(engine, "vector", "vector(1)", 0, false, NETDATA_PROMQL_OK, vector);
+    errors += output_case(engine, "final-series-identity", "vector(1)", 0, false, NETDATA_PROMQL_OK, vector);
+    errors += output_case(engine, "rollback-during-assembly", "vector(1)", 0, false, NETDATA_PROMQL_OUTPUT_ERROR, NULL);
+    BUFFER *expected = buffer_create(2 * PROMQL_BODY_WINDOW + 128, NULL);
+    buffer_strcat(expected, "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{\"id\":\"");
+    char label[2 * PROMQL_BODY_WINDOW + 1];
+    memset(label, 'x', sizeof(label) - 1); label[sizeof(label) - 1] = 0;
+    buffer_strcat(expected, label);
+    buffer_strcat(expected, "\"},\"value\":[1700002800,\"1\"]}]}}");
+    errors += output_case(engine, "identity-long-label", "vector(1)", 0, false, NETDATA_PROMQL_OK, buffer_tostring(expected));
+    buffer_free(expected);
+    errors += output_case(engine, "float-precision", "vector(1)", 1, false, NETDATA_PROMQL_OK,
+        "{\"status\":\"success\",\"data\":{\"resultType\":\"matrix\",\"result\":[{\"metric\":{},\"values\":["
+        "[-0.001,\"-0\"],[0,\"+Inf\"],[0.001,\"-Inf\"],[0.002,\"NaN\"],[0.003,\"5e-324\"]]}]}}");
+    errors += output_case(engine, "dense-20x360", "vector(1)", 360, false, NETDATA_PROMQL_OK, NULL);
+    errors += output_case(engine, "alternating-ids-2049", "vector(1)", 2049, false, NETDATA_PROMQL_OK, NULL);
+    errors += output_case(engine, "alternating-ids-100000", "vector(1)", 100000, false, NETDATA_PROMQL_OK, NULL);
     for(unsigned gzip = 0; gzip < 2; gzip++) {
-        uint64_t small_result = 0, large_result = 0, small_workspace = 0, large_workspace = 0;
-        errors += output_case(engine, gzip ? "gzip-2049" : "plain-2049", "vector(1)", 2049, gzip, true,
-                              NETDATA_PROMQL_OK, NULL, &small_result, &small_workspace);
-        errors += output_case(engine, gzip ? "gzip-100000" : "plain-100000", "vector(1)", 100000, gzip, true,
-                              NETDATA_PROMQL_OK, NULL, &large_result, &large_workspace);
-        // The small gzip body stays inline; only the large one adds a fixed file owner.
-        uint64_t extra_file = gzip ? sizeof(PROMQL_FILE) + sizeof(PROMQL_MEMORY) : 0;
-        if(large_result != small_result + extra_file || small_workspace != large_workspace) {
-            fprintf(stderr, "output history memory changed: gzip%u result%"PRIu64"/%"PRIu64" workspace%"PRIu64"/%"PRIu64"\n",
-                    gzip, small_result, large_result, small_workspace, large_workspace);
-            errors++;
-        }
+        errors += output_case(engine, gzip ? "gzip-2049" : "plain-2049", "vector(1)", 2049, gzip, NETDATA_PROMQL_OK, NULL);
+        errors += output_case(engine, gzip ? "gzip-100000" : "plain-100000", "vector(1)", 100000, gzip, NETDATA_PROMQL_OK, NULL);
     }
     return errors;
 }

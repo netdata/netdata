@@ -5,16 +5,17 @@
 #include "keys.h"
 #include "notes.h"
 
-typedef struct { uint64_t key, length, hash, json, json_length; } DISCOVERY_ENTRY;
-typedef struct { uint64_t json_name_length, key_name_length; } DESCRIPTION_RECORD;
+typedef struct {
+    PROMQL_BODY *record;
+    uint64_t length, hash, json_name_length, key_name_length;
+} DISCOVERY_ENTRY;
 typedef struct {
     PROMQL_API_REQUEST *request;
     PROMQL_API_KIND kind;
-    PROMQL_BODY *records, *body;
+    PROMQL_BODY *body;
     PROMQL_NOTES notes;
     DISCOVERY_ENTRY *entries;
     size_t count, capacity, *slots, slot_count;
-    uint8_t *window;
     netdata_promql_report_t *sort_report;
     bool committed;
     int failure;
@@ -23,29 +24,29 @@ typedef struct {
     char error[192];
 } DISCOVERY_OUTPUT;
 
+static void release_entry(DISCOVERY_ENTRY *entry) {
+    promql_body_release(entry->record);
+    entry->record = NULL;
+}
+
 static void release_records(DISCOVERY_OUTPUT *output) {
-    promql_body_release(output->records); output->records = NULL;
+    for(size_t i = 0; i < output->count; i++) release_entry(&output->entries[i]);
     promql_notes_destroy(&output->notes);
-    promql_free(output->entries); output->entries = NULL;
+    promql_free(output->entries); output->entries = NULL; output->count = 0;
     promql_free(output->slots); output->slots = NULL;
-    promql_free(output->window); output->window = NULL;
     if(output->sort_report) { netdata_promql_report_release(output->sort_report); output->sort_report = NULL; }
 }
 
 static uint32_t output_error(DISCOVERY_OUTPUT *output, PROMQL_READ_FRAME *frame, netdata_promql_bytes_t *error) {
     if(output->failure == ECANCELED && frame->interrupted != NETDATA_PROMQL_OK) return frame->interrupted;
-    snprintfz(output->error, sizeof(output->error) - 1, "PromQL metadata response backing: %s", strerror(output->failure));
+    snprintfz(output->error, sizeof(output->error) - 1, "PromQL metadata response: %s", strerror(output->failure));
     *error = promql_bytes(output->error);
     return NETDATA_PROMQL_OUTPUT_ERROR;
 }
 
-static bool create_records(DISCOVERY_OUTPUT *output, PROMQL_READ_FRAME *frame) {
-    output->records = promql_body_create(frame->account, output->request->directory, NETDATA_PROMQL_MEMORY_RESULT, &output->failure);
-    output->body = promql_body_create(frame->account, output->request->directory, NETDATA_PROMQL_MEMORY_RESULT, &output->failure);
-    output->window = promql_malloc(frame->account, NETDATA_PROMQL_MEMORY_WORKSPACE, PROMQL_BODY_WINDOW);
-    if(output->records && output->body && output->window) return true;
-    if(!output->failure) output->failure = ENOMEM;
-    return false;
+static bool create_body(DISCOVERY_OUTPUT *output, PROMQL_READ_FRAME *frame) {
+    output->body = promql_body_create(frame->account, NETDATA_PROMQL_MEMORY_RESULT, &output->failure);
+    return output->body != NULL;
 }
 
 static bool reserve(DISCOVERY_OUTPUT *output, PROMQL_READ_FRAME *frame) {
@@ -53,14 +54,14 @@ static bool reserve(DISCOVERY_OUTPUT *output, PROMQL_READ_FRAME *frame) {
         size_t capacity = output->capacity ? output->capacity * 2 : 16;
         if(capacity < output->capacity || capacity > SIZE_MAX / sizeof(*output->entries)) goto overflow;
         void *entries = output->entries ? promql_resize(frame->account, output->entries, capacity * sizeof(*output->entries)) :
-            promql_malloc(frame->account, NETDATA_PROMQL_MEMORY_RESULT, capacity * sizeof(*output->entries));
+            promql_try_malloc(frame->account, NETDATA_PROMQL_MEMORY_RESULT, capacity * sizeof(*output->entries));
         if(!entries) { output->failure = ENOMEM; return false; }
         output->entries = entries; output->capacity = capacity;
     }
     if(output->count >= output->slot_count / 2) {
         size_t capacity = output->slot_count ? output->slot_count * 2 : 32;
         if(capacity < output->slot_count || capacity > SIZE_MAX / sizeof(*output->slots)) goto overflow;
-        size_t *slots = promql_malloc(frame->account, NETDATA_PROMQL_MEMORY_WORKSPACE, capacity * sizeof(*slots));
+        size_t *slots = promql_try_malloc(frame->account, NETDATA_PROMQL_MEMORY_WORKSPACE, capacity * sizeof(*slots));
         if(!slots) { output->failure = ENOMEM; return false; }
         for(size_t i = 0; i < output->count; i++) {
             if(!(i % 1024) && !promql_read_poll(frame)) { promql_free(slots); output->failure = ECANCELED; return false; }
@@ -76,22 +77,20 @@ overflow:
     return false;
 }
 
-static bool description_record(DISCOVERY_OUTPUT *output, PROMQL_KEY_VIEW view, PROMQL_READ_FRAME *frame) {
+static bool description_record(DISCOVERY_ENTRY *entry, PROMQL_KEY_VIEW view, PROMQL_READ_FRAME *frame, int *error) {
     netdata_promql_bytes_t name = view.labels.data[0].name;
-    DESCRIPTION_RECORD header = {0};
-    uint64_t hash, offset = promql_body_length(output->records);
-    if(!promql_key_measure((PROMQL_KEY_VIEW){.single = true, .field = name}, &header.key_name_length, &hash,
-        frame, &output->failure) || !promql_body_append(output->records, &header, sizeof(header), frame, &output->failure) ||
-       !promql_json_string(output->records, name, PROMQL_JSON_ENVELOPE, frame, &output->failure)) return false;
-    header.json_name_length = promql_body_length(output->records) - offset - sizeof(header);
-    return promql_body_write(output->records, offset, &header, sizeof(header), frame, &output->failure) &&
-        promql_json_text(output->records, "{\"type\":", frame, &output->failure) &&
-        promql_json_string(output->records, view.labels.data[0].value, PROMQL_JSON_ENVELOPE, frame, &output->failure) &&
-        promql_json_text(output->records, ",\"help\":", frame, &output->failure) &&
-        promql_json_string(output->records, view.labels.data[1].name, PROMQL_JSON_ENVELOPE, frame, &output->failure) &&
-        promql_json_text(output->records, ",\"unit\":", frame, &output->failure) &&
-        promql_json_string(output->records, view.labels.data[1].value, PROMQL_JSON_ENVELOPE, frame, &output->failure) &&
-        promql_json_text(output->records, "}", frame, &output->failure);
+    uint64_t hash;
+    PROMQL_BODY *record = entry->record;
+    if(!promql_key_measure((PROMQL_KEY_VIEW){.single = true, .field = name}, &entry->key_name_length, &hash, frame, error) ||
+       !promql_json_string(record, name, PROMQL_JSON_ENVELOPE, frame, error)) return false;
+    entry->json_name_length = promql_body_length(record) - entry->length;
+    return promql_json_text(record, "{\"type\":", frame, error) &&
+        promql_json_string(record, view.labels.data[0].value, PROMQL_JSON_ENVELOPE, frame, error) &&
+        promql_json_text(record, ",\"help\":", frame, error) &&
+        promql_json_string(record, view.labels.data[1].name, PROMQL_JSON_ENVELOPE, frame, error) &&
+        promql_json_text(record, ",\"unit\":", frame, error) &&
+        promql_json_string(record, view.labels.data[1].value, PROMQL_JSON_ENVELOPE, frame, error) &&
+        promql_json_text(record, "}", frame, error);
 }
 
 static bool intern(DISCOVERY_OUTPUT *output, PROMQL_KEY_VIEW view, PROMQL_READ_FRAME *frame) {
@@ -104,7 +103,7 @@ static bool intern(DISCOVERY_OUTPUT *output, PROMQL_KEY_VIEW view, PROMQL_READ_F
             DISCOVERY_ENTRY *entry = &output->entries[output->slots[slot] - 1];
             if(entry->hash == hash && entry->length == length) {
                 bool equal;
-                if(!promql_key_equal(output->records, entry->key, entry->length, view, output->window, frame, &output->failure, &equal)) return false;
+                if(!promql_key_equal(entry->record, 0, entry->length, view, frame, &output->failure, &equal)) return false;
                 if(equal) return true;
             }
             slot = (slot + 1) & (output->slot_count - 1);
@@ -114,14 +113,14 @@ static bool intern(DISCOVERY_OUTPUT *output, PROMQL_KEY_VIEW view, PROMQL_READ_F
     size_t slot = (size_t)hash & (output->slot_count - 1);
     while(output->slots[slot]) slot = (slot + 1) & (output->slot_count - 1);
     DISCOVERY_ENTRY *entry = &output->entries[output->count];
-    *entry = (DISCOVERY_ENTRY){.key = promql_body_length(output->records), .length = length, .hash = hash};
-    if(!promql_key_write(output->records, view, frame, &output->failure)) return false;
-    entry->json = promql_body_length(output->records);
-    bool valid = output->kind == PROMQL_API_METADATA ? description_record(output, view, frame) :
-        view.single ? promql_json_string(output->records, view.field, PROMQL_JSON_ENVELOPE, frame, &output->failure) :
-        promql_json_labels(output->records, view.labels, PROMQL_JSON_METRIC, frame, &output->failure);
-    if(!valid) return false;
-    entry->json_length = promql_body_length(output->records) - entry->json;
+    PROMQL_BODY *record = promql_body_create(frame->account, NETDATA_PROMQL_MEMORY_RESULT, &output->failure);
+    if(!record) return false;
+    *entry = (DISCOVERY_ENTRY){.record = record, .length = length, .hash = hash};
+    bool valid = promql_key_write(record, view, frame, &output->failure) &&
+        (output->kind == PROMQL_API_METADATA ? description_record(entry, view, frame, &output->failure) :
+         view.single ? promql_json_string(record, view.field, PROMQL_JSON_ENVELOPE, frame, &output->failure) :
+         promql_json_labels(record, view.labels, PROMQL_JSON_METRIC, frame, &output->failure));
+    if(!valid) { release_entry(entry); return false; }
     output->slots[slot] = ++output->count;
     return true;
 }
@@ -131,7 +130,7 @@ static uint32_t begin(void *context, const netdata_promql_output_header_t *heade
     DISCOVERY_OUTPUT *output = context;
     PROMQL_READ_FRAME frame; promql_read_operation(&frame, control);
     if(header->value_type != NETDATA_PROMQL_TYPE_VECTOR) { *error = promql_bytes("invalid discovery header"); return NETDATA_PROMQL_OUTPUT_ERROR; }
-    if(!create_records(output, &frame)) return output_error(output, &frame, error);
+    if(!create_body(output, &frame)) return output_error(output, &frame, error);
     return NETDATA_PROMQL_OK;
 }
 
@@ -143,7 +142,7 @@ static uint32_t chunk(void *context, const netdata_promql_chunk_t *chunk,
         for(uint64_t i = 0; i < chunk->payload.annotations.len; i++) {
             const netdata_promql_annotation_t *note = &chunk->payload.annotations.data[i];
             if(!promql_notes_append(&output->notes, note->severity, note->message,
-                output->request->directory, &frame, &output->failure)) return output_error(output, &frame, error);
+                &frame, &output->failure)) return output_error(output, &frame, error);
         }
         return NETDATA_PROMQL_OK;
     }
@@ -172,8 +171,8 @@ static uint32_t chunk(void *context, const netdata_promql_chunk_t *chunk,
 static bool compare_keys(DISCOVERY_OUTPUT *output, uint64_t left, uint64_t right,
                           PROMQL_READ_FRAME *frame, int32_t *ordering) {
     DISCOVERY_ENTRY *a = &output->entries[left], *b = &output->entries[right];
-    return promql_body_compare(output->records, a->key, a->length, b->key, b->length,
-        output->window, frame, &output->failure, ordering);
+    return promql_body_compare(a->record, 0, a->length, b->record, 0, b->length,
+        frame, &output->failure, ordering);
 }
 
 static uint32_t compare_entries(void *context, uint64_t left, uint64_t right,
@@ -194,7 +193,7 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
     uint64_t *order = NULL;
     if(sorted && output->count) {
         if(output->count > SIZE_MAX / sizeof(*order)) { output->failure = EOVERFLOW; return output_error(output, &frame, error); }
-        order = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_WORKSPACE, output->count * sizeof(*order));
+        order = promql_try_malloc(frame.account, NETDATA_PROMQL_MEMORY_WORKSPACE, output->count * sizeof(*order));
         if(!order) { output->failure = ENOMEM; return output_error(output, &frame, error); }
         for(size_t i = 0; i < output->count; i++) order[i] = i;
         uint32_t status = netdata_promql_callback_sort_indices(order, output->count, control, compare_entries, output, &output->sort_report);
@@ -206,17 +205,21 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
         netdata_promql_report_release(output->sort_report); output->sort_report = NULL;
     }
     size_t count = output->request->limit && output->request->limit < output->count ? (size_t)output->request->limit : output->count;
+    for(size_t i = count; i < output->count; i++)
+        release_entry(&output->entries[order ? (size_t)order[i] : i]);
     bool valid = promql_json_text(output->body, "{\"status\":\"success\",\"data\":[", &frame, &output->failure);
     for(size_t i = 0; valid && i < count; i++) {
         DISCOVERY_ENTRY *entry = &output->entries[order ? (size_t)order[i] : i];
         valid = (!i || promql_json_text(output->body, ",", &frame, &output->failure)) &&
-            promql_body_copy(output->records, entry->json, entry->json_length, output->body, output->window, &frame, &output->failure);
+            promql_body_copy(entry->record, entry->length, promql_body_length(entry->record) - entry->length,
+                             output->body, &frame, &output->failure);
+        release_entry(entry);
     }
     promql_free(order);
     if(valid && count < output->count) valid = promql_notes_append(&output->notes, NETDATA_PROMQL_WARNING,
-        promql_bytes("results truncated due to limit"), output->request->directory, &frame, &output->failure);
+        promql_bytes("results truncated due to limit"), &frame, &output->failure);
     valid = valid && promql_json_text(output->body, "]", &frame, &output->failure) &&
-        promql_notes_write(&output->notes, output->body, output->window, &frame, &output->failure) &&
+        promql_notes_write(&output->notes, output->body, &frame, &output->failure) &&
         promql_json_text(output->body, "}", &frame, &output->failure) && promql_body_seal(output->body, &frame, &output->failure);
     if(!valid) return output_error(output, &frame, error);
     if(output->request->gzip) {
@@ -239,7 +242,7 @@ static void prepare_selectors(void *context, void *handle __maybe_unused,
                                const netdata_promql_accounting_context_t *account) {
     PROMQL_API_REQUEST *request = context;
     if(request->selector_count > SIZE_MAX / sizeof(*request->selectors)) { request->error = EOVERFLOW; return; }
-    request->selectors = promql_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE,
+    request->selectors = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE,
         request->selector_count * sizeof(*request->selectors));
     if(!request->selectors) request->error = ENOMEM;
 }
@@ -352,34 +355,31 @@ static bool descriptions_write(DISCOVERY_OUTPUT *output, const uint64_t *order, 
     if(!promql_json_text(output->body, "{\"status\":\"success\",\"data\":{", frame, &output->failure)) return false;
     uint64_t groups = 0, values = 0;
     DISCOVERY_ENTRY *previous = NULL;
-    DESCRIPTION_RECORD previous_header = {0};
     for(size_t i = 0; i < output->count; i++) {
         if(!promql_read_poll(frame)) { output->failure = ECANCELED; return false; }
         DISCOVERY_ENTRY *entry = &output->entries[order[i]];
-        DESCRIPTION_RECORD header;
-        if(entry->json_length < sizeof(header)) { output->failure = EINVAL; return false; }
-        if(!promql_body_read(output->records, entry->json, &header, sizeof(header), frame, &output->failure)) return false;
-        if(header.json_name_length > entry->json_length - sizeof(header) || header.key_name_length > entry->length) {
-            output->failure = EINVAL; return false;
-        }
         int32_t comparison = 1;
-        if(previous && !promql_body_compare(output->records, previous->key, previous_header.key_name_length,
-            entry->key, header.key_name_length, output->window, frame, &output->failure, &comparison)) return false;
+        if(previous && !promql_body_compare(previous->record, 0, previous->key_name_length,
+            entry->record, 0, entry->key_name_length, frame, &output->failure, &comparison)) return false;
+        if(previous) release_entry(previous);
         if(comparison) {
             if(output->metric_limit >= 0 && groups >= (uint64_t)output->metric_limit) break;
             if((groups && !promql_json_text(output->body, "],", frame, &output->failure)) ||
-               !promql_body_copy(output->records, entry->json + sizeof(header), header.json_name_length,
-                   output->body, output->window, frame, &output->failure) ||
+               !promql_body_copy(entry->record, entry->length, entry->json_name_length,
+                   output->body, frame, &output->failure) ||
                !promql_json_text(output->body, ":[", frame, &output->failure)) return false;
-            groups++; values = 0; previous = entry; previous_header = header;
+            groups++; values = 0;
         }
+        // Only the most recently emitted key is still needed for grouping.
+        previous = entry;
         if(output->description_limit > 0 && values >= (uint64_t)output->description_limit) continue;
-        uint64_t prefix = sizeof(header) + header.json_name_length;
+        uint64_t prefix = entry->length + entry->json_name_length;
         if((values && !promql_json_text(output->body, ",", frame, &output->failure)) ||
-           !promql_body_copy(output->records, entry->json + prefix, entry->json_length - prefix,
-               output->body, output->window, frame, &output->failure)) return false;
+           !promql_body_copy(entry->record, prefix, promql_body_length(entry->record) - prefix,
+               output->body, frame, &output->failure)) return false;
         values++;
     }
+    for(size_t i = 0; i < output->count; i++) release_entry(&output->entries[i]);
     return (!groups || promql_json_text(output->body, "]", frame, &output->failure)) &&
         promql_json_text(output->body, "}}", frame, &output->failure) &&
         promql_body_seal(output->body, frame, &output->failure);
@@ -402,14 +402,14 @@ static void prepare_descriptions(void *context, void *handle __maybe_unused,
     PROMQL_READ_FRAME frame = {.account = account, .call_control = request->operation.control};
     netdata_promql_bytes_t message = {0};
     uint64_t *order = NULL;
-    if(!create_records(output, &frame)) goto failed;
+    if(!create_body(output, &frame)) goto failed;
     output->status = promql_metadata_describe(&request->context, promql_form_value(request->form, PROMQL_PARAM_METRIC),
         &frame, description_visit, output, &message);
     if(output->status != NETDATA_PROMQL_OK) goto failed;
     promql_qualification_phase(request->engine, 3);
     if(output->count) {
         if(output->count > SIZE_MAX / sizeof(*order)) { output->failure = EOVERFLOW; goto failed; }
-        order = promql_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, output->count * sizeof(*order));
+        order = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, output->count * sizeof(*order));
         if(!order) { output->failure = ENOMEM; goto failed; }
         if(!description_sort(output, order, &frame)) goto failed;
     }
@@ -487,7 +487,7 @@ typedef struct {
     bool labels;
     netdata_promql_control_t *control;
     int errors;
-    uint64_t encoded_bytes, read_calls;
+    uint64_t encoded_bytes;
 } DESCRIPTION_KEY_PROBE;
 
 static void description_key_probe(void *context, void *handle __maybe_unused,
@@ -495,9 +495,9 @@ static void description_key_probe(void *context, void *handle __maybe_unused,
     DESCRIPTION_KEY_PROBE *probe = context;
     PROMQL_READ_FRAME frame = {.account = account, .call_control = probe->control};
     int error = 0;
-    PROMQL_BODY *body = promql_body_create(account, ".", NETDATA_PROMQL_MEMORY_RESULT, &error);
-    uint8_t *data = promql_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, MAX(probe->length, 1));
-    uint8_t *window = promql_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, PROMQL_BODY_WINDOW);
+    PROMQL_BODY *body = promql_body_create(account, NETDATA_PROMQL_MEMORY_RESULT, &error);
+    uint8_t *data = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, MAX(probe->length, 1));
+    uint8_t *window = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, PROMQL_BODY_WINDOW);
     if(!body || !data || !window) { probe->errors++; goto done; }
     memset(data, 'q', probe->length);
     if(probe->length) data[0] = data[probe->length / 2] = data[probe->length - 1] = 0;
@@ -514,24 +514,19 @@ static void description_key_probe(void *context, void *handle __maybe_unused,
        !promql_key_write(body, view, &frame, &error) ||
        !promql_body_append(body, window, PROMQL_BODY_WINDOW, &frame, &error)) { probe->errors++; goto done; }
     probe->encoded_bytes = length;
-    PROMQL_FILE_OBSERVATIONS before = promql_body_file_observations(body);
     bool equal = false;
-    probe->errors += !promql_key_equal(body, offset, length, view, window, &frame, &error, &equal) || !equal || error;
-    PROMQL_FILE_OBSERVATIONS after = promql_body_file_observations(body);
-    probe->read_calls = after.read_calls - before.read_calls;
-    probe->errors += probe->read_calls != (length + PROMQL_BODY_WINDOW - 1) / PROMQL_BODY_WINDOW ||
-        after.read_bytes - before.read_bytes != length;
+    probe->errors += !promql_key_equal(body, offset, length, view, &frame, &error, &equal) || !equal || error;
     if(probe->length > 2) {
         data[1] = 'r';
-        probe->errors += !promql_key_equal(body, offset, length, view, window, &frame, &error, &equal) || equal || error;
+        probe->errors += !promql_key_equal(body, offset, length, view, &frame, &error, &equal) || equal || error;
         data[1] = 'q';
     }
-    probe->errors += !promql_key_equal(body, offset, length - 1, view, window, &frame, &error, &equal) || equal || error;
-    probe->errors += !promql_key_equal(body, offset, length + 1, view, window, &frame, &error, &equal) || equal || error;
-    probe->errors += promql_key_equal(body, promql_body_length(body) + 1, length, view, window, &frame, &error, &equal) || error != EINVAL;
+    probe->errors += !promql_key_equal(body, offset, length - 1, view, &frame, &error, &equal) || equal || error;
+    probe->errors += !promql_key_equal(body, offset, length + 1, view, &frame, &error, &equal) || equal || error;
+    probe->errors += promql_key_equal(body, promql_body_length(body) + 1, length, view, &frame, &error, &equal) || error != EINVAL;
     error = 0;
     probe->errors += netdata_promql_control_cancel(probe->control) != NETDATA_PROMQL_OK;
-    probe->errors += promql_key_equal(body, offset, length, view, window, &frame, &error, &equal) ||
+    probe->errors += promql_key_equal(body, offset, length, view, &frame, &error, &equal) ||
         error != ECANCELED || frame.interrupted != NETDATA_PROMQL_CANCELLED;
 done:
     promql_body_release(body);
@@ -557,8 +552,8 @@ static int description_key_fixture(netdata_promql_engine_t *engine) {
         }
         if(report) netdata_promql_report_release(report);
         if(probe.control) netdata_promql_control_release(probe.control);
-        printf("{\"metadata_key_case\":\"%s-%u\",\"errors\":%d,\"encoded_bytes\":%"PRIu64",\"read_calls\":%"PRIu64"}\n",
-            probe.labels ? "labels" : "field", probe.length, probe.errors, probe.encoded_bytes, probe.read_calls);
+        printf("{\"metadata_key_case\":\"%s-%u\",\"errors\":%d,\"encoded_bytes\":%"PRIu64"}\n",
+            probe.labels ? "labels" : "field", probe.length, probe.errors, probe.encoded_bytes);
         errors += probe.errors;
     }
     return errors;
@@ -570,14 +565,12 @@ typedef struct {
     netdata_promql_control_t *control;
     int errors;
     uint64_t entries, records_bytes, output_bytes, elapsed[3];
-    PROMQL_FILE_OBSERVATIONS io[3];
 } DESCRIPTION_COST_PROBE;
 
-static PROMQL_FILE_OBSERVATIONS description_cost_io(const DISCOVERY_OUTPUT *output) {
-    PROMQL_FILE_OBSERVATIONS records = promql_body_file_observations(output->records);
-    PROMQL_FILE_OBSERVATIONS body = promql_body_file_observations(output->body);
-    return (PROMQL_FILE_OBSERVATIONS){records.read_calls + body.read_calls, records.read_bytes + body.read_bytes,
-        records.write_calls + body.write_calls, records.write_bytes + body.write_bytes};
+static uint64_t provisional_bytes(const DISCOVERY_OUTPUT *output) {
+    uint64_t bytes = 0;
+    for(size_t i = 0; i < output->count; i++) bytes += promql_body_length(output->entries[i].record);
+    return bytes;
 }
 
 static bool description_cost_text(PROMQL_BODY *body, uint64_t *offset, const char *expected,
@@ -593,15 +586,15 @@ static bool description_cost_text(PROMQL_BODY *body, uint64_t *offset, const cha
 static void description_cost_probe(void *context, void *handle __maybe_unused,
                                     const netdata_promql_accounting_context_t *account) {
     DESCRIPTION_COST_PROBE *probe = context;
-    PROMQL_API_REQUEST request = {.directory = "."};
+    PROMQL_API_REQUEST request = {0};
     DISCOVERY_OUTPUT output = {.request = &request, .kind = PROMQL_API_METADATA,
         .metric_limit = probe->limit, .description_limit = -1};
     PROMQL_READ_FRAME frame = {.account = account, .call_control = probe->control};
     uint64_t *order = NULL;
     netdata_promql_bytes_t error = {0};
-    if(!create_records(&output, &frame)) { probe->errors++; goto done; }
+    if(!create_body(&output, &frame)) { probe->errors++; goto done; }
     usec_t started = now_monotonic_usec();
-    // Separate catalogue passes force duplicate checks against earlier spilled records.
+    // Separate catalogue passes force duplicate checks against earlier records.
     for(unsigned pass = 0; pass < probe->passes; pass++) {
         for(unsigned i = 0; i < probe->names; i++) {
             char name[32];
@@ -614,22 +607,19 @@ static void description_cost_probe(void *context, void *handle __maybe_unused,
         }
     }
     probe->elapsed[0] = now_monotonic_usec() - started;
-    probe->io[0] = description_cost_io(&output);
     probe->entries = output.count;
-    probe->records_bytes = promql_body_length(output.records);
+    probe->records_bytes = provisional_bytes(&output);
     probe->errors += output.count != (probe->limit == 0 ? 0 : probe->names);
     started = now_monotonic_usec();
     if(output.count) {
-        order = promql_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, output.count * sizeof(*order));
+        order = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, output.count * sizeof(*order));
         if(!order || !description_sort(&output, order, &frame)) { probe->errors++; goto done; }
         for(size_t i = 0; i < output.count; i++) probe->errors += order[i] != output.count - i - 1;
     }
     probe->elapsed[1] = now_monotonic_usec() - started;
-    probe->io[1] = description_cost_io(&output);
     started = now_monotonic_usec();
     if(!descriptions_write(&output, order, &frame)) { probe->errors++; goto done; }
     probe->elapsed[2] = now_monotonic_usec() - started;
-    probe->io[2] = description_cost_io(&output);
     probe->output_bytes = promql_body_length(output.body);
     uint64_t offset = 0;
     bool valid = promql_body_is_sealed(output.body) &&
@@ -678,15 +668,9 @@ static int description_cost_fixture(netdata_promql_engine_t *engine) {
             ",\"records_bytes\":%"PRIu64",\"output_bytes\":%"PRIu64",\"phases\":[",
             cases[i].name, controlled ? "-controlled" : "", probe.errors,
             probe.names * probe.passes, probe.entries, probe.records_bytes, probe.output_bytes);
-        PROMQL_FILE_OBSERVATIONS previous = {0};
         for(size_t phase = 0; phase < 3; phase++) {
-            PROMQL_FILE_OBSERVATIONS current = probe.io[phase];
             const char *names[] = {"prepare", "sort", "emit"};
-            printf("%s{\"name\":\"%s\",\"microseconds\":%"PRIu64",\"read_calls\":%"PRIu64",\"read_bytes\":%"PRIu64
-                ",\"write_calls\":%"PRIu64",\"write_bytes\":%"PRIu64"}", phase ? "," : "", names[phase], probe.elapsed[phase],
-                current.read_calls - previous.read_calls, current.read_bytes - previous.read_bytes,
-                current.write_calls - previous.write_calls, current.write_bytes - previous.write_bytes);
-            previous = current;
+            printf("%s{\"name\":\"%s\",\"microseconds\":%"PRIu64"}", phase ? "," : "", names[phase], probe.elapsed[phase]);
         }
         printf("]}\n");
         errors += probe.errors;
@@ -711,10 +695,7 @@ static void description_sort_probe(void *context, void *handle __maybe_unused,
     uint64_t *order = NULL;
     netdata_promql_control_t *control = NULL;
     netdata_promql_bytes_t error = {0};
-    output.records = promql_body_create(account, ".", NETDATA_PROMQL_MEMORY_RESULT, &output.failure);
-    output.body = promql_body_create(account, ".", NETDATA_PROMQL_MEMORY_RESULT, &output.failure);
-    output.window = promql_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, PROMQL_BODY_WINDOW);
-    if(!output.records || !output.body || !output.window) { probe->errors++; goto done; }
+    if(!create_body(&output, &frame)) { probe->errors++; goto done; }
     char help[9020];
     memset(help, 'x', 9000);
     for(unsigned i = 0; i < probe->count; i++) {
@@ -725,12 +706,12 @@ static void description_sort_probe(void *context, void *handle __maybe_unused,
         for(unsigned duplicate = 0; duplicate < 2; duplicate++)
             if(description_visit(&output, &description, &frame, &error) != NETDATA_PROMQL_OK) { probe->errors++; goto done; }
     }
-    probe->records_bytes = promql_body_length(output.records);
+    probe->records_bytes = provisional_bytes(&output);
     probe->entries = output.count;
     probe->errors += output.count != (probe->mode == 5 ? 0 : probe->count);
     if(probe->mode == 5)
         probe->errors += output.entries != NULL || output.slots != NULL || probe->records_bytes != 0;
-    order = promql_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, MAX(output.count, 1) * sizeof(*order));
+    order = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, MAX(output.count, 1) * sizeof(*order));
     if(!order) { probe->errors++; goto done; }
     if(probe->mode >= 1 && probe->mode <= 3) {
         probe->errors += netdata_promql_control_create(probe->engine, NULL, &control) != NETDATA_PROMQL_OK;
@@ -744,7 +725,7 @@ static void description_sort_probe(void *context, void *handle __maybe_unused,
         probe->errors += success || output.failure != ECANCELED || frame.interrupted != NETDATA_PROMQL_CANCELLED;
     }
     else if(probe->mode == 4) {
-        for(size_t i = 0; i < output.count; i++) output.entries[i].key = promql_body_length(output.records) + 1;
+        for(size_t i = 0; i < output.count; i++) output.entries[i].length = promql_body_length(output.entries[i].record) + 1;
         probe->errors += description_sort(&output, order, &frame) || output.failure != EINVAL;
     }
     else {

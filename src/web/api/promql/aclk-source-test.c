@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "aclk-source.h"
-#include "daemon/config/netdata-conf-directories.h"
 #include "web/server/web_client.h"
 #include <json-c/json.h>
 #include <zlib.h>
 
 typedef struct {
     uint64_t length;
-    bool gzip, unbacked;
+    bool gzip;
     PROMQL_BODY *body;
     int error;
 } BODY_PREPARATION;
@@ -19,7 +18,7 @@ static void prepare_body(void *context, void *handle __maybe_unused,
                           const netdata_promql_accounting_context_t *account) {
     BODY_PREPARATION *preparation = context;
     PROMQL_READ_FRAME frame = {.account = account};
-    PROMQL_BODY *body = promql_body_create(account, preparation->unbacked ? "" : netdata_configured_cache_dir,
+    PROMQL_BODY *body = promql_body_create(account,
                                            NETDATA_PROMQL_MEMORY_RESULT, &preparation->error);
     if(!body) return;
     uint8_t bytes[PROMQL_BODY_WINDOW];
@@ -101,11 +100,11 @@ static int compare_source(struct mqtt_payload_source *source, json_object *objec
 }
 
 static int source_case(netdata_promql_engine_t *engine, const char *name, uint64_t length,
-                        bool gzip, size_t id_length, bool unbacked) {
+                        bool gzip, size_t id_length) {
     netdata_promql_report_t *report = NULL;
     int64_t limit;
     int errors = netdata_promql_api_parse_limit(engine, (netdata_promql_bytes_t){0}, NULL, &limit, &report) != NETDATA_PROMQL_OK;
-    BODY_PREPARATION preparation = {.length = length, .gzip = gzip, .unbacked = unbacked};
+    BODY_PREPARATION preparation = {.length = length, .gzip = gzip};
     if(!errors) errors += netdata_promql_report_accounted(report, prepare_body, &preparation, NULL) != NETDATA_PROMQL_OK || !preparation.body;
     char *id = mallocz(id_length + 1);
     const char special[] = "a/<> &\b\f\n\r\t\\\"\x01\x7f\xff\xe2\x80\xa8\xe2\x80\xa9";
@@ -129,8 +128,7 @@ static int source_case(netdata_promql_engine_t *engine, const char *name, uint64
         if(client->response.promql_body) preparation.body = NULL;
         int error = 0;
         source = promql_aclk_source(client->response.promql_body, &envelope, &error);
-        if(unbacked) errors += source != NULL || error != ENOENT;
-        else errors += !source || error;
+        errors += !source || error;
         web_client_reuse_from_cache(client);
         web_client_free(client); client = NULL;
         errors += native_memory != 0;
@@ -145,8 +143,8 @@ static int source_case(netdata_promql_engine_t *engine, const char *name, uint64
         netdata_promql_engine_observations_t observed = {0};
         errors += netdata_promql_engine_observations(engine, &observed) != NETDATA_PROMQL_OK;
         current = observed.memory[NETDATA_PROMQL_MEMORY_RESULT].current;
-        // Prefix/body backing and a single send window stay fixed as payload and message ID grow.
-        errors += current > 65536;
+        // Both envelope and encoded response bytes remain owned after the web client releases its reference.
+        errors += current < bytes;
         source->release(source->context);
     }
     promql_body_release(preparation.body);
@@ -163,10 +161,9 @@ static int source_case(netdata_promql_engine_t *engine, const char *name, uint64
 }
 
 int promql_aclk_source_fixture(netdata_promql_engine_t *engine) {
-    int errors = source_case(engine, "plain-8193", 8193, false, 64, false);
-    errors += source_case(engine, "plain-1000000", 1000000, false, 64, false);
-    errors += source_case(engine, "gzip-1000000", 1000000, true, 64, false);
-    errors += source_case(engine, "long-prefix", 8193, false, 20000, false);
-    errors += source_case(engine, "no-prefix-backing", 3, false, 20000, true);
+    int errors = source_case(engine, "plain-8193", 8193, false, 64);
+    errors += source_case(engine, "plain-1000000", 1000000, false, 64);
+    errors += source_case(engine, "gzip-1000000", 1000000, true, 64);
+    errors += source_case(engine, "long-prefix", 8193, false, 20000);
     return errors;
 }

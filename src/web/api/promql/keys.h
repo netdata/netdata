@@ -14,7 +14,7 @@ typedef struct {
 bool promql_key_measure(PROMQL_KEY_VIEW view, uint64_t *length, uint64_t *hash,
                         PROMQL_READ_FRAME *frame, int *error);
 bool promql_key_write(PROMQL_BODY *body, PROMQL_KEY_VIEW view, PROMQL_READ_FRAME *frame, int *error);
-bool promql_key_equal(PROMQL_BODY *body, uint64_t offset, uint64_t length, PROMQL_KEY_VIEW view,
-                      uint8_t window[PROMQL_BODY_WINDOW], PROMQL_READ_FRAME *frame, int *error, bool *equal);
+bool promql_key_equal(const PROMQL_BODY *body, uint64_t offset, uint64_t length, PROMQL_KEY_VIEW view,
+                      PROMQL_READ_FRAME *frame, int *error, bool *equal);
 
 #endif

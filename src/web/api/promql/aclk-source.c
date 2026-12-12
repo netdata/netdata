@@ -55,9 +55,9 @@ static void prepare_source(void *context, void *handle __maybe_unused,
                             const netdata_promql_accounting_context_t *account) {
     SOURCE_PREPARATION *preparation = context;
     const PROMQL_ACLK_ENVELOPE *envelope = preparation->envelope;
-    ACLK_SOURCE *source = promql_malloc(account, NETDATA_PROMQL_MEMORY_RESULT, sizeof(*source));
+    ACLK_SOURCE *source = promql_try_malloc(account, NETDATA_PROMQL_MEMORY_RESULT, sizeof(*source));
     if(!source) { preparation->error = ENOMEM; return; }
-    source->prefix = promql_body_create(account, promql_body_directory(preparation->body),
+    source->prefix = promql_body_create(account,
                                          NETDATA_PROMQL_MEMORY_RESULT, &preparation->error);
     if(!source->prefix || !promql_body_acquire(preparation->body)) {
         if(!preparation->error) preparation->error = EOVERFLOW;

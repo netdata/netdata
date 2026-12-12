@@ -24,7 +24,7 @@ bool promql_output_resources(PROMQL_BODY *body, const netdata_promql_query_obser
                              PROMQL_READ_FRAME *frame, int *error);
 
 PROMQL_OUTPUT *promql_output_create(const netdata_promql_accounting_context_t *account,
-                                    const char *directory, uint64_t limit, bool stats, bool gzip, int *error);
+                                    uint64_t limit, bool stats, bool gzip, int *error);
 void promql_output_stats_parameter(PROMQL_OUTPUT *output, netdata_promql_bytes_t value);
 netdata_promql_output_t promql_output_callbacks(PROMQL_OUTPUT *output);
 PROMQL_BODY *promql_output_take_body(PROMQL_OUTPUT *output);

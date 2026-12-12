@@ -127,13 +127,12 @@ A float `rate` window needs its first value and the shared last value. For exact
   escaped separators, embedded bytes and singular/repeated fields follow the pinned API contract.
 - Successful bodies, annotations and optional statistics are completed and sealed before publication. A failed
   query publishes its error envelope, rather than a partial successful body.
-- Response lengths and offsets are 64-bit. Large bodies use temporary backing and fixed windows. Local HTTP
-  retains bounded gzip/send state; pooling releases query-owned response memory immediately.
+- Response lengths and offsets are 64-bit. Provisional rows and response blocks are query-accounted RAM.
+  The sink frees each row after serialization, and gzip frees plaintext blocks as it consumes them.
+  Local HTTP retains bounded send state and releases its response reference on keepalive reuse or disconnect.
 - ACLK sends one exact MQTT PUBLISH, retaining its bounded source through QoS1 acknowledgement or discard.
   Broker and MQTT packet ceilings return an explicit oversized-result error. This does not establish distributed
   Cloud expression execution or a live Cloud deployment qualification.
-- WebRTC retains the response on a serial channel worker and sends UTF-8 PLAIN frames only when its SDK buffer
-  drains. Callback wakeups carry copied identifiers; close joins workers and releases owners before SDK cleanup.
 - Query operations retain owned controls and copied IDs. The one-second cancellation watcher observes socket
   retirement without retaining web-client or SSL pointers; registry retirement precedes descriptor reuse.
   Caller and explicit URI deadlines preserve the earlier deadline. Blocking native SQL is not claimed to have

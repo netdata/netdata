@@ -113,9 +113,8 @@ are not historical metadata snapshots. Unavailable initial host metadata is an e
 
 Metadata limits accept signed 64-bit decimal integers and follow the rules in the parameter table, which differ from
 the series/query limits. Names and descriptions use deterministic byte order where Prometheus leaves order unspecified;
-limited responses select that ordered subset without truncation warnings. Response strings use bounded buffers and
-temporary backing, while the per-request deduplication index grows with distinct descriptions. No persistent catalogue
-or cache is added. Cancellation, caller deadlines, accounting and normal response compression remain available.
+limited responses select that ordered subset without truncation warnings. The query account covers the distinct
+descriptions and the RAM response. Cancellation, caller deadlines and normal response compression remain available.
 
 ## Results and errors
 
@@ -194,16 +193,10 @@ Raw samples are read in bounded pages rather than loading a complete series or t
 metadata references, aggregation state and result indexes still grow with query cardinality. Shared DBengine LRU
 memory is reported separately from query-owned allocations; accounting is not a measurement of total process RSS.
 
-Temporary backing is required for large results and computations that need external storage. Keep the configured
-directory writable with sufficient space. If backing is unavailable or full, the query returns an explicit error;
-there is no fallback that loads the entire response into RAM. Small scalar results can complete without backing.
-Completed single-series results with one sample kind read their point records through the existing 8 KiB output
-window. Multiple-series and mixed-kind results retain exact-sized reads. This introduces no additional heap buffer;
-[the integration measurements](../../../../tests/promql-integration/README.md#output-record-reading) record its
-scope, real-account checks and measured costs. Float point serialization reuses that window for pinned sample
-formatting and complete-record assembly, without another heap allocation. Its
-[separate measurements](../../../../tests/promql-integration/README.md#float-point-serialization) retain complete
-byte/account checks, timing distributions and finite qualification limits.
+PromQL keeps provisional output and the finished response in query-accounted RAM. Range results retain timestamps
+and exact float bits until identity checks and sorting finish. The sink releases each series as it writes the
+response. HTTP and ACLK receive only the completed body. Large responses and concurrent requests need more RAM.
+The configured temporary directory serves computations and counter reconstruction that use external backing.
 Counter reconstruction keeps 16 page-boundary checkpoints in RAM and spills longer histories into one query-owned
 backing file. Such counter queries need backing even when their final result is small. Checkpoints preserve the
 query's starting basis and exact accumulated bits; copy scratch stays within 8 KiB. DBengine page formats are unchanged.

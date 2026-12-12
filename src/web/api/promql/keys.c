@@ -65,43 +65,44 @@ bool promql_key_write(PROMQL_BODY *body, PROMQL_KEY_VIEW view, PROMQL_READ_FRAME
 }
 
 typedef struct {
-    PROMQL_BODY *body;
+    const PROMQL_BODY *body;
     uint64_t offset, remaining;
-    uint8_t *window;
-    size_t position, loaded;
+    const uint8_t *bytes;
+    size_t available;
     bool equal;
 } KEY_EQUAL;
 
 static bool equal_part(void *context, const uint8_t *bytes, size_t length, PROMQL_READ_FRAME *frame, int *error) {
     KEY_EQUAL *comparison = context;
     while(length) {
-        if(comparison->position == comparison->loaded) {
-            if(!comparison->remaining) { comparison->equal = false; return false; }
-            size_t count = (size_t)MIN(comparison->remaining, (uint64_t)PROMQL_BODY_WINDOW);
-            if(!promql_body_read(comparison->body, comparison->offset, comparison->window, count, frame, error)) return false;
-            comparison->offset += count;
-            comparison->remaining -= count;
-            comparison->position = 0;
-            comparison->loaded = count;
+        if(!comparison->remaining) { comparison->equal = false; return false; }
+        if(!comparison->available) {
+            if(!promql_read_poll(frame)) { *error = ECANCELED; return false; }
+            comparison->bytes = promql_body_span(comparison->body, comparison->offset, &comparison->available);
+            if(!comparison->bytes) { *error = EINVAL; return false; }
         }
-        size_t count = MIN(length, comparison->loaded - comparison->position);
-        if(memcmp(comparison->window + comparison->position, bytes, count)) {
+        size_t count = (size_t)MIN(MIN(length, comparison->available), comparison->remaining);
+        if(memcmp(comparison->bytes, bytes, count)) {
             comparison->equal = false;
             return false;
         }
-        comparison->position += count;
+        comparison->bytes += count;
+        comparison->available -= count;
+        comparison->offset += count;
+        comparison->remaining -= count;
         bytes += count;
         length -= count;
     }
     return true;
 }
 
-bool promql_key_equal(PROMQL_BODY *body, uint64_t offset, uint64_t length, PROMQL_KEY_VIEW view,
-                      uint8_t window[PROMQL_BODY_WINDOW], PROMQL_READ_FRAME *frame, int *error, bool *equal) {
-    // Field and terminator callbacks share the same bounded read window.
-    KEY_EQUAL comparison = {.body = body, .offset = offset, .remaining = length, .window = window, .equal = true};
+bool promql_key_equal(const PROMQL_BODY *body, uint64_t offset, uint64_t length, PROMQL_KEY_VIEW view,
+                      PROMQL_READ_FRAME *frame, int *error, bool *equal) {
+    *error = 0;
+    uint64_t size = promql_body_length(body);
+    if(offset > size || length > size - offset) { *error = EINVAL; return false; }
+    KEY_EQUAL comparison = {.body = body, .offset = offset, .remaining = length, .equal = true};
     bool success = visit_key(view, equal_part, &comparison, frame, error);
-    if(success && (comparison.remaining || comparison.position != comparison.loaded)) comparison.equal = false;
-    *equal = comparison.equal;
+    *equal = comparison.equal && !comparison.remaining;
     return success || (!comparison.equal && !*error);
 }

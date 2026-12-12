@@ -45,11 +45,11 @@ CHECKPOINT_CALLBACK_CASES = {"native-fresh-positions", "legacy-fresh-positions",
                              "recent-cancel-preserves-prefix", "recent-partial-native-failure", "recent-partial-legacy-failure",
                              "release-inside-replayed-window", "release-to-adjacent-page"}
 DISCOVERY_CASES = {"negative", "reversed", "between-seconds", "zero", "positive-wide", "full-clock", "future-wide"}
-OUTPUT_CASES = {"scalar-no-backing", "string-escaping", "vector-no-backing", "large-no-backing",
+OUTPUT_CASES = {"scalar", "string-escaping", "vector", "rollback-during-assembly", "float-precision", "dense-20x360",
                 "plain-2049", "plain-100000", "gzip-2049", "gzip-100000",
-                "final-series-identity", "identity-no-backing", "alternating-ids-2049", "alternating-ids-100000"}
+                "final-series-identity", "identity-long-label", "alternating-ids-2049", "alternating-ids-100000"}
 # Plain and alternating-ID outputs both exercise the plain socket writer.
-NATIVE_CASES = Counter({"plain-2049": 2, "plain-100000": 2, "gzip-2049": 1, "gzip-100000": 1})
+NATIVE_CASES = Counter({"plain-360": 1, "plain-2049": 2, "plain-100000": 2, "gzip-2049": 1, "gzip-100000": 1})
 METADATA_REF_CASES = {"retiring-chart-stored-row", "destroyed-chart-outside-retention", "context-prefilters", "immutable-source-views", "archived-cold", "archived-hit", "names-one-context", "names-archived-unloaded", "names-first-witness",
                       "names-later-tier-witness", "names-retention-hole", "names-no-retention"}
 REQUEST_CASES = {"body-first", "escaped-separators", "embedded-nul", "empty-first", "invalid-field", "semicolon-order",
@@ -81,7 +81,7 @@ API_HANDLER_CASES = {
 }
 MQTT_SOURCE_CASES = {"short-8193", "short-1000000", "timeout-release", "reconnect-purge", "read-error-stops",
                      "compact-partial", "view-refusal", "wire-limits"}
-ACLK_SOURCE_CASES = {"plain-8193", "plain-1000000", "gzip-1000000", "long-prefix", "no-prefix-backing"}
+ACLK_SOURCE_CASES = {"plain-8193", "plain-1000000", "gzip-1000000", "long-prefix"}
 OPERATION_CASES = {"socket-close", "retired-id-same-fd", "caller-deadline-first", "uri-deadline-first",
                    "cancel-before-activation", "watcher-retirement", "shutdown-admission"}
 API_HANDLER_CASES |= {'names-bounds', 'names-future', 'names-subsecond', 'names-negative', 'names-mixed-union', 'names-exact', 'names-fallback', 'names-reversed', 'names-conjunction-empty', 'names-fallback-empty', 'names-limit', 'names-union', 'names-regex', 'names-original'}

@@ -2335,7 +2335,7 @@ python tests/promql-conformance/protocol_primitives.py \
 
 Run the same frozen limit gate for `release-min`. To regenerate the unchanged original, use
 `api_limit_capture.py --source <pinned-api.go> --go <existing-Go1.27.1>`; keep its recorded source/helper identity.
-Successful/error reports also supply a borrowed callback account for caller preparation and response backing.
+Successful/error reports also supply a borrowed callback account for caller preparation and response memory.
 Actual C callers verify that allocation handles acquired there keep the account alive independently of the report.
 
 With the installed Rust target libraries, GNU GCC/G++ 14, target libc and QEMU, run the same interface gate on ARM:

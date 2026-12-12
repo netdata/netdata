@@ -9453,7 +9453,7 @@ components:
           schema:
             $ref: '#/components/schemas/PromQLError'
     PromQLHttp500:
-      description: Metadata, storage, response backing or internal error.
+      description: Metadata, storage, response construction or internal error.
       content:
         application/json:
           schema:

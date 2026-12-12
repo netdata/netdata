@@ -107,7 +107,7 @@ void promql_api_report_failure(PROMQL_API_REQUEST *request, uint32_t status, con
         case NETDATA_PROMQL_EVALUATION_ERROR:
         case NETDATA_PROMQL_UNSUPPORTED: type = "execution"; code = 422; message = "query evaluation failed"; break;
         case NETDATA_PROMQL_PROVIDER_ERROR: message = "PromQL storage provider failed"; break;
-        case NETDATA_PROMQL_OUTPUT_ERROR: message = "PromQL response backing failed"; break;
+        case NETDATA_PROMQL_OUTPUT_ERROR: message = "PromQL response construction failed"; break;
         default: break;
     }
     request->failure = (PROMQL_API_ERROR){.code = code, .type = type,
@@ -304,7 +304,7 @@ static void prepare_output(void *context, void *handle __maybe_unused, const net
     netdata_promql_bytes_t stats = promql_form_value(request->form, PROMQL_PARAM_STATS);
     if(stats.len == 3 && !memcmp(stats.data, "all", 3))
         request->context.selection_stats = &request->selection_stats;
-    request->output = promql_output_create(account, request->directory, request->limit, stats.len != 0, request->gzip, &request->error);
+    request->output = promql_output_create(account, request->limit, stats.len != 0, request->gzip, &request->error);
     if(request->output) {
         promql_output_stats_parameter(request->output, stats);
         promql_output_storage(request->output, output_storage(request));
@@ -397,7 +397,7 @@ static void prepare_error(void *context, void *handle __maybe_unused, const netd
     PROMQL_API_ERROR *failure = &request->failure;
     PROMQL_READ_FRAME frame = {.account = account};
     request->error = 0;
-    PROMQL_BODY *body = promql_body_create(account, request->directory, NETDATA_PROMQL_MEMORY_RESULT, &request->error);
+    PROMQL_BODY *body = promql_body_create(account, NETDATA_PROMQL_MEMORY_RESULT, &request->error);
     request->body = body;
     if(!body || !promql_json_text(body, "{\"status\":\"error\",\"errorType\":", &frame, &request->error) ||
        !promql_json_string(body, promql_bytes(failure->type), PROMQL_JSON_ENVELOPE, &frame, &request->error) ||
@@ -436,7 +436,7 @@ static void prepare_error(void *context, void *handle __maybe_unused, const netd
     if(!promql_json_text(body, "}", &frame, &request->error) || !promql_body_seal(body, &frame, &request->error)) return;
     if(request->gzip) {
         PROMQL_BODY *encoded = promql_body_gzip(body, &frame, web_gzip_level, web_gzip_strategy, &request->error);
-        if(encoded) { promql_body_release(body); request->body = encoded; }
+        promql_body_release(body); request->body = encoded;
     }
 }
 
@@ -538,10 +538,10 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
     if(!attached) {
         code = request.error || request.body ? HTTP_RESP_INTERNAL_SERVER_ERROR :
             request.failure.code ? request.failure.code : HTTP_RESP_INTERNAL_SERVER_ERROR;
-        // A bounded terminal response still works when response backing is unavailable.
+        // The small terminal error fits the web client buffer even if construction failed.
         buffer_sprintf(client->response.data, "{\"status\":\"error\",\"errorType\":\"%s\",\"error\":\"%s\"}",
             code == HTTP_RESP_CLIENT_CLOSED_REQUEST ? "canceled" : "internal",
-            request.error ? "PromQL response backing unavailable" : "PromQL response construction failed");
+            "PromQL response construction failed");
     }
     promql_qualification_phase(request.engine, 4);
 #ifdef NETDATA_PROMQL_QUALIFICATION
