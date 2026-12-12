@@ -236,8 +236,11 @@ func TestHistoryStopDuringRetry(t *testing.T) {
 	for name, tc := range map[string]struct {
 		launchFailure bool
 		record        bool
+		checkpoint    bool
 	}{
 		"missing log root":                  {},
+		"missing log root with checkpoint":  {checkpoint: true},
+		"missing log root with event":       {record: true},
 		"missing helper":                    {launchFailure: true},
 		"missing helper with pending event": {launchFailure: true, record: true},
 	} {
@@ -254,6 +257,10 @@ func TestHistoryStopDuringRetry(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				go s.Run(ctx)
 				synctest.Wait()
+				if tc.checkpoint {
+					s.Begin(defaultPolicy()).checkpointAt(time.Now().UnixMicro(), dns.Stats{})
+					synctest.Wait()
+				}
 				if tc.record {
 					s.Begin(defaultPolicy()).Record(transaction(time.Now().UnixMicro(), "queued.example"))
 				}

@@ -275,6 +275,57 @@ func TestQueryRejectsMismatchedReply(t *testing.T) {
 	}
 }
 
+func TestCaptureClockAfterHistoryQuery(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rollback bool
+		reply    bool
+	}{
+		"delayed checkpoint":     {},
+		"delayed reply":          {reply: true},
+		"rollback at checkpoint": {rollback: true},
+		"rollback at reply":      {rollback: true, reply: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := NewIsolated()
+				c := newClock()
+				s.now = c.now
+				LaunchTestOwner(t, s, func(ctx context.Context, conn net.Conn, id uint64, owner *Store) error {
+					return owner.ServeQueries(ctx, conn, id, func(context.Context, funcapi.RawMethodRequest) QueryResult {
+						return QueryResult{Response: funcapi.RawResponse(map[string]any{"status": 200})}
+					})
+				})
+				stop := startStore(t, s)
+				defer stop()
+				run := s.Begin(defaultPolicy())
+				start := c.afterWarmup()
+				run.checkpointAt(start, dns.Stats{})
+				time.Sleep(10 * time.Second)
+				synctest.Wait()
+				sample := c.step(time.Second)
+				c.step(time.Second)
+				result := s.Query(t.Context(), funcapi.RawMethodRequest{Method: QueryMethod, Permissions: "0x13", Info: true})
+				require.Equal(t, 200, result.Response.RawResponse["status"])
+
+				// The callback carries the same timestamp either way. Only a
+				// fresh sample can distinguish a delayed callback from a repeat.
+				if tc.rollback {
+					c.step(-time.Second)
+				}
+				if tc.reply {
+					run.Record(transaction(sample, "observed.example"))
+				} else {
+					run.checkpointAt(sample, dns.Stats{})
+				}
+				run.checkpointAt(c.step(2*time.Second), dns.Stats{})
+				time.Sleep(25 * time.Millisecond) // let the event batch reach the owner
+				synctest.Wait()
+				require.Equal(t, !tc.rollback, s.Proof().covers(sample, sample+1))
+			})
+		})
+	}
+}
+
 func TestQuerySeesClockRegressionBeforeCapture(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := NewIsolated()
@@ -311,16 +362,8 @@ func TestQuerySeesClockRegressionBeforeCapture(t *testing.T) {
 		}
 		require.Equal(t, StateVerified, query().State)
 
-		// A snapshot samples time before it delivers a checkpoint. A query
-		// in between must not turn an ordinary delivery delay into a repeat.
-		sampled := clock.step(250 * time.Millisecond)
-		clock.step(500 * time.Millisecond)
+		clock.step(750 * time.Millisecond)
 		require.Equal(t, StateVerified, query().State)
-		run.checkpointAt(sampled, dns.Stats{})
-		synctest.Wait()
-		before = sampled
-		require.Equal(t, StateVerified, query().State)
-
 		// Two queries can observe both ends of a rollback with no intervening
 		// capture sample. A quiet checkpoint in the repeated range proves nothing.
 		revisit := clock.step(-400 * time.Millisecond)

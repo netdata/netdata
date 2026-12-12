@@ -124,10 +124,10 @@ func (l *recordingLink) prepare(ctx context.Context, r *Run, st recordingState) 
 			return err
 		}
 		if l.ack.Ready == 0 {
-			// A state-only retry must yield to the final queue snapshot.
-			// Dispatch still needs a ready writer for its pending batch.
+			// Only queued events require a ready writer during shutdown.
+			// Finish settles outstanding writes even without a checkpoint.
 			var stop <-chan struct{}
-			if len(l.pending) == 0 {
+			if len(l.pending) == 0 || l.pending[0].checkpoint != nil {
 				stop = l.s.stop
 			}
 			select {
@@ -186,8 +186,10 @@ func (l *recordingLink) dispatch(ctx context.Context) error {
 			}
 		}
 		if m.checkpoint != nil {
-			if err := l.mark(m); err != nil {
-				return err
+			if l.ack.Ready != 0 {
+				if err := l.mark(m); err != nil {
+					return err
+				}
 			}
 			l.pending = l.pending[1:]
 			continue

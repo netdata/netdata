@@ -161,11 +161,7 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 		} else if p.verifiedThrough < r.last.verifiedThrough {
 			r.noteClockOverlap(p.verifiedThrough)
 		} else if p.at < r.queryHigh {
-			// Snapshot samples the clock before taking this gate. A query
-			// can overtake its callback, so confirm the repeat under the gate.
-			if now := s.now().UnixMicro(); now < r.queryHigh {
-				r.noteClockOverlap(now)
-			}
+			r.confirmQueryRollback(p.at)
 		}
 		if r.last.stats != p.stats {
 			through := p.at
@@ -196,6 +192,8 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 			r.noteGap(ReasonKnownLoss, r.wallHigh)
 		} else if at < r.last.verifiedThrough || (!e.TimedOut && at < max(r.last.at, r.lastReply)) {
 			r.noteClockOverlap(at)
+		} else if !e.TimedOut && at < r.queryHigh {
+			r.confirmQueryRollback(at)
 		}
 		if !e.TimedOut {
 			r.lastReply = at
@@ -217,6 +215,15 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 
 func (r *Run) highWater() int64 {
 	return max(r.wallHigh, r.queryHigh)
+}
+
+// Replies and checkpoints sample the clock before taking the gate. A query
+// can overtake either callback, so confirm the repeat under the gate.
+// Timeout timestamps are deadlines, not observations of the current clock.
+func (r *Run) confirmQueryRollback(at int64) {
+	if now := r.store.now().UnixMicro(); now < r.queryHigh {
+		r.noteClockOverlap(min(at, now))
+	}
 }
 
 func (r *Run) noteClockOverlap(at int64) {
