@@ -1228,6 +1228,21 @@ int promql_live_provider_fixture(void) {
         {"average-sparse-overlap", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 9, 30, false, 5, 1, 0},
         {"minimum-sparse-reset", "min_over_time(fixture_provider{netdata_dimension_id=\"reset_gap\"}[4s])", 5, 30, false, 2, 1, 0},
         {"stale-selector", "fixture_provider{netdata_dimension_id=\"gauge\"}", 7, 30, false, 0, 0, 0},
+        // Look up 5.5s and 6.5s. The marker at 6s ends lookback before the latter lookup.
+        {"before-stale", "fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms", 6, 30, false, 5, 1, 0},
+        {"after-stale", "fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms", 7, 30, false, 0, 0, 0},
+        {"timestamp-before-stale", "timestamp(fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms)", 6, 30, false, PROVIDER_BASE + 5, 1, 0},
+        {"timestamp-after-stale", "timestamp(fixture_provider{netdata_dimension_id=\"gauge\"} offset 500ms)", 7, 30, false, 0, 0, 0},
+        // (3s, 8s] still contains two live fives. Its last three seconds contain no live samples.
+        {"last-across-stale", "last_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s])", 8, 30, false, 5, 1, 0},
+        {"timestamp-of-last", "timestamp(last_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s]))", 8, 30, false, PROVIDER_BASE + 8, 1, 0},
+        {"present-across-stale", "present_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s])", 8, 30, false, 1, 1, 0},
+        {"count-across-stale", "count_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[5s])", 8, 30, false, 2, 1, 0},
+        {"present-only-stale", "present_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[3s])", 8, 30, false, 0, 0, 0},
+        {"count-only-stale", "count_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[3s])", 8, 30, false, 0, 0, 0},
+        // The live sequence 50, 2, 4 spans the hole at 2s. Only 50 to 2 is a reset.
+        {"changes-across-stale", "changes(fixture_provider{netdata_dimension_id=\"reset_gap\"}[4s])", 4, 30, false, 2, 1, 0},
+        {"resets-across-stale", "resets(fixture_provider{netdata_dimension_id=\"reset_gap\"}[4s])", 4, 30, false, 1, 1, 0},
         {"gauge", "fixture_provider{netdata_dimension_id=\"gauge\"}", 4, 30, false, 5, 1, 0},
         {"fine-coarse-fine", "fixture_provider{netdata_dimension_id=\"seam\"}", 20, 30, false, 40, 1, 0},
         {"fine-coarse-first", "fixture_provider{netdata_dimension_id=\"seam\"}", 30, 40, false, 50, 1, 0},
