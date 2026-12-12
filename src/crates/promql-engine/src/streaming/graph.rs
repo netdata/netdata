@@ -939,7 +939,6 @@ where
     fn cleanup_collisions(&mut self) -> Option<&mut CollisionState> {
         match self {
             Self::Map(state) if state.deferred_duplicates => state.collisions(),
-            Self::Stored(state) => state.cleanup_collisions(),
             _ => None,
         }
     }
@@ -1417,13 +1416,13 @@ impl MapLabels {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum UnaryConsumer {
+enum MatrixConsumer {
     Matrix,
     Vector,
     Invariant,
 }
 
-impl UnaryConsumer {
+impl MatrixConsumer {
     fn at(
         mut ast: NodeId,
         compiled: &CompiledQuery,
@@ -1452,6 +1451,8 @@ impl UnaryConsumer {
                     operator: TokenKind::ADD,
                     ..
                 } => ast = NodeId(index),
+                // Delayed negation mutates the merged matrix before it is gathered.
+                Expr::Unary { .. } if compiled.options.delayed_name_removal => ast = NodeId(index),
                 Expr::Unary { .. } | Expr::Subquery { .. } => return Ok(Self::Matrix),
                 expr if label_functions::is_label_call(expr) => return Ok(Self::Matrix),
                 _ => return Ok(Self::Vector),
@@ -1466,18 +1467,18 @@ impl UnaryConsumer {
 }
 
 #[derive(Clone, Copy, Default)]
-struct UnaryClass {
+struct MatrixLaneClass {
     time: i64,
     kinds: u8,
     blocked_histogram: bool,
 }
 
-struct UnaryLanes {
-    consumer: UnaryConsumer,
-    classes: AccountedVec<UnaryClass>,
+struct MatrixLanes {
+    consumer: MatrixConsumer,
+    classes: AccountedVec<MatrixLaneClass>,
 }
 
-impl UnaryLanes {
+impl MatrixLanes {
     fn gather(
         &mut self,
         collisions: &CollisionState,
@@ -1486,7 +1487,8 @@ impl UnaryLanes {
         resume: &mut impl FnMut(usize, ResumePoint<ValueParts>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         self.classes
-            .resize(collisions.stamps.len(), UnaryClass::default());
+            .resize(collisions.stamps.len(), MatrixLaneClass::default());
+        let mut mixed = false;
         for sample in &input.samples {
             let Some(class) = self.classes.get_mut(collisions.by_ordinal[sample.ordinal]) else {
                 continue;
@@ -1504,13 +1506,15 @@ impl UnaryLanes {
             }
             class.kinds |= kind;
             if class.kinds == 3 {
-                if self.consumer == UnaryConsumer::Invariant {
-                    return Err(EvaluationError::Invalid("unexpected number of samples").into());
-                }
+                mixed = true;
                 class.blocked_histogram = true;
             }
         }
-        if self.consumer == UnaryConsumer::Vector {
+        // Go finishes the matrix merge before unwrapping an invariant step.
+        if mixed && self.consumer == MatrixConsumer::Invariant {
+            return Err(EvaluationError::Invalid("unexpected number of samples").into());
+        }
+        if self.consumer == MatrixConsumer::Vector {
             // gatherVector takes the float first. The histogram left at that time
             // can never match a later evaluation timestamp.
             let mut retained = 0;
@@ -1537,7 +1541,7 @@ impl UnaryLanes {
 }
 
 struct MapState {
-    unary_lanes: Option<AccountedBox<UnaryLanes>>,
+    matrix_lanes: Option<AccountedBox<MatrixLanes>>,
     fixed: bool,
     fixed_complete: bool,
     deferred_duplicates: bool,
@@ -1569,7 +1573,7 @@ impl MapState {
         account: &QueryAccounting,
     ) -> Self {
         Self {
-            unary_lanes: None,
+            matrix_lanes: None,
             fixed,
             fixed_complete: false,
             deferred_duplicates,
@@ -1836,8 +1840,11 @@ impl MapState {
         input.samples.truncate(retained);
         input.set_computed_time(time);
         self.remember_productive(input, account, control)?;
-        let check = if matches!(operator, MapOperator::Value(Map::Negate))
-            && !compiled.options.delayed_name_removal
+        // Label calls and immediate negation merge a matrix, where each sample
+        // kind has its own timestamp lane.
+        let check = if matches!(operator, MapOperator::Value(Map::Labels(_)))
+            || (matches!(operator, MapOperator::Value(Map::Negate))
+                && !compiled.options.delayed_name_removal)
         {
             if let Some(collisions) = self
                 .labels
@@ -1845,18 +1852,18 @@ impl MapState {
                 .and_then(MapLabels::collision_classes)
                 .filter(|classes| classes.has_collisions())
             {
-                if self.unary_lanes.is_none() {
-                    self.unary_lanes = Some(AccountedBox::new(
-                        UnaryLanes {
-                            consumer: UnaryConsumer::at(ast, compiled, prepared, control)?,
+                if self.matrix_lanes.is_none() {
+                    self.matrix_lanes = Some(AccountedBox::new(
+                        MatrixLanes {
+                            consumer: MatrixConsumer::at(ast, compiled, prepared, control)?,
                             classes: AccountedVec::new(account, MemoryKind::Workspace),
                         },
                         &AllocationContext::new(account, MemoryKind::Workspace),
                     ));
                 }
-                self.unary_lanes
+                self.matrix_lanes
                     .as_mut()
-                    .expect("unary collisions")
+                    .expect("matrix collisions")
                     .gather(collisions, input, control, resume)
             } else {
                 Ok(())

@@ -8294,6 +8294,143 @@ fn label_merge_checks_float_and_histogram_overlap_in_their_own_lanes() {
 }
 
 #[test]
+fn subquery_over_label_merge_keeps_both_sample_kinds_at_one_time() {
+    fn histogram_at_two_seconds(index: usize) -> Sample {
+        if index == 1 {
+            zero_histogram(index)
+        } else {
+            Sample {
+                value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
+                ..crate::test_storage::counter(index)
+            }
+        }
+    }
+
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut provider = binary_provider(3, 1, &[b"a", b"b"]);
+    for (series, unit) in provider
+        .series
+        .iter_mut()
+        .zip([b"other" as &[u8], b"bytes"])
+    {
+        series.labels.retain(|(name, _)| name != b"instance");
+        series.labels.push((b"__unit__".to_vec(), unit.to_vec()));
+    }
+    provider.series[1].source.sample = histogram_at_two_seconds;
+
+    let source = r#"label_replace({__name__=~"a|b"}, "__unit__", "", "", "")"#;
+    for (rewrite, metric) in [
+        (
+            format!(r#"label_replace({source}, "__name__", "same", "", "")"#),
+            "same",
+        ),
+        (
+            format!(r#"label_join({source}, "__name__", "", "job")"#),
+            "worker",
+        ),
+    ] {
+        for delayed_name_removal in [false, true] {
+            for function in ["irate", "idelta"] {
+                let expression = format!("{function}(({rewrite})[2s:1s])");
+                let query = engine
+                    .compile(
+                        expression.as_bytes(),
+                        EngineOptions {
+                            delayed_name_removal,
+                            ..EngineOptions::default()
+                        },
+                        &control,
+                    )
+                    .unwrap();
+                let (answer, _) = collect(&query, &provider, range(2000, 3000, 1000));
+                let [series] = &*answer.series else {
+                    panic!("expected exactly one output series");
+                };
+                // Go merges the float and histogram lanes separately (engine.go:4375–4398).
+                // The exact upper edge at 2s supplies floats 1 and 2. At 3s the last
+                // two operands are the 2s histogram and the 3s float (functions.go:851–896).
+                assert_eq!(floats(series), [(2000, 1.0_f64.to_bits())], "{expression}");
+                let mut notes = answer.annotations.iter();
+                let note = notes.next().expect("mixed float and histogram warning");
+                assert_eq!(note.kind, AnnotationKind::MixedFloatsHistograms);
+                assert_eq!(
+                    note.message,
+                    format!(
+                        "PromQL warning: encountered a mix of histograms and floats for metric name \"{metric}\" (1:1)"
+                    )
+                    .as_bytes()
+                );
+                assert!(notes.next().is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn delayed_stored_root_merges_distinct_sample_kinds() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut provider = binary_provider(3, 1, &[b"a", b"b"]);
+    for series in &mut provider.series {
+        series.labels.retain(|(name, _)| name != b"instance");
+    }
+    provider.series[1].source.sample = zero_histogram;
+
+    for (expression, request, ticks) in [
+        (
+            br#"sum_over_time({job="worker"}[1s])"# as &[u8],
+            QueryRequest::Instant { time_ms: 2000 },
+            1,
+        ),
+        (
+            br#"sum_over_time({job="worker"}[1s] @ 2)"#,
+            range(2000, 3000, 1000),
+            2,
+        ),
+    ] {
+        let query = engine
+            .compile(
+                expression,
+                EngineOptions {
+                    delayed_name_removal: true,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let (answer, _) = collect(&query, &provider, request);
+        let [series] = &*answer.series else {
+            panic!("expected the final job labelset to identify one series");
+        };
+        // The fixed window has float 2 and a histogram with count 4. Go's delayed
+        // matrix cleanup merges both (engine.go:4310–4398). Instant conversion
+        // keeps the histogram, and the range response preserves both lanes.
+        let histograms: Vec<_> = series
+            .points
+            .iter()
+            .filter_map(|point| match &point.value {
+                OwnedValue::Histogram(value) => Some((point.time_ms, value.as_ref().count)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(histograms, [(2000, 4.0), (3000, 4.0)][..ticks]);
+        let floats: Vec<_> = series
+            .points
+            .iter()
+            .filter_map(|point| match point.value {
+                OwnedValue::Float(value) => Some((point.time_ms, value.to_bits())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            floats,
+            [(2000, 2.0_f64.to_bits()), (3000, 2.0_f64.to_bits())][..2 * (ticks - 1)]
+        );
+    }
+}
+
+#[test]
 fn label_merge_keeps_the_first_productive_inputs_name_mark() {
     fn first(i: usize) -> Sample {
         Sample {

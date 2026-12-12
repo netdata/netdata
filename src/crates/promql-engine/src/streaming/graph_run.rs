@@ -1696,6 +1696,8 @@ where
                 self.nodes[self.root].name_policy,
                 NamePolicy::LastProductive | NamePolicy::Drop
             ) || Graph::maps_computed_window(self.nodes, self.root)
+                || matches!(&self.states[self.root],
+                    RuntimeState::Stored(state) if state.has_deferred_collisions())
                 || matches!(
                     self.nodes[self.root].operation,
                     Operation::Binary
@@ -1825,7 +1827,7 @@ where
                         collisions.begin();
                     }
                     for sample in &mut vector.samples {
-                        if !unary_output
+                        if !(unary_output || label_output)
                             && let Some(collisions) = self.states[self.root].cleanup_collisions()
                             && collisions.duplicate(sample.ordinal, self.run.control)?
                         {

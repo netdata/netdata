@@ -164,8 +164,8 @@ where
         self.len
     }
 
-    pub(super) fn cleanup_collisions(&mut self) -> Option<&mut super::graph::CollisionState> {
-        self.defer_duplicates.then_some(&mut self.collisions)
+    pub(super) fn has_deferred_collisions(&self) -> bool {
+        self.defer_duplicates && self.collisions.has_collisions()
     }
 
     fn physical(spec: &super::graph::StoredSpec, run: &FoldRun<'_>) -> RateWindow {
