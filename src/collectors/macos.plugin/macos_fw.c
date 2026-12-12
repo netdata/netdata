@@ -609,8 +609,8 @@ int do_macos_iokit(int update_every, usec_t dt) {
                 }
 
                 // Skip read-only mounts (disk images, simulator runtimes), except the root filesystem:
-                // macOS mounts the system volume at / read-only. Keep charting a mount that became
-                // read-only after it was charted.
+                // macOS mounts the system volume at / read-only. Keep charting a mount point that
+                // already has an active chart in this process (like freebsd.plugin).
                 if ((mntbuf[i].f_flags & MNT_RDONLY) &&
                     !(mntbuf[i].f_flags & MNT_ROOTFS) &&
                     !rrdset_find_active_bytype_localhost("disk_space", mntbuf[i].f_mntonname) &&
