@@ -27,10 +27,10 @@ func statePath(dir, group string) string {
 	return filepath.Join(dir, group+".json")
 }
 
-// readState returns the group's persisted state; a missing file is the zero state.
-// A file that cannot be read or parsed is an error: starting from zero instead
-// could lower the epoch.
-func readState(path string) (persistedState, error) {
+// loadState returns the group's persisted state; a missing file is the zero state. A file that cannot be read or parsed
+// is an error: starting from zero instead could lower the epoch.
+func loadState(dir, group string) (persistedState, error) {
+	path := statePath(dir, group)
 	data, err := safefile.ReadNoFollow(path, safefile.MaxSize)
 	if errors.Is(err, os.ErrNotExist) {
 		return persistedState{}, nil
@@ -68,11 +68,6 @@ func encodeState(st persistedState) ([]byte, error) {
 		return nil, err
 	}
 	return append(data, '\n'), nil
-}
-
-// loadState returns the group's persisted state; the zero state when none was persisted.
-func loadState(dir, group string) (persistedState, error) {
-	return readState(statePath(dir, group))
 }
 
 // storeState makes the group's next state durable in place of the persisted one, prev. An epoch below the persisted

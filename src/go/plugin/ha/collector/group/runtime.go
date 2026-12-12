@@ -40,18 +40,18 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		}
 		defer c.deps.Listeners.Release(c.peerCfg.Listen, c.Name)
 	}
-	saved, err := loadState(c.deps.StateDir, c.Name)
+	persisted, err := loadState(c.deps.StateDir, c.Name)
 	if err != nil {
 		return err
 	}
-	core, resumed, err := c.newCore(saved)
+	core, resumed, err := c.newCore(persisted)
 	if err != nil {
 		return err
 	}
 	r := &groupRuntime{
 		c:         c,
 		core:      core,
-		persisted: saved,
+		persisted: persisted,
 		controlCh: make(chan controlRequest),
 		stopped:   make(chan struct{}),
 		unitsCh:   make(chan struct{}, 1),
@@ -62,7 +62,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		roleSince:      resumed.roleSince,
 		listenerStatus: statusNoListener,
 	}
-	if c.peerCfg == nil && !saved.ForcedStandby {
+	if c.peerCfg == nil && !persisted.ForcedStandby {
 		// A group of one has nobody to wait for.
 		core.Promote()
 	}
@@ -131,38 +131,40 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	}
 }
 
-// newCore resumes the member's state left by the group's previous runtime in this process, or starts pending. It
-// also returns what that runtime left when its state is resumed, so the reported role keeps its start time; empty
-// otherwise. The saved state decides the forced standby, whatever the previous runtime left.
-func (c *Collector) newCore(saved persistedState) (*decision.Core, carryOver, error) {
-	core, ho, err := c.resumeOrNew(saved.TakeoverEpoch)
-	if err != nil {
-		return nil, carryOver{}, err
-	}
-	if saved.ForcedStandby {
-		core.Hold()
-	} else {
-		core.Resume()
-	}
-	return core, ho, nil
-}
-
-func (c *Collector) resumeOrNew(epoch uint64) (*decision.Core, carryOver, error) {
+// newCore continues the member's decision state left by the group's previous runtime in this process, or starts
+// pending. It also returns what that runtime left when its role continues, so the reported role keeps its start time;
+// empty otherwise. The persisted state decides the forced standby, whatever the previous runtime left.
+func (c *Collector) newCore(persisted persistedState) (*decision.Core, carryOver, error) {
 	cfg := decision.Config{
 		Self:     c.deps.Member.ID,
 		HoldDown: c.HoldDown.Duration(),
 	}
 	now := c.now()
+	var (
+		core *decision.Core
+		kept carryOver
+		err  error
+	)
 	// A snapshot whose epoch is not the persisted one is not this member's latest state.
-	if ho, ok := c.deps.CarryOvers.Take(c.Name, c.deps.Member.ID); ok && ho.snapshot.Epoch() == epoch {
-		core, err := decision.FromSnapshot(cfg, ho.snapshot, now)
-		if !decision.Resumes(ho.snapshot, cfg, now) {
-			ho = carryOver{}
+	co, ok := c.deps.CarryOvers.Take(c.Name, c.deps.Member.ID)
+	if ok && co.snapshot.Epoch() == persisted.TakeoverEpoch {
+		var continued bool
+		core, continued, err = decision.FromSnapshot(cfg, co.snapshot, now)
+		if continued {
+			kept = co
 		}
-		return core, ho, err
+	} else {
+		core, err = decision.New(cfg, persisted.TakeoverEpoch, now)
 	}
-	core, err := decision.New(cfg, epoch, now)
-	return core, carryOver{}, err
+	if err != nil {
+		return nil, carryOver{}, err
+	}
+	if persisted.ForcedStandby {
+		core.Hold()
+	} else {
+		core.Resume()
+	}
+	return core, kept, nil
 }
 
 type groupRuntime struct {

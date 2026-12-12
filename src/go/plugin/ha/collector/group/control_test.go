@@ -28,7 +28,7 @@ func control(t *testing.T, deps Dependencies, action status.Action) status.Contr
 
 func readGroupState(t *testing.T, deps Dependencies) persistedState {
 	t.Helper()
-	st, err := readState(statePath(deps.StateDir, "pollers"))
+	st, err := loadState(deps.StateDir, "pollers")
 	require.NoError(t, err)
 	return st
 }

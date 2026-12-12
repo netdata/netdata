@@ -176,7 +176,7 @@ func TestRunTakesOverWithAHigherEpochOnEveryStart(t *testing.T) {
 		r, err := startGroup(t, c)
 		require.NoError(t, err)
 
-		st, err := readState(statePath(deps.StateDir, "pollers"))
+		st, err := loadState(deps.StateDir, "pollers")
 		require.NoError(t, err)
 		assert.Equal(t, persistedState{
 			TakeoverEpoch: wantEpoch,

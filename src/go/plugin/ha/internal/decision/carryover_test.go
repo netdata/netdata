@@ -30,15 +30,17 @@ func TestResume(t *testing.T) {
 	}
 
 	tests := map[string]struct {
-		resumeAfter time.Duration
-		cfg         Config
-		peers       []Member
-		want        Member
-		wantErr     bool
+		resumeAfter   time.Duration
+		cfg           Config
+		peers         []Member
+		want          Member
+		wantContinued bool
+		wantErr       bool
 	}{
 		"within the lifetime an active member stays active with its epoch and claims": {
-			resumeAfter: lifetime - time.Millisecond,
-			cfg:         cfg,
+			resumeAfter:   lifetime - time.Millisecond,
+			cfg:           cfg,
+			wantContinued: true,
 			want: Member{
 				ID:    "a",
 				Role:  RoleActive,
@@ -97,7 +99,8 @@ func TestResume(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			snapshot, stop := activeSnapshot(t)
 			now := stop.Add(tc.resumeAfter)
-			core, err := FromSnapshot(tc.cfg, snapshot, now)
+			core, continued, err := FromSnapshot(tc.cfg, snapshot, now)
+			assert.Equal(t, tc.wantContinued, continued)
 			if tc.wantErr {
 				assert.Error(t, err)
 				assert.Nil(t, core)
@@ -129,7 +132,7 @@ func TestResumeKeepsHighestEpochSeen(t *testing.T) {
 	assert.Equal(t, uint64(1), snapshot.Epoch())
 
 	// Resumed after the lifetime with no peer visible, the member takes over above the epoch it saw before.
-	resumed, err := FromSnapshot(cfg, snapshot, testStart.Add(testHoldDown))
+	resumed, _, err := FromSnapshot(cfg, snapshot, testStart.Add(testHoldDown))
 	require.NoError(t, err)
 	d := resumed.Evaluate(testStart.Add(3*testHoldDown), nil)
 	assert.Equal(t, RoleActive, d.Self.Role)
@@ -151,7 +154,7 @@ func TestResumedPendingMemberWaitsAgain(t *testing.T) {
 	snapshot := core.Snapshot(stop)
 
 	resume := stop.Add(10 * time.Millisecond)
-	resumed, err := FromSnapshot(cfg, snapshot, resume)
+	resumed, _, err := FromSnapshot(cfg, snapshot, resume)
 	require.NoError(t, err)
 	assert.Equal(t, Decision{
 		Self: Member{
@@ -186,7 +189,7 @@ func TestResumeKeepsHold(t *testing.T) {
 			snapshot := core.Snapshot(stop)
 
 			now := stop.Add(tc.resumeAfter)
-			resumed, err := FromSnapshot(cfg, snapshot, now)
+			resumed, _, err := FromSnapshot(cfg, snapshot, now)
 			require.NoError(t, err)
 			resumed.SetUnits([]string{"u"})
 			assert.True(t, resumed.Held())
