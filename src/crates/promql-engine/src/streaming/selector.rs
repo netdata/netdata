@@ -44,7 +44,7 @@ pub(crate) fn smooth_once(
         })?;
     } else {
         let mut seen_float = false;
-        reader.visit_consuming_members(row, |sample| {
+        reader.visit_consuming_members(row, true, |sample| {
             row.samples_read(statistics::weight(sample.value));
             seen_float |= matches!(sample.value, crate::value::SampleValueRef::Float(_));
             smooth.receive(sample);

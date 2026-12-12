@@ -218,10 +218,10 @@ impl MovingSpecial {
         let lower = tick - scan.schedule.width;
         let result: Result<RateOutput, ExecutionError> = match pending.reducer {
             Reducer::Rate(rate) => rate.finish_with(&arithmetic, |consume| {
-                replay(reader, lower, tick, grid, row, consume)
+                replay(reader, lower, tick, grid, row, work, consume)
             }),
             Reducer::Smooth(smooth) => smooth.finish_with(&arithmetic, |consume| {
-                replay(reader, lower, tick, grid, row, consume)
+                replay(reader, lower, tick, grid, row, work, consume)
             }),
         };
         row.absorb(&arithmetic);
@@ -235,6 +235,7 @@ fn replay<S: SeriesSource>(
     tick: i64,
     grid: Grid,
     row: &mut Row,
+    work: &mut WindowWork,
     consume: &mut dyn for<'a> FnMut(u64, SampleRef<'a>) -> Result<(), StorageError>,
 ) -> Result<(), ExecutionError> {
     let start = (lower + 1).max(reader.keep_from().expect("native special window"));
@@ -243,6 +244,7 @@ fn replay<S: SeriesSource>(
         let sample = numeric::first_window_view(point.sample, grid);
         if !sample.value.is_stale() {
             consume(index, sample)?;
+            work.folds = work.folds.saturating_add(1);
             index += 1;
         }
         Ok(ControlFlow::Continue(()))

@@ -515,7 +515,8 @@ impl Previous {
         use_start: bool,
         work: HistogramWork<'_>,
     ) -> Result<(), Interrupted> {
-        *slot = Some(Self::copy_with(sample, use_start, work, slot.as_mut())?);
+        let current = Self::copy_with(sample, use_start, work, slot.as_mut())?;
+        Self::install(slot, current);
         Ok(())
     }
 
@@ -565,11 +566,15 @@ impl Previous {
         } else {
             false
         };
+        Self::install(slot, current);
+        Ok(changed)
+    }
+
+    fn install(slot: &mut Option<Self>, current: Self) {
         let retained = slot.insert(current);
         if let Some(samples) = &mut retained.float_samples {
             samples.resize(1);
         }
-        Ok(changed)
     }
 
     fn copy_with(

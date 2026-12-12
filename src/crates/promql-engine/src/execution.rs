@@ -16706,9 +16706,9 @@ mod tests {
                             assert_eq!(result.series.len(), 1);
                             assert!(result.annotations.is_empty());
                             assert_eq!(result.series[0].points.len(), if fixed { 3 } else { 1 });
-                            // Membership consumes count points, including stale, plus the
-                            // primed point. The all-native fold then revisits count positions.
-                            assert_eq!(observations.samples_fetched, (2 * count + 1) as u64);
+                            // Every stored position, including stale, is delivered once. The
+                            // initial priming handoff reborrows the first one.
+                            assert_eq!(observations.samples_fetched, (count + 1) as u64);
                             assert_eq!(
                                 provider.series[0]
                                     .source
@@ -16716,7 +16716,7 @@ mod tests {
                                     .samples_returned
                                     .load(Ordering::Relaxed) as u64
                                     - before_samples,
-                                (2 * count + page_size.min(count)) as u64
+                                (count + page_size.min(count)) as u64
                             );
                             let factor = if function == 0 { valid as f64 } else { 1.0 };
                             for point in result.series[0].points.iter() {
@@ -16804,16 +16804,16 @@ mod tests {
                         value.positive_buckets,
                         Some(&[factor, factor * 2.0, factor * 3.0][..])
                     );
-                    // The native fold needs a full arithmetic replay after membership.
-                    // The membership scan itself reborrows only the primed point.
-                    assert_eq!(observations.samples_fetched, (2 * count + 1) as u64);
+                    // The accumulator consumes every position during acquisition.
+                    // Only the primed point is reborrowed.
+                    assert_eq!(observations.samples_fetched, (count + 1) as u64);
                     assert_eq!(
                         provider.series[0]
                             .source
                             .counters
                             .samples_returned
                             .load(Ordering::Relaxed),
-                        2 * count + page_size.min(count)
+                        count + page_size.min(count)
                     );
                     assert_eq!(
                         provider.series[0]

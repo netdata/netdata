@@ -148,7 +148,7 @@ impl HeaderWindow {
         let (output, units) = match &mut self.kernel {
             HeaderKernel::Fold(fold) => fold.settle_computed(operator, tick == scan.ticks.end_ms, row)?,
             HeaderKernel::Rate(rate) => {
-                return rate.advance(scan, operator, reader, tick, range_clock, row, work);
+                return rate.settle_at(scan, operator, tick, range_clock, row);
             }
             HeaderKernel::Endpoint(endpoint) => endpoint.settle_computed(scan, tick, None, row)?,
         };

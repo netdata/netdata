@@ -252,17 +252,18 @@ impl<S: SeriesSource> MatrixStream<S> {
         row: &Row,
         consume: impl FnMut(SampleRef<'_>) -> Result<bool, ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        self.visit_eager(row, false, consume)
+        self.visit_eager(row, false, false, consume)
     }
 
     pub(crate) fn visit_consuming_members(
         &mut self,
         row: &Row,
+        preserve_end_probe: bool,
         mut consume: impl FnMut(SampleRef<'_>) -> bool,
     ) -> Result<(), ExecutionError> {
         let end = self.end_ms;
         let mut release = true;
-        self.visit_eager(row, true, |sample| {
+        self.visit_eager(row, true, preserve_end_probe, |sample| {
             if !sample.value.is_stale() {
                 let value = crate::matrix_reader::window_value(sample.value, sample.time_ms, end);
                 release = consume(SampleRef { value, ..sample });
@@ -274,6 +275,7 @@ impl<S: SeriesSource> MatrixStream<S> {
     fn visit_eager(
         &mut self,
         row: &Row,
+        use_primed_float: bool,
         preserve_end_probe: bool,
         mut consume: impl FnMut(SampleRef<'_>) -> Result<bool, ExecutionError>,
     ) -> Result<(), ExecutionError> {
@@ -297,7 +299,7 @@ impl<S: SeriesSource> MatrixStream<S> {
                 let first = bounds.start_ms;
                 let before_prime = self.stream.scanned_to();
                 self.stream.set_scanned_to(Some(first));
-                let release = if preserve_end_probe
+                let release = if use_primed_float
                     && let Some((value, start_time_ms)) = self.primed_float.take()
                 {
                     member(SampleRef {
