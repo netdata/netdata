@@ -74,7 +74,7 @@ type unitList struct {
 // encodeMeta encodes metadata. A name longer than 255 bytes is cut at a character boundary.
 func encodeMeta(m meta) ([]byte, error) {
 	if !validRole(m.Role) {
-		return nil, fmt.Errorf("invalid member state %d", m.Role)
+		return nil, fmt.Errorf("invalid member role %d", m.Role)
 	}
 	name := truncate(m.Name, maxString)
 	if err := checkText(name, true); err != nil {
@@ -101,7 +101,7 @@ func decodeMeta(b []byte) (meta, error) {
 		return meta{}, fmt.Errorf("metadata: %w", err)
 	}
 	if !validRole(role) {
-		return meta{}, fmt.Errorf("metadata: unknown member state %d", role)
+		return meta{}, fmt.Errorf("metadata: unknown member role %d", role)
 	}
 	m.Role = role
 	if err := checkText(m.Name, true); err != nil {
