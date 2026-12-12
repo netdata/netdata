@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package controlfunc serves the high availability operator Functions: a takeover that makes this Agent's member the
-// active member of one running group, and a forced standby that holds the member out of the group until it is
-// resumed.
+// Package controlfunc serves the high availability operator Functions, each applied to one running group: ha-takeover
+// makes this Agent's member the active member, ha-standby holds the member in forced standby, and ha-resume ends the
+// forced standby.
 package controlfunc
 
 import (

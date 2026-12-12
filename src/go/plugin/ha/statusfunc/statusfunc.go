@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package statusfunc serves the high availability status Function: one row per
-// member, or per unit, of every running group on this Agent, as the local member
-// sees it.
+// Package statusfunc serves the high availability status Function: one row per member, or per unit, of every running
+// group on this Agent, as the local member sees it.
 package statusfunc
 
 import (
@@ -19,8 +18,7 @@ const (
 	paramView    = "view"
 	viewMembers  = "members"
 	viewUnits    = "units"
-	// functionName is the public name. It is flat, so the UI lists it with the
-	// host's other system Functions.
+	// functionName is the public name. It is flat, so the UI lists it with the host's other system Functions.
 	functionName = "ha-status"
 )
 

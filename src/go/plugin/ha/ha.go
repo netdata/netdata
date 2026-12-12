@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package ha composes the high availability plugin: the per-group module, the process-level status and operator
-// Functions, and the collection ownership service, over the status registry and the ownership service that New
-// creates.
+// Functions, and the collection ownership service, over the status registry and the ownership service that New creates.
 package ha
 
 import (
@@ -22,8 +21,7 @@ import (
 
 // Dependencies are the process inputs of the plugin.
 type Dependencies struct {
-	// StateDir is the Agent's persistent state directory; the plugin keeps its
-	// files in its own subdirectory.
+	// StateDir is the Agent's persistent state directory; the plugin keeps its files in its own subdirectory.
 	StateDir string
 	// MemberID is this Agent's unique ID (its machine GUID).
 	MemberID string

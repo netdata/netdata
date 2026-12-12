@@ -127,13 +127,14 @@ func TestInitCheck(t *testing.T) {
 	}
 }
 
-// startGroup starts Run and waits for readiness or a startup failure.
+// runningGroup is a group runtime a test started: its collector, the cancel that stops Run and Run's result.
 type runningGroup struct {
 	collector *Collector
 	cancel    context.CancelFunc
 	done      chan error
 }
 
+// startGroup starts Run and waits for readiness or a startup failure.
 func startGroup(t *testing.T, c *Collector) (*runningGroup, error) {
 	t.Helper()
 	require.NoError(t, c.Init(context.Background()))

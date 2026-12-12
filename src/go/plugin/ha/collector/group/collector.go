@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package group implements the per-job module of the high availability plugin.
-// One job is one group: its name is the group name, and its runtime connects the
-// local member to its peers, decides its role and publishes the group's status.
+// Package group implements the per-job module of the high availability plugin. One job is one group: its name is the
+// group name, and its runtime connects the local member to its peers, decides its role and publishes the group's
+// status.
 package group
 
 import (
@@ -143,9 +143,8 @@ func (c *Collector) Configuration() any                 { return c.Config }
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 func (c *Collector) ChartTemplateYAML() string          { return charts }
 
-// Init validates the configuration and the process inputs. It reads no state and
-// opens nothing: configuration tests and replacement candidates run it while the
-// group's current runtime is live.
+// Init validates the configuration and the process inputs. It reads no state and opens nothing: configuration tests and
+// replacement candidates run it while the group's current runtime is live.
 func (c *Collector) Init(context.Context) error {
 	if err := ownership.ValidateGroupName(c.Name); err != nil {
 		return collectorapi.PermanentError(err)
