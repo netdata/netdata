@@ -155,7 +155,7 @@ func (s *Service) renewLocked(key leaseKey, h *lease, group string, item ownersh
 		g.leasesPerUnit[key.unit]++
 		changed = g.leasesPerUnit[key.unit] == 1
 	}
-	node := NodeID(item.Unit.NodeID)
+	node := peer.NodeID(item.Unit.NodeID)
 	changed = changed || node != h.node
 	h.module, h.job = item.Unit.Module, item.Unit.Job
 	h.node = node

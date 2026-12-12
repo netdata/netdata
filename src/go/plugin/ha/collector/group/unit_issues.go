@@ -66,8 +66,8 @@ func sharedNodeUnits(units ownersvc.Units, view peer.View) []string {
 		byNode[node][unit] = true
 	}
 	for _, u := range units.Units {
-		if u.Node != (ownersvc.NodeID{}) {
-			add(u.ID, peer.NodeID(u.Node))
+		if u.Node != (peer.NodeID{}) {
+			add(u.ID, u.Node)
 		}
 	}
 	for _, p := range view.Peers {

@@ -146,7 +146,7 @@ func TestNoOwnerOverdue(t *testing.T) {
 // earlier list arrives after the empty one it advertised.
 func TestSharedNodeUnits(t *testing.T) {
 	node := peer.NodeID{1}
-	local := ownersvc.Units{Units: []ownersvc.Unit{{ID: "x", Node: ownersvc.NodeID(node)}}}
+	local := ownersvc.Units{Units: []ownersvc.Unit{{ID: "x", Node: node}}}
 	peerWith := func(state peer.MemberState, advertised decision.Role) peer.Peer {
 		return peer.Peer{
 			ID:         "b",
@@ -175,8 +175,8 @@ func TestSharedNodeUnits(t *testing.T) {
 		},
 		"the local member's own units on one node": {
 			units: ownersvc.Units{Units: []ownersvc.Unit{
-				{ID: "x", Node: ownersvc.NodeID(node)},
-				{ID: "z", Node: ownersvc.NodeID(node)},
+				{ID: "x", Node: node},
+				{ID: "z", Node: node},
 			}},
 			want: []string{"x", "z"},
 		},

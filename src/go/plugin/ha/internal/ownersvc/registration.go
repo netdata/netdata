@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
 )
 
 // Register adds a running runtime of group, replacing an earlier one. notify is called, from a request's
@@ -47,7 +48,7 @@ type Unit struct {
 	Module string
 	Job    string
 	// Node is the node of the latest renewal that reported one; zero while none did.
-	Node NodeID
+	Node peer.NodeID
 }
 
 // Units is the group's unit list on this member at one moment.
@@ -106,7 +107,7 @@ func (r *Registration) Units(now time.Time) Units {
 			a.hasLabel, a.labeled = true, h.renewed
 			a.unit.Module, a.unit.Job = h.module, h.job
 		}
-		if h.node != (NodeID{}) && (!a.hasNode || h.renewed.After(a.noded) ||
+		if h.node != (peer.NodeID{}) && (!a.hasNode || h.renewed.After(a.noded) ||
 			(h.renewed.Equal(a.noded) && string(h.node[:]) < string(a.unit.Node[:]))) {
 			a.hasNode, a.noded = true, h.renewed
 			a.unit.Node = h.node

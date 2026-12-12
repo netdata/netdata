@@ -105,13 +105,13 @@ func answer(self, owner string) ownership.Status {
 func unitNodes(units ownersvc.Units) map[string]peer.NodeID {
 	var nodes map[string]peer.NodeID
 	for _, u := range units.Units {
-		if u.Node == (ownersvc.NodeID{}) {
+		if u.Node == (peer.NodeID{}) {
 			continue
 		}
 		if nodes == nil {
 			nodes = make(map[string]peer.NodeID)
 		}
-		nodes[u.ID] = peer.NodeID(u.Node)
+		nodes[u.ID] = u.Node
 	}
 	return nodes
 }
