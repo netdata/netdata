@@ -17,6 +17,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -42,7 +43,7 @@ func TestMain(m *testing.M) {
 	}
 	if !daemonRunRequired(
 		flag.Lookup("test.run").Value.String(),
-		flag.Lookup("test.list").Value.String()) {
+		flag.Lookup("test.list").Value.String()) && (!testFlagSet("test.bench") || testFlagSet("test.list")) {
 		code := m.Run()
 		if testFlagSet("test.list") {
 			fmt.Fprintln(os.Stderr, "query contract corpus: listing tests only; no contract verdict")
@@ -73,6 +74,12 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
+	if *promHistoryFrom != "" {
+		if err := restorePromHistory(runDir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	td, err = daemon.Start(daemon.Options{Binary: paths.Binary, RunDir: runDir})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -104,6 +111,16 @@ func TestMain(m *testing.M) {
 		code = 1
 	}
 
+	if code == 0 && os.Getenv("QUERY_CORPUS_KEEP") != "" {
+		for marker, generated := range map[string]bool{storedHistoryMarker(): promHistoryGenerated, promWideStorageMarker(): promWideGenerated} {
+			if generated {
+				if err := os.WriteFile(filepath.Join(runDir, marker), []byte("complete\n"), 0o600); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					code = 1
+				}
+			}
+		}
+	}
 	if code == 0 && os.Getenv("QUERY_CORPUS_KEEP") == "" {
 		_ = os.RemoveAll(runDir)
 	} else {
@@ -133,7 +150,7 @@ func guid(n int) string {
 
 // connect keeps the pusher open through assertions so ordinary storage/query
 // tests do not also exercise teardown timing. CASE-015 owns immediate close.
-func connect(t *testing.T, hostname, machineGUID string, caps uint32) *stream.Conn {
+func connect(t testing.TB, hostname, machineGUID string, caps uint32) *stream.Conn {
 	t.Helper()
 	conn, err := stream.Connect(td.Addr, td.StreamKey, stream.HostInfo{Hostname: hostname, MachineGUID: machineGUID}, caps)
 	if err != nil {

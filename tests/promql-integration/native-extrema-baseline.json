@@ -1,0 +1,637 @@
+{
+  "sourceCommit": "ea40a4a12213ea8bad38011bba314f398ea98a86",
+  "previousCommit": "4bcc7bee3e483939515800af93b614320a78972b",
+  "candidateBinarySha256": "88391519194c2b3803359e5fd61b27eccdce00aed52c3abca04aae62f4676cf2",
+  "previousBinarySha256": "46d0366601ea368d35e847c6232373552a27dcc00e7e3d13206d0e2b49d28069",
+  "commonResourceObserverSha256": {
+    "candidate": "5a1ef533285614609fca8297530f2a5f5245c442c0d8362c770567fd7fe30cb1",
+    "previous": "12186aa2ae427422f52a68362f8abe6e59d35a73b23fee8ce6b6aa68d33d0180"
+  },
+  "populationSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+  "workload": "One or twenty positive finite integer gauges over six hours at one-second resolution on the same generated store. Each API returns one value per metric for each of 360 adjacent sixty-second windows at tier 0. Native groups by node and dimension. Native min and max select by magnitude, so the positive fixture makes the two definitions equivalent. The PromQL comparison remains signed.",
+  "selection": "Four alternating fresh pairs for each of min, max and last before the change. Rank by the median previous-minus-native repeat time at twenty gauges. Minimum led by less than two milliseconds. Min and max share the existing extrema comparison. Last value remains on the general evaluator. The previously qualified one-gauge median trial is separate.",
+  "screen": [
+    {
+      "shape": "min",
+      "nativeRepeatMs": 19.48283,
+      "previousRepeatMs": 813.500311,
+      "medianPairedExcessMs": 793.594737
+    },
+    {
+      "shape": "max",
+      "nativeRepeatMs": 19.727373,
+      "previousRepeatMs": 812.176395,
+      "medianPairedExcessMs": 792.449022
+    },
+    {
+      "shape": "last",
+      "nativeRepeatMs": 20.336178,
+      "previousRepeatMs": 814.399271,
+      "medianPairedExcessMs": 792.318141
+    }
+  ],
+  "protocol": {
+    "timing": "Four sets per operator and width. Each arm ran a first ordinary HTTP request and two repeats after identical catalogue readiness on separate restores. Each repeat observation averages the two repeats. Native and forward use the same release executable. The previous PromQL arm uses its original release executable. Alternating sets reverse arm order. CPU is process-wide. Times include uncompressed response bytes. Scheduling uses six CPUs on a shared server. Before each timing restore the harness allowed up to three minutes for host CPU pressure (some avg10) to fall to 5% or below. The per-request readings retain the conditions during the measurements.",
+    "timingCpuPressureAvg10PercentRange": [
+      1.17,
+      2.94
+    ],
+    "resources": "Four further sets per operator and width. A common event-level observer records the process-wide referenced main-cache peak. RSS high-water is reset before each ordinary request and floored at its opening RSS. Each restore supplies one first request and one repeat.",
+    "work": "Two further reversed sets per operator and width on the timing binaries, using detailed statistics. The simultaneous combined peak is query-owned bytes plus distinct PGC pinned bytes. Native exposes no equivalent owned-byte value. The forward comparisons enable the synchronized reader on eligible multi-series requests and use the single-series reader for one metric."
+  },
+  "checked": {
+    "rank": {
+      "responses": 72,
+      "values": 518400
+    },
+    "time": {
+      "responses": 144,
+      "values": 544320
+    },
+    "memory": {
+      "responses": 96,
+      "values": 362880
+    },
+    "work": {
+      "responses": 48,
+      "values": 181440
+    }
+  },
+  "canonicalAnswersSha256": {
+    "min-20": "2e66e40ae2fbad3236319618372d8cc214a02814e005f40ae3ccfcbd7da1b0d0",
+    "max-20": "959c0fb7a19c68f4b5e4d3a07497fb3a2b59265b71e040a74a8067e858e3b593",
+    "last-20": "b5477117e693106a656a8e5014d5da9c365cb2f154ec5dc001d4394f699154eb",
+    "min-1": "76942b699ffe69ea6f02e56f3a63b1d308470e8756b70cdf5f1f236c1291d880",
+    "max-1": "ec080781c63ddf22900f8ef66ef971652010d1e395ad880127bc530656c1f3a6"
+  },
+  "answerFingerprint": "Ordered sequence of one-based generated series index, Unix seconds and float64 value in big-endian Iqd format. Every timed or instrumented response was decoded and compared with the submitted values, timestamps and series identities.",
+  "summary": [
+    {
+      "operator": "min",
+      "metrics": 1,
+      "arms": {
+        "native": {
+          "firstMs": 2.456538,
+          "repeatMs": 1.917953,
+          "repeatCpuMs": 2.952163,
+          "firstRssIncreaseBytes": 143360.0,
+          "firstRssPeakBytes": 80537600.0,
+          "firstProcessReferencedPagePeakBytes": 71984.0,
+          "repeatRssIncreaseBytes": 4096.0,
+          "repeatRssPeakBytes": 80685056.0,
+          "repeatProcessReferencedPagePeakBytes": 71984.0,
+          "repeatBodyBytes": 25382.0
+        },
+        "previous": {
+          "firstMs": 46.621617,
+          "repeatMs": 41.847873,
+          "repeatCpuMs": 44.884764,
+          "firstRssIncreaseBytes": 4321280.0,
+          "firstRssPeakBytes": 84502528.0,
+          "firstProcessReferencedPagePeakBytes": 3272.0,
+          "firstCombinedPeakBytes": 474889.0,
+          "repeatRssIncreaseBytes": 0.0,
+          "repeatRssPeakBytes": 84502528.0,
+          "repeatProcessReferencedPagePeakBytes": 3272.0,
+          "repeatCombinedPeakBytes": 86959.0,
+          "repeatBodyBytes": 8722.0
+        },
+        "forward": {
+          "firstMs": 7.798422,
+          "repeatMs": 3.319956,
+          "repeatCpuMs": 4.30544,
+          "firstRssIncreaseBytes": 3620864.0,
+          "firstRssPeakBytes": 84334592.0,
+          "firstProcessReferencedPagePeakBytes": 3272.0,
+          "firstCombinedPeakBytes": 470969.0,
+          "repeatRssIncreaseBytes": 0.0,
+          "repeatRssPeakBytes": 84334592.0,
+          "repeatProcessReferencedPagePeakBytes": 3272.0,
+          "repeatCombinedPeakBytes": 82759.0,
+          "repeatBodyBytes": 8722.0
+        }
+      },
+      "previousOverForwardRepeatRatios": [
+        13.535178,
+        12.735126,
+        12.515764,
+        11.652857
+      ],
+      "forwardOverNativeRepeatRatios": [
+        1.52765,
+        1.66346,
+        1.884236,
+        1.906782
+      ],
+      "pairedSpeedup": 12.625445,
+      "pairedNativeMultiple": 1.773848,
+      "pairedCombinedPeakPercent": {
+        "first": [
+          -0.8153,
+          -0.8356
+        ],
+        "repeat": [
+          -4.8299,
+          -4.8299
+        ]
+      }
+    },
+    {
+      "operator": "min",
+      "metrics": 20,
+      "arms": {
+        "native": {
+          "firstMs": 21.283461,
+          "repeatMs": 19.94463,
+          "repeatCpuMs": 22.017901,
+          "firstRssIncreaseBytes": 8689664.0,
+          "firstRssPeakBytes": 88786944.0,
+          "firstProcessReferencedPagePeakBytes": 1333340.0,
+          "repeatRssIncreaseBytes": 49152.0,
+          "repeatRssPeakBytes": 88803328.0,
+          "repeatProcessReferencedPagePeakBytes": 1438044.0,
+          "repeatBodyBytes": 106505.5
+        },
+        "previous": {
+          "firstMs": 915.738002,
+          "repeatMs": 844.640376,
+          "repeatCpuMs": 865.906853,
+          "firstRssIncreaseBytes": 8933376.0,
+          "firstRssPeakBytes": 89640960.0,
+          "firstProcessReferencedPagePeakBytes": 111560.0,
+          "firstCombinedPeakBytes": 797515.0,
+          "repeatRssIncreaseBytes": 686080.0,
+          "repeatRssPeakBytes": 90435584.0,
+          "repeatProcessReferencedPagePeakBytes": 224360.0,
+          "repeatCombinedPeakBytes": 212505.0,
+          "repeatBodyBytes": 173273.0
+        },
+        "forward": {
+          "firstMs": 78.246544,
+          "repeatMs": 54.6863,
+          "repeatCpuMs": 57.341962,
+          "firstRssIncreaseBytes": 6653952.0,
+          "firstRssPeakBytes": 86665216.0,
+          "firstProcessReferencedPagePeakBytes": 6544.0,
+          "firstCombinedPeakBytes": 787171.0,
+          "repeatRssIncreaseBytes": 0.0,
+          "repeatRssPeakBytes": 86669312.0,
+          "repeatProcessReferencedPagePeakBytes": 3272.0,
+          "repeatCombinedPeakBytes": 195182.0,
+          "repeatBodyBytes": 173273.0
+        }
+      },
+      "previousOverForwardRepeatRatios": [
+        15.427761,
+        15.594266,
+        14.971788,
+        14.973185
+      ],
+      "forwardOverNativeRepeatRatios": [
+        2.32488,
+        2.814076,
+        2.812288,
+        2.695089
+      ],
+      "pairedSpeedup": 15.200473,
+      "pairedNativeMultiple": 2.753688,
+      "pairedCombinedPeakPercent": {
+        "first": [
+          -1.297,
+          -1.297
+        ],
+        "repeat": [
+          -8.1518,
+          -8.1518
+        ]
+      }
+    },
+    {
+      "operator": "max",
+      "metrics": 1,
+      "arms": {
+        "native": {
+          "firstMs": 2.164372,
+          "repeatMs": 1.839074,
+          "repeatCpuMs": 2.930172,
+          "firstRssIncreaseBytes": 143360.0,
+          "firstRssPeakBytes": 80308224.0,
+          "firstProcessReferencedPagePeakBytes": 71984.0,
+          "repeatRssIncreaseBytes": 4096.0,
+          "repeatRssPeakBytes": 80525312.0,
+          "repeatProcessReferencedPagePeakBytes": 71984.0,
+          "repeatBodyBytes": 25381.75
+        },
+        "previous": {
+          "firstMs": 45.239834,
+          "repeatMs": 40.527568,
+          "repeatCpuMs": 43.821357,
+          "firstRssIncreaseBytes": 4341760.0,
+          "firstRssPeakBytes": 84705280.0,
+          "firstProcessReferencedPagePeakBytes": 3272.0,
+          "firstCombinedPeakBytes": 474889.0,
+          "repeatRssIncreaseBytes": 0.0,
+          "repeatRssPeakBytes": 84705280.0,
+          "repeatProcessReferencedPagePeakBytes": 3272.0,
+          "repeatCombinedPeakBytes": 86959.0,
+          "repeatBodyBytes": 8722.0
+        },
+        "forward": {
+          "firstMs": 8.243804,
+          "repeatMs": 3.41483,
+          "repeatCpuMs": 4.332781,
+          "firstRssIncreaseBytes": 3592192.0,
+          "firstRssPeakBytes": 84117504.0,
+          "firstProcessReferencedPagePeakBytes": 3272.0,
+          "firstCombinedPeakBytes": 470969.0,
+          "repeatRssIncreaseBytes": 0.0,
+          "repeatRssPeakBytes": 84117504.0,
+          "repeatProcessReferencedPagePeakBytes": 3272.0,
+          "repeatCombinedPeakBytes": 82759.0,
+          "repeatBodyBytes": 8722.0
+        }
+      },
+      "previousOverForwardRepeatRatios": [
+        12.358607,
+        11.957899,
+        12.278723,
+        11.600899
+      ],
+      "forwardOverNativeRepeatRatios": [
+        2.02446,
+        1.59547,
+        1.873769,
+        1.905637
+      ],
+      "pairedSpeedup": 12.118311,
+      "pairedNativeMultiple": 1.889703,
+      "pairedCombinedPeakPercent": {
+        "first": [
+          -0.8356,
+          -0.8153
+        ],
+        "repeat": [
+          -4.8299,
+          -4.8299
+        ]
+      }
+    },
+    {
+      "operator": "max",
+      "metrics": 20,
+      "arms": {
+        "native": {
+          "firstMs": 22.05227,
+          "repeatMs": 20.115136,
+          "repeatCpuMs": 22.520961,
+          "firstRssIncreaseBytes": 8071168.0,
+          "firstRssPeakBytes": 89147392.0,
+          "firstProcessReferencedPagePeakBytes": 1308800.0,
+          "repeatRssIncreaseBytes": 20480.0,
+          "repeatRssPeakBytes": 89167872.0,
+          "repeatProcessReferencedPagePeakBytes": 1426592.0,
+          "repeatBodyBytes": 106505.0
+        },
+        "previous": {
+          "firstMs": 937.978509,
+          "repeatMs": 815.848632,
+          "repeatCpuMs": 838.411428,
+          "firstRssIncreaseBytes": 8636416.0,
+          "firstRssPeakBytes": 88793088.0,
+          "firstProcessReferencedPagePeakBytes": 3272.0,
+          "firstCombinedPeakBytes": 797515.0,
+          "repeatRssIncreaseBytes": 1411072.0,
+          "repeatRssPeakBytes": 90058752.0,
+          "repeatProcessReferencedPagePeakBytes": 224360.0,
+          "repeatCombinedPeakBytes": 212505.0,
+          "repeatBodyBytes": 173273.0
+        },
+        "forward": {
+          "firstMs": 86.066571,
+          "repeatMs": 55.652729,
+          "repeatCpuMs": 58.081957,
+          "firstRssIncreaseBytes": 6666240.0,
+          "firstRssPeakBytes": 87121920.0,
+          "firstProcessReferencedPagePeakBytes": 6544.0,
+          "firstCombinedPeakBytes": 787171.0,
+          "repeatRssIncreaseBytes": 0.0,
+          "repeatRssPeakBytes": 87121920.0,
+          "repeatProcessReferencedPagePeakBytes": 3272.0,
+          "repeatCombinedPeakBytes": 195182.0,
+          "repeatBodyBytes": 173273.0
+        }
+      },
+      "previousOverForwardRepeatRatios": [
+        14.482842,
+        13.670374,
+        14.821189,
+        15.569873
+      ],
+      "forwardOverNativeRepeatRatios": [
+        2.532226,
+        2.921242,
+        2.75308,
+        2.809685
+      ],
+      "pairedSpeedup": 14.652016,
+      "pairedNativeMultiple": 2.781383,
+      "pairedCombinedPeakPercent": {
+        "first": [
+          -1.297,
+          -1.297
+        ],
+        "repeat": [
+          -8.1518,
+          -8.1518
+        ]
+      }
+    }
+  ],
+  "correctness": {
+    "releaseUnits": {
+      "release": {
+        "passed": 1124,
+        "failed": 0,
+        "ignored": 2
+      },
+      "release-min": {
+        "passed": 1122,
+        "failed": 0,
+        "ignored": 2
+      }
+    },
+    "pinnedPrometheusPanel": {
+      "release": {
+        "comparisonsPerPageSize": 21442,
+        "pageSizes": [
+          1,
+          17,
+          1024
+        ],
+        "open": 0,
+        "bitDifferences": 0
+      },
+      "release-min": {
+        "comparisonsPerPageSize": 21442,
+        "pageSizes": [
+          1,
+          17,
+          1024
+        ],
+        "open": 0,
+        "bitDifferences": 0
+      }
+    },
+    "goCorpus": {
+      "registered": 287,
+      "evaluated": 287,
+      "unchangedBrokenIds": 80,
+      "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+      "unevaluatedScopes": 0,
+      "brokenPromQL": 0,
+      "previousRegistered": 285,
+      "firstFullRun": {
+        "evaluated": 287,
+        "broken": 81,
+        "additionalId": "CASE-034/api-timestamp-grid-is-immutable",
+        "unevaluatedScopes": 0,
+        "result": "The older generated host returned zero rows on native v1 and v3 for an aligned one-point latest request. Replaying the captured absolute cutoff 1796232834 on both binaries reproduced the empty row set. The latest stored sample preceded the aligned grid start by 96 s. Both binaries passed a fresh isolated live-clock run. The tests sent identical explicit requests and did not change database or query-engine code."
+      },
+      "secondFullRun": {
+        "evaluated": 287,
+        "broken": 81,
+        "additionalId": "CASE-034/api-timestamp-grid-is-immutable",
+        "unevaluatedScopes": 0,
+        "result": "At one second past a minute boundary the relative native latest request read three tier-0 points from the newer host. The contract requires collector-cache service with zero storage reads. The same fixture reproduced this on both binaries when started at that wall-clock phase."
+      },
+      "finalMatchedFullRuns": {
+        "priorBinarySha256": "46d0366601ea368d35e847c6232373552a27dcc00e7e3d13206d0e2b49d28069",
+        "candidateBinarySha256": "88391519194c2b3803359e5fd61b27eccdce00aed52c3abca04aae62f4676cf2",
+        "evaluatedPerBuild": 287,
+        "brokenPerBuild": 80,
+        "sameBrokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8"
+      },
+      "requiredForwardNegativeControl": [
+        "PromQL/min",
+        "PromQL/max"
+      ],
+      "readerControls": {
+        "single": 15,
+        "synchronized": 15
+      },
+      "productionRequiredForward": {
+        "cases": 2,
+        "binarySha256": "0b4752016c3c3fcae539d84539c1f0ac7f596750284f290b0486e316cb8fdce0"
+      }
+    },
+    "sameBucketNativeBenchmark": {
+      "cases": 12,
+      "values": 45360
+    },
+    "fiveTierStorage": {
+      "phases": 10,
+      "passed": true,
+      "binarySha256": "e9d1215767e9284a881e302f9707d1f0e5723dce2b39f421d1d7a23d1079f91a"
+    },
+    "floatCases": "Negative and positive values, either signed zero first, ordinary NaN payloads, stale markers, infinities and empty or overlapping windows. Halving the step preserves acquired page count and uses zero replay. Both readers match the unoptimized evaluator on gapped HTTP results, annotations and total logical samples."
+  },
+  "restoreRowFields": [
+    "operator",
+    "numberOfMetrics",
+    "set",
+    "arm",
+    "requestsInLaunchOrder"
+  ],
+  "requestFields": {
+    "rank": [
+      "ns",
+      "cpuNs",
+      "bodyBytes",
+      "pressureBefore",
+      "pressureAfter"
+    ],
+    "time": [
+      "ns",
+      "cpuNs",
+      "bodyBytes",
+      "pressureBefore",
+      "pressureAfter"
+    ],
+    "memory": [
+      "openRssBytes",
+      "peakRssBytes",
+      "globalPinnedPeakBytes",
+      "readBytes"
+    ],
+    "work": [
+      "storedPositions",
+      "logicalSamples",
+      "peakSamples",
+      "acquiredPages",
+      "cursorsOpened",
+      "codecPrefixPoints",
+      "pinnedReplayPoints",
+      "foldUpdates",
+      "maxOpenWindows",
+      "ownedPeak",
+      "pinnedPeak",
+      "combinedPeak",
+      "ownedFinal",
+      "pinnedFinal"
+    ]
+  },
+  "restores": {
+    "rank": [
+      ["min",20,1,"native",[[22928519,35086293,106505,1.94,1.94],[19656587,21853064,106507,1.94,1.94],[18885823,20692705,106506,1.94,1.94]]],
+      ["min",20,1,"previous",[[975791828,1000315680,173273,1.59,1.59],[804813427,821666212,173273,1.59,2.57],[803249850,822791571,173273,2.57,2.57]]],
+      ["min",20,2,"previous",[[956197471,985577924,173273,1.87,1.9],[806810664,828547221,173273,1.9,1.9],[1065291572,1091310687,173273,1.9,1.73]]],
+      ["min",20,2,"native",[[21546080,34042937,106506,1.42,1.42],[19234050,21141007,106506,1.42,1.42],[18719644,20268806,106507,1.42,1.42]]],
+      ["min",20,3,"native",[[23215897,36868075,106504,1.34,1.34],[20172222,25489219,106504,1.34,1.34],[20061163,22186918,106506,1.34,1.34]]],
+      ["min",20,3,"previous",[[912222472,935190189,173273,2.0,2.0],[815122750,835865008,173273,2.0,1.64],[813542043,831180206,173273,1.64,1.64]]],
+      ["min",20,4,"previous",[[923394122,953376025,173273,1.92,1.57],[814893277,839846608,173273,1.57,1.57],[810443174,829151847,173273,1.57,1.29]]],
+      ["min",20,4,"native",[[23086707,35900993,106507,2.5,2.5],[19869734,21867930,106506,2.5,2.5],[19519177,21410633,106507,2.5,2.5]]],
+      ["max",20,1,"native",[[23085289,37361546,106506,2.1,2.1],[19805946,21924278,106503,2.1,2.1],[19387579,21564092,106506,2.1,2.1]]],
+      ["max",20,1,"previous",[[996828819,1014046569,173273,1.72,1.72],[801607830,819225897,173273,1.72,2.31],[797960440,815236583,173273,2.31,2.31]]],
+      ["max",20,2,"previous",[[914207425,942086653,173273,1.8,1.47],[824500601,844213408,173273,1.47,1.47],[800147863,817380668,173273,1.47,2.29]]],
+      ["max",20,2,"native",[[21628380,34238054,106505,2.29,1.87],[19680197,21952205,106507,1.87,1.87],[19578167,22512365,106499,1.87,1.87]]],
+      ["max",20,3,"native",[[21808038,32718680,106502,1.7,1.7],[20179972,22112096,106503,1.7,1.7],[19476278,22424238,106503,1.7,1.7]]],
+      ["max",20,3,"previous",[[915433772,947481111,173273,1.76,1.76],[815795721,839290110,173273,1.76,1.44],[810056189,829229487,173273,1.44,1.44]]],
+      ["max",20,4,"previous",[[910483144,940061346,173273,2.18,1.78],[811351619,832663630,173273,1.78,1.78],[812705498,832173950,173273,1.78,1.46]]],
+      ["max",20,4,"native",[[22004127,34736343,106505,1.46,1.46],[19859305,22626324,106505,1.46,1.46],[19791824,21428494,106507,1.46,1.46]]],
+      ["last",20,1,"native",[[23206137,35280435,106491,1.89,1.89],[20467140,22605005,106489,1.89,1.89],[19889095,21971486,106492,1.89,1.89]]],
+      ["last",20,1,"previous",[[997359830,1020413992,173853,1.55,1.55],[801495138,819198804,173853,1.55,2.35],[804788750,823383334,173853,2.35,2.35]]],
+      ["last",20,2,"previous",[[900044547,928491608,173853,1.93,1.93],[814295529,835178650,173853,1.93,1.58],[817830289,836364024,173853,1.58,1.58]]],
+      ["last",20,2,"native",[[21904477,37815070,106491,2.2,2.2],[21383312,24100775,106492,2.2,2.2],[19605166,21588756,106490,2.2,2.2]]],
+      ["last",20,3,"native",[[23191836,35586233,106489,1.72,1.72],[20179222,22125316,106489,1.72,1.72],[19556427,21260810,106491,1.72,1.72]]],
+      ["last",20,3,"previous",[[907002659,935405937,173853,1.41,1.41],[807368659,828451120,173853,1.41,1.15],[821241062,839132630,173853,1.15,1.15]]],
+      ["last",20,4,"previous",[[947494668,977749286,173853,1.67,1.67],[814871424,837588101,173853,1.67,1.36],[814115940,833741423,173853,1.36,1.36]]],
+      ["last",20,4,"native",[[27221533,41624415,106488,1.12,1.12],[23464534,25616965,106492,1.12,1.12],[25124340,27191368,106491,1.12,1.12]]]
+    ],
+    "time": [
+      ["min",1,1,"native",[[4149584,4088530,25382,2.19,2.19],[2426039,3548247,25382,2.19,2.19],[1914983,3213261,25381,2.19,2.19]]],
+      ["min",1,1,"previous",[[46987264,54389995,8722,2.19,2.19],[44468776,46324989,8722,2.19,2.19],[45290608,47877510,8722,2.19,1.8]]],
+      ["min",1,1,"forward",[[7626445,8937715,8722,1.8,1.8],[3379221,4524002,8722,1.8,1.8],[3252342,4326862,8722,1.8,1.8]]],
+      ["min",1,2,"forward",[[7802572,9040225,8722,1.4,1.4],[3373140,4329152,8722,1.4,1.4],[3237192,4041742,8722,1.4,1.4]]],
+      ["min",1,2,"previous",[[46255970,49015388,8722,1.4,1.4],[42676631,48641726,8722,1.4,1.4],[41506782,43927179,8722,1.4,1.4]]],
+      ["min",1,2,"native",[[2279930,3064451,25381,2.06,2.06],[1937903,2940923,25382,2.06,2.06],[2035942,3018944,25382,2.06,2.06]]],
+      ["min",1,3,"native",[[2167341,3411505,25382,1.68,1.68],[1789845,2536061,25382,1.68,1.68],[1738515,2476251,25382,1.68,1.68]]],
+      ["min",1,3,"previous",[[49844670,51257533,8722,1.38,1.38],[41777839,43181740,8722,1.38,1.38],[41430242,43788411,8722,1.38,1.38]]],
+      ["min",1,3,"forward",[[7794273,9401495,8722,2.94,2.94],[3354651,4235912,8722,2.94,2.94],[3293611,4124492,8722,2.94,2.94]]],
+      ["min",1,4,"forward",[[8029391,9207241,8722,2.91,2.91],[3423751,4320792,8722,2.91,2.91],[3627469,4775096,8722,2.91,2.91]]],
+      ["min",1,4,"previous",[[45832914,47307317,8722,2.38,2.38],[41105904,44388467,8722,2.38,2.38],[41060955,42292397,8722,2.38,2.38]]],
+      ["min",1,4,"native",[[2633147,3660114,25382,1.95,1.95],[1850024,2990112,25382,1.95,1.95],[1847944,2858672,25382,1.95,1.95]]],
+      ["min",20,1,"native",[[21392105,34906903,106505,1.47,1.47],[25449260,28643382,106504,1.47,1.47],[21518923,24154531,106504,1.47,1.47]]],
+      ["min",20,1,"previous",[[917523742,945555447,173273,2.11,1.72],[827544709,851462897,173273,1.72,1.72],[857095654,872641578,173273,1.72,1.41]]],
+      ["min",20,1,"forward",[[76966595,76719985,173273,1.88,1.88],[54659418,56575083,173273,1.88,1.88],[54535969,57590775,173273,1.88,1.88]]],
+      ["min",20,2,"forward",[[78535781,82659092,173273,2.17,2.17],[54949705,58008913,173273,2.17,2.17],[54600108,57193076,173273,2.17,1.78]]],
+      ["min",20,2,"previous",[[913952262,942192312,173273,1.78,1.46],[858364102,878310157,173273,1.46,1.46],[849984774,870378741,173273,1.46,2.1]]],
+      ["min",20,2,"native",[[21174817,33086627,106508,1.72,1.72],[19541991,21821756,106506,1.72,1.72],[19387233,21638293,106507,1.72,1.72]]],
+      ["min",20,3,"native",[[28600123,41827016,106505,2.4,2.4],[21019338,22741193,106507,2.4,2.4],[19211554,21062670,106504,2.4,2.4]]],
+      ["min",20,3,"previous",[[954047783,990701210,173273,1.97,2.52],[841308138,865373189,173273,2.52,2.52],[852613001,874149747,173273,2.52,2.52]]],
+      ["min",20,3,"forward",[[78397243,78768228,173273,2.06,1.69],[58183058,59964676,173273,1.69,1.69],[54957815,58618722,173273,1.69,1.69]]],
+      ["min",20,4,"forward",[[78095845,79542073,173273,1.92,1.92],[53419879,54651948,173273,1.92,1.92],[53164480,56077276,173273,1.92,1.92]]],
+      ["min",20,4,"previous",[[899549194,926832010,173273,2.66,2.66],[797068000,817562527,173273,2.66,2.66],[798839374,815406544,173273,2.66,2.18]]],
+      ["min",20,4,"native",[[20560812,33154474,106508,1.78,1.78],[19506102,22147377,106505,1.78,1.78],[20041526,22120364,106506,1.78,1.78]]],
+      ["max",1,1,"native",[[2220911,3232572,25382,1.54,1.54],[1890173,3212421,25382,1.54,1.54],[1819664,2998364,25382,1.54,1.54]]],
+      ["max",1,1,"previous",[[50138446,53030241,8722,1.26,1.26],[41797819,43145521,8722,1.26,1.26],[51020449,53977352,8722,1.26,1.26]]],
+      ["max",1,1,"forward",[[8833573,10907247,8722,1.26,1.75],[3913616,4995452,8722,1.75,1.75],[3596799,4700412,8722,1.75,1.75]]],
+      ["max",1,2,"forward",[[7922042,9874686,8722,1.9,1.9],[3407250,4378851,8722,1.9,1.9],[3303241,4225710,8722,1.9,1.9]]],
+      ["max",1,2,"previous",[[45416817,47867107,8722,1.55,1.55],[40098503,42178900,8722,1.55,1.55],[40144873,41199333,8722,1.55,1.55]]],
+      ["max",1,2,"native",[[2506668,3585393,25382,2.17,2.17],[2163022,3226231,25382,2.17,2.17],[2042942,2990851,25379,2.17,2.17]]],
+      ["max",1,3,"native",[[2107832,2934513,25382,2.47,2.47],[1783035,2441665,25382,2.47,2.47],[1759185,2617242,25382,2.47,2.47]]],
+      ["max",1,3,"previous",[[45062850,47699732,8722,2.47,2.47],[41037725,47702583,8722,2.47,2.47],[40459881,43745100,8722,2.47,2.47]]],
+      ["max",1,3,"forward",[[8551706,9855364,8722,2.02,2.02],[3353701,4378212,8722,2.02,2.02],[3283602,4348352,8722,2.02,2.02]]],
+      ["max",1,4,"forward",[[7935902,10065651,8722,1.81,1.81],[3436550,4315382,8722,1.81,1.81],[3512279,4262239,8722,1.81,1.81]]],
+      ["max",1,4,"previous",[[44510445,46936823,8722,2.21,2.21],[40510380,41421759,8722,2.21,2.21],[40102284,42415987,8722,2.21,2.21]]],
+      ["max",1,4,"native",[[2097122,3036782,25382,2.35,2.35],[1898424,2807870,25382,2.35,2.35],[1748035,2702033,25381,2.35,2.35]]],
+      ["max",20,1,"native",[[21892441,32973120,106503,1.75,1.75],[19601380,21787039,106505,1.75,1.75],[25072864,28281277,106506,1.75,1.44]]],
+      ["max",20,1,"previous",[[977988499,1005558229,173273,1.44,1.17],[816666332,839727712,173273,1.17,1.17],[821709359,843158027,173273,1.17,1.69]]],
+      ["max",20,1,"forward",[[96131940,98687656,173273,1.56,1.56],[56798699,58792775,173273,1.56,1.56],[56326594,58482182,173273,1.56,1.56]]],
+      ["max",20,2,"forward",[[94686792,96699386,173273,1.64,1.64],[61068463,62890563,173273,1.64,1.64],[57803111,61127923,173273,1.64,1.64]]],
+      ["max",20,2,"previous",[[946441411,982269581,173273,1.89,1.89],[815264935,838938579,173273,1.89,1.89],[809753902,831821395,173273,1.89,1.72]]],
+      ["max",20,2,"native",[[22742824,35326317,106504,2.32,2.32],[20174466,22155534,106507,2.32,2.32],[20517673,22655834,106505,2.32,2.32]]],
+      ["max",20,3,"native",[[22212098,32384071,106506,1.65,1.65],[19872848,22011054,106504,1.65,1.65],[19895558,23261421,106504,1.65,1.65]]],
+      ["max",20,3,"previous",[[929515606,963795752,173273,2.26,1.85],[806587879,831563760,173273,1.85,1.85],[816119185,837092361,173273,1.85,1.85]]],
+      ["max",20,3,"forward",[[77446350,78481084,173273,1.69,1.69],[54537348,57608398,173273,1.69,1.69],[54948275,57444472,173273,1.69,1.69]]],
+      ["max",20,4,"forward",[[74849433,75021419,173273,2.29,2.29],[54068093,57014433,173273,2.29,2.29],[54024453,57988741,173273,2.29,2.29]]],
+      ["max",20,4,"previous",[[903443170,930058144,173273,1.88,1.88],[877642414,896190966,173273,1.88,2.26],[805344829,823761922,173273,2.26,2.26]]],
+      ["max",20,4,"native",[[21802901,33679862,106507,2.21,2.21],[19108885,20713442,106504,2.21,2.21],[19362523,21923492,106505,2.21,2.21]]]
+    ],
+    "memory": [
+      ["min",1,1,"native",[[80371712,80515072,71984,0],[80515072,80515072,71984,0]]],
+      ["min",1,1,"previous",[[80203776,84537344,3272,0],[84537344,84537344,3272,0]]],
+      ["min",1,1,"forward",[[80973824,84492288,3272,0],[84492288,84492288,3272,0]]],
+      ["min",1,2,"forward",[[80183296,84176896,3272,0],[84176896,84176896,3272,0]]],
+      ["min",1,2,"previous",[[80158720,84467712,3272,0],[84467712,84467712,3272,0]]],
+      ["min",1,2,"native",[[80658432,80801792,71984,0],[80801792,80809984,71984,0]]],
+      ["min",1,3,"native",[[80355328,80560128,71984,0],[80560128,80560128,71984,0]]],
+      ["min",1,3,"previous",[[80257024,84254720,3272,0],[84254720,84303872,3272,0]]],
+      ["min",1,3,"forward",[[80338944,83812352,3272,0],[83812352,83812352,3272,0]]],
+      ["min",1,4,"forward",[[80961536,84684800,3272,0],[84684800,84684800,3272,0]]],
+      ["min",1,4,"previous",[[80609280,85348352,3272,0],[85348352,85348352,3272,0]]],
+      ["min",1,4,"native",[[80261120,80404480,71984,0],[80404480,80973824,71984,0]]],
+      ["min",20,1,"native",[[80318464,88633344,1282624,1495040],[88633344,88645632,1436408,0]]],
+      ["min",20,1,"previous",[[80068608,88719360,3272,1495040],[88719360,89997312,224360,0]]],
+      ["min",20,1,"forward",[[79593472,86183936,6544,1495040],[86183936,86183936,3272,0]]],
+      ["min",20,2,"forward",[[80912384,87556096,6544,1495040],[87556096,87556096,3272,0]]],
+      ["min",20,2,"previous",[[81002496,90755072,219848,1495040],[90755072,90763264,224360,0]]],
+      ["min",20,2,"native",[[79216640,88178688,1348064,1495040],[88178688,88309760,1439680,0]]],
+      ["min",20,3,"native",[[80117760,89186304,1429864,1495040],[89186304,89264128,1439680,0]]],
+      ["min",20,3,"previous",[[81100800,90316800,219848,1495040],[90316800,90411008,224360,0]]],
+      ["min",20,3,"forward",[[79654912,86601728,6544,1495040],[86601728,86609920,3272,0]]],
+      ["min",20,4,"forward",[[80064512,86728704,6544,1495040],[86728704,86728704,3272,0]]],
+      ["min",20,4,"previous",[[80388096,88965120,3272,1495040],[88965120,90460160,228872,0]]],
+      ["min",20,4,"native",[[80523264,88940544,1318616,1495040],[88940544,88961024,1429864,0]]],
+      ["max",1,1,"native",[[79978496,80121856,71984,0],[80121856,80121856,71984,0]]],
+      ["max",1,1,"previous",[[80146432,84418560,3272,0],[84418560,84418560,3272,0]]],
+      ["max",1,1,"forward",[[80764928,84373504,3272,0],[84373504,84373504,3272,0]]],
+      ["max",1,2,"forward",[[80453632,83861504,3272,0],[83861504,83861504,3272,0]]],
+      ["max",1,2,"previous",[[80457728,84832256,3272,0],[84832256,84832256,3272,0]]],
+      ["max",1,2,"native",[[81252352,81395712,71984,0],[81395712,81403904,71984,0]]],
+      ["max",1,3,"native",[[80179200,80318464,71984,0],[80318464,80318464,71984,0]]],
+      ["max",1,3,"previous",[[80269312,84578304,3272,0],[84578304,84578304,3272,0]]],
+      ["max",1,3,"forward",[[80039936,83800064,3272,0],[83800064,83800064,3272,0]]],
+      ["max",1,4,"forward",[[81162240,84738048,3272,0],[84738048,84738048,3272,0]]],
+      ["max",1,4,"previous",[[80093184,84942848,3272,0],[84942848,84942848,3272,0]]],
+      ["max",1,4,"native",[[80089088,80297984,71984,0],[80297984,80732160,71984,0]]],
+      ["max",20,1,"native",[[81256448,89280512,1282624,1495040],[89280512,89300992,1429864,0]]],
+      ["max",20,1,"previous",[[80871424,89862144,219848,1495040],[89862144,89862144,224360,0]]],
+      ["max",20,1,"forward",[[80846848,87515136,6544,1495040],[87515136,87515136,3272,0]]],
+      ["max",20,2,"forward",[[80236544,87789568,6544,1495040],[87789568,87789568,3272,0]]],
+      ["max",20,2,"previous",[[79642624,88514560,3272,1495040],[88514560,89911296,224360,0]]],
+      ["max",20,2,"native",[[79990784,89530368,1334976,1495040],[89530368,89546752,1436408,0]]],
+      ["max",20,3,"native",[[80896000,89014272,1390600,1495040],[89014272,89034752,1423320,0]]],
+      ["max",20,3,"previous",[[80285696,88637440,3272,1495040],[88637440,90206208,224360,0]]],
+      ["max",20,3,"forward",[[80338944,86728704,6544,1495040],[86728704,86728704,3272,0]]],
+      ["max",20,4,"forward",[[80039936,86704128,6544,1495040],[86704128,86704128,3272,0]]],
+      ["max",20,4,"previous",[[80547840,88948736,3272,1495040],[88948736,90374144,224360,0]]],
+      ["max",20,4,"native",[[81149952,87920640,1253176,1495040],[87920640,87941120,1361152,0]]]
+    ],
+    "work": [
+      ["min",1,1,"native",[[21600,null,null,null,null,null,null,null,null,null,null,null,null,null],[21600,null,null,null,null,null,null,null,null,null,null,null,null,null]]],
+      ["min",1,1,"previous",[[410896,21600,2,762,720,367568,0,0,0,179167,298994,474889,0,0],[410896,21600,2,762,720,367568,0,0,0,83687,3272,86959,0,0]]],
+      ["min",1,1,"forward",[[21600,21600,2,22,1,807,0,21600,1,175295,298994,471017,0,0],[21600,21600,2,22,1,807,0,21600,1,79487,3272,82759,0,0]]],
+      ["min",1,2,"forward",[[21600,21600,2,22,1,807,0,21600,1,175199,298994,470921,0,0],[21600,21600,2,22,1,807,0,21600,1,79487,3272,82759,0,0]]],
+      ["min",1,2,"previous",[[410896,21600,2,762,720,367568,0,0,0,179167,298994,474889,0,0],[410896,21600,2,762,720,367568,0,0,0,83687,3272,86959,0,0]]],
+      ["min",1,2,"native",[[21600,null,null,null,null,null,null,null,null,null,null,null,null,null],[21600,null,null,null,null,null,null,null,null,null,null,null,null,null]]],
+      ["min",20,1,"native",[[432000,null,null,null,null,null,null,null,null,null,null,null,null,null],[432000,null,null,null,null,null,null,null,null,null,null,null,null,null]]],
+      ["min",20,1,"previous",[[8140374,432000,21,15240,14400,7383578,0,0,0,797515,299335,797515,0,0],[8140374,432000,21,15240,14400,7383578,0,0,0,209233,3272,212505,0,0]]],
+      ["min",20,1,"forward",[[432000,432000,21,440,20,9201,0,432000,1,787171,302607,787171,0,0],[432000,432000,21,440,20,9201,0,432000,1,191910,3272,195182,0,0]]],
+      ["min",20,2,"forward",[[432000,432000,21,440,20,9201,0,432000,1,787171,302607,787171,0,0],[432000,432000,21,440,20,9201,0,432000,1,191910,3272,195182,0,0]]],
+      ["min",20,2,"previous",[[8140374,432000,21,15240,14400,7383578,0,0,0,797515,299335,797515,0,0],[8140374,432000,21,15240,14400,7383578,0,0,0,209233,3272,212505,0,0]]],
+      ["min",20,2,"native",[[432000,null,null,null,null,null,null,null,null,null,null,null,null,null],[432000,null,null,null,null,null,null,null,null,null,null,null,null,null]]],
+      ["max",1,1,"native",[[21600,null,null,null,null,null,null,null,null,null,null,null,null,null],[21600,null,null,null,null,null,null,null,null,null,null,null,null,null]]],
+      ["max",1,1,"previous",[[410896,21600,2,762,720,367568,0,0,0,179167,298994,474889,0,0],[410896,21600,2,762,720,367568,0,0,0,83687,3272,86959,0,0]]],
+      ["max",1,1,"forward",[[21600,21600,2,22,1,807,0,21600,1,175199,298994,470921,0,0],[21600,21600,2,22,1,807,0,21600,1,79487,3272,82759,0,0]]],
+      ["max",1,2,"forward",[[21600,21600,2,22,1,807,0,21600,1,175295,298994,471017,0,0],[21600,21600,2,22,1,807,0,21600,1,79487,3272,82759,0,0]]],
+      ["max",1,2,"previous",[[410896,21600,2,762,720,367568,0,0,0,179167,298994,474889,0,0],[410896,21600,2,762,720,367568,0,0,0,83687,3272,86959,0,0]]],
+      ["max",1,2,"native",[[21600,null,null,null,null,null,null,null,null,null,null,null,null,null],[21600,null,null,null,null,null,null,null,null,null,null,null,null,null]]],
+      ["max",20,1,"native",[[432000,null,null,null,null,null,null,null,null,null,null,null,null,null],[432000,null,null,null,null,null,null,null,null,null,null,null,null,null]]],
+      ["max",20,1,"previous",[[8140374,432000,21,15240,14400,7383578,0,0,0,797515,299335,797515,0,0],[8140374,432000,21,15240,14400,7383578,0,0,0,209233,3272,212505,0,0]]],
+      ["max",20,1,"forward",[[432000,432000,21,440,20,9201,0,432000,1,787171,302607,787171,0,0],[432000,432000,21,440,20,9201,0,432000,1,191910,3272,195182,0,0]]],
+      ["max",20,2,"forward",[[432000,432000,21,440,20,9201,0,432000,1,787171,302607,787171,0,0],[432000,432000,21,440,20,9201,0,432000,1,191910,3272,195182,0,0]]],
+      ["max",20,2,"previous",[[8140374,432000,21,15240,14400,7383578,0,0,0,797515,299335,797515,0,0],[8140374,432000,21,15240,14400,7383578,0,0,0,209233,3272,212505,0,0]]],
+      ["max",20,2,"native",[[432000,null,null,null,null,null,null,null,null,null,null,null,null,null],[432000,null,null,null,null,null,null,null,null,null,null,null,null,null]]]
+    ]
+  }
+}

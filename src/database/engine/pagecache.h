@@ -28,12 +28,20 @@ struct page_descr_with_data {
     uint32_t page_length;
     uint32_t slots;             // stored slots of the page, set when its extent is written
     struct pgd *pgd;
+    RRDENG_PAGE_PROVENANCE *provenance;
 
     struct {
         struct page_descr_with_data *prev;
         struct page_descr_with_data *next;
     } link;
 };
+
+// The page owns one reference. A suspended reader may own another without pinning its backing.
+RRDENG_PAGE_TICKET *rrdeng_page_ticket_acquire(RRDENG_PAGE_PROVENANCE *provenance);
+size_t rrdeng_page_ticket_bytes(void);
+void rrdeng_page_ticket_release(RRDENG_PAGE_TICKET *ticket);
+RRDENG_PAGE_LOCATION rrdeng_page_ticket_location(RRDENG_PAGE_TICKET *ticket);
+void rrdeng_page_publish_location(RRDENG_PAGE_PROVENANCE *provenance, RRDENG_PAGE_LOCATION location);
 
 struct pg_alignment {
     uint32_t refcount;

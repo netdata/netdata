@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "rrdengine.h"
+#include "demand.h"
 
 // the default value is set in ND_PROFILE, not here
 time_t dbengine_journal_v2_unmount_time = 120;
@@ -120,7 +121,26 @@ restart:
 
         datafile = *PValue;
 
+        if(s->checked && datafile && datafile->journalfile) {
+            struct rrdengine_journalfile *journal = datafile->journalfile;
+            spinlock_tracked_lock(&journal->data_spinlock);
+            TIME_RANGE_COMPARE range = is_page_in_time_range(journal->v2.first_time_s, journal->v2.last_time_s,
+                                                            s->wanted_start_time_s, s->wanted_end_time_s);
+            spinlock_tracked_unlock(&journal->data_spinlock);
+            if(range != PAGE_IS_IN_RANGE) {
+                datafile = NULL;
+                PValue = NULL;
+                continue;
+            }
+        }
+
         if (!datafile || !datafile_acquire(datafile, DATAFILE_ACQUIRE_PAGE_DETAILS)) {
+            if(s->checked) {
+                s->failed = true;
+                s->error = (RRDENG_READ_ERROR){ .code = RRDENG_READ_EXPIRED };
+                datafile = NULL;
+                break;
+            }
             datafile = NULL;
             PValue = NULL;
             continue;
@@ -150,6 +170,15 @@ restart:
                 break;
             }
 
+            if(s->checked) {
+                s->failed = true;
+                s->error = (RRDENG_READ_ERROR){ .code = RRDENG_READ_IO, .system_errno = errno,
+                                               .file = datafile->fileno };
+                datafile_release(datafile, DATAFILE_ACQUIRE_PAGE_DETAILS);
+                datafile = NULL;
+                break;
+            }
+
             if(journalfile_v2_data_needs_permanent_unmap(journalfile)) {
                 cleanup_datafile = datafile;
                 datafile = NULL;
@@ -161,19 +190,12 @@ restart:
             PValue = NULL;
             continue;
         }
-        else if(rc == PAGE_IS_IN_THE_PAST) {
-            // continue to get the next
+        else {
+            // The index orders end times; a later journal can start earlier and still overlap.
             datafile_release(datafile, DATAFILE_ACQUIRE_PAGE_DETAILS);
             datafile = NULL;
             PValue = NULL;
             continue;
-        }
-        else /* PAGE_IS_IN_THE_FUTURE */ {
-            // we finished - no more datafiles
-            datafile_release(datafile, DATAFILE_ACQUIRE_PAGE_DETAILS);
-            datafile = NULL;
-            PValue = NULL;
-            break;
         }
     }
 
@@ -233,6 +255,7 @@ static bool njfv2idx_remove_if_indexed(struct rrdengine_datafile *datafile) {
     struct rrdengine_instance *ctx = datafile_ctx(datafile);
     rw_spinlock_write_lock(&ctx->njfv2idx.spinlock);
 
+    rrdeng_read_expire_file(datafile);
     if(!datafile->journalfile->njfv2idx.indexed_as) {
         rw_spinlock_write_unlock(&ctx->njfv2idx.spinlock);
         return false;
@@ -261,7 +284,16 @@ static struct journal_v2_header *journalfile_v2_mounted_data_get(struct rrdengin
     if(!journalfile->mmap.data && journalfile->mmap.fd != -1) {
         journalfile->mmap.data = nd_mmap(NULL, journalfile->mmap.size, PROT_READ, MAP_SHARED, journalfile->mmap.fd, 0);
         if (journalfile->mmap.data == MAP_FAILED) {
-            internal_fatal(true, "DBENGINE: failed to re-mmap() journal file v2");
+            int read_errno = errno;
+            if(!journalfile->read_failure.code)
+                journalfile->read_failure = (RRDENG_READ_ERROR){
+                    .code = RRDENG_READ_IO, .system_errno = read_errno, .file = journalfile->datafile->fileno,
+                };
+            if(journalfile->v2.first_time_s > 0 && journalfile->v2.last_time_s >= journalfile->v2.first_time_s) {
+                if(!journalfile->failed_first || journalfile->v2.first_time_s < journalfile->failed_first)
+                    journalfile->failed_first = journalfile->v2.first_time_s;
+                journalfile->failed_last = MAX(journalfile->failed_last, journalfile->v2.last_time_s);
+            }
             mapping_failed = true;
 
             // unusable for the rest of the run, but still on disk and charged
@@ -485,6 +517,10 @@ static ALWAYS_INLINE struct journal_v2_header *journalfile_v2_data_acquire_inter
     return NULL;
 }
 
+struct journal_v2_header *journalfile_v2_data_acquire_checked(struct rrdengine_journalfile *journalfile) {
+    return journalfile_v2_data_acquire_internal(journalfile, NULL, 0, 0, JOURNALFILE_V2_ACCESS_RANDOM, false);
+}
+
 ALWAYS_INLINE struct journal_v2_header *journalfile_v2_data_acquire_with_hint(struct rrdengine_journalfile *journalfile,
     size_t *data_size, time_t wanted_first_time_s, time_t wanted_last_time_s, JOURNALFILE_V2_ACCESS_HINT hint)
 {
@@ -550,6 +586,7 @@ void journalfile_v2_data_set(struct rrdengine_journalfile *journalfile, int fd, 
     internal_fatal(journalfile->v2.refcount, "DBENGINE JOURNALFILE: trying to re-set journal_data of referenced journalfile");
 
     journalfile->mmap.fd = fd;
+    journalfile->read_directory_verified = false;
     journalfile->mmap.data = journal_data;
     journalfile->mmap.size = journal_data_size;
     journalfile->v2.not_needed_since_s = now_monotonic_sec();
@@ -584,10 +621,12 @@ static void journalfile_v2_data_clear_unmapped_state(struct rrdengine_journalfil
                 close(journalfile->mmap.fd);
 
             journalfile->mmap.fd = -1;
+            journalfile->read_directory_verified = false;
             journalfile->mmap.data = NULL;
             journalfile->mmap.size = 0;
             journalfile->v2.first_time_s = 0;
             journalfile->v2.last_time_s = 0;
+            journalfile->read_directory_verified = false;
             journalfile->v2.flags = 0;
             has_references = false;
         }

@@ -39,25 +39,23 @@ RRDINSTANCE_LABELS_REF rrdinstance_acquired_labels_acquire(RRDINSTANCE_ACQUIRED 
     RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
     RRDINSTANCE_LABELS_REF ref = { .rsa = NULL, .labels = NULL };
 
-    ref.rsa = rrdinstance_rrdset_acquire(ria);
-    if(ref.rsa) {
-        ref.labels = rrdset_acquired_to_rrdset(ref.rsa)->rrdlabels;
-        return ref;
+    for(;;) {
+        ref.rsa = rrdinstance_rrdset_acquire(ria);
+        if(ref.rsa) {
+            ref.labels = rrdset_acquired_to_rrdset(ref.rsa)->rrdlabels;
+            return ref;
+        }
+
+        // A retiring chart still owns its labels until teardown copies them.
+        if(rrdinstance_rrdset_atomic_load(ri) || !load_instance_labels_on_demand(ri, NULL, NULL))
+            return ref;
+
+        // A live chart may have reclaimed the instance during the SQLite read.
+        if(!rrdinstance_rrdset_atomic_load(ri)) {
+            ref.labels = ri->rrdlabels;
+            return ref;
+        }
     }
-
-    // still linked, but the chart is going away right now: the instance's own set has not been
-    // refilled from it yet, so there are no labels to give
-    if(rrdinstance_rrdset_atomic_load(ri))
-        return ref;
-
-    if (rrd_flag_check_all(ri, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS)) {
-        rrd_flag_clear(ri, RRD_FLAG_DEMAND_LABELS);
-        load_instance_labels_on_demand(uuidmap_uuid_ptr(ri->uuid), ri);
-        rrdinstance_trigger_updates(ri);
-    }
-
-    ref.labels = ri->rrdlabels;
-    return ref;
 }
 
 void rrdinstance_labels_release(RRDINSTANCE_LABELS_REF *ref) {
@@ -195,6 +193,9 @@ static void rrdinstance_delete_callback(const DICTIONARY_ITEM *item __maybe_unus
     __atomic_sub_fetch(&ri->rc->rrdhost->rrdctx.instances_count, 1, __ATOMIC_RELAXED);
 
     rrdinstance_free(ri);
+#ifdef SPINLOCK_IMPL_WITH_MUTEX
+    netdata_mutex_destroy(&ri->spinlock.inner);
+#endif
 }
 
 static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_unused, void *old_value, void *new_value, void *rrdcontext __maybe_unused) {
@@ -205,23 +206,25 @@ static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_un
                    "RRDINSTANCE: '%s' cannot change id to '%s'",
                    string2str(ri->id), string2str(ri_new->id));
 
+    spinlock_lock(&ri->spinlock);
     if(ri->uuid != ri_new->uuid) {
 #ifdef NETDATA_INTERNAL_CHECKS
         char uuid1[UUID_STR_LEN], uuid2[UUID_STR_LEN];
         uuid_unparse(*uuidmap_uuid_ptr(ri->uuid), uuid1);
         uuid_unparse(*uuidmap_uuid_ptr(ri_new->uuid), uuid2);
         internal_error(true, "RRDINSTANCE: '%s' of host '%s' changed UUID from '%s' to '%s'",
-                       string2str(ri->id), rrdhost_hostname(ri->rc->rrdhost), uuid1, uuid2);
+                       string2str(ri->id), ri->rc->rrdhost->machine_guid, uuid1, uuid2);
 #endif
 
         SWAP(ri->uuid, ri_new->uuid);
+        if(!rrdinstance_rrdset_atomic_load(ri))
+            rrd_flag_set(ri, RRD_FLAG_DEMAND_LABELS);
         rrd_flag_set_updated(ri, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
 
     // the metadata strings are swapped under the instance spinlock: their readers take their references
     // under the same lock (rrdinstance_acquired_*_dup(), rrdcontext_update_from_collected_rrdinstance()),
     // before rrdinstance_free(ri_new) below releases the old strings
-    spinlock_lock(&ri->spinlock);
 
     if(ri->name != ri_new->name) {
         SWAP(ri->name, ri_new->name);
@@ -278,6 +281,7 @@ static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_un
             rrd_flag_clear(ri, RRD_FLAG_HIDDEN);
     }
 
+    rrdinstance_metadata_changed(ri);
     spinlock_unlock(&ri->spinlock);
 
     rrd_flag_set(ri, ri_new->flags & RRD_FLAGS_ALLOWED_EXTERNALLY_ON_NEW_OBJECTS); // no need for atomics on ri_new
@@ -333,6 +337,7 @@ void rrdinstance_trigger_updates(RRDINSTANCE *ri) {
         }
         if(unlikely(st->update_every != ri->update_every_s)) {
             ri->update_every_s = st->update_every;
+            rrdinstance_metadata_changed(ri);
             rrd_flag_set_updated(ri, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
         }
     }
@@ -441,6 +446,7 @@ inline void rrdinstance_from_rrdset(RRDSET *st) {
                     if(rrdmetric_rrddim_atomic_load(rm_old) == rd) {
                         rrdmetric_set_deleted_overwrite(rm_old, RRD_FLAG_UPDATED|RRD_FLAG_LIVE_RETENTION|RRD_FLAG_UPDATE_REASON_UNUSED|RRD_FLAG_UPDATE_REASON_ZERO_RETENTION);
                         rrdmetric_rrddim_atomic_store(rm_old, NULL);
+                        rrdinstance_metadata_changed(ri_old);
                         rm_old->first_time_s = 0;
                         rm_old->last_time_s = 0;
                     }
@@ -464,6 +470,7 @@ inline void rrdinstance_from_rrdset(RRDSET *st) {
 
             rrdinstance_set_deleted_overwrite(ri_old, RRD_FLAG_UPDATED|RRD_FLAG_OWN_LABELS|RRD_FLAG_LIVE_RETENTION|RRD_FLAG_UPDATE_REASON_UNUSED|RRD_FLAG_UPDATE_REASON_ZERO_RETENTION);
             rrdinstance_rrdset_atomic_store(ri_old, NULL);
+            rrdinstance_metadata_changed(ri_old);
             ri_old->first_time_s = 0;
             ri_old->last_time_s = 0;
         }
@@ -536,8 +543,10 @@ inline void rrdinstance_rrdset_is_freed(RRDSET *st) {
         // copy, never swap: the instance's set must outlive this chart, readers of the instance may hold it
         rrdlabels_migrate_to_these(ri->rrdlabels, st->rrdlabels);
         rrd_flag_set(ri, RRD_FLAG_OWN_LABELS);
+        rrd_flag_clear(ri, RRD_FLAG_DEMAND_LABELS);
 
         rrdinstance_rrdset_atomic_store(ri, NULL);
+        rrdinstance_metadata_changed(ri);
     }
     spinlock_unlock(&ri->spinlock);
 
@@ -576,6 +585,7 @@ inline void rrdinstance_updated_rrdset_name(RRDSET *st) {
     if(st->name != ri->name) {
         old = ri->name;
         ri->name = string_dup(st->name);
+        rrdinstance_metadata_changed(ri);
         rrd_flag_set_updated(ri, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
     spinlock_unlock(&ri->spinlock);

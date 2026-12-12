@@ -122,31 +122,23 @@ static bool rrdmetric_conflict_callback(const DICTIONARY_ITEM *item __maybe_unus
                    "RRDMETRIC: '%s' cannot change id to '%s'",
                    string2str(rm->id), string2str(rm_new->id));
 
+    spinlock_lock(&rm->ri->spinlock);
     if(rm->uuid != rm_new->uuid) {
 #ifdef NETDATA_INTERNAL_CHECKS
         char uuid1[UUID_STR_LEN], uuid2[UUID_STR_LEN];
         uuid_unparse(*uuidmap_uuid_ptr(rm->uuid), uuid1);
         uuid_unparse(*uuidmap_uuid_ptr(rm_new->uuid), uuid2);
 
-        time_t old_first_time_s = 0;
-        time_t old_last_time_s = 0;
-        if(rrdmetric_update_retention(rm)) {
-            old_first_time_s = rm->first_time_s;
-            old_last_time_s = rm->last_time_s;
-        }
-
-        time_t new_first_time_s = 0;
-        time_t new_last_time_s = 0;
-        if(rrdmetric_update_retention(rm_new)) {
-            new_first_time_s = rm_new->first_time_s;
-            new_last_time_s = rm_new->last_time_s;
-        }
+        time_t old_first_time_s = rm->first_time_s;
+        time_t old_last_time_s = rm->last_time_s;
+        time_t new_first_time_s = rm_new->first_time_s;
+        time_t new_last_time_s = rm_new->last_time_s;
 
         internal_error(true,
                        "RRDMETRIC: '%s' of instance '%s' of host '%s' changed UUID from '%s' (retention %" PRId64 " to %" PRId64 ", %" PRId64 " secs) to '%s' (retention %" PRId64 " to %" PRId64 ", %" PRId64 " secs)"
                        , string2str(rm->id)
                        , string2str(rm->ri->id)
-                       , rrdhost_hostname(rm->ri->rc->rrdhost)
+                       , rm->ri->rc->rrdhost->machine_guid
                        , uuid1, (int64_t)old_first_time_s, (int64_t)old_last_time_s, (int64_t)(old_last_time_s - old_first_time_s)
                        , uuid2, (int64_t)new_first_time_s, (int64_t)new_last_time_s, (int64_t)(new_last_time_s - new_first_time_s)
                        );
@@ -159,7 +151,7 @@ static bool rrdmetric_conflict_callback(const DICTIONARY_ITEM *item __maybe_unus
 
     // a dimension re-created with the same id takes the metric over, even while the old dimension still
     // exists: the old dimension's teardown (rrdmetric_rrddim_is_freed()) then finds it is no longer the owner
-    spinlock_lock(&rm->ri->spinlock);
+
 
     RRDDIM *rd = rrdmetric_rrddim_atomic_load(rm);
     RRDDIM *rd_new = rrdmetric_rrddim_atomic_load(rm_new);
@@ -178,12 +170,13 @@ static bool rrdmetric_conflict_callback(const DICTIONARY_ITEM *item __maybe_unus
         rrd_flag_set_updated(rm, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
 
-    spinlock_unlock(&rm->ri->spinlock);
-
     if(rrdmetric_algorithm_atomic_load(rm) != rm_new->algorithm) {
         rrdmetric_algorithm_atomic_store(rm, rm_new->algorithm);
         rrd_flag_set_updated(rm, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
+
+    rrdinstance_metadata_changed(rm->ri);
+    spinlock_unlock(&rm->ri->spinlock);
 
     if(!rm->first_time_s || (rm_new->first_time_s && rm_new->first_time_s < rm->first_time_s)) {
         rm->first_time_s = rm_new->first_time_s;
@@ -416,6 +409,7 @@ inline void rrdmetric_rrddim_is_freed(RRDDIM *rd) {
             rrdmetric_set_archived(rm);
 
         rrdmetric_rrddim_atomic_store(rm, NULL);
+        rrdinstance_metadata_changed(rm->ri);
     }
     spinlock_unlock(&rm->ri->spinlock);
 
@@ -446,11 +440,14 @@ inline void rrdmetric_updated_rrddim_algorithm(RRDDIM *rd) {
     RRDMETRIC *rm = rrddim_get_rrdmetric(rd);
     if(unlikely(!rm)) return;
 
-    if(rrdmetric_algorithm_atomic_load(rm) != rd->algorithm) {
+    rrdinstance_metadata_lock(rm->ri);
+    if(rrdmetric_rrddim_atomic_load(rm) == rd && rrdmetric_algorithm_atomic_load(rm) != rd->algorithm) {
         rrdmetric_algorithm_atomic_store(rm, rd->algorithm);
+        rrdinstance_metadata_changed(rm->ri);
         rrd_flag_set_updated(rm, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
 
+    rrdinstance_metadata_unlock(rm->ri);
     rrdmetric_trigger_updates(rm);
 }
 

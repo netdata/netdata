@@ -1572,6 +1572,7 @@ jobs:
           file: .github/dockerfiles/Dockerfile.build_test
           build-args: |
             BASE=${{ matrix.distro }}
+            RUST_VARIANT=${{ startsWith(matrix.distro, 'alpine:') && 'alpine' || 'slim-bookworm' }}
             PRE=${{ matrix.env_prep }}
             RMJSONC=${{ matrix.jsonc_removal }}
           tags: test:${{ matrix.artifact_key }}

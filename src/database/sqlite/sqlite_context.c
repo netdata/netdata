@@ -215,29 +215,50 @@ done:
 // LABEL LIST
 #define CTX_GET_LABEL_LIST  "SELECT l.label_key, l.label_value, l.source_type FROM meta.chart_label l WHERE l.chart_id = @id"
 
-void ctx_get_label_list(nd_uuid_t *chart_uuid, void (*dict_cb)(SQL_CLABEL_DATA *, void *), void *data)
+bool ctx_get_label_list_checked(nd_uuid_t *chart_uuid, bool (*row_cb)(SQL_CLABEL_DATA *, void *), void *data)
 {
     sqlite3_stmt *res = NULL;
+    bool complete = false;
 
     if (!PREPARE_STATEMENT(db_context_meta, CTX_GET_LABEL_LIST, &res))
-        return;
+        return false;
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, chart_uuid, sizeof(*chart_uuid), SQLITE_STATIC));
 
     param = 0;
     SQL_CLABEL_DATA label_data;
+    int step;
 
-    while (sqlite3_step_monitored(res) == SQLITE_ROW) {
+    while ((step = sqlite3_step_monitored(res)) == SQLITE_ROW) {
         label_data.label_key = (char *) sqlite3_column_text(res, 0);
         label_data.label_value = (char *) sqlite3_column_text(res, 1);
         label_data.label_source = sqlite3_column_int(res, 2);
-        dict_cb(&label_data, data);
+        if(!row_cb(&label_data, data))
+            goto done;
     }
+    complete = step == SQLITE_DONE;
 
 done:
     REPORT_BIND_FAIL(res, param);
     SQLITE_FINALIZE(res);
+    return complete;
+}
+
+typedef struct {
+    void (*callback)(SQL_CLABEL_DATA *, void *);
+    void *data;
+} LABEL_LIST_CALLBACK;
+
+static bool ctx_label_list_row(SQL_CLABEL_DATA *row, void *context) {
+    LABEL_LIST_CALLBACK *callback = context;
+    callback->callback(row, callback->data);
+    return true;
+}
+
+bool ctx_get_label_list(nd_uuid_t *chart_uuid, void (*dict_cb)(SQL_CLABEL_DATA *, void *), void *data) {
+    LABEL_LIST_CALLBACK callback = { .callback = dict_cb, .data = data };
+    return ctx_get_label_list_checked(chart_uuid, ctx_label_list_row, &callback);
 }
 
 // CONTEXT LIST

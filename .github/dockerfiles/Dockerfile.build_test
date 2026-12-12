@@ -2,6 +2,9 @@
 # CI checks that require a non-empty or valid base image name. See more details here:
 # https://docs.docker.com/go/dockerfile/rule/invalid-default-arg-in-from/
 ARG BASE="netdata"
+ARG RUST_VARIANT="slim-bookworm"
+
+FROM rust:1.91.1-${RUST_VARIANT} AS rust
 
 FROM ${BASE}
 
@@ -16,6 +19,9 @@ RUN echo "${PRE}" > /prep-cmd.sh && \
     echo "${RMJSONC}" > /rmjsonc.sh && chmod +x /rmjsonc.sh && \
     /bin/sh /prep-cmd.sh
 
+# Keep the compiler and sysroot together without overwriting Arch's share/man path.
+COPY --from=rust /usr/local/rustup/toolchains/*/bin/ /usr/local/bin/
+COPY --from=rust /usr/local/rustup/toolchains/*/lib/ /usr/local/lib/
 COPY . /netdata
 
 RUN /netdata/packaging/installer/install-required-packages.sh --dont-wait --non-interactive netdata

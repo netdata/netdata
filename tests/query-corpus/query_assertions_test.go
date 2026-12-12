@@ -725,7 +725,7 @@ func assertEventColumnContract(
 	return ok
 }
 
-func strictTierPoints(t *testing.T, doc map[string]any) (map[int]int64, bool) {
+func strictTierPoints(t testing.TB, doc map[string]any) (map[int]int64, bool) {
 	t.Helper()
 
 	db, ok := doc["db"].(map[string]any)
@@ -795,7 +795,7 @@ func assertTierPresence(t *testing.T, doc map[string]any, want []bool) bool {
 // assertSelectedTier proves that a forced-tier query was actually served by
 // that tier. The selected tier must read points and every other tier must read
 // none; malformed, missing, or duplicate per_tier entries fail.
-func assertSelectedTier(t *testing.T, doc map[string]any, selected int) bool {
+func assertSelectedTier(t testing.TB, doc map[string]any, selected int) bool {
 	t.Helper()
 
 	points, valid := strictTierPoints(t, doc)

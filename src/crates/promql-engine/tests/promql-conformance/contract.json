@@ -1,0 +1,338 @@
+{
+  "schema_version": 1,
+  "status": "qualified_standalone_expression_core",
+  "reference": {
+    "release": "Prometheus v3.15.0",
+    "module": "github.com/prometheus/prometheus@v0.315.0",
+    "commit": "5241a27fe3c6983549fccc32f6e65917408c63cd",
+    "source_manifest": "upstream-sources.json",
+    "language_catalog": "language-catalog.json"
+  },
+  "language_target": {
+    "server-default": "Complete stable grammar, types, functions, aggregations, matching and time semantics; duration expressions enabled as in the server.",
+    "upstream-tests": "Separate upstream builtin-test profile, including its explicit experimental parser and engine options.",
+    "qualification": "Required features and expressions cannot be skipped or counted as passes when unsupported. A finite corpus is evidence, not proof for all possible inputs."
+  },
+  "numerical_contract": {
+    "algorithms": "Use upstream algorithms and operation order.",
+    "structure": "Exact value kind, byte labels and strings, timestamps, sample types, series membership, error attribution and warning/info sets.",
+    "ordering": "Preserve source-specified traversal and order-sensitive outcomes. At source-unspecified intermediate map assembly boundaries, use first-insertion order (DESIGN section 9, small-map rotation offset zero). Preserve raw oracle disagreements and separately qualify policy-dependent outcomes.",
+    "numeric_fields": "Pinned util/almost.Equal with epsilon 1e-6, including its near-zero and NaN rules. Histogram bucket boundaries are exact; equivalent zero-bucket packing follows Compact(0).",
+    "discrete_results": "Case authors must set exact_numeric for boolean or other discrete output checks. Test complete threshold, matching and ranking expressions.",
+    "raw_bits": "Report every paired binary64 difference even when accepted numerically; strict-bits is a separate diagnostic gate.",
+    "stale_marker": "7ff0000000000002, distinct from ordinary NaN.",
+    "architecture": "Retained pinned Go 1.27.1 AMD64 FMA-on numerical route on every target, including signed 64-bit Go int semantics and observable NaN operand destinations (approved 13.A/19.A)."
+  },
+  "fixtures": {
+    "times": "Signed int64 milliseconds for retained requests and samples. Additive precise requests carry normalized signed seconds/unsigned nanoseconds and raw signed nanosecond step/lookback; preprocessing and evaluator clock projections remain source-defined.",
+    "bytes": "Base64 JSON fields for label names/values, string values, query_bytes and diagnostic messages.",
+    "numbers": "Sixteen hexadecimal digits encode binary64 bits; no JSON-number conversion.",
+    "inputs": "Ordered series and strictly increasing mixed float/integer-histogram/float-histogram sample timelines, with optional start timestamps.",
+    "outputs": "Scalar, string, vector, matrix or error; complete float histograms, rows and diagnostics captured before query Close.",
+    "boundary": "Internal test interchange only. Production ABI, API and Cloud transport are separate contracts."
+  },
+  "mandatory_corpora": {
+    "upstream_evaluation": {
+      "files": 21,
+      "eval_commands": 2243,
+      "profile": "upstream-tests",
+      "current_status": "All 2243 source DSL commands captured with original assertions. Fresh native candidate replay passes all 21442 generated requests in both builds at pages 1/17/1024 with no unsupported outcome, mismatch or paired bit difference in that panel. Compiled foreign expression panels and the final control/accounting follow-up are separately source-bound in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json; finite evidence is not arbitrary-input proof.",
+      "evaluation_variants": 21442,
+      "datasets": 296,
+      "capture_tool": "capture.py",
+      "ordinary_eval_commands": 2240,
+      "negative_eval_commands": 3
+    },
+    "upstream_parser": {
+      "sources": [
+        "promql/parser/parse_test.go",
+        "promql/parser/lex_test.go"
+      ],
+      "current_status": "Complete unchanged lexer/string, literal, parser/profile and regex panels pass on compiled AMD64/ARM64/ARM32 in release/release-min: 135936 records. Their actual source checkpoint and the independently assessed final control/accounting follow-up are recorded separately in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json; finite evidence is not arbitrary-input proof.",
+      "lexer_cases": 157,
+      "expression_cases": 356,
+      "lexer_declared_failures": 52,
+      "expression_failures": 148,
+      "series_description_lexer_cases": 9,
+      "capture_tool": "capture.py"
+    },
+    "sre": {
+      "source_slots": 790,
+      "rendered_requests": 1110,
+      "hcl_expansions": {
+        "production": 147,
+        "staging": 140,
+        "testing": 140
+      },
+      "slo_recordings": 608,
+      "slo_alerts": 72,
+      "current_status": "Fresh native replay passes all 1110 controlled source expressions across 231540 evaluations, both builds and pages 1/17/1024. Recording chains consume candidate-owned parent results; no Go parent payloads are consumed. Expression evidence includes issue 6028 scenarios. Netdata's live retained-data integration is qualified separately; rule scheduling remains a later stage."
+    }
+  },
+  "approved_core_runtime": {
+    "storage": "Typed C cursors; one raw page per active cursor, chronological operator state and exact replay; common single-selector schedules reuse the held page. Temporary sort backing and DBengine cache reuse belong to the separately qualified Netdata provider.",
+    "output": "Synchronous incremental borrowed chunks, provisional until final success; independently owned convenience collector.",
+    "accounting": "Current/peak resources, cumulative samples/work, active/peak executions and per-query elapsed time; charges survive until resource release.",
+    "regex_accounting": "Approved option 8.C: retain the qualified matcher. Explicitly estimate opaque backend/selector-table memory; precisely account observable engine-owned buffers and borrowed pages. Disclose hidden regex temporary peaks; totals including estimates are not exact requested bytes or guaranteed bounds.",
+    "enforcement": "All engine resource caps disabled for now. Caller cancellation/deadlines remain explicit.",
+    "future_policy": "Device-adaptive enforcement remains a later runtime/integration design; no fixed profile or adaptive formula selected.",
+    "status": "Implemented independent Rust/C ABI4 expression runtime; finite native/foreign, ownership and C caller cohorts retain their actual source and interface versions in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json. Netdata contexts/DBengine and live API integration is implemented and qualified separately in the containing repository's tests/promql-integration/.",
+    "cooperative_control": {
+      "query_walks": "Labels, validation, diagnostic formatting/merging, metadata rosters/filters, task scheduling and parenthesis projection poll existing cancellation/deadline control and record work. Compilation checks each variadic argument before enqueue.",
+      "provider_failure_precedence": "An already returned provider failure keeps precedence while transporting its diagnostics; success/END callbacks poll before diagnostic conversion. Query-prefix work remains accounted while later cancellation is suppressed.",
+      "diagnostic_publication": "Formatting uses accounted candidate storage before publishing the complete message.",
+      "blocking_callbacks": "No preemption of a blocking foreign callback is promised.",
+      "enforcement": "Accounting and explicit caller controls only; resource limits and implicit query timeouts remain disabled."
+    },
+    "protocol_primitives": {
+      "requests": "Additive precise instant/range requests preserve the existing millisecond API and converge into the same checked execution ownership.",
+      "parsing": "Pinned time/duration parsing and owned metric-selector parsing, matcher order, errors, spans, nonempty guard and conjunctions are exposed through Rust and ABI4.",
+      "formatting": "Pinned sample/scalar float and timestamp text are returned as length-delimited ASCII. The caller owns quoting, envelope JSON and HTTP parameter validation.",
+      "qualification": "New source-bound protocol and precision cohorts supplement historical complete expression cohorts. The primitives do not qualify an HTTP router, live dbengine provider or response transport."
+    },
+    "basic_statistics": {
+      "timings": "Six pinned fields observe actual Rust phases and are finalized before commit; evaluation encloses preparation/inner evaluation, execution encloses evaluation/ordering, queue time is zero.",
+      "samples": "Primary logical source/window participation, useful nonstale consumer source reads and actual owning float-equivalent sample peaks are distinct from fetched entries, work and memory bytes. Native histogram units follow the pinned Go AMD64 Size() contract.",
+      "failed_queries": "Reached primary participation survives errors and cancellation. Completed parents replace their child contributions; private subquery and invariant inner scopes publish only their completed merge or reached outer copies. No raw history is retained for statistics.",
+      "ownership": "Moves transfer sample leases; independent copies, initialized work buffers and retained outputs own units. Borrowed provider pages, aliases, rank/index metadata and numerical accumulators add no owned samples.",
+      "per_step": "Per-step-stats feature and arrays remain disabled.",
+      "qualification": "Fresh source-bound receipts qualify actual observations and ownership; historical complete expression cohorts retain their original identities."
+    }
+  },
+  "rust_frontend": {
+    "crate": ".",
+    "lexer_cases_passed": 157,
+    "captured_string_literals_passed": 7,
+    "targeted_literal_cases_passed": 32,
+    "expression_cases_executed": 356,
+    "expression_cases_exact_passed": 356,
+    "additional_parser_profile_cases_exact_passed": 784,
+    "literal_conversion_architecture": "Pinned Go 1.27.1 AMD64 numerical route and unsigned 64-bit duration component parsing on every target; original large-duration failures now pass on compiled ARM32.",
+    "reference_go": "go1.27.1",
+    "reference_unicode": "17.0.0",
+    "status": "Owned byte lexer/literals, flat typed AST, explicit-stack Pratt parser, ordered validator and Go-compatible regex frontend implemented; all unchanged frontend panels pass on six target/build variants.",
+    "regex_cases_exact_passed": 21320
+  },
+  "remaining_stages": [
+    "Go Cloud distributed query contract and implementation",
+    "Independent rules, lifecycle/templates and Netdata alert integration",
+    "Platform, failure, performance and operational qualification"
+  ],
+  "excluded": [
+    "Alertmanager"
+  ],
+  "regex_qualification": {
+    "reference_regexp_commit": "f7b3be9d18538c56fb03caa6088db55404e784e8",
+    "reference_go": "go1.27.1",
+    "reference_unicode": "17.0.0",
+    "tool": "regex_capture.py",
+    "comparison_tool": "regex_cases.py",
+    "source_files": {
+      "grafana": 33,
+      "prometheus": 1654
+    },
+    "exact_cases": 21320,
+    "modes": {
+      "syntax": 478,
+      "standard-syntax": 478,
+      "compile": 40,
+      "program": 237,
+      "find": 4505,
+      "label_replace": 4348,
+      "selector": 11188,
+      "normalize": 46
+    },
+    "backend": "Owned flat Go program to iterative regex-automata 0.4.16 Thompson Builder/PikeVM; regex-syntax 0.8.11 UTF-8 range encoding. No backend grammar or recursive HIR compiler.",
+    "status": "Finite source-bound byte/metadata/capture/replacement and selector qualification, plus complete pinned expression panels. RE2/Fowler/exhaustive and other independent helper suites are outside current evidence. Finite boolean-selector complete-query throughput and allocation measurements are in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/selector-boolean-qualification.json; arbitrary-pattern performance remains unqualified."
+  },
+  "initial_value_kernels": {
+    "capture_tool": "histogram_capture.py",
+    "comparison_tool": "histogram.py",
+    "input_ledger": "histogram-original-inputs.json",
+    "source_files": 1654,
+    "original_histogram_tests": 25,
+    "original_table_cases": 238,
+    "supplemental_cases": 5843,
+    "owned_and_borrowed_comparisons": 6440,
+    "semantic_pass": true,
+    "reported_numeric_bit_differences_by_profile": {
+      "release": 10,
+      "release-min": 1
+    },
+    "bit_difference_kind": "NaN sign in compensated subtraction; strict-bits diagnostic fails.",
+    "declared_vs_go_signed_zero_differences": 3,
+    "reference_go": "go1.27.1",
+    "reference_rust": "1.97.1",
+    "reference_platform": "linux/amd64",
+    "bound_table_constants": 511,
+    "bound_results": "Exact bits, including subnormal underflow and finite/overflow separation.",
+    "iterator_fixture_groups": 104,
+    "iterator_go_routes": 595,
+    "direct_zero_bucket_cases": 6,
+    "reset_fixture_groups": 76,
+    "direct_zero_threshold_groups": 22,
+    "custom_bound_match_groups": 16,
+    "original_arithmetic_invocations": 114,
+    "supplemental_arithmetic_invocations": 168,
+    "paired_compaction_cases": 25,
+    "original_equality_pairs": 41,
+    "supplemental_equality_pairs": 30,
+    "overflow_cases": 35,
+    "equality_capture": "Whole procedural source bodies, including integer-to-float conversion; observations follow original assertions. Both directional booleans and complete operand states are retained.",
+    "equality_retention": "Borrowed payloads, bitwise data comparison, numeric threshold/custom-bound comparison, wrapping empty-span folds; constant auxiliary memory.",
+    "read_only_operand_comparison": "Equality and overflow snapshots use exact bits for every unchanged numerical field, including NaN payloads and signed zeros.",
+    "paired_compaction_boundary": "Standalone fixtures use independent spans; Go shared receiver/correction backing storage in a direct arithmetic-to-compaction lifecycle remains unqualified. Normal KahanAdd resynchronizes spans before returning; Rust mutable arrays are owned independently.",
+    "arithmetic_capture": "Operands frozen after source Copy for original fixtures; raw, folded and compacted results retained separately. Source assertion scope is preserved.",
+    "arithmetic_retention": "Borrowed right operand; reusable accumulator buffers; reduced schema output; virtual zero correction; target arrays for custom-bound reconciliation. No raw history container.",
+    "iterator_retention": "Borrowed payload; constant-sized state; consuming start-threshold loop; no traversal output array.",
+    "status": "Historical checkpoint; its original counts and differences remain preserved. Owned/borrowed per-sample payloads, Copy/CopyTo, Mul/Div, integer conversion, compensated summation, ordinary/paired compaction, schema copying/reduction, bucket boundaries, bucket traversal, custom-bound equality, zero-threshold scans, counter reset detection, Add/Sub/KahanAdd, data equality and overflow scans implemented and finitely compared. No complete histogram, evaluator, C boundary, runtime accounting or paged-provider claim."
+  },
+  "histogram_fraction_and_trimming": {
+    "capture_tool": "trim_capture.py",
+    "comparison_tool": "trim.py",
+    "input_ledger": "trim-original-inputs.json",
+    "original_tests": 3,
+    "original_cases": 180,
+    "original_bucket_fractions": 7,
+    "original_directional_trims": 168,
+    "original_zero_count_trims": 1,
+    "original_known_divergences": 2,
+    "original_lifecycle_cases": 2,
+    "supplemental_cases": 1481,
+    "fixture_comparisons": 1661,
+    "reference_profile": "Go 1.27.1 linux/amd64 GOAMD64=v1, no GOEXPERIMENT; Rust 1.97.1.",
+    "source_capture": "Two additive package-owned hooks; untouched original assertions precede instrumented whole AST bodies. The previous histogram/numerical bindings remain unchanged.",
+    "retention": "Constant auxiliary traversal state; disjoint borrowed spans/bounds and one mutable slot; reusable compaction buffers; no payload copy or history cache.",
+    "source_assertions": "Bucket fractions use absolute 1e-12; Count cross-checks use exact zero or relative 1e-9; known divergence Counts are exact 18 and 8. Lifecycle assertions specify identity, preservation and changed contents.",
+    "read_only_comparison": "Exact copied-source snapshots and immutable receiver metadata, including NaN payloads and signed zeros.",
+    "reported_numeric_bit_differences_by_profile": {
+      "release": 0,
+      "release-min": 0
+    },
+    "nan_destination_behavior": "Local guards preserve actual pinned Go destinations for Count/Sum accumulation and zero-bucket midpoint/product calculations. A source-independent literal peer previously reproduced a release equality failure; composed owned/borrowed equality now passes.",
+    "declared_vs_go_numeric_bit_differences": 11,
+    "declared_vs_go_numeric_bit_differences_by_kind": {
+      "fraction": 1,
+      "trim_count": 10
+    },
+    "status": "Historical checkpoint; its original counts and differences remain preserved. Bucket fraction, in-place trimming and one bit-sensitive equality composition finitely compared with exact candidate bits. Complete native histogram functions, expressions, C/accounting and platforms remain required."
+  },
+  "numerical_prerequisites": {
+    "capture_tool": "numerical_capture.py",
+    "comparison_tool": "numerical.py",
+    "input_ledger": "numerical-original-inputs.json",
+    "reference_profile": "Go 1.27.1 linux/amd64 GOAMD64=v1, no GOEXPERIMENT; Rust 1.97.1.",
+    "source_files": 113,
+    "original_math_tests": 6,
+    "original_source_definitions": 31,
+    "original_public_cases": 4336,
+    "supplemental_cases": 22110,
+    "fixture_comparisons": 26446,
+    "public_primitive_invocations": 49963,
+    "generic_sqrt_assertions": "Untouched original TestSqrt also executes 17 generic SqrtGo calls; the expression path and candidate comparison use public Sqrt.",
+    "generic_exp2_assertions": "Untouched original TestExp2 also executes 2116 generic Exp2Go calls; candidate observations use public Exp2.",
+    "previous_bindings": "All twenty earlier source definitions and 10013 request/declaration bindings remain unchanged; explicit ledger extension verifies preservation before writing.",
+    "retention": "Constant auxiliary memory; no history, cache, or query-level arrays.",
+    "source_capture": "Additive Go test overlay; installed sources remain unchanged. Exact original AST definitions and complete math/compiler owner hashes bind input/declaration provenance.",
+    "source_algorithms": "Frexp normalizes subnormals; amd64 Log intentionally extracts them directly and includes equality at HSqrt2. Log2 preserves exact powers and compiled inverse Ln2. Public Sqrt uses the compiler primitive. Exp2 retains generic cutoff/reduction/polynomial order; Ldexp retains signed special values, subnormal rounding and machine-int wrapping.",
+    "reported_numeric_bit_differences_by_profile": {
+      "release": 0,
+      "release-min": 0
+    },
+    "declared_vs_public_go_bit_differences": 3,
+    "declared_vs_public_go_bit_differences_by_kind": {
+      "sqrt_nan_payload": 2,
+      "exp2_numeric": 1
+    },
+    "declaration_difference_kind": "Two original Sqrt negative-input declarations use Go's canonical NaN; public hardware Sqrt returns a negative NaN with a different payload. One Exp2 table value differs by one bit. Original alike/close assertions accept these; candidate bits match public Go.",
+    "status": "Historical checkpoint; its original counts and differences remain preserved. Six primitives finitely compared on the pinned profile; remaining numerical/functions algorithms, platforms and complete expression/C/accounting gates remain required."
+  },
+  "approved_compatibility_exceptions": {
+    "nonadvancing_merge": "Approved 11.A: changes()/resets() return a specific execution error when the reached float/histogram merge has equal timestamps and the pinned source loop cannot advance. Earlier operand acquisition and errors retain precedence.",
+    "label_encoding": "Approved 17.A: every materialized label name/value must be shorter than 16777216 bytes. Reject the exactly-2^24-byte upstream corrupted-length boundary. This is per-field representation validity, not enabled query resource enforcement."
+  },
+  "current_native_qualification": {
+    "source_cohort": "Source/binary cohorts and the minimal control/accounting follow-up are separately identified in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json; older panels retain original attribution.",
+    "builds": [
+      "release",
+      "release-min"
+    ],
+    "page_sizes": [
+      1,
+      17,
+      1024
+    ],
+    "builtin_expression_comparisons": 128652,
+    "temporal_comparisons": 12912,
+    "temporary_store_comparisons": 504,
+    "scheduled_expression_comparisons": 1248,
+    "scheduled_strict_order_disagreements": 42,
+    "scheduled_order_disposition": "All 1248 policy-qualified complete results pass; the 42 original strict row-order differences are retained under the explicitly declared 9.A subset. Other comparisons remain exact.",
+    "count_values_comparisons": 4776,
+    "plural_selector_comparisons": 2556,
+    "matrix_native_operation_comparisons": 19374,
+    "sre_comparisons": 231540,
+    "arithmetic_comparisons": 115284,
+    "logical_bucket_width_comparisons": 192,
+    "qualification": "Complete declared pinned panels and independent assessment qualify this standalone scope; finite corpora do not prove equivalence for every possible input."
+  },
+  "current_catalog_qualification": {
+    "upstream_tests": {
+      "functions": 90,
+      "aggregations": 14,
+      "source_commands": 2243,
+      "evaluation_variants": 21442
+    },
+    "server_default": {
+      "stable_functions": 73,
+      "stable_aggregations": 12,
+      "additional_cases": 42,
+      "positive_cases": 37,
+      "disabled_optional_controls": 5,
+      "comparisons": 756,
+      "previous_41_inputs_and_results_preserved": true
+    },
+    "meaning": "Named functions/aggregations occur in actual original ASTs of successful expressions with nonempty final results. This is expression evidence, not instrumented node visitation or branch coverage. Candidate receipts and explicit source-equivalence bindings retain their actual source/binary attribution."
+  },
+  "current_compiled_frontend_qualification": {
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "armv7-unknown-linux-gnueabihf"
+    ],
+    "builds": [
+      "release",
+      "release-min"
+    ],
+    "comparisons": 135936,
+    "lexer_string_cases_per_variant": 164,
+    "literal_cases_per_variant": 32,
+    "parser_cases_per_variant": 356,
+    "parser_option_cases_per_variant": 784,
+    "regex_cases_per_variant": 21320,
+    "strict_clippy_checks": 12,
+    "focused_duration_regressions": 12,
+    "native_unit_tests_per_build": 460,
+    "rust_1_91_production_unit_tests": 459,
+    "recorded_assessment_checkpoint": "e4c2ec86e7dd357dc7428a5ae83341dc9416d2c9"
+  },
+  "raw_input_memory_contract": "Bounded storage pages and decoder/operator state; no retained raw history/matrix. Cardinality-dependent metadata, groups, histogram payloads and owned complete output may grow. With enforcement disabled, neither total query memory nor process RSS is guaranteed bounded.",
+  "current_control_and_accounting_qualification": {
+    "code_checkpoint": "e5a9338d766eea359425641e1539760fca33c491",
+    "source_owners_including_header": 129,
+    "compiled_checks": 69,
+    "native_fixture_units_per_build": 471,
+    "strict_clippy_checks": 12,
+    "rust_1_91_checks": 10,
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "armv7-unknown-linux-gnueabihf"
+    ],
+    "builds": [
+      "release",
+      "release-min"
+    ],
+    "evidence": "https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json"
+  }
+}
