@@ -6,10 +6,24 @@ use crate::{
     histogram_work::HistogramWork,
     range_float::{RateInput, RateKind},
     range_rates::InstantPoint,
+    range_reduce::{FoldStep, NumericalFold},
     range_step::{Kernel, Output, Pass},
     statistics::{OwnedSamples, add_units, weight},
     streaming::{Row, SeriesReader, SeriesSource},
 };
+
+fn numerical_member<'a>(
+    step: &'a mut FoldStep,
+    work: HistogramWork<'a>,
+    mut add: impl FnMut(f64) + 'a,
+) -> impl FnMut(SampleRef<'_>) -> bool + 'a {
+    move |sample| {
+        if let Some(value) = step.observe_live(&sample, work) {
+            add(value);
+        }
+        true
+    }
+}
 
 pub(super) struct LiveSlots<T> {
     slots: AccountedVec<T>,
@@ -141,6 +155,34 @@ impl MovingScan {
         Ok(())
     }
 
+    fn disjoint_members<S: SeriesSource>(
+        &self,
+        reader: &mut SeriesReader<S>,
+        tick: i64,
+        row: &mut Row,
+        work: &mut WindowWork,
+        mut consume: impl FnMut(SampleRef<'_>) -> bool,
+    ) -> Result<u64, ExecutionError> {
+        let mut units = 0;
+        let mut release = true;
+        work.max_windows = work.max_windows.max(1);
+        self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
+            let time = sample.time_ms;
+            if time > lower && !sample.value.is_stale() {
+                let sample = numeric::first_window_view(sample, grid);
+                let weight = weight(sample.value);
+                row.samples_read(weight);
+                add_units(&mut units, weight, row.account);
+                work.folds = work.folds.saturating_add(1);
+                release = consume(sample);
+            }
+            // Stale markers cannot end an earlier member's need for replay.
+            Ok(release.then_some(time))
+        })?;
+        row.control.check()?;
+        Ok(units)
+    }
+
     pub(super) fn advance_disjoint_window<S: SeriesSource>(
         &self,
         operator: WindowOperator,
@@ -180,39 +222,42 @@ impl MovingScan {
         let arithmetic = Row::new(row.control, row.account);
         let outcome = (|| {
             let mut kernel = Kernel::new(function, [0.0; 2], tick, input, row.account);
-            if let Kernel::Fold(fold) = &mut kernel {
-                fold.consume_native();
-            }
-            let mut units = 0;
-            let mut failure = None;
-            let mut seen_float = false;
-            let mut native_prefix = false;
-            work.max_windows = work.max_windows.max(1);
-            self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
-                let sample = numeric::first_window_view(sample, grid);
-                if sample.time_ms > lower && !sample.value.is_stale() {
-                    let weight = weight(sample.value);
-                    row.samples_read(weight);
-                    add_units(&mut units, weight, row.account);
-                    work.folds = work.folds.saturating_add(1);
+            let histograms = HistogramWork::streaming(&arithmetic);
+            let units = if let Kernel::Fold(step) = &mut kernel
+                && let Some(mut number) = step.numerical.take()
+            {
+                // Bind once for the scan. Native prefixes are still folded in source order
+                // and their errors only become visible for a histogram-only result.
+                step.consume_native();
+                let units = match &mut number {
+                    NumericalFold::Sum(sum) => self.disjoint_members(
+                        reader, tick, row, work, numerical_member(step, histograms, |v| sum.add(v)),
+                    ),
+                    NumericalFold::Average(avg) => self.disjoint_members(
+                        reader, tick, row, work, numerical_member(step, histograms, |v| avg.add(v)),
+                    ),
+                    NumericalFold::Variance(var) => self.disjoint_members(
+                        reader, tick, row, work, numerical_member(step, histograms, |v| var.add(v)),
+                    ),
+                }?;
+                step.numerical = Some(number);
+                units
+            } else {
+                let mut failure = None;
+                let mut seen_float = false;
+                let units = self.disjoint_members(reader, tick, row, work, |sample| {
                     seen_float |= matches!(sample.value, SampleValueRef::Float(_));
-                    native_prefix = may_replay_native && !seen_float;
                     if failure.is_none() {
-                        failure = kernel
-                            .receive_with(
-                                sample,
-                                crate::histogram_work::HistogramWork::streaming(&arithmetic),
-                            )
-                            .err();
+                        failure = kernel.receive_with(sample, histograms).err();
                     }
+                    // A later float makes a native-only second pass unnecessary.
+                    !may_replay_native || seen_float
+                })?;
+                if let Some(error) = failure {
+                    return Err(error.into());
                 }
-                // A later float makes a native-only second pass unnecessary.
-                Ok((!native_prefix).then_some(sample.time_ms))
-            })?;
-            row.control.check()?;
-            if let Some(error) = failure {
-                return Err(error.into());
-            }
+                units
+            };
             let grid = Grid {
                 start_ms: self.ticks.start_ms,
                 end_ms: tick,

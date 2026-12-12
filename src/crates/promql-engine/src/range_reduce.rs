@@ -323,124 +323,135 @@ fn retain_histogram_with(
     Ok(value)
 }
 
+#[derive(Default)]
+pub(crate) struct CompensatedSum {
+    sum: f64,
+    compensation: f64,
+}
+
+impl CompensatedSum {
+    pub(crate) fn add(&mut self, value: f64) {
+        let Self { sum, compensation } = self;
+        (*sum, *compensation) = compensated_add(value, *sum, *compensation);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Average {
+    sum: f64,
+    compensation: f64,
+    mean: f64,
+    count: u64,
+    incremental: bool,
+}
+
+impl Average {
+    pub(crate) fn add(&mut self, value: f64) {
+        let Self {
+            sum,
+            compensation,
+            mean,
+            count,
+            incremental,
+        } = self;
+        *count += 1;
+        if *count == 1 {
+            *sum = value;
+            return;
+        }
+        let count = *count as f64;
+        if !*incremental {
+            let (new_sum, new_compensation) = compensated_add(value, *sum, *compensation);
+            if !new_sum.is_infinite() {
+                (*sum, *compensation) = (new_sum, new_compensation);
+                return;
+            }
+            // Discard the overflowing trial before switching algorithms.
+            *incremental = true;
+            *mean = source_div(*sum, count - 1.0);
+            *compensation = source_div(*compensation, count - 1.0);
+        }
+        let q = source_div(count - 1.0, count);
+        (*mean, *compensation) = compensated_add(
+            source_div(value, count),
+            source_mul(*mean, q),
+            source_mul(*compensation, q),
+        );
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Variance {
+    count: f64,
+    mean: f64,
+    mean_compensation: f64,
+    auxiliary: f64,
+    auxiliary_compensation: f64,
+}
+
+impl Variance {
+    pub(crate) fn add(&mut self, value: f64) {
+        let Self {
+            count,
+            mean,
+            mean_compensation,
+            auxiliary,
+            auxiliary_compensation,
+        } = self;
+        *count += 1.0;
+        let delta = source_sub(value, source_add(*mean, *mean_compensation));
+        (*mean, *mean_compensation) =
+            compensated_add(source_div(delta, *count), *mean, *mean_compensation);
+        (*auxiliary, *auxiliary_compensation) = compensated_add(
+            source_mul(
+                delta,
+                source_sub(value, source_add(*mean, *mean_compensation)),
+            ),
+            *auxiliary,
+            *auxiliary_compensation,
+        );
+    }
+}
+
 pub(crate) enum NumericalFold {
-    Sum {
-        sum: f64,
-        compensation: f64,
-    },
-    Average {
-        sum: f64,
-        compensation: f64,
-        mean: f64,
-        count: u64,
-        incremental: bool,
-    },
-    Variance {
-        count: f64,
-        mean: f64,
-        mean_compensation: f64,
-        auxiliary: f64,
-        auxiliary_compensation: f64,
-    },
+    Sum(CompensatedSum),
+    Average(Average),
+    Variance(Variance),
 }
 impl NumericalFold {
     pub(crate) fn new(kind: FoldKind) -> Option<Self> {
         Some(match kind {
-            FoldKind::Sum => Self::Sum {
-                sum: 0.0,
-                compensation: 0.0,
-            },
-            FoldKind::Avg => Self::Average {
-                sum: 0.0,
-                compensation: 0.0,
-                mean: 0.0,
-                count: 0,
-                incremental: false,
-            },
-            FoldKind::Stdvar | FoldKind::Stddev => Self::Variance {
-                count: 0.0,
-                mean: 0.0,
-                mean_compensation: 0.0,
-                auxiliary: 0.0,
-                auxiliary_compensation: 0.0,
-            },
+            FoldKind::Sum => Self::Sum(CompensatedSum::default()),
+            FoldKind::Avg => Self::Average(Average::default()),
+            FoldKind::Stdvar | FoldKind::Stddev => Self::Variance(Variance::default()),
             _ => return None,
         })
     }
+
     pub(crate) fn add(&mut self, value: f64) {
         match self {
-            Self::Sum { sum, compensation } => {
-                (*sum, *compensation) = compensated_add(value, *sum, *compensation);
-            }
-            Self::Average {
-                sum,
-                compensation,
-                mean,
-                count,
-                incremental,
-            } => {
-                *count += 1;
-                if *count == 1 {
-                    *sum = value;
-                    return;
-                }
-                let count = *count as f64;
-                if !*incremental {
-                    let (new_sum, new_compensation) = compensated_add(value, *sum, *compensation);
-                    if !new_sum.is_infinite() {
-                        (*sum, *compensation) = (new_sum, new_compensation);
-                        return;
-                    }
-                    // Discard the overflowing trial before switching algorithms.
-                    *incremental = true;
-                    *mean = source_div(*sum, count - 1.0);
-                    *compensation = source_div(*compensation, count - 1.0);
-                }
-                let q = source_div(count - 1.0, count);
-                (*mean, *compensation) = compensated_add(
-                    source_div(value, count),
-                    source_mul(*mean, q),
-                    source_mul(*compensation, q),
-                );
-            }
-            Self::Variance {
-                count,
-                mean,
-                mean_compensation,
-                auxiliary,
-                auxiliary_compensation,
-            } => {
-                *count += 1.0;
-                let delta = source_sub(value, source_add(*mean, *mean_compensation));
-                (*mean, *mean_compensation) =
-                    compensated_add(source_div(delta, *count), *mean, *mean_compensation);
-                (*auxiliary, *auxiliary_compensation) = compensated_add(
-                    source_mul(
-                        delta,
-                        source_sub(value, source_add(*mean, *mean_compensation)),
-                    ),
-                    *auxiliary,
-                    *auxiliary_compensation,
-                );
-            }
+            Self::Sum(sum) => sum.add(value),
+            Self::Average(avg) => avg.add(value),
+            Self::Variance(variance) => variance.add(value),
         }
     }
+
     pub(crate) fn finish(self, kind: FoldKind) -> f64 {
         match self {
-            Self::Sum { sum, compensation } => {
+            Self::Sum(CompensatedSum { sum, compensation }) => {
                 if sum.is_infinite() {
                     sum
                 } else {
                     source_add(sum, compensation)
                 }
             }
-            Self::Average {
+            Self::Average(Average {
                 sum,
                 compensation,
                 mean,
                 count,
                 incremental,
-            } => {
+            }) => {
                 if incremental {
                     source_add(mean, compensation)
                 } else {
@@ -450,12 +461,12 @@ impl NumericalFold {
                     )
                 }
             }
-            Self::Variance {
+            Self::Variance(Variance {
                 count,
                 auxiliary,
                 auxiliary_compensation,
                 ..
-            } => {
+            }) => {
                 let variance = source_div(source_add(auxiliary, auxiliary_compensation), count);
                 if kind == FoldKind::Stddev {
                     sqrt(variance)
@@ -749,7 +760,7 @@ pub(crate) struct FoldStep {
     float_last: Option<i64>,
     histogram_last: Option<i64>,
     first_time: Option<i64>,
-    numerical: Option<NumericalFold>,
+    pub(crate) numerical: Option<NumericalFold>,
     native_pass: bool,
     native: HistogramCandidate,
     forward_native: bool,
@@ -803,6 +814,28 @@ impl FoldStep {
         )
     }
 
+    // The forward scan checks bounds and staleness before offering a live member.
+    pub(crate) fn observe_live(
+        &mut self,
+        sample: &SampleRef<'_>,
+        work: HistogramWork<'_>,
+    ) -> Option<f64> {
+        self.count += 1;
+        if let SampleValueRef::Float(value) = sample.value {
+            if self.forward_native && self.float_last.is_none() && self.histogram_last.is_some() {
+                self.native = HistogramCandidate::default();
+            }
+            self.float_last = Some(sample.time_ms);
+            Some(value)
+        } else {
+            if self.forward_native && self.float_last.is_none() {
+                self.native.receive(self.kind, sample.value, work);
+            }
+            self.histogram_last = Some(sample.time_ms);
+            None
+        }
+    }
+
     pub(crate) fn receive_with(
         &mut self,
         sample: SampleRef<'_>,
@@ -829,17 +862,8 @@ impl FoldStep {
                 time_ms: sample.time_ms,
             });
         }
-        if self.forward_native && self.float_last.is_none() {
-            if is_float {
-                self.native = HistogramCandidate::default();
-            } else {
-                self.native.receive(kind, sample.value, work);
-            }
-        }
-        self.count += 1;
         self.first_time.get_or_insert(sample.time_ms);
-        if let SampleValueRef::Float(value) = sample.value {
-            self.float_last = Some(sample.time_ms);
+        if let Some(value) = self.observe_live(&sample, work) {
             if let Some(numerical) = &mut self.numerical {
                 numerical.add(value);
             }
@@ -855,8 +879,6 @@ impl FoldStep {
                     }
                 }
             }
-        } else {
-            self.histogram_last = Some(sample.time_ms);
         }
         if matches!(kind, First | Last) {
             self.selected.update_with(kind, sample, work)?;
@@ -3705,7 +3727,7 @@ mod tests {
         assert_eq!(value.to_bits(), 4_294_967_296.0f64.to_bits());
 
         let mut average = NumericalFold::new(FoldKind::Avg).unwrap();
-        if let NumericalFold::Average { count, sum, .. } = &mut average {
+        if let NumericalFold::Average(Average { count, sum, .. }) = &mut average {
             // Compress a prefix of identical values into its sufficient state.
             *count = prefix;
             *sum = prefix as f64;

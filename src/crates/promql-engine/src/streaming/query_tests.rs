@@ -3014,6 +3014,69 @@ fn overlapping_instant_rates_keep_pair_operands_and_weighted_expiry() {
 }
 
 #[test]
+fn disjoint_numerical_windows_keep_live_nan_mixed_and_overflow_rules() {
+    fn sample(index: usize) -> Sample {
+        let value = match index {
+            0 => SampleValue::Float(3.0),
+            1 | 4 | 11 => SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
+            2 => SampleValue::Float(7.0),
+            3 => SampleValue::FloatHistogram(Default::default()),
+            5 => SampleValue::Float(4.0),
+            6 => SampleValue::Float(f64::NAN),
+            7 | 8 => SampleValue::Float(1.0),
+            _ => SampleValue::Float(f64::MAX),
+        };
+        Sample {
+            value,
+            ..crate::test_storage::counter(index)
+        }
+    }
+
+    for (name, first, last) in [
+        ("sum", 10.0, f64::INFINITY),
+        ("avg", 5.0, f64::MAX),
+        ("stdvar", 4.0, 0.0),
+        ("stddev", 2.0, 0.0),
+    ] {
+        let query = Engine::default()
+            .compile(
+                format!("{name}_over_time(counter_total[3s])").as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
+        let mut provider = FixtureProvider::new(12, 1, 1);
+        provider.series[0].source.sample = sample;
+        let (answer, stats) = collect(&query, &provider, range(3000, 12000, 3000));
+        // (3, 7) have population variance 4. Only variance and deviation keep
+        // the singleton float in the mixed window. The last mean avoids MAX + MAX.
+        let mut points = floats(&answer.series[0]).into_iter();
+        assert_eq!(points.next(), Some((3000, f64::to_bits(first))), "{name}");
+        let note = if matches!(name, "stdvar" | "stddev") {
+            assert_eq!(points.next(), Some((6000, 0.0_f64.to_bits())));
+            AnnotationKind::HistogramIgnoredInMixedRange
+        } else {
+            AnnotationKind::MixedFloatsHistograms
+        };
+        assert_eq!(
+            answer.annotations.iter().map(|note| note.kind).collect::<Vec<_>>(),
+            [note]
+        );
+        let (time, bits) = points.next().unwrap();
+        assert_eq!(time, 9000);
+        assert!(f64::from_bits(bits).is_nan());
+        assert_eq!(points.next(), Some((12000, last.to_bits())), "{name}");
+        assert_eq!(points.next(), None);
+        // Eight live floats plus one empty histogram weighing eleven units.
+        let samples = stats.statistics.samples;
+        assert_eq!((samples.total_queryable_samples, samples.samples_read), (19, 19));
+        assert_eq!(stats.samples_fetched, 12);
+        drop(answer);
+        stats.assert_memory_released();
+    }
+}
+
+#[test]
 fn disjoint_float_average_reads_gap_points_without_folding_or_replaying_them() {
     let query = Engine::default()
         .compile(
