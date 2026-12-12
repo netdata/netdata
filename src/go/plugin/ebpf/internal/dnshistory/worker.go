@@ -177,10 +177,12 @@ func (w *worker) checkpoint(p checkpoint) {
 			gapStart = min(gapStart, p.gap.firstRejectedDeadline)
 		}
 		w.breakWindow(reason, gapStart, recoverAt)
-		// A dropped timeout can predate the repeat. Preserve that known
-		// loss without stretching the clock overlap back to the deadline.
+		// Keep the earliest dropped timeout across checkpoints in this
+		// repeat without stretching the clock overlap back to the deadline.
 		if at := p.gap.firstRejectedDeadline; reason == ReasonClockOverlap && at > 0 && at < w.gapAfter {
-			w.rejectedDeadline = at
+			if w.rejectedDeadline == 0 || at < w.rejectedDeadline {
+				w.rejectedDeadline = at
+			}
 		}
 	}
 	w.ensureWriter(true)

@@ -160,7 +160,7 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 			r.noteClockOverlap(p.at)
 		} else if p.verifiedThrough < r.last.verifiedThrough {
 			r.noteClockOverlap(p.verifiedThrough)
-		} else if p.at < r.queryHigh {
+		} else if p.at <= r.queryHigh {
 			r.confirmQueryRollback(p.at)
 		}
 		if r.last.stats != p.stats {
@@ -192,7 +192,7 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 			r.noteGap(ReasonKnownLoss, r.wallHigh)
 		} else if at < r.last.verifiedThrough || (!e.TimedOut && at < max(r.last.at, r.lastReply)) {
 			r.noteClockOverlap(at)
-		} else if !e.TimedOut && at < r.queryHigh {
+		} else if !e.TimedOut && at <= r.queryHigh {
 			r.confirmQueryRollback(at)
 		}
 		if !e.TimedOut {
@@ -218,7 +218,8 @@ func (r *Run) highWater() int64 {
 }
 
 // Replies and checkpoints sample the clock before taking the gate. A query
-// can overtake either callback, so confirm the repeat under the gate.
+// can overtake either callback even within the same microsecond. Confirm
+// the repeat under the gate before revoking proof.
 // Timeout timestamps are deadlines, not observations of the current clock.
 func (r *Run) confirmQueryRollback(at int64) {
 	if now := r.store.now().UnixMicro(); now < r.queryHigh {

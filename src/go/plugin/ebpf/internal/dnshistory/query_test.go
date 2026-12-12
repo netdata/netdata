@@ -279,11 +279,16 @@ func TestCaptureClockAfterHistoryQuery(t *testing.T) {
 	for name, tc := range map[string]struct {
 		rollback bool
 		reply    bool
+		tied     bool
 	}{
-		"delayed checkpoint":     {},
-		"delayed reply":          {reply: true},
-		"rollback at checkpoint": {rollback: true},
-		"rollback at reply":      {rollback: true, reply: true},
+		"delayed checkpoint":          {},
+		"delayed reply":               {reply: true},
+		"rollback at checkpoint":      {rollback: true},
+		"rollback at reply":           {rollback: true, reply: true},
+		"tied checkpoint":             {tied: true},
+		"tied reply":                  {tied: true, reply: true},
+		"rollback at tied checkpoint": {tied: true, rollback: true},
+		"rollback at tied reply":      {tied: true, rollback: true, reply: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -299,11 +304,15 @@ func TestCaptureClockAfterHistoryQuery(t *testing.T) {
 				defer stop()
 				run := s.Begin(defaultPolicy())
 				start := c.afterWarmup()
-				run.checkpointAt(start, dns.Stats{})
+				baseline := c.step(time.Second)
+				run.checkpointAt(baseline, dns.Stats{})
 				time.Sleep(10 * time.Second)
 				synctest.Wait()
+				require.True(t, s.Proof().covers(start, baseline))
 				sample := c.step(time.Second)
-				c.step(time.Second)
+				if !tc.tied {
+					c.step(time.Second)
+				}
 				result := s.Query(t.Context(), funcapi.RawMethodRequest{Method: QueryMethod, Permissions: "0x13", Info: true})
 				require.Equal(t, 200, result.Response.RawResponse["status"])
 
@@ -317,13 +326,72 @@ func TestCaptureClockAfterHistoryQuery(t *testing.T) {
 				} else {
 					run.checkpointAt(sample, dns.Stats{})
 				}
-				run.checkpointAt(c.step(2*time.Second), dns.Stats{})
+				require.Equal(t, !tc.rollback, s.Proof().covers(start, baseline))
+				recovery := c.step(2 * time.Second)
+				run.checkpointAt(recovery, dns.Stats{})
+				end := c.step(time.Second)
+				run.checkpointAt(end, dns.Stats{})
 				time.Sleep(25 * time.Millisecond) // let the event batch reach the owner
 				synctest.Wait()
+				require.True(t, s.Proof().covers(recovery, end))
 				require.Equal(t, !tc.rollback, s.Proof().covers(sample, sample+1))
 			})
 		})
 	}
+}
+
+func TestRejectedDeadlinesDuringOneClockOverlap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewIsolated()
+		s.queue = make(chan message, 1)
+		c := newClock()
+		s.now = c.now
+		owners := make(chan *Store, 1)
+		LaunchTestOwner(t, s, func(ctx context.Context, conn net.Conn, id uint64, owner *Store) error {
+			owners <- owner
+			return serveIdle(ctx, conn, id, owner)
+		})
+		stop := startStore(t, s)
+		defer stop()
+		run := s.Begin(defaultPolicy())
+		owner := <-owners
+		start := c.afterWarmup()
+		first := c.step(time.Second)
+		second := c.step(time.Second)
+		// A forward step puts both pending deadlines before the wall sample.
+		high := c.step(5 * time.Second)
+		run.Checkpoint(dns.HistoryCheckpoint{AtUsec: high, VerifiedThroughUsec: first})
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		require.True(t, s.Proof().covers(start, first))
+
+		reject := func(wall, deadline int64) {
+			t.Helper()
+			run.Record(transaction(wall, "batch.example"))
+			synctest.Wait() // pump is waiting for the batch timer
+			run.Record(transaction(wall, "queued.example"))
+			timeout := transaction(deadline, "rejected.example")
+			timeout.StartUsec, timeout.TimedOut = deadline-dns.QueryTimeoutUsec, true
+			run.Record(timeout)
+			time.Sleep(25 * time.Millisecond)
+			synctest.Wait()
+		}
+		reject(high, first)
+		repeated := c.step(-3 * time.Second)
+		run.Checkpoint(dns.HistoryCheckpoint{AtUsec: repeated, VerifiedThroughUsec: second})
+		synctest.Wait()
+		require.Equal(t, ReasonKnownLoss, owner.Coverage(t.Context(), first, first+1).Reason)
+
+		reject(repeated, second)
+		run.checkpointAt(c.step(time.Second), dns.Stats{})
+		synctest.Wait()
+		counts, _, _ := historySnapshot(s)
+		require.EqualValues(t, 2, counts.full)
+		loss := owner.Coverage(t.Context(), first, first+1)
+		require.Equal(t, StatePartial, loss.State)
+		require.Equal(t, ReasonKnownLoss, loss.Reason)
+		require.Equal(t, ReasonClockOverlap, owner.Coverage(t.Context(), repeated, high).Reason)
+	})
 }
 
 func TestQuerySeesClockRegressionBeforeCapture(t *testing.T) {
