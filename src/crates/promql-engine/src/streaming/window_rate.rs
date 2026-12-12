@@ -28,6 +28,46 @@ impl MovingRate {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn receive_computed(
+        &mut self,
+        scan: &MovingScan,
+        operator: WindowOperator,
+        tick: i64,
+        first: SampleRef<'_>,
+        companion: Option<SampleRef<'_>>,
+        row: &Row,
+        work: &mut WindowWork,
+    ) -> Result<i64, ExecutionError> {
+        let lower = tick - scan.schedule.width;
+        let capacity = scan.live_capacity(tick);
+        let live = if first.time_ms > lower {
+            scan.live_memberships(first.time_ms, lower, capacity)
+        } else {
+            0
+        };
+        let kind = rate_kind(operator);
+        macro_rules! feed {
+            ($state:expr) => {{
+                let first_is_float = !first.value.is_stale()
+                    && matches!(first.value, SampleValueRef::Float(_));
+                receive($state, capacity, first, 0, live, lower, kind, true, row, work)?;
+                if let Some(companion) = companion {
+                    let skip = usize::from(companion.time_ms == tick);
+                    receive(
+                        $state, capacity, companion, skip, live, lower, kind,
+                        !first_is_float, row, work,
+                    )?;
+                }
+                $state.as_ref().map_or(first.time_ms, |state| state.native.release(first.time_ms))
+            }};
+        }
+        Ok(match self {
+            Self::Plain(state) => feed!(state),
+            Self::Started(state) => feed!(state),
+        })
+    }
+
     pub(super) fn advance<S: SeriesSource>(
         &mut self,
         scan: &MovingScan,
@@ -101,12 +141,16 @@ impl<const STARTS: usize> RateSlots<STARTS> {
         sample: SampleRef<'_>,
         units: u64,
         live: usize,
+        skip: usize,
         lower: i64,
         kind: RateKind,
+        track_native: bool,
         account: &QueryAccounting,
         work: &mut WindowWork,
     ) -> Result<(), ExecutionError> {
-        self.native.receive(sample);
+        if track_native {
+            self.native.receive(sample);
+        }
         let float = match sample.value {
             SampleValueRef::Float(value) => {
                 let current = FloatPoint::from_sample(sample, value, STARTS != 0);
@@ -130,7 +174,7 @@ impl<const STARTS: usize> RateSlots<STARTS> {
             }
             _ => None,
         };
-        for slot in self.slots.live_mut(live) {
+        for slot in self.slots.live_mut(live).skip(skip) {
             add_units(&mut slot.units, units, account);
             if let Some(point) = float {
                 if slot.float_count == 0 {
@@ -144,7 +188,7 @@ impl<const STARTS: usize> RateSlots<STARTS> {
             }
         }
         work.max_windows = work.max_windows.max(live as u64);
-        work.folds = work.folds.saturating_add(live as u64);
+        work.folds = work.folds.saturating_add((live - skip) as u64);
         Ok(())
     }
 
@@ -208,6 +252,40 @@ impl<const STARTS: usize> RateSlots<STARTS> {
     }
 }
 
+fn rate_kind(operator: WindowOperator) -> RateKind {
+    let WindowOperator::Rolling(RollingOperator::Extrapolated { kind, .. }) = operator else {
+        unreachable!("moving counter rate state")
+    };
+    kind
+}
+
+#[allow(clippy::too_many_arguments)]
+fn receive<const STARTS: usize>(
+    state: &mut Option<AccountedBox<RateSlots<STARTS>>>,
+    capacity: usize,
+    sample: SampleRef<'_>,
+    skip: usize,
+    live: usize,
+    lower: i64,
+    kind: RateKind,
+    track_native: bool,
+    row: &Row,
+    work: &mut WindowWork,
+) -> Result<(), ExecutionError> {
+    if skip >= live || sample.value.is_stale() {
+        return Ok(());
+    }
+    if state.is_none() {
+        *state = Some(AccountedBox::new(
+            RateSlots::new(capacity, row.account)?,
+            &AllocationContext::new(row.account, MemoryKind::Workspace),
+        ));
+    }
+    state.as_mut().expect("rated window slots").receive(
+        sample, weight(sample.value), live, skip, lower, kind, track_native, row.account, work,
+    )
+}
+
 fn advance<S: SeriesSource, const STARTS: usize>(
     state: &mut Option<AccountedBox<RateSlots<STARTS>>>,
     scan: &MovingScan,
@@ -218,36 +296,18 @@ fn advance<S: SeriesSource, const STARTS: usize>(
     row: &mut Row,
     work: &mut WindowWork,
 ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
-    let WindowOperator::Rolling(RollingOperator::Extrapolated { kind, .. }) = operator else {
-        unreachable!("moving counter rate state")
-    };
+    let kind = rate_kind(operator);
     let capacity = scan.live_capacity(tick);
     let mut failure = None;
     scan.advance_forward(reader, tick, row, |sample, lower, grid, row| {
         let sample = numeric::first_window_view(sample, grid);
         if sample.time_ms > lower && !sample.value.is_stale() {
-            let units = weight(sample.value);
-            row.samples_read(units);
+            row.samples_read(weight(sample.value));
             if failure.is_none() {
-                let receive = (|| {
-                    if state.is_none() {
-                        *state = Some(AccountedBox::new(
-                            RateSlots::new(capacity, row.account)?,
-                            &AllocationContext::new(row.account, MemoryKind::Workspace),
-                        ));
-                    }
-                    let live = scan.live_memberships(sample.time_ms, lower, capacity);
-                    state.as_mut().expect("rated window slots").receive(
-                        sample,
-                        units,
-                        live,
-                        lower,
-                        kind,
-                        row.account,
-                        work,
-                    )
-                })();
-                failure = receive.err();
+                let live = scan.live_memberships(sample.time_ms, lower, capacity);
+                failure = receive(
+                    state, capacity, sample, 0, live, lower, kind, true, row, work,
+                ).err();
             }
         }
         Ok(Some(state.as_ref().map_or(sample.time_ms, |state| {
@@ -323,7 +383,9 @@ mod tests {
                     1,
                     capacity,
                     0,
+                    0,
                     RateKind::Rate,
+                    true,
                     &account,
                     &mut work,
                 )

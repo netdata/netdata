@@ -126,6 +126,9 @@ impl ForwardWindow {
             Operator::Window(WindowOperator::Transitions { anchored: false, .. }) => {
                 Some(WindowState::Transition(None, None))
             }
+            Operator::Window(WindowOperator::Rolling(RollingOperator::Extrapolated {
+                start_timestamps, ..
+            })) => Some(WindowState::Rate(window_rate::MovingRate::new(start_timestamps))),
             Operator::Window(operator) => window_fold::MovingFold::new(operator)
                 .map(WindowState::Fold),
             Operator::Numeric(NumericWindow {
@@ -144,14 +147,14 @@ impl ForwardWindow {
         mut lanes: impl Iterator<Item = SampleRef<'a>>,
         row: &crate::streaming::Row,
         work: &mut WindowWork,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<Option<i64>, ExecutionError> {
         let grid = Grid {
             start_ms: self.scan.ticks.start_ms,
             end_ms: outer_time,
             interval_ms: self.scan.schedule.step_ms,
         };
         let Some(first) = lanes.next() else {
-            return Ok(());
+            return Ok(None);
         };
         let companion = lanes.next();
         match (state, self.operator) {
@@ -190,6 +193,18 @@ impl ForwardWindow {
                     }
                 }
             }
+            (WindowState::Rate(rate), Operator::Window(operator)) => {
+                let through = rate.receive_computed(
+                    &self.scan,
+                    operator,
+                    outer_time,
+                    numeric::first_window_view(first, grid),
+                    companion.map(|point| numeric::first_window_view(point, grid)),
+                    row,
+                    work,
+                )?;
+                return Ok(Some(through));
+            }
             (WindowState::Fold(fold), Operator::Window(operator)) => {
                 for (lane, point) in std::iter::once(first).chain(companion).enumerate() {
                     fold.receive_computed(
@@ -208,7 +223,7 @@ impl ForwardWindow {
             }
             _ => unreachable!("computed forward window"),
         }
-        Ok(())
+        Ok(Some(first.time_ms))
     }
 
 }
@@ -226,6 +241,7 @@ fn physical_scan(plan: &Plan, clock: Clock) -> MovingScan {
 enum WindowState {
     Replay(Option<crate::histogram_stats::StatisticsDecoder>),
     Fold(window_fold::MovingFold),
+    Rate(window_rate::MovingRate),
     Endpoint(window_endpoint::MovingEndpoint, Option<ValueParts>),
     Transition(
         Option<AccountedBox<window_transitions::Transitions>>,
@@ -448,7 +464,9 @@ impl SubqueryState {
                 usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX),
             );
             let (capacity, window) = if let Some(forward) = self.forward_window {
-                (1, forward.state().expect("computed forward window"))
+                let state = forward.state().expect("computed forward window");
+                let capacity = if matches!(state, WindowState::Rate(_)) { capacity } else { 1 };
+                (capacity, state)
             } else {
                 (capacity, WindowState::Replay(None))
             };
@@ -604,11 +622,13 @@ impl SubqueryState {
             }
             typed.input.produce(inner_time, start, value, row)?;
             if let Some(forward) = self.forward_window {
-                forward.receive(
+                let through = forward.receive(
                     &mut typed.window, outer_time, request_time,
                     typed.input.produced_lanes(inner_time), row, &mut run.work,
                 )?;
-                typed.input.release_inclusive_row(inner_time, row)?;
+                if let Some(through) = through {
+                    typed.input.release_inclusive_row(through, row)?;
+                }
             } else if retain_from > inner_time {
                 crate::streaming::Vector::release(&mut typed.input, retain_from, row)?;
             }
@@ -781,6 +801,21 @@ impl ComputedWindowState {
                 WindowState::Fold(fold) => {
                     let (result, units) = fold.settle_computed(operator, final_tick, row)?;
                     (result, units, None, None)
+                }
+                WindowState::Rate(rate) => {
+                    let range_clock = Some((time, at.offset_ns));
+                    let (result, units, _) = rate.advance(
+                        &scan, operator, &mut typed.input, physical, range_clock, row, &mut run.work,
+                    )?;
+                    let release = typed.input.scanned_to().and_then(|scanned| {
+                        if final_tick {
+                            Some(scanned)
+                        } else {
+                            physical.checked_add(plan.schedule.step_ms)
+                                .map(|next| (next - plan.schedule.width).min(scanned))
+                        }
+                    });
+                    (result, units, release, None)
                 }
                 WindowState::Endpoint(endpoint, current) => {
                     let (result, units) = endpoint.settle_computed(&scan, physical, current.take(), row)?;

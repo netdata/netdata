@@ -9387,6 +9387,30 @@ fn computed_endpoints_and_transitions_feed_overlapping_windows() {
 }
 
 #[test]
+fn computed_rates_fold_the_same_float_inputs_once() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let provider = FixtureProvider::new(6, 1, 1);
+    // Each four-second window sees y=t across three elapsed seconds. The
+    // extrapolation adds the missing leading second, including the zero at t=0.
+    for (function, value) in [("rate", 1.0_f64), ("increase", 4.0), ("delta", 4.0)] {
+        let expression = format!("{function}(counter_total[4s:1s])");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let (answer, work) = collect(&query, &provider, range(4_000, 6_000, 2_000));
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(4_000, value.to_bits()), (6_000, value.to_bits())],
+            "{function}"
+        );
+        assert_eq!(work.samples_fetched, 6);
+        assert_eq!(work.statistics.samples.total_queryable_samples, 8);
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn computed_native_sum_and_average_keep_chronological_window_membership() {
     let control = Control::default();
     let engine = Engine::default();
