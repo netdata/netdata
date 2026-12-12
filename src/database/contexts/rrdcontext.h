@@ -249,7 +249,7 @@ typedef struct _query_metric {
         time_t db_first_time_s;         // the oldest timestamp available for this tier
         time_t db_last_time_s;          // the latest timestamp available for this tier
         time_t db_update_every_s;       // latest update every for this tier
-        long weight;
+        int64_t weight;                 // 64-bit on every ABI: scaled point counts overflow a 32-bit long
     } tiers[RRD_STORAGE_TIERS];
 
     struct {

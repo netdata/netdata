@@ -57,6 +57,13 @@ static void set_nofile_limit(struct rlimit *rl) {
         netdata_log_error("Number of open file descriptors allowed for this process is too low (RLIMIT_NOFILE=%zu)", (size_t)rl->rlim_cur);
 }
 
+static void start_static_thread(struct netdata_static_thread *st) {
+    if(!st->enabled || st->thread)
+        return;
+
+    st->thread = nd_thread_create(st->name, NETDATA_THREAD_OPTION_DEFAULT, st->start_routine, st);
+}
+
 static const struct option_def {
     const char val;
     const char *description;
@@ -357,6 +364,7 @@ static void fatal_status_file_save(void) {
     exit(1);
 }
 
+
 int netdata_main(int argc, char **argv) {
     libjudy_malloc_init();
     string_init();
@@ -570,6 +578,8 @@ int netdata_main(int argc, char **argv) {
                                 https_client_timeout_unittest() + https_client_chunked_unittest() +
                                 mqtt_wss_client_timeout_unittest()) return 1;
 #ifdef OS_WINDOWS
+                            if (command_pipe_security_unittest()) return 1;
+                            if (os_windows_path_translation_unittest()) return 1;
                             if (unit_test_windows_os_version()) return 1;
                             if (unit_test_windows_virt_normalize()) return 1;
                             if (unit_test_windows_virt_resolution()) return 1;
@@ -591,6 +601,7 @@ int netdata_main(int argc, char **argv) {
                             if (string_unittest(10000)) return 1;
                             if (dictionary_unittest(10000)) return 1;
                             if (aral_unittest(10000)) return 1;
+                            if (judy_unittest()) return 1;
                             if (rrdlabels_unittest()) return 1;
                             if (rrdhost_labels_unittest()) return 1;
                             if (rrdhost_system_info_unittest()) return 1;
@@ -669,6 +680,10 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "araltest") == 0) {
                             unittest_running = true;
                             return aral_unittest(10000);
+                        }
+                        else if(strcmp(optarg, "judytest") == 0) {
+                            unittest_running = true;
+                            return judy_unittest();
                         }
                         else if(strcmp(optarg, "aralconcurrency") == 0) {
                             unittest_running = true;
@@ -873,6 +888,8 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return mrg_unittest();
                         }
+                        else if(strcmp(optarg, "dbengineplatformtest") == 0)
+                            return unittest_run_with_rrd(dbengine_platform_unittest);
                         else if(strcmp(optarg, "pagecachetest") == 0) {
                             unittest_running = true;
                             return pagecache_flush_drop_unittest();
@@ -1217,13 +1234,13 @@ int netdata_main(int argc, char **argv) {
         }
     }
 
-#if !defined(FSANITIZE_ADDRESS)
+#if !defined(FSANITIZE_ADDRESS) && !defined(OS_WINDOWS)
     if (close_open_fds == true) {
         // close all open file descriptors, except the standard ones
         // the caller may have left open files (lxc-attach has this issue)
         os_close_all_non_std_open_fds_except(NULL, 0, 0);
     }
-#else
+#elif defined(FSANITIZE_ADDRESS)
     fprintf(stderr, "Running with a Sanitizer, custom allocators are disabled.\n");
     fprintf(stderr, "Running with a Sanitizer, not closing open fds.\n");
 #endif
@@ -1308,8 +1325,21 @@ int netdata_main(int argc, char **argv) {
     delta_startup_time("cd to user config dir");
 
     // cd into config_dir to allow the plugins refer to their config files using relative filenames
+#if defined(OS_WINDOWS)
+    // netdata_configured_user_config_dir is in POSIX/MSYS2 form (/c/...).
+    // UCRT64's chdir() calls SetCurrentDirectoryA() directly without POSIX
+    // translation — /c/... would resolve to C:\c\... which does not exist.
+    // Convert to Windows-native form first so SetCurrentDirectoryA() succeeds.
+    {
+        char win_config_dir[FILENAME_MAX + 1];
+        os_translate_path(win_config_dir, netdata_configured_user_config_dir, FILENAME_MAX);
+        if(chdir(win_config_dir) == -1)
+            fatal("Cannot cd to '%s'", netdata_configured_user_config_dir);
+    }
+#else
     if(chdir(netdata_configured_user_config_dir) == -1)
         fatal("Cannot cd to '%s'", netdata_configured_user_config_dir);
+#endif
 
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("timezone");
@@ -1360,8 +1390,9 @@ int netdata_main(int argc, char **argv) {
         if(st->config_name)
             st->enabled = inicfg_get_boolean(&netdata_config, st->config_section, st->config_name, st->enabled);
 
-        if(st->enabled && st->init_routine)
+        if(st->enabled && st->init_routine) {
             st->init_routine();
+        }
 
         if(st->env_name)
             nd_setenv(st->env_name, st->enabled?"YES":"NO", 1);
@@ -1378,10 +1409,26 @@ int netdata_main(int argc, char **argv) {
     nd_web_api_init();
     mcp_initialize_subsystem();
     web_server_threading_selection();
+#ifdef OS_WINDOWS
+    netdata_conf_section_web();
+#endif
 
     delta_startup_time("web server sockets");
-    if(web_server_mode != WEB_SERVER_MODE_NONE)
+    if(web_server_mode != WEB_SERVER_MODE_NONE) {
         web_server_listen_sockets_setup();
+    }
+
+#ifdef OS_WINDOWS
+    set_nofile_limit(&rlimit_nofile);
+
+    // Windows does not fork later, so static dashboard files can be served while runtime initialization continues.
+    for (i = 0; static_threads[i].name != NULL; i++) {
+        struct netdata_static_thread *st = &static_threads[i];
+
+        if(st->start_routine == socket_listen_main_static_threaded)
+            start_static_thread(st);
+    }
+#endif
 
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("sqlite");
@@ -1397,7 +1444,9 @@ int netdata_main(int argc, char **argv) {
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("resource limits");
 
+#ifndef OS_WINDOWS
     set_nofile_limit(&rlimit_nofile);
+#endif
 
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("stop temporary spawn server");
@@ -1479,11 +1528,12 @@ int netdata_main(int argc, char **argv) {
     info_fields_buildinfo_init();
 
     // ----------------------------------------------------------------------------------------------------------------
-    delta_startup_time("RRD structures");
-
     delta_startup_time("commands liveness support");
 
     commands_init();
+
+    // ----------------------------------------------------------------------------------------------------------------
+    delta_startup_time("RRD structures");
 
     abort_on_fatal_disable();
     if (rrd_init(netdata_configured_hostname, system_info, false))
@@ -1520,13 +1570,13 @@ int netdata_main(int argc, char **argv) {
 
     get_agent_event_time_median_init();
 
+#ifndef OS_WINDOWS
     netdata_conf_section_web();
+#endif
 
     for (i = 0; static_threads[i].name != NULL ; i++) {
         struct netdata_static_thread *st = &static_threads[i];
-
-        if(st->enabled)
-            st->thread = nd_thread_create(st->name, NETDATA_THREAD_OPTION_DEFAULT, st->start_routine, st);
+        start_static_thread(st);
     }
     ml_start_threads();
 
@@ -1578,6 +1628,33 @@ int netdata_main(int argc, char **argv) {
     nd_log_register_fatal_final_cb(netdata_exit_fatal);
     daemon_status_file_startup_step(NULL);
     daemon_status_file_update_status(DAEMON_STATUS_RUNNING);
+
+#ifdef OS_WINDOWS
+    // WMI can block for minutes while connecting. All non-WMI discovery remains
+    // before plugin startup; refresh only WMI virtualization once the agent reports RUNNING,
+    // so a slow WMI does not hold the status file at "initializing".
+    nd_log(NDLS_DAEMON, NDLP_INFO,
+           "SYSTEM INFO: collecting Windows WMI virtualization metadata after startup readiness.");
+
+    spinlock_lock(&localhost->rrdhost_update_lock);
+    struct rrdhost_system_info *windows_system_info = rrdhost_system_info_dup(localhost->system_info);
+    spinlock_unlock(&localhost->rrdhost_update_lock);
+
+    if(windows_system_info) {
+        netdata_windows_get_wmi_system_info(windows_system_info);
+
+        spinlock_lock(&localhost->rrdhost_update_lock);
+        // WMI only refines virtualization. Merge those fields into the current
+        // object instead of swapping the stale snapshot over concurrent updates.
+        rrdhost_system_info_copy_virtualization(localhost->system_info, windows_system_info);
+        rrdhost_flag_set(localhost, RRDHOST_FLAG_METADATA_INFO | RRDHOST_FLAG_METADATA_UPDATE);
+        spinlock_unlock(&localhost->rrdhost_update_lock);
+
+        rrdhost_system_info_free(windows_system_info);
+        reload_host_labels();
+    }
+#endif
+
     return 10;
 }
 

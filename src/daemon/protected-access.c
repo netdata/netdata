@@ -3,10 +3,14 @@
 #include "libnetdata/libnetdata.h"
 #include "protected-access.h"
 
-__thread protected_access_t protected_access_state = {0};
-
-// Declare the thread-local state variable, initialized to zero/inactive.
+// The thread-local state, initialized to zero/inactive.
 // *** RELIES ON ASYNC-SIGNAL-SAFE ACCESS TO THIS VARIABLE ***
+// (returning a TLS address is async-signal-safe, like __errno_location())
+static __thread protected_access_t protected_access_state_tls = {0};
+
+protected_access_t *protected_access_state_get(void) {
+    return &protected_access_state_tls;
+}
 
 // Helper function to get diagnostic information from the last fault
 const protected_access_frame_t *protected_access_get_last_fault(void) {

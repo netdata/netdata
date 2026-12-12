@@ -31,7 +31,6 @@ set(LIBJUDY_NEXT_FILES
 
 set(LIBJUDY_FILES
         libjudy/vendored/Judy.h
-        libjudy/vendored/JudyCommon/JudyMalloc.c
         libjudy/vendored/JudyCommon/JudyPrivate.h
         libjudy/vendored/JudyCommon/JudyPrivate1L.h
         libjudy/vendored/JudyCommon/JudyPrivateBranch.h
@@ -227,6 +226,7 @@ set(LIBNETDATA_FILES
         os/os-macos-wrappers.h
         os/os-windows-wrappers.c
         os/os-windows-wrappers.h
+        os/os-ucrt64-compat.h
         os/get_system_cpus.c
         os/get_system_cpus.h
         os/sleep.c
@@ -278,6 +278,7 @@ set(LIBNETDATA_FILES
         parsers/size.h
         libjudy/judy-malloc.c
         libjudy/judy-malloc.h
+        libjudy/judy-unittest.c
         facets/logs_query_status.h
         os/timestamps.c
         os/timestamps.h

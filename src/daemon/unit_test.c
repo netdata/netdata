@@ -1621,6 +1621,48 @@ static int test_rrdmetric_algorithm_follows_rrddim(void) {
     return rc;
 }
 
+#if defined(OS_WINDOWS)
+static int check_nd_env_normalize_dir_path(void) {
+    struct {
+        const char *input;
+        const char *expected;
+    } cases[] = {
+        // POSIX form
+        { "/c/Program Files/Netdata", "C:/Program Files/Netdata" },
+        { "/c/netdata/var/cache",     "C:/netdata/var/cache"     },
+        { "/c",                       "C:/"                      },
+        // Windows-native with backslashes
+        { "C:\\Program Files\\Netdata", "C:/Program Files/Netdata" },
+        { "C:\\netdata\\var\\cache",    "C:/netdata/var/cache"     },
+        { "C:\\",                       "C:/"                      },
+        { "C:",                         "C:/"                      },
+        // Windows-native with forward slashes (already normalised)
+        { "C:/Program Files/Netdata",  "C:/Program Files/Netdata" },
+        { "C:/netdata/var/cache",      "C:/netdata/var/cache"     },
+        { "C:/",                       "C:/"                      },
+        // Lowercase drive letter must be upper-cased
+        { "c:\\windows\\system32",     "C:/windows/system32"      },
+        { "/d/data",                   "D:/data"                  },
+        // UNC or unrecognised form: copied verbatim
+        { "//server/share",            "//server/share"           },
+        { NULL, NULL }
+    };
+
+    int rc = 0;
+    for (int i = 0; cases[i].input; i++) {
+        char out[FILENAME_MAX + 1];
+        nd_env_normalize_dir_path(cases[i].input, out, sizeof(out));
+        if (strcmp(out, cases[i].expected) != 0) {
+            fprintf(stderr,
+                    "nd_env_normalize_dir_path('%s'): expected '%s', got '%s'\n",
+                    cases[i].input, cases[i].expected, out);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+#endif
+
 static int test_rrddim_add_does_not_bump_metadata_version(void) {
     fprintf(stderr, "%s() running...\n", __FUNCTION__);
 
@@ -3163,9 +3205,11 @@ static int test_inicfg_section_reload(void) {
 
     // reloading one section (as reload-labels does) must leave it exactly as the file has it now,
     // and must not touch the other sections
-    const char *tmpdir = getenv("TMPDIR");
-    if(!tmpdir || !*tmpdir)
-        tmpdir = P_tmpdir;
+    char tmpdir[FILENAME_MAX + 1];
+    if(!os_tmpdir(tmpdir, sizeof(tmpdir))) {
+        fprintf(stderr, "%s: cannot get the temporary directory\n", __FUNCTION__);
+        return 1;
+    }
 
     char filename[FILENAME_MAX + 1];
     snprintfz(filename, sizeof(filename), "%s/netdata-unittest-inicfg-XXXXXX", tmpdir);
@@ -3510,6 +3554,12 @@ static int test_query_window_resampling_boundaries(void) {
 int run_all_mockup_tests(void)
 {
     fprintf(stderr, "%s() running...\n", __FUNCTION__ );
+
+#if defined(OS_WINDOWS)
+    if (check_nd_env_normalize_dir_path())
+        return 1;
+#endif
+
     if(check_strdupz_path_subpath())
         return 1;
 
