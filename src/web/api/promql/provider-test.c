@@ -117,13 +117,13 @@ static int discovery_case(netdata_promql_engine_t *engine, netdata_promql_select
 
 static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *test, const char *directory,
                          netdata_promql_query_observations_t *observed) {
-    bool decoded = !strcmp(test->name, "average-overlap-option");
-    bool overlap = decoded || !strcmp(test->name, "average-overlap") || !strcmp(test->name, "rate-overlap");
+    bool anchor_average = !strcmp(test->name, "average-overlap-anchor");
+    bool overlap = anchor_average || !strcmp(test->name, "average-overlap") || !strcmp(test->name, "rate-overlap");
     bool forward_window = overlap || !strcmp(test->name, "average-forward");
     PROMQL_SELECTION_STATS stats = {0};
     PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-        .backing_directory = directory, .absolute = test->absolute, .decoded_replay = decoded,
-        .anchor_pins = !strcmp(test->name, "fine-coarse-anchor-window"),
+        .backing_directory = directory, .absolute = test->absolute,
+        .anchor_pins = anchor_average || !strcmp(test->name, "fine-coarse-anchor-window"),
         .selection_stats = forward_window ? &stats : NULL};
     netdata_promql_provider_t provider = promql_provider(&context);
     PROVIDER_CURSOR_TRACE trace = {.from_ms = INT64_MIN};
@@ -1205,7 +1205,7 @@ int promql_live_provider_fixture(void) {
         {"legacy-negative", "fixture_provider{netdata_dimension_id=\"legacy\"}", 4, 30, false, -8, 1, 0},
         {"legacy-absolute", "fixture_provider{netdata_dimension_id=\"legacy\"}", 4, 30, true, 8, 1, 0},
         {"average-overlap", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 5, 1, 0},
-        {"average-overlap-option", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 5, 1, 0},
+        {"average-overlap-anchor", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 5, 1, 0},
         {"rate-overlap", "rate(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 0, 1, 0},
         {"average-forward", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 4, 30, false, 5, 1, 0},
         {"gauge", "fixture_provider{netdata_dimension_id=\"gauge\"}", 4, 30, false, 5, 1, 0},

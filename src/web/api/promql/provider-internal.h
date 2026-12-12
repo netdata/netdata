@@ -86,13 +86,11 @@ typedef struct {
     PROMQL_PHYSICAL *pending_alias;
     netdata_promql_matcher_t *prefilters;
     size_t prefilter_count;
-    int64_t decoded_range_ms;
 } PROMQL_SELECTION;
 
 typedef struct {
     PROMQL_PHYSICAL *physical;
     size_t label_count;
-    int64_t decoded_range_ms;
     netdata_promql_label_t labels[];
 } PROMQL_SERIES;
 

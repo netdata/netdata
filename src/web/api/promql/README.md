@@ -135,13 +135,6 @@ A response is completed before publication. An execution failure does not publis
 Large responses support bounded local HTTP sending and gzip, and ACLK delivery.
 An already disconnected caller may receive no error body.
 
-`[promql] decoded replay buffer` enables an optional per-series cache for overlapping gauge
-averages on one storage span. It defaults to `yes` for the Parent profile and `no` for Child,
-Standalone and IoT.
-The cache uses query Workspace and holds at most one window of decoded positions. Netdata still
-reads the original data from the page cache. A series uses the regular replay if its buffer
-cannot be reserved or its requested interval is outside the cached data.
-
 ## Retained-data behavior
 
 PromQL evaluates Netdata's stored data. Existing fixed-step interpolation, retention tiers and native units remain
