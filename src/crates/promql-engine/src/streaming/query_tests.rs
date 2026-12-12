@@ -9359,6 +9359,29 @@ fn computed_count_releases_inner_points_in_overlapping_and_disjoint_windows() {
 }
 
 #[test]
+fn computed_count_sample_peak_is_independent_of_inner_history() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let peaks = [8, 128].map(|width| {
+        let expression = format!("count_over_time(counter_total[{width}s:1s])");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(width, 1, 1);
+        let tick = width as i64 * 1_000;
+        let (answer, work) = collect(&query, &provider, QueryRequest::Instant { time_ms: tick });
+        assert_eq!(floats(&answer.series[0]), [(tick, (width as f64).to_bits())]);
+        assert_eq!(work.statistics.samples.total_queryable_samples, width as u64);
+        assert_eq!(work.samples_fetched, width as u64);
+        work.statistics.samples.peak_samples
+    });
+    // With one series and one outer tick the child publishes one value at a time.
+    // The accumulator holds only counts, so the 120 extra inner ticks own no extra samples.
+    assert_eq!(peaks[0], peaks[1]);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn invariant_computed_count_uses_one_inner_window_for_all_request_ticks() {
     let control = Control::default();
     let engine = Engine::default();
