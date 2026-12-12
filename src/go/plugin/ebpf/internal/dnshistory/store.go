@@ -30,7 +30,6 @@ const (
 
 type streamWriter interface {
 	Write(dns.Event) error
-	Flush() error
 	RetentionInventory() (eventjournal.RetentionInventory, error)
 	Close() error
 }

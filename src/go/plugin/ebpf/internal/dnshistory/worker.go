@@ -220,18 +220,17 @@ func (w *worker) write(e dns.Event) bool {
 	if e.TimestampUsec <= 0 {
 		return false // Admission records the rejection in the next checkpoint.
 	}
-	w.latestWrite = max(w.latestWrite, e.TimestampUsec)
 	w.ensureWriter(true)
+	var err error
+	if w.writer != nil {
+		err = w.enqueue(e)
+	}
+	// The inventory during enqueue covers only preceding events. Include
+	// this timestamp in the recovery guard even if the write failed.
+	w.latestWrite = max(w.latestWrite, e.TimestampUsec)
 	if w.writer == nil {
 		w.writeFault = true
 		return false
-	}
-	err := w.writer.Write(e)
-	if errors.Is(err, eventjournal.ErrQueueFull) {
-		err = w.writer.Flush()
-		if err == nil {
-			err = w.writer.Write(e)
-		}
 	}
 	if err != nil {
 		w.writerFailed()
@@ -240,4 +239,24 @@ func (w *worker) write(e dns.Event) bool {
 	w.wrote++
 	w.pending++
 	return true
+}
+
+func (w *worker) enqueue(e dns.Event) error {
+	err := w.writer.Write(e)
+	if !errors.Is(err, eventjournal.ErrQueueFull) {
+		return err
+	}
+	// The asynchronous writer often needs only a few slots. Give it one
+	// chance to drain before forcing a disk sync. Only the owner waits.
+	time.Sleep(2 * time.Millisecond)
+	if err = w.writer.Write(e); !errors.Is(err, eventjournal.ErrQueueFull) {
+		return err
+	}
+	// Use a required sync to settle outstanding events as well. Queue full
+	// guarantees the rejected event was never handed to the writer.
+	w.refresh()
+	if w.writer == nil {
+		return err
+	}
+	return w.writer.Write(e)
 }
