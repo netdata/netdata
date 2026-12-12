@@ -23,14 +23,14 @@ type pump struct {
 
 type recordingLink struct {
 	*pump
-	conn        *recordSocket
-	attempted   uint64
-	batchAt     time.Time
-	ack         recordingReceipt
-	prepared    *Run
-	initialized bool
-	floor       int64
-	cut         uint64
+	conn      *recordSocket
+	attempted uint64
+	batchAt   time.Time
+	ack       recordingReceipt
+	prepared  *Run
+	needsCut  bool
+	floor     int64
+	cut       uint64
 }
 
 func defaultBootstrap(dir string) bootstrap {
@@ -76,7 +76,7 @@ func (l *recordingLink) exchange(kind uint8, data []byte) error {
 	if k != recordReceipt || !decodeControl(b, &a) || !a.valid(l.ack, l.attempted) {
 		return errProtocol
 	}
-	if (kind == recordFinish || kind == recordFlush) && a.settled() != l.attempted {
+	if kind == recordFinish && a.settled() != l.attempted {
 		return errProtocol
 	}
 	s := l.s
@@ -98,7 +98,7 @@ func (l *recordingLink) exchange(kind uint8, data []byte) error {
 		counts.since = l.batchAt
 	}
 	l.ack = a
-	s.ready = a.Ready != 0 && l.initialized
+	s.ready = a.Ready != 0 && !l.needsCut
 	if s.ready {
 		s.stage = "serving"
 	} else {
@@ -131,21 +131,19 @@ func (l *recordingLink) prepare(ctx context.Context, r *Run, st recordingState) 
 			}
 			continue
 		}
-		if !l.initialized {
-			l.initialized = true
+		if l.needsCut {
+			// Capture can continue across replacement. Exclude every checkpoint
+			// admitted before the new owner was ready, even on an otherwise quiet run.
 			s := l.s
 			s.gate.Lock()
-			if l.conn.session > 1 {
-				// Capture can continue across replacement. Exclude every checkpoint
-				// admitted before the new owner was ready, even on an otherwise quiet run.
-				l.cut = s.admitted
-				high := s.wallHigh
-				if active := s.current.Load(); active != nil {
-					high = max(high, active.wallHigh)
-				}
-				l.floor = max(afterQueryDeadline(s.now().UnixMicro()), afterUsec(high), s.captureRecoverAt)
+			l.cut = s.admitted
+			high := s.wallHigh
+			if active := s.current.Load(); active != nil {
+				high = max(high, active.wallHigh)
 			}
+			l.floor = max(afterQueryDeadline(s.now().UnixMicro()), afterUsec(high), s.captureRecoverAt)
 			s.gate.Unlock()
+			l.needsCut = false
 			// Install the readiness floor in the owner before releasing dispatch.
 			continue
 		}
@@ -157,8 +155,10 @@ func (l *recordingLink) prepare(ctx context.Context, r *Run, st recordingState) 
 func (l *recordingLink) mark(m message) error {
 	p := m.checkpoint
 	v := recordingMark{At: p.at, Through: p.verifiedThrough, Revision: p.revision,
-		Clock: p.gap.clockThrough, FirstRejected: p.gap.firstRejectedDeadline, Recover: p.gap.recoverAt,
-		Eligible: flag(m.admitted > l.cut)}
+		Clock: p.gap.clockThrough, FirstRejected: p.gap.firstRejectedDeadline, Recover: p.gap.recoverAt}
+	if m.admitted <= l.cut {
+		v.Through = 0
+	}
 	switch p.gap.reason {
 	case ReasonKnownLoss:
 		v.Loss = 1
@@ -213,11 +213,6 @@ func (l *recordingLink) dispatch(ctx context.Context) error {
 		l.pending = l.pending[n:]
 		if err := l.exchange(recordEvents, l.payload); err != nil {
 			return err
-		}
-		if l.attempted-l.ack.settled() == unsettledLimit {
-			if err := l.exchange(recordFlush, nil); err != nil {
-				return err
-			}
 		}
 	}
 	return nil

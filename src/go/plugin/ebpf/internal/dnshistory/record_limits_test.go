@@ -16,6 +16,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
 func TestStateLockPrecedesJournal(t *testing.T) {
@@ -88,6 +89,58 @@ func TestIdleOwnerContentionBlocksScanUntilInventoryRecovers(t *testing.T) {
 	})
 }
 
+func TestOwnerSettlesAtCreditLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failSync bool
+	}{
+		{name: "synced"},
+		{name: "unconfirmed", failSync: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newClock()
+			s := newStore(testDir(t), c.now, 0)
+			// Don't let writer queue pressure trigger an earlier inventory.
+			s.open = func(ctx context.Context, policy eventjournal.Policy) (streamWriter, error) {
+				return openHistoryWriter(ctx, s.dir, policy, testHost{}, unsettledLimit)
+			}
+			w := worker{store: s}
+			require.True(t, w.prepare(stateFor(s.Begin(defaultPolicy()))))
+			require.NotNil(t, w.writer)
+			defer w.lease.UnlockAll()
+			defer w.closeWriter()
+			if tc.failSync {
+				w.writer = &failInventoryAfterWrite{streamWriter: w.writer}
+			}
+			batch := make([]dns.Event, batchLimit)
+			observed := c.afterWarmup()
+			for i := range batch {
+				batch[i] = transaction(observed, "limit.example")
+			}
+			// No checkpoint or follow-on message to force a flush.
+			for left := unsettledLimit - 1; left > 0; left -= batchLimit {
+				reply := w.applyRecord(&ownerRequest{kind: recordEvents, events: batch[:min(left, batchLimit)]})
+				require.NoError(t, reply.err)
+				require.Zero(t, reply.receipt.settled())
+			}
+			reply := w.applyRecord(&ownerRequest{kind: recordEvents, events: batch[:1]})
+			require.NoError(t, reply.err)
+			require.Equal(t, uint64(unsettledLimit), reply.receipt.settled())
+			require.Empty(t, s.Proof())
+			if tc.failSync {
+				require.Equal(t, uint64(unsettledLimit), reply.receipt.Uncertain)
+				require.Zero(t, reply.receipt.Ready)
+			} else {
+				require.Equal(t, uint64(unsettledLimit), reply.receipt.Synced)
+				require.Equal(t, uint64(unsettledLimit), w.retained.Rows)
+			}
+			finish := w.applyRecord(&ownerRequest{kind: recordFinish})
+			require.NoError(t, finish.err)
+			require.Equal(t, reply.receipt, finish.receipt)
+		})
+	}
+}
+
 func TestRecordCreditSplitsBatchBeforeNextExposure(t *testing.T) {
 	s := NewIsolated()
 	s.session = 1
@@ -99,24 +152,19 @@ func TestRecordCreditSplitsBatchBeforeNextExposure(t *testing.T) {
 	// Supply an acknowledgment only when the test has inspected the whole
 	// incoming frame. No checkpoint is available to trigger a normal flush.
 	p := &pump{s: s}
-	l := recordingLink{pump: p, conn: &recordSocket{ReadWriter: parent, session: 1}, initialized: true, prepared: r,
-		ack: recordingReceipt{Ready: 1}}
+	l := recordingLink{pump: p, conn: &recordSocket{ReadWriter: parent, session: 1}}
 	peer := recordSocket{ReadWriter: child, session: 1}
 	e := transaction(time.Now().UnixMicro(), "credit.example")
 	var scratch [batchLimit]dns.Event
-	accept := func(kind uint8, count int, synced uint64) {
+	accept := func(count int, synced uint64) {
 		t.Helper()
 		peer.seq++
 		k, b, err := peer.receive()
 		require.NoError(t, err)
-		require.Equal(t, kind, k)
-		if k == recordEvents {
-			events, err := decodeEvents(b, &scratch)
-			require.NoError(t, err)
-			require.Len(t, events, count)
-		} else {
-			require.Empty(t, b)
-		}
+		require.Equal(t, recordEvents, k)
+		events, err := decodeEvents(b, &scratch)
+		require.NoError(t, err)
+		require.Len(t, events, count)
 		require.NoError(t, peer.send(recordReceipt, encodeControl(recordingReceipt{Ready: 1, Synced: synced})))
 	}
 	dispatch := func(n int) <-chan error {
@@ -132,13 +180,20 @@ func TestRecordCreditSplitsBatchBeforeNextExposure(t *testing.T) {
 	for left := unsettledLimit - 1; left > 0; left -= batchLimit {
 		n := min(left, batchLimit)
 		done := dispatch(n)
-		accept(recordEvents, n, 0)
+		if peer.seq == 0 {
+			// Only replacement sessions need a second prepare to install a new floor.
+			peer.seq++
+			kind, _, err := peer.receive()
+			require.NoError(t, err)
+			require.Equal(t, recordPrepare, kind)
+			require.NoError(t, peer.send(recordReceipt, encodeControl(recordingReceipt{Ready: 1})))
+		}
+		accept(n, 0)
 		require.NoError(t, <-done)
 	}
 	done := dispatch(batchLimit)
-	accept(recordEvents, 1, 0)
-	accept(recordFlush, 0, unsettledLimit)
-	accept(recordEvents, batchLimit-1, unsettledLimit)
+	accept(1, unsettledLimit)
+	accept(batchLimit-1, unsettledLimit)
 	require.NoError(t, <-done)
 	c, _, _ := historySnapshot(s)
 	require.Equal(t, uint64(unsettledLimit), c.synced)
@@ -151,10 +206,11 @@ func TestRecordCreditSplitsBatchBeforeNextExposure(t *testing.T) {
 	for left := unsettledLimit - (batchLimit - 1); left > 0; left -= batchLimit {
 		n := min(left, batchLimit)
 		done = dispatch(n)
-		accept(recordEvents, n, unsettledLimit)
+		synced := uint64(unsettledLimit)
 		if left == n {
-			accept(recordFlush, 0, 2*unsettledLimit)
+			synced += unsettledLimit
 		}
+		accept(n, synced)
 		require.NoError(t, <-done)
 	}
 	c, _, _ = historySnapshot(s)
@@ -164,12 +220,12 @@ func TestRecordCreditSplitsBatchBeforeNextExposure(t *testing.T) {
 	// Pressure can force a sync partway through the next batch. Only
 	// events from that batch can still be outstanding after the receipt.
 	done = dispatch(1)
-	accept(recordEvents, 1, 2*unsettledLimit)
+	accept(1, 2*unsettledLimit)
 	require.NoError(t, <-done)
 	time.Sleep(time.Millisecond)
 	start := time.Now()
 	done = dispatch(2)
-	accept(recordEvents, 2, 2*unsettledLimit+2)
+	accept(2, 2*unsettledLimit+2)
 	require.NoError(t, <-done)
 	c, _, _ = historySnapshot(s)
 	require.Equal(t, uint64(1), c.exposed)

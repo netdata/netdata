@@ -32,7 +32,6 @@ type worker struct {
 	writer        streamWriter
 
 	retained          *eventjournal.Retained
-	wrote             uint64
 	latestWrite       int64
 	retentionBaseline bool
 
@@ -68,8 +67,7 @@ func (s *Store) work() {
 			q.reply <- w.coverage(q)
 		case <-ticker.C:
 			w.reconcile()
-			if !w.run.recording() || w.writer == nil {
-				w.ensureWriter(w.run != nil)
+			if !w.run.recording() {
 				w.refresh()
 			}
 		case <-s.stop:
@@ -236,7 +234,6 @@ func (w *worker) write(e dns.Event) bool {
 		w.writerFailed()
 		return false
 	}
-	w.wrote++
 	w.pending++
 	return true
 }

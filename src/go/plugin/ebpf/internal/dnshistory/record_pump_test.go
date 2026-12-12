@@ -60,6 +60,12 @@ func TestRecordWireBounds(t *testing.T) {
 		require.ErrorIs(t, err, errProtocol)
 		assert.Empty(t, c.buf)
 	}
+	// Version one used a separate flush request and a different checkpoint layout.
+	legacy := recordHeader{Magic: 0x444e5301, Kind: recordHello, Session: 1}
+	receiver := recordSocket{ReadWriter: bytes.NewBuffer(encodeControl(legacy))}
+	_, _, err = receiver.receive()
+	assert.ErrorIs(t, err, errProtocol)
+	assert.False(t, (recordingReceipt{}).valid(recordingReceipt{}, unsettledLimit))
 	prev := recordingReceipt{Synced: 2}
 	assert.False(t, (recordingReceipt{Synced: 1}).valid(prev, 4))
 	assert.False(t, (recordingReceipt{Synced: 3, Uncertain: 2}).valid(prev, 4))

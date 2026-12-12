@@ -15,7 +15,7 @@ import (
 // The recording socket is strictly request/reply. Only one batch can be in
 // flight. A receipt releases that batch, but only its settled prefix is final.
 const (
-	recordMagic    = 0x444e5301 // DNS, protocol version 1
+	recordMagic    = 0x444e5302 // DNS, protocol version 2
 	recordLimit    = 256 << 10
 	batchLimit     = 128
 	unsettledLimit = 4096
@@ -27,7 +27,6 @@ const (
 	recordPrepare
 	recordEvents
 	recordCheckpoint
-	recordFlush
 	recordFinish
 	recordReceipt
 )
@@ -52,7 +51,7 @@ type recordingMark struct {
 	At, Through                   int64
 	Revision                      uint64
 	Clock, FirstRejected, Recover int64
-	Loss, Eligible                uint8
+	Loss                          uint8
 }
 
 type recordingReceipt struct {
@@ -70,6 +69,10 @@ func (a recordingReceipt) valid(prev recordingReceipt, attempted uint64) bool {
 	}
 	// Subtractions avoid overflow on a malformed cumulative receipt.
 	if a.Synced > attempted || a.Rejected > attempted-a.Synced || a.Uncertain > attempted-a.Synced-a.Rejected {
+		return false
+	}
+	// At the outstanding limit the owner must settle writes in this reply.
+	if attempted-a.settled() >= unsettledLimit {
 		return false
 	}
 	if a.Generation == 0 {

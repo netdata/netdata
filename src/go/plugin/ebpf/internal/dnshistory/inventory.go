@@ -16,14 +16,13 @@ func (w *worker) refresh() {
 	} else {
 		w.receipt.Synced += w.pending
 	}
-	w.pending = 0
 	w.store.queryFiles.Store(w.store.QueryView().WithFiles(inventory.Files))
 	retained := inventory.Summary()
 	w.store.confirmJournalCursor(uint64(retained.LastJournalUsec))
 
 	// Check identity as well as row counts: replacing a populated archive
 	// with a different one can leave the total unchanged.
-	if inventory.ContinuityLost || (w.retentionBaseline && w.retained.Rows+w.wrote != retained.Rows+inventory.EvictedRows) {
+	if inventory.ContinuityLost || (w.retentionBaseline && w.retained.Rows+w.pending != retained.Rows+inventory.EvictedRows) {
 		w.uncertainEviction()
 	} else if inventory.EvictedRows > 0 && w.latestWrite > 0 {
 		// A later source time belongs to a previous run. It cannot establish
@@ -36,7 +35,7 @@ func (w *worker) refresh() {
 		}
 	}
 	w.retentionBaseline = true
-	w.wrote, w.retained = 0, &retained
+	w.pending, w.retained = 0, &retained
 }
 
 func (w *worker) uncertainEviction() {

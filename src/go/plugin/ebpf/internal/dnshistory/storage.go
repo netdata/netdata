@@ -130,7 +130,6 @@ func (w *worker) closeWriter() {
 			w.failedStorage()
 		}
 		w.writer = nil
-		w.wrote = 0
 		w.retentionBaseline = false
 	}
 }

@@ -56,6 +56,10 @@ func (w *worker) applyRecord(r *ownerRequest) ownerReply {
 				w.receipt.Rejected++
 			}
 		}
+		// Settle at the limit even if no checkpoint or later event arrives.
+		if w.pending == unsettledLimit {
+			w.refresh()
+		}
 	case recordCheckpoint:
 		if !w.run.recording() {
 			return ownerReply{err: errProtocol}
@@ -72,15 +76,12 @@ func (w *worker) applyRecord(r *ownerRequest) ownerReply {
 		default:
 			return ownerReply{err: errProtocol}
 		}
-		if m.Eligible == 0 {
-			p.verifiedThrough = 0
-		}
 		s.gate.Lock()
 		w.run.revision = p.revision
 		w.run.wallHigh = max(w.run.wallHigh, p.at)
 		s.gate.Unlock()
 		w.checkpoint(p)
-	case recordFlush, recordFinish:
+	case recordFinish:
 		w.refresh()
 	default:
 		return ownerReply{err: errProtocol}
@@ -159,10 +160,10 @@ func (s *Store) serveRecords(c *recordSocket) error {
 				return err
 			}
 		case recordCheckpoint:
-			if !decodeControl(data, &request.mark) || request.mark.Eligible > 1 || request.mark.Through > request.mark.At {
+			if !decodeControl(data, &request.mark) || request.mark.Through > request.mark.At {
 				return errProtocol
 			}
-		case recordFlush, recordFinish:
+		case recordFinish:
 			if len(data) != 0 {
 				return errProtocol
 			}

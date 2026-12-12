@@ -155,7 +155,11 @@ func (p *pump) session(parent context.Context, id uint64) error {
 	p.s.gate.Lock()
 	p.s.stage = "handshake"
 	p.s.gate.Unlock()
-	l := recordingLink{pump: p, conn: &recordSocket{ReadWriter: child.record, session: id}}
+	l := recordingLink{
+		pump:     p,
+		conn:     &recordSocket{ReadWriter: child.record, session: id},
+		needsCut: id > 1,
+	}
 	_ = child.record.SetDeadline(time.Now().Add(openBudget))
 	err = l.hello()
 	if err == nil {
