@@ -1345,12 +1345,7 @@ static int macos_sensors_function(
     wb->content_type = CT_APPLICATION_JSON;
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
 
-    buffer_json_member_add_string(wb, "hostname", rrdhost_hostname(localhost));
-    buffer_json_member_add_uint64(wb, "status", HTTP_RESP_OK);
-    buffer_json_member_add_string(wb, "type", "table");
-    buffer_json_member_add_time_t(wb, "update_every", 1);
-    buffer_json_member_add_boolean(wb, "has_history", false);
-    buffer_json_member_add_string(wb, "help", MACOS_SENSORS_FUNCTION_HELP);
+    buffer_rrdf_table_begin(wb, rrdhost_hostname(localhost), 1, MACOS_SENSORS_FUNCTION_HELP);
     buffer_json_member_add_array(wb, "data");
 
     for (struct macos_sensor_chart *s = sensor_charts_root; s; s = s->next) {
@@ -1392,8 +1387,7 @@ static int macos_sensors_function(
 
     hw_sensors_function_columns(wb);
     hw_sensors_function_presentation(wb);
-    buffer_json_member_add_time_t(wb, "expires", now_realtime_sec() + 1);
-    buffer_json_finalize(wb);
+    buffer_json_finalize_with_expiry(wb, now_realtime_sec() + 1);
 
     netdata_mutex_unlock(&macos_sensors_mutex);
     return HTTP_RESP_OK;

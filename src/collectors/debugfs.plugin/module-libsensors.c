@@ -1247,12 +1247,7 @@ static void libsensors_function_sensors(
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
 
     const char *hostname = getenv("NETDATA_HOSTNAME");
-    buffer_json_member_add_string(wb, "hostname", hostname ? hostname : "localhost");
-    buffer_json_member_add_uint64(wb, "status", HTTP_RESP_OK);
-    buffer_json_member_add_string(wb, "type", "table");
-    buffer_json_member_add_time_t(wb, "update_every", 1);
-    buffer_json_member_add_boolean(wb, "has_history", false);
-    buffer_json_member_add_string(wb, "help", LIBSENSORS_FUNCTION_SENSORS_HELP);
+    buffer_rrdf_table_begin(wb, hostname ? hostname : "localhost", 1, LIBSENSORS_FUNCTION_SENSORS_HELP);
     buffer_json_member_add_array(wb, "data");
 
     netdata_mutex_lock(&sensors_data_mutex);
@@ -1320,8 +1315,7 @@ static void libsensors_function_sensors(
     hw_sensors_function_columns(wb);
     hw_sensors_function_presentation(wb);
 
-    buffer_json_member_add_time_t(wb, "expires", now_realtime_sec() + 1);
-    buffer_json_finalize(wb);
+    buffer_json_finalize_with_expiry(wb, now_realtime_sec() + 1);
 
     wb->response_code = HTTP_RESP_OK;
     wb->content_type = CT_APPLICATION_JSON;

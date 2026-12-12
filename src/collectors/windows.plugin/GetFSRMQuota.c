@@ -515,12 +515,7 @@ static int fsrm_function_quotas(
     buffer_flush(wb);
     wb->content_type = CT_APPLICATION_JSON;
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
-    buffer_json_member_add_string(wb, "hostname", rrdhost_hostname(localhost));
-    buffer_json_member_add_uint64(wb, "status", HTTP_RESP_OK);
-    buffer_json_member_add_string(wb, "type", "table");
-    buffer_json_member_add_time_t(wb, "update_every", fsrm_update_every);
-    buffer_json_member_add_boolean(wb, "has_history", false);
-    buffer_json_member_add_string(wb, "help", FUNCTION_FSRM_QUOTAS_HELP);
+    buffer_rrdf_table_begin(wb, rrdhost_hostname(localhost), fsrm_update_every, FUNCTION_FSRM_QUOTAS_HELP);
     buffer_json_member_add_array(wb, "data");
 
     struct fsrm_quota *q;
@@ -603,8 +598,7 @@ static int fsrm_function_quotas(
     buffer_json_object_close(wb);
     buffer_json_member_add_string(wb, "default_sort_column", "Used%");
 
-    buffer_json_member_add_time_t(wb, "expires", now_realtime_sec() + fsrm_update_every);
-    buffer_json_finalize(wb);
+    buffer_json_finalize_with_expiry(wb, now_realtime_sec() + fsrm_update_every);
     return HTTP_RESP_OK;
 }
 

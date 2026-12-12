@@ -76,7 +76,6 @@ ENUM_STR_DEFINE_FUNCTIONS_EXTERN(TCP_STATE);
 // defined in network-viewer-topology.c (the only topology TU compiled on
 // Windows too).
 BUFFER *nv_response_preamble(void);
-void network_viewer_finalize_response_buffer(BUFFER *wb, time_t now_s, time_t expires_delta_s);
 BUFFER *network_viewer_json_error_response(int code, const char *message);
 void network_viewer_emit_response(const char *transaction, BUFFER *wb);
 

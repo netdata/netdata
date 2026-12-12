@@ -6,6 +6,7 @@
 #include "cgroup-snapshot-store.h"
 #include "collectors/common-cgroups/cgroup-path.h"
 #include "libnetdata/netipc/netipc_netdata.h"
+#include "collectors/collectors-ipc/ipc-latency-histogram.h"
 
 #if defined(OS_LINUX) && defined(ENABLE_CGROUPS_LOOKUP_SERVER)
 
@@ -25,14 +26,7 @@ static uint64_t cgroup_lookup_requests_responded = 0;
 static uint64_t cgroup_lookup_requests_error = 0;
 static uint64_t cgroup_lookup_miss_signals_sent = 0;
 static uint64_t cgroup_lookup_miss_signals_coalesced = 0;
-static uint64_t cgroup_lookup_duration_le_1ms = 0;
-static uint64_t cgroup_lookup_duration_le_5ms = 0;
-static uint64_t cgroup_lookup_duration_le_10ms = 0;
-static uint64_t cgroup_lookup_duration_le_50ms = 0;
-static uint64_t cgroup_lookup_duration_le_100ms = 0;
-static uint64_t cgroup_lookup_duration_le_500ms = 0;
-static uint64_t cgroup_lookup_duration_le_1000ms = 0;
-static uint64_t cgroup_lookup_duration_gt_1000ms = 0;
+static IPC_LATENCY_HISTOGRAM cgroup_lookup_duration = { 0 };
 
 static RRDSET *cgroup_lookup_requests_st = NULL;
 static RRDDIM *cgroup_lookup_requests_responded_rd = NULL;
@@ -41,14 +35,7 @@ static RRDDIM *cgroup_lookup_miss_signals_sent_rd = NULL;
 static RRDDIM *cgroup_lookup_miss_signals_coalesced_rd = NULL;
 
 static RRDSET *cgroup_lookup_duration_st = NULL;
-static RRDDIM *cgroup_lookup_duration_le_1ms_rd = NULL;
-static RRDDIM *cgroup_lookup_duration_le_5ms_rd = NULL;
-static RRDDIM *cgroup_lookup_duration_le_10ms_rd = NULL;
-static RRDDIM *cgroup_lookup_duration_le_50ms_rd = NULL;
-static RRDDIM *cgroup_lookup_duration_le_100ms_rd = NULL;
-static RRDDIM *cgroup_lookup_duration_le_500ms_rd = NULL;
-static RRDDIM *cgroup_lookup_duration_le_1000ms_rd = NULL;
-static RRDDIM *cgroup_lookup_duration_gt_1000ms_rd = NULL;
+static RRDDIM *cgroup_lookup_duration_rd[IPC_LATENCY_HISTOGRAM_BUCKETS] = { 0 };
 
 // Mirror of discovery's directory-walk admission test (cgroup-discovery.c:
 // discovery_find_walkdir): a cgroup P is enumerated only if every strict
@@ -101,22 +88,7 @@ static void cgroup_lookup_record_request(bool success, usec_t duration_ut)
     else
         __atomic_add_fetch(&cgroup_lookup_requests_error, 1, __ATOMIC_RELAXED);
 
-    if (duration_ut <= 1000)
-        __atomic_add_fetch(&cgroup_lookup_duration_le_1ms, 1, __ATOMIC_RELAXED);
-    else if (duration_ut <= 5000)
-        __atomic_add_fetch(&cgroup_lookup_duration_le_5ms, 1, __ATOMIC_RELAXED);
-    else if (duration_ut <= 10000)
-        __atomic_add_fetch(&cgroup_lookup_duration_le_10ms, 1, __ATOMIC_RELAXED);
-    else if (duration_ut <= 50000)
-        __atomic_add_fetch(&cgroup_lookup_duration_le_50ms, 1, __ATOMIC_RELAXED);
-    else if (duration_ut <= 100000)
-        __atomic_add_fetch(&cgroup_lookup_duration_le_100ms, 1, __ATOMIC_RELAXED);
-    else if (duration_ut <= 500000)
-        __atomic_add_fetch(&cgroup_lookup_duration_le_500ms, 1, __ATOMIC_RELAXED);
-    else if (duration_ut <= USEC_PER_SEC)
-        __atomic_add_fetch(&cgroup_lookup_duration_le_1000ms, 1, __ATOMIC_RELAXED);
-    else
-        __atomic_add_fetch(&cgroup_lookup_duration_gt_1000ms, 1, __ATOMIC_RELAXED);
+    ipc_latency_histogram_observe(&cgroup_lookup_duration, duration_ut);
 }
 
 static void cgroup_lookup_record_signal(bool sent)
@@ -417,58 +389,18 @@ void cgroup_netipc_lookup_update_charts(int update_every)
             PLUGIN_CGROUPS_MODULE_CGROUPS_NAME,
             NETDATA_CHART_PRIO_CGROUPS_CONTAINERS + 3001,
             update_every,
-            RRDSET_TYPE_LINE);
+            RRDSET_TYPE_STACKED);
 
-        cgroup_lookup_duration_le_1ms_rd = rrddim_add(
-            cgroup_lookup_duration_st, "le_1ms", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-        cgroup_lookup_duration_le_5ms_rd = rrddim_add(
-            cgroup_lookup_duration_st, "le_5ms", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-        cgroup_lookup_duration_le_10ms_rd = rrddim_add(
-            cgroup_lookup_duration_st, "le_10ms", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-        cgroup_lookup_duration_le_50ms_rd = rrddim_add(
-            cgroup_lookup_duration_st, "le_50ms", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-        cgroup_lookup_duration_le_100ms_rd = rrddim_add(
-            cgroup_lookup_duration_st, "le_100ms", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-        cgroup_lookup_duration_le_500ms_rd = rrddim_add(
-            cgroup_lookup_duration_st, "le_500ms", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-        cgroup_lookup_duration_le_1000ms_rd = rrddim_add(
-            cgroup_lookup_duration_st, "le_1000ms", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-        cgroup_lookup_duration_gt_1000ms_rd = rrddim_add(
-            cgroup_lookup_duration_st, "gt_1000ms", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
+        for (size_t i = 0; i < IPC_LATENCY_HISTOGRAM_BUCKETS; i++)
+            cgroup_lookup_duration_rd[i] = rrddim_add(
+                cgroup_lookup_duration_st, ipc_latency_histogram_dims[i], NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
     }
 
-    rrddim_set_by_pointer(
-        cgroup_lookup_duration_st,
-        cgroup_lookup_duration_le_1ms_rd,
-        (collected_number)__atomic_load_n(&cgroup_lookup_duration_le_1ms, __ATOMIC_RELAXED));
-    rrddim_set_by_pointer(
-        cgroup_lookup_duration_st,
-        cgroup_lookup_duration_le_5ms_rd,
-        (collected_number)__atomic_load_n(&cgroup_lookup_duration_le_5ms, __ATOMIC_RELAXED));
-    rrddim_set_by_pointer(
-        cgroup_lookup_duration_st,
-        cgroup_lookup_duration_le_10ms_rd,
-        (collected_number)__atomic_load_n(&cgroup_lookup_duration_le_10ms, __ATOMIC_RELAXED));
-    rrddim_set_by_pointer(
-        cgroup_lookup_duration_st,
-        cgroup_lookup_duration_le_50ms_rd,
-        (collected_number)__atomic_load_n(&cgroup_lookup_duration_le_50ms, __ATOMIC_RELAXED));
-    rrddim_set_by_pointer(
-        cgroup_lookup_duration_st,
-        cgroup_lookup_duration_le_100ms_rd,
-        (collected_number)__atomic_load_n(&cgroup_lookup_duration_le_100ms, __ATOMIC_RELAXED));
-    rrddim_set_by_pointer(
-        cgroup_lookup_duration_st,
-        cgroup_lookup_duration_le_500ms_rd,
-        (collected_number)__atomic_load_n(&cgroup_lookup_duration_le_500ms, __ATOMIC_RELAXED));
-    rrddim_set_by_pointer(
-        cgroup_lookup_duration_st,
-        cgroup_lookup_duration_le_1000ms_rd,
-        (collected_number)__atomic_load_n(&cgroup_lookup_duration_le_1000ms, __ATOMIC_RELAXED));
-    rrddim_set_by_pointer(
-        cgroup_lookup_duration_st,
-        cgroup_lookup_duration_gt_1000ms_rd,
-        (collected_number)__atomic_load_n(&cgroup_lookup_duration_gt_1000ms, __ATOMIC_RELAXED));
+    for (size_t i = 0; i < IPC_LATENCY_HISTOGRAM_BUCKETS; i++)
+        rrddim_set_by_pointer(
+            cgroup_lookup_duration_st,
+            cgroup_lookup_duration_rd[i],
+            (collected_number)ipc_latency_histogram_get(&cgroup_lookup_duration, i));
     rrdset_done(cgroup_lookup_duration_st);
 }
 

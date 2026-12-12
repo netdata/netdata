@@ -1522,14 +1522,6 @@ static void topology_render_state_init(NV_TOPOLOGY_RENDER_STATE *state, const NV
     state->local_ip_count = dictionary_entries(ctx->local_ips);
     topology_actor_id_for_host(ctx, state->host_actor_id, sizeof(state->host_actor_id));
 }
-void network_viewer_finalize_response_buffer(BUFFER *wb, time_t now_s, time_t expires_delta_s) {
-    buffer_json_member_add_time_t(wb, "expires", now_s + expires_delta_s);
-    buffer_json_finalize(wb);
-
-    wb->response_code = HTTP_RESP_OK;
-    wb->content_type = CT_APPLICATION_JSON;
-    wb->expires = now_s + expires_delta_s;
-}
 
 BUFFER *network_viewer_json_error_response(int code, const char *message)
 {
@@ -4769,7 +4761,7 @@ BUFFER *network_viewer_topology_result(
             topology_abort_message(abort_status));
     }
 
-    network_viewer_finalize_response_buffer(wb, now_s, NETWORK_VIEWER_RESPONSE_UPDATE_EVERY);
+    buffer_json_finalize_function_result_ok(wb, now_s + NETWORK_VIEWER_RESPONSE_UPDATE_EVERY);
     return wb;
 }
 void network_viewer_topology_function(

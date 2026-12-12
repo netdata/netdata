@@ -495,12 +495,7 @@ static int netdev_function_net_interfaces(BUFFER *wb, const char *function __may
     wb->content_type = CT_APPLICATION_JSON;
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
 
-    buffer_json_member_add_string(wb, "hostname", rrdhost_hostname(localhost));
-    buffer_json_member_add_uint64(wb, "status", HTTP_RESP_OK);
-    buffer_json_member_add_string(wb, "type", "table");
-    buffer_json_member_add_time_t(wb, "update_every", 1);
-    buffer_json_member_add_boolean(wb, "has_history", false);
-    buffer_json_member_add_string(wb, "help", FUNCTION_NETDEV_HELP);
+    buffer_rrdf_table_begin(wb, rrdhost_hostname(localhost), 1, FUNCTION_NETDEV_HELP);
     buffer_json_member_add_array(wb, "data");
 
     double max_traffic_rx = 0.0;
@@ -590,8 +585,7 @@ static int netdev_function_net_interfaces(BUFFER *wb, const char *function __may
         .drops_tx = max_drops_tx,
     });
 
-    buffer_json_member_add_time_t(wb, "expires", now_realtime_sec() + 1);
-    buffer_json_finalize(wb);
+    buffer_json_finalize_with_expiry(wb, now_realtime_sec() + 1);
 
     return HTTP_RESP_OK;
 }
