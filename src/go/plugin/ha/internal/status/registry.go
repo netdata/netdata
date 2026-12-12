@@ -47,6 +47,9 @@ type ControlResult struct {
 	Role   Role
 	Epoch  uint64
 	Result string
+	// Changed reports whether the request changed this member; it is false for a request that found the member as it
+	// asks (already active, already held, not held).
+	Changed bool
 }
 
 // Control applies an operator request in the group's runtime and returns once the runtime has saved and decided

@@ -409,7 +409,58 @@ With `view:units` it returns one row per unit this member or a visible peer has,
 (hidden), `Candidates` (host names of the visible members that have the unit, members in forced standby excepted),
 `Candidate IDs` (hidden) and `Candidate Count`. The default view is `members`.
 
-Three operator Functions change this Agent's member of a running group, `group:<name>`:
+Three operator Functions change this Agent's member of a running group. The group is a required single-select
+parameter, `group`: the dashboard draws it as a dropdown named `Target group` (so it is not confused with the `Group`
+column's filter) of `None`, the default, followed by the running groups, and sends the choice as `selections.group`; an API caller names the group directly with `group:<name>` (or a top-level
+`group` field). Every table response offers the groups running then, so the list follows groups that start and stop;
+an error response carries no list.
+
+The dashboard re-sends a table Function's request on every refresh while its time window is live, so a choice is made
+to apply once:
+
+- A group's choice ID is the group name, `:` and a token: a MAC, under a key drawn at random when the plugin starts, of
+  the Function, the group, the role, epoch, membership and role start time of this Agent's member in the group, and the
+  minute it was listed in. It shows nothing about the group and never names one directly.
+- Only this member is signed: every request changes only this member, and everything that makes a listed request out
+  of date changes it too (an applied request, a step-down after another member's takeover, a hold or resume through
+  another request). Peers joining, failing or returning, frequent during the link trouble in which an operator holds a
+  member, leave a choice valid.
+- A choice applies only while its token matches this member now, in the clock minute it was listed in or the next.
+- Re-sent after it applied, a choice changes nothing and answers what it did and when, then how to repeat it:
+  `<result>, applied at <UTC time>; choose <group> again to repeat it`. The dashboard re-sends at once, so this is
+  usually the first answer an operator reads.
+- A chosen request that ended before the group answered (canceled, 499, or timed out, 504) may still have applied.
+  Re-sent while the group runs, once its choice no longer matches, it answers `outcome unknown: the request ended at <UTC time> before the
+  group answered, so it may have applied; the role shown is current; check ha-status, or choose <group> again to repeat
+  it`. While its choice still matches, the request did not change this member, so the re-sent request applies it.
+- For these answers the handler keeps, in memory, two outcomes per Function and group: the choice ID of the last chosen
+  request that the group says changed this member (with its result and time), and that of the last one that ended
+  before the group answered (outcome unknown). They are kept apart, so an earlier choice whose request times out after
+  a later choice applied does not hide the later one. The group's reply says whether the request changed the member;
+  a request that changed nothing records nothing, an outcome is never replaced by a later request of the same choice,
+  and a request of a choice kept as applied that ends unknown is not kept. Only the last applied choice is kept: once a
+  later choice applies, an earlier one that applied is answered `outcome unknown` if it is also kept as unknown, else
+  out of date.
+- Every other choice that no longer matches is answered `not applied: this choice is out of date` and asks to choose
+  the group again: one listed before this member changed for another reason, before a plugin restart (new key, and the
+  applied choices are forgotten), or in a clock minute before the previous one, as when a saved dashboard address
+  restores it.
+- Both answers show the member's role and epoch now, so a page left open never shows a role that is no longer true.
+  The answer of the request that applied shows the role and epoch it left; the runtime publishes them before it
+  replies, so `ha-status` shows the same at once.
+- The dashboard keeps the chosen ID selected and draws it by the name the answer's group list gives it, or as the raw
+  ID when the list lacks it. The answer to a chosen request therefore lists that ID: as the group's entry while it is
+  the group's current choice, otherwise as `<group> (applied)`, `<group> (outcome unknown)` or `<group> (out of date)` next to the group's fresh
+  entry, so repeating the request is one click on `<group>`. An info request and an API caller's answer list the
+  fresh entries only.
+- A request that changed nothing (`already ...`, `not in forced standby`) leaves the member as it was, so its choice
+  keeps answering the same until the member changes or the choice's window ends (the minute it was listed in and the
+  next); after that it is out of date.
+- The admin check comes before a choice is read, and an admin can name a group directly anyway: a choice limits the
+  dashboard's requests, it grants nothing. An info request, which lists the groups by design, and a request already
+  canceled return before the check.
+- The group can still change between the check and the request reaching it; the next re-sent request then changes
+  nothing.
 
 | Function | Effect | Result |
 |---|---|---|
@@ -421,9 +472,12 @@ Three operator Functions change this Agent's member of a running group, `group:<
   and epoch then, and the other groups' current state. Collection plugins learn the new answer at their next renewal,
   within 5 s by default.
 - Access and refusals: the admin access mask (`0x7b`, permission to edit the Agent's configuration) is required. An
-  info request or a call without `group` changes nothing and lists the running groups; a non-admin call (403), an
-  argument other than `group` (400, the Cloud table's request fields aside), an empty group (400) or a group that does
-  not run here (404) changes nothing. A save of `ha-standby` or
+  info request, a call without `group` and the `None` choice (ID `:none`, which no job name can be) change nothing
+  and list the running groups, so opening a Function in the dashboard changes nothing. The dashboard's own filters in
+  the payload, the search term (`query`) and column filters (`selections.<Column>`), are applied by the dashboard and
+  ignored here. A non-admin call (403), a `key:value` argument other than `group` (400), another payload field or
+  selection (400, the Cloud table's request fields aside), a group name selected without a choice (400), an empty
+  group (400) or a group that does not run here (404) changes nothing. A save of `ha-standby` or
   `ha-resume` that fails before the file is replaced answers 500 and changes nothing; one whose directory sync fails
   after it applies and answers that it is not confirmed durable (state file, above). A failed takeover write answers
   500 and ends the group's runtime, the reply saying that a forced standby may have ended. A group that stops first

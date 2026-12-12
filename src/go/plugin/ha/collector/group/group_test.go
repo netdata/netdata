@@ -326,9 +326,10 @@ func TestGroupTakeover(t *testing.T) {
 
 	res := tc.control(next, status.ActionTakeover)
 	assert.Equal(t, status.ControlResult{
-		Role:   status.RoleActive,
-		Epoch:  before.Epoch + 1,
-		Result: "active",
+		Role:    status.RoleActive,
+		Epoch:   before.Epoch + 1,
+		Result:  "active",
+		Changed: true,
 	}, res, "the reply follows the takeover")
 	tc.wait(testSlack, "the promoted member is the only active one", func() bool {
 		return slices.Equal(tc.activeMembers(ids...), []string{next})
@@ -347,9 +348,10 @@ func TestGroupStandbyHandsOver(t *testing.T) {
 	before, _ := tc.local(old)
 
 	assert.Equal(t, status.ControlResult{
-		Role:   status.RoleForcedStandby,
-		Epoch:  before.Epoch,
-		Result: "forced standby",
+		Role:    status.RoleForcedStandby,
+		Epoch:   before.Epoch,
+		Result:  "forced standby",
+		Changed: true,
 	}, tc.control(old, status.ActionStandby))
 	assert.Equal(t, "already in forced standby", tc.control(old, status.ActionStandby).Result)
 	held := time.Now()

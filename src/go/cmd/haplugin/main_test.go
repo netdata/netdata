@@ -488,8 +488,134 @@ func captureStderr(t *testing.T) func() string {
 	}
 }
 
+// assertGroupList checks a control Function's group list: None, the default, then the choice of files.
+func assertGroupList(t *testing.T, response map[string]any, name string) {
+	t.Helper()
+	params := response["required_params"].([]any)
+	require.Len(t, params, 1, name)
+	param := params[0].(map[string]any)
+	options := param["options"].([]any)
+	require.Len(t, options, 2, name)
+	choice := options[1].(map[string]any)
+	assert.True(t, strings.HasPrefix(choice["id"].(string), "files:"), name)
+	param["options"] = nil
+	assert.Equal(t, map[string]any{
+		"id":      "group",
+		"name":    "Target group",
+		"help":    "High availability group to apply the request to; None changes nothing and lists the running groups",
+		"type":    "select",
+		"options": nil,
+	}, param, name)
+	assert.Equal(t, map[string]any{"id": ":none", "name": "None", "defaultSelected": true}, options[0], name)
+	assert.Equal(t, "files", choice["name"], name)
+	assert.Equal(t, []any{"group"}, response["accepted_params"], name)
+}
+
+// filesChoice returns the choice of files in the group list of a control Function's info response.
+func filesChoice(t *testing.T, a *haAgent, function string) string {
+	t.Helper()
+	status, response := a.requestAs(t, "0x7b", function+" info", "")
+	require.Equal(t, 200, status)
+	options := response["required_params"].([]any)[0].(map[string]any)["options"].([]any)
+	return options[1].(map[string]any)["id"].(string)
+}
+
+// The dashboard re-sends its request on every refresh: a choice of the group list applies once, and a choice listed
+// before the group changed, or before a plugin restart, changes nothing. A re-sent request shows the member's current
+// role, and its answer lists the choice the dashboard keeps selected under a name.
+func TestControlFunctionsDashboardChoice(t *testing.T) {
+	stateDir := t.TempDir()
+	confDir := configDir(t, "jobs:\n  - name: files\n")
+	a := startAgent(t, confDir, stateDir)
+	a.enable(t, "ha:collector:group:files")
+	a.waitEpochs(t, map[string]uint64{"files": 1})
+
+	const (
+		stale   = "not applied: this choice is out of date"
+		applied = ", applied at "
+	)
+	dashboard := func(choice string) string {
+		return `{"selections":{"group":["` + choice + `"],"Role":["active"]},"query":"fil","timeout":120000,"last":200}`
+	}
+	send := func(a *haAgent, function, payload string) (role, result string, epoch float64) {
+		t.Helper()
+		status, response := a.requestAs(t, "0x7b", function, payload)
+		require.Equal(t, 200, status, response)
+		columns := response["columns"].(map[string]any)
+		index := func(name string) int { return int(columns[name].(map[string]any)["index"].(float64)) }
+		rows := response["data"].([]any)
+		require.Len(t, rows, 1)
+		row := rows[0].([]any)
+		return row[index("Role")].(string), row[index("Result")].(string), row[index("Takeover Epoch")].(float64)
+	}
+	// listed returns the group list of the answer to a request, as ID and name pairs.
+	listed := func(a *haAgent, function, payload string) [][2]string {
+		t.Helper()
+		status, response := a.requestAs(t, "0x7b", function, payload)
+		require.Equal(t, 200, status, response)
+		var pairs [][2]string
+		for _, o := range response["required_params"].([]any)[0].(map[string]any)["options"].([]any) {
+			option := o.(map[string]any)
+			pairs = append(pairs, [2]string{option["id"].(string), option["name"].(string)})
+		}
+		return pairs
+	}
+
+	standbyChoice := filesChoice(t, a, "ha-standby")
+	standby := dashboard(standbyChoice)
+	role, result, _ := send(a, "ha-standby", standby)
+	assert.Equal(t, "forced_standby", role)
+	assert.Equal(t, "forced standby", result)
+	for range 2 {
+		role, result, _ = send(a, "ha-standby", standby)
+		assert.Equal(t, "forced_standby", role)
+		assert.True(t, strings.HasPrefix(result, "forced standby"+applied), result)
+		assert.True(t, strings.HasSuffix(result, " UTC; choose files again to repeat it"), result)
+	}
+	assert.Equal(t, [][2]string{
+		{":none", "None"},
+		{filesChoice(t, a, "ha-standby"), "files"},
+		{standbyChoice, "files (applied)"},
+	}, listed(a, "ha-standby", standby))
+
+	// A resume from elsewhere is not undone by the standby page still refreshing, which keeps answering what its
+	// choice did and shows the role the member has now.
+	role, _, _ = send(a, "ha-resume group:files", "")
+	assert.Equal(t, "pending", role)
+	role, result, _ = send(a, "ha-standby", standby)
+	assert.True(t, strings.HasPrefix(result, "forced standby"+applied), result)
+	assert.Equal(t, "pending", role, "the member is not held again")
+
+	takeover := dashboard(filesChoice(t, a, "ha-takeover"))
+	role, result, epoch := send(a, "ha-takeover", takeover)
+	assert.Equal(t, "active", role)
+	assert.Equal(t, "active", result)
+	assert.Equal(t, float64(2), epoch)
+	role, result, epoch = send(a, "ha-takeover", takeover)
+	assert.Equal(t, "active", role)
+	assert.True(t, strings.HasPrefix(result, "active"+applied), result)
+	assert.Equal(t, float64(2), epoch)
+
+	// A choice listed before a plugin restart changes nothing after it, though its request would apply.
+	restoredChoice := filesChoice(t, a, "ha-standby")
+	restored := dashboard(restoredChoice)
+	a.stop(t)
+	a = startAgent(t, confDir, stateDir)
+	a.enable(t, "ha:collector:group:files")
+	a.waitEpochs(t, map[string]uint64{"files": 3})
+	role, result, _ = send(a, "ha-standby", restored)
+	assert.Equal(t, "active", role)
+	assert.True(t, strings.HasPrefix(result, stale), result)
+	assert.Equal(t, [][2]string{
+		{":none", "None"},
+		{filesChoice(t, a, "ha-standby"), "files"},
+		{restoredChoice, "files (out of date)"},
+	}, listed(a, "ha-standby", restored))
+	a.stop(t)
+}
+
 // The operator Functions change nothing unless an admin call names a running group; applied requests answer with the
-// state they left.
+// state they left. The dashboard's requests carry the group selector's choice under selections, None by default.
 func TestControlFunctions(t *testing.T) {
 	schema := uiSchema(t)
 	a := startAgent(t, configDir(t, "jobs:\n  - name: files\n"), t.TempDir())
@@ -500,14 +626,25 @@ func TestControlFunctions(t *testing.T) {
 	a.waitEpochs(t, map[string]uint64{"files": 1})
 
 	const admin, member = "0x7b", "0x1b"
+	dashboard := func(group string) string {
+		return `{"selections":{"group":["` + group + `"]},"timeout":120000,"last":200}`
+	}
 	tests := []struct {
-		name, permissions, command string
-		wantStatus                 int
-		wantRole, wantResult       string
+		name, permissions, command, payload string
+		wantStatus                          int
+		wantRole, wantResult                string
+		// wantEpoch, when set, is the takeover epoch the request left: a repeated takeover keeps it.
+		wantEpoch float64
 	}{
 		{name: "info", permissions: member, command: "ha-standby info", wantStatus: 200, wantRole: "active"},
 		{name: "member access", permissions: member, command: "ha-standby group:files", wantStatus: 403},
 		{name: "no group", permissions: admin, command: "ha-resume", wantStatus: 200, wantRole: "active"},
+		{name: "dashboard default takeover", permissions: admin, command: "ha-takeover", payload: dashboard(":none"),
+			wantStatus: 200, wantRole: "active"},
+		{name: "dashboard default standby", permissions: admin, command: "ha-standby", payload: dashboard(":none"),
+			wantStatus: 200, wantRole: "active"},
+		{name: "dashboard default resume", permissions: admin, command: "ha-resume", payload: dashboard(":none"),
+			wantStatus: 200, wantRole: "active"},
 		{name: "empty group", permissions: admin, command: "ha-standby group:", wantStatus: 400},
 		{name: "unknown group", permissions: admin, command: "ha-takeover group:other", wantStatus: 404},
 		{name: "takeover when active", permissions: admin, command: "ha-takeover group:files", wantStatus: 200,
@@ -523,15 +660,18 @@ func TestControlFunctions(t *testing.T) {
 		{name: "standby before a takeover", permissions: admin, command: "ha-standby group:files", wantStatus: 200,
 			wantRole: "forced_standby", wantResult: "forced standby"},
 		{name: "takeover ends the hold", permissions: admin, command: "ha-takeover group:files", wantStatus: 200,
-			wantRole: "active", wantResult: "active, forced standby ended"},
+			wantRole: "active", wantResult: "active, forced standby ended", wantEpoch: 2},
+		{name: "takeover again", permissions: admin, command: "ha-takeover group:files", wantStatus: 200,
+			wantRole: "active", wantResult: "already active", wantEpoch: 2},
 	}
 	for _, test := range tests {
-		status, response := a.requestAs(t, test.permissions, test.command, "")
+		status, response := a.requestAs(t, test.permissions, test.command, test.payload)
 		require.Equal(t, test.wantStatus, status, test.name)
 		if status != 200 {
 			continue
 		}
 		require.NoError(t, schema.Validate(response), test.name)
+		assertGroupList(t, response, test.name)
 		columns := response["columns"].(map[string]any)
 		index := func(name string) int { return int(columns[name].(map[string]any)["index"].(float64)) }
 		rows := response["data"].([]any)
@@ -539,6 +679,9 @@ func TestControlFunctions(t *testing.T) {
 		row := rows[0].([]any)
 		assert.Equal(t, test.wantRole, row[index("Role")], test.name)
 		assert.Equal(t, test.wantResult, row[index("Result")], test.name)
+		if test.wantEpoch != 0 {
+			assert.Equal(t, test.wantEpoch, row[index("Takeover Epoch")], test.name)
+		}
 	}
 	a.stop(t)
 }
