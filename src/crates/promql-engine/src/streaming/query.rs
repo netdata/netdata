@@ -506,9 +506,10 @@ impl Plan {
         }
     }
 
-    fn graph_window_maps(&self) -> bool {
+    fn graph_window_maps(&self, delayed: bool) -> bool {
         self.maps.iter().any(|map| {
             matches!(map, Map::Labels(_))
+                || (!delayed && matches!(map, Map::Negate))
                 || map.sourced()
                 || (self.aggregate.is_none() && matches!(map, Map::Histogram { .. }))
         })
@@ -1127,7 +1128,7 @@ impl Plan {
                 graph::GraphInput::Storage,
             )?));
         }
-        let graph_maps_required = plan.graph_window_maps()
+        let graph_maps_required = plan.graph_window_maps(query.options.delayed_name_removal)
             || window_maps
                 .iter()
                 .any(|(_, map)| map.requires_vector_input());

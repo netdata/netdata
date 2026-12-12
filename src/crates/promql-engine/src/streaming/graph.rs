@@ -579,7 +579,7 @@ impl<'q> SelectionLabels<'q> {
                 })?;
             self.encoding_failures = failed;
             if let Some(clock) = &mut self.selector_clock {
-                clock.productive_collisions = collision && self.maps.len() != 1;
+                clock.productive_collisions = collision;
                 clock.merge_output = collision && self.root.absence().is_none();
             }
             return Ok(());
@@ -646,6 +646,7 @@ impl<'q> SelectionLabels<'q> {
     fn rewrite(
         &self,
         depth: usize,
+        finalize: bool,
         series: &impl Series,
         control: &Control,
         account: &QueryAccounting,
@@ -655,7 +656,7 @@ impl<'q> SelectionLabels<'q> {
             self.calls_from(depth),
             self.child,
             self.delayed,
-            depth == 0 && self.root_cleanup,
+            finalize && depth == 0 && self.root_cleanup,
             series,
             |_| {},
             control,
@@ -936,10 +937,18 @@ where
         }
     }
 
-    fn cleanup_collisions(&mut self) -> Option<&mut CollisionState> {
+    fn has_deferred_collisions(&self) -> bool {
         match self {
-            Self::Map(state) if state.deferred_duplicates => state.collisions(),
-            _ => None,
+            Self::Map(state) => {
+                state.deferred_duplicates
+                    && state
+                        .labels
+                        .as_ref()
+                        .and_then(MapLabels::collision_classes)
+                        .is_some_and(CollisionState::has_collisions)
+            }
+            Self::Stored(state) => state.has_deferred_collisions(),
+            _ => false,
         }
     }
 
@@ -1420,6 +1429,7 @@ enum MatrixConsumer {
     Matrix,
     Vector,
     Invariant,
+    RootInvariant,
 }
 
 impl MatrixConsumer {
@@ -1429,6 +1439,8 @@ impl MatrixConsumer {
         prepared: &Prepared<'_>,
         control: &Control,
     ) -> Result<Self, Interrupted> {
+        let mut invariant = false;
+        let mut root_owns_merge = true;
         // Transparent syntax can own Go's invariant wrapper even when it has no graph node.
         for (index, parent) in compiled
             .expression
@@ -1442,9 +1454,7 @@ impl MatrixConsumer {
             if !parent.expression.children().any(|id| id == ast) {
                 continue;
             }
-            if prepared.flags().boundaries[ast.0] {
-                return Ok(Self::Invariant);
-            }
+            invariant |= prepared.flags().boundaries[ast.0];
             match &parent.expression {
                 Expr::Paren(_)
                 | Expr::Unary {
@@ -1452,14 +1462,23 @@ impl MatrixConsumer {
                     ..
                 } => ast = NodeId(index),
                 // Delayed negation mutates the merged matrix before it is gathered.
-                Expr::Unary { .. } if compiled.options.delayed_name_removal => ast = NodeId(index),
+                Expr::Unary { .. } if compiled.options.delayed_name_removal => {
+                    ast = NodeId(index);
+                    root_owns_merge = false;
+                }
+                _ if invariant => return Ok(Self::Invariant),
                 Expr::Unary { .. } | Expr::Subquery { .. } => return Ok(Self::Matrix),
                 expr if label_functions::is_label_call(expr) => return Ok(Self::Matrix),
                 _ => return Ok(Self::Vector),
             }
         }
-        Ok(if prepared.flags().boundaries[ast.0] {
-            Self::Invariant
+        Ok(if invariant || prepared.flags().boundaries[ast.0] {
+            if root_owns_merge {
+                // Root publication accounts for the child before unwrapping it.
+                Self::RootInvariant
+            } else {
+                Self::Invariant
+            }
         } else {
             Self::Matrix
         })
@@ -1475,6 +1494,7 @@ struct MatrixLaneClass {
 
 struct MatrixLanes {
     consumer: MatrixConsumer,
+    root_mixed: bool,
     classes: AccountedVec<MatrixLaneClass>,
 }
 
@@ -1514,6 +1534,7 @@ impl MatrixLanes {
         if mixed && self.consumer == MatrixConsumer::Invariant {
             return Err(EvaluationError::Invalid("unexpected number of samples").into());
         }
+        self.root_mixed |= mixed && self.consumer == MatrixConsumer::RootInvariant;
         if self.consumer == MatrixConsumer::Vector {
             // gatherVector takes the float first. The histogram left at that time
             // can never match a later evaluation timestamp.
@@ -1856,6 +1877,7 @@ impl MapState {
                     self.matrix_lanes = Some(AccountedBox::new(
                         MatrixLanes {
                             consumer: MatrixConsumer::at(ast, compiled, prepared, control)?,
+                            root_mixed: false,
                             classes: AccountedVec::new(account, MemoryKind::Workspace),
                         },
                         &AllocationContext::new(account, MemoryKind::Workspace),
@@ -2986,7 +3008,7 @@ impl<'q> Graph<'q> {
                 plan.operator,
                 Operator::Window(_) | Operator::Single(_) | Operator::Numeric(_)
             )
-            && plan.graph_window_maps();
+            && plan.graph_window_maps(delayed);
         // A distribution groups classic buckets across ordinals. Later labels belong to its output.
         let distribution = maps.iter().any(|(_, map)| map.requires_vector_input())
             || window_maps
@@ -4214,7 +4236,7 @@ impl<'q> Graph<'q> {
                         let selection = selection.expect("selection label specification");
                         let depth = selection.depth(nodes[index].ast).expect("selection map");
                         *labels = selection
-                            .rewrite(depth, &roster[ordinal].value, control, account)?
+                            .rewrite(depth, true, &roster[ordinal].value, control, account)?
                             .0;
                         labels.views_checked(account, control).map_err(Into::into)
                     }
@@ -4387,28 +4409,29 @@ impl<'q> Graph<'q> {
                     if !state.excludes(ordinal)
                         && Self::available(nodes, inputs, input, ordinal)
                         && selection
-                            .rewrite(depth, &roster[ordinal].value, control, account)?
+                            .rewrite(depth, false, &roster[ordinal].value, control, account)?
                             .1
                     {
                         state.record_name_write(ordinal, account);
                     }
                 }
             }
+            // These are intermediate identities. Delayed cleanup is a typed
+            // matrix merge at publication, even for an ordered window chain.
             let checked = matches!(map, Map::Labels(_))
                 || (!selection.delayed
-                    && map.projects(LabelProjection::All) != LabelProjection::All)
-                || (depth == 0 && selection.root_cleanup);
-            let needs_check = selection.selector_clock.as_ref().is_none_or(|clock| {
-                clock.productive_collisions
-                    && !(depth == 0 && selection.delayed && clock.merge_output)
-            });
+                    && map.projects(LabelProjection::All) != LabelProjection::All);
+            let needs_check = selection
+                .selector_clock
+                .as_ref()
+                .is_none_or(|clock| clock.productive_collisions);
             let collisions = if needs_check && checked && len > 1 {
                 let valid = |ordinal| {
                     !state.excludes(ordinal) && Self::available(nodes, inputs, input, ordinal)
                 };
                 let rewrite = |ordinal: usize| {
                     selection
-                        .rewrite(depth, &roster[ordinal].value, control, account)
+                        .rewrite(depth, false, &roster[ordinal].value, control, account)
                         .map(|(row, _)| row)
                 };
                 Some(CollisionState::new_with_growth(

@@ -8377,56 +8377,51 @@ fn delayed_stored_root_merges_distinct_sample_kinds() {
     }
     provider.series[1].source.sample = zero_histogram;
 
-    for (expression, request, ticks) in [
-        (
-            br#"sum_over_time({job="worker"}[1s])"# as &[u8],
-            QueryRequest::Instant { time_ms: 2000 },
-            1,
-        ),
-        (
-            br#"sum_over_time({job="worker"}[1s] @ 2)"#,
-            range(2000, 3000, 1000),
-            2,
-        ),
+    for (selector, request, ticks) in [
+        (r#"{job="worker"}[1s]"#, QueryRequest::Instant { time_ms: 2000 }, 1),
+        (r#"{job="worker"}[1s] @ 2"#, range(2000, 3000, 1000), 2),
     ] {
-        let query = engine
-            .compile(
-                expression,
-                EngineOptions {
-                    delayed_name_removal: true,
-                    ..EngineOptions::default()
-                },
-                &control,
-            )
-            .unwrap();
-        let (answer, _) = collect(&query, &provider, request);
-        let [series] = &*answer.series else {
-            panic!("expected the final job labelset to identify one series");
-        };
-        // The fixed window has float 2 and a histogram with count 4. Go's delayed
-        // matrix cleanup merges both (engine.go:4310–4398). Instant conversion
-        // keeps the histogram, and the range response preserves both lanes.
-        let histograms: Vec<_> = series
-            .points
-            .iter()
-            .filter_map(|point| match &point.value {
-                OwnedValue::Histogram(value) => Some((point.time_ms, value.as_ref().count)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(histograms, [(2000, 4.0), (3000, 4.0)][..ticks]);
-        let floats: Vec<_> = series
-            .points
-            .iter()
-            .filter_map(|point| match point.value {
-                OwnedValue::Float(value) => Some((point.time_ms, value.to_bits())),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            floats,
-            [(2000, 2.0_f64.to_bits()), (3000, 2.0_f64.to_bits())][..2 * (ticks - 1)]
-        );
+        let sum = format!("sum_over_time({selector})");
+        for expression in [sum.clone(), format!(r#"label_join({sum}, "copied", "", "job") * 1"#)] {
+            let query = engine
+                .compile(
+                    expression.as_bytes(),
+                    EngineOptions {
+                        delayed_name_removal: true,
+                        ..EngineOptions::default()
+                    },
+                    &control,
+                )
+                .unwrap();
+            let (answer, _) = collect(&query, &provider, request);
+            let [series] = &*answer.series else {
+                panic!("expected the final labels to identify one series");
+            };
+            // The fixed window has float 2 and a histogram with count 4. Go's delayed
+            // matrix cleanup merges both (engine.go:4310–4398). Instant conversion
+            // keeps the histogram, and the range response preserves both lanes.
+            let histograms: Vec<_> = series
+                .points
+                .iter()
+                .filter_map(|point| match &point.value {
+                    OwnedValue::Histogram(value) => Some((point.time_ms, value.as_ref().count)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(histograms, [(2000, 4.0), (3000, 4.0)][..ticks]);
+            let floats: Vec<_> = series
+                .points
+                .iter()
+                .filter_map(|point| match point.value {
+                    OwnedValue::Float(value) => Some((point.time_ms, value.to_bits())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                floats,
+                [(2000, 2.0_f64.to_bits()), (3000, 2.0_f64.to_bits())][..2 * (ticks - 1)]
+            );
+        }
     }
 }
 

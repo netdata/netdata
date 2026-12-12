@@ -1675,13 +1675,13 @@ where
                 .and_then(|s| s.selector_clock.as_ref())
                 .is_some_and(|clock| clock.merge_output);
         let invariant_merge = merge_output
-            && self.run.scope.prepared.flags().boundaries[self.nodes[self.root].ast.0]
-            && (!delayed
-                || matches!(
-                    self.nodes[self.root].operation,
-                    Operation::Map(MapOperator::Value(Map::Labels(_)))
-                ));
-        let mut invariant_mixed = false;
+            && (!delayed || label_output)
+            && MatrixConsumer::at(
+                self.nodes[self.root].ast,
+                self.run.compiled,
+                self.run.scope.prepared,
+                self.run.control,
+            )? == MatrixConsumer::RootInvariant;
         // A computed roster can acquire colliding groups after its first tick.
         let aggregate_aliases = match &self.states[self.root] {
             RuntimeState::Aggregate(state) => state
@@ -1696,8 +1696,7 @@ where
                 self.nodes[self.root].name_policy,
                 NamePolicy::LastProductive | NamePolicy::Drop
             ) || Graph::maps_computed_window(self.nodes, self.root)
-                || matches!(&self.states[self.root],
-                    RuntimeState::Stored(state) if state.has_deferred_collisions())
+                || self.states[self.root].has_deferred_collisions()
                 || matches!(
                     self.nodes[self.root].operation,
                     Operation::Binary
@@ -1731,9 +1730,6 @@ where
             && self.nodes[self.root].fixed
             && provisional.is_none()
             && publication.is_none()
-            && !self.states[self.root]
-                .cleanup_collisions()
-                .is_some_and(|c| c.has_collisions())
             && self
                 .selection
                 .is_some_and(|labels| labels.selector_clock.is_some())
@@ -1820,20 +1816,9 @@ where
                             let (id, _) = self.publication_binding(runs, index, sample)?;
                             cleanup_duplicate |=
                                 index.observe(id, time, sample.value.as_ref().kind_bit());
-                            invariant_mixed |= invariant_merge && index.keys[id].kinds == 3;
                         }
-                    }
-                    if let Some(collisions) = self.states[self.root].cleanup_collisions() {
-                        collisions.begin();
                     }
                     for sample in &mut vector.samples {
-                        if !(unary_output || label_output)
-                            && let Some(collisions) = self.states[self.root].cleanup_collisions()
-                            && collisions.duplicate(sample.ordinal, self.run.control)?
-                        {
-                            cleanup_duplicate = true;
-                            continue;
-                        }
                         let owned_labels;
                         let (series_id, labels): (_, &[_]) = if let Some(marks) = &mut provisional {
                             let ordinal = sample.ordinal;
@@ -1854,11 +1839,7 @@ where
                                 }
                                 false
                             } else {
-                                let overlap =
-                                    publication.observe(id, time, sample.value.as_ref().kind_bit());
-                                invariant_mixed |=
-                                    invariant_merge && publication.keys[id].kinds == 3;
-                                overlap
+                                publication.observe(id, time, sample.value.as_ref().kind_bit())
                             };
                             // An immediate matrix function checks all productive series after evaluation.
                             let duplicate = duplicate
@@ -1983,7 +1964,9 @@ where
         if cleanup_duplicate {
             return Err(EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into());
         }
-        if invariant_mixed {
+        if matches!(&self.states[self.root], RuntimeState::Map(state)
+            if state.matrix_lanes.as_ref().is_some_and(|lanes| lanes.root_mixed))
+        {
             return Err(EvaluationError::Invalid("unexpected number of samples").into());
         }
         if let Some(marks) = provisional {
