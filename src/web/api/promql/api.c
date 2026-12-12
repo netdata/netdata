@@ -8,7 +8,7 @@
 static pthread_mutex_t api_lock = PTHREAD_MUTEX_INITIALIZER;
 static netdata_promql_engine_t *api_engine;
 static size_t api_users;
-static bool api_stopping, api_decoded_replay;
+static bool api_stopping, api_decoded_replay, api_pin_window_pages;
 static int64_t api_lookback;
 static const char *api_directory;
 
@@ -48,6 +48,8 @@ static uint32_t engine_acquire(PROMQL_API_REQUEST *request) {
             status = netdata_promql_engine_create(&options, &api_engine);
             api_decoded_replay = inicfg_get_boolean(&netdata_config, "promql", "decoded replay buffer",
                                                       netdata_conf_is_parent());
+            api_pin_window_pages = inicfg_get_boolean(&netdata_config, "promql", "pin window pages",
+                                                         netdata_conf_is_parent());
             api_directory = inicfg_get(&netdata_config, "promql", "temporary directory", netdata_configured_cache_dir);
         }
         if(status != NETDATA_PROMQL_OK && api_engine) { netdata_promql_engine_release(api_engine); api_engine = NULL; }
@@ -56,6 +58,7 @@ static uint32_t engine_acquire(PROMQL_API_REQUEST *request) {
         api_users++;
         request->engine = api_engine; request->engine_acquired = true;
         request->context.decoded_replay = api_decoded_replay;
+        request->context.anchor_pins = !api_pin_window_pages;
         request->directory = api_directory; request->request.lookback_ns = api_lookback;
     }
     pthread_mutex_unlock(&api_lock);

@@ -170,7 +170,9 @@ struct page_details {
     uint32_t update_every_s;
     PDC_PAGE_STATUS status;
     RRDENG_READ_ERROR error;
+    uint32_t extent_slot;
     bool demand;
+    bool exact_replay;
     struct pgd *private_page;
     RRDENG_READ_LEASE allocation, private_allocation, scratch_allocation, borrowed_allocation;
     RRDENG_READ_LEASE router_allocation, extent_allocation;
@@ -617,7 +619,8 @@ static inline bool pdc_page_matches_descriptor(const struct page_details *pd, co
     // Merged readers may infer different intervals for the same legacy singleton timestamp.
     bool inferred_singleton = vd->entries == 1 && vd->start_time_s == vd->end_time_s &&
                               !rrdeng_page_type_is_counter(vd->type) && pd->update_every_s;
-    return pd->first_time_s == vd->start_time_s && pd->last_time_s == vd->end_time_s &&
+    return pd->first_time_s == vd->start_time_s &&
+           (pd->exact_replay ? pd->last_time_s <= vd->end_time_s : pd->last_time_s == vd->end_time_s) &&
            (pd->update_every_s == vd->update_every_s || inferred_singleton);
 }
 

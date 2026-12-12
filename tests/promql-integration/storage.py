@@ -32,6 +32,7 @@ PROVIDER_CASES = {
     "average-overlap", "average-overlap-option", "average-forward", "rate-overlap",
     "gap-prefix", "reset-gap-prefix", "fine-coarse-fine", "fine-coarse-first", "fine-coarse-last",
     "fine-coarse-negative", "fine-coarse-absolute", "fine-coarse-native", "fine-coarse-alias", "fine-coarse-replay",
+    "fine-coarse-anchor-window",
 }
 PROVIDER_CASES |= {f"checkpoint-{mode}-{pages}" for mode in ("native", "legacy")
                    for pages in (16, 17, 33, 129, 513, 2049)}
@@ -285,9 +286,11 @@ def main():
                                             for cache in ["journal", "journal-warm"]}
                 windows = [row for row in rows if "retained_window" in row]
                 expected_windows = [{"retained_window": True, "exit_cases": 5, "errors": 0}] if phase == "read" else []
+                anchor_windows = [row for row in rows if "anchor_window" in row or "anchor_hot_window" in row]
+                expected_anchors = [{"anchor_window": True, "errors": 0}, {"anchor_hot_window": True, "errors": 0}] if phase == "read" else []
                 overlaps = [row for row in rows if "window_overlap" in row]
                 expected_overlap = [{"window_overlap": True, "errors": 0}] if phase == "read" else []
-                if windows != expected_windows or overlaps != expected_overlap:
+                if windows != expected_windows or overlaps != expected_overlap or anchor_windows != expected_anchors:
                     raise RuntimeError("retained PGC window coverage differs")
                 faults = [row for row in rows if "storage_fault" in row]
                 collections = [row for row in rows if "collection_case" in row]
@@ -330,7 +333,7 @@ def main():
                 expected_aclk = ACLK_SOURCE_CASES if phase == "read" else set()
                 expected_operations = OPERATION_CASES if phase == "read" else set()
                 expected_routes = API_ROUTE_CASES if phase == "read" else set()
-                if (result or len(rows) != 36 + len(grouped) + len(expected_windows) + len(expected_overlap) + len(expected_prefix) + len(expected_geometry) + len(expected_singletons) + len(expected_faults) + len(expected_collections) + len(expected_providers) + len(expected_checkpoints) + len(expected_checkpoint_callbacks) + len(expected_discoveries) + len(expected_outputs) + sum(expected_natives.values()) + len(expected_readers) + int(phase == "read") + len(expected_refs) + len(expected_descriptions) + len(expected_description_sorts) + len(expected_description_costs) + len(expected_description_keys) + len(expected_requests) + len(expected_api) + len(expected_mqtt) + len(expected_aclk) + len(expected_operations) + len(expected_routes)
+                if (result or len(rows) != 36 + len(grouped) + len(expected_windows) + len(expected_anchors) + len(expected_overlap) + len(expected_prefix) + len(expected_geometry) + len(expected_singletons) + len(expected_faults) + len(expected_collections) + len(expected_providers) + len(expected_checkpoints) + len(expected_checkpoint_callbacks) + len(expected_discoveries) + len(expected_outputs) + sum(expected_natives.values()) + len(expected_readers) + int(phase == "read") + len(expected_refs) + len(expected_descriptions) + len(expected_description_sorts) + len(expected_description_costs) + len(expected_description_keys) + len(expected_requests) + len(expected_api) + len(expected_mqtt) + len(expected_aclk) + len(expected_operations) + len(expected_routes)
                         or {row["storage_geometry"] for row in geometry} != expected_geometry
                         or any(row["errors"] for row in rows)
                         or {(row["storage_singleton"], row["tier"]) for row in singletons} != expected_singletons

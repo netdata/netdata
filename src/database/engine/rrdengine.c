@@ -748,6 +748,15 @@ extent_flush_to_open(struct rrdengine_instance *ctx, struct extent_io_descriptor
         if (likely(!have_error))
             stored_slots += descr->slots;
 
+        if(likely(!have_error) && descr->provenance) {
+            rrdeng_page_publish_location(descr->provenance, (RRDENG_PAGE_LOCATION){
+                .file = datafile->fileno,
+                .block = OFFSET_TO_BLOCK(xt_io_descr->pos),
+                .bytes = xt_io_descr->bytes,
+                .slot = i,
+            });
+        }
+
         if (likely(still_running && !have_error)) {
             pgc_open_add_hot_page(
                 (Word_t)ctx,

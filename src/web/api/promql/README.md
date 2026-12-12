@@ -179,6 +179,7 @@ The `[promql]` section in `netdata.conf` has these settings:
 | `lookback delta` | `5m` |
 | `default subquery step` | `1m` |
 | `temporary directory` | Netdata's configured cache directory |
+| `pin window pages` | yes on Parents, no on other Agents |
 | `experimental functions` | no |
 | `binary fill modifiers` | no |
 | `extended range selectors` | no |
@@ -193,6 +194,10 @@ and transport packet ceilings remain in force.
 Raw samples are read in bounded pages rather than loading a complete series or time-by-series dataset. Retained
 metadata references, aggregation state and result indexes still grow with query cardinality. Shared DBengine LRU
 memory is reported separately from query-owned allocations; accounting is not a measurement of total process RSS.
+With `pin window pages` disabled, the DBengine reader pins the pages touched by its two live cursor positions
+and temporarily borrows one interior page at a time during replay. The upper cursor can touch a successor page
+to prove a boundary without delivering a sample. With the setting enabled, retained window pages stay pinned
+until the lower cursor passes them. Both modes use the same samples and windows.
 
 PromQL keeps provisional output and the finished response in query-accounted RAM. Range results retain timestamps
 and exact float bits until identity checks and sorting finish. The sink releases each series as it writes the

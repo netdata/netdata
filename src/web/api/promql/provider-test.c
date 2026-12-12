@@ -123,6 +123,7 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
     PROMQL_SELECTION_STATS stats = {0};
     PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
         .backing_directory = directory, .absolute = test->absolute, .decoded_replay = decoded,
+        .anchor_pins = !strcmp(test->name, "fine-coarse-anchor-window"),
         .selection_stats = forward_window ? &stats : NULL};
     netdata_promql_provider_t provider = promql_provider(&context);
     PROVIDER_CURSOR_TRACE trace = {.from_ms = INT64_MIN};
@@ -1179,6 +1180,8 @@ int promql_live_provider_fixture(void) {
         {"fine-coarse-native", "fixture_provider{netdata_dimension_id=\"seam_native\"}", 40, 50, false, 60, 1, 0},
         {"fine-coarse-alias", "{__name__=\"fixture.provider\",netdata_dimension_id=\"seam\"}+fixture_provider{netdata_dimension_id=\"seam\"}", 40, 50, false, 120, 1, 0},
         {"fine-coarse-replay", "sum_over_time(fixture_provider{netdata_dimension_id=\"seam\"}[40s])", 40, 50, false, 530, 1, 0},
+        // The middle two of the 22 live counter values 2, 4, ..., 40, 50, 60 are 22 and 24.
+        {"fine-coarse-anchor-window", "quantile_over_time(.5,fixture_provider{netdata_dimension_id=\"seam\"}[40s])", 40, 50, false, 23, 1, 0},
         {"reserved-chart-labels", "fixture_provider{netdata_dimension_id=\"gauge\",netdata_chart_label___name__=\"chart-value\",netdata_units=\"KiB\",netdata_chart_label_netdata_units=\"chart-units\"}", 4, 30, false, 5, 1, 0},
         {"backed-quantile", "quantile_over_time(.5, fixture_provider{netdata_dimension_id=\"positive\"}[4096s])", 4097, 30, false, 4061, 1, 0},
     };

@@ -74,13 +74,32 @@ typedef enum {
 } RRDENG_PAGE_ORIGIN;
 
 typedef struct {
+    uint32_t file, block, bytes, slot;
+} RRDENG_PAGE_LOCATION;
+
+typedef struct rrdeng_page_ticket RRDENG_PAGE_TICKET;
+
+static inline bool rrdeng_page_location_equal(RRDENG_PAGE_LOCATION a, RRDENG_PAGE_LOCATION b) {
+    return a.bytes && a.file == b.file && a.block == b.block && a.bytes == b.bytes && a.slot == b.slot;
+}
+
+typedef struct {
     uint32_t lock_initialized;
     SPINLOCK lock;
     RRDENG_PAGE_ORIGIN origin;
     RRDENG_READ_ERROR error;
     time_t first, last;
     uint32_t cadence, entries;
+    uint32_t extent_bytes;
+    RRDENG_PAGE_TICKET *ticket;
 } RRDENG_PAGE_PROVENANCE;
+
+static inline RRDENG_PAGE_LOCATION rrdeng_page_provenance_location(const RRDENG_PAGE_PROVENANCE *provenance) {
+    return (RRDENG_PAGE_LOCATION){
+        .file = provenance->error.file, .block = provenance->error.block,
+        .bytes = provenance->extent_bytes, .slot = provenance->error.slot,
+    };
+}
 
 static inline void rrdeng_page_provenance_lock(RRDENG_PAGE_PROVENANCE *provenance) {
     uint32_t expected = 0;

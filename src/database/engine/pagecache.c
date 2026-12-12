@@ -8,10 +8,68 @@ PGC *open_cache = NULL;
 PGC *extent_cache = NULL;
 struct rrdeng_cache_efficiency_stats rrdeng_cache_efficiency_stats = {};
 
+struct rrdeng_page_ticket {
+    size_t refs;
+    SPINLOCK lock;
+    RRDENG_PAGE_LOCATION location;
+};
+
+size_t rrdeng_page_ticket_bytes(void) {
+    return sizeof(RRDENG_PAGE_TICKET);
+}
+
+// Called with the live page's provenance locked.
+RRDENG_PAGE_TICKET *rrdeng_page_ticket_acquire(RRDENG_PAGE_PROVENANCE *provenance) {
+    if(!provenance->ticket) {
+        RRDENG_PAGE_TICKET *ticket = callocz(1, sizeof(*ticket));
+        spinlock_init(&ticket->lock);
+        ticket->refs = 1;
+        provenance->ticket = ticket;
+    }
+    RRDENG_PAGE_TICKET *ticket = provenance->ticket;
+    __atomic_add_fetch(&ticket->refs, 1, __ATOMIC_RELAXED);
+    return ticket;
+}
+
+void rrdeng_page_ticket_release(RRDENG_PAGE_TICKET *ticket) {
+    if(ticket && !__atomic_sub_fetch(&ticket->refs, 1, __ATOMIC_ACQ_REL)) {
+#ifdef SPINLOCK_IMPL_WITH_MUTEX
+        netdata_mutex_destroy(&ticket->lock.inner);
+#endif
+        freez(ticket);
+    }
+}
+
+RRDENG_PAGE_LOCATION rrdeng_page_ticket_location(RRDENG_PAGE_TICKET *ticket) {
+    spinlock_lock(&ticket->lock);
+    RRDENG_PAGE_LOCATION location = ticket->location;
+    spinlock_unlock(&ticket->lock);
+    return location;
+}
+
+void rrdeng_page_publish_location(RRDENG_PAGE_PROVENANCE *provenance, RRDENG_PAGE_LOCATION location) {
+    rrdeng_page_provenance_lock(provenance);
+    provenance->error.file = location.file;
+    provenance->error.block = location.block;
+    provenance->error.slot = location.slot;
+    provenance->extent_bytes = location.bytes;
+    RRDENG_PAGE_TICKET *ticket = provenance->ticket;
+    provenance->ticket = NULL;
+    if(ticket) {
+        spinlock_lock(&ticket->lock);
+        ticket->location = location;
+        spinlock_unlock(&ticket->lock);
+    }
+    rrdeng_page_provenance_unlock(provenance);
+    rrdeng_page_ticket_release(ticket);
+}
+
 static void main_cache_free_clean_page_callback(PGC *cache __maybe_unused, PGC_ENTRY entry __maybe_unused)
 {
-#ifdef SPINLOCK_IMPL_WITH_MUTEX
     RRDENG_PAGE_PROVENANCE *provenance = (RRDENG_PAGE_PROVENANCE *)entry.custom_data;
+    if(provenance)
+        rrdeng_page_ticket_release(provenance->ticket);
+#ifdef SPINLOCK_IMPL_WITH_MUTEX
     if(provenance && __atomic_load_n(&provenance->lock_initialized, __ATOMIC_ACQUIRE) == 2)
         netdata_mutex_destroy(&provenance->lock.inner);
 #endif
@@ -77,6 +135,8 @@ static void main_cache_flush_dirty_page_callback(PGC *cache __maybe_unused, PGC_
         descr->update_every_s = entries_array[Index].update_every_s;
 
         descr->pgd = pgc_page_data(pages_array[Index]);
+        // The flush callback holds the page until the extent and WAL complete.
+        descr->provenance = pgc_page_custom_data(cache, pages_array[Index]);
         descr->type = pgd_type(descr->pgd);
         descr->page_length = pgd_disk_footprint(descr->pgd);
 

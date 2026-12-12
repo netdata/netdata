@@ -974,6 +974,110 @@ static uint64_t fixture_memory(READ_TEST_ACCOUNT *account, RRDENG_READ_MEMORY_KI
     return bytes;
 }
 
+static int fixture_reader_anchor_window(struct rrdengine_instance *ctx, READ_TEST_ACCOUNT *account) {
+    nd_uuid_t uuid;
+    fixture_uuid(0, &uuid);
+    Word_t section = (Word_t)ctx;
+    METRIC *metric = mrg_metric_get_and_acquire_by_uuid(main_mrg, &uuid, section);
+    if(!metric) return 1;
+    Word_t id = mrg_metric_id(main_mrg, metric);
+    time_t first = fixture_time(0, 0, 1), last = fixture_time(0, 0, FIXTURE_POINTS);
+    RRDENG_READ_OPERATION operation = {.context = account, .poll = read_test_poll, .acquire = read_test_acquire};
+    RRDENG_READ_ERROR error = {0};
+    RRDENG_READER *reader = NULL;
+    int errors = 0;
+    for(unsigned replacement = 0; replacement < 2; replacement++) {
+        RRDENG_DEMAND_PAGE pages[3] = {0};
+        size_t acquired = 0;
+        if(!rrdeng_reader_open(metric, NULL, first, last, &operation, &reader, &error)) {
+            errors++;
+            break;
+        }
+        rrdeng_reader_window_anchor_pins(reader);
+        while(acquired < _countof(pages) &&
+              rrdeng_reader_window_next(reader, first, &operation, &pages[acquired], &error) == RRDENG_DEMAND_READY)
+            acquired++;
+        PGC_PAGE *collision = NULL;
+        if(acquired == _countof(pages)) {
+            errors += !fixture_pin_state(section, id, pages[0].first, true);
+            errors += !fixture_pin_state(section, id, pages[2].first, true);
+            PGC_PAGE *middle = pgc_page_get_and_acquire(main_cache, section, id, pages[1].first, PGC_SEARCH_EXACT);
+            uint8_t type = 0;
+            if(middle) {
+                RRDENG_PAGE_PROVENANCE *provenance = pgc_page_custom_data(main_cache, middle);
+                rrdeng_page_provenance_lock(provenance);
+                RRDENG_PAGE_LOCATION location = rrdeng_page_provenance_location(provenance);
+                type = pgd_type(pgc_page_data(middle));
+                rrdeng_page_provenance_unlock(provenance);
+                errors += !location.bytes || !pgc_page_to_clean_evict_or_release(main_cache, middle);
+                if(location.bytes)
+                    errors += fixture_evict_clean(extent_cache, section, location.file, location.block);
+            }
+            else
+                errors++;
+            if(replacement && middle) {
+                size_t entries = pages[1].entries;
+                PGD *writer = pgd_create(type, (uint32_t)entries);
+                for(size_t i = 0; i < entries; i++) {
+                    usec_t time = (usec_t)(pages[1].first + (time_t)i) * USEC_PER_SEC;
+                    pgd_append_point(writer, time, 19, 19, 19, 1, 0, SN_FLAG_NOT_ANOMALOUS, i);
+                }
+                PGD *backing = writer;
+                if(pgd_type(writer) != type || !pgd_slots_used(writer)) errors++;
+                RRDENG_PAGE_PROVENANCE provenance = {
+                    .origin = RRDENG_PAGE_LOADED, .first = pages[1].first, .last = pages[1].last,
+                    .cadence = pages[1].cadence, .entries = (uint32_t)entries,
+                };
+                bool added = false;
+                collision = pgc_page_add_and_acquire(main_cache, (PGC_ENTRY){
+                    .section = section, .metric_id = id, .start_time_s = pages[1].first,
+                    .end_time_s = pages[1].last, .update_every_s = pages[1].cadence,
+                    .size = pgd_memory_footprint(backing), .data = backing,
+                    .custom_data = (uint8_t *)&provenance,
+                }, &added);
+                if(!added) pgd_free(backing);
+                errors += !collision || !added;
+            }
+            time_t expected = first + 2, until = pages[2].first + 1;
+            time_t clipped = pages[1].first + 1;
+            errors += !rrdeng_reader_window_begin(reader, expected, clipped, &operation, &error);
+            while(expected <= until) {
+                STORAGE_POINT point = STORAGE_POINT_UNSET;
+                if(expected == clipped + 1) {
+                    errors += rrdeng_reader_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_END;
+                    if(!collision) errors += !fixture_pin_state(section, id, pages[1].first, false);
+                    errors += !rrdeng_reader_window_extend(reader, until, &error);
+                }
+                if(rrdeng_reader_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_READY ||
+                   !fixture_window_point(&expected, &point)) {
+                    errors++;
+                    break;
+                }
+            }
+            rrdeng_reader_window_reset(reader);
+            if(!collision) errors += !fixture_pin_state(section, id, pages[1].first, false);
+            time_t lower = pages[1].first + 2;
+            errors += !rrdeng_reader_window_release(reader, lower, &operation, &error);
+            errors += !fixture_pin_state(section, id, pages[0].first, false);
+            __atomic_store_n(&account->cancelled, true, __ATOMIC_RELEASE);
+            errors += rrdeng_reader_window_begin(reader, lower, until, &operation, &error) ||
+                      error.code != RRDENG_READ_CANCELLED;
+            __atomic_store_n(&account->cancelled, false, __ATOMIC_RELEASE);
+        }
+        else
+            errors++;
+        rrdeng_reader_close(reader, &operation);
+        reader = NULL;
+        read_test_drain(account);
+        if(collision) errors += !pgc_page_to_clean_evict_or_release(main_cache, collision);
+        errors += fixture_memory(account, RRDENG_READ_MEMORY_BORROWED) != 0 ||
+                  fixture_memory(account, RRDENG_READ_MEMORY_PAGE) != 0;
+    }
+    mrg_metric_release(main_mrg, metric);
+    fixture_json("{\"anchor_window\":true,\"errors\":%d}\n", errors);
+    return errors;
+}
+
 static int fixture_shared_pin(struct rrdengine_instance *ctx, METRIC *metric, bool private,
                               const RRDENG_READ_OPERATION *op, READ_TEST_ACCOUNT *account) {
     time_t first = fixture_time(0, 0, 65), last = fixture_time(0, 0, 170);
@@ -1300,6 +1404,96 @@ static struct rrdengine_datafile *fixture_index_last(struct rrdengine_instance *
     return NULL;
 }
 
+static int fixture_hot_anchor_window(struct rrdengine_instance *ctx, READ_TEST_ACCOUNT *account) {
+    nd_uuid_t uuid;
+    fixture_uuid(253, &uuid);
+    Word_t section = (Word_t)ctx;
+    METRIC *metric = mrg_metric_add_and_acquire(main_mrg, (MRG_ENTRY){.uuid = &uuid, .section = section}, NULL);
+    if(!metric) return 1;
+    STORAGE_COLLECT_HANDLE *collector = rrdeng_store_metric_init((STORAGE_METRIC_HANDLE *)metric, 1, NULL);
+    if(!collector) {
+        mrg_metric_release(main_mrg, metric);
+        return 1;
+    }
+
+    time_t first = FIXTURE_START + 1000, last = first + 6;
+    for(unsigned i = 0; i < 4; i++) {
+        rrdeng_store_metric_next(collector, (usec_t)(first + i) * USEC_PER_SEC, 2, 2, 2, 1, 0,
+                                SN_FLAG_NOT_ANOMALOUS | SP_FLAG_COUNTER_SOURCE);
+        if(i == 1) rrdeng_store_metric_flush_current_page(collector);
+    }
+    RRDENG_READ_PROMISE promise;
+    rrdeng_read_freeze_metric(metric, &promise, first, last);
+    // Let this fixture move the upper bound as the collection appends the following page.
+    promise.last = last;
+    RRDENG_READ_ERROR error = {0};
+    RRDENG_READ_OPERATION operation = {.context = account, .poll = read_test_poll, .acquire = read_test_acquire};
+    RRDENG_READER *reader = NULL;
+    RRDENG_DEMAND_PAGE page = {0};
+    int errors = !rrdeng_reader_open(metric, &promise, first, last, &operation, &reader, &error);
+    if(reader) {
+        rrdeng_reader_window_anchor_pins(reader);
+        errors += rrdeng_reader_window_next(reader, first, &operation, &page, &error) != RRDENG_DEMAND_READY ||
+                  page.first != first || page.last != first + 1;
+        errors += rrdeng_reader_window_next(reader, first, &operation, &page, &error) != RRDENG_DEMAND_READY ||
+                  page.first != first + 2 || page.last != first + 3;
+    }
+    Word_t id = mrg_metric_id(main_mrg, metric);
+    PGC_PAGE *middle = pgc_page_get_and_acquire(main_cache, section, id, first + 2, PGC_SEARCH_EXACT);
+    if(middle) {
+        RRDENG_PAGE_PROVENANCE *provenance = pgc_page_custom_data(main_cache, middle);
+        rrdeng_page_provenance_lock(provenance);
+        errors += provenance->origin != RRDENG_PAGE_COLLECTED || !provenance->ticket || provenance->extent_bytes;
+        rrdeng_page_provenance_unlock(provenance);
+        pgc_page_release(main_cache, middle);
+    }
+    else errors++;
+
+    rrdeng_store_metric_flush_current_page(collector);
+    for(unsigned i = 5; i <= 6; i++)
+        rrdeng_store_metric_next(collector, (usec_t)(first + i) * USEC_PER_SEC, 2, 2, 2, 1, 0,
+                                SN_FLAG_NOT_ANOMALOUS | SP_FLAG_COUNTER_SOURCE);
+    rrdeng_store_metric_finalize(collector);
+    struct rrdengine_datafile *file = fixture_index_last(ctx);
+    if(file) datafile_release(file, DATAFILE_ACQUIRE_PAGE_DETAILS);
+    else errors++;
+
+    if(reader && !errors) {
+        errors += rrdeng_reader_window_next(reader, first, &operation, &page, &error) != RRDENG_DEMAND_GAP ||
+                  page.first != first + 4 || page.last != first + 4;
+        errors += rrdeng_reader_window_next(reader, first, &operation, &page, &error) != RRDENG_DEMAND_READY ||
+                  page.first != first + 5 || page.last != last;
+        middle = pgc_page_get_and_acquire(main_cache, section, id, first + 2, PGC_SEARCH_EXACT);
+        if(middle) {
+            RRDENG_PAGE_PROVENANCE *provenance = pgc_page_custom_data(main_cache, middle);
+            rrdeng_page_provenance_lock(provenance);
+            RRDENG_PAGE_LOCATION location = rrdeng_page_provenance_location(provenance);
+            rrdeng_page_provenance_unlock(provenance);
+            errors += !location.bytes || !pgc_page_to_clean_evict_or_release(main_cache, middle);
+            if(location.bytes) errors += fixture_evict_clean(extent_cache, section, location.file, location.block);
+        }
+        else errors++;
+        errors += !rrdeng_reader_window_begin(reader, first + 2, last, &operation, &error);
+        for(time_t expected = first + 2; !errors && expected <= last; expected++) {
+            STORAGE_POINT point = STORAGE_POINT_UNSET;
+            errors += rrdeng_reader_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_READY ||
+                      point.end_time_s != expected || (expected == first + 4 ? !isnan(point.sum) : point.sum != 2);
+        }
+        rrdeng_reader_window_reset(reader);
+        errors += !rrdeng_reader_window_release(reader, last, &operation, &error);
+        errors += !rrdeng_reader_window_begin(reader, last, last, &operation, &error);
+        STORAGE_POINT point = STORAGE_POINT_UNSET;
+        errors += rrdeng_reader_window_read(reader, &point, &operation, &error) != RRDENG_DEMAND_READY ||
+                  point.end_time_s != last || point.sum != 2;
+    }
+    if(reader) rrdeng_reader_close(reader, &operation);
+    rrdeng_read_unfreeze_metric(&promise);
+    mrg_metric_release(main_mrg, metric);
+    read_test_drain(account);
+    fixture_json("{\"anchor_hot_window\":true,\"errors\":%d}\n", errors);
+    return errors;
+}
+
 static int fixture_journal_order(struct rrdengine_instance *ctx, READ_TEST_ACCOUNT *account) {
     const time_t first[] = {FIXTURE_START + 200, FIXTURE_START + 100};
     const time_t last[] = {FIXTURE_START + 250, FIXTURE_START + 300};
@@ -1623,11 +1817,14 @@ int promql_dbengine_storage_fixture(void) {
     if(!errors && reading_fixture)
         errors += fixture_reader_window(contexts[0], &account);
     if(!errors && reading_fixture)
+        errors += fixture_reader_anchor_window(contexts[0], &account);
+    if(!errors && reading_fixture)
         errors += fixture_window_overlap(contexts[0], &account);
     if(!errors && reading_fixture) {
         errors += fixture_reader_failures(contexts[0], &account);
         errors += promql_dbengine_collection_fixture();
         errors += fixture_compact_pages(contexts[0], &account);
+        errors += fixture_hot_anchor_window(contexts[0], &account);
     }
     // Keep the static tier contexts live until their caches and retained file references are destroyed.
     bool saved_unittest = unittest_running;

@@ -623,7 +623,8 @@ static inline double netdata_promql_double_from_bits(uint64_t bits) {
  * that preserves the greatest lower bound. Past current to, the next forward point is the first point at or after from
  * and the window is empty.
  * window(first) starts replay at first within retained [from,to]. window_next returns identical bits through to
- * without moving either anchor. Replays never acquire storage or add non-members. No length-one page envelope exists.
+ * without moving either anchor or adding non-members. The provider may reacquire the originally selected storage
+ * within those bounds. No length-one page envelope exists.
  * Point/histogram/array views live until that cursor's next/release/window/window_next or close; other cursors
  * cannot invalidate them. Sequential next within a C page neither reacquires it nor restarts its codec prefix.
  * Errors are observed at actual physical operations; callbacks have no fixed per-query call roster.
