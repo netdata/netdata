@@ -11,51 +11,16 @@
  */
 int init_opentsdb_telnet_instance(struct instance *instance)
 {
-    instance->worker = simple_connector_worker;
+    static const struct simple_connector_setup setup = {
+        .default_port = 4242,
+        .start_host_formatting = format_host_labels_opentsdb_telnet,
+        .start_chart_formatting = format_chart_opentsdb,
+        .metric_formatting_as_collected = format_dimension_collected_opentsdb_telnet,
+        .metric_formatting_stored = format_dimension_stored_opentsdb_telnet,
+        .end_batch_formatting = simple_connector_end_batch,
+    };
 
-    struct simple_connector_config *connector_specific_config = callocz(1, sizeof(struct simple_connector_config));
-    instance->config.connector_specific_config = (void *)connector_specific_config;
-    connector_specific_config->default_port = 4242;
-
-    struct simple_connector_data *connector_specific_data = callocz(1, sizeof(struct simple_connector_data));
-    instance->connector_specific_data = connector_specific_data;
-
-    connector_specific_data->ssl = NETDATA_SSL_UNSET_CONNECTION;
-    if (instance->config.options & EXPORTING_OPTION_USE_TLS) {
-        netdata_ssl_initialize_ctx(NETDATA_SSL_EXPORTING_CTX);
-    }
-
-    instance->start_batch_formatting = NULL;
-    instance->start_host_formatting = format_host_labels_opentsdb_telnet;
-    instance->start_chart_formatting = format_chart_opentsdb;
-
-    if (EXPORTING_OPTIONS_DATA_SOURCE(instance->config.options) == EXPORTING_SOURCE_DATA_AS_COLLECTED)
-        instance->metric_formatting = format_dimension_collected_opentsdb_telnet;
-    else
-        instance->metric_formatting = format_dimension_stored_opentsdb_telnet;
-
-    instance->end_chart_formatting = NULL;
-    instance->variables_formatting = NULL;
-    instance->end_host_formatting = flush_host_labels;
-    instance->end_batch_formatting = simple_connector_end_batch;
-
-    instance->prepare_header = NULL;
-    instance->check_response = exporting_discard_response;
-
-    instance->buffer = (void *)buffer_create(0, &netdata_buffers_statistics.buffers_exporters);
-    if (!instance->buffer) {
-        netdata_log_error("EXPORTING: cannot create buffer for opentsdb telnet exporting connector instance %s", instance->config.name);
-        return 1;
-    }
-
-    simple_connector_init(instance);
-
-    if (netdata_mutex_init(&instance->mutex))
-        return 1;
-    if (netdata_cond_init(&instance->cond_var))
-        return 1;
-
-    return 0;
+    return simple_connector_instance_init(instance, &setup);
 }
 
 /**
@@ -66,50 +31,19 @@ int init_opentsdb_telnet_instance(struct instance *instance)
  */
 int init_opentsdb_http_instance(struct instance *instance)
 {
-    instance->worker = simple_connector_worker;
+    // the batch is a JSON array and the header the same as the JSON connector's
+    static const struct simple_connector_setup setup = {
+        .default_port = 4242,
+        .start_batch_formatting = open_batch_json_http,
+        .start_host_formatting = format_host_labels_opentsdb_http,
+        .start_chart_formatting = format_chart_opentsdb,
+        .metric_formatting_as_collected = format_dimension_collected_opentsdb_http,
+        .metric_formatting_stored = format_dimension_stored_opentsdb_http,
+        .end_batch_formatting = close_batch_json_http,
+        .prepare_header = json_http_prepare_header,
+    };
 
-    struct simple_connector_config *connector_specific_config = callocz(1, sizeof(struct simple_connector_config));
-    instance->config.connector_specific_config = (void *)connector_specific_config;
-    connector_specific_config->default_port = 4242;
-
-    struct simple_connector_data *connector_specific_data = callocz(1, sizeof(struct simple_connector_data));
-    connector_specific_data->ssl = NETDATA_SSL_UNSET_CONNECTION;
-    if (instance->config.options & EXPORTING_OPTION_USE_TLS) {
-        netdata_ssl_initialize_ctx(NETDATA_SSL_EXPORTING_CTX);
-    }
-    instance->connector_specific_data = connector_specific_data;
-
-    instance->start_batch_formatting = open_batch_json_http;
-    instance->start_host_formatting = format_host_labels_opentsdb_http;
-    instance->start_chart_formatting = format_chart_opentsdb;
-
-    if (EXPORTING_OPTIONS_DATA_SOURCE(instance->config.options) == EXPORTING_SOURCE_DATA_AS_COLLECTED)
-        instance->metric_formatting = format_dimension_collected_opentsdb_http;
-    else
-        instance->metric_formatting = format_dimension_stored_opentsdb_http;
-
-    instance->end_chart_formatting = NULL;
-    instance->variables_formatting = NULL;
-    instance->end_host_formatting = flush_host_labels;
-    instance->end_batch_formatting = close_batch_json_http;
-
-    instance->prepare_header = opentsdb_http_prepare_header;
-    instance->check_response = exporting_discard_response;
-
-    instance->buffer = (void *)buffer_create(0, &netdata_buffers_statistics.buffers_exporters);
-    if (!instance->buffer) {
-        netdata_log_error("EXPORTING: cannot create buffer for opentsdb HTTP exporting connector instance %s", instance->config.name);
-        return 1;
-    }
-
-    simple_connector_init(instance);
-
-    if (netdata_mutex_init(&instance->mutex))
-        return 1;
-    if (netdata_cond_init(&instance->cond_var))
-        return 1;
-
-    return 0;
+    return simple_connector_instance_init(instance, &setup);
 }
 
 /**
@@ -311,13 +245,7 @@ int format_host_labels_opentsdb_telnet(struct instance *instance, RRDHOST *host)
     if(!instance->labels_buffer)
         instance->labels_buffer = buffer_create(1024, &netdata_buffers_statistics.buffers_exporters);
 
-    if(host == localhost)
-        format_opentsdb_telnet_host(instance->labels_buffer, instance->config.hostname);
-    else {
-        RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
-        format_opentsdb_telnet_host(instance->labels_buffer, string2str(identity.hostname));
-        rrdhost_identity_release(&identity);
-    }
+    exporting_hostname_to_buffer(instance, host, instance->labels_buffer, format_opentsdb_telnet_host);
 
     if (unlikely(!sending_labels_configured(instance)))
         return 0;
@@ -363,31 +291,6 @@ int format_dimension_stored_opentsdb_telnet(struct instance *instance, RRDDIM *r
     return 0;
 }
 
-/**
- * Prepare HTTP header
- *
- * @param instance an instance data structure.
- * @return Returns 0 on success, 1 on failure.
- */
-void opentsdb_http_prepare_header(struct instance *instance)
-{
-    struct simple_connector_data *simple_connector_data = instance->connector_specific_data;
-
-    buffer_sprintf(
-        simple_connector_data->last_buffer->header,
-        "POST /api/put HTTP/1.1\r\n"
-        "Host: %s\r\n"
-        "%s"
-        "Content-Type: application/json\r\n"
-        "Content-Length: %lu\r\n"
-        "\r\n",
-        instance->config.destination,
-        simple_connector_data->auth_string ? simple_connector_data->auth_string : "",
-        (unsigned long int) buffer_strlen(simple_connector_data->last_buffer->buffer));
-
-    return;
-}
-
 // The tags of a record are the same for all records of a host: `,"tags":{"host":"<hostname>"<labels>}}`.
 static void format_opentsdb_http_tags_open(BUFFER *wb, const char *hostname) {
     buffer_strcat(wb, ",\"tags\":{\"host\":\"");
@@ -411,13 +314,7 @@ int format_host_labels_opentsdb_http(struct instance *instance, RRDHOST *host) {
     if (!instance->labels_buffer)
         instance->labels_buffer = buffer_create(1024, &netdata_buffers_statistics.buffers_exporters);
 
-    if (host == localhost)
-        format_opentsdb_http_tags_open(instance->labels_buffer, instance->config.hostname);
-    else {
-        RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
-        format_opentsdb_http_tags_open(instance->labels_buffer, string2str(identity.hostname));
-        rrdhost_identity_release(&identity);
-    }
+    exporting_hostname_to_buffer(instance, host, instance->labels_buffer, format_opentsdb_http_tags_open);
 
     if (sending_labels_configured(instance))
         rrdlabels_to_buffer(host->rrdlabels, instance->labels_buffer, ",", ":", "\"", "",

@@ -53,11 +53,6 @@ int init_aws_kinesis_instance(struct instance *instance)
     instance->check_response = NULL;
 
     instance->buffer = (void *)buffer_create(0, &netdata_buffers_statistics.buffers_exporters);
-    if (!instance->buffer) {
-        netdata_log_error("EXPORTING: cannot create buffer for AWS Kinesis exporting connector instance %s",
-                          instance->config.name);
-        return 1;
-    }
     if (netdata_mutex_init(&instance->mutex))
         return 1;
     if (netdata_cond_init(&instance->cond_var))

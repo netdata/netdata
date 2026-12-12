@@ -29,48 +29,8 @@ static void exporting_connectors_to_buffer(BUFFER *b)
         if (count)
             buffer_strcat(b, "|");
 
-        switch (instance->config.type) {
-            case EXPORTING_CONNECTOR_TYPE_GRAPHITE:
-                buffer_strcat(b, "Graphite");
-                break;
-            case EXPORTING_CONNECTOR_TYPE_GRAPHITE_HTTP:
-                buffer_strcat(b, "GraphiteHTTP");
-                break;
-            case EXPORTING_CONNECTOR_TYPE_JSON:
-                buffer_strcat(b, "JSON");
-                break;
-            case EXPORTING_CONNECTOR_TYPE_JSON_HTTP:
-                buffer_strcat(b, "JSONHTTP");
-                break;
-            case EXPORTING_CONNECTOR_TYPE_OPENTSDB:
-                buffer_strcat(b, "OpenTSDB");
-                break;
-            case EXPORTING_CONNECTOR_TYPE_OPENTSDB_HTTP:
-                buffer_strcat(b, "OpenTSDBHTTP");
-                break;
-            case EXPORTING_CONNECTOR_TYPE_PROMETHEUS_REMOTE_WRITE:
-#ifdef ENABLE_PROMETHEUS_REMOTE_WRITE
-                buffer_strcat(b, "PrometheusRemoteWrite");
-#endif
-                break;
-            case EXPORTING_CONNECTOR_TYPE_KINESIS:
-#if HAVE_KINESIS
-                buffer_strcat(b, "Kinesis");
-#endif
-                break;
-            case EXPORTING_CONNECTOR_TYPE_PUBSUB:
-#if ENABLE_EXPORTING_PUBSUB
-                buffer_strcat(b, "Pubsub");
-#endif
-                break;
-            case EXPORTING_CONNECTOR_TYPE_MONGODB:
-#ifdef HAVE_MONGOC
-                buffer_strcat(b, "MongoDB");
-#endif
-                break;
-            default:
-                buffer_strcat(b, "Unknown");
-        }
+        const char *name = exporting_connector_name(instance->config.type);
+        buffer_strcat(b, name ? name : "Unknown");
 
         count++;
     }

@@ -10,55 +10,26 @@
  */
 int init_graphite_instance(struct instance *instance)
 {
-    instance->worker = simple_connector_worker;
+    static const struct simple_connector_setup plaintext = {
+        .default_port = 2003,
+        .start_host_formatting = format_host_labels_graphite_plaintext,
+        .start_chart_formatting = format_chart_graphite_plaintext,
+        .metric_formatting_as_collected = format_dimension_collected_graphite_plaintext,
+        .metric_formatting_stored = format_dimension_stored_graphite_plaintext,
+        .end_batch_formatting = simple_connector_end_batch,
+    };
+    static const struct simple_connector_setup http = {
+        .default_port = 2003,
+        .start_host_formatting = format_host_labels_graphite_plaintext,
+        .start_chart_formatting = format_chart_graphite_plaintext,
+        .metric_formatting_as_collected = format_dimension_collected_graphite_plaintext,
+        .metric_formatting_stored = format_dimension_stored_graphite_plaintext,
+        .end_batch_formatting = simple_connector_end_batch,
+        .prepare_header = graphite_http_prepare_header,
+    };
 
-    struct simple_connector_config *connector_specific_config = callocz(1, sizeof(struct simple_connector_config));
-    instance->config.connector_specific_config = (void *)connector_specific_config;
-    connector_specific_config->default_port = 2003;
-
-    struct simple_connector_data *connector_specific_data = callocz(1, sizeof(struct simple_connector_data));
-    instance->connector_specific_data = connector_specific_data;
-
-    connector_specific_data->ssl = NETDATA_SSL_UNSET_CONNECTION;
-    if (instance->config.options & EXPORTING_OPTION_USE_TLS) {
-        netdata_ssl_initialize_ctx(NETDATA_SSL_EXPORTING_CTX);
-    }
-
-    instance->start_batch_formatting = NULL;
-    instance->start_host_formatting = format_host_labels_graphite_plaintext;
-    instance->start_chart_formatting = format_chart_graphite_plaintext;
-
-    if (EXPORTING_OPTIONS_DATA_SOURCE(instance->config.options) == EXPORTING_SOURCE_DATA_AS_COLLECTED)
-        instance->metric_formatting = format_dimension_collected_graphite_plaintext;
-    else
-        instance->metric_formatting = format_dimension_stored_graphite_plaintext;
-
-    instance->end_chart_formatting = NULL;
-    instance->variables_formatting = NULL;
-    instance->end_host_formatting = flush_host_labels;
-    instance->end_batch_formatting = simple_connector_end_batch;
-
-    if (instance->config.type == EXPORTING_CONNECTOR_TYPE_GRAPHITE_HTTP)
-        instance->prepare_header = graphite_http_prepare_header;
-    else
-        instance->prepare_header = NULL;
-
-    instance->check_response = exporting_discard_response;
-
-    instance->buffer = (void *)buffer_create(0, &netdata_buffers_statistics.buffers_exporters);
-    if (!instance->buffer) {
-        netdata_log_error("EXPORTING: cannot create buffer for graphite exporting connector instance %s", instance->config.name);
-        return 1;
-    }
-
-    simple_connector_init(instance);
-
-    if (netdata_mutex_init(&instance->mutex))
-        return 1;
-    if (netdata_cond_init(&instance->cond_var))
-        return 1;
-
-    return 0;
+    return simple_connector_instance_init(
+        instance, instance->config.type == EXPORTING_CONNECTOR_TYPE_GRAPHITE_HTTP ? &http : &plaintext);
 }
 
 /**
@@ -178,13 +149,7 @@ int format_host_labels_graphite_plaintext(struct instance *instance, RRDHOST *ho
     buffer_strcat_graphite_metric_path_value(instance->metric_prefix_buffer, instance->config.prefix);
     buffer_putc(instance->metric_prefix_buffer, '.');
 
-    if (host == localhost)
-        buffer_strcat_graphite_metric_path_value(instance->metric_prefix_buffer, instance->config.hostname);
-    else {
-        RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
-        buffer_strcat_graphite_metric_path_value(instance->metric_prefix_buffer, string2str(identity.hostname));
-        rrdhost_identity_release(&identity);
-    }
+    exporting_hostname_to_buffer(instance, host, instance->metric_prefix_buffer, buffer_strcat_graphite_metric_path_value);
 
     if (unlikely(!sending_labels_configured(instance)))
         return 0;
@@ -304,25 +269,10 @@ int format_dimension_stored_graphite_plaintext(struct instance *instance, RRDDIM
  * Prepare HTTP header
  *
  * @param instance an instance data structure.
- * @return Returns 0 on success, 1 on failure.
  */
 void graphite_http_prepare_header(struct instance *instance)
 {
-    struct simple_connector_data *simple_connector_data = instance->connector_specific_data;
-
-    buffer_sprintf(
-        simple_connector_data->last_buffer->header,
-        "POST /api/put HTTP/1.1\r\n"
-        "Host: %s\r\n"
-        "%s"
-        "Content-Type: application/graphite\r\n"
-        "Content-Length: %lu\r\n"
-        "\r\n",
-        instance->config.destination,
-        simple_connector_data->auth_string ? simple_connector_data->auth_string : "",
-        (unsigned long int) buffer_strlen(simple_connector_data->last_buffer->buffer));
-
-    return;
+    simple_connector_http_prepare_header(instance, "application/graphite");
 }
 
 typedef enum {
