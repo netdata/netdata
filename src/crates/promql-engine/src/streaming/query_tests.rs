@@ -9387,6 +9387,44 @@ fn computed_endpoints_and_transitions_feed_overlapping_windows() {
 }
 
 #[test]
+fn computed_native_sum_and_average_keep_chronological_window_membership() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut provider = FixtureProvider::new(6, 1, 1);
+    provider.series[0].source.sample = |index| {
+        let count = index as f64 + 1.0;
+        Sample {
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count,
+                zero_count: count,
+                ..Default::default()
+            }),
+            ..crate::test_storage::counter(index)
+        }
+    };
+    for (function, first, second) in [
+        ("sum_over_time", 10.0_f64, 18.0_f64),
+        ("avg_over_time", 2.5, 4.5),
+    ] {
+        let expression = format!("histogram_count({function}(counter_total[4s:1s]))");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let (answer, work) = collect(&query, &provider, range(4_000, 6_000, 2_000));
+        // The two native populations have counts 1..=4 and 3..=6.
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(4_000, first.to_bits()), (6_000, second.to_bits())],
+            "{function}"
+        );
+        assert_eq!(work.samples_fetched, 6);
+        // Each bucket-free histogram contributes eleven logical sample units.
+        assert_eq!(work.statistics.samples.total_queryable_samples, 8 * 11);
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn computed_count_sample_peak_is_independent_of_inner_history() {
     let control = Control::default();
     let engine = Engine::default();

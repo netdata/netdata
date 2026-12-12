@@ -193,6 +193,86 @@ impl NativeFold {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct HistogramFold {
+    fold: Option<NativeFold>,
+    error: Option<HistogramError>,
+}
+
+impl HistogramFold {
+    pub(crate) fn receive_with(
+        &mut self,
+        kind: FoldKind,
+        value: SampleValueRef<'_>,
+        work: HistogramWork<'_>,
+    ) -> Result<(), FoldError> {
+        if self.error.is_some() {
+            return Ok(());
+        }
+        let Some(native) = &mut self.fold else {
+            self.fold = Some(NativeFold::new(
+                kind,
+                retain_histogram_with(value, work)?,
+            ));
+            return Ok(());
+        };
+        let converted;
+        let value = match value {
+            SampleValueRef::FloatHistogram(value) => value,
+            SampleValueRef::IntegerHistogram(_) => {
+                converted = retain_histogram_with(value, work)?;
+                converted.as_ref()
+            }
+            SampleValueRef::Float(_) => unreachable!("classified histogram window"),
+        };
+        match native.add_with(value, work) {
+            Ok(()) => Ok(()),
+            Err(HistogramEvaluationError::Arithmetic(error)) => {
+                self.error = Some(error);
+                Ok(())
+            }
+            Err(HistogramEvaluationError::Interrupted(error)) => Err(error.into()),
+            Err(HistogramEvaluationError::Source(error)) => Err(FoldError::Storage(error)),
+        }
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<FoldResult, FoldError> {
+        let result = match self.error.take() {
+            Some(error) => Err(HistogramEvaluationError::Arithmetic(error)),
+            None => self
+                .fold
+                .take()
+                .expect("nonempty histogram window")
+                .finish(control, account),
+        };
+        Ok(match result {
+            Ok(result) => result,
+            Err(HistogramEvaluationError::Arithmetic(HistogramError::IncompatibleSchema)) => {
+                FoldResult {
+                    float_samples: None,
+                    progress: None,
+                    value: None,
+                    nonempty: true,
+                    annotations: [Some(AnnotationKind::MixedExponentialCustomHistograms), None],
+                }
+            }
+            Err(HistogramEvaluationError::Arithmetic(error)) => {
+                return Err(HistogramWork::new(control, account)
+                    .source(format_args!("{error}"), false)
+                    .into());
+            }
+            Err(HistogramEvaluationError::Interrupted(error)) => return Err(error.into()),
+            Err(HistogramEvaluationError::Source(error)) => {
+                return Err(FoldError::Storage(error));
+            }
+        })
+    }
+}
+
 fn retain_histogram(
     value: SampleValueRef<'_>,
     control: &Control,
@@ -626,8 +706,7 @@ pub(crate) struct FoldStep {
     first_time: Option<i64>,
     numerical: Option<NumericalFold>,
     native_pass: bool,
-    native: Option<NativeFold>,
-    native_error: Option<HistogramError>,
+    native: HistogramFold,
 }
 impl FoldStep {
     pub(crate) fn new(kind: FoldKind, start_timestamps: bool) -> Self {
@@ -645,8 +724,7 @@ impl FoldStep {
             first_time: None,
             numerical: NumericalFold::new(kind),
             native_pass: false,
-            native: None,
-            native_error: None,
+            native: HistogramFold::default(),
         }
     }
 
@@ -754,34 +832,7 @@ impl FoldStep {
         value: SampleValueRef<'_>,
         work: HistogramWork<'_>,
     ) -> Result<(), FoldError> {
-        if self.native_error.is_some() {
-            return Ok(());
-        }
-        let Some(native) = &mut self.native else {
-            self.native = Some(NativeFold::new(
-                self.kind,
-                retain_histogram_with(value, work)?,
-            ));
-            return Ok(());
-        };
-        let converted;
-        let value = match value {
-            SampleValueRef::FloatHistogram(value) => value,
-            SampleValueRef::IntegerHistogram(_) => {
-                converted = retain_histogram_with(value, work)?;
-                converted.as_ref()
-            }
-            SampleValueRef::Float(_) => unreachable!("classified histogram window"),
-        };
-        match native.add_with(value, work) {
-            Ok(()) => Ok(()),
-            Err(HistogramEvaluationError::Arithmetic(error)) => {
-                self.native_error = Some(error);
-                Ok(())
-            }
-            Err(HistogramEvaluationError::Interrupted(error)) => Err(error.into()),
-            Err(HistogramEvaluationError::Source(error)) => Err(FoldError::Storage(error)),
-        }
+        self.native.receive_with(self.kind, value, work)
     }
 
     fn receive_native(
@@ -802,35 +853,7 @@ impl FoldStep {
         let kind = self.kind;
         let mixed = self.float_last.is_some() && self.histogram_last.is_some();
         if self.native_pass {
-            let result = match self.native_error.take() {
-                Some(error) => Err(HistogramEvaluationError::Arithmetic(error)),
-                None => self
-                    .native
-                    .take()
-                    .expect("nonempty histogram window")
-                    .finish(control, account),
-            };
-            return Ok(Some(match result {
-                Ok(result) => result,
-                Err(HistogramEvaluationError::Arithmetic(HistogramError::IncompatibleSchema)) => {
-                    FoldResult {
-                        float_samples: None,
-                        progress: None,
-                        value: None,
-                        nonempty: true,
-                        annotations: [Some(AnnotationKind::MixedExponentialCustomHistograms), None],
-                    }
-                }
-                Err(HistogramEvaluationError::Arithmetic(error)) => {
-                    return Err(HistogramWork::new(control, account)
-                        .source(format_args!("{error}"), false)
-                        .into());
-                }
-                Err(HistogramEvaluationError::Interrupted(error)) => return Err(error.into()),
-                Err(HistogramEvaluationError::Source(error)) => {
-                    return Err(FoldError::Storage(error));
-                }
-            }));
+            return self.native.finish(control, account).map(Some);
         }
         if matches!(kind, Sum | Avg) && self.histogram_last.is_some() {
             if mixed {
@@ -3754,7 +3777,7 @@ mod tests {
                     &account,
                 )
                 .unwrap();
-                assert!(step.native.is_none());
+                assert!(step.native.fold.is_none());
                 let result = step.finish_pass(&control, &account).unwrap().unwrap();
                 assert!(result.value.is_none());
                 assert_eq!(

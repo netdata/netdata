@@ -8,7 +8,7 @@ use crate::{
     mad,
     range_numeric::{NumericRangeFunction, NumericRangeOutput, NumericStep},
     range_rates,
-    range_reduce::{FoldError, FoldKind, FoldStep, RangeFunction},
+    range_reduce::{FoldError, FoldKind, FoldResult, FoldStep, RangeFunction},
     result::OwnedValue,
     storage::Control,
     temporal_quantile,
@@ -47,6 +47,19 @@ impl From<range_rates::RateOutput> for Output {
             nonempty: result.nonempty,
             ..Self::default()
         }
+    }
+}
+
+impl From<FoldResult> for Output {
+    fn from(result: FoldResult) -> Self {
+        let mut output = Self {
+            float_samples: result.float_samples,
+            value: result.value,
+            nonempty: result.nonempty,
+            ..Self::default()
+        };
+        output.annotations[..2].copy_from_slice(&result.annotations);
+        output
     }
 }
 
@@ -177,10 +190,7 @@ impl Kernel {
                 let Some(result) = step.finish_pass(control, account).map_err(fold_error)? else {
                     return Ok(Pass::Replay);
                 };
-                output.float_samples = result.float_samples;
-                output.value = result.value;
-                output.annotations[..2].copy_from_slice(&result.annotations);
-                output.nonempty = result.nonempty;
+                output = result.into();
             }
             Self::Rate(step) => {
                 let Some(result) = step.finish_pass(control, account)? else {

@@ -126,7 +126,7 @@ impl ForwardWindow {
             Operator::Window(WindowOperator::Transitions { anchored: false, .. }) => {
                 Some(WindowState::Transition(None, None))
             }
-            Operator::Window(operator) => window_fold::MovingFold::computed(operator)
+            Operator::Window(operator) => window_fold::MovingFold::new(operator)
                 .map(WindowState::Fold),
             Operator::Numeric(NumericWindow {
                 kind: NumericRangeFunction::Deriv | NumericRangeFunction::PredictLinear,
@@ -779,7 +779,7 @@ impl ComputedWindowState {
         for (ordinal, typed) in source.rows().iter_mut().enumerate() {
             let (mut result, units, released, release_from) = match &mut typed.window {
                 WindowState::Fold(fold) => {
-                    let (result, units) = fold.settle_computed(operator, final_tick, row);
+                    let (result, units) = fold.settle_computed(operator, final_tick, row)?;
                     (result, units, None, None)
                 }
                 WindowState::Endpoint(endpoint, current) => {

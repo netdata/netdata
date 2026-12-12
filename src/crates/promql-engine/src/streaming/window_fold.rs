@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
-    window::{LiveSlots, NativeSuffix, window_function},
+    window::{LiveSlots, window_function},
     *,
 };
 use crate::{
     accounting::AccountedBox,
     annotations::AnnotationKind,
-    range_reduce::{NumericalFold, last_timestamp_seconds},
-    range_step::Output,
+    histogram_work::HistogramWork,
+    range_reduce::{FoldError, HistogramFold, NumericalFold, last_timestamp_seconds},
+    range_step::{Output, fold_error},
     result::OwnedValue,
     statistics::{add_units, hold_float, weight},
     streaming::{Row, SeriesReader, SeriesSource},
@@ -33,13 +34,6 @@ impl MovingFold {
             WindowOperator::Select(FoldKind::TsFirst | FoldKind::TsLast) => Self::Timestamp(None),
             _ => return None,
         })
-    }
-
-    pub(super) fn computed(operator: WindowOperator) -> Option<Self> {
-        if matches!(operator, WindowOperator::Rolling(RollingOperator::Numeric(FoldKind::Avg | FoldKind::Sum))) {
-            return None;
-        }
-        Self::new(operator)
     }
 
     pub(super) fn receive_computed(
@@ -89,15 +83,15 @@ impl MovingFold {
         operator: WindowOperator,
         final_tick: bool,
         row: &Row,
-    ) -> (Output, u64) {
+    ) -> Result<(Output, u64), ExecutionError> {
         let kind = fold_kind(operator);
         match self {
-            Self::Count(slots) => settle(slots, kind, final_tick, row.account),
-            Self::Present(slots) => settle(slots, kind, final_tick, row.account),
-            Self::Number(slots) => settle(slots, kind, final_tick, row.account),
-            Self::Extremum(slots) => settle(slots, kind, final_tick, row.account),
-            Self::Timestamp(slots) => settle(slots, kind, final_tick, row.account),
-        }.expect("computed folds do not replay")
+            Self::Count(slots) => settle(slots, kind, final_tick, row),
+            Self::Present(slots) => settle(slots, kind, final_tick, row),
+            Self::Number(slots) => settle(slots, kind, final_tick, row),
+            Self::Extremum(slots) => settle(slots, kind, final_tick, row),
+            Self::Timestamp(slots) => settle(slots, kind, final_tick, row),
+        }
     }
 
     pub(super) fn advance<S: SeriesSource>(
@@ -121,7 +115,6 @@ impl MovingFold {
 
 pub(super) struct FoldSlots<T> {
     windows: LiveSlots<T>,
-    native: NativeSuffix,
 }
 
 trait Slot {
@@ -131,9 +124,9 @@ trait Slot {
         kind: FoldKind,
         sample: SampleRef<'_>,
         units: u64,
-        account: &QueryAccounting,
+        row: &Row,
     );
-    fn finish(self, kind: FoldKind, account: &QueryAccounting) -> Option<(Output, u64)>;
+    fn finish(self, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError>;
 }
 
 fn output(
@@ -171,16 +164,16 @@ impl<const COUNT: usize> Slot for Tally<COUNT> {
         }
     }
 
-    fn receive(&mut self, _: FoldKind, _: SampleRef<'_>, units: u64, account: &QueryAccounting) {
-        add_units(&mut self.units, units, account);
+    fn receive(&mut self, _: FoldKind, _: SampleRef<'_>, units: u64, row: &Row) {
+        add_units(&mut self.units, units, row.account);
         if let Some(count) = self.count.first_mut() {
-            add_units(count, 1, account);
+            add_units(count, 1, row.account);
         }
     }
 
-    fn finish(self, _: FoldKind, account: &QueryAccounting) -> Option<(Output, u64)> {
+    fn finish(self, _: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
         let value = (self.units != 0).then(|| self.count.first().copied().unwrap_or(1) as f64);
-        Some(output(value, self.units, None, account))
+        Ok(output(value, self.units, None, row.account))
     }
 }
 
@@ -189,6 +182,7 @@ pub(super) struct Number {
     units: u64,
     floats: bool,
     histograms: bool,
+    native: Option<AccountedBox<(HistogramFold, Option<FoldError>)>>,
 }
 
 impl Slot for Number {
@@ -198,45 +192,57 @@ impl Slot for Number {
             units: 0,
             floats: false,
             histograms: false,
+            native: None,
         }
     }
 
     fn receive(
         &mut self,
-        _: FoldKind,
+        kind: FoldKind,
         sample: SampleRef<'_>,
         units: u64,
-        account: &QueryAccounting,
+        row: &Row,
     ) {
-        add_units(&mut self.units, units, account);
+        add_units(&mut self.units, units, row.account);
         if let SampleValueRef::Float(value) = sample.value {
             self.floats = true;
+            self.native = None;
             self.fold.add(value);
         } else {
             self.histograms = true;
+            if !self.floats && matches!(kind, FoldKind::Sum | FoldKind::Avg) {
+                let state = self.native.get_or_insert_with(|| {
+                    AccountedBox::new(
+                        (HistogramFold::default(), None),
+                        &AllocationContext::new(row.account, MemoryKind::Workspace),
+                    )
+                });
+                if state.1.is_none() {
+                    state.1 = state.0.receive_with(
+                        kind, sample.value, HistogramWork::streaming(row),
+                    ).err();
+                }
+            }
         }
     }
 
-    fn finish(self, kind: FoldKind, account: &QueryAccounting) -> Option<(Output, u64)> {
+    fn finish(mut self, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
         let mixed = self.floats && self.histograms;
-        let sum_or_avg = matches!(kind, FoldKind::Sum | FoldKind::Avg);
-        if sum_or_avg && self.histograms {
-            return mixed.then(|| {
-                output(
-                    None,
-                    self.units,
-                    Some(AnnotationKind::MixedFloatsHistograms),
-                    account,
-                )
-            });
+        if let Some(native) = &mut self.native {
+            if let Some(error) = native.1.take() {
+                return Err(fold_error(error).into());
+            }
+            let result = native.0.finish(row.control, row.account).map_err(fold_error)?;
+            return Ok((result.into(), self.units));
         }
-        let value = self.floats.then(|| self.fold.finish(kind));
-        Some(output(
-            value,
-            self.units,
-            mixed.then_some(AnnotationKind::HistogramIgnoredInMixedRange),
-            account,
-        ))
+        let mixed_sum_or_avg = mixed && matches!(kind, FoldKind::Sum | FoldKind::Avg);
+        let value = (self.floats && !mixed_sum_or_avg).then(|| self.fold.finish(kind));
+        let note = if mixed_sum_or_avg {
+            Some(AnnotationKind::MixedFloatsHistograms)
+        } else {
+            mixed.then_some(AnnotationKind::HistogramIgnoredInMixedRange)
+        };
+        Ok(output(value, self.units, note, row.account))
     }
 }
 
@@ -260,9 +266,9 @@ impl Slot for Extremum {
         kind: FoldKind,
         sample: SampleRef<'_>,
         units: u64,
-        account: &QueryAccounting,
+        row: &Row,
     ) {
-        add_units(&mut self.units, units, account);
+        add_units(&mut self.units, units, row.account);
         if let SampleValueRef::Float(value) = sample.value {
             if self
                 .point
@@ -275,14 +281,14 @@ impl Slot for Extremum {
         }
     }
 
-    fn finish(self, kind: FoldKind, account: &QueryAccounting) -> Option<(Output, u64)> {
+    fn finish(self, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
         let note = (self.point.is_some() && self.histograms)
             .then_some(AnnotationKind::HistogramIgnoredInMixedRange);
         let value = self.point.map(|(value, time)| match kind {
             FoldKind::TsMin | FoldKind::TsMax => time as f64 / 1000.0,
             _ => value,
         });
-        Some(output(value, self.units, note, account))
+        Ok(output(value, self.units, note, row.account))
     }
 }
 
@@ -306,9 +312,9 @@ impl Slot for Timestamp {
         kind: FoldKind,
         sample: SampleRef<'_>,
         units: u64,
-        account: &QueryAccounting,
+        row: &Row,
     ) {
-        add_units(&mut self.units, units, account);
+        add_units(&mut self.units, units, row.account);
         if kind == FoldKind::TsFirst {
             self.float_or_first.get_or_insert(sample.time_ms);
         } else if matches!(sample.value, SampleValueRef::Float(_)) {
@@ -318,7 +324,7 @@ impl Slot for Timestamp {
         }
     }
 
-    fn finish(self, kind: FoldKind, account: &QueryAccounting) -> Option<(Output, u64)> {
+    fn finish(self, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
         let value = (self.units != 0).then(|| {
             if kind == FoldKind::TsFirst {
                 self.float_or_first.expect("first timestamp") as f64 / 1000.0
@@ -326,7 +332,7 @@ impl Slot for Timestamp {
                 last_timestamp_seconds(self.float_or_first, self.histogram_last)
             }
         });
-        Some(output(value, self.units, None, account))
+        Ok(output(value, self.units, None, row.account))
     }
 }
 
@@ -352,16 +358,13 @@ fn receive<T: Slot>(
     if state.is_none() {
         let windows = LiveSlots::new(capacity, || T::new(kind), row.account)?;
         *state = Some(AccountedBox::new(
-            FoldSlots { windows, native: NativeSuffix::default() },
+            FoldSlots { windows },
             &AllocationContext::new(row.account, MemoryKind::Workspace),
         ));
     }
     let state = state.as_mut().expect("active fold");
     for slot in state.windows.live_mut(live).skip(skip) {
-        slot.receive(kind, sample, units, row.account);
-    }
-    if matches!(kind, FoldKind::Sum | FoldKind::Avg) {
-        state.native.receive(sample);
+        slot.receive(kind, sample, units, row);
     }
     work.max_windows = work.max_windows.max(live as u64);
     work.folds = work.folds.saturating_add((live - skip) as u64);
@@ -372,16 +375,16 @@ fn settle<T: Slot>(
     state: &mut Option<AccountedBox<FoldSlots<T>>>,
     kind: FoldKind,
     final_tick: bool,
-    account: &QueryAccounting,
-) -> Option<(Output, u64)> {
+    row: &Row,
+) -> Result<(Output, u64), ExecutionError> {
     let Some(slots) = state else {
-        return Some((Output::default(), 0));
+        return Ok((Output::default(), 0));
     };
     let completed = slots.windows.settle(T::new(kind));
     if final_tick {
         *state = None;
     }
-    completed.finish(kind, account)
+    completed.finish(kind, row)
 }
 
 fn advance<S: SeriesSource, T: Slot>(
@@ -406,26 +409,12 @@ fn advance<S: SeriesSource, T: Slot>(
                 allocation_failure = receive(state, capacity, kind, sample, units, 0, live, row, work).err();
             }
         }
-        Ok(Some(state.as_ref().map_or(sample.time_ms, |state| {
-            state.native.release(sample.time_ms)
-        })))
+        Ok(Some(sample.time_ms))
     })?;
     row.control.check()?;
     if let Some(error) = allocation_failure {
         return Err(error);
     }
-    if let Some((result, units)) = settle(state, kind, tick == scan.ticks.end_ms, row.account) {
-        return Ok((result, units, None));
-    }
-    scan.evaluate_tick(
-        operator,
-        reader,
-        tick,
-        None,
-        None,
-        row,
-        row.control,
-        row.account,
-        work,
-    )
+    let (result, units) = settle(state, kind, tick == scan.ticks.end_ms, row)?;
+    Ok((result, units, None))
 }
