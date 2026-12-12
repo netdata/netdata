@@ -1221,6 +1221,9 @@ where
                         )
                         .into());
                     }
+                    if state.invariant_error(MatrixConsumer::Invariant) {
+                        return Err(EvaluationError::Invalid("unexpected number of samples").into());
+                    }
                     state.finish_names(self.run.control)?;
                 }
                 RuntimeState::Info(state) => {
@@ -1751,6 +1754,7 @@ where
             });
         let mut tick = Some(self.run.plan.first);
         while let Some(time) = tick {
+            let mut fixed_unwrap_failed = false;
             let mut row = Row::new(self.run.control, self.run.account);
             row.begin()?;
             let tick_result = (|| {
@@ -1759,7 +1763,13 @@ where
                     Self::dispatch(ctx, initial, runs, Some(self), id, Some(time), &mut row)?
                         .expect("completed tick");
                 let owner = match produced {
-                    Produced::Blocked => return Ok(()),
+                    Produced::Blocked => {
+                        fixed_unwrap_failed = self.fixed
+                            && !self.has_binary
+                            && self.arguments.is_none()
+                            && self.invariant_unwrap_failed();
+                        return Ok(());
+                    }
                     Produced::Scalar(value) => {
                         if self.run.scope.prepared.evaluator_header().value_type
                             == ValueType::Scalar
@@ -1909,6 +1919,11 @@ where
             }
             self.sync_resources();
             row.end();
+            if fixed_unwrap_failed && tick_result.is_ok() {
+                let copies = self.run.plan.fixed.expect("fixed graph").copies;
+                self.run.progress.fail(self.units_for_copies(copies));
+                break;
+            }
             if self.has_binary || self.arguments.is_some() {
                 let units = if tick_result.is_ok() {
                     Some(self.logical_units(runs, time))
@@ -1965,7 +1980,7 @@ where
             return Err(EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into());
         }
         if matches!(&self.states[self.root], RuntimeState::Map(state)
-            if state.matrix_lanes.as_ref().is_some_and(|lanes| lanes.root_mixed))
+            if state.invariant_error(MatrixConsumer::RootInvariant))
         {
             return Err(EvaluationError::Invalid("unexpected number of samples").into());
         }

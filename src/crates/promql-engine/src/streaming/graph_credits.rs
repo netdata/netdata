@@ -29,6 +29,10 @@ where
                 .saturating_add(i64::from(self.complete == Some(time)))
                 .min(fixed.copies)
         });
+        self.units_for_copies(copies)
+    }
+
+    pub(super) fn units_for_copies(&self, copies: i64) -> u64 {
         let own = if self.fixed {
             crate::statistics::repeated_units(self.run.progress.units(), copies, self.run.account)
         } else {
@@ -49,6 +53,12 @@ where
             }
         }
         total
+    }
+
+    pub(super) fn invariant_unwrap_failed(&self) -> bool {
+        self.states.iter().any(|state| {
+            matches!(state, RuntimeState::Map(state) if state.invariant_error(MatrixConsumer::Invariant))
+        })
     }
 
     pub(super) fn logical_units(&self, runs: &Runs<'r, 'q, Q>, time: i64) -> u64 {
@@ -139,6 +149,10 @@ where
                                 continue;
                             } else {
                                 result = owner.run.progress.failure();
+                                if result.is_none() && owner.invariant_unwrap_failed() {
+                                    next = Visit::Read(at(Credit::Total));
+                                    continue;
+                                }
                                 if owner.arguments.is_some() {
                                     stack.push(Visit::Add(at(Credit::Arguments(true))));
                                     stack.push(Visit::Fallback(at(if owner.has_binary {
@@ -180,7 +194,10 @@ where
                                     ..left
                                 });
                             } else {
-                                stack.push(Visit::Add(right));
+                                // A blocked left operand can leave the right unexpanded.
+                                if runs[state.right].is_some() {
+                                    stack.push(Visit::Add(right));
+                                }
                                 next = Visit::Read(left);
                             }
                             continue;

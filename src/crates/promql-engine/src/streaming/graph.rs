@@ -1494,7 +1494,7 @@ struct MatrixLaneClass {
 
 struct MatrixLanes {
     consumer: MatrixConsumer,
-    root_mixed: bool,
+    invariant_mixed: bool,
     classes: AccountedVec<MatrixLaneClass>,
 }
 
@@ -1530,11 +1530,10 @@ impl MatrixLanes {
                 class.blocked_histogram = true;
             }
         }
-        // Go finishes the matrix merge before unwrapping an invariant step.
-        if mixed && self.consumer == MatrixConsumer::Invariant {
-            return Err(EvaluationError::Invalid("unexpected number of samples").into());
-        }
-        self.root_mixed |= mixed && self.consumer == MatrixConsumer::RootInvariant;
+        // The merge has completed. Go transfers its logical credits before
+        // rejecting the two values at the invariant boundary.
+        self.invariant_mixed |= mixed
+            && matches!(self.consumer, MatrixConsumer::Invariant | MatrixConsumer::RootInvariant);
         if self.consumer == MatrixConsumer::Vector {
             // gatherVector takes the float first. The histogram left at that time
             // can never match a later evaluation timestamp.
@@ -1587,6 +1586,12 @@ struct MapNames {
 }
 
 impl MapState {
+    fn invariant_error(&self, consumer: MatrixConsumer) -> bool {
+        self.matrix_lanes
+            .as_ref()
+            .is_some_and(|lanes| lanes.invariant_mixed && lanes.consumer == consumer)
+    }
+
     fn new(
         fixed: bool,
         deferred_duplicates: bool,
@@ -1877,7 +1882,7 @@ impl MapState {
                     self.matrix_lanes = Some(AccountedBox::new(
                         MatrixLanes {
                             consumer: MatrixConsumer::at(ast, compiled, prepared, control)?,
-                            root_mixed: false,
+                            invariant_mixed: false,
                             classes: AccountedVec::new(account, MemoryKind::Workspace),
                         },
                         &AllocationContext::new(account, MemoryKind::Workspace),
@@ -1897,20 +1902,26 @@ impl MapState {
         } else {
             Ok(())
         };
-        match check {
+        let duplicate = match check {
             Err(ExecutionError::Evaluation(EvaluationError::Invalid(
                 crate::histogram_call::DUPLICATE_LABELSET,
             ))) if defer_failure => {
                 // Go evaluates the entire child range before checking this vector.
                 self.duplicate = true;
-                for sample in &mut input.samples {
-                    if let Some((source, point)) = sample.value.take_resume() {
-                        resume(source, point)?;
-                    }
-                }
-                input.samples.clear();
+                true
             }
-            result => result?,
+            result => {
+                result?;
+                false
+            }
+        };
+        if duplicate || self.invariant_error(MatrixConsumer::Invariant) {
+            for sample in &mut input.samples {
+                if let Some((source, point)) = sample.value.take_resume() {
+                    resume(source, point)?;
+                }
+            }
+            input.samples.clear();
         }
         self.fixed_complete = self.fixed;
         Ok(())
@@ -3846,6 +3857,9 @@ impl<'q> Graph<'q> {
                 Ok(Produced::Vector(owner))
             }
             (Operation::Map(operator), RuntimeState::Map(state)) => {
+                if state.invariant_error(MatrixConsumer::Invariant) {
+                    return Ok(Produced::Blocked);
+                }
                 let Produced::Vector(owner) = input.expect("map input") else {
                     unreachable!("map requires vector input")
                 };
@@ -3891,6 +3905,9 @@ impl<'q> Graph<'q> {
                         run.account,
                         &mut resume,
                     )?;
+                    if state.invariant_error(MatrixConsumer::Invariant) {
+                        return Ok(Produced::Blocked);
+                    }
                     state.output = Some(output);
                     return Ok(Produced::Vector(index));
                 }
@@ -3912,7 +3929,11 @@ impl<'q> Graph<'q> {
                 );
                 source.restore_output(output);
                 result?;
-                Ok(Produced::Vector(owner))
+                Ok(if state.invariant_error(MatrixConsumer::Invariant) {
+                    Produced::Blocked
+                } else {
+                    Produced::Vector(owner)
+                })
             }
             (Operation::Info, RuntimeState::Info(state)) => {
                 let Produced::Vector(owner) = input.expect("info base") else {

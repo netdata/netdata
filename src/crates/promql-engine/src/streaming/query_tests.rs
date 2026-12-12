@@ -8427,6 +8427,134 @@ fn delayed_stored_root_merges_distinct_sample_kinds() {
 }
 
 #[test]
+fn failed_invariant_unwrap_preserves_completed_logical_samples() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let label_join = r#"label_join({__name__=~"a|b"} @ 2, "__name__", "", "job")"#;
+    let nested = format!("timestamp({label_join})");
+    for delayed_name_removal in [false, true] {
+        let options = EngineOptions {
+            delayed_name_removal,
+            ..EngineOptions::default()
+        };
+        for page in [1, 17, 1024] {
+            let mut provider = binary_provider(3, page, &[b"a", b"b", b"c"]);
+            provider.filter_selectors = true;
+            for series in &mut provider.series {
+                series.labels.retain(|(name, _)| name != b"instance");
+            }
+            provider.series[1].source.sample = zero_histogram;
+            for (expression, logical) in [
+                (nested.clone(), 24),
+                (format!("timestamp(+(({label_join})))"), 24),
+                (label_join.to_owned(), 24),
+                (format!("{nested} or c"), 24),
+                (format!("c or {nested}"), 26),
+                (format!("(c @ 2) or {nested}"), 26),
+                (format!("c + scalar({nested})"), 26),
+                (format!("last_over_time(({nested})[2s:1s])"), 0),
+            ] {
+                let query = engine
+                    .compile(expression.as_bytes(), options, &control)
+                    .unwrap();
+                let report = query.collect_reported(&provider, range(2000, 3000, 1000), &control);
+                assert!(
+                    matches!(
+                        report.result,
+                        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                            "unexpected number of samples"
+                        )))
+                    ),
+                    "{expression}: {:?}",
+                    report.result
+                );
+                // Go transfers the completed child's 1 float + 11 histogram units
+                // for both steps before rejecting the two values (engine.go:2638–2664).
+                // An earlier c supplies one float on each step. A failed subquery
+                // never transfers its private units (engine.go:2044–2046).
+                assert_eq!(
+                    report.observations.statistics.samples.total_queryable_samples,
+                    logical,
+                    "{expression}"
+                );
+                assert!(report.annotations.is_empty(), "{expression}");
+                provider.assert_closed();
+                drop((report, query));
+                engine.accounting.snapshot().assert_memory_released();
+            }
+            provider.series[1].source.sample = crate::test_storage::counter;
+            let query = engine.compile(nested.as_bytes(), options, &control).unwrap();
+            let report = query.collect_reported(&provider, range(2000, 3000, 1000), &control);
+            assert!(matches!(
+                report.result,
+                Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                    crate::histogram_call::DUPLICATE_LABELSET
+                )))
+            ));
+            // Same-kind overlap fails inside the child's merge, before any transfer.
+            assert_eq!(
+                report.observations.statistics.samples.total_queryable_samples,
+                0
+            );
+            provider.assert_closed();
+        }
+    }
+
+    let mut provider = binary_provider(3, 1, &[b"a", b"b", b"c"]);
+    provider.filter_selectors = true;
+    for series in &mut provider.series {
+        series.labels.retain(|(name, _)| name != b"instance");
+    }
+    provider.series[1].source.sample = zero_histogram;
+    for (expression, failed, position, logical) in [
+        (nested.clone(), 1, 1, 0),
+        (format!("c or {nested}"), 2, 2, 1),
+    ] {
+        provider.series[failed].source.fail_position = Some(position);
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let report = query.collect_reported(&provider, range(2000, 3000, 1000), &control);
+        assert!(
+            matches!(
+                report.result,
+                Err(ExecutionError::Evaluation(EvaluationError::Storage(_)))
+            ),
+            "{expression}: {:?}",
+            report.result
+        );
+        // A producer error leaves its fixed credits private. If c fails on the
+        // second step, its first result is the only completed earlier credit.
+        assert_eq!(
+            report.observations.statistics.samples.total_queryable_samples,
+            logical
+        );
+        provider.assert_closed();
+        provider.series[failed].source.fail_position = None;
+    }
+    provider.series[2].source.fail_open = true;
+    let query = engine
+        .compile(
+            format!("{nested} or c").as_bytes(),
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let report = query.collect_reported(&provider, range(2000, 3000, 1000), &control);
+    assert!(matches!(
+        report.result,
+        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+            "unexpected number of samples"
+        )))
+    ));
+    assert_eq!(
+        report.observations.statistics.samples.total_queryable_samples,
+        24
+    );
+    provider.assert_closed();
+}
+
+#[test]
 fn label_merge_keeps_the_first_productive_inputs_name_mark() {
     fn first(i: usize) -> Sample {
         Sample {
