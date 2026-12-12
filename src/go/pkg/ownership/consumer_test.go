@@ -588,33 +588,68 @@ func TestConsumerMoveResetsCollecting(t *testing.T) {
 	assert.False(t, leases[0].Collecting)
 }
 
-// A unit's jobs can write different nodes. The unit reports one of its jobs,
-// the last one set: when that job leaves the unit, the renewal reports a
-// remaining job, with its label and node; when another job leaves, it keeps
-// reporting the same job. The unit keeps its answer and collecting state.
-func TestConsumerRenewsRemainingJobNode(t *testing.T) {
+// A unit reports the job with the smallest key, whatever order its jobs were
+// added in, and the first node a job knows in key order: a job that does not
+// know its node yet does not hide another job's node. When jobs leave or move,
+// the unit keeps its answer and collecting state.
+func TestConsumerReportsSmallestKeyJob(t *testing.T) {
 	jobUnit := func(job string, node byte) Unit {
 		return Unit{ID: "manual:database", Group: "dc1", Module: "mysql", Job: job, NodeID: [16]byte{node}}
 	}
+	withNode := func(u Unit, node byte) Unit {
+		u.NodeID = [16]byte{node}
+		return u
+	}
 	tests := map[string]struct {
-		leave func(c *Consumer)
-		left  string
-		want  Unit
+		add    []Unit // jobs in the order they are added; the key is the job name
+		change func(c *Consumer)
+		left   string // the job the change takes from the unit, if any
+		want   Unit
 	}{
+		"jobs added in key order": {
+			add:  []Unit{jobUnit("a", 1), jobUnit("b", 2)},
+			want: jobUnit("a", 1),
+		},
+		"jobs added in reverse key order": {
+			add:  []Unit{jobUnit("b", 2), jobUnit("a", 1)},
+			want: jobUnit("a", 1),
+		},
+		"the reported job is set again": {
+			add:    []Unit{jobUnit("a", 1), jobUnit("b", 2)},
+			change: func(c *Consumer) { c.Set("b", jobUnit("b", 2)) },
+			want:   jobUnit("a", 1),
+		},
 		"the reported job is removed": {
-			leave: func(c *Consumer) { c.Remove("b") },
-			left:  "b",
-			want:  jobUnit("a", 1),
+			add:    []Unit{jobUnit("c", 3), jobUnit("a", 1), jobUnit("b", 2)},
+			change: func(c *Consumer) { c.Remove("a") },
+			left:   "a",
+			want:   jobUnit("b", 2),
 		},
 		"the reported job moves to another unit": {
-			leave: func(c *Consumer) { c.Set("b", testUnit("manual:other")) },
-			left:  "b",
-			want:  jobUnit("a", 1),
+			add:    []Unit{jobUnit("c", 3), jobUnit("a", 1), jobUnit("b", 2)},
+			change: func(c *Consumer) { c.Set("a", testUnit("manual:other")) },
+			left:   "a",
+			want:   jobUnit("b", 2),
 		},
 		"another job is removed": {
-			leave: func(c *Consumer) { c.Remove("c") },
-			left:  "c",
-			want:  jobUnit("b", 2),
+			add:    []Unit{jobUnit("c", 3), jobUnit("a", 1), jobUnit("b", 2)},
+			change: func(c *Consumer) { c.Remove("c") },
+			left:   "c",
+			want:   jobUnit("a", 1),
+		},
+		"the reported job does not know its node": {
+			add:  []Unit{jobUnit("b", 2), jobUnit("a", 0)},
+			want: withNode(jobUnit("a", 0), 2),
+		},
+		"a job that does not know its node joins": {
+			add:    []Unit{jobUnit("b", 2)},
+			change: func(c *Consumer) { c.Set("a", jobUnit("a", 0)) },
+			want:   withNode(jobUnit("a", 0), 2),
+		},
+		"the reported job learns its node": {
+			add:    []Unit{jobUnit("b", 2), jobUnit("a", 0)},
+			change: func(c *Consumer) { c.Set("a", jobUnit("a", 1)) },
+			want:   jobUnit("a", 1),
 		},
 	}
 	for name, test := range tests {
@@ -625,17 +660,21 @@ func TestConsumerRenewsRemainingJobNode(t *testing.T) {
 			e.provider.SetClock(clock.Now)
 			c, changes := newTestConsumer(t, e, clock)
 
-			c.Set("c", jobUnit("c", 3))
-			c.Set("a", jobUnit("a", 1))
-			c.Set("b", jobUnit("b", 2))
-			c.SetCollecting("a", true)
+			for _, u := range test.add {
+				c.Set(u.Job, u)
+				c.SetCollecting(u.Job, true)
+			}
 			c.cycle(context.Background())
 			changes.take()
 
-			test.leave(c)
-			c.cycle(context.Background())
+			if test.change != nil {
+				test.change(c)
+				c.cycle(context.Background())
+			}
 
-			remaining := slices.DeleteFunc(changes.take(), func(change string) bool { return strings.HasPrefix(change, test.left+" ") })
+			remaining := slices.DeleteFunc(changes.take(), func(change string) bool {
+				return test.left != "" && strings.HasPrefix(change, test.left+" ")
+			})
 			assert.Empty(t, remaining, "the remaining jobs' answer changed")
 			var got []Lease
 			for _, lease := range e.provider.Leases() {
@@ -651,7 +690,11 @@ func TestConsumerRenewsRemainingJobNode(t *testing.T) {
 				Collecting:   true,
 				Expires:      clock.Now().Add(DefaultLease),
 			}}, got)
-			assert.Equal(t, Decision{Collect: true, Answer: StatusOwned}, decision(t, c, "a"))
+			for _, u := range test.add {
+				if u.Job != test.left {
+					assert.Equal(t, Decision{Collect: true, Answer: StatusOwned}, decision(t, c, u.Job))
+				}
+			}
 		})
 	}
 }

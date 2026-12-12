@@ -90,11 +90,10 @@ type consumerJob struct {
 }
 
 type unitState struct {
-	unit Unit
-	// reported is the key of the job whose labels and node the unit carries.
-	reported string
-	jobs     map[string]*consumerJob
-	added    time.Time
+	// unit is the unit as sent: see report.
+	unit  Unit
+	jobs  map[string]*consumerJob
+	added time.Time
 	// answer is the last answer; collect follows the rules from it.
 	answer  Status
 	collect bool
@@ -162,7 +161,7 @@ func (c *Consumer) Set(key string, u Unit) Decision {
 	if existed && !prev.invalid && err == nil && prev.unit.key() == u.key() {
 		prev.unit = u
 		st := c.units[u.key()]
-		st.unit, st.reported = u, key
+		st.report()
 		return st.decision()
 	}
 
@@ -185,8 +184,8 @@ func (c *Consumer) Set(key string, u Unit) Decision {
 		delete(c.releases, u.key())
 		c.signal()
 	}
-	st.unit, st.reported = u, key
 	st.jobs[key] = job
+	st.report()
 	return st.decision()
 }
 
@@ -210,9 +209,8 @@ func (c *Consumer) Remove(key string) {
 }
 
 // detachLocked removes key from its unit and queues the unit's release when
-// no job is left. Otherwise, when key was the job the unit reported, the unit
-// reports the remaining job with the smallest key; its answer and collecting
-// state stay.
+// no job is left. Otherwise the unit reports its remaining jobs; its answer
+// and collecting state stay.
 func (c *Consumer) detachLocked(key string) {
 	job, ok := c.jobs[key]
 	if !ok || job.invalid {
@@ -229,9 +227,21 @@ func (c *Consumer) detachLocked(key string) {
 		c.signal()
 		return
 	}
-	if st.reported == key {
-		st.reported = slices.Min(slices.Collect(maps.Keys(st.jobs)))
-		st.unit = st.jobs[st.reported].unit
+	st.report()
+}
+
+// report sets the unit as sent from its jobs, so it does not depend on the
+// order the jobs were added in: the labels of the job with the smallest key,
+// and the first node a job knows, in key order. A job that does not know its
+// node yet never hides a node another job knows.
+func (st *unitState) report() {
+	keys := slices.Sorted(maps.Keys(st.jobs))
+	st.unit = st.jobs[keys[0]].unit
+	for _, k := range keys {
+		if node := st.jobs[k].unit.NodeID; node != ([16]byte{}) {
+			st.unit.NodeID = node
+			return
+		}
 	}
 }
 
