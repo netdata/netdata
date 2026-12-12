@@ -39,7 +39,7 @@ impl MovingScan {
         })
     }
 
-    fn advance_forward<S: SeriesSource>(
+    pub(super) fn advance_forward<S: SeriesSource>(
         &self,
         reader: &mut SeriesReader<S>,
         tick: i64,

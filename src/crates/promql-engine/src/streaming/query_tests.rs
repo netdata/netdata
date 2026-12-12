@@ -2754,7 +2754,7 @@ fn moving_literal_filters_keep_source_ticks_memberships_and_rate_info() {
 }
 
 #[test]
-fn parsed_range_folds_and_maps_account_replay() {
+fn parsed_range_folds_and_maps_account_memberships() {
     let engine = Engine::default();
     let control = Control::default();
     let request = range(600_000, 1_200_000, 15_000);
@@ -2803,17 +2803,46 @@ fn parsed_range_folds_and_maps_account_replay() {
             // Delivered points are counted once and must not depend on the provider page size.
             fetched.push(stats.samples_fetched);
             assert_eq!(stats.statistics.samples.total_queryable_samples, 24_600);
-            assert_eq!(
-                p.counts.folds.load(Ordering::Relaxed),
-                if avg { 24_600 } else { 49_200 }
-            );
-            assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 1);
+            // Each of the 41 ticks admits 300 points from each of the two sources.
+            // At a 15s step, a point can be in 20 live rate windows.
+            assert_eq!(p.counts.folds.load(Ordering::Relaxed), 24_600);
+            assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), if avg { 1 } else { 20 });
             stats.assert_memory_released();
         }
         assert!(
             fetched.windows(2).all(|pair| pair[0] == pair[1]),
             "{fetched:?}"
         );
+    }
+}
+
+#[test]
+fn overlapping_increase_expires_each_reset_at_its_left_edge() {
+    fn sample(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float([5.0, 1.0, 4.0, 1.0, 3.0, 5.0, 8.0, 1.0][index]),
+            ..crate::test_storage::counter(index)
+        }
+    }
+
+    let query = Engine::default().compile(
+        b"increase(counter_total[3s])", EngineOptions::default(), &Control::default(),
+    ).unwrap();
+    for page_size in [1, 17, 1024] {
+        let mut provider = FixtureProvider::new(8, page_size, 1);
+        provider.series[0].source.sample = sample;
+        let (answer, stats) = collect(&query, &provider, range(4000, 8000, 2000));
+        // The three windows are [1,4,1], [1,3,5], [5,8,1]. Their unscaled
+        // differences are all 4. The middle window is capped at its 0.5s zero crossing.
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(4000, 6.0_f64.to_bits()), (6000, 5.0_f64.to_bits()), (8000, 6.0_f64.to_bits())]
+        );
+        assert_eq!(stats.statistics.samples.total_queryable_samples, 9);
+        assert_eq!(stats.statistics.samples.samples_read, 7);
+        assert_eq!(stats.samples_fetched, 7);
+        drop(answer);
+        stats.assert_memory_released();
     }
 }
 

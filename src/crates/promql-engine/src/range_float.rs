@@ -97,9 +97,7 @@ impl Point {
         if interval == 0 {
             return None;
         }
-        let reset = counter
-            && (last.value < self.value
-                || start_timestamp_reset(self.start, self.time, last.start, last.time));
+        let reset = counter && self.resets_at(last);
         let difference = if reset {
             last.value
         } else {
@@ -113,6 +111,11 @@ impl Point {
         } else {
             difference
         })
+    }
+
+    pub(crate) fn resets_at(self, current: Self) -> bool {
+        current.value < self.value
+            || start_timestamp_reset(self.start, self.time, current.start, current.time)
     }
 }
 
@@ -377,14 +380,7 @@ impl FloatStep {
         if self.reset_pass {
             if let Some(previous) = self.previous {
                 self.overlap |= start_time_overlap(previous.start, previous.time, current.start);
-                if current.value < previous.value
-                    || start_timestamp_reset(
-                        previous.start,
-                        previous.time,
-                        current.start,
-                        current.time,
-                    )
-                {
+                if previous.resets_at(current) {
                     self.result = source_add(self.result, previous.value);
                 }
             }

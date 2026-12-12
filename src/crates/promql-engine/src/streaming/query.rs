@@ -41,6 +41,8 @@ use stored_window::StoredWindow;
 mod subquery;
 #[path = "window.rs"]
 mod window;
+#[path = "window_rate.rs"]
+mod window_rate;
 
 #[path = "graph_compile.rs"]
 mod graph_compile;

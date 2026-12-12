@@ -174,6 +174,7 @@ pub(super) struct WindowInput {
 enum WindowInputState {
     Read(Option<crate::histogram_stats::StatisticsDecoder>),
     Instant(Option<AccountedBox<window::InstantTail>>),
+    Rate(window_rate::MovingRate),
 }
 
 struct PendingValue {
@@ -261,9 +262,16 @@ impl MemberInput for WindowInput {
         series: &'a impl Series,
         _account: &QueryAccounting,
     ) -> (Self, Self::State<'a>) {
-        let state = if matches!(config, WindowOperator::Instant { .. })
-            && plan.fixed.is_none()
-            && !plan.statistics_only
+        let moving = plan.fixed.is_none() && !plan.statistics_only && plan.schedule.width > 0;
+        let state = if let WindowOperator::Rolling(RollingOperator::Extrapolated {
+            kind: crate::range_float::RateKind::Rate | crate::range_float::RateKind::Increase,
+            start_timestamps,
+        }) = config
+            && moving
+        {
+            WindowInputState::Rate(window_rate::MovingRate::new(start_timestamps))
+        } else if matches!(config, WindowOperator::Instant { .. })
+            && moving
             && plan.schedule.step_ms > 0
             && plan.schedule.step_ms < plan.schedule.width
         {
@@ -2498,6 +2506,9 @@ impl Plan {
             };
             let range_clock = nominal_end.map(|end| run.rate_clock(self, end));
             let forward = match &mut member.input.state {
+                WindowInputState::Rate(rate) => Some(rate.advance(
+                    &scan, operator, reader, tick, range_clock, row, &mut run.work,
+                )?),
                 WindowInputState::Instant(tail) => {
                     let tail = tail.get_or_insert_with(|| {
                         AccountedBox::new(

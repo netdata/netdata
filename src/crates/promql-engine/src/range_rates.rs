@@ -8,7 +8,7 @@ use crate::{
     histogram_work::{HistogramEvaluationError, HistogramWork},
     matrix_reader::{MatrixWindow, Progress, scan as scan_matrix},
     range_float::{
-        Extrapolation, FloatStep, RateInput, RateKind, RateValue, RateWindow, extrapolation_factor,
+        Extrapolation, FloatStep, RateInput, RateKind, RateResult, RateValue, RateWindow, extrapolation_factor,
         start_time_overlap, start_timestamp_reset, uses_first_start,
     },
     result::{OwnedHistogram, OwnedValue},
@@ -51,6 +51,25 @@ pub(crate) struct RateOutput {
     pub(crate) progress: Option<Progress>,
 }
 impl RateOutput {
+    pub(crate) fn from_float(result: RateResult, nonempty: bool) -> Self {
+        let mut output = Self {
+            value: match result.value {
+                RateValue::Float(value) => Some(OwnedValue::Float(value)),
+                RateValue::Mixed | RateValue::Empty => None,
+                RateValue::Histogram => unreachable!("native rate needs its own kernel"),
+            },
+            nonempty,
+            ..Self::default()
+        };
+        if result.start_time_overlap {
+            output.note(AnnotationKind::StartTimeOverlap);
+        }
+        if result.value == RateValue::Mixed {
+            output.note(AnnotationKind::MixedFloatsHistograms);
+        }
+        output
+    }
+
     pub(crate) fn account_value(&mut self, account: &QueryAccounting) {
         if self.float_samples.is_none() {
             self.float_samples = self
@@ -186,20 +205,7 @@ impl Step {
                     *self = Self::for_histograms(*input, *kind);
                     return Ok(None);
                 }
-                let mut output = RateOutput::default();
-                if result.start_time_overlap {
-                    output.note(AnnotationKind::StartTimeOverlap);
-                }
-                output.value = match result.value {
-                    RateValue::Float(value) => Some(OwnedValue::Float(value)),
-                    RateValue::Mixed => {
-                        output.note(AnnotationKind::MixedFloatsHistograms);
-                        None
-                    }
-                    RateValue::Empty => None,
-                    RateValue::Histogram => unreachable!(),
-                };
-                Ok(Some(output))
+                Ok(Some(RateOutput::from_float(result, nonempty)))
             }
             Self::Native(step) => step.finish_pass(control, account),
             Self::Instant(step) => step.finish(control, account).map(Some),

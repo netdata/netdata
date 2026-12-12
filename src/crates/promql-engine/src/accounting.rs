@@ -844,6 +844,14 @@ impl<T> AccountedVec<T> {
             lease: context.map(|context| context.hold(bytes as u64)),
         }
     }
+    pub(crate) fn try_with_capacity_in(
+        capacity: usize,
+        context: Option<&AllocationContext>,
+    ) -> Result<Self, std::collections::TryReserveError> {
+        let mut values = Vec::new();
+        values.try_reserve_exact(capacity)?;
+        Ok(Self::from_vec_in(values, context))
+    }
     /// Transfer an existing owned allocation without copying or losing its capacity charge.
     pub(crate) fn from_vec_in(values: Vec<T>, context: Option<&AllocationContext>) -> Self {
         let bytes = values
@@ -914,6 +922,16 @@ impl<T> AccountedVec<T> {
     pub fn push(&mut self, value: T) {
         self.reserve(1);
         self.values.push(value);
+    }
+    pub(crate) fn try_push(&mut self, value: T) -> Result<(), std::collections::TryReserveError> {
+        if self.values.len() == self.capacity() {
+            let capacity = self.capacity().saturating_mul(2).max(4);
+            let mut next = Self::try_with_capacity_in(capacity, self.context().as_ref())?;
+            next.values.append(&mut self.values);
+            *self = next;
+        }
+        self.values.push(value);
+        Ok(())
     }
     pub(crate) fn push_with_capacity_hint(&mut self, value: T, capacity_hint: usize) {
         self.reserve_with_capacity_hint::<true>(1, capacity_hint);
