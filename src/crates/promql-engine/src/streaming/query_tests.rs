@@ -3047,7 +3047,8 @@ fn disjoint_numerical_windows_keep_live_nan_mixed_and_overflow_rules() {
             .unwrap();
         let mut provider = FixtureProvider::new(12, 1, 1);
         provider.series[0].source.sample = sample;
-        let (answer, stats) = collect(&query, &provider, range(3000, 12000, 3000));
+        let (answer, stats, account) =
+            collect_with_account(&query, &provider, range(3000, 12000, 3000));
         // (3, 7) have population variance 4. Only variance and deviation keep
         // the singleton float in the mixed window. The last mean avoids MAX + MAX.
         let mut points = floats(&answer.series[0]).into_iter();
@@ -3069,10 +3070,14 @@ fn disjoint_numerical_windows_keep_live_nan_mixed_and_overflow_rules() {
         assert_eq!(points.next(), None);
         // Eight live floats plus one empty histogram weighing eleven units.
         let samples = stats.statistics.samples;
-        assert_eq!((samples.total_queryable_samples, samples.samples_read), (19, 19));
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            (19, 19)
+        );
         assert_eq!(stats.samples_fetched, 12);
-        drop(answer);
-        stats.assert_memory_released();
+        // The delivery snapshot still includes the mixed-window annotation.
+        drop((answer, query));
+        account.snapshot().assert_memory_released();
     }
 }
 
