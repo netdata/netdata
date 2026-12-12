@@ -396,7 +396,8 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
     // suppress itself rather than free memory out from under a running thread.
     //
     // HEALTH is the thread that matters here. It caches prepared statements (the
-    // is_health_thread branches in sqlite_health.c / sqlite_aclk_alert.c) and nothing above
+    // SQLITE_ACQUIRE_STATEMENT(is_health_thread, ...) sites in sqlite_health.c /
+    // sqlite_aclk_alert.c) and nothing above
     // joins it: service_wait_exit() at the top of this function is bounded and proceeds
     // regardless, and nd_thread_join_threads() only drains threads that have ALREADY exited.
     // Ask the service registry directly - a thread leaves it from its per-thread cleanup,
