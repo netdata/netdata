@@ -19,8 +19,9 @@ RUN echo "${PRE}" > /prep-cmd.sh && \
     echo "${RMJSONC}" > /rmjsonc.sh && chmod +x /rmjsonc.sh && \
     /bin/sh /prep-cmd.sh
 
-# Use the matching libc toolchain on distros whose packaged rustc predates the engine's MSRV.
-COPY --from=rust /usr/local/rustup/toolchains/*/ /usr/local/
+# Keep the compiler and sysroot together without overwriting Arch's share/man path.
+COPY --from=rust /usr/local/rustup/toolchains/*/bin/ /usr/local/bin/
+COPY --from=rust /usr/local/rustup/toolchains/*/lib/ /usr/local/lib/
 COPY . /netdata
 
 RUN /netdata/packaging/installer/install-required-packages.sh --dont-wait --non-interactive netdata
