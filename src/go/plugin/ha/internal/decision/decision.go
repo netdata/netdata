@@ -5,7 +5,7 @@
 //
 // The core is pure. It performs no I/O, starts no goroutines and never reads the clock: the caller passes the time
 // and the membership view to every call. One Core serves one group and holds no state outside itself. See
-// ARCHITECTURE.md for the states, rules and invariants.
+// ARCHITECTURE.md for the roles, rules and invariants.
 package decision
 
 import (
