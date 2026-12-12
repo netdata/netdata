@@ -51,61 +51,76 @@ func (r *groupRuntime) control(ctx context.Context, action status.Action) (statu
 	}
 }
 
-// applyControl applies an operator request and makes the decision that follows. A hold or its end is saved before it
-// is applied; a takeover is saved by the evaluation, which also ends a hold. The reply carries the request's own
+// applyControl applies an operator request and makes the decision that follows. The reply carries the request's own
 // failure; the returned error is a failure that ends the runtime.
 func (r *groupRuntime) applyControl(action status.Action) (controlReply, error) {
-	var result string
 	switch action {
-	case status.ActionHold, status.ActionResume:
-		hold := action == status.ActionHold
-		switch {
-		case hold && r.core.Held():
-			return r.reply("already in forced standby"), nil
-		case !hold && !r.core.Held():
-			return r.reply("not in forced standby"), nil
-		}
-		note, err := r.save(persistedState{TakeoverEpoch: r.persisted.TakeoverEpoch, ForcedStandby: hold})
-		if err != nil {
-			return controlReply{err: err}, nil
-		}
-		if hold {
-			r.core.Hold()
-		} else {
-			r.core.Resume()
-		}
-		if err := r.evaluate(); err != nil {
-			return controlReply{err: err}, err
-		}
-		result = "forced standby"
-		if !hold {
-			result = "resumed: " + string(role(r.decision.Self.Role))
-		}
-		if note != "" {
-			result += "; " + note
-		}
+	case status.ActionHold:
+		return r.applyHold(true)
+	case status.ActionResume:
+		return r.applyHold(false)
 	case status.ActionTakeover:
-		if r.decision.Self.Role == decision.RoleActive {
-			return r.reply("already active"), nil
-		}
-		held := r.core.Held()
-		r.core.Promote()
-		if err := r.evaluate(); err != nil {
-			if held {
-				err = fmt.Errorf("%w; the forced standby may have ended", err)
-			}
-			return controlReply{err: err}, err
-		}
-		result = "active"
-		if held {
-			result += ", forced standby ended"
-		}
+		return r.applyTakeover()
 	default:
 		return controlReply{err: fmt.Errorf("unknown action %d", action)}, nil
 	}
+}
+
+// applyHold starts a forced standby, or with hold false ends it. The change is saved before it is applied.
+func (r *groupRuntime) applyHold(hold bool) (controlReply, error) {
+	switch {
+	case hold && r.core.Held():
+		return r.reply("already in forced standby"), nil
+	case !hold && !r.core.Held():
+		return r.reply("not in forced standby"), nil
+	}
+	note, err := r.save(persistedState{TakeoverEpoch: r.persisted.TakeoverEpoch, ForcedStandby: hold})
+	if err != nil {
+		return controlReply{err: err}, nil
+	}
+	if hold {
+		r.core.Hold()
+	} else {
+		r.core.Resume()
+	}
+	if err := r.evaluate(); err != nil {
+		return controlReply{err: err}, err
+	}
+	result := "forced standby"
+	if !hold {
+		result = "resumed: " + string(role(r.decision.Self.Role))
+	}
+	if note != "" {
+		result += "; " + note
+	}
+	return r.changed(result), nil
+}
+
+// applyTakeover makes the member active. The evaluation saves the new epoch and ends a forced standby.
+func (r *groupRuntime) applyTakeover() (controlReply, error) {
+	if r.decision.Self.Role == decision.RoleActive {
+		return r.reply("already active"), nil
+	}
+	held := r.core.Held()
+	r.core.Promote()
+	if err := r.evaluate(); err != nil {
+		if held {
+			err = fmt.Errorf("%w; the forced standby may have ended", err)
+		}
+		return controlReply{err: err}, err
+	}
+	result := "active"
+	if held {
+		result += ", forced standby ended"
+	}
+	return r.changed(result), nil
+}
+
+// changed is the reply to a request that changed the member.
+func (r *groupRuntime) changed(result string) controlReply {
 	reply := r.reply(result)
 	reply.result.Changed = true
-	return reply, nil
+	return reply
 }
 
 func (r *groupRuntime) reply(result string) controlReply {
