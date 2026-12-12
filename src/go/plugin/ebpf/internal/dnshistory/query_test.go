@@ -387,10 +387,20 @@ func TestRejectedDeadlinesDuringOneClockOverlap(t *testing.T) {
 		synctest.Wait()
 		counts, _, _ := historySnapshot(s)
 		require.EqualValues(t, 2, counts.full)
-		loss := owner.Coverage(t.Context(), first, first+1)
-		require.Equal(t, StatePartial, loss.State)
-		require.Equal(t, ReasonKnownLoss, loss.Reason)
+		for _, deadline := range []int64{first, second} {
+			loss := owner.Coverage(t.Context(), deadline, deadline+1)
+			require.Equal(t, StatePartial, loss.State)
+			require.Equal(t, ReasonKnownLoss, loss.Reason)
+		}
+		require.Equal(t, ReasonNoCheckpoint, owner.Coverage(t.Context(), first+1, second).Reason)
 		require.Equal(t, ReasonClockOverlap, owner.Coverage(t.Context(), repeated, high).Reason)
+
+		// A separate clock repeat replaces both loss observations.
+		run.checkpointAt(c.step(4*time.Second), dns.Stats{})
+		synctest.Wait()
+		run.checkpointAt(c.step(-time.Second), dns.Stats{})
+		synctest.Wait()
+		require.Equal(t, ReasonNoCheckpoint, owner.Coverage(t.Context(), first, second+1).Reason)
 	})
 }
 

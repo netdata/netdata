@@ -45,7 +45,8 @@ type worker struct {
 	safeAfter        int64
 	gapReason        string
 	gapAfter         int64
-	rejectedDeadline int64
+	earliestRejected int64
+	lastRejected     int64
 }
 
 func (s *Store) work() {
@@ -137,7 +138,7 @@ func (w *worker) transition(next *Run) {
 	w.checkedRevision = 0
 	w.writeFault = false
 	w.gapReason = ReasonNoCheckpoint
-	w.gapAfter, w.rejectedDeadline = 0, 0
+	w.gapAfter, w.earliestRejected, w.lastRejected = 0, 0, 0
 	w.lastAt, w.safeAfter = 0, 0
 	if next == nil {
 		return
@@ -177,11 +178,12 @@ func (w *worker) checkpoint(p checkpoint) {
 			gapStart = min(gapStart, p.gap.firstRejectedDeadline)
 		}
 		w.breakWindow(reason, gapStart, recoverAt)
-		// Keep the earliest dropped timeout across checkpoints in this
-		// repeat without stretching the clock overlap back to the deadline.
+		// Keep the earliest and most recently reported dropped deadlines.
+		// Neither establishes loss between them or moves the clock repeat.
 		if at := p.gap.firstRejectedDeadline; reason == ReasonClockOverlap && at > 0 && at < w.gapAfter {
-			if w.rejectedDeadline == 0 || at < w.rejectedDeadline {
-				w.rejectedDeadline = at
+			w.lastRejected = at
+			if w.earliestRejected == 0 || at < w.earliestRejected {
+				w.earliestRejected = at
 			}
 		}
 	}
@@ -220,7 +222,7 @@ func (w *worker) resetWindow(reason string, gapAfter, safeAfter int64) {
 	if reason == ReasonClockOverlap && w.gapReason == reason && gapAfter < w.safeAfter {
 		gapAfter = min(gapAfter, w.gapAfter)
 	} else {
-		w.rejectedDeadline = 0
+		w.earliestRejected, w.lastRejected = 0, 0
 	}
 	w.safeAfter = max(w.safeAfter, safeAfter)
 	w.gapReason, w.gapAfter = reason, gapAfter
