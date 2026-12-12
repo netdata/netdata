@@ -332,7 +332,7 @@ static void rrdhost_status_stream_internal(RRDHOST_STATUS *s) {
             s->stream.status = RRDHOST_STREAM_STATUS_OFFLINE;
             s->stream.hops = (int16_t)(s->ingest.hops + 1);
         }
-        s->stream.reason = host->stream.snd.status.reason;
+        s->stream.reason = __atomic_load_n(&host->stream.snd.status.reason, __ATOMIC_RELAXED);
         s->stream.id = __atomic_load_n(&host->stream.snd.status.connections, __ATOMIC_RELAXED);
 
         stream_sender_unlock(host->sender);

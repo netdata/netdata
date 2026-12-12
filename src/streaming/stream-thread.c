@@ -647,13 +647,6 @@ void stream_thread(void *ptr) {
 
 // --------------------------------------------------------------------------------------------------------------------
 
-void stream_thread_node_queued(RRDHOST *host) {
-    spinlock_lock(&stream_thread_globals.assign.spinlock);
-    host->stream.refcount++;
-    internal_fatal(host->stream.refcount > 2, "invalid stream refcount %u (while adding node)", host->stream.refcount);
-    spinlock_unlock(&stream_thread_globals.assign.spinlock);
-}
-
 void stream_thread_node_removed(RRDHOST *host) {
     spinlock_lock(&stream_thread_globals.assign.spinlock);
     internal_fatal(!host->stream.refcount, "invalid stream refcount %u (while stopping node)", host->stream.refcount);
@@ -700,6 +693,11 @@ static struct stream_thread * stream_thread_assign_and_start(RRDHOST *host) {
 
     struct stream_thread *sth = stream_thread_get_unsafe(host);
 
+    // Take the queue reference before releasing the assignment lock. The other
+    // side can disconnect concurrently and clear the host's last dispatcher reference.
+    host->stream.refcount++;
+    internal_fatal(host->stream.refcount > 2, "invalid stream refcount %u (while adding node)", host->stream.refcount);
+
     if(!sth->thread) {
         sth->id = (sth - stream_thread_globals.threads); // find the slot number
         if(&stream_thread_globals.threads[sth->id] != sth)
@@ -742,8 +740,6 @@ void stream_sender_add_to_connector_queue(RRDHOST *host) {
 void stream_receiver_add_to_queue(struct receiver_state *rpt) {
     struct stream_thread *sth = stream_thread_assign_and_start(rpt->host);
 
-    stream_thread_node_queued(rpt->host);
-
     nd_log(NDLS_DAEMON, NDLP_DEBUG,
            "STREAM RCV[%zu] '%s': moving host to receiver queue...",
            sth->id, rrdhost_hostname(rpt->host));
@@ -759,17 +755,16 @@ void stream_receiver_add_to_queue(struct receiver_state *rpt) {
 void stream_sender_add_to_queue(struct sender_state *s) {
     struct stream_thread *sth = stream_thread_assign_and_start(s->host);
 
-    stream_thread_node_queued(s->host);
-
     nd_log(NDLS_DAEMON, NDLP_DEBUG,
            "STREAM THREAD[%zu] '%s': moving host to sender queue...",
            sth->id, rrdhost_hostname(s->host));
 
+    // The dispatcher can take the sender offline as soon as it sees the queue entry.
+    pulse_host_status(s->host, PULSE_HOST_STATUS_SND_WAITING, 0);
+
     spinlock_lock(&sth->queue.spinlock);
     SENDERS_SET(&sth->queue.senders, ++sth->queue.id, s);
     spinlock_unlock(&sth->queue.spinlock);
-
-    pulse_host_status(s->host, PULSE_HOST_STATUS_SND_WAITING, 0);
 }
 
 void stream_threads_cancel(void) {

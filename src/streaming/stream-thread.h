@@ -222,7 +222,6 @@ void stream_sender_handle_op(struct stream_thread *sth, struct sender_state *s, 
 
 struct stream_thread *stream_thread_by_slot_id(size_t thread_slot);
 
-void stream_thread_node_queued(struct rrdhost *host);
 void stream_thread_node_removed(struct rrdhost *host);
 
 // returns true if my_meta has received a message
