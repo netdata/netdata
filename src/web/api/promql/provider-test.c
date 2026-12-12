@@ -436,7 +436,9 @@ static int checkpoint_immediate_release(netdata_promql_provider_t *provider, voi
         if(checkpoint_verify_points(provider, cursor, provider->cursor_next, tick, tick, control, error)) return 1;
         if(tick == 3) {
             // After releasing 2s + 1ms, only the third increment is replayable.
-            if(provider->cursor_window(provider->context, cursor, when - 999, control, error) != NETDATA_PROMQL_OK ||
+            netdata_promql_bytes_t discarded = {0};
+            if(provider->cursor_window(provider->context, cursor, when - 1000, control, &discarded) != NETDATA_PROMQL_PROVIDER_ERROR ||
+               provider->cursor_window(provider->context, cursor, when - 999, control, error) != NETDATA_PROMQL_OK ||
                checkpoint_verify_points(provider, cursor, provider->cursor_window_next, 3, 3, control, error))
                 return 1;
         }
