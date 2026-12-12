@@ -116,7 +116,6 @@ static ALWAYS_INLINE void page_details_release(struct page_details *pd) {
     rrdeng_read_lease_release(&pd->private_allocation);
     rrdeng_read_lease_release(&pd->scratch_allocation);
     rrdeng_read_lease_release(&pd->borrowed_allocation);
-    rrdeng_read_lease_release(&pd->router_allocation);
     rrdeng_read_lease_release(&pd->extent_allocation);
     aral_freez(pdc_globals.pd.ar, pd);
     rrdeng_read_lease_release(&allocation);
@@ -546,7 +545,6 @@ struct page_details *pdc_demand_page(const RRDENG_READ_OPERATION *operation, boo
        (!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->scratch_allocation) ||
         !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_PAGE, 0, &pd->private_allocation) ||
         !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_BORROWED, 0, &pd->borrowed_allocation) ||
-        !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->router_allocation) ||
         !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->extent_allocation))) {
         page_details_release(pd);
         return NULL;
@@ -798,13 +796,6 @@ void pdc_demand_extent_submit(EPDL *head, const RRDENG_EXTENT_WANTS *wants) {
 
 ALWAYS_INLINE_HOT void pdc_to_epdl_router(struct rrdengine_instance *ctx, PDC *pdc, execute_extent_page_details_list_t exec_first_extent_list, execute_extent_page_details_list_t exec_rest_extent_list)
 {
-    if(pdc->demand_page) {
-        EPDL *single = NULL;
-        if(pdc_demand_extent_add(&single, pdc, NULL, NULL))
-            exec_first_extent_list(ctx, single, pdc->priority);
-        pdc_release_and_destroy_if_unreferenced(pdc, true, true);
-        return;
-    }
     Pvoid_t *PValue;
     Pvoid_t *PValue1;
     Pvoid_t *PValue2;
@@ -1426,8 +1417,10 @@ static void cache_extent_successors(EPDL *epdl, const struct rrdeng_df_extent_he
                 rrdeng_observe_page(&owner->allocation, main_cache, page, true);
                 if(added) {
                     (*inserted)++;
-                    epdl->group_work->ahead_inserted++;
-                    epdl->group_work->ahead_cache_bytes += pgd_memory_footprint(pgd);
+                    if(epdl->group_work) {
+                        epdl->group_work->ahead_inserted++;
+                        epdl->group_work->ahead_cache_bytes += pgd_memory_footprint(pgd);
+                    }
                 }
                 rrdeng_release_observed_page(&owner->allocation, main_cache, page);
                 if(!added) pgd_free(pgd);

@@ -39,10 +39,14 @@ typedef enum {
     RRDENG_READ_MEMORY_BORROWED,
 } RRDENG_READ_MEMORY_KIND;
 
+struct rrdeng_read_ahead;
+
 typedef struct {
     void *context;
     bool (*poll)(void *context);
     bool (*acquire)(void *context, RRDENG_READ_MEMORY_KIND kind, uint64_t bytes, RRDENG_READ_LEASE *lease);
+    // Called synchronously only for disk demand, before handing work to the extent worker.
+    void (*read_ahead)(void *context, struct rrdeng_read_ahead *ahead);
 } RRDENG_READ_OPERATION;
 
 static inline void rrdeng_read_lease_release(RRDENG_READ_LEASE *lease) {

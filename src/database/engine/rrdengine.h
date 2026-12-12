@@ -175,7 +175,7 @@ struct page_details {
     bool exact_replay;
     struct pgd *private_page;
     RRDENG_READ_LEASE allocation, private_allocation, scratch_allocation, borrowed_allocation;
-    RRDENG_READ_LEASE router_allocation, extent_allocation;
+    RRDENG_READ_LEASE extent_allocation;
 
     struct {
         struct page_details *prev;

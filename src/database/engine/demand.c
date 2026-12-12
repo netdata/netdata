@@ -789,6 +789,17 @@ static bool start_disk_request(RRDENG_READER *reader, const RRDENG_READ_OPERATIO
     return reader->request != NULL;
 }
 
+struct rrdeng_read_ahead {
+    RRDENG_READER *owner;
+    const RRDENG_READ_OPERATION *operation;
+    RRDENG_EXTENT_WANTS wants;
+};
+
+static void release_wants(RRDENG_EXTENT_WANTS *wants) {
+    freez(wants->pages);
+    rrdeng_read_lease_release(&wants->allocation);
+}
+
 static bool dispatch_page(RRDENG_READER *reader, const RRDENG_READ_OPERATION *operation,
                           RRDENG_READ_ERROR *error) {
     struct page_details *pd = reader->pending;
@@ -797,14 +808,17 @@ static bool dispatch_page(RRDENG_READER *reader, const RRDENG_READ_OPERATION *op
             reader->error = *error;
             return false;
         }
-        pdc_acquire(reader->request);
-        if(!rrdeng_enq_cmd_allocated(reader->request->ctx, RRDENG_OPCODE_QUERY, reader->request, NULL,
-                       STORAGE_PRIORITY_NORMAL, &pd->router_allocation)) {
-            pd->error.code = RRDENG_READ_ACCOUNTING;
-            pdc_page_status_set(pd, PDC_PAGE_FAILED);
-            pdc_release_and_destroy_if_unreferenced(reader->request, true, true);
+        // Demand has already resolved the extent. Only the requested page belongs to this reader.
+        EPDL *list = NULL;
+        struct rrdeng_read_ahead ahead = {.owner = reader, .operation = operation};
+        if(pdc_demand_extent_add(&list, reader->request, NULL, NULL)) {
+            if(operation && operation->read_ahead)
+                operation->read_ahead(operation->context, &ahead);
+            if(!rrdeng_read_operation_poll(operation)) epdl_dispatch_failed(list, RRDENG_READ_CANCELLED);
+            else pdc_demand_extent_submit(list, ahead.wants.count ? &ahead.wants : NULL);
         }
         drain_reader(reader, operation);
+        release_wants(&ahead.wants);
     }
     return true;
 }
@@ -828,8 +842,6 @@ typedef struct {
 struct rrdeng_read_group {
     RRDENG_READ_LEASE allocation;
     RRDENG_EXTENT_WANTS wants;
-    RRDENG_READ_LEASE wants_allocation;
-    size_t wants_capacity;
     RRDENG_GROUP_WORK work;
     RRDENG_READ_ERROR error;
     size_t count, used, at;
@@ -939,22 +951,20 @@ static bool group_prepare_round(RRDENG_READ_GROUP *group, const RRDENG_READ_OPER
 
 // Keep only future pages chosen by the ordinary reader. An extent's directory alone
 // cannot distinguish overlapping pages with different collection intervals.
-static void group_select_successors(RRDENG_READ_GROUP *group, GROUP_MEMBER *member, time_t minimum,
-                                    const struct page_details *head, const RRDENG_READ_OPERATION *op) {
-    RRDENG_EXTENT_WANTS *wants = &group->wants;
-    RRDENG_READER *reader = member->reader;
-    const time_t end = reader->last;
+static void select_successors(RRDENG_EXTENT_WANTS *wants, RRDENG_READER *reader, time_t minimum, time_t end,
+                              const struct page_details *head, const RRDENG_READ_OPERATION *op,
+                              RRDENG_GROUP_WORK *work) {
     for(size_t probe = 0; probe < MAX_PAGES_PER_EXTENT && minimum <= end &&
         wants->count < MAX_PAGES_PER_EXTENT && rrdeng_read_operation_poll(op); probe++) {
         DEMAND_CANDIDATE candidate = {0};
         RRDENG_READ_ERROR ignored = {0};
-        group->work.ahead_searches++;
+        if(work) work->ahead_searches++;
         bool found = select_candidate(reader, minimum, &candidate, NULL, op, &ignored);
         bool cached = candidate.page != NULL;
         bool in_file = candidate.file == head->datafile.ptr && candidate.block <= head->datafile.block;
         bool in_extent = in_file && candidate.block == head->datafile.block && candidate.bytes == head->datafile.bytes;
         found = found && (cached || in_file) && candidate.cadence &&
-                candidate.first >= minimum && candidate.last >= candidate.first &&
+                candidate.first > 0 && candidate.first <= end && candidate.last >= MAX(minimum, candidate.first) &&
                 (!reader->promise->check_cadence || candidate.cadence == reader->promise->cadence);
         time_t first = candidate.first, last = candidate.last;
         uint32_t cadence = candidate.cadence;
@@ -965,6 +975,10 @@ static void group_select_successors(RRDENG_READ_GROUP *group, GROUP_MEMBER *memb
             minimum = first;
             continue;
         }
+        // A second alias can have a longer horizon than the first.
+        for(size_t i = 0; in_extent && i < wants->count; i++)
+            if(wants->pages[i].metric == reader->metric && wants->pages[i].first == first)
+                in_extent = false;
         if(!in_extent) {
             // Advance past a page the normal reader already has, or one in an earlier block.
             // Neither needs a slot in this extent's batch.
@@ -972,22 +986,46 @@ static void group_select_successors(RRDENG_READ_GROUP *group, GROUP_MEMBER *memb
             minimum = last + 1;
             continue;
         }
-        if(wants->count == group->wants_capacity) {
-            size_t previous = group->wants_capacity;
+        if(wants->count == wants->capacity) {
+            size_t previous = wants->capacity;
             size_t capacity = previous ? MIN(MAX_PAGES_PER_EXTENT, previous * 2) : 4;
             size_t bytes = capacity * sizeof(*wants->pages);
             if(!previous) {
-                if(!rrdeng_read_lease_acquire(op, RRDENG_READ_MEMORY_WORKSPACE, bytes, &group->wants_allocation)) break;
+                if(!rrdeng_read_lease_acquire(op, RRDENG_READ_MEMORY_WORKSPACE, bytes, &wants->allocation)) break;
             }
-            else if(!rrdeng_read_lease_resize(&group->wants_allocation, bytes + previous * sizeof(*wants->pages))) break;
+            else if(!rrdeng_read_lease_resize(&wants->allocation, bytes + previous * sizeof(*wants->pages))) break;
             wants->pages = reallocz(wants->pages, bytes);
-            group->wants_capacity = capacity;
-            if(previous) rrdeng_read_lease_resize(&group->wants_allocation, bytes);
+            wants->capacity = capacity;
+            if(previous) rrdeng_read_lease_resize(&wants->allocation, bytes);
         }
         wants->pages[wants->count++] = (RRDENG_EXTENT_WANT){reader->metric, first, last, cadence};
         if(last >= end) break;
         minimum = last + 1;
     }
+}
+
+bool rrdeng_read_ahead_offer(struct rrdeng_read_ahead *ahead, RRDENG_GROUP_RANGE range,
+                             const RRDENG_READER *active, time_t through) {
+    const struct page_details *head = ahead->owner->pending;
+    if(!rrdeng_read_promise_valid(range.promise) || (active && (active->error.code || active->window_end)))
+        return true;
+    // Probe with the same bounds as the eventual demand, without moving or opening the peer.
+    RRDENG_READER probe = {
+        .metric = range.metric, .promise = range.promise, .allocation = ahead->owner->front->allocation,
+        .first = MAX(range.first, range.promise->first), .last = MIN(range.last, range.promise->last),
+    };
+    if(reader_context(&probe) != reader_context(ahead->owner)) return true;
+    time_t minimum = probe.first, end = MIN(through, probe.last);
+    if(active && active->mode == READER_WINDOW) {
+        if(active->scanned_to >= end) return true;
+        minimum = MAX(minimum, active->scanned_to + 1);
+    }
+    if(probe.metric == ahead->owner->metric && minimum >= head->first_time_s && minimum <= head->last_time_s) {
+        if(head->last_time_s >= end) return true;
+        minimum = head->last_time_s + 1;
+    }
+    select_successors(&ahead->wants, &probe, minimum, end, head, ahead->operation, NULL);
+    return ahead->wants.count < MAX_PAGES_PER_EXTENT && rrdeng_read_operation_poll(ahead->operation);
 }
 
 static void group_load_extent(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERATION *op) {
@@ -1019,7 +1057,7 @@ static void group_load_extent(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERAT
             GROUP_MEMBER *m = group->order[i];
             time_t last = m->reader->front->geometry.last;
             if(last < m->reader->last)
-                group_select_successors(group, m, last + 1, head, op);
+                select_successors(&group->wants, m->reader, last + 1, m->reader->last, head, op, &group->work);
         }
         // The time slice controls delivery. A selected metric just beyond it can still share this extent.
         for(size_t i = 0; i < group->count && group->wants.count < MAX_PAGES_PER_EXTENT; i++) {
@@ -1033,7 +1071,7 @@ static void group_load_extent(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERAT
                 if(file && (file != head->datafile.ptr || pin->location.block >= head->datafile.block)) continue;
                 minimum = pin->geometry.last + 1;
             }
-            group_select_successors(group, m, minimum, head, op);
+            select_successors(&group->wants, m->reader, minimum, m->reader->last, head, op, &group->work);
         }
     }
     if(!rrdeng_read_operation_poll(op)) group->error.code = RRDENG_READ_CANCELLED;
@@ -1123,8 +1161,7 @@ void rrdeng_read_group_close(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERATI
     if(!group) return;
     for(size_t i = 0; i < group->count; i++)
         rrdeng_reader_close(group->members[i].reader, operation);
-    freez(group->wants.pages);
-    rrdeng_read_lease_release(&group->wants_allocation);
+    release_wants(&group->wants);
     RRDENG_READ_LEASE allocation = group->allocation;
     freez(group);
     rrdeng_read_lease_release(&allocation);

@@ -64,12 +64,14 @@ uint32_t promql_qualification_series(uint64_t site, const void *handle) {
 
 #define PROMQL_STALE_BITS UINT64_C(0x7ff0000000000002)
 
+_Static_assert(RRDENG_READ_MAX_SPANS < UINT16_MAX, "tier span indexes must leave room for the unopened sentinel");
+
 typedef struct {
     RRDENG_READER *reader;
-    uint32_t reader_span, checked_boundary;
+    uint16_t reader_span, checked_boundary;
+    bool projection_started, ended;
     time_t next, wanted;
     double counter;
-    bool projection_started, ended;
 } PROMQL_PROJECTION;
 
 typedef struct {
@@ -78,8 +80,9 @@ typedef struct {
     bool replay_open;
 } PROMQL_SPAN_STATE;
 
-typedef struct {
+typedef struct promql_cursor {
     PROMQL_PHYSICAL *physical;
+    struct promql_cursor *prev, *next;
     netdata_promql_bounds_t bounds;
     RRDENG_DEMAND_PAGE forward_page;
     PROMQL_PROJECTION forward, from, replay;
@@ -217,7 +220,7 @@ static void series_close(void *context __maybe_unused, void *handle,
 
 static void projection_initialize(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projection) {
     PROMQL_PHYSICAL *physical = cursor->physical;
-    projection->reader_span = UINT32_MAX;
+    projection->reader_span = UINT16_MAX;
     projection->next = MIN(physical->query->first, physical->span_count ? physical->spans[0].first : 0);
     projection->wanted = MAX(promql_ceil_seconds(cursor->bounds.start_ms), INT64_C(1));
     if(!physical->incremental) projection->next = MAX(projection->next, projection->wanted);
@@ -256,6 +259,7 @@ static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t
     cursor->from = cursor->forward;
     cursor->replay = cursor->forward;
     physical->references++;
+    DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(physical->query->cursors, cursor, prev, next);
     if(owner->selection_stats) promql_provider_count(owner, &owner->selection_stats->cursors_opened, 1);
     *out = (netdata_promql_cursor_open_t){.handle = cursor};
     return NETDATA_PROMQL_OK;
@@ -299,6 +303,7 @@ static void flush_gauge_points(PROMQL_CURSOR *cursor) {
 }
 
 static void cursor_destroy(PROMQL_CURSOR *cursor) {
+    DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(cursor->physical->query->cursors, cursor, prev, next);
     flush_gauge_points(cursor);
 #ifdef NETDATA_PROMQL_QUALIFICATION
     PROMQL_PROVIDER_CONTEXT *owner = cursor->physical->query->context;
@@ -465,6 +470,43 @@ static void write_point(netdata_promql_point_t *out, int64_t time_ms, uint64_t b
 }
 
 // Shared forward/replay projection. A future timestamp is left unread in C's forward decoder state.
+static inline uint32_t projection_span(const PROMQL_PHYSICAL *p, const PROMQL_PROJECTION *projection) {
+    uint32_t i = projection->reader_span == UINT16_MAX ? 0 : projection->reader_span;
+    while(i < p->span_count && p->spans[i].last < projection->next) i++;
+    return i;
+}
+
+// Bound metadata probes even if none of the open neighbours share this extent.
+// Only the next forward span is speculative. Replay demands still use their exact recorded locations.
+static void cursor_read_ahead(void *context, struct rrdeng_read_ahead *ahead) {
+    const PROMQL_READ_FRAME *frame = context;
+    const PROMQL_CURSOR *peer = frame->cursor;
+    for(size_t n = 0; n < MAX_PAGES_PER_EXTENT; n++) {
+        const PROMQL_PHYSICAL *p = peer->physical;
+        if(!peer->error_status && !peer->forward.ended) {
+            uint32_t i = projection_span(p, &peer->forward);
+            if(i < p->span_count) {
+                const RRDENG_READ_TIER_SPAN *span = &p->spans[i];
+                RRDENG_GROUP_RANGE range = {
+                    .metric = p->metrics[span->tier], .promise = &p->promises[span->tier],
+                    .first = span->first, .last = span->last + span->counter_boundary_s,
+                };
+                if(!rrdeng_read_ahead_offer(ahead, range, peer->spans[i].reader, peer->last)) break;
+            }
+        }
+        peer = peer->next ? peer->next : p->query->cursors;
+        if(peer == frame->cursor) break;
+    }
+}
+
+static RRDENG_READ_OPERATION cursor_operation(PROMQL_CURSOR *cursor, PROMQL_READ_FRAME *frame,
+                                              const netdata_promql_callback_control_t *control) {
+    RRDENG_READ_OPERATION operation = promql_read_operation(frame, control);
+    frame->cursor = cursor;
+    operation.read_ahead = cursor_read_ahead;
+    return operation;
+}
+
 static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projection, int64_t until_ms,
                              bool replay, const netdata_promql_callback_control_t *control,
                              netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
@@ -476,12 +518,11 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
     PROMQL_PHYSICAL *physical = cursor->physical;
     PROMQL_PROVIDER_CONTEXT *owner = physical->query->context;
     PROMQL_READ_FRAME frame;
-    RRDENG_READ_OPERATION operation = promql_read_operation(&frame, control);
+    RRDENG_READ_OPERATION operation = cursor_operation(cursor, &frame, control);
     while(!projection->ended) {
         if(replay && projection->next > promql_floor_seconds(until_ms))
             return NETDATA_PROMQL_END;
-        uint32_t span_index = projection->reader_span == UINT32_MAX ? 0 : projection->reader_span;
-        while(span_index < physical->span_count && physical->spans[span_index].last < projection->next) span_index++;
+        uint32_t span_index = projection_span(physical, projection);
         if(span_index == physical->span_count) return NETDATA_PROMQL_END;
         time_t read_at = projection->next;
         bool boundary = counter_boundary_at(cursor, projection, span_index, &read_at);
@@ -761,7 +802,7 @@ static void forget_reader(PROMQL_CURSOR *cursor, RRDENG_READER *reader) {
     for(size_t i = 0; i < sizeof(projections) / sizeof(projections[0]); i++) {
         if(projections[i]->reader == reader) {
             projections[i]->reader = NULL;
-            projections[i]->reader_span = UINT32_MAX;
+            projections[i]->reader_span = UINT16_MAX;
         }
     }
 }
@@ -862,7 +903,7 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
             continue;
         }
         // Trimming consumed positions needs no read or accounting callback.
-        if(!operation.context) operation = promql_read_operation(&frame, control);
+        if(!operation.context) operation = cursor_operation(cursor, &frame, control);
         if(past_span) {
             if(cursor->forward.reader == span->reader) flush_gauge_points(cursor);
             flush_span_work(cursor, span);

@@ -83,6 +83,11 @@ typedef struct {
     time_t first, last;
 } RRDENG_GROUP_RANGE;
 
+// An unopened peer borrows its frozen range. An open peer also supplies its scan position.
+// The metric must stay acquired until the calling read returns.
+bool rrdeng_read_ahead_offer(struct rrdeng_read_ahead *ahead, RRDENG_GROUP_RANGE range,
+                             const RRDENG_READER *active, time_t through);
+
 typedef struct {
     size_t member;
     RRDENG_READER *reader;

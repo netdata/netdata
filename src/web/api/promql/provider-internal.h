@@ -50,6 +50,7 @@ typedef struct promql_provider_query {
     time_t first, last;
     bool empty;
     PROMQL_HOST *hosts;
+    struct promql_cursor *cursors;
     PROMQL_PHYSICAL **physical;
     size_t capacity, used, tombstones;
     PROMQL_CHECKPOINT_BACKING checkpoints;

@@ -32,7 +32,8 @@ typedef struct {
 
 typedef struct {
     RRDENG_EXTENT_WANT *pages;
-    size_t count;
+    size_t count, capacity;
+    RRDENG_READ_LEASE allocation;
 } RRDENG_EXTENT_WANTS;
 void pdc_demand_extent_submit(EPDL *head, const RRDENG_EXTENT_WANTS *wants);
 void epdl_populate_pages_asynchronously(struct rrdengine_instance *ctx, EPDL *epdl, enum storage_priority priority);

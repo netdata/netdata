@@ -88,6 +88,7 @@ typedef struct {
     const netdata_promql_callback_control_t *control;
     const netdata_promql_control_t *call_control;
     const netdata_promql_accounting_context_t *account;
+    const struct promql_cursor *cursor;
     uint32_t interrupted;
 } PROMQL_READ_FRAME;
 
