@@ -1021,6 +1021,11 @@ declare -A pkg_libuv=(
   ['default']="libuv-devel"
 )
 
+declare -A pkg_libunwind=(
+  ['alpine']="libunwind-dev"
+  ['default']="NOTREQUIRED"
+)
+
 declare -A pkg_openssl=(
   ['alpine']="openssl-dev"
   ['debian']="libssl-dev"
@@ -1317,6 +1322,8 @@ packages() {
     suitable_package pcre2
     suitable_package flex
     suitable_package libcurl-dev
+    # Rust's musl static library requires -lunwind when linked into the daemon.
+    suitable_package libunwind
 
     # Rust toolchain for the otel-plugin (macOS only; other platforms
     # provide Rust outside this script). Prefer an existing toolchain
