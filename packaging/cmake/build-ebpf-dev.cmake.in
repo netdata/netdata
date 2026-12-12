@@ -42,7 +42,7 @@ if(NOT "@EBPF_DEV_BPF_ARCH@" STREQUAL "")
         file(RENAME "${probe_object}.tmp" "${probe_object}")
         string(APPEND native_digests "${digest}")
     endforeach()
-    set(probe_goarch "GOARCH=@EBPF_DEV_GO_ARCH@")
+    set(target_goarch "GOARCH=@EBPF_DEV_GO_ARCH@")
 else()
     file(SHA256 "@ebpf-co-re_SOURCE_DIR@/cachestat.skel.h" digest)
     string(APPEND native_digests "${digest}")
@@ -66,7 +66,7 @@ endforeach()
 string(SHA256 inputs_hash "${native_digests}")
 execute_process(
         COMMAND "@CMAKE_COMMAND@" -E env
-                "GOROOT=@GO_ROOT@" "CC=@CMAKE_C_COMPILER@" CGO_ENABLED=1 ${probe_goarch}
+                "GOROOT=@GO_ROOT@" "CC=@CMAKE_C_COMPILER@" CGO_ENABLED=1 ${target_goarch}
                 "CGO_CFLAGS=@EBPF_DEV_INCLUDE_FLAGS@ -DNETDATA_EBPF_INPUTS=h${inputs_hash}"
                 "CGO_LDFLAGS='@EBPF_DEV_LIBBPF@' @EBPF_DEV_ELF_FLAGS@ @EBPF_DEV_ZLIB_FLAGS@ @EBPF_DEV_RT_FLAGS@"
                 "@GO_EXECUTABLE@" build -buildvcs=false -tags netdata_ebpf_libbpf
@@ -74,4 +74,14 @@ execute_process(
         RESULT_VARIABLE build_status)
 if(NOT build_status EQUAL 0)
     message(FATAL_ERROR "Building ebpf-dev.plugin failed (${build_status})")
+endif()
+
+execute_process(
+        COMMAND "@CMAKE_COMMAND@" -E env
+                "GOROOT=@GO_ROOT@" CGO_ENABLED=0 ${target_goarch}
+                "@GO_EXECUTABLE@" build -buildvcs=false
+                -ldflags "@GO_LDFLAGS@" -o "@CMAKE_BINARY_DIR@/ebpf-dns-history" ./plugin/ebpf/cmd/ebpf-dns-history
+        RESULT_VARIABLE build_status)
+if(NOT build_status STREQUAL "0")
+    message(FATAL_ERROR "Building ebpf-dns-history failed (${build_status})")
 endif()

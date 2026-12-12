@@ -109,6 +109,8 @@ func (w *worker) load(create bool) error {
 }
 
 func (w *worker) failedStorage() {
+	w.receipt.Uncertain += w.pending
+	w.pending = 0
 	w.storageFailed = true
 	w.writeFault = w.run.recording()
 	w.retryAt = w.store.now().Add(retryInterval)

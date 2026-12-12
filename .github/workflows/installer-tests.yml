@@ -78,6 +78,7 @@ jobs:
             packaging/runtime-check.sh
             netdata-installer.sh
             src/go/cmd/ebpfplugin/**
+            src/go/plugin/ebpf/cmd/ebpf-dns-history/**
             src/go/plugin/ebpf/config/**
             src/go/plugin/go.d/collector/snmp_topology/testdata/*.zst
             system/systemd/tmpfiles.conf.in
@@ -519,6 +520,8 @@ jobs:
         run: python3 packaging/installer/tests/test_topology_stock_delivery.py -v
       - name: Check eBPF developer install selection
         run: python3 packaging/installer/tests/test_ebpf_dev_delivery.py -v
+      - name: Check DNS companion permissions on root reinstall
+        run: sudo python3 packaging/installer/tests/test_ebpf_dev_delivery.py -v EbpfDevPermissionsTest.test_root_reinstall_clears_stale_helper_capabilities
 
   wmi-delivery:
     needs: changes

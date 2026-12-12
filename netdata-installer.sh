@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0019
+# Next unused error code: I0020
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -1128,6 +1128,12 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
 
   if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+    ebpf_dns_history="${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-dns-history"
+    if ! run chown "root:${NETDATA_GROUP}" "${ebpf_dns_history}" ||
+       ! run chmod 0750 "${ebpf_dns_history}"; then
+      fatal "Cannot install ebpf-dns-history as root:${NETDATA_GROUP} mode 0750." I0019
+    fi
+
     # Debian's default perf policy requires CAP_SYS_ADMIN for kprobes. DNS opens a packet socket.
     ebpf_dev_plugin="${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-dev.plugin"
     if ! run chown "root:${NETDATA_GROUP}" "${ebpf_dev_plugin}" ||

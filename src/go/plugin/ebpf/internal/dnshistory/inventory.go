@@ -11,6 +11,12 @@ func (w *worker) refresh() {
 		w.writerFailed()
 		return
 	}
+	if inventory.ContinuityLost {
+		w.receipt.Uncertain += w.pending
+	} else {
+		w.receipt.Synced += w.pending
+	}
+	w.pending = 0
 	w.store.queryFiles.Store(w.store.QueryView().WithFiles(inventory.Files))
 	retained := inventory.Summary()
 	w.store.confirmJournalCursor(uint64(retained.LastJournalUsec))

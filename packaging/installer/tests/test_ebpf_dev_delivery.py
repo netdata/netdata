@@ -1,22 +1,31 @@
 #!/usr/bin/env python3
 """Verify when the development host is built and staged, independently of the shipped eBPF plugins."""
+import os
 from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULES = ROOT / 'packaging/cmake/Modules'
+PLUGINS = Path('usr/libexec/netdata/plugins.d')
+DEV_PLUGIN = PLUGINS / 'ebpf-dev.plugin'
+HISTORY_HELPER = PLUGINS / 'ebpf-dns-history'
+
+
+def plugin_permissions():
+    installer = (ROOT / 'netdata-installer.sh').read_text()
+    start = installer.index('# --- plugins ----')
+    end = installer.index('[ -n "${GITHUB_ACTIONS}" ]', start)
+    return installer[start:end]
 
 
 class EbpfDevPermissionsTest(unittest.TestCase):
     def test_only_explicit_root_install_grants_dev_capabilities(self):
-        installer = (ROOT / 'netdata-installer.sh').read_text()
-        start = installer.index('# --- plugins ----')
-        end = installer.index('[ -n "${GITHUB_ACTIONS}" ]', start)
         # Exercise the installer's permission pass without changing machine privileges.
         script = """
 test_uid=$3
@@ -27,18 +36,62 @@ run() { printf '%s\\n' "$*"; }
 NETDATA_PREFIX=$1
 NETDATA_GROUP=collector
 ENABLE_EBPF_DEV=$2
-""" + installer[start:end]
+""" + plugin_permissions()
         with tempfile.TemporaryDirectory() as prefix:
-            plugin = Path(prefix) / 'usr/libexec/netdata/plugins.d/ebpf-dev.plugin'
+            plugin = Path(prefix) / DEV_PLUGIN
+            helper = Path(prefix) / HISTORY_HELPER
             plugin.parent.mkdir(parents=True)
-            plugin.touch()  # A previous opt-in can leave the binary in a reused prefix.
+            plugin.touch()  # A previous opt-in can leave both binaries in a reused prefix.
+            helper.touch()
             for uid, enabled in [('0', '1'), ('0', '0'), ('1000', '1')]:
                 with self.subTest(uid=uid, enabled=enabled):
                     result = subprocess.run(['sh', '-ec', script, 'test', prefix, enabled, uid],
                                             capture_output=True, text=True, check=True)
-                    grants = [line for line in result.stdout.splitlines() if line.startswith('setcap ')]
-                    expected = [f'setcap cap_net_raw,cap_sys_admin=ep {plugin}'] if (uid, enabled) == ('0', '1') else []
+                    commands = result.stdout.splitlines()
+                    grants = [line for line in commands if line.startswith('setcap ')]
+                    root_opt_in = (uid, enabled) == ('0', '1')
+                    expected = [f'setcap cap_net_raw,cap_sys_admin=ep {plugin}'] if root_opt_in else []
                     self.assertEqual(grants, expected)
+                    helper_commands = [line for line in commands if line.endswith(f' {helper}')]
+                    self.assertEqual(helper_commands,
+                                     [f'chown root:collector {helper}', f'chmod 0750 {helper}'] if root_opt_in else [])
+
+    @unittest.skipUnless(sys.platform == 'linux' and os.geteuid() == 0 and shutil.which('setcap')
+                         and shutil.which('getcap'), 'Linux root and libcap tools required')
+    def test_root_reinstall_clears_stale_helper_capabilities(self):
+        script = """
+run() { "$@"; }
+get_group() { getent group "$1"; }
+fatal() { echo "$*" >&2; exit 1; }
+NETDATA_PREFIX=$1
+NETDATA_LOG_DIR=$1/log
+NETDATA_USER=$(id -un)
+NETDATA_GROUP=$(id -gn)
+ENABLE_EBPF_DEV=$2
+""" + plugin_permissions()
+        with tempfile.TemporaryDirectory() as prefix:
+            plugin = Path(prefix) / DEV_PLUGIN
+            helper = Path(prefix) / HISTORY_HELPER
+            plugin.parent.mkdir(parents=True)
+            (Path(prefix) / 'log').mkdir()
+            plugin.touch()
+            helper.touch()
+            for install, enabled, mode in [('fresh', '1', 0o750), ('reinstall', '1', 0o750), ('disabled', '0', 0o644)]:
+                with self.subTest(install=install):
+                    if install != 'fresh':
+                        helper.chmod(0o6755)
+                        grant = subprocess.run(['setcap', 'cap_net_raw=ep', str(helper)],
+                                               capture_output=True, text=True)
+                        if grant.returncode != 0:
+                            self.skipTest('test filesystem cannot set capabilities: ' + grant.stderr.strip())
+                    subprocess.run(['sh', '-ec', script, 'test', prefix, enabled], check=True,
+                                   capture_output=True, text=True)
+                    status = helper.stat()
+                    self.assertEqual(status.st_uid, 0)
+                    if enabled == '1':
+                        self.assertEqual(status.st_gid, os.getegid())
+                    self.assertEqual(status.st_mode & 0o7777, mode)
+                    self.assertEqual(subprocess.check_output(['getcap', str(helper)], text=True), '')
 
 
 @unittest.skipUnless(shutil.which('cmake'), 'CMake is required')
@@ -136,6 +189,7 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             alerts = {stock_config / rule.relative_to(config_dir)
                       for rule in health_dir.rglob('*.conf') if rule.is_file()}
             (src / 'src/go/cmd').symlink_to(ROOT / 'src/go/cmd', target_is_directory=True)
+            (src / ebpf_dir / 'cmd').symlink_to(ROOT / ebpf_dir / 'cmd', target_is_directory=True)
             (src / 'packaging').symlink_to(ROOT / 'packaging', target_is_directory=True)
             # Stub compilers to make the chosen architecture and rebuild inputs observable.
             clang = src / 'clang'
@@ -168,13 +222,23 @@ output.write_bytes(b'\\x7fELF\\x00\\xff' + (arch + '\\n' + source).encode())
             go.write_text("""#!/usr/bin/env python3
 import os, shlex, sys
 from pathlib import Path
-assert os.environ['CGO_ENABLED'] == '1'
-assert 'netdata_ebpf_libbpf' in sys.argv and sys.argv[-1] == './cmd/ebpfplugin'
-assert Path('cmd/ebpfplugin/main.go').is_file()
-assert '-I' not in shlex.split(os.environ['CGO_CFLAGS'])
-Path(sys.argv[sys.argv.index('-o') + 1]).write_text(
-    os.environ['CGO_CFLAGS'] + ' ' + os.environ['CGO_LDFLAGS'] + ' GOARCH=' + os.environ.get('GOARCH', '')
-)
+package = sys.argv[-1]
+output = Path(sys.argv[sys.argv.index('-o') + 1])
+assert sys.argv[sys.argv.index('-ldflags') + 1] == '-X fixture/buildinfo.PluginsDir=/test/plugins.d'
+assert any(Path(package).glob('*.go'))
+arch = ' GOARCH=' + os.environ.get('GOARCH', '')
+if package == './cmd/ebpfplugin':
+    assert output.name == 'ebpf-dev.plugin'
+    assert os.environ['CGO_ENABLED'] == '1'
+    assert sys.argv[sys.argv.index('-tags') + 1] == 'netdata_ebpf_libbpf'
+    assert '-I' not in shlex.split(os.environ['CGO_CFLAGS'])
+    output.write_text(os.environ['CGO_CFLAGS'] + ' ' + os.environ['CGO_LDFLAGS'] + arch)
+else:
+    assert package == './plugin/ebpf/cmd/ebpf-dns-history'
+    assert output.name == 'ebpf-dns-history'
+    assert os.environ['CGO_ENABLED'] == '0'
+    assert '-tags' not in sys.argv
+    output.write_text(arch)
 """)
             go.chmod(0o755)
             (src / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.16...3.30)
@@ -184,6 +248,7 @@ include(NetdataOptions)
 include(NetdataInstallLayout)
 if(ENABLE_PLUGIN_EBPF_DEV)
     set(GO_EXECUTABLE "${CMAKE_SOURCE_DIR}/go")
+    set(GO_LDFLAGS "-X fixture/buildinfo.PluginsDir=/test/plugins.d")
     set(ebpf-co-re_SOURCE_DIR "${CMAKE_BINARY_DIR}/core")
     set(NETDATA_LIBBPF_INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}/libbpf include;;${CMAKE_BINARY_DIR}/libelf;")
     if(NOT (CPU_X86_64 OR CPU_ARM64))
@@ -230,6 +295,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                         if builds_probes:
                             goarch = 'amd64' if arch == 'x86' else arch
                             self.assertIn(f'GOARCH={goarch}', args)
+                        self.assertEqual(shlex.split((build / HISTORY_HELPER.name).read_text()), args[-1:])
                         header_mtimes = {}
                         for probe in probes:
                             name = probe.name.removesuffix('.bpf.c')
@@ -280,11 +346,12 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                             previous_flags = flags
                     subprocess.run(['cmake', '--install', str(build), '--prefix', str(stage)],
                                    check=True, stdout=subprocess.DEVNULL)
-                    binary = Path('usr/libexec/netdata/plugins.d/ebpf-dev.plugin')
                     self.assertEqual({p.relative_to(stage) for p in stage.rglob('*') if p.is_file()},
-                                     {binary, stock_config / 'ebpf-dev.conf', *alerts} if enabled else set())
+                                     {DEV_PLUGIN, HISTORY_HELPER, stock_config / 'ebpf-dev.conf', *alerts}
+                                     if enabled else set())
                     if enabled:
-                        self.assertEqual((stage / binary).stat().st_mode & 0o7777, 0o755)
+                        for executable in (DEV_PLUGIN, HISTORY_HELPER):
+                            self.assertEqual((stage / executable).stat().st_mode & 0o7777, 0o755)
 
 
 if __name__ == '__main__':

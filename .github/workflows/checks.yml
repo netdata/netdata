@@ -146,12 +146,15 @@ jobs:
             libcurl4-openssl-dev libelf-dev libjson-c-dev liblz4-dev \
             libprotobuf-dev libssl-dev libuv1-dev libyaml-dev libzstd-dev \
             protobuf-compiler uuid-dev zlib1g-dev
-      - name: Build native probes and plugin
+      - name: Build and stage the development plugin and DNS companion
         run: |
           cmake -S . -B build -G Ninja -DDEFAULT_FEATURE_STATE=OFF -DENABLE_DASHBOARD=OFF -DENABLE_LIBBACKTRACE=OFF \
             -DENABLE_PLUGIN_EBPF_DEV=ON -DEBPF_DEV_CLANG=/usr/bin/clang
           cmake --build build --target ebpf-dev-plugin ebpf-percpu-array-test ebpf-reader-cleanup-test
           build/ebpf-dev.plugin --version
+          cmake --install build --component plugin-ebpf-dev --prefix "$RUNNER_TEMP/ebpf-dev-install"
+          test -x "$RUNNER_TEMP/ebpf-dev-install/usr/libexec/netdata/plugins.d/ebpf-dev.plugin"
+          test -x "$RUNNER_TEMP/ebpf-dev-install/usr/libexec/netdata/plugins.d/ebpf-dns-history"
       - name: Test native plugin
         working-directory: src/go
         env:

@@ -36,6 +36,9 @@ type worker struct {
 	latestWrite       int64
 	retentionBaseline bool
 
+	receipt recordingReceipt
+	pending uint64
+
 	proof           Proof
 	epoch           uint64
 	checkedRevision uint64
@@ -54,6 +57,8 @@ func (s *Store) work() {
 	w.ensureWriter(false)
 	for {
 		select {
+		case req := <-s.incoming:
+			req.reply <- w.applyRecord(req)
 		case m := <-s.queue:
 			w.handle(m)
 		case <-s.changed:
@@ -201,15 +206,15 @@ func (w *worker) publishProof() {
 	}
 }
 
-func (w *worker) write(e dns.Event) {
+func (w *worker) write(e dns.Event) bool {
 	if e.TimestampUsec <= 0 {
-		return // Admission records the rejection in the next checkpoint.
+		return false // Admission records the rejection in the next checkpoint.
 	}
 	w.latestWrite = max(w.latestWrite, e.TimestampUsec)
 	w.ensureWriter(true)
 	if w.writer == nil {
 		w.writeFault = true
-		return
+		return false
 	}
 	err := w.writer.Write(e)
 	if errors.Is(err, eventjournal.ErrQueueFull) {
@@ -220,7 +225,9 @@ func (w *worker) write(e dns.Event) {
 	}
 	if err != nil {
 		w.writerFailed()
-		return
+		return false
 	}
 	w.wrote++
+	w.pending++
+	return true
 }

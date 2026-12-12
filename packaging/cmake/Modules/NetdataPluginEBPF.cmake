@@ -229,15 +229,16 @@ if(ENABLE_PLUGIN_EBPF_DEV)
     # Go tracks the command's actual Go, C, header and embedded inputs.
     add_custom_target(ebpf-dev-plugin ALL
             COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/build-ebpf-dev.cmake"
-            BYPRODUCTS "${CMAKE_BINARY_DIR}/ebpf-dev.plugin" ${EBPF_DEV_PROBE_OUTPUTS}
+            BYPRODUCTS "${CMAKE_BINARY_DIR}/ebpf-dev.plugin" "${CMAKE_BINARY_DIR}/ebpf-dns-history"
+                       ${EBPF_DEV_PROBE_OUTPUTS}
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/src/go"
             VERBATIM)
     add_dependencies(ebpf-dev-plugin ${EBPF_DEV_DEPENDENCIES})
     if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.5")
         set(EBPF_DEV_INSTALL_DEPENDS BUILD_DEPENDS ebpf-dev-plugin)
     endif()
-    install(PROGRAMS "${CMAKE_BINARY_DIR}/ebpf-dev.plugin" ${EBPF_DEV_INSTALL_DEPENDS}
-            COMPONENT plugin-ebpf-dev DESTINATION ${PLUGINS_DEST})
+    install(PROGRAMS "${CMAKE_BINARY_DIR}/ebpf-dev.plugin" "${CMAKE_BINARY_DIR}/ebpf-dns-history"
+            ${EBPF_DEV_INSTALL_DEPENDS} COMPONENT plugin-ebpf-dev DESTINATION ${PLUGINS_DEST})
     install(FILES src/go/plugin/ebpf/config/ebpf-dev.conf
             COMPONENT plugin-ebpf-dev DESTINATION ${LIBCONFIG_DEST})
     install(DIRECTORY src/go/plugin/ebpf/config/health.d

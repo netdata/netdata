@@ -89,10 +89,19 @@ func historyTestEnvironment(t *testing.T) {
 	t.Cleanup(func() { buildinfo.VarLibDir = oldState })
 }
 
+// Exercise the child scan and response decoration directly in journal tests.
+// Production requests always use the process proxy.
+func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	if _, denied := dnshistory.AuthorizeQuery(req); denied != nil {
+		return denied
+	}
+	return historyResponse(h.scan(ctx, req))
+}
+
 func startHistoryStore(t *testing.T) (*dnshistory.Store, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	store := NewHistory()
+	store := dnshistory.New()
 	go store.Run(ctx)
 	return store, func() {
 		cancel()
@@ -124,7 +133,7 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 	decl := provider.Functions()[0]
 	require.True(t, decl.RequireCloud)
 	require.Equal(t, "logs", decl.Tags)
-	h := provider.NewHandler().(funcapi.RawMethodHandler)
+	h := newHistoryHandler(store)
 	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0003", Timeout: 3 * time.Second}
 	require.Equal(t, 403, h.HandleRaw(t.Context(), req).Status)
 	req.Permissions = "0x0013"
@@ -150,7 +159,7 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 	stop()
 	reopened, stopAgain := startHistoryStore(t)
 	defer stopAgain()
-	handler := HistoryProvider(reopened).NewHandler().(*historyHandler)
+	handler := newHistoryHandler(reopened)
 	req.Permissions = "0x0003"
 	require.Equal(t, 403, handler.HandleRaw(t.Context(), req).Status)
 	req.Permissions = "0x0013"
@@ -382,7 +391,7 @@ func TestHistoryFunctionRejectsFilesOutsideRecorderInventory(t *testing.T) {
 
 func TestHistoryFunctionRejectsArchiveOutsideValidatedInventory(t *testing.T) {
 	historyTestEnvironment(t)
-	dir := NewHistory().Dir()
+	dir := dnshistory.New().Dir()
 	at := time.Now().Add(-time.Minute).UnixMicro()
 	writeHistoryArchive(t, dir, dnshistory.Source, sdkjournal.UUID{1}, at)
 	store, stop := startHistoryStore(t)
@@ -410,7 +419,7 @@ func TestHistoryFunctionRejectsArchiveOutsideValidatedInventory(t *testing.T) {
 
 func TestHistoryFunctionWaitsForInitialPagingInventory(t *testing.T) {
 	historyTestEnvironment(t)
-	store := NewHistory()
+	store := dnshistory.New()
 	now := time.Now().UnixMicro()
 	old := now - (48 * time.Hour).Microseconds()
 	writeHistoryArchive(t, store.Dir(), dnshistory.Source, sdkjournal.UUID{1}, old)
@@ -614,7 +623,7 @@ func TestHistoryFunctionVerifiesOnlyACompleteCurrentSearch(t *testing.T) {
 
 func TestHistoryFunctionReportsUnavailableStorage(t *testing.T) {
 	historyTestEnvironment(t)
-	dir := NewHistory().Dir()
+	dir := dnshistory.New().Dir()
 	require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0o750))
 	require.NoError(t, os.WriteFile(dir, []byte("not a stream directory"), 0o600))
 	store, stop := startHistoryStore(t)
