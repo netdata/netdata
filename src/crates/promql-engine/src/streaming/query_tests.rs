@@ -9332,6 +9332,33 @@ fn computed_window_ring_releases_only_produced_inner_ticks() {
 }
 
 #[test]
+fn computed_count_releases_inner_points_in_overlapping_and_disjoint_windows() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"count_over_time(counter_total[4s:1s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    // At 4s and 6s, the four-point windows share 3s and 4s. At 4s and 8s they
+    // are disjoint. Both report eight logical memberships from one delivery per input.
+    for (last, step) in [(6_000_i64, 2_000), (8_000, 4_000)] {
+        let provider = FixtureProvider::new((last / 1_000) as usize, 1, 1);
+        let (answer, work) = collect(&query, &provider, range(4_000, last, step));
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(4_000, 4.0_f64.to_bits()), (last, 4.0_f64.to_bits())]
+        );
+        assert_eq!(work.statistics.samples.total_queryable_samples, 8);
+        assert_eq!(work.samples_fetched, (last / 1_000) as u64);
+    }
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn computed_ring_replays_both_typed_lanes_from_one_fixed_slot() {
     use crate::result::OwnedHistogram;
     use crate::streaming::{TickLanes, Vector};

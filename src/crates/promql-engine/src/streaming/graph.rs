@@ -670,6 +670,7 @@ pub(super) struct SubquerySpec {
     pub(super) child: usize,
     pub(super) inner: Grid,
     pub(super) ring_capacity: Option<usize>,
+    pub(super) forward_fold: Option<subquery::ForwardFold>,
     pub(super) outer_width_ms: i64,
     pub(super) clock: subquery::Clock,
     pub(super) bare: bool,
@@ -3436,6 +3437,7 @@ impl<'q> Graph<'q> {
                 child,
                 inner,
                 ring_capacity: None,
+                forward_fold: None,
                 outer_width_ms: 0,
                 clock: subquery::Clock {
                     parent: inner,
@@ -3502,6 +3504,9 @@ impl<'q> Graph<'q> {
             first: grid.start_ms,
             last: average.last,
         };
+        let forward_fold = (!average.clock.fixed && average.matrix_call == MatrixCall::Window)
+            .then(|| subquery::ForwardFold::new(&parent, average.clock))
+            .flatten();
         Self::raw(
             parent,
             maps,
@@ -3516,6 +3521,7 @@ impl<'q> Graph<'q> {
                 child,
                 inner,
                 ring_capacity: (average.matrix_call == MatrixCall::Window).then_some(average.ring_capacity),
+                forward_fold,
                 outer_width_ms: average.schedule.width,
                 clock: average.clock,
                 bare: false,

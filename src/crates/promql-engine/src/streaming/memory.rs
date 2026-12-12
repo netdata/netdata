@@ -381,6 +381,17 @@ impl TypedPoint {
         }
     }
 
+    fn companion(&self) -> Option<SampleRef<'_>> {
+        let TickLanes::Both { histogram, .. } = &self.lanes else {
+            return None;
+        };
+        Some(SampleRef {
+            time_ms: self.time_ms,
+            start_time_ms: self.start_time_ms,
+            value: SampleValueRef::FloatHistogram(histogram.as_ref()),
+        })
+    }
+
     fn ring_units(&self) -> u64 {
         match &self.lanes {
             // The ring owns both the extra float and its sample charge alongside the histogram.
@@ -505,6 +516,16 @@ impl SeriesReader<TypedMemoryVector> {
         }
         result
     }
+
+    pub(crate) fn produced_lanes(&self, time_ms: i64) -> impl Iterator<Item = SampleRef<'_>> {
+        let source = &self.source.as_ref().expect("open typed vector").value;
+        let point = source.len.checked_sub(1).map(|last| source.point(last));
+        point
+            .filter(|point| point.time_ms == time_ms)
+            .into_iter()
+            .flat_map(|point| std::iter::once(point.first()).chain(point.companion()))
+    }
+
 }
 
 impl SeriesSource for TypedMemoryVector {
@@ -582,15 +603,8 @@ impl SeriesSource for TypedMemoryVector {
 
     fn window_companion(&self) -> Option<VectorPoint<'_>> {
         let point = self.point(self.replay.checked_sub(1)?);
-        let TickLanes::Both { histogram, .. } = &point.lanes else {
-            return None;
-        };
         Some(VectorPoint {
-            sample: SampleRef {
-                time_ms: point.time_ms,
-                start_time_ms: point.start_time_ms,
-                value: SampleValueRef::FloatHistogram(histogram.as_ref()),
-            },
+            sample: point.companion()?,
             rollup_interval_s: 0,
         })
     }

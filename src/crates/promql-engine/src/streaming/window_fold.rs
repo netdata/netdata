@@ -35,6 +35,71 @@ impl MovingFold {
         })
     }
 
+    pub(super) fn computed(operator: WindowOperator) -> Option<Self> {
+        if matches!(operator, WindowOperator::Rolling(RollingOperator::Numeric(FoldKind::Avg | FoldKind::Sum))) {
+            return None;
+        }
+        Self::new(operator)
+    }
+
+    pub(super) fn receive_computed(
+        &mut self,
+        scan: &MovingScan,
+        operator: WindowOperator,
+        tick: i64,
+        sample: SampleRef<'_>,
+        companion: bool,
+        row: &Row,
+        work: &mut WindowWork,
+    ) -> Result<(), ExecutionError> {
+        let lower = tick - scan.schedule.width;
+        if sample.time_ms <= lower || sample.value.is_stale() {
+            return Ok(());
+        }
+        let sample = numeric::first_window_view(sample, Grid {
+            start_ms: scan.ticks.start_ms,
+            end_ms: tick,
+            interval_ms: scan.schedule.step_ms,
+        });
+        let kind = fold_kind(operator);
+        let capacity = scan.live_capacity(tick);
+        let live = scan.live_memberships(sample.time_ms, lower, capacity);
+        // Go's matrix iterator stops on the first lane at the exact endpoint.
+        let skip = usize::from(companion && sample.time_ms == tick);
+        if skip >= live {
+            return Ok(());
+        }
+        let units = weight(sample.value);
+        macro_rules! feed {
+            ($state:expr) => {
+                receive($state, capacity, kind, sample, units, skip, live, row, work)
+            };
+        }
+        match self {
+            Self::Count(slots) => feed!(slots),
+            Self::Present(slots) => feed!(slots),
+            Self::Number(slots) => feed!(slots),
+            Self::Extremum(slots) => feed!(slots),
+            Self::Timestamp(slots) => feed!(slots),
+        }
+    }
+
+    pub(super) fn settle_computed(
+        &mut self,
+        operator: WindowOperator,
+        final_tick: bool,
+        row: &Row,
+    ) -> (Output, u64) {
+        let kind = fold_kind(operator);
+        match self {
+            Self::Count(slots) => settle(slots, kind, final_tick, row.account),
+            Self::Present(slots) => settle(slots, kind, final_tick, row.account),
+            Self::Number(slots) => settle(slots, kind, final_tick, row.account),
+            Self::Extremum(slots) => settle(slots, kind, final_tick, row.account),
+            Self::Timestamp(slots) => settle(slots, kind, final_tick, row.account),
+        }.expect("computed folds do not replay")
+    }
+
     pub(super) fn advance<S: SeriesSource>(
         &mut self,
         scan: &MovingScan,
@@ -265,6 +330,60 @@ impl Slot for Timestamp {
     }
 }
 
+fn fold_kind(operator: WindowOperator) -> FoldKind {
+    let RangeFunction::Fold(kind) = window_function(operator) else {
+        unreachable!("compact moving fold");
+    };
+    kind
+}
+
+#[allow(clippy::too_many_arguments)]
+fn receive<T: Slot>(
+    state: &mut Option<AccountedBox<FoldSlots<T>>>,
+    capacity: usize,
+    kind: FoldKind,
+    sample: SampleRef<'_>,
+    units: u64,
+    skip: usize,
+    live: usize,
+    row: &Row,
+    work: &mut WindowWork,
+) -> Result<(), ExecutionError> {
+    if state.is_none() {
+        let windows = LiveSlots::new(capacity, || T::new(kind), row.account)?;
+        *state = Some(AccountedBox::new(
+            FoldSlots { windows, native: NativeSuffix::default() },
+            &AllocationContext::new(row.account, MemoryKind::Workspace),
+        ));
+    }
+    let state = state.as_mut().expect("active fold");
+    for slot in state.windows.live_mut(live).skip(skip) {
+        slot.receive(kind, sample, units, row.account);
+    }
+    if matches!(kind, FoldKind::Sum | FoldKind::Avg) {
+        state.native.receive(sample);
+    }
+    work.max_windows = work.max_windows.max(live as u64);
+    work.folds = work.folds.saturating_add((live - skip) as u64);
+    Ok(())
+}
+
+fn settle<T: Slot>(
+    state: &mut Option<AccountedBox<FoldSlots<T>>>,
+    kind: FoldKind,
+    final_tick: bool,
+    account: &QueryAccounting,
+) -> Option<(Output, u64)> {
+    let Some(slots) = state else {
+        return Some((Output::default(), 0));
+    };
+    let completed = slots.windows.settle(T::new(kind));
+    if final_tick {
+        *state = None;
+    }
+    completed.finish(kind, account)
+}
+
 fn advance<S: SeriesSource, T: Slot>(
     state: &mut Option<AccountedBox<FoldSlots<T>>>,
     scan: &MovingScan,
@@ -274,41 +393,17 @@ fn advance<S: SeriesSource, T: Slot>(
     row: &mut Row,
     work: &mut WindowWork,
 ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
-    let RangeFunction::Fold(kind) = window_function(operator) else {
-        unreachable!("compact moving fold");
-    };
+    let kind = fold_kind(operator);
     let capacity = scan.live_capacity(tick);
-    let native_replay = matches!(kind, FoldKind::Sum | FoldKind::Avg);
     let mut allocation_failure = None;
     scan.advance_forward(reader, tick, row, |sample, lower, grid, row| {
         let sample = numeric::first_window_view(sample, grid);
         if sample.time_ms > lower && !sample.value.is_stale() {
             let units = weight(sample.value);
             row.samples_read(units);
-            if state.is_none() && allocation_failure.is_none() {
-                match LiveSlots::new(capacity, || T::new(kind), row.account) {
-                    Ok(windows) => {
-                        *state = Some(AccountedBox::new(
-                            FoldSlots {
-                                windows,
-                                native: NativeSuffix::default(),
-                            },
-                            &AllocationContext::new(row.account, MemoryKind::Workspace),
-                        ))
-                    }
-                    Err(error) => allocation_failure = Some(error),
-                }
-            }
-            if let Some(state) = state {
+            if allocation_failure.is_none() {
                 let live = scan.live_memberships(sample.time_ms, lower, capacity);
-                for slot in state.windows.live_mut(live) {
-                    slot.receive(kind, sample, units, row.account);
-                }
-                if native_replay {
-                    state.native.receive(sample);
-                }
-                work.max_windows = work.max_windows.max(live as u64);
-                work.folds = work.folds.saturating_add(live as u64);
+                allocation_failure = receive(state, capacity, kind, sample, units, 0, live, row, work).err();
             }
         }
         Ok(Some(state.as_ref().map_or(sample.time_ms, |state| {
@@ -319,14 +414,7 @@ fn advance<S: SeriesSource, T: Slot>(
     if let Some(error) = allocation_failure {
         return Err(error);
     }
-    let Some(slots) = state else {
-        return Ok((Output::default(), 0, None));
-    };
-    let completed = slots.windows.settle(T::new(kind));
-    if tick == scan.ticks.end_ms {
-        *state = None;
-    }
-    if let Some((result, units)) = completed.finish(kind, row.account) {
+    if let Some((result, units)) = settle(state, kind, tick == scan.ticks.end_ms, row.account) {
         return Ok((result, units, None));
     }
     scan.evaluate_tick(

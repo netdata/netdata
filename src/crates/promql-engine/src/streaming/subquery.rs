@@ -95,13 +95,50 @@ impl ComputedRange {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ForwardFold {
+    scan: MovingScan,
+    operator: WindowOperator,
+}
+
+impl ForwardFold {
+    pub(super) fn new(plan: &Plan, clock: Clock) -> Option<Self> {
+        let Operator::Window(operator) = plan.operator else {
+            return None;
+        };
+        window_fold::MovingFold::computed(operator)?;
+        let scan = physical_scan(plan, clock);
+        if scan.ticks.end_ms < scan.ticks.start_ms
+            || scan.ticks.end_ms.checked_sub(scan.ticks.start_ms).is_none()
+        {
+            return None;
+        }
+        Some(Self { scan, operator })
+    }
+}
+
+fn physical_scan(plan: &Plan, clock: Clock) -> MovingScan {
+    MovingScan {
+        ticks: TimeBounds {
+            start_ms: clock.end(clock.parent.start_ms),
+            end_ms: clock.end(plan.last),
+        },
+        ..plan.series_scan()
+    }
+}
+
+enum WindowState {
+    Replay(Option<crate::histogram_stats::StatisticsDecoder>),
+    Fold(window_fold::MovingFold),
+}
+
 pub(super) struct TypedRow {
     input: DirectValueReader,
     labels: OwnedLabels,
     metric_index: usize,
     representative: usize,
     drop_name: bool,
-    decoder: Option<crate::histogram_stats::StatisticsDecoder>,
+    window: WindowState,
 }
 
 impl TypedRow {
@@ -162,6 +199,7 @@ pub(super) struct SubqueryState {
     inner: Grid,
     next_inner: i64,
     pub(super) blocked: bool,
+    forward_fold: Option<ForwardFold>,
     ring_capacity: Option<usize>,
     outer_width_ms: i64,
     clock: Clock,
@@ -191,6 +229,7 @@ impl SubqueryState {
             inner: spec.inner,
             blocked: false,
             next_inner: spec.inner.start_ms,
+            forward_fold: spec.forward_fold,
             ring_capacity: spec.ring_capacity,
             outer_width_ms: spec.outer_width_ms,
             clock: spec.clock,
@@ -306,13 +345,19 @@ impl SubqueryState {
             let capacity = self.ring_capacity.expect("outer subquery ring").min(
                 usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX),
             );
+            let (capacity, window) = if let Some(forward) = self.forward_fold {
+                let fold = window_fold::MovingFold::computed(forward.operator).expect("computed fold");
+                (1, WindowState::Fold(fold))
+            } else {
+                (capacity, WindowState::Replay(None))
+            };
             self.rows.push(TypedRow {
                 input: direct_values(bounds, capacity, account)?,
                 labels,
                 metric_index,
                 representative: ordinal,
                 drop_name,
-                decoder: None,
+                window,
             });
             self.values.push(None);
             self.hashes.push(hash);
@@ -456,7 +501,23 @@ impl SubqueryState {
                 crate::streaming::Vector::release(&mut typed.input, retain_from, row)?;
             }
             typed.input.produce(inner_time, start, value, row)?;
-            if retain_from > inner_time {
+            if let Some(forward) = self.forward_fold {
+                let WindowState::Fold(fold) = &mut typed.window else {
+                    unreachable!("computed fold state");
+                };
+                for (lane, point) in typed.input.produced_lanes(inner_time).enumerate() {
+                    fold.receive_computed(
+                        &forward.scan,
+                        forward.operator,
+                        outer_time,
+                        point,
+                        lane != 0,
+                        row,
+                        &mut run.work,
+                    )?;
+                }
+                typed.input.release_inclusive_row(inner_time, row)?;
+            } else if retain_from > inner_time {
                 crate::streaming::Vector::release(&mut typed.input, retain_from, row)?;
             }
         }
@@ -619,40 +680,43 @@ impl ComputedWindowState {
         };
         let physical = source.clock.end(time);
         let at = source.clock;
-        let scan = MovingScan {
-            ticks: TimeBounds {
-                start_ms: at.end(at.parent.start_ms),
-                end_ms: at.end(plan.last),
-            },
-            ..plan.series_scan()
-        };
+        let scan = physical_scan(plan, at);
         let mut output = self.output.take().expect("computed window output");
         output.samples.clear();
+        let final_tick = fixed || time == plan.last;
         for (ordinal, typed) in source.rows().iter_mut().enumerate() {
-            if plan.statistics_only && typed.decoder.is_none() {
-                typed.decoder = Some(crate::histogram_stats::StatisticsDecoder::default());
-            }
-            scan.advance_tick(&mut typed.input, physical, &mut typed.decoder, row)?;
-            let next = (!at.fixed)
-                .then(|| physical.checked_add(plan.schedule.step_ms))
-                .flatten();
-            let released = next.and_then(|next| {
-                typed
-                    .input
-                    .scanned_to()
-                    .map(|scanned| (next - plan.schedule.width).min(scanned))
-            });
-            let (mut result, units, release_from) = scan.evaluate_tick(
-                operator,
-                &mut typed.input,
-                physical,
-                Some((time, at.offset_ns)),
-                released,
-                row,
-                run.control,
-                run.account,
-                &mut run.work,
-            )?;
+            let (mut result, units, released, release_from) = match &mut typed.window {
+                WindowState::Fold(fold) => {
+                    let (result, units) = fold.settle_computed(operator, final_tick, row);
+                    (result, units, None, None)
+                }
+                WindowState::Replay(decoder) => {
+                    if plan.statistics_only && decoder.is_none() {
+                        *decoder = Some(crate::histogram_stats::StatisticsDecoder::default());
+                    }
+                    scan.advance_tick(&mut typed.input, physical, decoder, row)?;
+                    let scanned = typed.input.scanned_to();
+                    let released = if final_tick {
+                        scanned
+                    } else {
+                        physical.checked_add(plan.schedule.step_ms).and_then(|next| {
+                            scanned.map(|scanned| (next - plan.schedule.width).min(scanned))
+                        })
+                    };
+                    let (result, units, release_from) = scan.evaluate_tick(
+                        operator,
+                        &mut typed.input,
+                        physical,
+                        Some((time, at.offset_ns)),
+                        released,
+                        row,
+                        run.control,
+                        run.account,
+                        &mut run.work,
+                    )?;
+                    (result, units, released, (!final_tick).then_some(release_from).flatten())
+                }
+            };
             run.window_notes(&result.annotations, typed.metric())?;
             let produced = run.value(
                 ordinal,
@@ -813,21 +877,17 @@ impl ComputedWindowState {
                     typed.drop_name || plan.operator.labels() != LabelProjection::All;
                 output.samples.push(sample);
             }
-            let next = (!clock.fixed)
-                .then(|| physical.checked_add(plan.schedule.step_ms))
-                .flatten();
-            if let (Some(next), Some(scanned)) = (next, typed.input.scanned_to()) {
-                let through = (next - plan.schedule.width).min(scanned);
-                if typed
-                    .input
-                    .keep_from()
-                    .is_some_and(|first| first <= through)
-                {
-                    crate::streaming::Vector::release(
-                        &mut typed.input,
-                        through.saturating_add(1),
-                        row,
-                    )?;
+            if let Some(scanned) = typed.input.scanned_to() {
+                let through = if plan.fixed.is_some() || time == plan.last {
+                    Some(scanned)
+                } else {
+                    (!clock.fixed)
+                        .then(|| physical.checked_add(plan.schedule.step_ms))
+                        .flatten()
+                        .map(|next| (next - plan.schedule.width).min(scanned))
+                };
+                if let Some(through) = through {
+                    typed.input.release_inclusive_row(through, row)?;
                 }
             }
         }
