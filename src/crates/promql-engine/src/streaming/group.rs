@@ -1087,8 +1087,11 @@ where
         });
         if !group_error_bypasses_arbiter(&error) {
             let mut total = 0;
-            for member in self.members.iter().take(winner + 1) {
-                crate::statistics::add_units(&mut total, member.logical, run.account);
+            // A fixed value lookup is private until its invariant child returns.
+            if !self.fixed {
+                for member in self.members.iter().take(winner + 1) {
+                    crate::statistics::add_units(&mut total, member.logical, run.account);
+                }
             }
             run.progress.fail(total);
         }

@@ -8527,31 +8527,35 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
         // second step, its first result is the only completed earlier credit.
         assert_eq!(
             report.observations.statistics.samples.total_queryable_samples,
-            logical
+            logical,
+            "{expression}"
         );
         provider.assert_closed();
         provider.series[failed].source.fail_position = None;
     }
     provider.series[2].source.fail_open = true;
-    let query = engine
-        .compile(
-            format!("{nested} or c").as_bytes(),
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
-    let report = query.collect_reported(&provider, range(2000, 3000, 1000), &control);
-    assert!(matches!(
-        report.result,
-        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
-            "unexpected number of samples"
-        )))
-    ));
-    assert_eq!(
-        report.observations.statistics.samples.total_queryable_samples,
-        24
-    );
-    provider.assert_closed();
+    for expression in [format!("{nested} or c"), format!("scalar({nested}) + c")] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let report = query.collect_reported(&provider, range(2000, 3000, 1000), &control);
+        assert!(
+            matches!(
+                report.result,
+                Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                    "unexpected number of samples"
+                )))
+            ),
+            "{expression}: {:?}",
+            report.result
+        );
+        assert_eq!(
+            report.observations.statistics.samples.total_queryable_samples,
+            24,
+            "{expression}"
+        );
+        provider.assert_closed();
+    }
 }
 
 #[test]

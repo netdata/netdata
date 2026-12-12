@@ -221,14 +221,18 @@ where
                                             args.reached(index);
                                         }
                                         if let Some(time) = time {
+                                            let result = returned.take().expect("scalar result");
+                                            let blocked = matches!(result, Ok(Produced::Blocked));
                                             args.receive(
                                                 index,
                                                 time,
-                                                returned.take().expect("scalar result"),
+                                                result,
                                                 plan.dynamic_smoothing(),
                                                 ctx.account,
                                             )?;
-                                            if plan.matrix_call == MatrixCall::RejectedModifier {
+                                            // A blocked scalar before the input owns the error.
+                                            // Settle its earlier operands before entering the body.
+                                            if blocked || plan.matrix_call == MatrixCall::RejectedModifier {
                                                 let (child, operands) = child_run(runs, id);
                                                 if let Some(next) = time.checked_add(child.run.plan.schedule.step_ms)
                                                     .filter(|&t| t <= child.run.plan.last)
