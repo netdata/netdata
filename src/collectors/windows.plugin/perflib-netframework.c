@@ -33,8 +33,7 @@ struct net_framework_instances {
     uint32_t objects_seen_this_cycle;
     uint32_t instances_seen_this_cycle[NETDATA_NETFRAMEWORK_END];
     uint32_t instances_seen_previous_cycle[NETDATA_NETFRAMEWORK_END];
-    // Per CLR object, one bit per chart: the group's membership changed since the chart's last update.
-    uint32_t baseline_reset_pending[NETDATA_NETFRAMEWORK_END];
+    bool population_changed[NETDATA_NETFRAMEWORK_END];
     unsigned current_object;
     DICTIONARY *counter_histories;
     uint64_t counter_history_generation[NETDATA_NETFRAMEWORK_END];
@@ -605,13 +604,6 @@ static const struct perflib_chart netframework_locks_and_threads_charts[] = {
     },
 };
 
-_Static_assert(
-    _countof(netframework_exceptions_charts) <= 32 && _countof(netframework_interop_charts) <= 32 &&
-        _countof(netframework_jit_charts) <= 32 && _countof(netframework_loading_charts) <= 32 &&
-        _countof(netframework_memory_charts) <= 32 && _countof(netframework_remoting_charts) <= 32 &&
-        _countof(netframework_security_charts) <= 32 && _countof(netframework_locks_and_threads_charts) <= 32,
-    "baseline_reset_pending has one bit per chart");
-
 static bool netframework_read(const struct perflib_instance *inst, COUNTER_DATA *cd);
 
 #define NETFRAMEWORK_CHART_SET(table)                                                                                  \
@@ -633,12 +625,9 @@ static const struct perflib_instance_chart_set netframework_sets[NETDATA_NETFRAM
     [NETDATA_NETFRAMEWORK_LOCKS_THREADS] = NETFRAMEWORK_CHART_SET(netframework_locks_and_threads_charts),
 };
 
-static void netframework_rrdset_done(RRDSET *st, struct net_framework_instances *p, size_t chart)
+static void netframework_rrdset_done(RRDSET *st, struct net_framework_instances *p)
 {
-    uint32_t bit = 1U << chart;
-    if (p->baseline_reset_pending[p->current_object] & bit) {
-        p->baseline_reset_pending[p->current_object] &= ~bit;
-
+    if (p->population_changed[p->current_object]) {
         RRDDIM *rd;
         rrddim_foreach_read(rd, st) {
             if (rd->algorithm != RRD_ALGORITHM_INCREMENTAL || !rrddim_check_updated(rd))
@@ -1013,11 +1002,9 @@ static inline struct net_framework_instances *netframework_process_get(
     struct netframework_instance_group *group = dictionary_get(netframework_instance_groups, name);
     unsigned name_instances = group ? group->count : 1;
     if (p->instances_seen_this_cycle[object] == 0) {
-        if (p->instances_seen_previous_cycle[object] != name_instances) {
-            // Kept until each chart's next update: a chart skipped this cycle still needs the new baseline.
-            p->baseline_reset_pending[object] = UINT32_MAX;
+        p->population_changed[object] = p->instances_seen_previous_cycle[object] != name_instances;
+        if (p->population_changed[object])
             p->counter_history_generation[object]++;
-        }
 
     }
 
@@ -1171,7 +1158,7 @@ static void netframework_update_charts(
             }
         }
 
-        netframework_rrdset_done(st, p, i);
+        netframework_rrdset_done(st, p);
     }
 }
 
@@ -1286,6 +1273,8 @@ int do_PerflibNetFramework(int update_every, usec_t dt __maybe_unused)
         for (i = 0; i < NETDATA_NETFRAMEWORK_END; i++) {
             if (!(failed_objects & (1U << i)))
                 p->instances_seen_previous_cycle[i] = p->instances_seen_this_cycle[i];
+
+            p->population_changed[i] = false;
         }
 
         p->process_id_set_seen_this_cycle = false;
