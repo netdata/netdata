@@ -29,6 +29,8 @@ concurrency: # This keeps multiple instances of the job from running concurrentl
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 env:
   DISABLE_TELEMETRY: 1 # Disable telemetry reporting from the agent in our CI.
+  # Pull requests build the Rust plugins without LTO (packaging/cmake/Modules/NetdataRust.cmake); nothing they build ships.
+  NETDATA_RUST_LTO: ${{ github.event_name == 'pull_request' && 'Off' || '' }}
 jobs:
   runtime-companion:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata' && !inputs.companion_run_id
@@ -1579,7 +1581,7 @@ jobs:
         id: build-cloud
         if: needs.file-check.outputs.run == 'true'
         run: |
-          docker run --security-opt seccomp=unconfined -w /netdata test:${{ matrix.artifact_key }} \
+          docker run --security-opt seccomp=unconfined -e NETDATA_RUST_LTO -w /netdata test:${{ matrix.artifact_key }} \
               /bin/sh -c './netdata-installer.sh --dont-wait --dont-start-it --one-time-build ${{ needs.file-check.outputs.skip-go }}'
       - name: Failure Notification
         uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
@@ -1648,7 +1650,7 @@ jobs:
         id: build-source
         if: needs.file-check.outputs.run == 'true'
         run: |
-          sudo bash ./netdata-installer.sh --install-no-prefix /usr/local/netdata --dont-wait --dont-start-it --one-time-build --enable-plugin-otel --disable-plugin-go --disable-plugin-scripts
+          sudo --preserve-env=NETDATA_RUST_LTO bash ./netdata-installer.sh --install-no-prefix /usr/local/netdata --dont-wait --dont-start-it --one-time-build --enable-plugin-otel --disable-plugin-go --disable-plugin-scripts
       - name: Test ndsudo argument validation
         id: test-ndsudo
         if: needs.file-check.outputs.run == 'true' && matrix.name == 'macos-15-M1'

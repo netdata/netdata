@@ -7,6 +7,8 @@ on:
   pull_request: null
 env:
   DISABLE_TELEMETRY: 1
+  # Pull requests build the Rust plugins without LTO (packaging/cmake/Modules/NetdataRust.cmake); nothing they build ships.
+  NETDATA_RUST_LTO: ${{ github.event_name == 'pull_request' && 'Off' || '' }}
 concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: true
@@ -119,7 +121,7 @@ jobs:
           submodules: recursive
       - name: Build
         if: needs.file-check.outputs.run == 'true'
-        run: docker build -f .github/dockerfiles/Dockerfile.clang .
+        run: docker build --build-arg NETDATA_RUST_LTO -f .github/dockerfiles/Dockerfile.clang .
 
   ebpf-dev:
     name: Build and test Go eBPF development plugin
