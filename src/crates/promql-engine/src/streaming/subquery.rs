@@ -96,24 +96,35 @@ impl ComputedRange {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct ForwardFold {
+pub(super) struct ForwardWindow {
     scan: MovingScan,
-    operator: WindowOperator,
+    operator: Operator,
 }
 
-impl ForwardFold {
+impl ForwardWindow {
     pub(super) fn new(plan: &Plan, clock: Clock) -> Option<Self> {
-        let Operator::Window(operator) = plan.operator else {
-            return None;
-        };
-        window_fold::MovingFold::computed(operator)?;
+        let operator = plan.operator;
         let scan = physical_scan(plan, clock);
         if scan.ticks.end_ms < scan.ticks.start_ms
             || scan.ticks.end_ms.checked_sub(scan.ticks.start_ms).is_none()
         {
             return None;
         }
-        Some(Self { scan, operator })
+        let forward = Self { scan, operator };
+        forward.state()?;
+        Some(forward)
+    }
+
+    fn state(self) -> Option<WindowState> {
+        match self.operator {
+            Operator::Window(operator) => window_fold::MovingFold::computed(operator)
+                .map(WindowState::Fold),
+            Operator::Numeric(NumericWindow {
+                kind: NumericRangeFunction::Deriv | NumericRangeFunction::PredictLinear,
+                ..
+            }) => Some(WindowState::Regression(None)),
+            _ => None,
+        }
     }
 }
 
@@ -130,6 +141,7 @@ fn physical_scan(plan: &Plan, clock: Clock) -> MovingScan {
 enum WindowState {
     Replay(Option<crate::histogram_stats::StatisticsDecoder>),
     Fold(window_fold::MovingFold),
+    Regression(Option<AccountedBox<numeric::MovingRegression>>),
 }
 
 pub(super) struct TypedRow {
@@ -199,7 +211,7 @@ pub(super) struct SubqueryState {
     inner: Grid,
     next_inner: i64,
     pub(super) blocked: bool,
-    forward_fold: Option<ForwardFold>,
+    forward_window: Option<ForwardWindow>,
     ring_capacity: Option<usize>,
     outer_width_ms: i64,
     clock: Clock,
@@ -229,7 +241,7 @@ impl SubqueryState {
             inner: spec.inner,
             blocked: false,
             next_inner: spec.inner.start_ms,
-            forward_fold: spec.forward_fold,
+            forward_window: spec.forward_window,
             ring_capacity: spec.ring_capacity,
             outer_width_ms: spec.outer_width_ms,
             clock: spec.clock,
@@ -345,9 +357,8 @@ impl SubqueryState {
             let capacity = self.ring_capacity.expect("outer subquery ring").min(
                 usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX),
             );
-            let (capacity, window) = if let Some(forward) = self.forward_fold {
-                let fold = window_fold::MovingFold::computed(forward.operator).expect("computed fold");
-                (1, WindowState::Fold(fold))
+            let (capacity, window) = if let Some(forward) = self.forward_window {
+                (1, forward.state().expect("computed forward window"))
             } else {
                 (capacity, WindowState::Replay(None))
             };
@@ -422,12 +433,13 @@ impl SubqueryState {
         &mut self,
         child: &mut GraphRun<'_, '_, Q>,
         inner_time: i64,
-        outer_time: i64,
+        request_time: i64,
         retain: bool,
         vector: &super::graph::TickVector,
         run: &mut FoldRun<'_>,
         row: &mut crate::streaming::Row,
     ) -> Result<(), ExecutionError> {
+        let outer_time = self.clock.end(request_time);
         for sample in &vector.samples {
             let binding = self.bind(
                 child,
@@ -501,20 +513,30 @@ impl SubqueryState {
                 crate::streaming::Vector::release(&mut typed.input, retain_from, row)?;
             }
             typed.input.produce(inner_time, start, value, row)?;
-            if let Some(forward) = self.forward_fold {
-                let WindowState::Fold(fold) = &mut typed.window else {
-                    unreachable!("computed fold state");
-                };
+            if let Some(forward) = self.forward_window {
                 for (lane, point) in typed.input.produced_lanes(inner_time).enumerate() {
-                    fold.receive_computed(
-                        &forward.scan,
-                        forward.operator,
-                        outer_time,
-                        point,
-                        lane != 0,
-                        row,
-                        &mut run.work,
-                    )?;
+                    match (&mut typed.window, forward.operator) {
+                        (WindowState::Fold(fold), Operator::Window(operator)) => {
+                            fold.receive_computed(
+                                &forward.scan, operator, outer_time, point, lane != 0, row,
+                                &mut run.work,
+                            )?;
+                        }
+                        (WindowState::Regression(state), Operator::Numeric(window)) => {
+                            let grid = Grid {
+                                start_ms: forward.scan.ticks.start_ms,
+                                end_ms: outer_time,
+                                interval_ms: forward.scan.schedule.step_ms,
+                            };
+                            let sample = numeric::first_window_view(point, grid);
+                            let skip = usize::from(lane != 0 && point.time_ms == outer_time);
+                            numeric::MovingRegression::receive(
+                                state, &forward.scan, window, outer_time, request_time, sample,
+                                skip, row, &mut run.work,
+                            )?;
+                        }
+                        _ => unreachable!("computed forward window"),
+                    }
                 }
                 typed.input.release_inclusive_row(inner_time, row)?;
             } else if retain_from > inner_time {
@@ -571,7 +593,7 @@ impl SubqueryState {
             self.stage(
                 child,
                 inner_time,
-                edge,
+                outer_time,
                 inner_time <= edge,
                 &vector,
                 run,
@@ -690,6 +712,7 @@ impl ComputedWindowState {
                     let (result, units) = fold.settle_computed(operator, final_tick, row);
                     (result, units, None, None)
                 }
+                WindowState::Regression(_) => unreachable!("numeric computed window"),
                 WindowState::Replay(decoder) => {
                     if plan.statistics_only && decoder.is_none() {
                         *decoder = Some(crate::histogram_stats::StatisticsDecoder::default());
@@ -818,20 +841,24 @@ impl ComputedWindowState {
                 end_ms: physical,
                 interval_ms: plan.schedule.step_ms,
             };
-            let reduced = numeric::ranked_window(
-                false,
-                false,
-                window,
-                &mut typed.input,
-                grid,
-                time,
-                range,
-                row,
-                run.control,
-                run.account,
-                &mut run.work,
-                &mut run.numeric_scratch,
-            );
+            let reduced = if let WindowState::Regression(state) = &mut typed.window {
+                Ok(numeric::MovingRegression::settle(state, window, time == plan.last, row))
+            } else {
+                numeric::ranked_window(
+                    false,
+                    false,
+                    window,
+                    &mut typed.input,
+                    grid,
+                    time,
+                    range,
+                    row,
+                    run.control,
+                    run.account,
+                    &mut run.work,
+                    &mut run.numeric_scratch,
+                )
+            };
             let (mut result, units) = match reduced {
                 Ok(result) => result,
                 Err(error) => {

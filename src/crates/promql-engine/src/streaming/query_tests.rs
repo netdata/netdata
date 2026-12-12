@@ -9359,6 +9359,31 @@ fn computed_count_releases_inner_points_in_overlapping_and_disjoint_windows() {
 }
 
 #[test]
+fn computed_predict_keeps_request_origin_while_releasing_offset_inner_points() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"predict_linear(counter_total[4s:1s] offset 1s, 2)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(6, 1, 1);
+    let (answer, work) = collect(&query, &provider, range(5_000, 7_000, 2_000));
+    // The source windows end at 4s and 6s. The source values are y=t in seconds,
+    // so the request clocks of 5s and 7s predict 7 and 9 at a two-second horizon.
+    assert_eq!(
+        floats(&answer.series[0]),
+        [(5_000, 7.0_f64.to_bits()), (7_000, 9.0_f64.to_bits())]
+    );
+    assert_eq!(work.statistics.samples.total_queryable_samples, 8);
+    assert_eq!(work.samples_fetched, 6);
+    drop((answer, query));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn computed_ring_replays_both_typed_lanes_from_one_fixed_slot() {
     use crate::result::OwnedHistogram;
     use crate::streaming::{TickLanes, Vector};

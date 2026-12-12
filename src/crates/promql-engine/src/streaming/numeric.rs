@@ -20,6 +20,55 @@ struct RegressionSlot {
 pub(super) struct MovingRegression(super::window::LiveSlots<RegressionSlot>);
 
 impl MovingRegression {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn receive(
+        state: &mut Option<AccountedBox<Self>>,
+        scan: &MovingScan,
+        window: NumericWindow,
+        tick: i64,
+        request_time: i64,
+        sample: SampleRef<'_>,
+        skip: usize,
+        row: &Row,
+        work: &mut WindowWork,
+    ) -> Result<(), ExecutionError> {
+        let lower = tick - scan.schedule.width;
+        if sample.time_ms <= lower || sample.value.is_stale() {
+            return Ok(());
+        }
+        let capacity = scan.live_capacity(tick);
+        let live = scan.live_memberships(sample.time_ms, lower, capacity);
+        if skip >= live {
+            return Ok(());
+        }
+        if state.is_none() {
+            let slots =
+                super::window::LiveSlots::new(capacity, RegressionSlot::default, row.account)?;
+            *state = Some(AccountedBox::new(
+                Self(slots),
+                &AllocationContext::new(row.account, MemoryKind::Workspace),
+            ));
+        }
+        let units = crate::statistics::weight(sample.value);
+        let state = state.as_mut().expect("active regression");
+        let predict = window.kind == NumericRangeFunction::PredictLinear;
+        for (offset, slot) in state.0.live_mut(live).enumerate().skip(skip) {
+            add_units(&mut slot.units, units, row.account);
+            if let SampleValueRef::Float(value) = sample.value {
+                // Acquisition uses the physical clock. The fit uses the request clock.
+                let origin = predict.then(|| request_time + offset as i64 * scan.schedule.step_ms);
+                slot.fit.add(sample.time_ms, value, origin);
+            } else {
+                slot.histograms = true;
+            }
+        }
+        let folded = (live - skip) as u64;
+        row.work(folded);
+        work.max_windows = work.max_windows.max(live as u64);
+        work.folds = work.folds.saturating_add(folded);
+        Ok(())
+    }
+
     pub(super) fn advance<S: SeriesSource>(
         state: &mut Option<AccountedBox<Self>>,
         scan: &MovingScan,
@@ -30,40 +79,15 @@ impl MovingRegression {
         row: &mut Row,
         work: &mut WindowWork,
     ) -> Result<(Output, u64), ExecutionError> {
-        let capacity = scan.live_capacity(tick);
-        let predict = window.kind == NumericRangeFunction::PredictLinear;
         let mut allocation_failure = None;
-        scan.advance_forward(reader, tick, row, |sample, lower, grid, row| {
+        scan.advance_forward(reader, tick, row, |sample, _, grid, row| {
             let sample = first_window_view(sample, grid);
             if !sample.value.is_stale() {
-                let units = crate::statistics::weight(sample.value);
-                row.samples_read(units);
-                if sample.time_ms > lower {
-                    if state.is_none() && allocation_failure.is_none() {
-                        match super::window::LiveSlots::new(capacity, RegressionSlot::default, row.account) {
-                            Ok(slots) => *state = Some(AccountedBox::new(
-                                Self(slots),
-                                &AllocationContext::new(row.account, MemoryKind::Workspace),
-                            )),
-                            Err(error) => allocation_failure = Some(error),
-                        }
-                    }
-                    if let Some(state) = state {
-                        let live = scan.live_memberships(sample.time_ms, lower, capacity);
-                        for (offset, slot) in state.0.live_mut(live).enumerate() {
-                            add_units(&mut slot.units, units, row.account);
-                            if let SampleValueRef::Float(value) = sample.value {
-                                // The fit uses the request clock. The horizon is applied at settlement.
-                                let origin = predict.then(|| request_time + offset as i64 * scan.schedule.step_ms);
-                                slot.fit.add(sample.time_ms, value, origin);
-                            } else {
-                                slot.histograms = true;
-                            }
-                        }
-                        row.work(live as u64);
-                        work.max_windows = work.max_windows.max(live as u64);
-                        work.folds = work.folds.saturating_add(live as u64);
-                    }
+                row.samples_read(crate::statistics::weight(sample.value));
+                if allocation_failure.is_none() {
+                    allocation_failure = Self::receive(
+                        state, scan, window, tick, request_time, sample, 0, row, work,
+                    ).err();
                 }
             }
             Ok(Some(sample.time_ms))
@@ -72,11 +96,20 @@ impl MovingRegression {
         if let Some(error) = allocation_failure {
             return Err(error);
         }
+        Ok(Self::settle(state, window, tick == scan.ticks.end_ms, row))
+    }
+
+    pub(super) fn settle(
+        state: &mut Option<AccountedBox<Self>>,
+        window: NumericWindow,
+        final_tick: bool,
+        row: &Row,
+    ) -> (Output, u64) {
         let Some(slots) = state else {
-            return Ok((Output::default(), 0));
+            return (Output::default(), 0);
         };
         let completed = slots.0.settle(RegressionSlot::default());
-        if tick == scan.ticks.end_ms {
+        if final_tick {
             *state = None;
         }
         let seen_float = completed.fit.count() > 0;
@@ -90,7 +123,7 @@ impl MovingRegression {
             invalid_quantile: false,
             progress: None,
         };
-        Ok((result.into(), completed.units))
+        (result.into(), completed.units)
     }
 }
 
