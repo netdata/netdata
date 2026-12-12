@@ -21137,7 +21137,7 @@ mod tests {
     }
 
     #[test]
-    fn subquery_history_charges_one_slot_per_inner_tick_for_fixed_float_and_native_children() {
+    fn subquery_count_keeps_fixed_float_and_native_children_in_one_slot() {
         fn native(index: usize) -> crate::value::Sample {
             let mut sample = crate::test_storage::counter(index);
             sample.value =
@@ -21197,11 +21197,10 @@ mod tests {
                     drop((result, query));
                     engine.accounting.snapshot().assert_memory_released();
                 }
-                // The @1 result participates once at every inner second. Each extra
-                // tick owns one slot and, for the zero-bucket histogram, one payload.
-                let point_bytes = crate::streaming::TYPED_SLOT_BYTES
-                    + if histogram { crate::result::histogram_payload_bytes() } else { 0 };
-                assert_eq!(peaks[1] - peaks[0], (100_000 - 1024) * point_bytes);
+                // The fixed input participates once per inner second. The count
+                // owns only one current producer value and a tally for the one output.
+                assert_eq!(peaks[0], peaks[1]);
+                assert!(peaks[0] >= crate::streaming::TYPED_SLOT_BYTES);
             }
         }
     }
@@ -21273,10 +21272,9 @@ mod tests {
                 drop((result, query));
                 engine.accounting.snapshot().assert_memory_released();
             }
-            // The fixture has one float per second in (0, count]. Only the
-            // computed ring grows. The stored cursor still owns a single page.
-            assert_eq!(peaks[1].0 - peaks[0].0, (100_000 - 1024) * crate::streaming::TYPED_SLOT_BYTES);
-            assert_eq!(peaks[0].1, peaks[1].1);
+            // There is one live producer value and one output tally throughout.
+            // Longer history neither widens the computed ring nor pins extra pages.
+            assert_eq!(peaks[0], peaks[1]);
         }
     }
 
