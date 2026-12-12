@@ -197,6 +197,14 @@ func (c *cluster) setCut(a, b string, cut bool) {
 	c.cut[[2]string{b, a}] = cut
 }
 
+// firstActive returns the first-ranked active member a decision sees, or empty when it sees none.
+func firstActive(d Decision) string {
+	if len(d.ActiveMembers) == 0 {
+		return ""
+	}
+	return d.ActiveMembers[0]
+}
+
 // memberView is the part of a member's decision that the scenario tests compare.
 type memberView struct {
 	State  State
@@ -210,8 +218,8 @@ func (n *node) view() memberView {
 	v := memberView{
 		State:  n.last.Self.State,
 		Epoch:  n.last.Self.Epoch,
-		Active: n.last.Active,
-		Split:  n.last.Split(),
+		Active: firstActive(n.last),
+		Split:  len(n.last.ActiveMembers) > 1,
 	}
 	for _, u := range n.last.Units {
 		if n.last.Owns(u.ID) {

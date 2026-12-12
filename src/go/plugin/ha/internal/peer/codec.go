@@ -257,11 +257,6 @@ func messageKind(b []byte) byte {
 	return b[1]
 }
 
-// CheckMemberID reports whether id can be a member ID on the wire: 1 to 255 bytes of printable UTF-8.
-func CheckMemberID(id string) error {
-	return checkID(id)
-}
-
 func unitDigest(b []byte) uint64 {
 	h := fnv.New64a()
 	_, _ = h.Write(b)

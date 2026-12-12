@@ -132,9 +132,6 @@ func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 		Units:          decideUnits(members, actives),
 		NextEvaluation: c.nextEvaluation(now),
 	}
-	if len(actives) > 0 {
-		d.Active = actives[0]
-	}
 	if c.state == StateForcedStandby {
 		d.Self.Units = nil
 	}

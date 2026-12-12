@@ -93,8 +93,6 @@ type Decision struct {
 	// PersistEpoch is true when Self.Epoch changed since the previous decision. The caller MUST persist it before it
 	// publishes Self.
 	PersistEpoch bool
-	// Active is the group's active member as this member sees it, or empty when none is visible.
-	Active string
 	// ActiveMembers lists every visible active member, this member included, first-ranked first. More than one
 	// means a split.
 	ActiveMembers []string
@@ -104,11 +102,6 @@ type Decision struct {
 	// NextEvaluation is when the decision can change without a new view or unit set: the end of a hold-down. It is
 	// zero when nothing is scheduled.
 	NextEvaluation time.Time
-}
-
-// Split reports whether more than one active member is visible.
-func (d Decision) Split() bool {
-	return len(d.ActiveMembers) > 1
 }
 
 // Unit returns the decision about one unit.

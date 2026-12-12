@@ -268,10 +268,10 @@ func checkConverged(c *cluster) error {
 	candidates := make(map[string][]string)
 	for _, id := range ids {
 		n := c.nodes[id]
-		if n.last.Active != active || n.last.Split() {
+		if split := len(n.last.ActiveMembers) > 1; firstActive(n.last) != active || split {
 			errs = append(
 				errs,
-				fmt.Errorf("%s sees active %q (split %v), want %q", id, n.last.Active, n.last.Split(), active),
+				fmt.Errorf("%s sees active %q (split %v), want %q", id, firstActive(n.last), split, active),
 			)
 		}
 		for _, u := range n.units {

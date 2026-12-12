@@ -56,8 +56,7 @@ flowchart LR
 |---|---|
 | `Self` | What this member advertises: ID, state (`pending`, `standby`, `active` or `forced_standby`), takeover epoch, and its units sorted by ID, each with `Collecting` set when this decision makes it the owner. In forced standby it lists no units. |
 | `PersistEpoch` | `Self.Epoch` changed. The caller MUST persist it before it publishes `Self`. |
-| `Active` | The group's active member as this member sees it, or empty. |
-| `ActiveMembers`, `Split()` | Every visible active member, first-ranked first. More than one is a split. |
+| `ActiveMembers` | Every visible active member, first-ranked first: the group's active member as this member sees it, or empty. More than one is a split. |
 | `Units` | Every unit this member or a visible peer advertises, and in forced standby this member's own units too: owner (or empty) and candidates. |
 | `Unit(id)`, `Owns(id)`, `Unit.SingleCandidate()` | Lookups for the ownership server and the status view. |
 | `NextEvaluation` | When the decision can change with no new view or unit list: a hold-down end. |
