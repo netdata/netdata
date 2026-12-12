@@ -309,7 +309,9 @@ func (r *groupRuntime) applyControl(action status.Action) (controlReply, error) 
 	default:
 		return controlReply{err: fmt.Errorf("unknown action %d", action)}, nil
 	}
-	return r.reply(result), nil
+	reply := r.reply(result)
+	reply.result.Changed = true
+	return reply, nil
 }
 
 func (r *groupRuntime) reply(result string) controlReply {

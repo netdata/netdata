@@ -38,9 +38,11 @@ const (
 	choiceWindow = time.Minute
 	staleChoice  = "not applied: this choice is out of date (this Agent's role in the group changed since the group " +
 		"was listed, the plugin restarted, or the list is over a minute old); choose the group again to apply it"
-	// appliedEntry and staleEntry name a request's choice in the group list once it is no longer the group's current
-	// choice, after the group's name, so the dashboard shows the choice it keeps selected by a name and not by its ID.
+	// appliedEntry, unknownEntry and staleEntry name a request's choice in the group list once it is no longer the
+	// group's current choice, after the group's name, so the dashboard shows the choice it keeps selected by a name and
+	// not by its ID.
 	appliedEntry = " (applied)"
+	unknownEntry = " (outcome unknown)"
 	staleEntry   = " (out of date)"
 	// adminAccess is HTTP_ACCESS_MAP_OLD_ADMIN from src/libnetdata/user-auth/http-access.h: member access plus viewing
 	// and editing Agent configuration. Only callers holding every bit may change a member's role.
@@ -141,10 +143,10 @@ func Declarations() []funcapi.FunctionConfig {
 
 func New(deps Deps) funcapi.MethodHandler {
 	return &handler{
-		deps:    deps,
-		key:     rand.Text(),
-		now:     time.Now,
-		applied: make(map[appliedKey]appliedChoice),
+		deps:     deps,
+		key:      rand.Text(),
+		now:      time.Now,
+		outcomes: make(map[outcomeKey]outcome),
 	}
 }
 
@@ -155,17 +157,24 @@ type handler struct {
 	now func() time.Time
 
 	mu sync.Mutex
-	// applied is the last choice of each Function and group that changed the group, so its re-sent request answers
-	// what it did. It is lost on a restart, after which the re-sent request is answered as out of date.
-	applied map[appliedKey]appliedChoice
+	// outcomes holds what the last chosen request of each Function and group did, so its re-sent request answers it
+	// once its choice is no longer current. They are lost on a restart, after which the re-sent request is answered
+	// as out of date.
+	outcomes map[outcomeKey]outcome
 }
 
-type appliedKey struct{ method, group string }
+type outcomeKey struct{ method, group string }
 
-type appliedChoice struct {
-	id     string
+// outcome is what a chosen request did, by its choice ID: applied, as the group answered, or unknown, when the request
+// ended before the group answered (canceled or timed out), so the group may have applied it. A request the group
+// answered without a change records nothing: its choice stays current while this member does not change.
+type outcome struct {
+	id      string
+	applied bool
+	// result is the group's answer to an applied request.
 	result string
-	at     time.Time
+	// at is when the request was answered or ended.
+	at time.Time
 }
 
 // answer is the row of the group a request named and the group list's entry for the request's own choice.
@@ -243,6 +252,14 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 		}
 	}
 	res, err := h.deps.Control(ctx, group, m.action)
+	if in.chosen() {
+		switch {
+		case err == nil && res.Changed:
+			h.record(m, group, outcome{id: value, applied: true, result: res.Result, at: h.now()})
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			h.record(m, group, outcome{id: value, at: h.now()})
+		}
+	}
 	switch {
 	case err == nil:
 		a := answer{
@@ -252,7 +269,7 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 			result: res.Result,
 		}
 		if in.chosen() {
-			a.choice = h.recordApplied(m, group, value, res.Result)
+			a.choice = h.listed(m, group, value)
 		}
 		return h.table(m, a)
 	case errors.Is(err, status.ErrNotRunning):
@@ -375,22 +392,46 @@ func (h *handler) validChoice(m method, g status.Group, id string) bool {
 		hmac.Equal([]byte(id), []byte(h.choice(m, g, window-1)))
 }
 
-// recordApplied remembers a chosen request that changed the group: once its choice no longer matches, the re-sent
-// request answers this result instead of "out of date". A request that changed nothing leaves its choice valid, so its
-// re-sent request keeps answering the same. It returns the choice as the answer's group list offers it.
-func (h *handler) recordApplied(m method, group, id, result string) funcapi.ParamOption {
-	g, running := findGroup(h.deps.Groups(), group)
-	if running && h.validChoice(m, g, id) {
-		return funcapi.ParamOption{ID: id, Name: group}
-	}
+// record keeps o as the group's outcome for the Function. It never replaces the outcome of the same choice unless that
+// was unknown and o applied: of two overlapping requests of one choice, only the first applies, and the second, which
+// changed nothing, leaves no outcome.
+func (h *handler) record(m method, group string, o outcome) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.applied[appliedKey{m.id, group}] = appliedChoice{id: id, result: result, at: h.now()}
-	return funcapi.ParamOption{ID: id, Name: group + appliedEntry}
+	key := outcomeKey{m.id, group}
+	if prev, ok := h.outcomes[key]; ok && hmac.Equal([]byte(prev.id), []byte(o.id)) && (prev.applied || !o.applied) {
+		return
+	}
+	h.outcomes[key] = o
 }
 
-// notCurrent answers a chosen request whose choice is not the group's current one, changing nothing: a re-sent choice
-// that was applied answers what it did and when, any other is out of date. The row shows the member's current role.
+// outcomeOf returns the outcome kept for the choice id of the group, if any.
+func (h *handler) outcomeOf(m method, group, id string) (outcome, bool) {
+	h.mu.Lock()
+	o, ok := h.outcomes[outcomeKey{m.id, group}]
+	h.mu.Unlock()
+	return o, ok && hmac.Equal([]byte(o.id), []byte(id))
+}
+
+// listed returns the choice id of a chosen request as the answer's group list offers it: as the group's entry while it
+// is the group's current choice, otherwise named by its outcome.
+func (h *handler) listed(m method, group, id string) funcapi.ParamOption {
+	if g, running := findGroup(h.deps.Groups(), group); running && h.validChoice(m, g, id) {
+		return funcapi.ParamOption{ID: id, Name: group}
+	}
+	o, ok := h.outcomeOf(m, group, id)
+	switch {
+	case !ok:
+		return funcapi.ParamOption{ID: id, Name: group + staleEntry}
+	case o.applied:
+		return funcapi.ParamOption{ID: id, Name: group + appliedEntry}
+	default:
+		return funcapi.ParamOption{ID: id, Name: group + unknownEntry}
+	}
+}
+
+// notCurrent answers a chosen request whose choice is not the group's current one, changing nothing: by the outcome of
+// the choice's request when one is kept, otherwise as out of date. The row shows the member's current role.
 func (h *handler) notCurrent(m method, g status.Group, id string) answer {
 	role, epoch := localRole(g)
 	a := answer{
@@ -400,16 +441,21 @@ func (h *handler) notCurrent(m method, g status.Group, id string) answer {
 		result: staleChoice,
 		choice: funcapi.ParamOption{ID: id, Name: g.Name + staleEntry},
 	}
-	h.mu.Lock()
-	applied, ok := h.applied[appliedKey{m.id, g.Name}]
-	h.mu.Unlock()
-	if ok && hmac.Equal([]byte(applied.id), []byte(id)) {
-		a.result = fmt.Sprintf("%s, applied at %s; choose %s again to repeat it", applied.result,
-			applied.at.UTC().Format(time.DateTime+" UTC"), g.Name)
+	o, ok := h.outcomeOf(m, g.Name, id)
+	switch {
+	case !ok:
+	case o.applied:
+		a.result = fmt.Sprintf("%s, applied at %s; choose %s again to repeat it", o.result, utcTime(o.at), g.Name)
 		a.choice.Name = g.Name + appliedEntry
+	default:
+		a.result = fmt.Sprintf("outcome unknown: the request ended at %s before the group answered, so it may have "+
+			"applied; the role shown is current; check ha-status, or choose %s again to repeat it", utcTime(o.at), g.Name)
+		a.choice.Name = g.Name + unknownEntry
 	}
 	return a
 }
+
+func utcTime(t time.Time) string { return t.UTC().Format(time.DateTime + " UTC") }
 
 func findGroup(groups []status.Group, name string) (status.Group, bool) {
 	i := slices.IndexFunc(groups, func(g status.Group) bool { return g.Name == name })

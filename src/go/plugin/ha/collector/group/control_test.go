@@ -119,15 +119,20 @@ func TestRunHoldWithoutListener(t *testing.T) {
 		Result: "not in forced standby",
 	}, control(t, deps, status.ActionResume))
 	assert.Equal(t, status.ControlResult{
-		Role:   status.RoleForcedStandby,
-		Epoch:  1,
-		Result: "forced standby",
+		Role:    status.RoleForcedStandby,
+		Epoch:   1,
+		Result:  "forced standby",
+		Changed: true,
 	}, control(t, deps, status.ActionStandby))
 	assert.Equal(t, groupState{
 		TakeoverEpoch: 1,
 		ForcedStandby: true,
 	}, readGroupState(t, deps))
-	assert.Equal(t, "already in forced standby", control(t, deps, status.ActionStandby).Result)
+	assert.Equal(t, status.ControlResult{
+		Role:   status.RoleForcedStandby,
+		Epoch:  1,
+		Result: "already in forced standby",
+	}, control(t, deps, status.ActionStandby))
 	r.stop(t)
 
 	c, r = start()
@@ -136,9 +141,10 @@ func TestRunHoldWithoutListener(t *testing.T) {
 	assert.Equal(t, uint64(1), epoch)
 
 	assert.Equal(t, status.ControlResult{
-		Role:   status.RolePending,
-		Epoch:  1,
-		Result: "resumed: pending",
+		Role:    status.RolePending,
+		Epoch:   1,
+		Result:  "resumed: pending",
+		Changed: true,
 	}, control(t, deps, status.ActionResume))
 	assert.Equal(t, groupState{
 		TakeoverEpoch: 1,
@@ -152,9 +158,10 @@ func TestRunHoldWithoutListener(t *testing.T) {
 
 	control(t, deps, status.ActionStandby)
 	assert.Equal(t, status.ControlResult{
-		Role:   status.RoleActive,
-		Epoch:  3,
-		Result: "active, forced standby ended",
+		Role:    status.RoleActive,
+		Epoch:   3,
+		Result:  "active, forced standby ended",
+		Changed: true,
 	}, control(t, deps, status.ActionTakeover))
 	assert.Equal(t, groupState{
 		TakeoverEpoch: 3,

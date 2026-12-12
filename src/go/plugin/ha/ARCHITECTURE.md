@@ -400,7 +400,8 @@ With `view:units` it returns one row per unit this member or a visible peer has,
 Three operator Functions change this Agent's member of a running group. The group is a required single-select
 parameter, `group`: the dashboard draws it as a dropdown named `Target group` (so it is not confused with the `Group`
 column's filter) of `None`, the default, followed by the running groups, and sends the choice as `selections.group`; an API caller names the group directly with `group:<name>` (or a top-level
-`group` field). Every response offers the groups running then, so the list follows groups that start and stop.
+`group` field). Every table response offers the groups running then, so the list follows groups that start and stop;
+an error response carries no list.
 
 The dashboard re-sends a table Function's request on every refresh while its time window is live, so a choice is made
 to apply once:
@@ -415,8 +416,16 @@ to apply once:
 - A choice applies only while its token matches this member now, in the clock minute it was listed in or the next.
 - Re-sent after it applied, a choice changes nothing and answers what it did and when, then how to repeat it:
   `<result>, applied at <UTC time>; choose <group> again to repeat it`. The dashboard re-sends at once, so this is
-  usually the first answer an operator reads. The handler keeps the last applied choice of each Function and group in
-  memory for this; a request that changed nothing is not kept.
+  usually the first answer an operator reads.
+- A chosen request that ended before the group answered (canceled, 499, or timed out, 504) may still have applied.
+  Re-sent once its choice no longer matches, it answers `outcome unknown: the request ended at <UTC time> before the
+  group answered, so it may have applied; the role shown is current; check ha-status, or choose <group> again to repeat
+  it`. While its choice still matches, the request did not change this member, so the re-sent request applies it.
+- For these answers the handler keeps, in memory, one outcome per Function and group: the choice ID of the last chosen
+  request that the group says changed this member (with its result and time), or that ended before the group
+  answered (outcome unknown). The group's reply says whether the request changed the member; a request that changed
+  nothing records nothing, and an outcome is never replaced by a later request of the same choice, except an unknown
+  one by an applied one.
 - Every other choice that no longer matches is answered `not applied: this choice is out of date` and asks to choose
   the group again: one listed before this member changed for another reason, before a plugin restart (new key, and the
   applied choices are forgotten), or in a clock minute before the previous one, as when a saved dashboard address
@@ -426,13 +435,15 @@ to apply once:
   replies, so `ha-status` shows the same at once.
 - The dashboard keeps the chosen ID selected and draws it by the name the answer's group list gives it, or as the raw
   ID when the list lacks it. The answer to a chosen request therefore lists that ID: as the group's entry while it is
-  the group's current choice, otherwise as `<group> (applied)` or `<group> (out of date)` next to the group's fresh
+  the group's current choice, otherwise as `<group> (applied)`, `<group> (outcome unknown)` or `<group> (out of date)` next to the group's fresh
   entry, so repeating the request is one click on `<group>`. An info request and an API caller's answer list the
   fresh entries only.
 - A request that changed nothing (`already ...`, `not in forced standby`) leaves the member as it was, so its choice
-  keeps answering the same until the member changes.
-- The admin check comes first, and an admin can name a group directly anyway: a choice limits the dashboard's requests,
-  it grants nothing.
+  keeps answering the same until the member changes or the choice's window ends (the minute it was listed in and the
+  next); after that it is out of date.
+- The admin check comes before a choice is read, and an admin can name a group directly anyway: a choice limits the
+  dashboard's requests, it grants nothing. An info request, which lists the groups by design, and a request already
+  canceled return before the check.
 - The group can still change between the check and the request reaching it; the next re-sent request then changes
   nothing.
 

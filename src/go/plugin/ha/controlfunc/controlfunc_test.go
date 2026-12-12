@@ -239,10 +239,6 @@ func TestHandleRaw(t *testing.T) {
 			req:        dashboard(methodStandby, "pollers"),
 			wantStatus: 400,
 		},
-		"a choice of a group that stopped after it was listed": {
-			req:        dashboard(methodResume, "stopped:0123456789abcdef"),
-			wantStatus: 404,
-		},
 		"a top-level group names it directly": {
 			req: funcapi.RawMethodRequest{
 				Method:      methodStandby,
@@ -369,12 +365,29 @@ func TestHandleRaw(t *testing.T) {
 	}
 }
 
+// A choice of a group that stopped after it was listed changes nothing.
+func TestChoiceOfStoppedGroup(t *testing.T) {
+	deps := &fakeDeps{running: []string{"pollers", "other"}}
+	now := testNow
+	h := newHandler(deps, &now)
+	choice := choiceOf(t, list(t, h, methodResume), "pollers")
+
+	deps.running = []string{"other"}
+	assert.Equal(t, 404, h.HandleRaw(context.Background(), dashboard(methodResume, choice)).Status)
+	assert.Empty(t, deps.applied)
+}
+
 // groupSim is one group, pollers, of this Agent's member and one peer, with the control results the group runtime
 // gives: an applied request changes the member's role and when it took it, a repeated one changes nothing.
 type groupSim struct {
 	local, peer status.MemberState
 	clock       time.Time
 	applied     []status.Action
+	// before, when set, runs once as a request reaches the group, before the group applies it.
+	before func()
+	// endErr, when set, is the caller's context error a request returns with once the group took it: the group still
+	// applies it.
+	endErr error
 }
 
 func newGroupSim() *groupSim {
@@ -412,6 +425,10 @@ func (s *groupSim) Control(_ context.Context, group string, action status.Action
 	if group != "pollers" {
 		return status.ControlResult{}, status.ErrNotRunning
 	}
+	if before := s.before; before != nil {
+		s.before = nil
+		before()
+	}
 	var result string
 	switch {
 	case action == status.ActionStandby && s.local.Role == status.RoleForcedStandby:
@@ -428,13 +445,18 @@ func (s *groupSim) Control(_ context.Context, group string, action status.Action
 		s.local.Role, s.local.Epoch, s.local.Since = status.RoleActive, max(s.local.Epoch, s.peer.Epoch)+1, s.tick()
 		s.peer.Role, s.peer.Since, result = status.RoleStandby, s.tick(), "active"
 	}
-	if !strings.HasPrefix(result, "already") && !strings.HasPrefix(result, "not") {
+	changed := !strings.HasPrefix(result, "already") && !strings.HasPrefix(result, "not")
+	if changed {
 		s.applied = append(s.applied, action)
 	}
+	if s.endErr != nil {
+		return status.ControlResult{}, s.endErr
+	}
 	return status.ControlResult{
-		Role:   s.local.Role,
-		Epoch:  s.local.Epoch,
-		Result: result,
+		Role:    s.local.Role,
+		Epoch:   s.local.Epoch,
+		Result:  result,
+		Changed: changed,
 	}, nil
 }
 
@@ -544,6 +566,85 @@ func TestDashboardChoiceAppliesOnce(t *testing.T) {
 		// Within the window after the one it was listed in, the choice still applies.
 		now = testNow.Add(choiceWindow)
 		assert.Equal(t, "active", row(t, h.HandleRaw(context.Background(), req), "pollers")[3])
+	})
+}
+
+// outcomeUnknown is the answer to a re-sent choice of pollers whose request ended at testNow before the group
+// answered.
+func outcomeUnknown() string {
+	return "outcome unknown: the request ended at 2026-12-12 10:00:30 UTC before the group answered, so it may have " +
+		"applied; the role shown is current; check ha-status, or choose pollers again to repeat it"
+}
+
+// A chosen request is recorded from what the group says it did, never guessed from the choice afterwards.
+func TestChoiceOutcome(t *testing.T) {
+	for name, endErr := range map[string]error{
+		"canceled":  context.Canceled,
+		"timed out": context.DeadlineExceeded,
+	} {
+		t.Run("a request "+name+" after the group took it, which the group applies", func(t *testing.T) {
+			sim := newGroupSim()
+			now := testNow
+			h := newHandler(sim, &now)
+			choice := choiceOf(t, list(t, h, methodStandby), "pollers")
+			req := dashboard(methodStandby, choice)
+
+			sim.endErr = endErr
+			assert.Contains(t, []int{499, 504}, h.HandleRaw(context.Background(), req).Status)
+			sim.endErr = nil
+			now = testNow.Add(time.Second)
+			for range 2 {
+				resp := h.HandleRaw(context.Background(), req)
+				assert.Equal(t, []any{"pollers", "forced_standby", uint64(1), outcomeUnknown()}, row(t, resp, "pollers"))
+				assert.Contains(t, options(t, resp), funcapi.ParamOption{ID: choice, Name: "pollers (outcome unknown)"})
+			}
+			assert.Equal(t, []status.Action{status.ActionStandby}, sim.applied, "applied once")
+		})
+	}
+	t.Run("a canceled request the group did not take applies when re-sent", func(t *testing.T) {
+		sim := newGroupSim()
+		now := testNow
+		h := newHandler(sim, &now)
+		req := dashboard(methodStandby, choiceOf(t, list(t, h, methodStandby), "pollers"))
+
+		canceled, cancel := context.WithCancel(context.Background())
+		cancel()
+		assert.Equal(t, 499, h.HandleRaw(canceled, req).Status)
+		assert.Equal(t, "forced standby", row(t, h.HandleRaw(context.Background(), req), "pollers")[3])
+		assert.Equal(t, alreadyApplied("forced standby"), row(t, h.HandleRaw(context.Background(), req), "pollers")[3])
+	})
+	t.Run("a request that changed nothing as its choice goes out of date", func(t *testing.T) {
+		sim := newGroupSim()
+		now := testNow
+		h := newHandler(sim, &now)
+		choice := choiceOf(t, list(t, h, methodResume), "pollers")
+		req := dashboard(methodResume, choice)
+
+		// Checked in the last window the choice is good for; answered in the window after it.
+		now = testNow.Add(choiceWindow)
+		sim.before = func() { now = testNow.Add(2 * choiceWindow) }
+		resp := h.HandleRaw(context.Background(), req)
+		assert.Equal(t, "not in forced standby", row(t, resp, "pollers")[3])
+		assert.Contains(t, options(t, resp), funcapi.ParamOption{ID: choice, Name: "pollers (out of date)"})
+		assert.Equal(t, staleChoice, row(t, h.HandleRaw(context.Background(), req), "pollers")[3])
+		assert.Empty(t, sim.applied)
+	})
+	t.Run("two identical requests at once", func(t *testing.T) {
+		sim := newGroupSim()
+		now := testNow
+		h := newHandler(sim, &now)
+		req := dashboard(methodStandby, choiceOf(t, list(t, h, methodStandby), "pollers"))
+
+		// The second request passes the check before the first reaches the group, and applies first.
+		sim.before = func() {
+			assert.Equal(t, "forced standby", row(t, h.HandleRaw(context.Background(), req), "pollers")[3])
+			now = testNow.Add(time.Second)
+		}
+		assert.Equal(t, "already in forced standby", row(t, h.HandleRaw(context.Background(), req), "pollers")[3])
+		for range 2 {
+			assert.Equal(t, alreadyApplied("forced standby"), row(t, h.HandleRaw(context.Background(), req), "pollers")[3])
+		}
+		assert.Equal(t, []status.Action{status.ActionStandby}, sim.applied)
 	})
 }
 
