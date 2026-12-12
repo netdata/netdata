@@ -42,15 +42,8 @@ int api_v1_alarm_count(RRDHOST *host, struct web_client *w, char *url) {
     buffer_flush(w->response.data);
     buffer_sprintf(w->response.data, "[");
 
-    while(url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if(!value || !*value) continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if(!name || !*name) continue;
-        if(!value || !*value) continue;
-
-
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
         char* p = value;
         if(!strcmp(name, "status")) {
             while ((*p = (char)toupper((uint8_t)*p))) p++;
@@ -82,14 +75,8 @@ int api_v1_alarm_log(RRDHOST *host, struct web_client *w, char *url) {
     time_t after = 0;
     char *chart = NULL;
 
-    while(url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if (!value || !*value) continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if(!name || !*name) continue;
-        if(!value || !*value) continue;
-
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
         if (!strcmp(name, "after")) after = (time_t) strtoul(value, NULL, 0);
         else if (!strcmp(name, "chart")) chart = value;
     }
@@ -108,17 +95,8 @@ int api_v1_variable(RRDHOST *host, struct web_client *w, char *url) {
 
     buffer_flush(w->response.data);
 
-    while(url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if(!value || !*value) continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if(!name || !*name) continue;
-        if(!value || !*value) continue;
-
-        // name and value are now the parameters
-        // they are not null and not empty
-
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
         if(!strcmp(name, "chart")) chart = value;
         else if(!strcmp(name, "variable")) variable = value;
     }

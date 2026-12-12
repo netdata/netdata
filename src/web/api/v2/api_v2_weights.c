@@ -38,17 +38,8 @@ int web_client_api_request_weights(RRDHOST *host, struct web_client *w, char *ur
         .aggregation = RRDR_GROUP_BY_FUNCTION_AVERAGE,
     };
 
-    while (url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if (!value || !*value)
-            continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if (!name || !*name)
-            continue;
-        if (!value || !*value)
-            continue;
-
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
         if (!strcmp(name, "baseline_after"))
             baseline_after = str2l(value);
 
@@ -119,13 +110,8 @@ int web_client_api_request_weights(RRDHOST *host, struct web_client *w, char *ur
             group_by.aggregation = group_by_aggregate_function_parse(value);
         }
 
-        else if(!strcmp(name, "tier")) {
-            tier = str2ul(value);
-            if(tier < nd_profile.storage_tiers)
-                options |= RRDR_OPTION_SELECTED_TIER;
-            else
-                tier = 0;
-        }
+        else if(!strcmp(name, "tier"))
+            tier = web_api_query_tier(str2ul(value), &options);
     }
 
     if(options == 0)

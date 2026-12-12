@@ -25,24 +25,6 @@ static void mcp_sse_add_common_headers(struct web_client *w) {
     buffer_strcat(w->response.header, "Connection: keep-alive\r\n");
 }
 
-#ifdef NETDATA_MCP_DEV_PREVIEW_API_KEY
-static bool mcp_sse_apply_api_key(struct web_client *w) {
-    if (web_client_has_mcp_preview_key(w)) {
-        web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);
-        return true;
-    }
-
-    char api_key_buffer[MCP_DEV_PREVIEW_API_KEY_LENGTH + 1];
-    if (mcp_http_extract_api_key(w, api_key_buffer, sizeof(api_key_buffer)) &&
-        mcp_api_key_verify(api_key_buffer, false)) {  // silent=false for MCP requests
-        web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);
-        return true;
-    }
-
-    return false;
-}
-#endif
-
 static void mcp_sse_append_event(BUFFER *out, const char *event, const char *data) {
     if (!out || !event)
         return;
@@ -124,7 +106,7 @@ int mcp_sse_handle_request(struct rrdhost *host __maybe_unused, struct web_clien
     }
 
 #ifdef NETDATA_MCP_DEV_PREVIEW_API_KEY
-    bool mcp_api_key_verified = mcp_sse_apply_api_key(w);
+    bool mcp_api_key_verified = mcp_http_apply_api_key(w);
     if (netdata_bearer_protection_is_enabled() && !mcp_api_key_verified) {
 #else
     if (netdata_bearer_protection_is_enabled()) {

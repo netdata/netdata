@@ -2,7 +2,8 @@
 
 #include "api_v1_calls.h"
 
-int api_v1_context(RRDHOST *host, struct web_client *w, char *url) {
+// /api/v1/context (single = true) needs a context= and describes that context; /api/v1/contexts describes them all
+static int api_v1_context_or_contexts(RRDHOST *host, struct web_client *w, char *url, bool single) {
     char *context = NULL;
     RRDCONTEXT_TO_JSON_OPTIONS options = RRDCONTEXT_OPTION_NONE;
     time_t after = 0, before = 0;
@@ -11,18 +12,9 @@ int api_v1_context(RRDHOST *host, struct web_client *w, char *url) {
 
     buffer_flush(w->response.data);
 
-    while(url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if(!value || !*value) continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if(!name || !*name) continue;
-        if(!value || !*value) continue;
-
-        // name and value are now the parameters
-        // they are not null and not empty
-
-        if(!strcmp(name, "context") || !strcmp(name, "ctx")) context = value;
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
+        if(single && (!strcmp(name, "context") || !strcmp(name, "ctx"))) context = value;
         else if(!strcmp(name, "after")) after = str2l(value);
         else if(!strcmp(name, "before")) before = str2l(value);
         else if(!strcmp(name, "options")) options = rrdcontext_to_json_parse_options(value);
@@ -35,7 +27,7 @@ int api_v1_context(RRDHOST *host, struct web_client *w, char *url) {
         }
     }
 
-    if(!context || !*context) {
+    if(single && (!context || !*context)) {
         buffer_sprintf(w->response.data, "No context is given at the request.");
         return HTTP_RESP_BAD_REQUEST;
     }
@@ -58,11 +50,21 @@ int api_v1_context(RRDHOST *host, struct web_client *w, char *url) {
     }
 
     w->response.data->content_type = CT_APPLICATION_JSON;
-    int ret = rrdcontext_to_json(host, w->response.data, after, before, options, context, chart_label_key_pattern, chart_labels_filter_pattern, chart_dimensions_pattern);
+    int ret = single ?
+        rrdcontext_to_json(host, w->response.data, after, before, options, context, chart_label_key_pattern, chart_labels_filter_pattern, chart_dimensions_pattern) :
+        rrdcontexts_to_json(host, w->response.data, after, before, options, chart_label_key_pattern, chart_labels_filter_pattern, chart_dimensions_pattern);
 
     simple_pattern_free(chart_label_key_pattern);
     simple_pattern_free(chart_labels_filter_pattern);
     simple_pattern_free(chart_dimensions_pattern);
 
     return ret;
+}
+
+int api_v1_context(RRDHOST *host, struct web_client *w, char *url) {
+    return api_v1_context_or_contexts(host, w, url, true);
+}
+
+int api_v1_contexts(RRDHOST *host, struct web_client *w, char *url) {
+    return api_v1_context_or_contexts(host, w, url, false);
 }
