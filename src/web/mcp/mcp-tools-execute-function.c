@@ -248,9 +248,10 @@ void mcp_functions_free_condition_patterns(CONDITION_ARRAY *condition_array) {
         return;
     
     for (size_t i = 0; i < condition_array->count; i++) {
-        if (condition_array->items[i].pattern)
-            simple_pattern_free(condition_array->items[i].pattern);
+        simple_pattern_free(condition_array->items[i].pattern);
+        condition_array->items[i].pattern = NULL;
     }
+    condition_array->count = 0;
 }
 
 // Check if a single value matches a condition
@@ -1416,7 +1417,8 @@ static void mcp_process_table_result(MCP_FUNCTION_DATA *data, size_t max_size_th
     
 }
 
-// Parse conditions without column information (early parsing during request)
+// Parse conditions without column information (early parsing during request).
+// On error, the caller frees the patterns already compiled, via mcp_functions_data_cleanup().
 static MCP_RETURN_CODE mcp_parse_conditions_early(CONDITION_ARRAY *condition_array, struct json_object *conditions_json, BUFFER *error_buffer) {
     if (!condition_array || !conditions_json)
         return MCP_RC_ERROR;
@@ -1445,7 +1447,6 @@ static MCP_RETURN_CODE mcp_parse_conditions_early(CONDITION_ARRAY *condition_arr
             json_object_array_length(condition) != 3) {
             if (error_buffer)
                 buffer_sprintf(error_buffer, "Invalid condition format at index %zu. Expected [column, operator, value]", i);
-            mcp_functions_free_condition_patterns(condition_array);
             return MCP_RC_INVALID_PARAMS;
         }
         
@@ -1458,7 +1459,6 @@ static MCP_RETURN_CODE mcp_parse_conditions_early(CONDITION_ARRAY *condition_arr
             !value_obj) {
             if (error_buffer)
                 buffer_sprintf(error_buffer, "Invalid condition element types at index %zu. Expected [string, string, any]", i);
-            mcp_functions_free_condition_patterns(condition_array);
             return MCP_RC_INVALID_PARAMS;
         }
         
@@ -1473,7 +1473,6 @@ static MCP_RETURN_CODE mcp_parse_conditions_early(CONDITION_ARRAY *condition_arr
             if (error_buffer)
                 buffer_sprintf(error_buffer, "Invalid operator '%s' at index %zu. Valid operators are: ==, !=, <>, <, <=, >, >=, match, not match", 
                               op_str, i);
-            mcp_functions_free_condition_patterns(condition_array);
             return MCP_RC_INVALID_PARAMS;
         }
         
