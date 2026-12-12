@@ -336,7 +336,7 @@ static bool wevt_source_merge_sizes(const DICTIONARY_ITEM *item __maybe_unused, 
 }
 
 void wevt_sources_to_json_array(BUFFER *wb) {
-    DICTIONARY *dict = dictionary_create(DICT_OPTION_SINGLE_THREADED|DICT_OPTION_NAME_LINK_DONT_CLONE|DICT_OPTION_DONT_OVERWRITE_VALUE);
+    DICTIONARY *dict = dictionary_create(DICT_OPTION_SINGLE_THREADED|DICT_OPTION_DONT_OVERWRITE_VALUE);
     dictionary_register_conflict_callback(dict, wevt_source_merge_sizes, NULL);
 
     struct wevt_source t = { 0 };
@@ -349,7 +349,6 @@ void wevt_sources_to_json_array(BUFFER *wb) {
         t.size = src->size;
         t.entries = src->entries;
 
-        src->source_type |= WEVTS_ALL;
         t.type = wevt_source_type_internal;
         for(size_t i = 0; WEVT_SOURCE_TYPE_names[i].name ;i++) {
             if(src->source_type & WEVT_SOURCE_TYPE_names[i].id)
@@ -369,6 +368,8 @@ void wevt_sources_to_json_array(BUFFER *wb) {
     dfe_done(jf);
 
     dictionary_sorted_walkthrough_read(dict, wevt_source_to_json_array_cb, wb);
+
+    dictionary_destroy(dict);
 }
 
 static bool ndEvtGetChannelConfigProperty(EVT_HANDLE hChannelConfig, WEVT_VARIANT *pr, EVT_CHANNEL_CONFIG_PROPERTY_ID id) {
