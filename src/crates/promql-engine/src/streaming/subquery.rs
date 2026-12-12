@@ -464,9 +464,7 @@ impl SubqueryState {
                 usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX),
             );
             let (capacity, window) = if let Some(forward) = self.forward_window {
-                let state = forward.state().expect("computed forward window");
-                let capacity = if matches!(state, WindowState::Rate(_)) { capacity } else { 1 };
-                (capacity, state)
+                (1, forward.state().expect("computed forward window"))
             } else {
                 (capacity, WindowState::Replay(None))
             };

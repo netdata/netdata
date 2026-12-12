@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::window::{LiveSlots, NativeSuffix};
+use super::window::LiveSlots;
 use super::*;
 use crate::{
     accounting::AccountedBox,
@@ -8,7 +8,8 @@ use crate::{
         Extrapolation, Point as FloatPoint, RateInput, RateKind, RateResult, RateValue,
         extrapolated_float, start_time_overlap,
     },
-    range_rates::RateOutput,
+    histogram_work::HistogramWork,
+    range_rates::{HistogramPoint, NativeRateEvents, NativeRateWindow, RateOutput},
     range_step::Output,
     statistics::{add_units, weight},
     streaming::{Row, SeriesReader, SeriesSource},
@@ -51,15 +52,15 @@ impl MovingRate {
             ($state:expr) => {{
                 let first_is_float = !first.value.is_stale()
                     && matches!(first.value, SampleValueRef::Float(_));
-                receive($state, capacity, first, 0, live, lower, kind, true, row, work)?;
+                receive($state, scan, tick, capacity, first, 0, live, lower, kind, true, row, work)?;
                 if let Some(companion) = companion {
                     let skip = usize::from(companion.time_ms == tick);
                     receive(
-                        $state, capacity, companion, skip, live, lower, kind,
+                        $state, scan, tick, capacity, companion, skip, live, lower, kind,
                         !first_is_float, row, work,
                     )?;
                 }
-                $state.as_ref().map_or(first.time_ms, |state| state.native.release(first.time_ms))
+                first.time_ms
             }};
         }
         Ok(match self {
@@ -114,9 +115,14 @@ pub(super) struct RateSlots<const STARTS: usize> {
     slots: LiveSlots<RateSlot<STARTS>>,
     last: Option<FloatPoint>,
     overlap_at: Option<i64>,
-    native: NativeSuffix,
+    native: Option<AccountedBox<NativeWindows>>,
     resets: AccountedVec<(i64, f64)>,
     reset_head: usize,
+}
+
+struct NativeWindows {
+    windows: LiveSlots<NativeRateWindow>,
+    history: NativeRateEvents,
 }
 
 fn allocation_error() -> ExecutionError {
@@ -130,7 +136,7 @@ impl<const STARTS: usize> RateSlots<STARTS> {
             slots: LiveSlots::new(capacity, RateSlot::default, account)?,
             last: None,
             overlap_at: None,
-            native: NativeSuffix::default(),
+            native: None,
             resets: AccountedVec::new(account, MemoryKind::Workspace),
             reset_head: 0,
         })
@@ -139,17 +145,42 @@ impl<const STARTS: usize> RateSlots<STARTS> {
     fn receive(
         &mut self,
         sample: SampleRef<'_>,
+        scan: &MovingScan,
+        tick: i64,
+        capacity: usize,
         units: u64,
         live: usize,
         skip: usize,
         lower: i64,
         kind: RateKind,
         track_native: bool,
-        account: &QueryAccounting,
+        row: &Row,
         work: &mut WindowWork,
     ) -> Result<(), ExecutionError> {
+        let account = row.account;
         if track_native {
-            self.native.receive(sample);
+            if matches!(sample.value, SampleValueRef::Float(_)) {
+                // Any later window retaining an older histogram also retains this float.
+                self.native = None;
+            } else {
+                if self.native.is_none() {
+                    self.native = Some(AccountedBox::new(
+                        NativeWindows {
+                            windows: LiveSlots::new(capacity, NativeRateWindow::default, account)?,
+                            history: NativeRateEvents::new(account),
+                        },
+                        &AllocationContext::new(account, MemoryKind::Workspace),
+                    ));
+                }
+                let native = self.native.as_mut().expect("native rate windows");
+                let histogram = HistogramPoint::shared(
+                    sample, scan.schedule.rate_window(tick, STARTS != 0), HistogramWork::streaming(row),
+                )?;
+                native.history.receive(&histogram, lower, kind, HistogramWork::streaming(row))?;
+                for window in native.windows.live_mut(live).skip(skip) {
+                    window.receive(&histogram, kind);
+                }
+            }
         }
         let float = match sample.value {
             SampleValueRef::Float(value) => {
@@ -262,6 +293,8 @@ fn rate_kind(operator: WindowOperator) -> RateKind {
 #[allow(clippy::too_many_arguments)]
 fn receive<const STARTS: usize>(
     state: &mut Option<AccountedBox<RateSlots<STARTS>>>,
+    scan: &MovingScan,
+    tick: i64,
     capacity: usize,
     sample: SampleRef<'_>,
     skip: usize,
@@ -282,7 +315,8 @@ fn receive<const STARTS: usize>(
         ));
     }
     state.as_mut().expect("rated window slots").receive(
-        sample, weight(sample.value), live, skip, lower, kind, track_native, row.account, work,
+        sample, scan, tick, capacity, weight(sample.value), live, skip, lower, kind,
+        track_native, row, work,
     )
 }
 
@@ -306,13 +340,11 @@ fn advance<S: SeriesSource, const STARTS: usize>(
             if failure.is_none() {
                 let live = scan.live_memberships(sample.time_ms, lower, capacity);
                 failure = receive(
-                    state, capacity, sample, 0, live, lower, kind, true, row, work,
+                    state, scan, tick, capacity, sample, 0, live, lower, kind, true, row, work,
                 ).err();
             }
         }
-        Ok(Some(state.as_ref().map_or(sample.time_ms, |state| {
-            state.native.release(sample.time_ms)
-        })))
+        Ok(Some(sample.time_ms))
     })?;
     row.control.check()?;
     if let Some(error) = failure {
@@ -327,28 +359,27 @@ fn advance<S: SeriesSource, const STARTS: usize>(
         |(request, offset)| RateInput::for_offset(window, request, offset),
     );
     let (result, units) = slots.settle(input, kind, row)?;
+    let mut output = if let Some(native) = &mut slots.native {
+        let window = native.windows.settle(NativeRateWindow::default());
+        let output = if result.value == RateValue::Histogram {
+            let mut output = window.finish(input, kind, &mut native.history, row)?;
+            output.nonempty = units != 0;
+            output
+        } else {
+            RateOutput::from_float(result, units != 0)
+        };
+        if tick != scan.ticks.end_ms {
+            native.history.expire(tick + scan.schedule.step_ms - scan.schedule.width, row.account);
+        }
+        output
+    } else {
+        RateOutput::from_float(result, units != 0)
+    };
     if tick == scan.ticks.end_ms {
         *state = None;
     } else {
-        slots.expire_resets(
-            tick + scan.schedule.step_ms - scan.schedule.width,
-            row.account,
-        );
+        slots.expire_resets(tick + scan.schedule.step_ms - scan.schedule.width, row.account);
     }
-    if result.value == RateValue::Histogram {
-        return scan.evaluate_tick(
-            operator,
-            reader,
-            tick,
-            range_clock,
-            None,
-            row,
-            row.control,
-            row.account,
-            work,
-        );
-    }
-    let mut output = RateOutput::from_float(result, units != 0);
     output.account_value(row.account);
     Ok((output.into(), units, None))
 }
@@ -371,6 +402,16 @@ mod tests {
             RateSlots::<STARTS>::new(capacity, &account).unwrap(),
             &context,
         );
+        let control = Control::default();
+        let row = Row::new(&control, &account);
+        let step_ms = 300_000 / capacity as i64;
+        let grid = Grid { start_ms: 300_000, end_ms: 600_000, interval_ms: step_ms };
+        let (schedule, _) = window_schedule(grid, 300_000_000_000, 0).unwrap();
+        let scan = MovingScan {
+            ticks: TimeBounds { start_ms: grid.start_ms, end_ms: grid.end_ms },
+            schedule,
+            statistics_only: false,
+        };
         let mut work = WindowWork::default();
         for (time_ms, value) in [(299_000, 1.0), (300_000, 2.0)] {
             state
@@ -380,13 +421,16 @@ mod tests {
                         start_time_ms: 0,
                         value: SampleValueRef::Float(value),
                     },
+                    &scan,
+                    300_000,
+                    capacity,
                     1,
                     capacity,
                     0,
                     0,
                     RateKind::Rate,
                     true,
-                    &account,
+                    &row,
                     &mut work,
                 )
                 .unwrap();
@@ -403,11 +447,11 @@ mod tests {
 
     #[test]
     fn monotone_five_minute_rate_workspace_binds_both_steps_and_start_modes() {
-        // The 200-byte owner is shared by the 32-byte or 40-byte window slots.
-        monotone_workspace::<0>(20, 200 + 20 * 32);
-        monotone_workspace::<0>(5, 200 + 5 * 32);
-        monotone_workspace::<1>(20, 200 + 20 * 40);
-        monotone_workspace::<1>(5, 200 + 5 * 40);
+        // The 192-byte owner is shared by the 32-byte or 40-byte window slots.
+        monotone_workspace::<0>(20, 192 + 20 * 32);
+        monotone_workspace::<0>(5, 192 + 5 * 32);
+        monotone_workspace::<1>(20, 192 + 20 * 40);
+        monotone_workspace::<1>(5, 192 + 5 * 40);
     }
 
     #[test]

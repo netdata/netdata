@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus promql/functions.go:452-758,830-964; see NOTICE.
 use crate::{
-    accounting::{MemoryKind, QueryAccounting},
+    accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     annotations::{AnnotationKind, HistogramOperation},
     histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, FloatHistogramRef, GAUGE, HistogramError},
     histogram_counter::detect_reset_with,
@@ -12,6 +12,7 @@ use crate::{
         start_time_overlap, start_timestamp_reset, uses_first_start,
     },
     result::{OwnedHistogram, OwnedValue},
+    shared::Strong,
     storage::{Control, Series, StorageError, TimeBounds},
     value::{SampleRef, SampleValueRef},
 };
@@ -254,12 +255,30 @@ fn own_histogram_with(
     Ok(value)
 }
 
-struct HistogramPoint {
+pub(crate) struct HistogramPoint {
     time: i64,
     start: i64,
     value: OwnedHistogram,
 }
 impl HistogramPoint {
+    pub(crate) fn shared(
+        sample: SampleRef<'_>,
+        window: RateWindow,
+        work: HistogramWork<'_>,
+    ) -> Result<Strong<Self>, StorageError> {
+        let point = Self::copy_with(sample, window, work)?;
+        let context = AllocationContext::new(work.account(), MemoryKind::Workspace);
+        Ok(Strong::new_in(point, Some(&context)))
+    }
+
+    fn sample(&self) -> SampleRef<'_> {
+        SampleRef {
+            time_ms: self.time,
+            start_time_ms: self.start,
+            value: SampleValueRef::FloatHistogram(self.value.as_ref()),
+        }
+    }
+
     fn copy(
         sample: SampleRef<'_>,
         window: RateWindow,
@@ -451,28 +470,10 @@ impl NativeStep {
                     sample.time_ms,
                 ) || detect_reset_with(current, prior, work)?
                 {
-                    match self
-                        .value
-                        .as_mut()
-                        .expect("native accumulator")
-                        .arithmetic_with(prior, false, work)
-                    {
-                        Ok(flags) => {
-                            if flags.nhcb_bounds_reconciled {
-                                self.output.note(AnnotationKind::MismatchedCustomBuckets(
-                                    HistogramOperation::Addition,
-                                ));
-                            }
-                        }
-                        Err(HistogramEvaluationError::Arithmetic(
-                            HistogramError::IncompatibleSchema,
-                        )) => {
-                            self.mismatch = true;
-                        }
-                        Err(error) => {
-                            return Err(arithmetic_error(error, work.control(), work.account()));
-                        }
-                    }
+                    add_native_reset(
+                        self.value.as_mut().expect("native accumulator"),
+                        &mut self.output, &mut self.mismatch, prior, work,
+                    )?;
                 }
                 if let Some(converted) = converted {
                     self.previous = Some(converted);
@@ -679,6 +680,211 @@ impl NativeStep {
         value.mul_checked(factor, control, account)?;
         self.output.value = Some(OwnedValue::Histogram(value));
         Ok(std::mem::take(&mut self.output))
+    }
+}
+
+fn add_native_reset(
+    value: &mut OwnedHistogram,
+    output: &mut RateOutput,
+    mismatch: &mut bool,
+    prior: FloatHistogramRef<'_>,
+    work: HistogramWork<'_>,
+) -> Result<(), StorageError> {
+    match value.arithmetic_with(prior, false, work) {
+        Ok(flags) => {
+            if flags.nhcb_bounds_reconciled {
+                output.note(AnnotationKind::MismatchedCustomBuckets(HistogramOperation::Addition));
+            }
+        }
+        Err(HistogramEvaluationError::Arithmetic(HistogramError::IncompatibleSchema)) => {
+            *mismatch = true;
+        }
+        Err(error) => return Err(arithmetic_error(error, work.control(), work.account())),
+    }
+    Ok(())
+}
+
+pub(crate) struct NativeRateEvents {
+    last: Option<Strong<HistogramPoint>>,
+    events: AccountedVec<NativeRateEvent>,
+    head: usize,
+}
+
+struct NativeRateEvent {
+    previous_time: i64,
+    time: i64,
+    overlap: bool,
+    reset: Option<Strong<HistogramPoint>>,
+    fault: Option<StorageError>,
+}
+
+impl NativeRateEvents {
+    pub(crate) fn new(account: &QueryAccounting) -> Self {
+        Self {
+            last: None,
+            events: AccountedVec::new(account, MemoryKind::Workspace),
+            head: 0,
+        }
+    }
+
+    pub(crate) fn receive(
+        &mut self,
+        current: &Strong<HistogramPoint>,
+        lower: i64,
+        kind: RateKind,
+        work: HistogramWork<'_>,
+    ) -> Result<(), StorageError> {
+        if kind != RateKind::Delta
+            && let Some(previous) = self.last.as_ref().filter(|point| point.time > lower)
+        {
+            let overlap = start_time_overlap(previous.start, previous.time, current.start);
+            let reset = if start_timestamp_reset(previous.start, previous.time, current.start, current.time) {
+                Ok(true)
+            } else {
+                detect_reset_with(current.value.as_ref(), previous.value.as_ref(), work)
+                    .map_err(|error| arithmetic_error(error, work.control(), work.account()))
+            };
+            if overlap || !matches!(reset, Ok(false)) {
+                let (reset, fault) = match reset {
+                    Ok(reset) => (reset.then(|| previous.clone()), None),
+                    Err(error) => (None, Some(error)),
+                };
+                self.events.try_push(NativeRateEvent {
+                    previous_time: previous.time,
+                    time: current.time,
+                    overlap,
+                    reset,
+                    fault,
+                }).map_err(|_| StorageError::Invalid("cannot allocate histogram rate events"))?;
+            }
+        }
+        if kind != RateKind::Delta {
+            self.last = Some(current.clone());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn expire(&mut self, lower: i64, account: &QueryAccounting) {
+        if self.last.as_ref().is_some_and(|point| point.time <= lower) {
+            self.last = None;
+        }
+        let expired = self.events[self.head..].partition_point(|event| event.previous_time <= lower);
+        for event in &mut self.events[self.head..self.head + expired] {
+            event.reset = None;
+            event.fault = None;
+        }
+        self.head += expired;
+        if self.head == self.events.len() {
+            if self.head != 0 {
+                self.events = AccountedVec::new(account, MemoryKind::Workspace);
+                self.head = 0;
+            }
+        } else if self.head != 0 && self.head >= self.events.len() - self.head {
+            self.events.drain(..self.head);
+            self.head = 0;
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct NativeRateWindow {
+    first: Option<Strong<HistogramPoint>>,
+    second: Option<Strong<HistogramPoint>>,
+    last: Option<Strong<HistogramPoint>>,
+    count: u64,
+    // Facts for points after the first. The effective first may be the synthetic zero.
+    schema: Option<i32>,
+    custom: bool,
+    exponential: bool,
+    gauge: bool,
+}
+
+impl NativeRateWindow {
+    pub(crate) fn receive(&mut self, point: &Strong<HistogramPoint>, kind: RateKind) {
+        self.count += 1;
+        if self.first.is_none() {
+            self.first = Some(point.clone());
+        } else if kind != RateKind::Delta {
+            if self.second.is_none() {
+                self.second = Some(point.clone());
+            }
+            let value = point.value.as_ref();
+            self.schema = Some(self.schema.map_or(value.schema, |schema| schema.min(value.schema)));
+            self.custom |= value.schema == CUSTOM_BUCKETS_SCHEMA;
+            self.exponential |= value.schema != CUSTOM_BUCKETS_SCHEMA;
+            self.gauge |= value.reset_hint == GAUGE;
+        }
+        self.last = Some(point.clone());
+    }
+
+    pub(crate) fn finish(
+        self,
+        input: RateInput,
+        kind: RateKind,
+        history: &mut NativeRateEvents,
+        row: &crate::streaming::Row,
+    ) -> Result<RateOutput, StorageError> {
+        let Some(first) = self.first else {
+            return Ok(RateOutput::default());
+        };
+        let last = self.last.expect("productive native rate");
+        let (control, account) = (row.control, row.account);
+        let work = HistogramWork::streaming(row);
+        let mut step = NativeStep::new(input, kind);
+        step.count = self.count;
+        step.first = Some(HistogramPoint::copy_with(first.sample(), input.window, work)?);
+        if self.count > 1 {
+            let second = self.second.as_ref().unwrap_or(&last);
+            step.second = Some(HistogramPoint::copy_with(second.sample(), input.window, work)?);
+            if self.count > 2 {
+                step.last = Some(HistogramPoint::copy_with(last.sample(), input.window, work)?);
+            }
+            if kind != RateKind::Delta {
+                if !step.prepare_endpoints(control, account)? {
+                    return Ok(step.output);
+                }
+                if (step.custom && self.exponential) || (!step.custom && self.custom) {
+                    return Ok(RateOutput::only(AnnotationKind::MixedExponentialCustomHistograms));
+                }
+                if self.gauge {
+                    step.output.note(AnnotationKind::NativeHistogramNotCounter);
+                }
+                step.schema = step.schema.min(self.schema.expect("native counter population"));
+                if !step.subtract(control, account)? {
+                    return Ok(step.output);
+                }
+                step.phase = NativePass::Resets;
+                step.index = 1;
+                step.previous_time = first.time;
+                step.previous_start = first.start;
+                // The first pair can use a synthetic predecessor. Replay the arithmetic,
+                // using the captured second value, before applying the shared reset events.
+                step.receive_with(second.sample(), work)?;
+                let begin = history.head
+                    + history.events[history.head..].partition_point(|event| event.previous_time <= first.time);
+                for event in &mut history.events[begin..] {
+                    if event.time > last.time || step.mismatch {
+                        break;
+                    }
+                    control.check()?;
+                    if event.overlap {
+                        step.output.note(AnnotationKind::StartTimeOverlap);
+                    }
+                    if let Some(error) = event.fault.take() {
+                        return Err(error);
+                    }
+                    if let Some(previous) = &event.reset {
+                        add_native_reset(
+                            step.value.as_mut().expect("native accumulator"),
+                            &mut step.output, &mut step.mismatch, previous.value.as_ref(), work,
+                        )?;
+                    }
+                }
+            }
+        }
+        let mut result = step.finish_pass(control, account)?.expect("native forward rate complete");
+        result.nonempty = true;
+        Ok(result)
     }
 }
 

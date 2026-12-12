@@ -9412,6 +9412,45 @@ fn computed_rates_fold_the_same_float_inputs_once() {
 }
 
 #[test]
+fn forward_native_rate_applies_resets_to_the_difference_in_order() {
+    let control = Control::default();
+    let engine = Engine::default();
+    // In the first window (0 - 1e16) + 1e16 + 1 = 1. Adding the resets
+    // together first would round away the 1. In the second window the first
+    // pair replaces its predecessor with zero, then the reset adds 1 to 2.
+    for source in ["counter_total[4s]", "counter_total[4s:1s]"] {
+        let mut provider = FixtureProvider::new(5, 1, 1);
+        provider.series[0].source.sample = |index| {
+            let count = [1e16, 1e16, 1.0, 0.0, 2.0][index];
+            Sample {
+                value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                    count,
+                    zero_count: count,
+                    ..Default::default()
+                }),
+                ..crate::test_storage::counter(index)
+            }
+        };
+        let expression = format!("increase({source})");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let (answer, work) = collect(&query, &provider, range(4_000, 5_000, 1_000));
+        let points = &answer.series[0].points;
+        assert_eq!(points.len(), 2);
+        for (point, expected) in points.iter().zip([4.0_f64 / 3.0, 4.0]) {
+            let OwnedValue::Histogram(histogram) = &point.value else {
+                panic!("expected native increase");
+            };
+            assert_eq!(histogram.as_ref().count.to_bits(), expected.to_bits(), "{source}");
+        }
+        assert_eq!(work.samples_fetched, 5);
+        assert_eq!(work.statistics.samples.total_queryable_samples, 8 * 11);
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn computed_native_sum_and_average_keep_chronological_window_membership() {
     let control = Control::default();
     let engine = Engine::default();
