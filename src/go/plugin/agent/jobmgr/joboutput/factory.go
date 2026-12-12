@@ -72,6 +72,9 @@ type FactoryConfig struct {
 	Runtime       runtimecomp.Service                           // V2 runtime service dependency
 	Publication   *hostoutput.Publisher                         // shared host metadata publisher for V1 and V2 jobs
 	Vnode         func(string) (jobruntime.VnodeSnapshot, bool) // vnode snapshot lookup by name
+	// NoVnodes says the plugin has no virtual nodes: a job that names one is
+	// an invalid configuration instead of waiting for the vnode.
+	NoVnodes bool
 
 	CollectionOffset func(jobName string, updateEvery int) time.Duration // optional periodic start offset
 
@@ -250,6 +253,9 @@ func (f *Factory) ValidateConfig(ctx context.Context, config confgroup.Config) e
 		)
 	}
 	if err := checkOwnershipOption(config); err != nil {
+		return err
+	}
+	if err := f.checkVnodeAvailable(config); err != nil {
 		return err
 	}
 	return f.config.ConfigModules.Validate(ctx, config)
@@ -684,6 +690,9 @@ func (f *Factory) lookupVNode(config confgroup.Config) (jobruntime.VnodeSnapshot
 	if config.Vnode() == "" {
 		return jobruntime.VnodeSnapshot{}, nil
 	}
+	if err := f.checkVnodeAvailable(config); err != nil {
+		return jobruntime.VnodeSnapshot{}, err
+	}
 	if f.config.Vnode == nil {
 		return jobruntime.VnodeSnapshot{}, transientJobConstruction(
 			withJobConfigFailure(
@@ -707,6 +716,21 @@ func (f *Factory) lookupVNode(config confgroup.Config) (jobruntime.VnodeSnapshot
 		)
 	}
 	return vnode, nil
+}
+
+// checkVnodeAvailable rejects a job that names a vnode in a plugin that has
+// no virtual nodes.
+func (f *Factory) checkVnodeAvailable(config confgroup.Config) error {
+	if !f.config.NoVnodes || config.Vnode() == "" {
+		return nil
+	}
+	return invalidJobConfiguration(
+		withJobConfigFailure(
+			fmt.Errorf("job output: vnode %q: plugin %q has no virtual nodes", config.Vnode(), f.config.PluginName),
+			"vnode",
+			"no_vnodes",
+		),
+	)
 }
 
 func validateFactoryConfigIdentity(config confgroup.Config, creator collectorapi.Creator) error {

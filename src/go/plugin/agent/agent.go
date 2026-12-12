@@ -56,6 +56,12 @@ type Config struct {
 
 	DisableServiceDiscovery bool
 
+	// DisableVnodes leaves out virtual nodes, for a plugin whose jobs report
+	// none: 'vnodes/' is not loaded, no vnode DynCfg template, entries or
+	// commands are registered, SNMPVnodeAcquirer is ignored, and a job that
+	// names a vnode is an invalid configuration.
+	DisableVnodes bool
+
 	IsInsideK8s bool
 
 	RunModePolicy policy.RunModePolicy
@@ -84,6 +90,7 @@ type Agent struct {
 	ShutdownTimeout time.Duration
 
 	DisableServiceDiscovery bool
+	DisableVnodes           bool
 
 	IsInsideK8s bool
 
@@ -135,6 +142,7 @@ func New(cfg Config) *Agent {
 		In:                        os.Stdin,
 		Out:                       safewriter.Stdout,
 		DisableServiceDiscovery:   cfg.DisableServiceDiscovery,
+		DisableVnodes:             cfg.DisableVnodes,
 		processReady:              make(chan struct{}),
 		loadSecretStores:          secretstore.LoadFileConfigs,
 	}
@@ -211,6 +219,13 @@ func (a *Agent) run(ctx context.Context) error {
 			Initial:   a.setupSecretStoreConfigs(),
 		}
 	}
+	var initialVnodes map[string]*vnodes.Config
+	snmpVnodeAcquirer := a.SNMPVnodeAcquirer
+	if a.DisableVnodes {
+		snmpVnodeAcquirer = nil
+	} else {
+		initialVnodes = a.setupVnodeRegistry()
+	}
 	process, err := composition.NewProcess(composition.Config{
 		Input:                 a.In,
 		Output:                a.Out,
@@ -224,8 +239,9 @@ func (a *Agent) run(ctx context.Context) error {
 		RunJob:                runJob,
 		AutoEnable:            a.runModePolicy.AutoEnableDiscovered,
 		Secrets:               secretConfig,
-		InitialVnodes:         a.setupVnodeRegistry(),
-		SNMPVnodeAcquirer:     a.SNMPVnodeAcquirer,
+		InitialVnodes:         initialVnodes,
+		SNMPVnodeAcquirer:     snmpVnodeAcquirer,
+		DisableVnodes:         a.DisableVnodes,
 		Runtime:               a.setupRuntimeService(),
 		Services:              a.Services,
 		KeepAlive:             !a.runModePolicy.IsTerminal,

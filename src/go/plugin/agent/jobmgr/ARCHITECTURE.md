@@ -1420,6 +1420,9 @@ reports a metric it wears a badge, so the dashboard files it under that identity
   resolved snapshot is attached to the job so its runtime emits under that virtual host.
 - A vnode cannot be removed while a job references it (`409`), and only runtime (DynCfg-sourced) vnodes are removable
   (`405`).
+- A plugin without vnodes (`composition.Config.DisableVnodes`) builds no vnode binding or route: no vnode template,
+  entries, commands or identity acquisition. The empty vnode authority still answers lookups, and the job factory
+  (`FactoryConfig.NoVnodes`) rejects a job that names a vnode as an invalid configuration instead of waiting for it.
 
 ## Jobs With Dependencies
 
