@@ -32,7 +32,6 @@ type Membership struct {
 	ml           *memberlist.Memberlist
 	meta         []byte
 	units        []byte
-	digest       uint64
 	records      map[string]*record
 	unitLists    map[string]receivedUnits
 	resolved     map[string][]string // configured entry -> ip:port addresses, once a lookup of it completed
@@ -56,9 +55,8 @@ type record struct {
 }
 
 type receivedUnits struct {
-	units  []decision.AdvertisedUnit
-	nodes  map[string]NodeID
-	digest uint64
+	units []decision.AdvertisedUnit
+	nodes map[string]NodeID
 }
 
 // New returns a membership that has not touched the network yet.
@@ -196,7 +194,7 @@ func (m *Membership) Advertise(self decision.Member, nodes map[string]NodeID) er
 
 // encodeLocal encodes this member's advertisement. The caller holds mu, or is New.
 func (m *Membership) encodeLocal(self decision.Member, nodes map[string]NodeID) error {
-	units, count, digest, err := encodeUnitList(unitList{
+	units, err := encodeUnitList(unitList{
 		Member: m.cfg.ID,
 		Units:  self.Units,
 		Nodes:  nodes,
@@ -205,16 +203,14 @@ func (m *Membership) encodeLocal(self decision.Member, nodes map[string]NodeID) 
 		return err
 	}
 	meta, err := encodeMeta(meta{
-		Role:       self.Role,
-		Epoch:      self.Epoch,
-		UnitCount:  count,
-		UnitDigest: digest,
-		Name:       m.cfg.Name,
+		Role:  self.Role,
+		Epoch: self.Epoch,
+		Name:  m.cfg.Name,
 	})
 	if err != nil {
 		return err
 	}
-	m.meta, m.units, m.digest = meta, units, digest
+	m.meta, m.units = meta, units
 	return nil
 }
 

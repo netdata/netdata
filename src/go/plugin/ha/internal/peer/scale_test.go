@@ -35,14 +35,14 @@ func TestLargestUnitListExchange(t *testing.T) {
 	g.waitFormed(t)
 
 	units, nodes := largestUnits()
-	b, _, _, err := encodeUnitList(unitList{Member: "a", Units: units, Nodes: nodes})
+	b, err := encodeUnitList(unitList{Member: "a", Units: units, Nodes: nodes})
 	require.NoError(t, err)
 
 	start := time.Now()
 	require.NoError(t, g.members["a"].Advertise(decision.Member{ID: "a", Role: decision.RoleActive, Epoch: 1, Units: units}, nodes))
 	g.waitViewOf(t, []string{"b"}, "the largest unit list reaches the peer", testWait, func(_ string, v View) bool {
 		p, ok := peerByID(v, "a")
-		return ok && p.UnitsCurrent && len(p.Advertised.Units) == MaxUnits
+		return ok && len(p.Advertised.Units) == MaxUnits
 	})
 	t.Logf("%d units, %d bytes, delivered and decoded in %v", MaxUnits, len(b), time.Since(start))
 	p, _ := peerByID(g.members["b"].View(), "a")
@@ -53,12 +53,12 @@ func TestLargestUnitListExchange(t *testing.T) {
 func BenchmarkLargestUnitListCodec(b *testing.B) {
 	units, nodes := largestUnits()
 	l := unitList{Member: "a", Units: units, Nodes: nodes}
-	enc, _, _, err := encodeUnitList(l)
+	enc, err := encodeUnitList(l)
 	require.NoError(b, err)
 	b.Run("encode", func(b *testing.B) {
 		b.SetBytes(int64(len(enc)))
 		for b.Loop() {
-			if _, _, _, err := encodeUnitList(l); err != nil {
+			if _, err := encodeUnitList(l); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -66,7 +66,7 @@ func BenchmarkLargestUnitListCodec(b *testing.B) {
 	b.Run("decode", func(b *testing.B) {
 		b.SetBytes(int64(len(enc)))
 		for b.Loop() {
-			if _, _, err := decodeUnitList(enc); err != nil {
+			if _, err := decodeUnitList(enc); err != nil {
 				b.Fatal(err)
 			}
 		}

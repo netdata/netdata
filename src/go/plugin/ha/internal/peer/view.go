@@ -48,8 +48,6 @@ type Peer struct {
 	// Nodes maps a unit of Advertised.Units to the node its jobs report into, for the units whose node the member
 	// knows; nil when it knows none.
 	Nodes map[string]NodeID
-	// UnitsCurrent reports whether the unit list held is the one its metadata announces.
-	UnitsCurrent bool
 	// Since is when the member entered its membership state or, while alive, its advertised state.
 	Since time.Time
 }
@@ -110,9 +108,6 @@ func (m *Membership) View() View {
 		if l, ok := m.unitLists[r.id]; ok {
 			p.Advertised.Units = slices.Clone(l.units)
 			p.Nodes = maps.Clone(l.nodes)
-			p.UnitsCurrent = l.digest == r.meta.UnitDigest
-		} else {
-			p.UnitsCurrent = r.meta.UnitCount == 0
 		}
 		v.Peers = append(v.Peers, p)
 	}

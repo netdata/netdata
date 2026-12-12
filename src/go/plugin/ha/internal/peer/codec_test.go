@@ -24,20 +24,16 @@ func TestMetaRoundTrip(t *testing.T) {
 			meta: meta{Role: decision.RolePending},
 			want: meta{Role: decision.RolePending},
 		},
-		"active with units": {
+		"active with a high epoch": {
 			meta: meta{
-				Role:       decision.RoleActive,
-				Epoch:      1<<63 + 5,
-				UnitCount:  10000,
-				UnitDigest: 0xdeadbeef,
-				Name:       "host-a",
+				Role:  decision.RoleActive,
+				Epoch: 1<<63 + 5,
+				Name:  "host-a",
 			},
 			want: meta{
-				Role:       decision.RoleActive,
-				Epoch:      1<<63 + 5,
-				UnitCount:  10000,
-				UnitDigest: 0xdeadbeef,
-				Name:       "host-a",
+				Role:  decision.RoleActive,
+				Epoch: 1<<63 + 5,
+				Name:  "host-a",
 			},
 		},
 		"forced standby keeps its epoch and has no units": {
@@ -125,43 +121,24 @@ func TestUnitListRoundTrip(t *testing.T) {
 	}
 	for name, l := range tests {
 		t.Run(name, func(t *testing.T) {
-			b, count, digest, err := encodeUnitList(l)
+			b, err := encodeUnitList(l)
 			require.NoError(t, err)
-			assert.Equal(t, uint32(len(l.Units)), count)
-			got, gotDigest, err := decodeUnitList(b)
+			got, err := decodeUnitList(b)
 			require.NoError(t, err)
 			assert.Equal(t, l, got)
-			assert.Equal(t, digest, gotDigest)
 		})
 	}
 }
 
-func TestUnitListDigestFollowsUnits(t *testing.T) {
-	encode := func(member string, units ...decision.AdvertisedUnit) uint64 {
-		_, _, digest, err := encodeUnitList(unitList{Member: member, Units: units})
-		require.NoError(t, err)
-		return digest
-	}
-	base := encode("a", decision.AdvertisedUnit{ID: "u"})
-	assert.Equal(t, base, encode("b", decision.AdvertisedUnit{ID: "u"}), "the digest does not depend on the member")
-	assert.NotEqual(t, base, encode("a", decision.AdvertisedUnit{ID: "u", Collecting: true}))
-	assert.NotEqual(t, base, encode("a", decision.AdvertisedUnit{ID: "v"}))
-	assert.NotEqual(t, base, encode("a"))
-
-	_, _, withNode, err := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u"}}, Nodes: map[string]NodeID{"u": {1}}})
-	require.NoError(t, err)
-	assert.NotEqual(t, base, withNode, "the digest follows the node")
-}
-
 // A zero node is an unknown node: it is not sent, and nodes of units outside the list are ignored.
 func TestUnitListOmitsUnknownNodes(t *testing.T) {
-	b, _, _, err := encodeUnitList(unitList{
+	b, err := encodeUnitList(unitList{
 		Member: "a",
 		Units:  []decision.AdvertisedUnit{{ID: "u"}},
 		Nodes:  map[string]NodeID{"u": {}, "v": {1}},
 	})
 	require.NoError(t, err)
-	plain, _, _, err := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u"}}})
+	plain, err := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u"}}})
 	require.NoError(t, err)
 	assert.Equal(t, plain, b)
 }
@@ -180,12 +157,11 @@ func TestLargestUnitList(t *testing.T) {
 		})
 		l.Nodes[id] = NodeID{0: 1, 15: byte(i)}
 	}
-	b, count, _, err := encodeUnitList(l)
+	b, err := encodeUnitList(l)
 	require.NoError(t, err)
-	assert.Equal(t, uint32(units), count)
 	assert.Equal(t, 2+1+maxString+4+units*(1+maxString+1+nodeIDSize), len(b))
 	assert.Less(t, len(b), 3<<20)
-	got, _, err := decodeUnitList(b)
+	got, err := decodeUnitList(b)
 	require.NoError(t, err)
 	assert.Equal(t, l, got)
 }
@@ -210,14 +186,14 @@ func TestEncodeUnitListRejects(t *testing.T) {
 	}
 	for name, l := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, _, err := encodeUnitList(l)
+			_, err := encodeUnitList(l)
 			assert.Error(t, err)
 		})
 	}
 }
 
 func TestDecodeUnitListRejects(t *testing.T) {
-	valid, _, _, err := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u", Collecting: true}}})
+	valid, err := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u", Collecting: true}}})
 	require.NoError(t, err)
 	// Offsets in valid: version 0, kind 1, member 2-3, count 4-7, unit length 8, unit 9, flags 10.
 	// Each case names the guard that refuses it, so a case another guard happens to refuse does not hide a gap.
@@ -298,7 +274,7 @@ func TestDecodeUnitListRejects(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := decodeUnitList(tc.msg)
+			_, err := decodeUnitList(tc.msg)
 			assert.ErrorContains(t, err, tc.wantErr)
 		})
 	}
@@ -335,24 +311,22 @@ func FuzzDecodeMeta(f *testing.F) {
 }
 
 func FuzzDecodeUnitList(f *testing.F) {
-	valid, _, _, _ := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u", Collecting: true}}})
+	valid, _ := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u", Collecting: true}}})
 	f.Add(valid)
-	withNode, _, _, _ := encodeUnitList(unitList{
+	withNode, _ := encodeUnitList(unitList{
 		Member: "a",
 		Units:  []decision.AdvertisedUnit{{ID: "u"}, {ID: "v", Collecting: true}},
 		Nodes:  map[string]NodeID{"v": {1}},
 	})
 	f.Add(withNode)
 	f.Fuzz(func(t *testing.T, b []byte) {
-		l, digest, err := decodeUnitList(b)
+		l, err := decodeUnitList(b)
 		if err != nil {
 			return
 		}
-		again, count, againDigest, err := encodeUnitList(l)
+		again, err := encodeUnitList(l)
 		require.NoError(t, err)
 		assert.Equal(t, b, again)
-		assert.Equal(t, uint32(len(l.Units)), count)
-		assert.Equal(t, digest, againDigest)
 	})
 }
 

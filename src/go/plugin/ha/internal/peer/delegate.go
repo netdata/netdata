@@ -158,7 +158,7 @@ func (m *Membership) receiveUnits(b []byte) {
 	if len(b) == 0 {
 		return
 	}
-	l, digest, err := decodeUnitList(b)
+	l, err := decodeUnitList(b)
 	if err != nil {
 		m.log.Limit("ha-peer-units", 1, logLimitWindow).Warningf("refused a unit list: %v", err)
 		return
@@ -170,9 +170,8 @@ func (m *Membership) receiveUnits(b []byte) {
 	_, known := m.records[l.Member]
 	if known {
 		m.unitLists[l.Member] = receivedUnits{
-			units:  l.Units,
-			nodes:  l.Nodes,
-			digest: digest,
+			units: l.Units,
+			nodes: l.Nodes,
 		}
 	}
 	m.mu.Unlock()

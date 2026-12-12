@@ -406,14 +406,14 @@ The Functions are process Function providers, so the plugin runs, and answers th
   whose port is closed may not be reached; with the port closed on every member, no member joins another, each shows
   its configured peers as failed, and each takes the active role. The Windows installer adds no firewall rule, so on
   Windows the port has to be opened by hand.
-- Metadata, gossiped with every alive message (at most 278 bytes, under memberlist's 512): format version, state
-  (`pending`, `standby`, `active` or `forced_standby`), takeover epoch, size and digest of the unit list, and the
-  host name. A held member's unit list is empty.
+- Metadata, gossiped with every alive message (at most 266 bytes, under memberlist's 512): format version, state
+  (`pending`, `standby`, `active` or `forced_standby`), takeover epoch and the host name. It says nothing about the
+  unit list, so a change of units alone sends no alive message.
 - Unit list, sent by state exchange (on join and push/pull every 30 s) and by a reliable message when it changes or a
-  member becomes alive: member ID and, per unit, its ID (1 to 255 bytes), a collecting bit and, when the local
-  consumers reported it, the 16-byte node the unit's jobs report into. A list holds at most 10,000 units, the design
-  target of units per group, so decoding and evaluating a peer's list stays proportional to it; the longest such list
-  takes about 2.7 MB, under memberlist's 20 MB limit.
+  member becomes alive: member ID and, per unit, its ID (1 to 255 bytes), a collecting bit and, when the local consumers
+  reported it, the 16-byte node the unit's jobs report into. A held member's unit list is empty. A list holds at most
+  10,000 units, the design target of units per group, so decoding and evaluating a peer's list stays proportional to it;
+  the longest such list takes about 2.7 MB, under memberlist's 20 MB limit.
 - Leaving notice, sent best effort right before a graceful leave. memberlist reports a leave and a failure alike, so
   this notice is what shows the member as `left`; if it is lost, peers show it `failed`.
 - Every member of a group is expected to run the same build.

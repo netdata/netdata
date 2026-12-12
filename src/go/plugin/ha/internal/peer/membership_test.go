@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -49,7 +50,8 @@ func TestGroupMembership(t *testing.T) {
 			return true
 		}
 		p, ok := peerByID(v, "b")
-		return ok && p.UnitsCurrent && p.Advertised.Role == decision.RoleActive && p.Advertised.Epoch == 3
+		return ok && slices.Equal(p.Advertised.Units, units) && p.Advertised.Role == decision.RoleActive &&
+			p.Advertised.Epoch == 3
 	})
 	p, _ := peerByID(g.members["a"].View(), "b")
 	assert.Equal(t, decision.Member{
