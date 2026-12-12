@@ -13,6 +13,13 @@ import (
 
 // collectActiveJobs collects metrics for explicitly configured active jobs
 func (a *Collector) collectActiveJobs(ctx context.Context) error {
+	return a.collectActiveJobsWithQuery(ctx, a.doQuery)
+}
+
+func (a *Collector) collectActiveJobsWithQuery(
+	ctx context.Context,
+	runQuery func(context.Context, string, string, func(column, value string, lineEnd bool)) error,
+) error {
 	if len(a.activeJobTargets) == 0 {
 		return nil
 	}
@@ -24,19 +31,20 @@ func (a *Collector) collectActiveJobs(ctx context.Context) error {
 
 	for _, target := range a.activeJobTargets {
 		key := target.ID()
-		meta := a.getActiveJobMetrics(key)
+		storedMeta := a.getActiveJobMetrics(key)
+		meta := *storedMeta
 		meta.qualifiedName = key
 		meta.jobNumber = target.Number
 		meta.jobUser = target.User
 		meta.jobName = target.Name
 
 		metrics := activeJobInstanceMetrics{}
-		found := false
+		matchedRows := 0
 
 		queryName := fmt.Sprintf("active_job_%s_%s_%s", target.Number, target.User, target.Name)
 		query := buildActiveJobQuery(target)
 
-		err := a.doQuery(ctx, queryName, query, func(column, value string, lineEnd bool) {
+		err := runQuery(ctx, queryName, query, func(column, value string, lineEnd bool) {
 			switch column {
 			case "JOB_NAME":
 				qualified := strings.TrimSpace(value)
@@ -90,7 +98,7 @@ func (a *Collector) collectActiveJobs(ctx context.Context) error {
 			}
 
 			if lineEnd {
-				found = true
+				matchedRows++
 			}
 		})
 
@@ -101,13 +109,22 @@ func (a *Collector) collectActiveJobs(ctx context.Context) error {
 			continue
 		}
 
-		if !found {
+		if target.Number == "*" && matchedRows > 1 {
+			a.logOnce("active_job_ambiguous_"+key, "active job %s matched %d jobs; skipping metrics", key, matchedRows)
+			continue
+		}
+
+		if matchedRows == 0 {
 			meta.jobStatus = "NOT FOUND"
 			meta.subsystem = ""
 			meta.jobType = ""
 			metrics = activeJobInstanceMetrics{}
 		}
 
+		if target.Number == "*" {
+			meta.qualifiedName = target.User + "/" + target.Name
+		}
+		*storedMeta = meta
 		a.mx.activeJobs[key] = metrics
 	}
 
