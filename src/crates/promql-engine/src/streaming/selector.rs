@@ -36,15 +36,14 @@ pub(crate) fn smooth_once(
     let mut decoder = statistics_only.then(crate::histogram_stats::StatisticsDecoder::default);
     let mut failure = None;
     let mut receive = |sample: SampleRef<'_>, row: &Row| {
-        if failure.is_some() {
+        if failure.is_some() || sample.time_ms > interval.end_ms {
             return;
         }
         failure = (|| {
             let projected = decoder.as_mut().map(|decoder| {
                 decoder.next_with(sample.value, crate::histogram_work::HistogramWork::streaming(row))
             }).transpose()?;
-            if sample.time_ms > interval.lower_ms && sample.time_ms <= interval.end_ms
-                && !sample.value.is_stale()
+            if sample.time_ms > interval.lower_ms && !sample.value.is_stale()
             {
                 let value = projected.as_ref().map_or(sample.value, |(value, _)| value.as_ref());
                 let value = crate::matrix_reader::window_value(value, sample.time_ms, interval.end_ms);
@@ -62,7 +61,7 @@ pub(crate) fn smooth_once(
     };
     reader.visit_after_consuming_prime(row, |sample| receive(sample, row))?;
     if let Some(error) = failure { return Err(error.into()); }
-    let result = smooth.finish_with(row, |consume| neighbors.visit(consume).map_err(ExecutionError::from))?;
+    let result = smooth.finish_captured(row, neighbors)?;
     reader.release(row)?;
     Ok(result)
 }
@@ -470,6 +469,34 @@ mod tests {
 
     fn bounds(start_ms: i64, end_ms: i64) -> TimeBounds {
         TimeBounds { start_ms, end_ms }
+    }
+
+    #[test]
+    fn projected_smoothing_uses_the_retained_lower_endpoint_for_reset_inference() {
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let mut row = Row::new(&control, &account);
+        let series = GeneratedSeries::new(3, 1, |index| {
+            let count = [10.0, 8.0, 4.0][index];
+            Sample {
+                time_ms: 3_000 + i64::try_from(index).unwrap() * 1_000,
+                value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                    count, zero_count: count, ..Default::default()
+                }),
+                ..counter(index)
+            }
+        });
+        let input = crate::range_extended::smooth_input(5_000, 1_000_000_000, Some(bounds(3_000, 6_000)));
+        let result = smooth_once(&series, input, true, &mut row).unwrap();
+        let Some(OwnedValue::Histogram(histogram)) = result.value.as_ref() else {
+            panic!("expected exact native result");
+        };
+        // The 4s point is decoder history outside (4s,6s]. Its count of 8
+        // makes the drop to 4 at 5s a reset, even though 5s is the only member.
+        assert_eq!(histogram.as_ref().reset_hint, crate::histogram::COUNTER_RESET);
+        assert_eq!(histogram.as_ref().count, 4.0);
+        drop(result);
+        account.snapshot().assert_memory_released();
     }
 
     fn schedule(start_ms: i64, end_ms: i64, step_ms: i64, lookback_ms: i64) -> SelectorSchedule {

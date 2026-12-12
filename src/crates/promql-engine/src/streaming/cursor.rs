@@ -296,7 +296,11 @@ impl<S: SeriesSource> MatrixStream<S> {
         let through = self.end_ms.clamp(bounds.start_ms, bounds.end_ms);
         let mut vector_row = Row::new(row.control, row.account);
         let mut member = |sample: SampleRef<'_>| {
-            if self.lower_ms < sample.time_ms && sample.time_ms <= self.end_ms {
+            // The prime observer also decides membership. Its decoder sees the
+            // retained lower endpoint even though the window excludes that point.
+            if (self.lower_ms < sample.time_ms || prime_consumed && sample.time_ms == self.lower_ms)
+                && sample.time_ms <= self.end_ms
+            {
                 consume(sample)
             } else {
                 Ok(true)

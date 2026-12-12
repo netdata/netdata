@@ -842,15 +842,11 @@ pub(crate) struct SmoothNeighbors {
 }
 
 impl SmoothNeighbors {
-    pub(crate) fn visit(&self, consume: &mut Visit<'_>) -> Result<(), StorageError> {
-        for (index, point) in self.before.iter().chain(&self.at_or_after) {
-            consume(*index, SampleRef {
-                time_ms: point.time,
-                start_time_ms: 0,
-                value: point.value.as_ref(),
-            })?;
-        }
-        Ok(())
+    fn take(&mut self, index: u64) -> Result<Point, StorageError> {
+        self.before.take_if(|(position, _)| *position == index)
+            .or_else(|| self.at_or_after.take_if(|(position, _)| *position == index))
+            .map(|(_, point)| point)
+            .ok_or(StorageError::Invalid("missing captured smoothing neighbor"))
     }
 }
 
@@ -940,7 +936,7 @@ impl ForwardSmooth {
             row: None,
             visit,
         }
-        .smooth(self.description, self.float.map(|(_, value)| value))
+        .smooth(self.description, self.float.map(|(_, value)| value), None)
     }
     pub(crate) fn finish_with<E>(
         self,
@@ -957,7 +953,23 @@ impl ForwardSmooth {
             row: Some(row),
             visit,
         }
-        .smooth(self.description, self.float.map(|(_, value)| value))
+        .smooth(self.description, self.float.map(|(_, value)| value), None)
+    }
+
+    pub(crate) fn finish_captured(
+        self,
+        row: &crate::streaming::Row,
+        neighbors: SmoothNeighbors,
+    ) -> Result<RateOutput, crate::execution::ExecutionError> {
+        Operands {
+            input: self.input,
+            control: row.control,
+            account: row.account,
+            row: Some(row),
+            visit: |_: &mut Visit<'_>| -> Result<(), crate::execution::ExecutionError> {
+                unreachable!("captured smoothing never visits a replay")
+            },
+        }.smooth(self.description, self.float.map(|(_, value)| value), Some(neighbors))
     }
 }
 
@@ -966,7 +978,19 @@ where
     E: From<StorageError> + From<Interrupted>,
     V: FnMut(&mut Visit<'_>) -> Result<(), E>,
 {
-    fn smooth(&mut self, description: Description, float: Option<f64>) -> Result<RateOutput, E> {
+    fn smooth_point(&mut self, neighbors: &mut Option<SmoothNeighbors>, index: u64) -> Result<Point, E> {
+        match neighbors {
+            Some(neighbors) => Ok(neighbors.take(index)?),
+            None => self.point(index),
+        }
+    }
+
+    fn smooth(
+        &mut self,
+        description: Description,
+        float: Option<f64>,
+        mut neighbors: Option<SmoothNeighbors>,
+    ) -> Result<RateOutput, E> {
         let mut output = RateOutput {
             nonempty: description.count != 0,
             progress: description.progress,
@@ -985,15 +1009,15 @@ where
         let time = self.input.range_end_ms;
         if let Some((index, next_time)) = description.at_end {
             if next_time == time {
-                let mut point = self.point(index)?;
+                let mut point = self.smooth_point(&mut neighbors, index)?;
                 if let OwnedValue::Histogram(value) = &mut point.value {
                     value.normalize_copy_fields();
                 }
                 output.float_samples = point.float_samples;
                 output.value = Some(point.value);
             } else if index > 0 {
-                let previous = self.point(index - 1)?;
-                let next = self.point(index)?;
+                let previous = self.smooth_point(&mut neighbors, index - 1)?;
+                let next = self.smooth_point(&mut neighbors, index)?;
                 let counter = match (&previous.value, &next.value) {
                     (OwnedValue::Histogram(previous), OwnedValue::Histogram(next)) => {
                         let previous = previous.as_ref();
@@ -1014,7 +1038,7 @@ where
                 }
             }
         } else if let Some(index) = description.count.checked_sub(1) {
-            let mut point = self.point(index)?;
+            let mut point = self.smooth_point(&mut neighbors, index)?;
             if let OwnedValue::Histogram(value) = &mut point.value {
                 value.normalize_copy_fields();
                 value.set_reset_hint(crate::histogram::UNKNOWN_RESET);
