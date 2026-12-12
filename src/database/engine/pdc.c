@@ -1442,7 +1442,7 @@ static void cache_extent_successors(EPDL *epdl, const struct rrdeng_df_extent_he
 
 static bool epdl_populate_pages_from_extent_data(
         struct rrdengine_instance *ctx,
-        void *data,
+        uint8_t *data,
         size_t data_length,
         EPDL *epdl,
         bool worker,
@@ -1450,7 +1450,7 @@ static bool epdl_populate_pages_from_extent_data(
         bool cached_extent)
 {
     unsigned i, count;
-    void *uncompressed_buf = NULL;
+    uint8_t *uncompressed_buf = NULL;
     uint64_t payload_length, payload_offset, trailer_offset;
     uint32_t uncompressed_payload_length = 0;
     bool have_read_error = false;
@@ -1470,7 +1470,7 @@ static bool epdl_populate_pages_from_extent_data(
         header = NULL;
     }
     else {
-        header = data;
+        header = (struct rrdeng_df_extent_header *)data;
         payload_length = header->payload_length;
         count = header->number_of_pages;
         payload_offset = sizeof(*header) + sizeof(header->descr[0]) * count;
@@ -1778,7 +1778,7 @@ static bool epdl_populate_pages_from_extent_data(
 
     if(!have_read_error && epdl->successors) {
         bool compressed = header->compression_algorithm != RRDENG_COMPRESSION_NONE;
-        cache_extent_successors(epdl, header, compressed ? uncompressed_buf : (uint8_t *)data + payload_offset,
+        cache_extent_successors(epdl, header, compressed ? uncompressed_buf : data + payload_offset,
                                 compressed ? uncompressed_payload_length : payload_length, now_s,
                                 compressed ? &stats_load_compressed : &stats_load_uncompressed, &stats_data_from_extent);
     }

@@ -110,10 +110,10 @@ int promql_http_fixture_ready(void) {
     char path[PATH_MAX];
     int length = snprintf(path, sizeof(path), "%s/promql-live-ready.json", netdata_configured_cache_dir);
     if(length < 0 || (size_t)length >= sizeof(path)) return 1;
-    FILE *file = fopen(path, "w");
-    if(!file) return 1;
-    bool failed = fprintf(file, "{\"port\":%u,\"pid\":%ld,\"base\":%ld,\"host\":\"%s\",\"child\":\"%s\"}\n",
+    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    if(fd < 0) return 1;
+    bool failed = dprintf(fd, "{\"port\":%u,\"pid\":%ld,\"base\":%ld,\"host\":\"%s\",\"child\":\"%s\"}\n",
         port, (long)getpid(), (long)LIVE_BASE, localhost->machine_guid, LIVE_CHILD_GUID) < 0;
-    failed |= fclose(file) != 0;
+    failed |= close(fd) != 0;
     return failed;
 }

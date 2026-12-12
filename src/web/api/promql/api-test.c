@@ -50,7 +50,7 @@ static int handler_case(const API_CASE *test, bool routed) {
     client->acl = client->port_acl = HTTP_ACL_METRICS;
     client->promql_scoped = !routed && !test->fleet;
     if(client->promql_scoped) memcpy(client->promql_host_guid, localhost->machine_guid, sizeof(client->promql_host_guid));
-    const int (*handlers[])(RRDHOST *, struct web_client *, char *) = {
+    int (*const handlers[])(RRDHOST *, struct web_client *, char *) = {
         api_v1_promql_query, api_v1_promql_query_range, api_v1_promql_labels, api_v1_promql_label_values, api_v1_promql_series, api_v1_promql_metadata};
     HTTP_VALIDATION validation = HTTP_VALIDATION_OK;
     int code = routed ? route_request(client, test->target, &validation) : handlers[test->kind](localhost, client, NULL);
