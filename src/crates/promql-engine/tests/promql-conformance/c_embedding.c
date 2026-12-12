@@ -1579,7 +1579,7 @@ static void instant_set_queries(netdata_promql_engine_t *engine, unsigned delaye
 typedef struct {
     fixture source;
     netdata_promql_float_histogram_t stale;
-    unsigned fail_replay, replay_failed, stale_histogram;
+    unsigned fail_replay, replay_calls, stale_histogram;
 } average_fixture;
 
 static uint32_t average_point(average_fixture *f, uint32_t status, netdata_promql_point_t *out) {
@@ -1601,8 +1601,8 @@ static uint32_t average_window_next(void *context, void *handle, int64_t until_m
                                     const netdata_promql_callback_control_t *control,
                                     netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
     average_fixture *f = (average_fixture *)context;
+    f->replay_calls++;
     if (f->fail_replay) {
-        f->replay_failed = 1;
         f->source.failure = 6;
         return returned(&f->source, 6, error);
     }
@@ -1655,7 +1655,7 @@ static uint32_t average_commit(void *context, const netdata_promql_query_observa
     assert(!d->arm_after && d->output.calls[1] == 8 && observations->output_samples == 8);
     statistics_valid(&observations->statistics);
     assert(observations->statistics.samples.total_queryable_samples == (d->input->stale_histogram ? 8u : 16u));
-    // One forward read of each live sample. All eight window evaluations use retained points.
+    // Each live sample contributes to all eight accumulators on its one forward read.
     assert(observations->statistics.samples.samples_read == (d->input->stale_histogram ? 1u : 2u));
     assert(observations->samples_fetched == d->input->source.samples_returned);
     assert(observations->memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
@@ -1694,15 +1694,24 @@ static void average_read_reuse(netdata_promql_engine_t *engine) {
             netdata_promql_report_t *report = NULL;
             uint32_t status = netdata_promql_execute(query, &input, &request, NULL, &table, &report);
             int normal = arm == 0 || arm == 3;
-            assert(status == (normal ? NETDATA_PROMQL_OK : NETDATA_PROMQL_PROVIDER_ERROR));
+            // The first window (2s - 5m, 2s] takes both positions. No subsequent window needs a replay.
+            // A stale marker is still fetched, but only live values count towards the eight averages.
+            assert(source.source.opened[3] == 1 && source.source.samples_returned == 2);
+            assert(source.replay_calls == 0);
+            assert(status == (normal ? NETDATA_PROMQL_OK :
+                              arm == 2 ? NETDATA_PROMQL_PROVIDER_ERROR : NETDATA_PROMQL_OUTPUT_ERROR));
             assert(report && output.output.calls[0] == 1);
-            assert(output.output.calls[1] == (normal ? 8u : arm == 2 ? 1u : 0u));
+            assert(output.output.calls[1] == (normal ? 8u : 1u));
             assert(output.output.calls[2] == (normal ? 1u : 0u) && output.output.calls[3] == (normal ? 0u : 1u));
-            if (normal) {
-                // One cursor acquires two points and replays both at each of eight ticks.
-                assert(source.source.opened[3] == 1 && source.source.samples_returned == 2 + 2 * 8);
-            } else {
-                if (arm != 2) assert(source.replay_failed);
+            if (source.fail_replay) {
+                // With the replay fault unreachable, the first chunk's error reaches the caller.
+                static const uint8_t message[] = {'o','u','t',0,255};
+                netdata_promql_error_t error;
+                assert(netdata_promql_report_error(report, 0, &error) == NETDATA_PROMQL_OK);
+                assert(error.kind == NETDATA_PROMQL_ERROR_OUTPUT && error.message.len == sizeof(message));
+                assert(memcmp(error.message.data, message, sizeof(message)) == 0);
+            } else if (arm == 2) {
+                // Reading the third point fails before the second chunk can fail.
                 static const uint8_t message[] = {'p','r','o','v','i','d','e','r',0,255,'f','a','i','l','u','r','e'};
                 netdata_promql_error_t error;
                 assert(netdata_promql_report_error(report, 0, &error) == NETDATA_PROMQL_OK);
