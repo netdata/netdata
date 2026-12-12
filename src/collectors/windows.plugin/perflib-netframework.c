@@ -835,7 +835,7 @@ static bool netframework_get_instance_counter(
 
 static enum netframework_aggregation netframework_counter_aggregation(const char *key)
 {
-    // Cumulative 32-bit totals that perflib types as raw counts: summed through per-instance delta histories.
+    // Cumulative 32-bit totals that perflib types as raw counts: the group sum goes through one 32-bit delta history.
     static const char *delta32[] = {
         "# of marshalling",
         "# of Methods Jitted",
