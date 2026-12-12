@@ -3,6 +3,7 @@
 package group
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,6 +37,15 @@ type localState struct {
 	units         unitCounts
 	// noOwnerSince holds, for every unit without an owner in the latest decision, since when it has had none.
 	noOwnerSince []time.Time
+	peers        []peerState
+}
+
+// peerState is the state of a configured peer entry as the local member sees it.
+type peerState struct {
+	entry string
+	// name is the last known name of the entry's member, or the entry itself while none was seen.
+	name       string
+	membership status.Membership
 }
 
 // unitCounts sums up the units of the group as the local member sees them.
@@ -83,6 +93,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		unitsCh:   make(chan struct{}, 1),
 		// A new runtime counts from its own first decision, even when it resumes its predecessor's role.
 		noOwnerSince: make(map[string]time.Time),
+		names:        make(map[string]string),
 		role:         resumed.role,
 		roleSince:    resumed.roleSince,
 		status:       statusNoListener,
@@ -210,6 +221,8 @@ type groupRuntime struct {
 	sharedLogged string
 	// noOwnerSince is since when each unit without an owner has had none in this runtime's decisions.
 	noOwnerSince map[string]time.Time
+	// names is the last known name of the members of each configured peer entry, kept while the runtime runs.
+	names map[string]string
 	// role is the role reported since roleSince; a resumed runtime starts with its predecessor's.
 	role      decision.State
 	roleSince time.Time
@@ -414,9 +427,63 @@ func (r *groupRuntime) evaluate() error {
 	r.units = units
 	shared := sharedNodeUnits(units, view)
 	r.logSharedNodes(shared)
+	entries := r.peerStates(view)
 	r.publication.Update(r.rows(view), r.unitRows(view))
-	c.setLocal(r.localState(view, shared, trackNoOwner(r.noOwnerSince, d.Units, now)))
+	c.setLocal(r.localState(view, entries, shared, trackNoOwner(r.noOwnerSince, d.Units, now)))
 	return nil
+}
+
+// peerStates returns the state of every configured peer entry whose lookup completed, except an entry that names only
+// this member: failed while it matches no known member, otherwise the least available state of the members it matches
+// (failed, then left, then alive). An entry normally names one member, but it can name several, such as a host name
+// of several addresses. It records the names of the members an entry matches.
+func (r *groupRuntime) peerStates(view peer.View) []peerState {
+	byID := make(map[string]peer.Peer, len(view.Peers))
+	for _, p := range view.Peers {
+		byID[p.ID] = p
+	}
+	var states []peerState
+	for _, e := range view.Entries {
+		if !e.LookedUp || (e.Self && len(e.Members) == 0) {
+			continue
+		}
+		ms := status.MembershipFailed
+		if len(e.Members) > 0 {
+			ms = status.MembershipAlive
+			var names []string
+			for _, id := range e.Members {
+				p := byID[id]
+				if m := membership(p.State); unavailability(m) > unavailability(ms) {
+					ms = m
+				}
+				if p.Name != "" {
+					names = append(names, p.Name)
+				}
+			}
+			slices.Sort(names)
+			if names = slices.Compact(names); len(names) > 0 {
+				r.names[e.Entry] = strings.Join(names, ", ")
+			}
+		}
+		states = append(states, peerState{
+			entry:      e.Entry,
+			name:       cmp.Or(r.names[e.Entry], e.Entry),
+			membership: ms,
+		})
+	}
+	return states
+}
+
+// unavailability orders memberships from alive to failed.
+func unavailability(ms status.Membership) int {
+	switch ms {
+	case status.MembershipAlive:
+		return 0
+	case status.MembershipLeft:
+		return 1
+	default:
+		return 2
+	}
 }
 
 // trackNoOwner updates since, from the units of a decision made at now, to since when each unit has had no owner:
@@ -626,8 +693,12 @@ func (r *groupRuntime) rows(view peer.View) []status.MemberState {
 		}
 		rows = append(rows, row)
 	}
-	for _, entry := range view.Unreached {
+	for _, entry := range view.Unreached() {
 		rows = append(rows, status.MemberState{
+			// The last known name only: an ID from the past may belong to another Agent now.
+			Member: status.Member{
+				Name: r.names[entry],
+			},
 			Address:    entry,
 			Membership: status.MembershipFailed,
 		})
@@ -665,14 +736,15 @@ func (r *groupRuntime) unitRows(view peer.View) []status.UnitState {
 	return rows
 }
 
-func (r *groupRuntime) localState(view peer.View, shared []string, noOwnerSince []time.Time) *localState {
+func (r *groupRuntime) localState(view peer.View, peers []peerState, shared []string,
+	noOwnerSince []time.Time) *localState {
 	members := map[status.Membership]int{
 		status.MembershipAlive: 1,
 	}
 	for _, p := range view.Peers {
 		members[membership(p.State)]++
 	}
-	members[status.MembershipFailed] += len(view.Unreached)
+	members[status.MembershipFailed] += len(view.Unreached())
 	var units unitCounts
 	for _, u := range r.decision.Units {
 		switch u.Owner {
@@ -695,6 +767,7 @@ func (r *groupRuntime) localState(view peer.View, shared []string, noOwnerSince 
 		activeMembers: len(r.decision.ActiveMembers),
 		units:         units,
 		noOwnerSince:  noOwnerSince,
+		peers:         peers,
 	}
 }
 

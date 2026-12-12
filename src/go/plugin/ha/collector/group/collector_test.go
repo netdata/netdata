@@ -54,6 +54,9 @@ func TestConfigurationSerialize(t *testing.T) {
 
 func TestShippedArtifacts(t *testing.T) {
 	collecttest.AssertChartTemplateSchema(t, charts)
+	healthConfig, err := os.ReadFile(filepath.Join("..", "..", "config", "health.d", "ha.conf"))
+	require.NoError(t, err)
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, healthConfig, charts)
 }
 
 // Init and Check validate configuration only: they run on configuration tests and

@@ -230,14 +230,15 @@ func columns() []funcapi.ColumnMeta {
 			UniqueKey: true,
 		},
 		textColumn("Group", "High availability group, named after its job", true),
-		textColumn("Member", "Host name of the member's Agent", true),
+		textColumn("Member", "Host name of the member's Agent. For a configured peer that matches no known member, "+
+			"the name last seen at its entry since the group started, if any", true),
 		textColumn("Member ID", "Unique ID of the member's Agent (its machine GUID)", false),
 		textColumn("Address", "Peer address of the member, or the configured entry of a peer that matches no known "+
 			"member", true),
 		textColumn("Local", "yes for this Agent's own member", true),
 		textColumn("Membership", "alive, failed or left. A silent member stays alive until it is declared failed, "+
 			"at most the group's failure timeout after it went silent. A member that failed or left is listed for 30 "+
-			"seconds, and up to three failure timeouts longer; then a configured peer is listed by its address as "+
+			"seconds, and up to three failure timeouts longer; then a configured peer is listed by its entry as "+
 			"failed and any other member is no longer listed. A configured peer that matches no known member is "+
 			"failed", true),
 		textColumn("Role", "Role the member advertises: active, pending, standby or forced_standby (held out of "+
