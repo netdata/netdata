@@ -400,7 +400,9 @@ func (h *handler) validChoice(m method, g status.Group, id string) bool {
 
 // record keeps o as the group's last applied or last unknown outcome for the Function. It never replaces the outcome
 // of the same choice: of two overlapping requests of one choice, only the first applies, and the second, which changed
-// nothing, leaves no outcome. An unknown outcome of a choice that applied is not kept.
+// nothing, leaves no outcome. A request of a choice that is kept as applied and ends unknown is not kept; an unknown
+// outcome kept before its choice applied stays, and is answered only once a later choice replaces the applied one, as
+// the choice's request may then have applied.
 func (h *handler) record(m method, group string, o outcome) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -426,7 +426,9 @@ to apply once:
   before the group answered (outcome unknown). They are kept apart, so an earlier choice whose request times out after
   a later choice applied does not hide the later one. The group's reply says whether the request changed the member;
   a request that changed nothing records nothing, an outcome is never replaced by a later request of the same choice,
-  and a choice that applied is not also kept as unknown.
+  and a request of a choice kept as applied that ends unknown is not kept. Only the last applied choice is kept: once a
+  later choice applies, an earlier one that applied is answered `outcome unknown` if it is also kept as unknown, else
+  out of date.
 - Every other choice that no longer matches is answered `not applied: this choice is out of date` and asks to choose
   the group again: one listed before this member changed for another reason, before a plugin restart (new key, and the
   applied choices are forgotten), or in a clock minute before the previous one, as when a saved dashboard address
