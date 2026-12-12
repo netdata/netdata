@@ -298,3 +298,68 @@ const _: () = {
     assert!(std::mem::size_of::<RateSlot<0>>() == 32);
     assert!(std::mem::size_of::<RateSlot<1>>() == 40);
 };
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::*;
+    use crate::accounting::EngineAccounting;
+
+    fn monotone_workspace<const STARTS: usize>(capacity: usize, expected: u64) {
+        let account = EngineAccounting::default().query();
+        let context = AllocationContext::new(&account, MemoryKind::Workspace);
+        let mut state = AccountedBox::new(
+            RateSlots::<STARTS>::new(capacity, &account).unwrap(),
+            &context,
+        );
+        let mut work = WindowWork::default();
+        for (time_ms, value) in [(299_000, 1.0), (300_000, 2.0)] {
+            state
+                .receive(
+                    SampleRef {
+                        time_ms,
+                        start_time_ms: 0,
+                        value: SampleValueRef::Float(value),
+                    },
+                    1,
+                    capacity,
+                    0,
+                    RateKind::Rate,
+                    &account,
+                    &mut work,
+                )
+                .unwrap();
+        }
+        assert_eq!(state.resets.capacity(), 0);
+        assert_eq!(work.max_windows, capacity as u64);
+        assert_eq!(
+            account.snapshot().memory[MemoryKind::Workspace as usize].peak,
+            expected
+        );
+        drop(state);
+        account.snapshot().assert_memory_released();
+    }
+
+    #[test]
+    fn monotone_five_minute_rate_workspace_binds_both_steps_and_start_modes() {
+        // The 200-byte owner is shared by the 32-byte or 40-byte window slots.
+        monotone_workspace::<0>(20, 200 + 20 * 32);
+        monotone_workspace::<0>(5, 200 + 5 * 32);
+        monotone_workspace::<1>(20, 200 + 20 * 40);
+        monotone_workspace::<1>(5, 200 + 5 * 40);
+    }
+
+    #[test]
+    fn moving_rate_rejects_an_unrepresentable_slot_allocation() {
+        let account = EngineAccounting::default().query();
+        let Err(error) = RateSlots::<0>::new(usize::MAX, &account) else {
+            panic!("unrepresentable window allocation succeeded");
+        };
+        assert!(matches!(
+            error,
+            ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Invalid(
+                "cannot allocate moving window workspace"
+            )))
+        ));
+        account.snapshot().assert_memory_released();
+    }
+}

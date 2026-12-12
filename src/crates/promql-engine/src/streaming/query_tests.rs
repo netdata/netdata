@@ -2833,10 +2833,11 @@ fn overlapping_increase_expires_each_reset_at_its_left_edge() {
         provider.series[0].source.sample = sample;
         let (answer, stats) = collect(&query, &provider, range(4000, 8000, 2000));
         // The three windows are [1,4,1], [1,3,5], [5,8,1]. Their unscaled
-        // differences are all 4. The middle window is capped at its 0.5s zero crossing.
+        // differences are all 4. The first two windows start at 1 and
+        // therefore use a 0.5s zero crossing. The last uses the full 1s left gap.
         assert_eq!(
             floats(&answer.series[0]),
-            [(4000, 6.0_f64.to_bits()), (6000, 5.0_f64.to_bits()), (8000, 6.0_f64.to_bits())]
+            [(4000, 5.0_f64.to_bits()), (6000, 5.0_f64.to_bits()), (8000, 6.0_f64.to_bits())]
         );
         assert_eq!(stats.statistics.samples.total_queryable_samples, 9);
         assert_eq!(stats.statistics.samples.samples_read, 7);
@@ -8983,7 +8984,7 @@ fn grouped_raw_selector_failure_drains_every_remaining_tick() {
 }
 
 #[test]
-fn grouped_member_failures_keep_roster_order_and_replay_is_accounted() {
+fn grouped_member_failures_keep_roster_order_and_forward_reads_are_accounted() {
     fn member_a(index: usize) -> Sample {
         let time_ms = (index as i64 + 1) * 1000;
         Sample {
@@ -9053,9 +9054,8 @@ fn grouped_member_failures_keep_roster_order_and_replay_is_accounted() {
                         21
                     );
                     assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
-                    // F6 counts delivered points: eight initial reads plus 21 replayed window visits.
-                    // Legacy page-value returns and next calls are bridge-specific physical work, not this contract.
-                    assert_eq!(report.observations.samples_fetched, 29);
+                    // Five points from member A and three from B feed all 21 memberships.
+                    assert_eq!(report.observations.samples_fetched, 8);
                 } else {
                     let (message, logical) = match mode {
                         "a-only" | "both" => (&b"member a: data ends at 5000"[..], 11),

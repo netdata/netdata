@@ -5350,28 +5350,11 @@ mod tests {
         provider
     }
 
-    // The local fixture's raw samples are at seconds 1 through 5. Only seconds
-    // 1..=4 are reachable at ticks 2, 3 and 4 (1..=2 for an instant).
-    fn local_group_fetches(window: bool, range: bool, late: bool, page: usize) -> (usize, usize) {
-        let forward = if range { 4 } else { 2 };
-        if !window {
-            return (forward, forward);
-        }
-        // Each counter window visits the pair once for classification and again for resets.
-        // On the late series the first two samples are stale, so only tick 4 needs a reset pass.
-        let replay = if !range { 2 * 2 } else if late { 2 + 2 + 2 * 2 } else { 3 * 2 * 2 };
-        let points = forward + replay;
-        // A wide page can expose retained suffixes after the current tick. Page 1 has no suffix.
-        // At ticks 2/3/4 the first replay pages contain 4/3/2 items. Before tick 4
-        // the replaced forward page is reacquired once for its final point.
-        let page_items = if page == 1 || !range {
-            points
-        } else if late {
-            forward + 4 + 3 + 1 + 2 * 2
-        } else {
-            forward + 2 * 4 + 2 * 3 + 1 + 2 * 2
-        };
-        (points, page_items)
+    // Both the selector and the float rate read seconds 1..=4 for ticks 2, 3 and 4,
+    // or 1..=2 for a single tick. Stale markers are delivered and then excluded.
+    // The legacy adapter retains the unvisited suffix within the clipped final page.
+    fn local_group_fetches(range: bool) -> usize {
+        if range { 4 } else { 2 }
     }
 
     #[test]
@@ -5454,9 +5437,9 @@ mod tests {
                         .iter()
                         .map(|row| row.source.counters.samples_returned.load(Ordering::Relaxed))
                         .sum();
-                    let (points, page_items) = local_group_fetches(window, true, false, page);
+                    let points = local_group_fetches(true);
                     assert_eq!(report.observations.samples_fetched, (4 * groups * points) as u64);
-                    assert_eq!(fetched, 4 * groups * page_items);
+                    assert_eq!(fetched, 4 * groups * points);
                     assert!(
                         provider.series.iter().all(|row| row
                             .source
@@ -5571,9 +5554,9 @@ mod tests {
                                         row.source.counters.samples_returned.load(Ordering::Relaxed)
                                     })
                                     .sum();
-                                let (points, page_items) = local_group_fetches(window, mode == "range", false, page);
+                                let points = local_group_fetches(mode == "range");
                                 assert_eq!(report.observations.samples_fetched, (2 * groups * points) as u64);
-                                assert_eq!(fetched, 2 * groups * page_items);
+                                assert_eq!(fetched, 2 * groups * points);
                                 assert!(provider.series[..groups * 2].iter().all(|row| {
                                     row.source.counters.peak.load(Ordering::Relaxed) == 1
                                 }));
@@ -5672,9 +5655,9 @@ mod tests {
                                     row.source.counters.samples_returned.load(Ordering::Relaxed)
                                 })
                                 .sum();
-                            let (points, page_items) = local_group_fetches(window, mode == "range", false, page);
+                            let points = local_group_fetches(mode == "range");
                             assert_eq!(report.observations.samples_fetched, (2 * groups * points) as u64);
-                            assert_eq!(fetched, 2 * groups * page_items);
+                            assert_eq!(fetched, 2 * groups * points);
                             assert!(provider.series.iter().all(|row| {
                                 row.source.counters.peak.load(Ordering::Relaxed) <= 1
                             }));
@@ -6255,11 +6238,10 @@ mod tests {
                                     row.source.counters.samples_returned.load(Ordering::Relaxed)
                                 })
                                 .sum();
-                            let (m_points, m_page) = local_group_fetches(window, true, later, page);
-                            let (n_points, n_page) = local_group_fetches(window, true, false, page);
-                            // Each name has two members per group.
-                            assert_eq!(report.observations.samples_fetched, (2 * groups * (m_points + n_points)) as u64);
-                            assert_eq!(fetched - fetched_before, 2 * groups * (m_page + n_page));
+                            let points = local_group_fetches(true);
+                            // Each of the two names has two members per group.
+                            assert_eq!(report.observations.samples_fetched, (4 * groups * points) as u64);
+                            assert_eq!(fetched - fetched_before, 4 * groups * points);
                             println!(
                                 "empty-group-singleton window={window} reverse={reverse} page={page} later={later} groups={groups} work={} fetched={}",
                                 report.observations.work, report.observations.samples_fetched
@@ -17762,7 +17744,7 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_quantile_replay_keeps_one_raw_page_across_growing_history() {
+    fn aggregate_quantile_over_sums_keeps_workspace_bounded_across_growing_history() {
         for page_size in [1, 17, 1024] {
             let mut peaks = Vec::new();
             for count in [2048, 100_000] {
@@ -17795,8 +17777,8 @@ mod tests {
                     float_bits(&result.series[0].points[0]),
                     ((count as u64 * (count as u64 + 1) / 2) as f64).to_bits()
                 );
-                assert!(observed.samples_fetched > 3 * count as u64);
-                // Three series feed one range operand on the shared tick.
+                // Each of the three series contributes one sum after reading exactly count inputs.
+                assert_eq!(observed.samples_fetched, 3 * count as u64);
                 assert_eq!(
                     provider.series[0]
                         .source
@@ -17849,7 +17831,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_replay_preserves_sum_conservation_with_one_page_of_raw_memory() {
+    fn selection_preserves_forward_sum_conservation_with_bounded_workspace() {
         for page_size in [1, 17, 1024] {
             for (operator, parameter, selected) in [
                 ("topk", "2", 2),
@@ -17886,8 +17868,8 @@ mod tests {
                             ((count as u64 * (count as u64 + 1) / 2) as f64).to_bits()
                         );
                     }
-                    assert!(observed.samples_fetched > 3 * count as u64);
-                    // The single range operand opens the three member cursors.
+                    // The range operand reads count points once per member and supplies three sums.
+                    assert_eq!(observed.samples_fetched, 3 * count as u64);
                     assert_eq!(
                         provider.series[0]
                             .source
