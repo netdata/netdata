@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/hashicorp/memberlist"
-
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
@@ -253,6 +251,3 @@ func (r *groupRuntime) stop(keepCarryOver bool) {
 		r.membership.Stop(true)
 	}
 }
-
-// transportFactory creates a peer transport for a listen address; tests use it to inject network faults.
-type transportFactory func(listen string) func() (memberlist.NodeAwareTransport, error)

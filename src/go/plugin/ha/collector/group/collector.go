@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hashicorp/memberlist"
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
@@ -132,6 +133,9 @@ type Collector struct {
 	mu     sync.Mutex
 	latest *report // set by Run while it runs
 }
+
+// transportFactory creates a peer transport for a listen address; tests use it to inject network faults.
+type transportFactory func(listen string) func() (memberlist.NodeAwareTransport, error)
 
 var (
 	_ collectorapi.CollectorV2                 = (*Collector)(nil)
