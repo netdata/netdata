@@ -774,7 +774,7 @@ static inline void cgroup2_read_blkio(struct blkio *io, unsigned int word_offset
     }
 }
 
-static inline void cgroup2_read_pressure(struct pressure *res) {
+static inline void cgroup2_read_pressure(struct pressure *res, bool some_total_only) {
     static procfile *ff = NULL;
 
     if (likely(res->filename)) {
@@ -803,6 +803,26 @@ static inline void cgroup2_read_pressure(struct pressure *res) {
 
         for(size_t l = 0; l < lines ;l++) {
             const char *key = procfile_lineword(ff, l, 0);
+            if (some_total_only) {
+                // A missing total must not become a zero counter for a service.
+                if (strcmp(key, "some") != 0 || strcmp(procfile_lineword(ff, l, 7), "total") != 0)
+                    continue;
+
+                const char *value = procfile_lineword(ff, l, 8);
+                if (*value < '0' || *value > '9')
+                    continue;
+
+                char *end;
+                errno = 0;
+                unsigned long long total = strtoull(value, &end, 10);
+                if (errno == ERANGE || *end)
+                    continue;
+
+                res->some.total_time.value_total = total / 1000; // us->ms
+                did_some = true;
+                break;
+            }
+
             if(strcmp(key, "some") == 0) {
                 res->some.share_time.value10 = strtod(procfile_lineword(ff, l, 2), NULL);
                 res->some.share_time.value60 = strtod(procfile_lineword(ff, l, 4), NULL);
@@ -950,10 +970,10 @@ static inline void read_cgroup(struct cgroup *cg) {
         cgroup2_read_blkio(&cg->io_serviced, 4);
         cgroup2_read_cpuacct_cpu_stat(&cg->cpuacct_stat, &cg->cpuacct_cpu_throttling);
         cgroup_read_cpuacct_cpu_shares(&cg->cpuacct_cpu_shares);
-        cgroup2_read_pressure(&cg->cpu_pressure);
-        cgroup2_read_pressure(&cg->io_pressure);
-        cgroup2_read_pressure(&cg->memory_pressure);
-        cgroup2_read_pressure(&cg->irq_pressure);
+        cgroup2_read_pressure(&cg->cpu_pressure, false);
+        cgroup2_read_pressure(&cg->io_pressure, is_cgroup_systemd_service(cg));
+        cgroup2_read_pressure(&cg->memory_pressure, false);
+        cgroup2_read_pressure(&cg->irq_pressure, false);
         cgroup_read_memory(&cg->memory, 1);
         cgroup_read_pids_current(&cg->pids_current);
     }
@@ -1132,6 +1152,9 @@ void update_cgroup_systemd_services_charts() {
             }
         }
         cgroup_update_io_pids_charts(cg);
+
+        if (cg->options & CGROUP_OPTIONS_IS_UNIFIED)
+            update_io_some_pressure_stall_time_chart(cg);
 
         cg->function_ready = true;
     }

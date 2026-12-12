@@ -257,7 +257,24 @@ Netdata monitors **systemd services**.
 - Throttle Disk Read/Write Operations
 - Queued Disk Read/Write Operations
 - Merged Disk Read/Write Operations
+- I/O stall time on cgroup v2 when the kernel reports I/O pressure
 - Number of Processes
+
+### Comparing I/O stalls across services
+
+Select `systemd.service.io_some_pressure_stall_time` for the incident window and group by `service_name`.
+The `time` line shows how many milliseconds per second at least one task in the service was stalled on I/O.
+Overlapping waits count once. For example, 500 ms of stalls over five seconds averages 100 milliseconds/s.
+
+Netdata adds this chart automatically for each monitored cgroup v2 service with a readable `some` total in
+`io.pressure`. The first reading establishes a baseline. An unchanged counter produces zero. Work before
+discovery or entirely between scans can go unrecorded. After a failed reading or an observed restart, collection
+needs a new baseline. A restart between scans can go undetected if the counter has already caught up.
+
+The Agent can spread an increase across adjacent samples. To estimate total stall time, multiply each complete
+sample by its duration in seconds and sum over a window with quiet periods on both sides. A gap means there is
+no measurement for that interval. Compare the result with application waits and disk latency to investigate the
+cause. The service total alone cannot identify the task, system call or device involved.
 
 ### Network traffic of a systemd service
 
