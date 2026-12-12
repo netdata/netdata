@@ -347,6 +347,13 @@ member declares a silent member failed within it, for every group size.
 
 ## Operator surface
 
+Groups are configured in `ha/group.conf` or through Dynamic Configuration. Their DynCfg
+IDs are those of any per-job module (`ha:collector:group`, `ha:collector:group:<name>`), but their path is
+`/collectors/ha/HighAvailability`, not `/collectors/ha/Jobs`: groups are not collectors, so the Dynamic Configuration
+UI shows them in their own sub-tab, High Availability, instead of under Collectors. `ha.go` names that last part
+(`Components.DynCfgSection`) and `cmd/haplugin` passes it to the job manager; the plugin's virtual nodes and secret
+stores keep the shared `Vnodes` and `SecretStores` sections.
+
 | Option | Default | Bounds | Meaning |
 |---|---|---|---|
 | `listen` | empty | IP literal and port (decimal, no leading zero) | The group's listener, UDP and TCP. Empty: no network, a group of one. |

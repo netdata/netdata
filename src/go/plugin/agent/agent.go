@@ -37,6 +37,10 @@ type Config struct {
 	Name              string
 	PluginConfigDir   []string
 
+	// DynCfgSection is the last part of the DynCfg path of the collector
+	// templates and jobs, /collectors/<Name>/<section>; empty means "Jobs".
+	DynCfgSection string
+
 	CollectorsConfigDir       []string
 	CollectorsConfigWatchPath []string
 	ServiceDiscoveryConfigDir []string
@@ -84,6 +88,7 @@ type Agent struct {
 	IsInsideK8s bool
 
 	runModePolicy policy.RunModePolicy
+	dynCfgSection string
 
 	DiscoveryProviders []discovery.ProviderFactory
 	Secrets            *secrets.Config // nil disables secret loading, resolution and SecretStore DynCfg
@@ -110,6 +115,7 @@ func New(cfg Config) *Agent {
 			slog.String("component", "agent"),
 		),
 		Name:                      cfg.Name,
+		dynCfgSection:             cfg.DynCfgSection,
 		ConfigDir:                 cfg.PluginConfigDir,
 		CollectorsConfDir:         cfg.CollectorsConfigDir,
 		ServiceDiscoveryConfigDir: cfg.ServiceDiscoveryConfigDir,
@@ -209,6 +215,7 @@ func (a *Agent) run(ctx context.Context) error {
 		Input:                 a.In,
 		Output:                a.Out,
 		PluginName:            a.Name,
+		DynCfgSection:         a.dynCfgSection,
 		Modules:               enabledModules,
 		ProcessFunctions:      a.ProcessFunctions,
 		Defaults:              discCfg.Defaults,

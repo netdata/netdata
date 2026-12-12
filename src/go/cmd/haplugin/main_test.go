@@ -75,6 +75,7 @@ func startAgent(t *testing.T, confDir, stateDir string) *haAgent {
 			CollectorsConfigDir:     []string{confDir},
 			ModuleRegistry:          components.Collectors,
 			ProcessFunctions:        components.Functions,
+			DynCfgSection:           components.DynCfgSection,
 			Secrets:                 secrets,
 			ShutdownTimeout:         time.Second,
 			DisableServiceDiscovery: true,
@@ -279,6 +280,12 @@ func TestDynamicConfiguration(t *testing.T) {
 		a.enable(t, "ha:collector:group:"+group)
 	}
 	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 1, "dc2": 1})
+
+	// Groups have their own Dynamic Configuration section, apart from collectors.
+	a.waitWire(t, "CONFIG ha:collector:group create accepted template /collectors/ha/HighAvailability ")
+	a.waitWire(t, "CONFIG ha:collector:group:files create accepted job /collectors/ha/HighAvailability ")
+	a.waitWire(t, "CONFIG ha:collector:group:dc1 create accepted job /collectors/ha/HighAvailability ")
+	assert.NotContains(t, a.wire.String(), "/collectors/ha/Jobs")
 
 	got := a.mustRequest(t, "config ha:collector:group:dc1 get", "")
 	assert.Equal(t, float64(1), got["update_every"])

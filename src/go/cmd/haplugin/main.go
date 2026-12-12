@@ -80,6 +80,7 @@ func main() {
 
 	a := agent.New(agent.Config{
 		Name:                      executable.Name,
+		DynCfgSection:             components.DynCfgSection,
 		PluginConfigDir:           pluginconfig.ConfigDir(),
 		CollectorsConfigDir:       pluginconfig.CollectorsDir(),
 		CollectorsConfigWatchPath: pluginconfig.CollectorsConfigWatchPaths(),

@@ -81,6 +81,11 @@ type Config struct {
 	Modules    collectorapi.Registry // enabled collector module registry
 	Defaults   confgroup.Registry    // per-module config defaults
 
+	// DynCfgSection is the last part of the DynCfg path of the collector
+	// templates and jobs, /collectors/<plugin>/<section>. Empty means "Jobs",
+	// which the Dynamic Configuration UI shows as Collectors.
+	DynCfgSection string
+
 	DiscoveryBuildContext agentdiscovery.BuildContext      // discovery build context (paths, defaults)
 	DiscoveryProviders    []agentdiscovery.ProviderFactory // discovery provider factories
 	RunJob                []string                         // allow-list filter of job names (empty = allow all)
@@ -227,6 +232,7 @@ func NewProcess(config Config) (*Process, error) {
 		ProcessFunctions: slices.Clone(config.ProcessFunctions),
 		Jobs: runJobServices{
 			PluginName:        config.PluginName,
+			DynCfgSection:     config.DynCfgSection,
 			Defaults:          defaults,
 			Runtime:           config.Runtime,
 			InitialVnodes:     initialVnodes,
