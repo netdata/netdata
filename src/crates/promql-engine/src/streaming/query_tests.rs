@@ -8316,6 +8316,7 @@ fn subquery_over_label_merge_keeps_both_sample_kinds_at_one_time() {
     {
         series.labels.retain(|(name, _)| name != b"instance");
         series.labels.push((b"__unit__".to_vec(), unit.to_vec()));
+        series.labels.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     }
     provider.series[1].source.sample = histogram_at_two_seconds;
 
