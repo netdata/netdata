@@ -78,7 +78,7 @@ jobs:
             packaging/runtime-check.sh
             netdata-installer.sh
             src/go/cmd/ebpfplugin/**
-            src/go/plugin/ebpf/cmd/ebpf-dns-history/**
+            src/go/plugin/ebpf/cmd/nd-eventjournal/**
             src/go/plugin/ebpf/config/**
             src/go/plugin/go.d/collector/snmp_topology/testdata/*.zst
             system/systemd/tmpfiles.conf.in

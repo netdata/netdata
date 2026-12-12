@@ -983,7 +983,7 @@ storage. A repeated wall-clock interval can be ambiguous across recordings.
 
 #### When history falls behind
 
-The plugin runs one `ebpf-dns-history` process for journal writes, searches and expiry. It stays
+The plugin runs `nd-eventjournal ebpf-dns` for journal writes, searches and expiry. It stays
 running when recording is off so existing journals remain searchable and age limits still apply.
 If only the journal volume stalls, the plugin can keep updating the live table and charts.
 History can still miss transactions. The queue holds 4,096 entries, including checkpoints.
@@ -1054,7 +1054,7 @@ packet socket. Stock Debian 13 requires `CAP_SYS_ADMIN` to attach these kprobes
 at its default `kernel.perf_event_paranoid=3`.
 [Debian kernel patch](https://sources.debian.org/patches/linux/6.12.111-1/features/all/security-perf-allow-further-restriction-of-perf_event_open.patch/)
 
-The same install places `ebpf-dns-history` next to `ebpf-dev.plugin`, owned by root and the
+The same install places `nd-eventjournal` next to `ebpf-dev.plugin`, owned by root and the
 service group with mode `0750` and no file capabilities. Keep both binaries at the same
 version. The plugin launches the companion through `nd-run` under the service account.
 It needs write access to the Netdata state directory (normally `/var/lib/netdata`) to

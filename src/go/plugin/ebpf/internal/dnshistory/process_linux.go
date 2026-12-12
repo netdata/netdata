@@ -47,8 +47,8 @@ func launchHistory(ctx context.Context) (*companion, error) {
 		return nil, err
 	}
 	defer stdout.Close()
-	binary := filepath.Join(filepath.Dir(exe), "ebpf-dns-history")
-	p, err := ndexec.StartUnprivilegedProcess(ctx, ndexec.ProcessOptions{Stdin: stdin, Stdout: stdout}, binary)
+	binary := filepath.Join(filepath.Dir(exe), "nd-eventjournal")
+	p, err := ndexec.StartUnprivilegedProcess(ctx, ndexec.ProcessOptions{Stdin: stdin, Stdout: stdout}, binary, "ebpf-dns")
 	if err != nil {
 		_ = record.Close()
 		_ = query.Close()

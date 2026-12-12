@@ -80,8 +80,8 @@ execute_process(
         COMMAND "@CMAKE_COMMAND@" -E env
                 "GOROOT=@GO_ROOT@" CGO_ENABLED=0 ${target_goarch}
                 "@GO_EXECUTABLE@" build -buildvcs=false
-                -ldflags "@GO_LDFLAGS@" -o "@CMAKE_BINARY_DIR@/ebpf-dns-history" ./plugin/ebpf/cmd/ebpf-dns-history
+                -ldflags "@GO_LDFLAGS@" -o "@CMAKE_BINARY_DIR@/nd-eventjournal" ./plugin/ebpf/cmd/nd-eventjournal
         RESULT_VARIABLE build_status)
 if(NOT build_status STREQUAL "0")
-    message(FATAL_ERROR "Building ebpf-dns-history failed (${build_status})")
+    message(FATAL_ERROR "Building nd-eventjournal failed (${build_status})")
 endif()

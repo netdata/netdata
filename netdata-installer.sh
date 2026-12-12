@@ -1128,10 +1128,10 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
 
   if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
-    ebpf_dns_history="${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-dns-history"
-    if ! run chown "root:${NETDATA_GROUP}" "${ebpf_dns_history}" ||
-       ! run chmod 0750 "${ebpf_dns_history}"; then
-      fatal "Cannot install ebpf-dns-history as root:${NETDATA_GROUP} mode 0750." I0019
+    nd_eventjournal="${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/nd-eventjournal"
+    if ! run chown "root:${NETDATA_GROUP}" "${nd_eventjournal}" ||
+       ! run chmod 0750 "${nd_eventjournal}"; then
+      fatal "Cannot install nd-eventjournal as root:${NETDATA_GROUP} mode 0750." I0019
     fi
 
     # Debian's default perf policy requires CAP_SYS_ADMIN for kprobes. DNS opens a packet socket.

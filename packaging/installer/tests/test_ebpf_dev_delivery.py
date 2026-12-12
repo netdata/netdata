@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 MODULES = ROOT / 'packaging/cmake/Modules'
 PLUGINS = Path('usr/libexec/netdata/plugins.d')
 DEV_PLUGIN = PLUGINS / 'ebpf-dev.plugin'
-HISTORY_HELPER = PLUGINS / 'ebpf-dns-history'
+EVENTJOURNAL = PLUGINS / 'nd-eventjournal'
 
 
 def plugin_permissions():
@@ -39,7 +39,7 @@ ENABLE_EBPF_DEV=$2
 """ + plugin_permissions()
         with tempfile.TemporaryDirectory() as prefix:
             plugin = Path(prefix) / DEV_PLUGIN
-            helper = Path(prefix) / HISTORY_HELPER
+            helper = Path(prefix) / EVENTJOURNAL
             plugin.parent.mkdir(parents=True)
             plugin.touch()  # A previous opt-in can leave both binaries in a reused prefix.
             helper.touch()
@@ -71,7 +71,7 @@ ENABLE_EBPF_DEV=$2
 """ + plugin_permissions()
         with tempfile.TemporaryDirectory() as prefix:
             plugin = Path(prefix) / DEV_PLUGIN
-            helper = Path(prefix) / HISTORY_HELPER
+            helper = Path(prefix) / EVENTJOURNAL
             plugin.parent.mkdir(parents=True)
             (Path(prefix) / 'log').mkdir()
             plugin.touch()
@@ -234,8 +234,8 @@ if package == './cmd/ebpfplugin':
     assert '-I' not in shlex.split(os.environ['CGO_CFLAGS'])
     output.write_text(os.environ['CGO_CFLAGS'] + ' ' + os.environ['CGO_LDFLAGS'] + arch)
 else:
-    assert package == './plugin/ebpf/cmd/ebpf-dns-history'
-    assert output.name == 'ebpf-dns-history'
+    assert package == './plugin/ebpf/cmd/nd-eventjournal'
+    assert output.name == 'nd-eventjournal'
     assert os.environ['CGO_ENABLED'] == '0'
     assert '-tags' not in sys.argv
     output.write_text(arch)
@@ -295,7 +295,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                         if builds_probes:
                             goarch = 'amd64' if arch == 'x86' else arch
                             self.assertIn(f'GOARCH={goarch}', args)
-                        self.assertEqual(shlex.split((build / HISTORY_HELPER.name).read_text()), args[-1:])
+                        self.assertEqual(shlex.split((build / EVENTJOURNAL.name).read_text()), args[-1:])
                         header_mtimes = {}
                         for probe in probes:
                             name = probe.name.removesuffix('.bpf.c')
@@ -347,10 +347,10 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                     subprocess.run(['cmake', '--install', str(build), '--prefix', str(stage)],
                                    check=True, stdout=subprocess.DEVNULL)
                     self.assertEqual({p.relative_to(stage) for p in stage.rglob('*') if p.is_file()},
-                                     {DEV_PLUGIN, HISTORY_HELPER, stock_config / 'ebpf-dev.conf', *alerts}
+                                     {DEV_PLUGIN, EVENTJOURNAL, stock_config / 'ebpf-dev.conf', *alerts}
                                      if enabled else set())
                     if enabled:
-                        for executable in (DEV_PLUGIN, HISTORY_HELPER):
+                        for executable in (DEV_PLUGIN, EVENTJOURNAL):
                             self.assertEqual((stage / executable).stat().st_mode & 0o7777, 0o755)
 
 
