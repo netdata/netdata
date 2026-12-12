@@ -155,7 +155,8 @@ func (l *recordingLink) prepare(ctx context.Context, r *Run, st recordingState) 
 func (l *recordingLink) mark(m message) error {
 	p := m.checkpoint
 	v := recordingMark{At: p.at, Through: p.verifiedThrough, Revision: p.revision,
-		Clock: p.gap.clockThrough, FirstRejected: p.gap.firstRejectedDeadline, Recover: p.gap.recoverAt}
+		ClockFrom: p.gap.clockFrom, ClockThrough: p.gap.clockThrough,
+		FirstRejected: p.gap.firstRejectedDeadline, Recover: p.gap.recoverAt}
 	if m.admitted <= l.cut {
 		v.Through = 0
 	}

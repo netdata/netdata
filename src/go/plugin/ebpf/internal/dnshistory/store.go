@@ -48,7 +48,7 @@ type Store struct {
 	stage         string
 	admitted      uint64
 	counts        historyCounts
-	abort         chan struct{}
+	abort         chan error
 	shutdownErr   error
 	incoming      chan *ownerRequest
 
@@ -93,7 +93,7 @@ func NewIsolated() *Store {
 	s.launch = launchHistory
 	s.boot = defaultBootstrap(s.dir)
 	s.open = nil
-	s.abort = make(chan struct{}, 1)
+	s.abort = make(chan error, 1)
 	return s
 }
 
@@ -154,7 +154,7 @@ func (s *Store) Finalize(ctx context.Context) error {
 	if deadline, ok := ctx.Deadline(); ok && s.isolated {
 		timer := time.AfterFunc(time.Until(deadline)-50*time.Millisecond, func() {
 			select {
-			case s.abort <- struct{}{}:
+			case s.abort <- context.DeadlineExceeded:
 			default:
 			}
 		})
@@ -165,7 +165,7 @@ func (s *Store) Finalize(ctx context.Context) error {
 		return s.shutdownErr
 	case <-ctx.Done():
 		select {
-		case s.abort <- struct{}{}:
+		case s.abort <- ctx.Err():
 		default:
 		}
 		return ctx.Err()

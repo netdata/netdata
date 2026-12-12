@@ -11,6 +11,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -154,6 +155,39 @@ func TestLostReceiptNoReplayOrProofReuse(t *testing.T) {
 	retained := local.Coverage(t.Context(), end-1, fresh+1).Retained
 	require.NotNil(t, retained)
 	assert.Equal(t, uint64(2), retained.Rows)
+}
+
+func TestHistoryFinalizeAbortReason(t *testing.T) {
+	for name, want := range map[string]error{
+		"drain deadline":  context.DeadlineExceeded,
+		"caller canceled": context.Canceled,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := NewIsolated()
+				s.launch = func(ctx context.Context) (*companion, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				ctx, stop := context.WithCancel(t.Context())
+				go s.Run(ctx)
+				synctest.Wait()
+				stop()
+				synctest.Wait()
+
+				budget, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+				defer cancel()
+				if want == context.Canceled {
+					cancel()
+				}
+				require.ErrorIs(t, s.Finalize(budget), want)
+				if want == context.DeadlineExceeded {
+					require.NoError(t, budget.Err(), "the drain must leave time for process shutdown")
+				}
+				require.ErrorIs(t, s.Finalize(t.Context()), want)
+			})
+		})
+	}
 }
 
 func TestHistoryStallBoundsAndNoFinalizer(t *testing.T) {

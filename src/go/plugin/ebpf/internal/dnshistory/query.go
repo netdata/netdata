@@ -247,7 +247,7 @@ func (s *Store) sampleQueryClock(admittedAt int64) int64 {
 		s.sampleOff(now)
 	} else if now < max(run.wallHigh, admittedAt) {
 		run.wallHigh = max(run.wallHigh, admittedAt)
-		run.noteClockOverlap()
+		run.noteClockOverlap(now)
 		s.proof = Proof{}
 	}
 	return now

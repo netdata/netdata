@@ -73,8 +73,7 @@ idle:
 	case s.shutdownErr = <-stopped:
 	case <-timer.C:
 		s.shutdownErr = context.DeadlineExceeded
-	case <-s.abort:
-		s.shutdownErr = context.Canceled
+	case s.shutdownErr = <-s.abort:
 	}
 	// No wait for kernel I/O, even when the child is still being reaped.
 	s.gate.Lock()

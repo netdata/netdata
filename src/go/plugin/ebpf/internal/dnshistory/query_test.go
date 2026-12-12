@@ -317,5 +317,33 @@ func TestQuerySeesClockRegressionBeforeCapture(t *testing.T) {
 		run.checkpointAt(before, dns.Stats{})
 		synctest.Wait()
 		require.NotEqual(t, StateVerified, query().State)
+
+		time.Sleep(2 * time.Second)
+		after, before = before+1, clock.step(2*time.Second)
+		run.checkpointAt(before, dns.Stats{})
+		synctest.Wait()
+		require.Equal(t, StateVerified, query().State)
+
+		// A reply advances the high-water mark beyond the last checkpoint.
+		// The query observes a repeat before the next checkpoint arrives.
+		prior := before
+		high := clock.step(2 * time.Second)
+		run.Record(transaction(high, "clock.example"))
+		repeated := clock.step(-time.Second)
+		require.Equal(t, StateUnknown, query().State)
+		require.Empty(t, s.Proof())
+		// Checkpoints during the repeat must retain the first observation.
+		for range 2 {
+			run.checkpointAt(clock.step(250*time.Millisecond), dns.Stats{})
+			synctest.Wait()
+		}
+		time.Sleep(3 * time.Second)
+		run.checkpointAt(clock.step(1500*time.Millisecond), dns.Stats{})
+		synctest.Wait()
+		require.NotEqual(t, StateVerified, query().State)
+		after, before = prior, repeated
+		require.Equal(t, ReasonNoCheckpoint, query().Reason)
+		after, before = repeated, repeated+1
+		require.Equal(t, ReasonClockOverlap, query().Reason)
 	})
 }

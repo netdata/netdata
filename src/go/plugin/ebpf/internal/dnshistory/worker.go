@@ -162,6 +162,8 @@ func (w *worker) checkpoint(p checkpoint) {
 		gapStart := priorAt
 		recoverAt := max(p.at, p.gap.recoverAt)
 		if p.gap.clockThrough > 0 {
+			// A query or reply can first observe the repeat between checkpoints.
+			gapStart = p.gap.clockFrom
 			recoverAt = max(recoverAt, afterUsec(p.gap.clockThrough))
 		} else if p.gap.firstRejectedDeadline > 0 {
 			// A pending timeout can be due before the previous wall sample.
@@ -200,6 +202,10 @@ func (w *worker) breakWindow(reason string, gapAfter, safeAfter int64) {
 
 func (w *worker) resetWindow(reason string, gapAfter, safeAfter int64) {
 	w.epoch++
+	// Consecutive samples of the same repeat must not move its start forward.
+	if reason == ReasonClockOverlap && w.gapReason == reason && gapAfter < w.safeAfter {
+		gapAfter = min(gapAfter, w.gapAfter)
+	}
 	w.safeAfter = max(w.safeAfter, safeAfter)
 	w.gapReason, w.gapAfter = reason, gapAfter
 	w.proof = Proof{}

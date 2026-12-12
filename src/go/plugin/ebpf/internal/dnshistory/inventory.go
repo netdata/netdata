@@ -11,20 +11,21 @@ func (w *worker) refresh() {
 		w.writerFailed()
 		return
 	}
-	if inventory.ContinuityLost {
-		w.receipt.Uncertain += w.pending
-	} else {
-		w.receipt.Synced += w.pending
-	}
 	w.store.queryFiles.Store(w.store.QueryView().WithFiles(inventory.Files))
 	retained := inventory.Summary()
 	w.store.confirmJournalCursor(uint64(retained.LastJournalUsec))
 
-	// Check identity as well as row counts: replacing a populated archive
-	// with a different one can leave the total unchanged.
-	if inventory.ContinuityLost || (w.retentionBaseline && w.retained.Rows+w.pending != retained.Rows+inventory.EvictedRows) {
+	// File identity catches replacements with the same row count. The count
+	// also catches a file created and lost between two inventories.
+	lost := inventory.ContinuityLost ||
+		(w.retentionBaseline && w.retained.Rows+w.pending != retained.Rows+inventory.EvictedRows)
+	if lost {
+		w.receipt.Uncertain += w.pending
 		w.uncertainEviction()
-	} else if inventory.EvictedRows > 0 && w.latestWrite > 0 {
+	} else {
+		w.receipt.Synced += w.pending
+	}
+	if !lost && inventory.EvictedRows > 0 && w.latestWrite > 0 {
 		// A later source time belongs to a previous run. It cannot establish
 		// which part of this run expired.
 		through := inventory.EvictedThroughUsec

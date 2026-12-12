@@ -48,10 +48,10 @@ type captureCounters struct {
 }
 
 type captureGap struct {
-	clockThrough          int64
-	firstRejectedDeadline int64
-	recoverAt             int64
-	reason                string
+	clockFrom, clockThrough int64
+	firstRejectedDeadline   int64
+	recoverAt               int64
+	reason                  string
 }
 
 func (g *captureGap) note(reason string, recoverAt int64) {
@@ -155,8 +155,10 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 	// All producers hold gate. The worker can only make more space.
 	room := len(s.queue) < cap(s.queue)
 	if p := m.checkpoint; p != nil {
-		if p.at < r.wallHigh || p.verifiedThrough < r.last.verifiedThrough {
-			r.noteClockOverlap()
+		if p.at < r.wallHigh {
+			r.noteClockOverlap(p.at)
+		} else if p.verifiedThrough < r.last.verifiedThrough {
+			r.noteClockOverlap(p.verifiedThrough)
 		}
 		if r.last.stats != p.stats {
 			through := p.at
@@ -186,7 +188,7 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 		if at <= 0 {
 			r.noteGap(ReasonKnownLoss, r.wallHigh)
 		} else if at < r.last.verifiedThrough || (!e.TimedOut && at < max(r.last.at, r.lastReply)) {
-			r.noteClockOverlap()
+			r.noteClockOverlap(at)
 		}
 		if !e.TimedOut {
 			r.lastReply = at
@@ -206,8 +208,11 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 	s.queue <- m
 }
 
-func (r *Run) noteClockOverlap() {
+func (r *Run) noteClockOverlap(at int64) {
 	r.revision++
+	if r.gap.clockThrough == 0 || at < r.gap.clockFrom {
+		r.gap.clockFrom = at
+	}
 	r.gap.clockThrough = max(r.gap.clockThrough, r.wallHigh)
 }
 

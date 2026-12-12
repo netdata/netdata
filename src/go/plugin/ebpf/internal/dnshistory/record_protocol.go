@@ -15,7 +15,7 @@ import (
 // The recording socket is strictly request/reply. Only one batch can be in
 // flight. A receipt releases that batch, but only its settled prefix is final.
 const (
-	recordMagic    = 0x444e5302 // DNS, protocol version 2
+	recordMagic    = 0x444e5303 // DNS, protocol version 3
 	recordLimit    = 256 << 10
 	batchLimit     = 128
 	unsettledLimit = 4096
@@ -48,10 +48,11 @@ type recordingState struct {
 }
 
 type recordingMark struct {
-	At, Through                   int64
-	Revision                      uint64
-	Clock, FirstRejected, Recover int64
-	Loss                          uint8
+	At, Through             int64
+	Revision                uint64
+	ClockFrom, ClockThrough int64
+	FirstRejected, Recover  int64
+	Loss                    uint8
 }
 
 type recordingReceipt struct {

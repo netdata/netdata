@@ -66,7 +66,8 @@ func (w *worker) applyRecord(r *ownerRequest) ownerReply {
 		}
 		m := r.mark
 		p := checkpoint{at: m.At, verifiedThrough: m.Through, revision: m.Revision,
-			gap: captureGap{clockThrough: m.Clock, firstRejectedDeadline: m.FirstRejected, recoverAt: m.Recover}}
+			gap: captureGap{clockFrom: m.ClockFrom, clockThrough: m.ClockThrough,
+				firstRejectedDeadline: m.FirstRejected, recoverAt: m.Recover}}
 		switch m.Loss {
 		case 0:
 		case 1:
