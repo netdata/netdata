@@ -16724,14 +16724,17 @@ mod tests {
                             assert_eq!(result.series.len(), 1);
                             assert!(result.annotations.is_empty());
                             assert_eq!(result.series[0].points.len(), if fixed { 3 } else { 1 });
+                            // Membership consumes count points, including stale, plus the
+                            // primed point. The all-native fold then revisits count positions.
+                            assert_eq!(observations.samples_fetched, (2 * count + 1) as u64);
                             assert_eq!(
-                                observations.samples_fetched,
                                 provider.series[0]
                                     .source
                                     .counters
                                     .samples_returned
                                     .load(Ordering::Relaxed) as u64
-                                    - before_samples
+                                    - before_samples,
+                                (2 * count + page_size.min(count)) as u64
                             );
                             let factor = if function == 0 { valid as f64 } else { 1.0 };
                             for point in result.series[0].points.iter() {
@@ -16819,13 +16822,16 @@ mod tests {
                         value.positive_buckets,
                         Some(&[factor, factor * 2.0, factor * 3.0][..])
                     );
+                    // The native fold needs a full arithmetic replay after membership.
+                    // The membership scan itself reborrows only the primed point.
+                    assert_eq!(observations.samples_fetched, (2 * count + 1) as u64);
                     assert_eq!(
-                        observations.samples_fetched,
                         provider.series[0]
                             .source
                             .counters
                             .samples_returned
-                            .load(Ordering::Relaxed) as u64
+                            .load(Ordering::Relaxed),
+                        2 * count + page_size.min(count)
                     );
                     assert_eq!(
                         provider.series[0]
@@ -17451,13 +17457,16 @@ mod tests {
                         _ => crate::numerical::sqrt(variance),
                     };
                     assert_eq!(float_bits(&result.series[0].points[0]), expected.to_bits());
+                    // The initial reset consumes the first point. Only that point
+                    // needs replay. The legacy fixture reloads its containing page.
+                    assert_eq!(observations.samples_fetched, count as u64 + 1);
                     assert_eq!(
-                        observations.samples_fetched,
                         provider.series[0]
                             .source
                             .counters
                             .samples_returned
-                            .load(Ordering::Relaxed) as u64
+                            .load(Ordering::Relaxed),
+                        count + page_size.min(count)
                     );
                     assert_eq!(
                         provider.series[0]
@@ -17612,8 +17621,9 @@ mod tests {
                             .iter()
                             .any(|label| label.name == b"data" && label.value == b"enriched")
                     );
-                    // The sum advances and replays its N samples. The info lookup advances N once.
-                    assert_eq!(observed.samples_fetched, 3 * count as u64);
+                    // The sum consumes its N points and reborrows the primed first
+                    // one. The info lookup advances its N points once.
+                    assert_eq!(observed.samples_fetched, 2 * count as u64 + 1);
                     assert_eq!(
                         provider.series[0]
                             .source
@@ -21563,13 +21573,16 @@ mod tests {
                     float_bits(&result.series[0].points[0]),
                     (count as f64).to_bits()
                 );
+                // Replay the primed point only. The legacy fixture counts its
+                // whole reloaded page separately from delivered points.
+                assert_eq!(observations.samples_fetched, count as u64 + 1);
                 assert_eq!(
-                    observations.samples_fetched,
                     provider.series[0]
                         .source
                         .counters
                         .samples_returned
-                        .load(Ordering::Relaxed) as u64
+                        .load(Ordering::Relaxed),
+                    count + page_size.min(count)
                 );
                 assert_eq!(
                     provider.series[0]

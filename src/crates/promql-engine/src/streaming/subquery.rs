@@ -646,6 +646,7 @@ impl ComputedWindowState {
                 operator,
                 &mut typed.input,
                 physical,
+                None,
                 Some((time, at.offset_ns)),
                 released,
                 row,

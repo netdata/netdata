@@ -2842,6 +2842,99 @@ fn wider_steps_reduce_average_fold_work_on_the_same_source_span() {
 }
 
 #[test]
+fn disjoint_instant_rate_releases_raw_history_during_acquisition() {
+    let query = Engine::default()
+        .compile(
+            b"irate(counter_total[32s])",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    for page_size in [1, 17, 1024] {
+        let provider = FixtureProvider::new(64, page_size, 1);
+        let (answer, stats) = collect(&query, &provider, range(32000, 64000, 32000));
+        // The last two samples differ by one over one second in both disjoint windows.
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(32000, 1.0_f64.to_bits()), (64000, 1.0_f64.to_bits())]
+        );
+        assert_eq!(stats.statistics.samples.total_queryable_samples, 64);
+        assert_eq!(stats.statistics.samples.samples_read, 64);
+        assert_eq!(stats.samples_fetched, 64);
+        drop(answer);
+        stats.assert_memory_released();
+
+        // Use the fixture's directly pinning cursor for the physical lifetime witness.
+        // The normal query fixture above adapts legacy pages through PageVector.
+        let control = Control::default();
+        let account = EngineAccounting::default().query();
+        let source = &provider.series[0].source;
+        let bounds = TimeBounds { start_ms: 1, end_ms: 64000 };
+        let mut reader = crate::streaming::open_cursor(source, bounds, &control, &account).unwrap();
+        let mut row = crate::streaming::Row::new(&control, &account);
+        let scan = MovingScan {
+            ticks: TimeBounds { start_ms: 32000, end_ms: 64000 },
+            schedule: WindowSchedule { step_ms: 32000, width: 32000, range_ns: 32_000_000_000, max_windows: 1 },
+            statistics_only: false,
+        };
+        let mut work = WindowWork::default();
+        for tick in [32000, 64000] {
+            scan.advance_disjoint_window(
+                WindowOperator::Instant { counter: true, start_timestamps: false },
+                &mut reader, tick, &mut row, &mut work,
+            ).unwrap().expect("forward reduction");
+            assert_eq!(reader.keep_from(), Some(tick + 1));
+        }
+        assert_eq!(
+            source.counters.peak_pinned_pages.load(Ordering::Relaxed),
+            1
+        );
+        reader.close(&row).unwrap();
+        drop((reader, row));
+        account.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
+fn overlapping_instant_rates_keep_pair_operands_and_weighted_expiry() {
+    fn sample(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float([
+                1.0, 2.0, f64::from_bits(STALE_NAN_BITS), 4.0, 5.0,
+                f64::from_bits(STALE_NAN_BITS), 2.0, 3.0,
+            ][index]),
+        }
+    }
+
+    for (name, values) in [
+        ("irate", [1.0_f64; 5]),
+        ("idelta", [2.0, 1.0, 1.0, -3.0, 1.0]),
+    ] {
+        let query = Engine::default().compile(
+            format!("{name}(counter_total[4s])").as_bytes(),
+            EngineOptions::default(),
+            &Control::default(),
+        ).unwrap();
+        for page_size in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(8, page_size, 1);
+            provider.series[0].source.sample = sample;
+            let (answer, stats) = collect(&query, &provider, range(4000, 8000, 1000));
+            let expected = values.map(f64::to_bits);
+            assert_eq!(floats(&answer.series[0]).iter().map(|point| point.1).collect::<Vec<_>>(), expected);
+            // The five windows have 3, 3, 2, 3 and 3 live members. Six live points
+            // are read once. The pair replay crosses a stale marker at ticks 4 and 7.
+            assert_eq!(stats.statistics.samples.total_queryable_samples, 14);
+            assert_eq!(stats.statistics.samples.samples_read, 6);
+            assert_eq!(stats.samples_fetched, 8 + 5 * 2 + 2);
+            drop(answer);
+            stats.assert_memory_released();
+        }
+    }
+}
+
+#[test]
 fn disjoint_float_average_reads_gap_points_without_folding_or_replaying_them() {
     let query = Engine::default()
         .compile(

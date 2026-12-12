@@ -472,8 +472,9 @@ mod tests {
             let stats = report.observations.statistics.samples;
             assert_eq!(stats.samples_read, 42);
             assert_eq!(stats.total_queryable_samples, 42);
-            // Delivered counts are page independent under the point contract.
-            assert_eq!(report.observations.samples_fetched, 12);
+            // Reset sees the excluded 1000 ms value. The forward cursor then
+            // delivers six positions, including the stale marker at 1500 ms.
+            assert_eq!(report.observations.samples_fetched, 7);
             assert_eq!(report.observations.output_samples, 5);
             assert_eq!(series_opens(&provider), 1);
             provider.assert_closed();

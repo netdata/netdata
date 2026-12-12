@@ -485,6 +485,11 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
                 test->errors += status != NETDATA_PROMQL_OK || point.sample.time_ms != (int64_t)(PROVIDER_BASE + k) * 1000 ||
                     point.sample.value.payload.float_bits != netdata_promql_double_bits(2.0 * k);
             }
+            // The fourth slot ends the page. A release to the immediate successor
+            // drops that page without trying to load the next one.
+            test->errors += provider.cursor_release(provider.context, cursor.handle,
+                                                   (int64_t)(PROVIDER_BASE + 4) * 1000 + 1,
+                                                   control, error) != NETDATA_PROMQL_OK;
             test->next_error = provider.cursor_next(provider.context, cursor.handle, bounds.end_ms, control, &point, error);
             test->errors += test->next_error != NETDATA_PROMQL_CANCELLED;
             test->errors += provider.cursor_next(provider.context, cursor.handle, bounds.end_ms, control, &point, error) != test->next_error;

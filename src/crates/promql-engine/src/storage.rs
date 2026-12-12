@@ -894,6 +894,7 @@ impl<C: SampleCursor> PageVector<C> {
 
 impl<C: SampleCursor> VectorCursor for PageVector<C> {
     type Owner = C::Owner;
+    const SNAPSHOT_BEFORE_RELEASE: bool = true;
 
     fn resources(&self) -> ProviderResources {
         self.cursor.resources()
@@ -959,6 +960,8 @@ impl<C: SampleCursor> VectorCursor for PageVector<C> {
 #[doc(hidden)]
 pub trait VectorCursor {
     type Owner: ResourcePolicy;
+    /// Legacy page providers lend allocations whose peak would be missed at row end.
+    const SNAPSHOT_BEFORE_RELEASE: bool = false;
     fn resources(&self) -> ProviderResources;
     fn next(
         &mut self,

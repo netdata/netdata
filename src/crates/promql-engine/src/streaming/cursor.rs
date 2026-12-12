@@ -141,6 +141,7 @@ pub(crate) struct MatrixStream<S: SeriesSource> {
     lower_ms: i64,
     end_ms: i64,
     statistics_only: bool,
+    primed: bool,
     initial_read: Option<u64>,
 }
 
@@ -151,6 +152,7 @@ impl<S: SeriesSource> MatrixStream<S> {
             lower_ms,
             end_ms,
             statistics_only: false,
+            primed: false,
             initial_read: None,
         }
     }
@@ -196,8 +198,11 @@ impl<S: SeriesSource> MatrixStream<S> {
                 .then(crate::histogram_stats::StatisticsDecoder::default);
             let lower_ms = self.lower_ms;
             let end_ms = self.end_ms;
+            let Some(first) = self.stream.keep_from() else {
+                return Ok(());
+            };
             self.stream
-                .window(bounds.start_ms, &mut vector_row, &mut |point| {
+                .window(first.max(bounds.start_ms), &mut vector_row, &mut |point| {
                     let sample = point.sample;
                     if sample.time_ms > end_ms {
                         return Ok(ControlFlow::Break(()));
@@ -238,6 +243,53 @@ impl<S: SeriesSource> MatrixStream<S> {
             }
             Ok(())
         })
+    }
+
+    pub(crate) fn visit_consuming(
+        &mut self,
+        row: &Row,
+        mut consume: impl FnMut(SampleRef<'_>) -> Result<bool, ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        debug_assert!(!self.statistics_only);
+        let bounds = self.stream.bounds();
+        let through = self.end_ms.clamp(bounds.start_ms, bounds.end_ms);
+        let mut vector_row = Row::new(row.control, row.account);
+        let mut member = |sample: SampleRef<'_>| {
+            if self.lower_ms < sample.time_ms && sample.time_ms <= self.end_ms {
+                consume(sample)
+            } else {
+                Ok(true)
+            }
+        };
+        let outcome = (|| {
+            if self.primed {
+                // The initial reset has already delivered its point to the provider.
+                // Recover just that point before resuming the forward cursor.
+                self.primed = false;
+                let first = bounds.start_ms;
+                self.stream.set_scanned_to(Some(first));
+                let mut consumed = None;
+                self.stream.window_row(first, first, &mut vector_row, &mut |point| {
+                    consumed = Some(member(point.sample)?);
+                    Ok(ControlFlow::Break(()))
+                })?;
+                if consumed.ok_or(StorageError::Invalid("provider replay omitted primed point"))? {
+                    self.stream.release_inclusive_row(first, &mut vector_row)?;
+                }
+            }
+            while self.stream.scanned_to() != Some(through) {
+                let Some(point) = self.stream.next_until(through, &mut vector_row)? else {
+                    break;
+                };
+                let time = point.sample.time_ms;
+                if member(point.sample)? {
+                    self.stream.release_inclusive_row(time, &mut vector_row)?;
+                }
+            }
+            Ok(())
+        })();
+        row.absorb(&vector_row);
+        outcome
     }
 
     /// A raw extended matrix has already classified the entire window before replaying its interior.
@@ -405,24 +457,22 @@ pub(crate) fn read_matrix<S: Series>(
         row.control,
         row.account,
     )? {
-        if let Some(initial) = reader.initial_read.take() {
-            row.samples_read(initial);
-        }
-        reader.visit_observed(
-            Read::Forward,
-            row,
-            |sample| {
-                if lower_ms < sample.time_ms && sample.time_ms <= end_ms && !sample.value.is_stale()
-                {
-                    let value =
-                        crate::matrix_reader::window_value(sample.value, sample.time_ms, end_ms);
-                    row.samples_read(weight(value));
-                }
-                Ok(())
-            },
-            visit,
-        )?;
+        let mut visit = visit;
+        let mut failure = None;
+        reader.visit_consuming(row, |sample| {
+            if !sample.value.is_stale() {
+                let value = crate::matrix_reader::window_value(sample.value, sample.time_ms, end_ms);
+                row.samples_read(weight(value));
+            }
+            if failure.is_none() {
+                failure = visit(sample).err();
+            }
+            Ok(true)
+        })?;
         reader.release(row)?;
+        if let Some(error) = failure {
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -455,6 +505,7 @@ fn prime_matrix_observed<'a, C: VectorCursor>(
     let mut scanned_to = None;
     let mut released_through = None;
     let mut initial_read = None;
+    let mut primed = false;
     if seek_ms != i64::MIN || lower_ms == end_ms || bounds.start_ms > bounds.end_ms {
         let first = match next_raw(&mut cursor, physical.end_ms, &mut row) {
             Ok(CursorNext::Point(point)) => {
@@ -507,6 +558,7 @@ fn prime_matrix_observed<'a, C: VectorCursor>(
             // Keep the first point replayable without publishing it before its evaluation tick.
             window_raw(&mut cursor, bounds.start_ms, &mut row)?;
             scanned_to = first.checked_sub(1);
+            primed = true;
         }
     }
     let mut result = MatrixStream::new(
@@ -515,6 +567,7 @@ fn prime_matrix_observed<'a, C: VectorCursor>(
         end_ms,
     );
     result.initial_read = initial_read;
+    result.primed = primed;
     Ok(Some(result))
 }
 
@@ -570,12 +623,18 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
     }
 
     fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
-        row.account.provider_call();
-        self.cursor
+        if C::SNAPSHOT_BEFORE_RELEASE {
+            self.sync_resources();
+        }
+        row.provider_call();
+        let result = self.cursor
             .value
             .release_with(from_ms, row)
-            .map_err(|error| error.accounted(row.account))?;
-        Ok(())
+            .map_err(|error| error.accounted(row.account));
+        if C::SNAPSHOT_BEFORE_RELEASE {
+            self.sync_resources();
+        }
+        result.map_err(Into::into)
     }
 
     fn window(&mut self, first_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {

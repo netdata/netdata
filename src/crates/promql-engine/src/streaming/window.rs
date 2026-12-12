@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Rebuild one range window from its retained vector on every evaluation tick.
+//! Feed range kernels from the forward cursor or the remaining live interval.
 use super::*;
 use crate::{
-    range_reduce::NumericalFold,
     range_step::{Kernel, Output, Pass},
     result::OwnedValue,
     statistics::{add_units, weight},
@@ -36,7 +35,7 @@ impl MovingScan {
             if sample.time_ms > lower && !sample.value.is_stale() {
                 row.samples_read(weight(sample.value));
             }
-            Ok(())
+            Ok(None)
         })
     }
 
@@ -45,7 +44,7 @@ impl MovingScan {
         reader: &mut SeriesReader<S>,
         tick: i64,
         row: &mut Row,
-        mut member: impl FnMut(SampleRef<'_>, i64, Grid, &Row) -> Result<(), ExecutionError>,
+        mut member: impl FnMut(SampleRef<'_>, i64, Grid, &Row) -> Result<Option<i64>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
         // Matrix priming can tighten the opening bounds; never retain the caller's stale pair.
         let bounds = reader.bounds();
@@ -62,74 +61,161 @@ impl MovingScan {
         while reader.scanned_to() != Some(through) {
             let Some(result) = reader.map_next_until(through, row, |point, row| {
                 member(point.sample, lower, grid, row)
-            })? else {
+            })?
+            else {
                 break;
             };
-            result?;
+            if let Some(time) = result? {
+                reader.release_inclusive_row(time, row)?;
+            }
         }
         Ok(())
     }
 
-    pub(super) fn advance_disjoint_fold<S: SeriesSource>(
+    pub(super) fn advance_disjoint_window<S: SeriesSource>(
         &self,
-        kind: FoldKind,
+        operator: WindowOperator,
         reader: &mut SeriesReader<S>,
         tick: i64,
         row: &mut Row,
         work: &mut WindowWork,
     ) -> Result<Option<(Output, u64, Option<i64>)>, ExecutionError> {
         let lower = tick - self.schedule.width;
-        if reader.scanned_to().is_some_and(|through| through > lower) {
-            // A prime or earlier scan already consumed some members of this window.
-            self.advance_tick(reader, tick, &mut None, row)?;
+        if matches!(
+            operator,
+            WindowOperator::Rolling(
+                RollingOperator::Extrapolated { .. } | RollingOperator::Extended { .. }
+            ) | WindowOperator::SmoothedSelector
+                | WindowOperator::Transitions { anchored: true, .. }
+        ) {
             return Ok(None);
         }
-        let mut numerical = NumericalFold::new(kind).expect("numerical forward fold");
-        let mut floats_only = true;
-        let mut units = 0;
-        self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
-            if sample.time_ms > lower {
-                match sample.value {
-                    SampleValueRef::Float(value) => {
-                        if value.to_bits() != crate::value::STALE_NAN_BITS {
-                            row.samples_read(1);
-                            if floats_only {
-                                numerical.add(value);
-                                units += 1;
-                            }
-                        }
-                    }
-                    _ => {
-                        let value = numeric::first_window_view(sample, grid).value;
-                        if !value.is_stale() {
-                            row.samples_read(weight(value));
-                            floats_only = false;
-                        }
+        if reader.scanned_to().is_some_and(|through| through > lower) {
+            // Some window members must still come from replay, for example after a prime.
+            return Ok(None);
+        }
+        let function = window_function(operator);
+        let may_replay_native =
+            matches!(function, RangeFunction::Fold(FoldKind::Avg | FoldKind::Sum));
+        let input = self
+            .schedule
+            .rate_window(tick, source_starts(operator))
+            .into();
+        let arithmetic = Row::new(row.control, row.account);
+        let outcome = (|| {
+            let mut kernel = Kernel::new(function, [0.0; 2], tick, input, row.account);
+            let mut units = 0;
+            let mut failure = None;
+            let mut seen_float = false;
+            let mut native_prefix = false;
+            work.max_windows = work.max_windows.max(1);
+            self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
+                let sample = numeric::first_window_view(sample, grid);
+                if sample.time_ms > lower && !sample.value.is_stale() {
+                    let weight = weight(sample.value);
+                    row.samples_read(weight);
+                    add_units(&mut units, weight, row.account);
+                    work.folds = work.folds.saturating_add(1);
+                    seen_float |= matches!(sample.value, SampleValueRef::Float(_));
+                    native_prefix = may_replay_native && !seen_float;
+                    if failure.is_none() {
+                        failure = kernel
+                            .receive_with(
+                                sample,
+                                crate::histogram_work::HistogramWork::streaming(&arithmetic),
+                            )
+                            .err();
                     }
                 }
+                // A later float makes a native-only second pass unnecessary.
+                Ok((!native_prefix).then_some(sample.time_ms))
+            })?;
+            row.control.check()?;
+            if let Some(error) = failure {
+                return Err(error.into());
             }
-            Ok(())
+            let grid = Grid {
+                start_ms: self.ticks.start_ms,
+                end_ms: tick,
+                interval_ms: self.schedule.step_ms,
+            };
+            loop {
+                match kernel.finish_pass(row.control, row.account)? {
+                    Pass::Complete(result) => return Ok(Some((result, units, None))),
+                    Pass::Replay => {}
+                    Pass::Backing(_) => {
+                        unreachable!("ordinary range kernels need no backing store")
+                    }
+                }
+                let start = reader.keep_from().expect("native window prefix");
+                reader.window_row(start, tick, row, &mut |point| {
+                    let sample = numeric::first_window_view(point.sample, grid);
+                    kernel.receive_with(
+                        sample,
+                        crate::histogram_work::HistogramWork::streaming(&arithmetic),
+                    )?;
+                    work.folds = work.folds.saturating_add(1);
+                    Ok(ControlFlow::Continue(()))
+                })?;
+            }
+        })();
+        row.absorb(&arithmetic);
+        outcome
+    }
+
+    pub(super) fn advance_instant_tail<S: SeriesSource>(
+        &self,
+        tail: &mut InstantTail,
+        operator: WindowOperator,
+        reader: &mut SeriesReader<S>,
+        tick: i64,
+        row: &mut Row,
+        work: &mut WindowWork,
+    ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
+        let lower = tick - self.schedule.width;
+        tail.expire(tick, lower);
+        self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
+            let sample = numeric::first_window_view(sample, grid);
+            if sample.time_ms > lower && !sample.value.is_stale() {
+                let units = weight(sample.value);
+                row.samples_read(units);
+                tail.observe(sample.time_ms, units, *self, row.account);
+            }
+            // With increasing stored timestamps, any later window that contains a
+            // discarded operand also contains the two newer eligible operands.
+            Ok(tail
+                .first()
+                .map_or(Some(sample.time_ms), |first| first.checked_sub(1)))
         })?;
-        if !floats_only {
-            return Ok(None);
+        if let Some(through) = reader.scanned_to()
+            && let Some(consumed) = tail
+                .first()
+                .map_or(Some(through), |first| first.checked_sub(1))
+        {
+            reader.release_inclusive_row(consumed, row)?;
         }
-        // The vector contract gives replay identical bits. The forward scan has every member
-        // on this disjoint grid. Check cancellation before carrying the completed result out.
-        row.control.check()?;
-        let result = if units == 0 {
-            Output::default()
+        let result = if tail.points.iter().all(Option::is_some) {
+            let (control, account) = (row.control, row.account);
+            self.evaluate_tick(
+                operator,
+                reader,
+                tick,
+                tail.points[1],
+                None,
+                None,
+                row,
+                control,
+                account,
+                work,
+            )?
+            .0
         } else {
-            let value = OwnedValue::Float(numerical.finish(kind));
             Output {
-                float_samples: crate::statistics::hold_float(row.account, value.as_ref()),
-                value: Some(value),
-                nonempty: true,
+                nonempty: tail.first().is_some(),
                 ..Output::default()
             }
         };
-        work.max_windows = work.max_windows.max(1);
-        work.folds = work.folds.saturating_add(units);
-        Ok(Some((result, units, None)))
+        Ok((result, tail.units, None))
     }
 
     pub(super) fn evaluate_tick<S: SeriesSource>(
@@ -137,6 +223,7 @@ impl MovingScan {
         operator: WindowOperator,
         reader: &mut SeriesReader<S>,
         tick: i64,
+        replay_through: Option<i64>,
         range_clock: Option<(i64, i64)>,
         released: Option<i64>,
         row: &mut Row,
@@ -146,18 +233,7 @@ impl MovingScan {
     ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
         let anchored = matches!(operator, WindowOperator::Transitions { anchored: true, .. });
         let lower = tick - self.schedule.width;
-        let start_timestamps = match operator {
-            WindowOperator::Rolling(RollingOperator::Extrapolated {
-                start_timestamps, ..
-            })
-            | WindowOperator::Instant {
-                start_timestamps, ..
-            }
-            | WindowOperator::Transitions {
-                start_timestamps, ..
-            } => start_timestamps,
-            _ => false,
-        };
+        let start_timestamps = source_starts(operator);
         let window = match operator {
             WindowOperator::Rolling(RollingOperator::Extended { smoothed, .. }) => {
                 self.schedule.extended_window(tick, smoothed)
@@ -197,49 +273,54 @@ impl MovingScan {
                 .statistics_only
                 .then(crate::histogram_stats::StatisticsDecoder::default);
             let mut index = 0;
-            reader.window_row(replay_start, tick, row, &mut |point| {
-                let sample = point.sample;
-                if self.statistics_only
-                    && !sample.value.is_stale()
-                    && !matches!(sample.value, SampleValueRef::Float(_))
-                    && released.is_some_and(|released| sample.time_ms <= released)
-                {
-                    release_from = Some(sample.time_ms);
-                }
-                let projected = decoder
-                    .as_mut()
-                    .map(|decoder| {
-                        decoder.next_with(
-                            sample.value,
-                            crate::histogram_work::HistogramWork::streaming(&arithmetic),
-                        )
-                    })
-                    .transpose()?;
-                // A retained predecessor primes hint inference but is not a window member.
-                if sample.time_ms < start {
-                    return Ok(ControlFlow::Continue(()));
-                }
-                let sample = projected.as_ref().map_or(sample, |(value, _)| SampleRef {
-                    value: value.as_ref(),
-                    ..sample
-                });
-                let sample = numeric::first_window_view(sample, grid);
-                if sample.value.is_stale() {
-                    return Ok(ControlFlow::Continue(()));
-                }
-                let widened = sample.time_ms > lower;
-                let member = if anchored {
-                    sample.time_ms > input.range_start_ms
-                } else {
-                    widened
-                };
-                if widened && measure {
-                    add_units(&mut units, weight(sample.value), account);
-                }
-                consume(index, sample, member)?;
-                index += u64::from(member);
-                Ok(ControlFlow::Continue(()))
-            })?;
+            reader.window_row(
+                replay_start,
+                replay_through.unwrap_or(tick),
+                row,
+                &mut |point| {
+                    let sample = point.sample;
+                    if self.statistics_only
+                        && !sample.value.is_stale()
+                        && !matches!(sample.value, SampleValueRef::Float(_))
+                        && released.is_some_and(|released| sample.time_ms <= released)
+                    {
+                        release_from = Some(sample.time_ms);
+                    }
+                    let projected = decoder
+                        .as_mut()
+                        .map(|decoder| {
+                            decoder.next_with(
+                                sample.value,
+                                crate::histogram_work::HistogramWork::streaming(&arithmetic),
+                            )
+                        })
+                        .transpose()?;
+                    // A retained predecessor primes hint inference but is not a window member.
+                    if sample.time_ms < start {
+                        return Ok(ControlFlow::Continue(()));
+                    }
+                    let sample = projected.as_ref().map_or(sample, |(value, _)| SampleRef {
+                        value: value.as_ref(),
+                        ..sample
+                    });
+                    let sample = numeric::first_window_view(sample, grid);
+                    if sample.value.is_stale() {
+                        return Ok(ControlFlow::Continue(()));
+                    }
+                    let widened = sample.time_ms > lower;
+                    let member = if anchored {
+                        sample.time_ms > input.range_start_ms
+                    } else {
+                        widened
+                    };
+                    if widened && measure {
+                        add_units(&mut units, weight(sample.value), account);
+                    }
+                    consume(index, sample, member)?;
+                    index += u64::from(member);
+                    Ok(ControlFlow::Continue(()))
+                },
+            )?;
             measure = false;
             Ok(())
         };
@@ -252,10 +333,7 @@ impl MovingScan {
         let reducer = match operator {
             WindowOperator::Rolling(RollingOperator::Extended { kind, smoothed }) => {
                 Reducer::Extended(crate::range_extended::ForwardRange::new(
-                    input,
-                    kind,
-                    smoothed,
-                    account,
+                    input, kind, smoothed, account,
                 ))
             }
             WindowOperator::SmoothedSelector => {
@@ -265,25 +343,13 @@ impl MovingScan {
                     account,
                 ))
             }
-            _ => {
-                let function = match operator {
-                    WindowOperator::Rolling(RollingOperator::Numeric(kind))
-                    | WindowOperator::Select(kind)
-                    | WindowOperator::Transitions { kind, .. } => RangeFunction::Fold(kind),
-                    WindowOperator::Rolling(RollingOperator::Extrapolated { kind, .. }) => {
-                        RangeFunction::Rate(RateFunction::Extrapolated(kind))
-                    }
-                    WindowOperator::Instant { counter, .. } => {
-                        RangeFunction::Rate(RateFunction::Instant { counter })
-                    }
-                    WindowOperator::Count => RangeFunction::Fold(FoldKind::Count),
-                    WindowOperator::Present => RangeFunction::Fold(FoldKind::Present),
-                    WindowOperator::Last => RangeFunction::Fold(FoldKind::Last),
-                    WindowOperator::Rolling(RollingOperator::Extended { .. })
-                    | WindowOperator::SmoothedSelector => unreachable!(),
-                };
-                Reducer::Kernel(Kernel::new(function, [0.0; 2], tick, input, account))
-            }
+            _ => Reducer::Kernel(Kernel::new(
+                window_function(operator),
+                [0.0; 2],
+                tick,
+                input,
+                account,
+            )),
         };
         work.max_windows = work.max_windows.max(1);
         let outcome = (|| -> Result<Output, ExecutionError> {
@@ -351,5 +417,99 @@ impl MovingScan {
         row.absorb(&arithmetic);
         let result = outcome?;
         Ok((result, units, release_from))
+    }
+}
+
+pub(super) struct InstantTail {
+    points: [Option<i64>; 2],
+    units: u64,
+    head: usize,
+    expiries: AccountedVec<(i64, u64)>,
+}
+
+impl InstantTail {
+    pub(super) fn new(account: &QueryAccounting) -> Self {
+        Self {
+            points: [None, None],
+            units: 0,
+            head: 0,
+            expiries: AccountedVec::new(account, MemoryKind::Workspace),
+        }
+    }
+
+    fn first(&self) -> Option<i64> {
+        self.points[0].or(self.points[1])
+    }
+
+    fn expire(&mut self, tick: i64, lower: i64) {
+        for point in &mut self.points {
+            *point = point.filter(|&time| time > lower);
+        }
+        while let Some(&(_, units)) = self.expiries.get(self.head).filter(|entry| entry.0 <= tick) {
+            self.units -= units;
+            self.head += 1;
+        }
+        if self.head != 0 && self.head >= self.expiries.len() - self.head {
+            self.expiries.drain(..self.head);
+            self.head = 0;
+        }
+    }
+
+    fn observe(&mut self, time: i64, units: u64, scan: MovingScan, account: &QueryAccounting) {
+        self.points = [self.points[1], Some(time)];
+        add_units(&mut self.units, units, account);
+        let Some(expiry) = time
+            .checked_add(scan.schedule.width)
+            .filter(|&end| end <= scan.ticks.end_ms)
+        else {
+            return;
+        };
+        let expiry = crate::range_rolling::first_window_tick(
+            expiry,
+            scan.ticks.start_ms,
+            scan.ticks.end_ms,
+            scan.schedule.step_ms,
+        );
+        if let Some(last) = self.expiries.last_mut().filter(|last| last.0 == expiry) {
+            add_units(&mut last.1, units, account);
+        } else {
+            self.expiries.push((expiry, units));
+        }
+    }
+}
+
+fn source_starts(operator: WindowOperator) -> bool {
+    match operator {
+        WindowOperator::Rolling(RollingOperator::Extrapolated {
+            start_timestamps, ..
+        })
+        | WindowOperator::Instant {
+            start_timestamps, ..
+        }
+        | WindowOperator::Transitions {
+            start_timestamps, ..
+        } => start_timestamps,
+        _ => false,
+    }
+}
+
+fn window_function(operator: WindowOperator) -> RangeFunction {
+    match operator {
+        WindowOperator::Rolling(RollingOperator::Numeric(kind))
+        | WindowOperator::Select(kind)
+        | WindowOperator::Transitions { kind, .. } => RangeFunction::Fold(kind),
+        WindowOperator::Rolling(RollingOperator::Extrapolated { kind, .. }) => {
+            RangeFunction::Rate(RateFunction::Extrapolated(kind))
+        }
+        WindowOperator::Instant { counter, .. } => {
+            RangeFunction::Rate(RateFunction::Instant { counter })
+        }
+        WindowOperator::Count => RangeFunction::Fold(FoldKind::Count),
+        WindowOperator::Present => RangeFunction::Fold(FoldKind::Present),
+        WindowOperator::Last => RangeFunction::Fold(FoldKind::Last),
+        WindowOperator::Rolling(RollingOperator::Extended { .. })
+        | WindowOperator::SmoothedSelector => {
+            unreachable!("extended or smoothed input needs its boundary reducer")
+        }
     }
 }

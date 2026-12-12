@@ -486,6 +486,8 @@ pub(crate) struct CursorCounts {
     pub peak: AtomicUsize,
     pub next_calls: AtomicUsize,
     pub samples_returned: AtomicUsize,
+    #[cfg(test)]
+    pub peak_pinned_pages: AtomicUsize,
 }
 
 pub(crate) struct GeneratedSeries {
@@ -636,6 +638,11 @@ impl GeneratedVector<'_> {
         }
         work(1);
         self.pins.insert(page);
+        #[cfg(test)]
+        self.source
+            .counters
+            .peak_pinned_pages
+            .fetch_max(self.pins.len(), Ordering::Relaxed);
         Ok(())
     }
 

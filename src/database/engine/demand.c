@@ -520,6 +520,7 @@ static bool select_candidate(RRDENG_READER *reader, time_t minimum, DEMAND_CANDI
 }
 
 static void release_page(RRDENG_READER *reader, READER_PAGE *pin) {
+    if(reader->cursor.pgd == pin->geometry.data) reader->cursor = (PGDC){0};
     if(reader->from.owner == pin) reader->from = (READER_SNAPSHOT){0};
     if(reader->replay && reader->replay->owner == pin) *reader->replay = (READER_VIEW){0};
     if(pin->datafile) datafile_release(pin->datafile, DATAFILE_ACQUIRE_PAGE_DETAILS);

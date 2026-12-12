@@ -768,7 +768,11 @@ impl Cursor<'_> {
         }
     }
 
-    fn release_impl(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
+    fn release_impl(
+        &mut self,
+        from_ms: i64,
+        callback: &checked::Callback<'_>,
+    ) -> Result<(), StorageError> {
         self.invalidate();
         let provider = self.owner.provider;
         let mut error = types::Bytes::default();
@@ -777,7 +781,7 @@ impl Cursor<'_> {
                 provider.table.context,
                 self.owner.handle,
                 from_ms,
-                checked::Callback::new(control, provider.account).as_ptr(),
+                callback.as_ptr(),
                 &mut error,
             )
         };
@@ -943,7 +947,15 @@ impl storage::VectorCursor for Cursor<'_> {
         self.map_next_impl::<false, _>(until_ms, &row.callback, Some(row), |next| map(next, row))
     }
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
-        self.release_impl(from_ms, control)
+        let callback = checked::Callback::new(control, self.owner.provider.account);
+        self.release_impl(from_ms, &callback)
+    }
+    fn release_with(
+        &mut self,
+        from_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<(), StorageError> {
+        self.release_impl(from_ms, &row.callback)
     }
     fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
         self.window_impl(first_ms, control)

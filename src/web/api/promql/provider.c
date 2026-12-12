@@ -196,6 +196,7 @@ static uint32_t selection_open(void *context, void *query, const netdata_promql_
     selection->names_only = selection->query->context->names_only;
     static const char average[] = "avg_over_time";
     if(selection->query->context->decoded_replay && request->range_ms > 0 &&
+       request->step_ms < request->range_ms &&
        request->function.len == sizeof(average) - 1 &&
        !memcmp(request->function.data, average, sizeof(average) - 1))
         selection->decoded_range_ms = request->range_ms;
@@ -817,8 +818,11 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
                                const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     PROMQL_CURSOR *cursor = handle;
     if(cursor->error_status) return cursor->error_status;
-    flush_gauge_points(cursor);
     if(from_ms <= cursor->from_ms) return NETDATA_PROMQL_OK;
+    // At the immediate successor there is nothing left to replay or to examine.
+    // Do not open the next page just to discard the current one.
+    bool empty_window = from_ms > cursor->to_ms && before_timestamp(from_ms) == cursor->to_ms;
+    if(!empty_window) flush_gauge_points(cursor);
     PROMQL_PHYSICAL *physical = cursor->physical;
     PROMQL_READ_FRAME frame;
     RRDENG_READ_OPERATION operation = promql_read_operation(&frame, control);
@@ -828,7 +832,10 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
         cursor_advance(cursor, &cursor->forward, cursor->pending_marker_next, 1);
     }
     time_t first = promql_ceil_seconds(from_ms);
-    if(from_ms > cursor->to_ms) {
+    if(empty_window) {
+        cursor->from = cursor->forward;
+    }
+    else if(from_ms > cursor->to_ms) {
         // Fold up to the first unread successor. The point at from stays in the forward decoder.
         while(!cursor->forward.ended) {
             netdata_promql_point_t point;
@@ -865,11 +872,25 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
         PROMQL_SPAN_STATE *span = &cursor->spans[i];
         if(!span->reader) continue;
         if(first > physical->spans[i].last + physical->spans[i].counter_boundary_s) {
+            if(cursor->forward.reader == span->reader) flush_gauge_points(cursor);
             flush_span_work(cursor, span);
             RRDENG_READER *reader = span->reader;
             forget_reader(cursor, reader);
             rrdeng_reader_close(reader, &operation);
             span->reader = NULL;
+            span->replay_open = false;
+            continue;
+        }
+        if(empty_window) {
+            if(cursor->forward.reader == span->reader && cursor->forward_page_retained &&
+               cursor->forward_page.last < first) {
+                flush_gauge_points(cursor);
+                cursor->gauge_limit = 0;
+                cursor->forward_page = (RRDENG_DEMAND_PAGE){0};
+                cursor->forward_page_retained = false;
+            }
+            rrdeng_reader_window_reset(span->reader);
+            rrdeng_reader_window_trim(span->reader, first);
             span->replay_open = false;
             continue;
         }

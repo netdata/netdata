@@ -300,7 +300,7 @@ where
             }
             let series = &roster[member.ordinal].value;
             let reduced = run
-                .reduce_stored(window, physical, &mut member.reader, read, row)
+                .reduce_stored(window, physical, &mut member.reader, read, false, row)
                 .and_then(|result| {
                     if final_tick {
                         member.reader.close(row)?;
@@ -397,7 +397,7 @@ impl FoldRun<'_> {
     ) -> Result<Option<ValueParts>, ExecutionError> {
         let mut reader = reader;
         let (result, units) =
-            self.reduce_stored(window, physical, &mut reader, Read::Forward, row)?;
+            self.reduce_stored(window, physical, &mut reader, Read::Forward, true, row)?;
         reader.release(row)?;
         self.stored_output(window, series, result, units)
     }
@@ -408,6 +408,7 @@ impl FoldRun<'_> {
         physical: RateWindow,
         reader: &mut MatrixStream<impl SeriesSource>,
         read: Read,
+        consume_input: bool,
         row: &mut crate::streaming::Row,
     ) -> Result<(Output, u64), ExecutionError> {
         let (control, account) = (self.control, self.account);
@@ -436,7 +437,7 @@ impl FoldRun<'_> {
             let mut units = 0;
             let mut kernel_error = None;
             // Finish this member's matrix before surfacing an arithmetic error.
-            reader.visit_members(read, row, |_, sample| {
+            let mut receive = |sample: SampleRef<'_>| {
                 add_units(&mut units, weight(sample.value), account);
                 if kernel_error.is_none() {
                     match &mut reducer {
@@ -462,8 +463,35 @@ impl FoldRun<'_> {
                         }
                     }
                 }
-                Ok(())
-            })?;
+            };
+            let needs_input_replay = matches!(
+                window.function,
+                RangeFunction::Numeric(NumericRangeFunction::Quantile | NumericRangeFunction::Mad)
+                    | RangeFunction::Rate(RateFunction::Extrapolated(_))
+            );
+            if consume_input
+                && !needs_input_replay
+                && !self.plan.statistics_only
+                && window.extended_rate.is_none()
+            {
+                let native_replay = matches!(window.function, RangeFunction::Fold(FoldKind::Sum | FoldKind::Avg));
+                let end = window.matrix.end_ms;
+                let mut seen_float = false;
+                let mut retain = false;
+                reader.visit_consuming(row, |sample| {
+                    if !sample.value.is_stale() {
+                        seen_float |= matches!(sample.value, SampleValueRef::Float(_));
+                        retain = native_replay && !seen_float;
+                        receive(numeric::at_tick(sample, end));
+                    }
+                    Ok(!retain)
+                })?;
+            } else {
+                reader.visit_members(read, row, |_, sample| {
+                    receive(sample);
+                    Ok(())
+                })?;
+            }
             if read == Read::Forward && !window.invariant {
                 row.samples_read(units);
             }

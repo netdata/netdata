@@ -168,7 +168,12 @@ impl RawSelection for FoldSeed {
 
 pub(super) struct WindowInput {
     operator: WindowOperator,
-    decoder: Option<crate::histogram_stats::StatisticsDecoder>,
+    state: WindowInputState,
+}
+
+enum WindowInputState {
+    Read(Option<crate::histogram_stats::StatisticsDecoder>),
+    Instant(Option<AccountedBox<window::InstantTail>>),
 }
 
 struct PendingValue {
@@ -256,13 +261,20 @@ impl MemberInput for WindowInput {
         series: &'a impl Series,
         _account: &QueryAccounting,
     ) -> (Self, Self::State<'a>) {
+        let state = if matches!(config, WindowOperator::Instant { .. })
+            && plan.fixed.is_none()
+            && !plan.statistics_only
+            && plan.schedule.step_ms > 0
+            && plan.schedule.step_ms < plan.schedule.width
+        {
+            WindowInputState::Instant(None)
+        } else {
+            WindowInputState::Read(
+                plan.statistics_only.then(crate::histogram_stats::StatisticsDecoder::default),
+            )
+        };
         (
-            Self {
-                operator: config,
-                decoder: plan
-                    .statistics_only
-                    .then(crate::histogram_stats::StatisticsDecoder::default),
-            },
+            Self { operator: config, state },
             WindowMemberState {
                 pending: PendingValue { value: None },
                 first_label: (series.label_count() > 0).then(|| series.label(0).name),
@@ -1590,6 +1602,7 @@ where
                     reader,
                     tick,
                     None,
+                    None,
                     released,
                     row,
                     run.control,
@@ -2471,29 +2484,8 @@ impl Plan {
                         .ok_or(StorageError::Invalid("invalid group window schedule"))?,
                 }
             };
-            let forward = match member.input.operator {
-                WindowOperator::Rolling(RollingOperator::Numeric(
-                    kind @ (FoldKind::Avg | FoldKind::Sum),
-                )) if fixed.is_none()
-                    && self.source_shift_ms() == 0
-                    && !self.statistics_only
-                    && self.schedule.width > 0
-                    && self.schedule.step_ms >= self.schedule.width =>
-                {
-                    scan.advance_disjoint_fold(kind, reader, tick, row, &mut run.work)?
-                }
-                _ => {
-                    scan.advance_tick(reader, tick, &mut member.input.decoder, row)?;
-                    None
-                }
-            };
-            let next = tick.checked_add(self.schedule.step_ms);
-            let released = next.and_then(|next| {
-                reader
-                    .scanned_to()
-                    .map(|scanned| (next - self.schedule.width).min(scanned))
-            });
-            let nominal_end = match member.input.operator {
+            let operator = member.input.operator;
+            let nominal_end = match operator {
                 WindowOperator::Rolling(RollingOperator::Extended { smoothed, .. }) => {
                     Some(self.schedule.extended_window(tick, smoothed).end_ms)
                 }
@@ -2501,13 +2493,50 @@ impl Plan {
                 | WindowOperator::Transitions { anchored: true, .. } => Some(tick),
                 _ => None,
             };
+            let range_clock = nominal_end.map(|end| run.rate_clock(self, end));
+            let forward = match &mut member.input.state {
+                WindowInputState::Instant(tail) => {
+                    let tail = tail.get_or_insert_with(|| {
+                        AccountedBox::new(
+                            window::InstantTail::new(run.account),
+                            &AllocationContext::new(run.account, MemoryKind::Workspace),
+                        )
+                    });
+                    Some(scan.advance_instant_tail(tail, operator, reader, tick, row, &mut run.work)?)
+                }
+                WindowInputState::Read(decoder) => {
+                    let forward = if fixed.is_none()
+                        && !self.statistics_only
+                        && self.schedule.width > 0
+                        && self.schedule.step_ms >= self.schedule.width
+                    {
+                        scan.advance_disjoint_window(operator, reader, tick, row, &mut run.work)?
+                    } else {
+                        None
+                    };
+                    if forward.is_none() {
+                        scan.advance_tick(reader, tick, decoder, row)?;
+                    }
+                    forward
+                }
+            };
+            let final_tick = fixed.is_none() && tick == scan.ticks.end_ms;
+            let released = reader.scanned_to().and_then(|scanned| {
+                if final_tick {
+                    Some(scanned)
+                } else {
+                    tick.checked_add(self.schedule.step_ms)
+                        .map(|next| (next - self.schedule.width).min(scanned))
+                }
+            });
             let (mut result, units, release_from) = match forward {
                 Some(result) => result,
                 None => scan.evaluate_tick(
                     member.input.operator,
                     reader,
                     tick,
-                    nominal_end.map(|end| run.rate_clock(self, end)),
+                    None,
+                    range_clock,
                     released,
                     row,
                     run.control,
@@ -2570,7 +2599,11 @@ impl Plan {
             if let Some(released) = released
                 && reader.keep_from().is_some_and(|first| first <= released)
             {
-                reader.release(release_from.unwrap_or(released.saturating_add(1)), row)?;
+                if final_tick {
+                    reader.release_inclusive_row(released, row)?;
+                } else {
+                    reader.release(release_from.unwrap_or(released.saturating_add(1)), row)?;
+                }
             }
         }
         Ok(())

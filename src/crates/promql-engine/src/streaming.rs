@@ -191,7 +191,9 @@ impl<S: SeriesSource> SeriesReader<S> {
     /// Terminal publication must follow the producing cursor's release and destruction.
     pub(crate) fn close(&mut self, row: &Row) -> Result<(), ExecutionError> {
         self.sync_resources();
-        let result = if let Some(through) = self.scanned_to() {
+        let result = if let Some(through) = self.scanned_to()
+            && self.released_through() != Some(through)
+        {
             let mut release_row = Row::new(row.control, row.account);
             let result = self.release(through.saturating_add(1), &mut release_row);
             row.absorb(&release_row);
@@ -349,7 +351,11 @@ impl<S: SeriesSource> SeriesReader<S> {
         self.finish(result, control, account)
     }
 
-    fn release_inclusive_row(&mut self, time_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
+    pub(crate) fn release_inclusive_row(
+        &mut self,
+        time_ms: i64,
+        row: &mut Row,
+    ) -> Result<(), ExecutionError> {
         if time_ms < self.bounds.start_ms
             || self.released_through().is_some_and(|old| time_ms <= old)
         {
@@ -394,6 +400,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         let Some(to) = self.scanned_to() else {
             return Ok(());
         };
+        let to = to.min(matrix_end_ms);
         if first_ms > to {
             return Ok(());
         }
