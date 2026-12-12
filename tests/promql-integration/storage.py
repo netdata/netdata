@@ -44,7 +44,8 @@ CHECKPOINT_CALLBACK_CASES = {"native-fresh-positions", "legacy-fresh-positions",
                              "reset-gap-late-open", "mixed-late-open", "adjacent-fresh-cursors", "interleaved-fresh-cursors",
                              "recent-legacy", "recent-negative", "recent-absolute", "recent-mixed", "recent-reset-gap",
                              "recent-cancel-preserves-prefix", "recent-partial-native-failure", "recent-partial-legacy-failure",
-                             "release-inside-replayed-window", "release-to-adjacent-page"}
+                             "release-inside-replayed-window", "release-to-adjacent-page",
+                             "immediate-release-retained", "immediate-release-anchors"}
 DISCOVERY_CASES = {"negative", "reversed", "between-seconds", "zero", "positive-wide", "full-clock", "future-wide"}
 OUTPUT_CASES = {"scalar", "string-escaping", "vector", "rollback-during-assembly", "float-precision", "dense-20x360",
                 "plain-2049", "plain-100000", "gzip-2049", "gzip-100000",

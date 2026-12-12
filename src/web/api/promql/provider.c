@@ -896,14 +896,8 @@ static bool gauge_lower_after_point(const PROMQL_CURSOR *cursor, time_t first) {
         (previous - cursor->forward_page.first) % cursor->forward_page.cadence == 0;
 }
 
-static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64_t from_ms,
-                               const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
-    PROMQL_CURSOR *cursor = handle;
-    if(cursor->error_status) return cursor->error_status;
-    if(from_ms <= cursor->from_ms) return NETDATA_PROMQL_OK;
-    // At the immediate successor there is nothing left to replay or to examine.
-    // Do not open the next page just to discard the current one.
-    bool empty_window = from_ms > cursor->to_ms && before_timestamp(from_ms) == cursor->to_ms;
+static uint32_t release_spans(PROMQL_CURSOR *cursor, int64_t from_ms, time_t first, bool empty_window,
+                              const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     if(!empty_window) flush_gauge_points(cursor);
     PROMQL_PHYSICAL *physical = cursor->physical;
     PROMQL_READ_FRAME frame;
@@ -913,8 +907,8 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
         cursor->pending_marker = false;
         cursor_advance(cursor, &cursor->forward, cursor->pending_marker_next, 1);
     }
-    time_t first = promql_ceil_seconds(from_ms);
     if(empty_window) {
+        // Do not open the next page just to discard the current one.
         cursor->from = cursor->forward;
     }
     else if(from_ms > cursor->to_ms) {
@@ -981,6 +975,29 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
         if(!rrdeng_reader_window_release(span->reader, first, &operation, &failure))
             return reader_error(cursor, &frame, failure, error);
         flush_span_work(cursor, span);
+    }
+    return NETDATA_PROMQL_OK;
+}
+
+static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64_t from_ms,
+                               const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    PROMQL_CURSOR *cursor = handle;
+    if(cursor->error_status) return cursor->error_status;
+    if(from_ms <= cursor->from_ms) return NETDATA_PROMQL_OK;
+    time_t first = promql_ceil_seconds(from_ms);
+    bool empty_window = from_ms > cursor->to_ms && before_timestamp(from_ms) == cursor->to_ms;
+    if(empty_window && cursor->forward_page_retained && cursor->forward.next == first &&
+       first >= cursor->forward_page.first && first <= cursor->forward_page.last &&
+       cursor->physical->span_count == 1 && first <= cursor->physical->spans[0].last &&
+       !cursor->pending_marker && !cursor->replay_active && !cursor->spans[0].replay_open) {
+        // Both anchors stay on the one span. Preserve the counter projection and
+        // let DBengine retire any earlier pages or gaps at the new lower bound.
+        cursor->from = cursor->forward;
+        rrdeng_reader_window_trim(cursor->forward.reader, first);
+    }
+    else {
+        uint32_t status = release_spans(cursor, from_ms, first, empty_window, control, error);
+        if(status != NETDATA_PROMQL_OK) return status;
     }
     cursor->from_ms = from_ms;
     decoded_discard(cursor, from_ms);

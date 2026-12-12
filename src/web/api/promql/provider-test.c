@@ -425,11 +425,38 @@ static int checkpoint_release_after_replay(netdata_promql_provider_t *provider, 
     return checkpoint_verify_points(provider, cursor, provider->cursor_next, end + 1, end + 1, control, error);
 }
 
+static int checkpoint_immediate_release(netdata_promql_provider_t *provider, void *cursor,
+                                        netdata_promql_engine_t *engine,
+                                        const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    const int64_t base = (int64_t)PROVIDER_BASE * 1000;
+    netdata_promql_engine_observations_t before, now;
+    if(netdata_promql_engine_observations(engine, &before) != NETDATA_PROMQL_OK) return 1;
+    for(unsigned tick = 1; tick <= 4; tick++) {
+        int64_t when = base + tick * 1000;
+        if(checkpoint_verify_points(provider, cursor, provider->cursor_next, tick, tick, control, error)) return 1;
+        if(tick == 3) {
+            // After releasing 2s + 1ms, only the third increment is replayable.
+            if(provider->cursor_window(provider->context, cursor, when - 999, control, error) != NETDATA_PROMQL_OK ||
+               checkpoint_verify_points(provider, cursor, provider->cursor_window_next, 3, 3, control, error))
+                return 1;
+        }
+        if(provider->cursor_release(provider->context, cursor, when + 1, control, error) != NETDATA_PROMQL_OK ||
+           netdata_promql_engine_observations(engine, &now) != NETDATA_PROMQL_OK)
+            return 1;
+        // The first page contains four slots. Do not retain it or open its successor at the fourth release.
+        uint64_t baseline = before.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current;
+        uint64_t pinned = now.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current;
+        if(tick < 4 ? pinned <= baseline : pinned != baseline) return 1;
+    }
+    return checkpoint_verify_points(provider, cursor, provider->cursor_next, 5, 5, control, error);
+}
+
 static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_header_t *header __maybe_unused,
                                   const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     CHECKPOINT_SCENARIO *test = handle;
     PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-                                      .backing_directory = netdata_configured_cache_dir, .absolute = test->mode == 17};
+                                      .backing_directory = netdata_configured_cache_dir, .absolute = test->mode == 17,
+                                      .anchor_pins = test->mode == 26};
     netdata_promql_provider_t provider = promql_provider(&context);
     netdata_promql_bounds_t bounds = {(int64_t)(PROVIDER_BASE + 1) * 1000,
                                      (int64_t)(PROVIDER_BASE + test->points) * 1000};
@@ -506,6 +533,9 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
             test->errors += netdata_promql_control_cancel(test->control) != NETDATA_PROMQL_OK;
             // Each native page contains four slots. Cancellation is polled on loading the next page.
             for(unsigned k = 3; k <= 4; k++) {
+                test->errors += provider.cursor_release(provider.context, cursor.handle,
+                                                       (int64_t)(PROVIDER_BASE + k - 1) * 1000 + 1,
+                                                       control, error) != NETDATA_PROMQL_OK;
                 uint32_t status = provider.cursor_next(provider.context, cursor.handle, bounds.end_ms, control, &point, error);
                 test->errors += status != NETDATA_PROMQL_OK || point.sample.time_ms != (int64_t)(PROVIDER_BASE + k) * 1000 ||
                     point.sample.value.payload.float_bits != netdata_promql_double_bits(2.0 * k);
@@ -553,6 +583,10 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
     }
     if(test->mode == 23 || test->mode == 24) {
         test->errors += checkpoint_release_after_replay(&provider, cursor.handle, test->mode == 24, control, error);
+        goto finished;
+    }
+    if(test->mode == 25 || test->mode == 26) {
+        test->errors += checkpoint_immediate_release(&provider, cursor.handle, test->engine, control, error);
         goto finished;
     }
     if(test->mode >= 13 && test->mode <= 19) {
@@ -761,6 +795,7 @@ static int checkpoint_callbacks(netdata_promql_engine_t *engine, unsigned points
                           "recent-legacy", "recent-negative", "recent-absolute", "recent-mixed", "recent-reset-gap",
                           "recent-cancel-preserves-prefix", "recent-partial-native-failure", "recent-partial-legacy-failure",
                           "release-inside-replayed-window", "release-to-adjacent-page",
+                          "immediate-release-retained", "immediate-release-anchors",
     };
     int errors = 0;
     for(unsigned mode = 0; mode < sizeof(names) / sizeof(names[0]); mode++) {
