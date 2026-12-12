@@ -614,6 +614,9 @@ impl storage::Series for Series<'_> {
     fn label(&self, index: usize) -> LabelRef<'_> {
         self.labels[index]
     }
+    fn borrowed_labels(&self) -> Option<storage::LabelsRef<'_>> {
+        Some(&self.labels)
+    }
     fn resources(&self) -> ProviderResources {
         self.owner.resources()
     }

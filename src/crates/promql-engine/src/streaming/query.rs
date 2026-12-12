@@ -1507,7 +1507,7 @@ fn projected_labels<'a>(
     account: &QueryAccounting,
 ) -> Result<(&'a [u8], AccountedVec<crate::storage::LabelRef<'a>>), ExecutionError> {
     let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
-    let name = collect_projected_labels(series, projection, &mut labels, |_| control.check())?;
+    let name = collect_projected_labels(series, projection, &mut labels, control)?;
     Ok((name, labels))
 }
 
@@ -1515,18 +1515,30 @@ fn collect_projected_labels<'a>(
     series: &'a impl Series,
     projection: LabelProjection,
     labels: &mut AccountedVec<crate::storage::LabelRef<'a>>,
-    mut checkpoint: impl FnMut(usize) -> Result<(), crate::storage::Interrupted>,
+    control: &Control,
 ) -> Result<&'a [u8], ExecutionError> {
     labels.clear();
     let mut name = &[][..];
-    for i in 0..series.label_count() {
-        checkpoint(i)?;
-        let label = series.label(i);
+    let mut project = |label: crate::storage::LabelRef<'a>| {
         if label.name == b"__name__" {
             name = label.value;
         }
         if projection.keeps(label.name) {
             labels.push(label);
+        }
+    };
+    if let Some(view) = series.borrowed_labels() {
+        control.check()?;
+        let mut stride = crate::storage::ControlStride::new(control);
+        for &label in view {
+            stride.tick()?;
+            project(label);
+        }
+        control.check()?;
+    } else {
+        for i in 0..series.label_count() {
+            control.check()?;
+            project(series.label(i));
         }
     }
     Ok(name)

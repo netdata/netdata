@@ -164,15 +164,15 @@ impl Control {
         (status, remaining)
     }
 }
-/// Raw samples between deadline clock reads inside one walk; cancellation stays per sample.
+/// Maximum items between deadline reads in a walk. Every item still checks cancellation.
 pub(crate) const CONTROL_STRIDE: u32 = 1024;
-/// Amortizes deadline clock reads over raw samples while observing cancellation on every tick.
+/// Amortizes deadline reads over a page or a stable label row.
 pub(crate) struct ControlStride<'a> {
     control: &'a Control,
     remaining: u32,
 }
 impl<'a> ControlStride<'a> {
-    /// The walk performs a full check before each page, so the stride starts after one.
+    /// The caller performs a full check before the walk.
     pub(crate) fn new(control: &'a Control) -> Self {
         Self {
             control,
@@ -625,6 +625,12 @@ pub trait Series {
     /// Label names are unique and sorted by raw bytes until this handle is released.
     fn label_count(&self) -> usize;
     fn label(&self, index: usize) -> LabelRef<'_>;
+    /// Already resident descriptors in label order. Walking them must not call the
+    /// provider or change its resources. Other providers keep the checked getters.
+    #[doc(hidden)]
+    fn borrowed_labels(&self) -> Option<LabelsRef<'_>> {
+        None
+    }
     fn label_views<'a>(
         &'a self,
         account: &QueryAccounting,

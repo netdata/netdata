@@ -7,7 +7,7 @@ use super::{
 use crate::{
     accounting::{AccountedVec, MemoryKind, QueryAccounting, QueryObservations},
     result::{OutputChunk, OutputError, OutputHeader, OutputSink},
-    storage::{Control, Interrupted},
+    storage::{Control, ControlStride, Interrupted},
     value::SampleValueRef,
 };
 
@@ -118,6 +118,7 @@ fn output_labels(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<AccountedVec<types::Label>, Interrupted> {
+    control.check()?;
     let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
     fill_output_labels(&mut labels, values, control, account)?;
     Ok(labels)
@@ -130,8 +131,10 @@ fn fill_output_labels(
     account: &QueryAccounting,
 ) -> Result<(), Interrupted> {
     labels.clear();
+    // Both callers check the full deadline before conversion and before delivery.
+    let mut stride = ControlStride::new(control);
     for value in values {
-        control.check()?;
+        stride.tick()?;
         account.work(1);
         labels.push_with_capacity_hint(
             types::Label {
@@ -406,7 +409,7 @@ impl OutputSink for Sink {
                 {
                     control.check()?;
                     account.work(1);
-                    control.check()?;
+                    control.check_cancelled()?;
                     account.work(1);
                     singleton = types::Sample {
                         time_ms: point.time_ms,

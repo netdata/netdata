@@ -1890,9 +1890,7 @@ where
                             (id, &owned_labels)
                         } else if let Some((projection, labels)) = &mut source_labels {
                             let series = &roster[sample.ordinal].value;
-                            collect_projected_labels(series, *projection, labels, |_| {
-                                control.check()
-                            })?;
+                            collect_projected_labels(series, *projection, labels, control)?;
                             (sample.ordinal, labels)
                         } else {
                             owned_labels = self.labels(runs, sample.ordinal, control, account)?;

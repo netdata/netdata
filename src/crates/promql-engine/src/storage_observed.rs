@@ -526,6 +526,11 @@ impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSer
         self.observe();
         label
     }
+    fn borrowed_labels(&self) -> Option<LabelsRef<'_>> {
+        let labels = self.value.as_ref().expect("live series").borrowed_labels()?;
+        self.observe();
+        Some(labels)
+    }
     fn cursor(
         &self,
         bounds: TimeBounds,

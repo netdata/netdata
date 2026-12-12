@@ -10,6 +10,7 @@ struct Delivery {
     cancel_status: Cell<u32>,
     borrowed_status: Cell<u32>,
     values: RefCell<Vec<(i64, u32, u64)>>,
+    expected_labels: Option<Vec<types::Label>>,
     commit_observations: Cell<Option<types::QueryObservations>>,
     errors: RefCell<Vec<u8>>,
 }
@@ -78,6 +79,18 @@ unsafe extern "C" fn chunk(
         }
         types::CHUNK_SERIES => {
             let series = unsafe { value.payload.series };
+            if let Some(expected) = &delivery.expected_labels {
+                let labels = unsafe { checked::slice(series.labels.data, series.labels.len) };
+                if !labels.is_ok_and(|labels| {
+                    labels.len() == expected.len()
+                        && labels.iter().zip(expected).all(|(a, b)| unsafe {
+                            checked::bytes(a.name).ok() == checked::bytes(b.name).ok()
+                                && checked::bytes(a.value).ok() == checked::bytes(b.value).ok()
+                        })
+                }) {
+                    return types::OUTPUT_ERROR;
+                }
+            }
             for value in unsafe {
                 std::slice::from_raw_parts(series.points.data, series.points.len as usize)
             } {
@@ -325,6 +338,82 @@ fn foreign_output_preserves_errors_and_the_successful_commit_boundary() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn wide_projected_rows_check_deadlines_by_stride_and_preserve_every_label() {
+    use crate::storage::{CONTROL_STRIDE, clock_reads};
+    let names: Vec<_> = (0..2 * CONTROL_STRIDE)
+        .map(|i| format!("zz{i:06}"))
+        .collect();
+    unsafe {
+        let engine = engine();
+        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
+        let query = compiled(engine, b"avg_over_time(m[1s])");
+        let mut fixture = Fixture::new(1);
+        fixture.labels.extend(names.iter().map(|name| types::Label {
+            name: types::Bytes::of(name.as_bytes()),
+            value: types::Bytes::of(b"v"),
+        }));
+        let mut delivery = Delivery {
+            // avg_over_time drops __name__ and keeps zone and all zz* labels.
+            expected_labels: Some(fixture.labels[1..].to_vec()),
+            ..Delivery::default()
+        };
+        let options = types::ControlOptions {
+            header: types::Header::of::<types::ControlOptions>(),
+            deadline_present: 1,
+            nanoseconds: 0,
+            seconds: 3600,
+        };
+        let mut token = ptr::null_mut();
+        assert_eq!(
+            netdata_promql_control_create(engine, &options, &mut token),
+            types::OK
+        );
+        let request = types::Request {
+            kind: types::REQUEST_RANGE,
+            end_ms: 4000,
+            step_ms: 1000,
+            ..instant(1000)
+        };
+        let mut report = ptr::null_mut();
+        clock_reads::take();
+        assert_eq!(
+            netdata_promql_execute(
+                query,
+                &fixture.table(),
+                &request,
+                token,
+                &delivery.table(),
+                &mut report
+            ),
+            types::OK
+        );
+        let clocks = clock_reads::take();
+        // The input has one point per second, so each open-left window emits just that point.
+        assert_eq!(
+            *delivery.values.borrow(),
+            [1, 2, 3, 4].map(|i| (1000 * i, types::VALUE_FLOAT, (i as f64).to_bits()))
+        );
+        for owner in ["streaming/query.rs", "c_abi/output.rs"] {
+            let reads: u64 = clocks
+                .iter()
+                .filter(|((file, _), _)| file.ends_with(owner))
+                .map(|(_, reads)| reads)
+                .sum();
+            // Allow endpoint checks and the two stride boundaries per row.
+            assert!(
+                reads > 0 && reads <= 4 * 8,
+                "{owner} used {reads} deadline reads"
+            );
+        }
+        assert_eq!(netdata_promql_report_release(report), types::OK);
+        assert_eq!(netdata_promql_control_release(token), types::OK);
+        assert_eq!(netdata_promql_query_release(query), types::OK);
+        assert_eq!(netdata_promql_engine_release(engine), types::OK);
+        account.snapshot().assert_memory_released();
     }
 }
 
