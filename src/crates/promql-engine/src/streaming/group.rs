@@ -176,7 +176,9 @@ enum WindowInputState {
     Instant(Option<AccountedBox<window::InstantTail>>),
     Rate(window_rate::MovingRate),
     Fold(window_fold::MovingFold),
-    HeaderFold(AccountedBox<window_fold::HeaderFold>),
+    HeaderWindow(AccountedBox<window_fold::HeaderWindow>),
+    Special(AccountedBox<window_special::MovingSpecial>),
+    Anchored(AccountedBox<window_transitions::AnchoredTransitions>),
     Transition(Option<AccountedBox<window_transitions::Transitions>>),
     Regression(Option<AccountedBox<numeric::MovingRegression>>),
     Endpoint(window_endpoint::MovingEndpoint),
@@ -279,22 +281,30 @@ impl MemberInput for WindowInput {
                 read()
             }
         } else if let WindowOperator::Rolling(RollingOperator::Extrapolated {
-            kind,
-            start_timestamps,
+            start_timestamps, ..
         }) = config
             && moving
-            && (kind != crate::range_float::RateKind::Delta || overlap)
         {
             WindowInputState::Rate(window_rate::MovingRate::new(start_timestamps))
+        } else if moving && matches!(config, WindowOperator::Transitions { anchored: true, .. }) {
+            WindowInputState::Anchored(AccountedBox::new(
+                window_transitions::AnchoredTransitions::default(),
+                &AllocationContext::new(account, MemoryKind::Workspace),
+            ))
+        } else if moving && matches!(config, WindowOperator::Rolling(RollingOperator::Extended { .. })) {
+            WindowInputState::Special(AccountedBox::new(
+                window_special::MovingSpecial::default(),
+                &AllocationContext::new(account, MemoryKind::Workspace),
+            ))
         } else if matches!(config, WindowOperator::Instant { .. })
             && overlap
         {
             WindowInputState::Instant(None)
         } else if plan.statistics_only && plan.fixed.is_none() && plan.schedule.width > 0
-            && let Some(fold) = window_fold::MovingFold::new(config)
+            && let Some(window) = window_fold::HeaderWindow::new(config)
         {
-            WindowInputState::HeaderFold(AccountedBox::new(
-                window_fold::HeaderFold::new(fold),
+            WindowInputState::HeaderWindow(AccountedBox::new(
+                window,
                 &AllocationContext::new(account, MemoryKind::Workspace),
             ))
         } else if overlap
@@ -1496,6 +1506,7 @@ where
 {
     ordinal: usize,
     reader: Option<RawReader<'r, 'q, Q>>,
+    forward: Option<AccountedBox<window_special::MovingSpecial>>,
     decoder: Option<crate::histogram_stats::StatisticsDecoder>,
 }
 
@@ -1557,6 +1568,10 @@ where
         };
         for (ordinal, row) in self.roster.iter().enumerate() {
             run.control.check()?;
+            let mut forward = (!self.statistics_only).then(|| AccountedBox::new(
+                window_special::MovingSpecial::default(),
+                &AllocationContext::new(run.account, MemoryKind::Workspace),
+            ));
             let Some(reader) = crate::streaming::open_window_cursor(
                 &row.value,
                 run.scope.data_bounds,
@@ -1564,7 +1579,12 @@ where
                 self.statistics_only,
                 run.control,
                 run.account,
-                |_, _| Ok(()),
+                |sample, _| {
+                    if let Some(forward) = &mut forward {
+                        forward.seed(sample, &scan);
+                    }
+                    Ok(())
+                },
             )?
             else {
                 continue;
@@ -1572,6 +1592,7 @@ where
             self.members.push(SmoothMember {
                 ordinal,
                 reader: Some(reader),
+                forward,
                 decoder: scan
                     .statistics_only
                     .then(crate::histogram_stats::StatisticsDecoder::default),
@@ -1629,23 +1650,34 @@ where
                 .filter(|next| *next <= scan.ticks.end_ms);
             for member in &mut *self.members {
                 let reader = member.reader.as_mut().expect("smooth reader");
-                scan.advance_tick(reader, tick, &mut member.decoder, row)?;
+                let (mut result, _, release_from) = if let Some(forward) = &mut member.forward {
+                    forward.advance(
+                        &scan, WindowOperator::SmoothedSelector, reader, tick, None, row, &mut run.work,
+                    )?
+                } else {
+                    scan.advance_tick(reader, tick, &mut member.decoder, row)?;
+                    let released = next.and_then(|next| {
+                        reader
+                            .scanned_to()
+                            .map(|scanned| (next - scan.schedule.width).min(scanned))
+                    });
+                    scan.evaluate_tick(
+                        WindowOperator::SmoothedSelector,
+                        reader,
+                        tick,
+                        None,
+                        released,
+                        row,
+                        run.control,
+                        run.account,
+                        &mut run.work,
+                    )?
+                };
                 let released = next.and_then(|next| {
                     reader
                         .scanned_to()
                         .map(|scanned| (next - scan.schedule.width).min(scanned))
                 });
-                let (mut result, _, release_from) = scan.evaluate_tick(
-                    WindowOperator::SmoothedSelector,
-                    reader,
-                    tick,
-                    None,
-                    released,
-                    row,
-                    run.control,
-                    run.account,
-                    &mut run.work,
-                )?;
                 if next.is_none() {
                     reader.close(row)?;
                 }
@@ -1823,8 +1855,11 @@ where
                     run.control,
                     account,
                     |sample, row| {
-                        if let WindowInputState::HeaderFold(fold) = &mut self.members[ordinal].input.state {
-                            fold.seed(sample, row);
+                        match &mut self.members[ordinal].input.state {
+                            WindowInputState::HeaderWindow(fold) => fold.seed(sample, row),
+                            WindowInputState::Special(special) => special.seed(sample, &plan.series_scan()),
+                            WindowInputState::Anchored(anchored) => anchored.seed(sample, &plan.series_scan(), row),
+                            _ => {}
                         }
                         Ok(())
                     },
@@ -2564,8 +2599,14 @@ impl Plan {
                 WindowInputState::Fold(fold) => Some(fold.advance(
                     &scan, operator, reader, tick, row, &mut run.work,
                 )?),
-                WindowInputState::HeaderFold(fold) => Some(fold.advance(
-                    &scan, operator, reader, tick, row, &mut run.work,
+                WindowInputState::HeaderWindow(fold) => Some(fold.advance(
+                    &scan, operator, reader, tick, range_clock, row, &mut run.work,
+                )?),
+                WindowInputState::Anchored(anchored) => Some(anchored.advance(
+                    &scan, operator, reader, tick, range_clock, row, &mut run.work,
+                )?),
+                WindowInputState::Special(special) => Some(special.advance(
+                    &scan, operator, reader, tick, range_clock, row, &mut run.work,
                 )?),
                 WindowInputState::Rate(rate) => Some(rate.advance(
                     &scan, operator, reader, tick, range_clock, row, &mut run.work,

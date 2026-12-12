@@ -62,6 +62,14 @@ impl NativeSuffix {
 }
 
 impl MovingScan {
+    pub(super) fn grid(&self, tick: i64) -> Grid {
+        Grid {
+            start_ms: self.ticks.start_ms,
+            end_ms: tick,
+            interval_ms: self.schedule.step_ms,
+        }
+    }
+
     pub(super) fn live_capacity(&self, tick: i64) -> usize {
         let later = (self.ticks.end_ms - tick) / self.schedule.step_ms;
         self.schedule.max_windows
@@ -118,11 +126,7 @@ impl MovingScan {
             return Ok(());
         }
         let lower = tick - self.schedule.width;
-        let grid = Grid {
-            start_ms: self.ticks.start_ms,
-            end_ms: tick,
-            interval_ms: self.schedule.step_ms,
-        };
+        let grid = self.grid(tick);
         while reader.scanned_to() != Some(through) {
             let Some(result) = reader.map_next_until(through, row, |point, row| {
                 member(point.sample, lower, grid, row)

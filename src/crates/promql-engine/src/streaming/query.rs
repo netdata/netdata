@@ -47,6 +47,8 @@ mod window_endpoint;
 mod window_fold;
 #[path = "window_rate.rs"]
 mod window_rate;
+#[path = "window_special.rs"]
+mod window_special;
 #[path = "window_transitions.rs"]
 mod window_transitions;
 

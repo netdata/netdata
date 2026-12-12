@@ -169,3 +169,166 @@ impl Transitions {
         )
     }
 }
+
+#[derive(Default)]
+struct AnchoredSlot {
+    result: Transition,
+    interior: bool,
+}
+
+struct AnchoredSeed {
+    time_ms: i64,
+    start_time_ms: i64,
+    value: Result<OwnedValue, crate::storage::Interrupted>,
+    units: u64,
+}
+
+#[derive(Default)]
+pub(super) struct AnchoredTransitions {
+    windows: Option<LiveSlots<AnchoredSlot>>,
+    previous: Option<Previous>,
+    seed: Option<AnchoredSeed>,
+}
+
+impl AnchoredTransitions {
+    pub(super) fn seed(&mut self, sample: SampleRef<'_>, scan: &MovingScan, row: &Row) {
+        if sample.time_ms > scan.ticks.end_ms || sample.value.is_stale() {
+            return;
+        }
+        let sample = numeric::first_window_view(
+            sample,
+            Grid {
+                start_ms: scan.ticks.start_ms,
+                end_ms: scan.ticks.end_ms,
+                interval_ms: scan.schedule.step_ms,
+            },
+        );
+        self.seed = Some(AnchoredSeed {
+            time_ms: sample.time_ms,
+            start_time_ms: sample.start_time_ms,
+            value: OwnedValue::from_sample_with(
+                sample.value, row.account, MemoryKind::Workspace, HistogramWork::streaming(row),
+            ),
+            units: weight(sample.value),
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn receive(
+        &mut self,
+        scan: &MovingScan,
+        operator: WindowOperator,
+        tick: i64,
+        nominal_start: i64,
+        sample: SampleRef<'_>,
+        units: u64,
+        row: &Row,
+        work: &mut WindowWork,
+    ) -> Result<(), ExecutionError> {
+        let lower = tick - scan.schedule.width;
+        if sample.time_ms <= lower {
+            return Ok(());
+        }
+        let WindowOperator::Transitions { kind, start_timestamps, .. } = operator else {
+            unreachable!("anchored transitions");
+        };
+        let capacity = scan.live_capacity(tick);
+        let live = scan.live_memberships(sample.time_ms, lower, capacity);
+        let interior = |index: usize| {
+            let shift = index as i64 * scan.schedule.step_ms;
+            sample.time_ms > nominal_start.wrapping_add(shift)
+        };
+        if self.windows.is_none() {
+            self.windows = Some(LiveSlots::new(capacity, AnchoredSlot::default, row.account)?);
+        }
+        let previous_windows = self.previous.as_ref()
+            .filter(|previous| previous.time_ms() > lower)
+            .map_or(0, |previous| scan.live_memberships(previous.time_ms(), lower, capacity));
+        let arithmetic = HistogramWork::streaming(row);
+        let changed = if !(0..previous_windows.min(live)).any(interior) {
+            Previous::replace_with(
+                &mut self.previous, sample, kind == FoldKind::Resets && start_timestamps, arithmetic,
+            )?;
+            false
+        } else {
+            Previous::advance_with(&mut self.previous, sample, kind, start_timestamps, arithmetic)
+                .map_err(fold_error)?
+        };
+        for (index, window) in self.windows.as_mut().expect("anchored windows").live_mut(live).enumerate() {
+            add_units(&mut window.result.units, units, row.account);
+            let interior = interior(index);
+            window.interior |= interior;
+            window.result.changes = window.result.changes.wrapping_add(i64::from(
+                changed && interior && index < previous_windows,
+            ));
+            work.folds = work.folds.saturating_add(u64::from(interior));
+        }
+        work.max_windows = work.max_windows.max(live as u64);
+        Ok(())
+    }
+
+    pub(super) fn advance<S: SeriesSource>(
+        &mut self,
+        scan: &MovingScan,
+        operator: WindowOperator,
+        reader: &mut SeriesReader<S>,
+        tick: i64,
+        range_clock: Option<(i64, i64)>,
+        row: &mut Row,
+        work: &mut WindowWork,
+    ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
+        let window = scan.schedule.rate_window(tick, false);
+        let (request, offset) = range_clock.expect("anchored range clock");
+        let nominal_start = crate::range_float::RateInput::for_offset(window, request, offset).range_start_ms;
+        let mut failure = None;
+        let mut prime = None;
+        if let Some(seed) = self.seed.take_if(|seed| seed.time_ms <= tick) {
+            prime = Some(seed.time_ms);
+            failure = match seed.value {
+                Ok(value) => self.receive(
+                    scan, operator, tick, nominal_start,
+                    SampleRef {
+                        time_ms: seed.time_ms,
+                        start_time_ms: seed.start_time_ms,
+                        value: value.as_ref(),
+                    },
+                    seed.units, row, work,
+                ).err(),
+                Err(error) => Some(error.into()),
+            };
+        }
+        scan.advance_forward(reader, tick, row, |sample, lower, grid, row| {
+            let sample = numeric::first_window_view(sample, grid);
+            if sample.time_ms > lower && !sample.value.is_stale() {
+                let units = weight(sample.value);
+                row.samples_read(units);
+                if failure.is_none() {
+                    failure = self.receive(scan, operator, tick, nominal_start, sample, units, row, work).err();
+                }
+            }
+            Ok(Some(sample.time_ms))
+        })?;
+        if let Some(prime) = prime && reader.scanned_to().is_some_and(|through| prime <= through) {
+            reader.release_inclusive_row(prime, row)?;
+        }
+        row.control.check()?;
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        let done = self.windows.as_mut().map_or_else(
+            AnchoredSlot::default,
+            |windows| windows.settle(AnchoredSlot::default()),
+        );
+        if tick == scan.ticks.end_ms {
+            self.previous = None;
+            self.windows = None;
+        } else if self.previous.as_ref().is_some_and(|point| {
+            point.time_ms() <= tick + scan.schedule.step_ms - scan.schedule.width
+        }) {
+            self.previous = None;
+        }
+        let value = done.interior.then_some(OwnedValue::Float(done.result.changes as f64));
+        let float_samples = value.as_ref().and_then(|value| hold_float(row.account, value.as_ref()));
+        Ok((Output { value, float_samples, nonempty: done.interior, ..Output::default() }, done.result.units, None))
+    }
+}

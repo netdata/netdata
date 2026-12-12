@@ -509,6 +509,16 @@ impl Previous {
         )
     }
 
+    pub(crate) fn replace_with(
+        slot: &mut Option<Self>,
+        sample: SampleRef<'_>,
+        use_start: bool,
+        work: HistogramWork<'_>,
+    ) -> Result<(), Interrupted> {
+        *slot = Some(Self::copy_with(sample, use_start, work, slot.as_mut())?);
+        Ok(())
+    }
+
     pub(crate) fn advance_with(
         slot: &mut Option<Self>,
         sample: SampleRef<'_>,
@@ -780,13 +790,12 @@ impl FoldStep {
     ) -> Result<(), Interrupted> {
         debug_assert!(self.kind.previous() && self.count == 0);
         self.previous = None;
-        self.previous = Some(Previous::copy_with(
+        Previous::replace_with(
+            &mut self.previous,
             sample,
             self.kind == FoldKind::Resets && self.start_timestamps,
             work,
-            None,
-        )?);
-        Ok(())
+        )
     }
 
     pub(crate) fn receive_with(

@@ -69,6 +69,21 @@ impl MovingRate {
         })
     }
 
+    pub(super) fn settle_at(
+        &mut self,
+        scan: &MovingScan,
+        operator: WindowOperator,
+        tick: i64,
+        range_clock: Option<(i64, i64)>,
+        row: &Row,
+    ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
+        let kind = rate_kind(operator);
+        match self {
+            Self::Plain(state) => settle(state, scan, kind, tick, range_clock, row),
+            Self::Started(state) => settle(state, scan, kind, tick, range_clock, row),
+        }
+    }
+
     pub(super) fn advance<S: SeriesSource>(
         &mut self,
         scan: &MovingScan,
@@ -350,6 +365,17 @@ fn advance<S: SeriesSource, const STARTS: usize>(
     if let Some(error) = failure {
         return Err(error);
     }
+    settle(state, scan, kind, tick, range_clock, row)
+}
+
+fn settle<const STARTS: usize>(
+    state: &mut Option<AccountedBox<RateSlots<STARTS>>>,
+    scan: &MovingScan,
+    kind: RateKind,
+    tick: i64,
+    range_clock: Option<(i64, i64)>,
+    row: &Row,
+) -> Result<(Output, u64, Option<i64>), ExecutionError> {
     let Some(slots) = state else {
         return Ok((Output::default(), 0, None));
     };

@@ -4372,6 +4372,7 @@ fn moving_smoothed_rates_complete_on_the_widened_clock_and_share_a_bracket() {
     assert_eq!(work.statistics.samples.total_queryable_samples, 12);
     // The two widened windows cover every input from 5700 through 11500 ms.
     assert_eq!(work.statistics.samples.samples_read, 10);
+    assert_eq!(work.samples_fetched, 10);
     assert_eq!(
         provider.series[0]
             .source
@@ -4453,6 +4454,8 @@ fn moving_anchored_transitions_expire_a_shared_predecessor_at_each_ticks_left_ed
             assert_eq!(cost.statistics.samples.total_queryable_samples, units);
             // The live predecessor at 0s and the interior at 4s are each read once.
             assert_eq!(cost.statistics.samples.samples_read, 2);
+            // The one intervening stale marker is delivered but contributes no units.
+            assert_eq!(cost.samples_fetched, 3);
             assert_eq!(
                 provider.series[0]
                     .source

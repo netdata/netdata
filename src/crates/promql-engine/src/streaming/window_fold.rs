@@ -16,21 +16,61 @@ use crate::{
 
 use crate::histogram_stats::{Projection, StatisticsDecoder};
 
-pub(super) struct HeaderFold {
-    fold: MovingFold,
+enum HeaderKernel {
+    Fold(MovingFold),
+    Rate(window_rate::MovingRate),
+    Endpoint(window_endpoint::MovingEndpoint),
+}
+
+impl HeaderKernel {
+    fn receive(
+        &mut self,
+        scan: &MovingScan,
+        operator: WindowOperator,
+        tick: i64,
+        sample: SampleRef<'_>,
+        row: &Row,
+        work: &mut WindowWork,
+    ) -> Result<(), ExecutionError> {
+        match self {
+            Self::Fold(fold) => fold.receive_computed(scan, operator, tick, sample, false, row, work),
+            Self::Rate(rate) => {
+                let sample = numeric::first_window_view(sample, scan.grid(tick));
+                rate.receive_computed(scan, operator, tick, sample, None, row, work).map(|_| ())
+            }
+            Self::Endpoint(endpoint) => {
+                let sample = numeric::first_window_view(sample, scan.grid(tick));
+                endpoint.receive_computed(scan, tick, sample, None, row, work).map(|_| ())
+            }
+        }
+    }
+}
+
+pub(super) struct HeaderWindow {
+    kernel: HeaderKernel,
     acquisition: StatisticsDecoder,
     initial_epoch: Option<StatisticsDecoder>,
     initial: Option<(i64, i64, Result<Projection, StorageError>)>,
 }
 
-impl HeaderFold {
-    pub(super) fn new(fold: MovingFold) -> Self {
-        Self {
-            fold,
+impl HeaderWindow {
+    pub(super) fn new(operator: WindowOperator) -> Option<Self> {
+        let kernel = match operator {
+            WindowOperator::Rolling(RollingOperator::Extrapolated { start_timestamps, .. }) => {
+                HeaderKernel::Rate(window_rate::MovingRate::new(start_timestamps))
+            }
+            WindowOperator::Select(FoldKind::First) => {
+                HeaderKernel::Endpoint(window_endpoint::MovingEndpoint::First(None))
+            }
+            WindowOperator::Last => HeaderKernel::Endpoint(window_endpoint::MovingEndpoint::Last(None)),
+            _ => HeaderKernel::Fold(MovingFold::new(operator)?),
+        };
+        Some(Self {
+            kernel,
             acquisition: StatisticsDecoder::default(),
             initial_epoch: None,
             initial: None,
-        }
+        })
     }
 
     pub(super) fn seed(&mut self, sample: SampleRef<'_>, row: &Row) {
@@ -50,6 +90,7 @@ impl HeaderFold {
         operator: WindowOperator,
         reader: &mut SeriesReader<S>,
         tick: i64,
+        range_clock: Option<(i64, i64)>,
         row: &mut Row,
         work: &mut WindowWork,
     ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
@@ -58,10 +99,10 @@ impl HeaderFold {
         if let Some((time_ms, start_time_ms, value)) = self.initial.take_if(|seed| seed.0 <= tick) {
             released_seed = Some(time_ms);
             fault = match value {
-                Ok(value) => self.fold.receive_computed(
+                Ok(value) => self.kernel.receive(
                     scan, operator, tick,
                     SampleRef { time_ms, start_time_ms, value: value.as_ref() },
-                    false, row, work,
+                    row, work,
                 ).err(),
                 Err(error) => Some(error.into()),
             };
@@ -85,9 +126,9 @@ impl HeaderFold {
                     Ok(acquired)
                 };
                 fault = match projected {
-                    Ok(value) => self.fold.receive_computed(
+                    Ok(value) => self.kernel.receive(
                         scan, operator, tick, SampleRef { value: value.as_ref(), ..sample },
-                        false, row, work,
+                        row, work,
                     ).err(),
                     Err(error) => Some(error.into()),
                 };
@@ -104,7 +145,13 @@ impl HeaderFold {
         if let Some(error) = fault {
             return Err(error);
         }
-        let (output, units) = self.fold.settle_computed(operator, tick == scan.ticks.end_ms, row)?;
+        let (output, units) = match &mut self.kernel {
+            HeaderKernel::Fold(fold) => fold.settle_computed(operator, tick == scan.ticks.end_ms, row)?,
+            HeaderKernel::Rate(rate) => {
+                return rate.advance(scan, operator, reader, tick, range_clock, row, work);
+            }
+            HeaderKernel::Endpoint(endpoint) => endpoint.settle_computed(scan, tick, None, row)?,
+        };
         Ok((output, units, None))
     }
 }

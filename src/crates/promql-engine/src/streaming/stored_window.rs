@@ -411,6 +411,56 @@ impl FoldRun<'_> {
         consume_input: bool,
         row: &mut crate::streaming::Row,
     ) -> Result<(Output, u64), ExecutionError> {
+        if consume_input
+            && !self.plan.statistics_only
+            && window.extended_rate.is_none()
+            && let RangeFunction::Rate(RateFunction::Extrapolated(kind)) = window.function
+            && let Some(width) = physical.end_ms.checked_sub(physical.start_ms).filter(|width| *width > 0)
+            && physical.start_ms == window.matrix.lower_ms
+            && physical.end_ms == window.matrix.end_ms
+        {
+            let time = physical.end_ms;
+            let scan = MovingScan {
+                ticks: TimeBounds { start_ms: time, end_ms: time },
+                schedule: WindowSchedule {
+                    width,
+                    step_ms: width,
+                    range_ns: physical.range_ns,
+                    max_windows: 1,
+                },
+                statistics_only: false,
+            };
+            let operator = WindowOperator::Rolling(RollingOperator::Extrapolated {
+                kind, start_timestamps: physical.start_timestamps,
+            });
+            let mut accumulator = window_rate::MovingRate::new(physical.start_timestamps);
+            let mut fault = None;
+            let mut units = 0;
+            reader.visit_consuming_members(row, |sample| {
+                add_units(&mut units, weight(sample.value), row.account);
+                if fault.is_none() {
+                    fault = accumulator.receive_computed(
+                        &scan, operator, time, sample, None, row, &mut self.work,
+                    ).err();
+                }
+                true
+            })?;
+            if !window.invariant {
+                row.samples_read(units);
+            }
+            if let Some(error) = fault {
+                return Err(error);
+            }
+            if units != 0 {
+                self.scope.prepared.sample_statistics_time(
+                    self.plan.fold, window.value_time_ms, self.control, self.account,
+                )?;
+            }
+            let clock = Some(self.rate_clock(self.plan, time));
+            let (result, logical, _) = accumulator.settle_at(&scan, operator, time, clock, row)?;
+            debug_assert_eq!(units, logical);
+            return Ok((result, units));
+        }
         let (control, account) = (self.control, self.account);
         let arithmetic = crate::streaming::Row::new(control, account);
         let outcome = (|| -> Result<(Output, u64), ExecutionError> {
