@@ -1764,18 +1764,27 @@ int spawn_server_exec_wait(SPAWN_SERVER *server __maybe_unused, SPAWN_INSTANCE *
 // the legacy single-process mode retains its existing race.
 // A failed status channel skips grace and may lose buffered output. Do not add an unobserved delay
 // before signalling the legacy PID; safe grace after server failure needs stable child identity.
-static int spawn_server_exec_kill_internal(SPAWN_SERVER *server, SPAWN_INSTANCE *instance, int timeout_ms, bool drain_output) {
+// Even with no grace, shutdown polls for an exit report before signalling. The report can lag
+// the child's exit, so *signalled records the termination attempt, regardless of its success.
+static int spawn_server_exec_kill_internal(SPAWN_SERVER *server, SPAWN_INSTANCE *instance, int timeout_ms, bool drain_output,
+                                           bool *signalled) {
+    if(signalled) *signalled = false;
+    if(!instance) return -1;
+
     if(instance->write_fd != -1) { close(instance->write_fd); instance->write_fd = -1; }
     if(!drain_output && instance->read_fd != -1) { close(instance->read_fd); instance->read_fd = -1; }
 
+    bool wait_before_signalling = timeout_ms > 0 || drain_output;
+
     if(instance->process_group) {
         int status;
-        if(timeout_ms > 0 &&
+        if(wait_before_signalling &&
            spawn_server_exec_timedwait_internal(server, instance, timeout_ms, &status, false, drain_output) == SPAWN_TIMEDWAIT_EXITED)
             return status;
 
         // No PID crosses this cancellation boundary. Half-close is nonblocking and leaves
         // the status direction open while the server terminates its owned group.
+        if(signalled) *signalled = true;
         (void)shutdown(instance->sock, SHUT_WR);
         if(spawn_server_exec_timedwait_internal(server, instance, 2 * SPAWN_KILL_DEFAULT_GRACE_MS, &status, false, drain_output) == SPAWN_TIMEDWAIT_EXITED)
             return status;
@@ -1785,7 +1794,7 @@ static int spawn_server_exec_kill_internal(SPAWN_SERVER *server, SPAWN_INSTANCE 
         return -1;
     }
 
-    if(timeout_ms > 0) {
+    if(wait_before_signalling) {
         int status;
         if(spawn_server_exec_timedwait_internal(server, instance, timeout_ms, &status, false, drain_output) == SPAWN_TIMEDWAIT_EXITED)
             return status;
@@ -1793,6 +1802,7 @@ static int spawn_server_exec_kill_internal(SPAWN_SERVER *server, SPAWN_INSTANCE 
 
     // we still have a pid recorded for this child - not a liveness check (see the note above)
     if(instance->child_pid) {
+        if(signalled) *signalled = true;
         if(kill(instance->child_pid, SIGTERM) != 0)
             spawn_server_log_kill_failure(instance, SIGTERM);
 
@@ -1830,11 +1840,11 @@ static int spawn_server_exec_kill_internal(SPAWN_SERVER *server, SPAWN_INSTANCE 
 }
 
 int spawn_server_exec_kill(SPAWN_SERVER *server, SPAWN_INSTANCE *instance, int timeout_ms) {
-    return spawn_server_exec_kill_internal(server, instance, timeout_ms, false);
+    return spawn_server_exec_kill_internal(server, instance, timeout_ms, false, NULL);
 }
 
-int spawn_server_exec_shutdown(SPAWN_SERVER *server, SPAWN_INSTANCE *instance, int timeout_ms) {
-    return spawn_server_exec_kill_internal(server, instance, timeout_ms, true);
+int spawn_server_exec_shutdown(SPAWN_SERVER *server, SPAWN_INSTANCE *instance, int timeout_ms, bool *signalled) {
+    return spawn_server_exec_kill_internal(server, instance, timeout_ms, true, signalled);
 }
 
 SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd, int custom_fd, const char **argv, const void *data, size_t data_size, SPAWN_INSTANCE_TYPE type) {
