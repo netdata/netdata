@@ -308,11 +308,14 @@ machine (dev-machine trend figures, not CI gates):
 - memberlist's own log lines go through the plugin logger: warnings and errors rate limited to one per message kind
   per minute, everything else at debug.
 - With a secret reference anywhere in a group's configuration, the framework replaces every line the group logs with
-  "collector lifecycle failed; resolved configuration details redacted". Only the role-change line ("group <name>:
-  member <member> is <role> with takeover epoch <n>") carries a public message and stays as written: the group name is
-  the job name, which cannot hold a reference (`:` is rejected), the member name is the Agent's host name, and the role
-  and epoch are code values. Lines with addresses or raw errors, such as "listening on", stay redacted; the listener
-  status and every member's state are in `ha-status`.
+  "collector lifecycle failed; resolved configuration details redacted", except lines that carry a public message.
+  These stay as written: the role change ("group <name>: member <member> is <role> with takeover epoch <n>"),
+  "group <name>: listening for peers", "group <name>: cannot open the peer listener; ha-status shows the error" and
+  "group <name>: advertise: <error>". They hold no configured value: the group name is the job name, which cannot hold
+  a reference (`:` is rejected), the member name is the Agent's host name, the role and epoch are code values, and an
+  advertise error holds fixed text and counts. The listener error itself holds the bind address, so only `ha-status`
+  shows it. Other lines, such as peer lookup failures and memberlist's own messages, stay redacted; every member's
+  state is in `ha-status`.
 - No listener without `listen`, and no default port.
 
 ### Timing
