@@ -141,7 +141,7 @@ func TestStoreState(t *testing.T) {
 			if tc.dirIsFile {
 				require.NoError(t, os.WriteFile(dir, nil, 0o640))
 			} else {
-				_, err := storeState(dir, "pollers", persistedState{}, tc.prev, func(string) error { return nil })
+				_, err := storeState(dir, testGroup, persistedState{}, tc.prev, func(string) error { return nil })
 				require.NoError(t, err)
 			}
 			syncDir := func(d string) error {
@@ -151,13 +151,13 @@ func TestStoreState(t *testing.T) {
 				return nil
 			}
 
-			replaced, err := storeState(dir, "pollers", tc.prev, tc.next, syncDir)
+			replaced, err := storeState(dir, testGroup, tc.prev, tc.next, syncDir)
 			assert.Equal(t, tc.wantReplaced, replaced)
 			assert.Equal(t, tc.wantErr, err != nil, "error: %v", err)
 			if tc.dirIsFile {
 				return
 			}
-			data, err := os.ReadFile(statePath(dir, "pollers"))
+			data, err := os.ReadFile(statePath(dir, testGroup))
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantFile, string(data))
 		})

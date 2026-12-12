@@ -16,7 +16,7 @@ import (
 // holds a secret reference; an advertise failure keeps its encoding error, which holds no configured value.
 func TestPublicLine(t *testing.T) {
 	err := errors.New("invalid member state 99")
-	line := publicLine("group %s: advertise: %v", "pollers", err)
+	line := publicLine("group %s: advertise: %v", testGroup, err)
 
 	public, ok := dyncfg.PublicMessage(line)
 	require.True(t, ok)

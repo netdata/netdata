@@ -51,9 +51,9 @@ func (tc *testCluster) serveOwnership(id, runDir string) {
 	stop := func() { once.Do(func() { cancel(); <-done }) }
 	tc.t.Cleanup(stop)
 	tc.services[id] = stop
-	deps := tc.deps[id]
-	deps.Ownership = svc
-	tc.deps[id] = deps
+	tp := tc.procs[id]
+	tp.Ownership = svc
+	tc.procs[id] = tp
 }
 
 // stopCoordinator stops the member's coordinator process: its group first, then its endpoint. Its plugins keep
@@ -67,9 +67,9 @@ func (tc *testCluster) stopCoordinator(id string) {
 // and a group runtime with nothing carried over.
 func (tc *testCluster) startCoordinator(id, runDir string) {
 	tc.serveOwnership(id, runDir)
-	deps := tc.deps[id]
-	deps.proc = newProcess()
-	tc.deps[id] = deps
+	tp := tc.procs[id]
+	tp.proc = newProcess()
+	tc.procs[id] = tp
 	tc.start(id)
 }
 
@@ -96,7 +96,7 @@ func mutedLogger() *logger.Logger {
 func (tc *testCluster) startConsumer(id, runDir string, units map[string]ownership.Unit) *testConsumer {
 	tc.t.Helper()
 	select {
-	case <-tc.deps[id].Ownership.Listening():
+	case <-tc.procs[id].Ownership.Listening():
 	case <-time.After(ownershipWait):
 		tc.t.Fatalf("member %s: the ownership endpoint is not listening within %v", id, ownershipWait)
 	}
@@ -154,14 +154,14 @@ var (
 
 // unitRows returns the member's view of the group's units.
 func (tc *testCluster) unitRows(id string) []status.UnitRow {
-	for _, g := range tc.deps[id].Registry.Groups() {
+	for _, g := range tc.procs[id].Registry.Groups() {
 		return g.Units
 	}
 	return nil
 }
 
 func (tc *testCluster) member(id string) status.Identity {
-	return tc.deps[id].Member
+	return tc.procs[id].Member
 }
 
 // A unit two members have is collected by exactly one of them. When that member fails, the other takes the unit
@@ -430,16 +430,16 @@ func TestOwnershipAcrossProcesses(t *testing.T) {
 	token, err := netipcenv.AuthToken()
 	require.NoError(t, err)
 
-	deps := testDeps(t)
-	deps.Ownership = ownersvc.New(ownersvc.Endpoint{RunDir: netipcenv.RunDir(), AuthToken: token}, mutedLogger())
+	tp := testProc(t)
+	tp.Ownership = ownersvc.New(ownersvc.Endpoint{RunDir: netipcenv.RunDir(), AuthToken: token}, mutedLogger())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { deps.Ownership.Run(ctx); close(done) }()
+	go func() { tp.Ownership.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
-	_, err = startGroup(t, newGroup(deps, testGroup))
+	_, err = startGroup(t, newGroup(tp, testGroup))
 	require.NoError(t, err)
 	select {
-	case <-deps.Ownership.Listening():
+	case <-tp.Ownership.Listening():
 	case <-time.After(5 * time.Second):
 		t.Fatal("the endpoint did not open")
 	}

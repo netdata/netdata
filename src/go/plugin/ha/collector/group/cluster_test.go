@@ -41,7 +41,7 @@ type testCluster struct {
 	net      *peertest.Network
 	ids      []string
 	addrs    map[string]string
-	deps     map[string]testProcess
+	procs    map[string]testProcess
 	running  map[string]*runningGroup
 	// services stops each member's ownership service; set by withOwnership.
 	services map[string]func()
@@ -54,18 +54,18 @@ func newTestCluster(t *testing.T, ids ...string) *testCluster {
 		net:      peertest.NewNetwork(),
 		ids:      ids,
 		addrs:    make(map[string]string),
-		deps:     make(map[string]testProcess),
+		procs:    make(map[string]testProcess),
 		running:  make(map[string]*runningGroup),
 	}
 	for _, id := range ids {
 		tc.addrs[id] = peertest.FreeAddr(t)
-		tc.deps[id] = newTestProcess(t, id, "host-"+id)
+		tc.procs[id] = newTestProcess(t, id, "host-"+id)
 	}
 	return tc
 }
 
 func (tc *testCluster) collector(id string) *Collector {
-	c := newGroup(tc.deps[id], testGroup)
+	c := newGroup(tc.procs[id], testGroup)
 	c.Listen = tc.addrs[id]
 	c.Key = testKey
 	c.HoldDown = confopt.Duration(tc.holdDown)
@@ -98,7 +98,7 @@ func (tc *testCluster) stop(id string) {
 
 // local returns the member's own row, or false when its group does not run.
 func (tc *testCluster) local(id string) (status.MemberRow, bool) {
-	for _, g := range tc.deps[id].Registry.Groups() {
+	for _, g := range tc.procs[id].Registry.Groups() {
 		for _, m := range g.Members {
 			if m.Local {
 				return m, true
@@ -290,7 +290,7 @@ func TestGroupExpiredReplacementDoesNotFight(t *testing.T) {
 // control sends an operator request to the member's group and fails the test when it is not applied.
 func (tc *testCluster) control(id string, action status.Action) status.ControlResult {
 	tc.t.Helper()
-	res, err := tc.deps[id].Registry.Control(context.Background(), testGroup, action)
+	res, err := tc.procs[id].Registry.Control(context.Background(), testGroup, action)
 	require.NoError(tc.t, err)
 	return res
 }
@@ -407,7 +407,7 @@ func TestGroupPartitionHoldOneSide(t *testing.T) {
 
 // roleSeenBy returns the role of target as observer's group shows it.
 func (tc *testCluster) roleSeenBy(observer, target string) status.Role {
-	for _, g := range tc.deps[observer].Registry.Groups() {
+	for _, g := range tc.procs[observer].Registry.Groups() {
 		for _, m := range g.Members {
 			if m.ID == target {
 				return m.Role
@@ -444,13 +444,13 @@ func TestGroupPendingTimeIsCarriedOnlyWithinTheLifetime(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			tc := newTestCluster(t, "a")
-			deps := tc.deps["a"]
+			tp := tc.procs["a"]
 			core, err := decision.New(decision.Config{
 				Self:     "a",
 				HoldDown: testHoldDown,
 			}, 0, pendingSince)
 			require.NoError(t, err)
-			deps.proc.carryOvers.Put(testGroup, "a", carryOver{
+			tp.proc.carryOvers.Put(testGroup, "a", carryOver{
 				snapshot:  core.Snapshot(stopped),
 				role:      decision.RolePending,
 				roleSince: pendingSince,
@@ -487,7 +487,7 @@ func TestGroupStoppingRefusesTakeover(t *testing.T) {
 	}
 	r, err := startGroup(t, c)
 	require.NoError(t, err)
-	_, err = tc.deps["a"].Registry.Control(context.Background(), testGroup, status.ActionTakeover)
+	_, err = tc.procs["a"].Registry.Control(context.Background(), testGroup, status.ActionTakeover)
 	require.NoError(t, err, "a running group accepts a takeover")
 
 	r.cancel()
@@ -496,9 +496,9 @@ func TestGroupStoppingRefusesTakeover(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the listener was not shut down")
 	}
-	_, err = tc.deps["a"].Registry.Control(context.Background(), testGroup, status.ActionTakeover)
+	_, err = tc.procs["a"].Registry.Control(context.Background(), testGroup, status.ActionTakeover)
 	assert.ErrorIs(t, err, status.ErrNotRunning, "a stopping group refuses a takeover")
-	assert.Empty(t, tc.deps["a"].Registry.Groups(), "a stopping group is not listed")
+	assert.Empty(t, tc.procs["a"].Registry.Groups(), "a stopping group is not listed")
 	close(release)
 	r.stop(t)
 }
