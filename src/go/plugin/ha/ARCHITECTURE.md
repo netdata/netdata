@@ -15,67 +15,91 @@ answers each unit with its group's decision.
 **Path convention.** Code paths are relative to `src/go/plugin/ha/`, except paths starting with `cmd/`, which are
 relative to `src/go/`.
 
-## Process layout
+## Contents
 
-| Part | Owns |
-|---|---|
-| `cmd/haplugin` | The process: resolves the state directory, this Agent's identity, the run directory and the auth token of the ownership endpoint, and runs the shared Go plugin framework |
-| `ha.go` | Composition: the status registry shared by the `group` module and the Functions, and the ownership service |
-| `collector/group` | The `group` module: one job is one group; its runtime, state file, options and charts |
-| `internal/decision` | The policy: role, takeover epoch and unit ownership from what a member sees |
-| `internal/peer` | Peer membership over memberlist: wire codec, failure detection, joins and rejoins |
-| `internal/ownersvc` | The ownership service: the local endpoint, the consumers' leases, routing to groups, the published answers |
-| `internal/status` | The status registry: what each running group publishes, and its control hook |
-| `statusfunc` | The `ha-status` process Function |
-| `controlfunc` | The operator Functions `ha-takeover`, `ha-standby` and `ha-resume` |
-| `config/` | Stock `config/ha.conf` (module toggles), `config/ha/group.conf` (no group by default) and the stock alerts `config/health.d/ha.conf` |
+**Orientation**: [Short version](#short-version) | [The big picture](#the-big-picture)
 
-Once per process, `ha.New` creates the status registry and the ownership service, and the `group` module's `Creator`
-creates the listener and carry-over registries. Every group job shares them:
+**Journeys**: [A group starts and stops](#a-group-starts-and-stops) | [A runtime is replaced](#a-runtime-is-replaced) |
+[A plugin asks who collects a unit](#a-plugin-asks-who-collects-a-unit) | [An operator
+intervenes](#an-operator-intervenes)
 
-- The status registry, also read by the Functions. A job publishes its rows while its runtime runs and withdraws
-  them when it stops. A replacement runtime publishes under a new token, so its predecessor's late update or
-  withdrawal cannot touch the replacement's rows.
-- The listener registry: which group holds which port. Two groups never share a port, on any address.
-- The carry-over registry: the decision state a stopped runtime leaves for the next runtime of the same group
-  (carry-over, below).
-- The ownership service, also run by the framework as a process service (collection ownership, below). A group's
-  runtime registers with it while it runs.
+**State and layout**: [Takeover epoch and state](#takeover-epoch-and-state) | [Package map](#package-map)
 
-The Functions are process Function providers, so the plugin runs, and answers them, with no group configured.
+**Contracts**: [Identity](#identity) | [Peer networking](#peer-networking) | [Size limit](#size-limit) |
+[Configuration and outputs](#configuration-and-outputs)
 
-## Identity
+**Reference**: [Cost](#cost) | [Tests](#tests)
 
-- Member ID: the Agent's machine GUID (`registry/netdata.public.unique.id` under the library directory), read
-  through `pluginconfig.RegistryUniqueID`. It is the member's memberlist node name. A missing ID fails group
-  configuration permanently, because a member without an identity cannot take part in a group. Two Agents with one
-  ID (a cloned machine) are logged as a conflict; only one of them is admitted.
-- Member name: `NETDATA_HOSTNAME`, which the Agent exports to its plugins; the system host name when the plugin runs
-  outside the Agent. The name is display only.
-- Group name: the job name, limited to lowercase letters, digits, `_` and `-`, starting with a letter or digit, at
-  most 64 characters, and not a Windows device name (`con`, `nul`, `com1`, ...), because it also names the group's
-  state file. Lowercase keeps two groups from sharing a file on case-insensitive file systems. It is part of every
-  peer message (below), so members of different groups never mix.
+## Short version
 
-## Group lifecycle
+- One job of the `group` module is one group. Its runtime connects this Agent's member to its peers, asks the
+  decision core for its role and for the owner of every unit, and publishes the result.
+- Collection plugins ask the ownership service whether to collect each unit they coordinate; the service holds their
+  leases and answers from the decision of the unit's group.
+- A member takes over with a takeover epoch above every epoch it has seen, written durably before anyone hears of it.
+- Operators see every group in `ha-status` and steer this Agent's member with `ha-takeover`, `ha-standby` and
+  `ha-resume`.
+
+## The big picture
+
+```mermaid
+flowchart LR
+    Consumers("Collection plugins<br/>ownership consumers")
+    Endpoint("collection-ownership<br/>endpoint")
+    Service("internal/ownersvc<br/>leases, routing, answers")
+    Runtime("collector/group<br/>one runtime per group")
+    Core("internal/decision<br/>role, epoch, owners")
+    Peers("internal/peer<br/>memberlist, other members")
+    StateFile("ha/&lt;group&gt;.json<br/>takeover epoch, hold")
+    Registry("internal/status<br/>rows, control hook")
+    Functions("statusfunc, controlfunc<br/>ha-status, operator Functions")
+    Charts("charts and alerts")
+
+    Consumers --> Endpoint --> Service
+    Service -- "units" --> Runtime
+    Runtime -- "answers" --> Service
+    Runtime <--> Core
+    Runtime <--> Peers
+    Runtime --> StateFile
+    Runtime --> Registry --> Functions
+    Functions -- "operator requests" --> Registry
+    Runtime --> Charts
+
+    classDef input fill:#dbeafe,stroke:#2563eb,color:#0b1021;
+    classDef core fill:#fef3c7,stroke:#d97706,color:#0b1021;
+    classDef store fill:#dcfce7,stroke:#16a34a,color:#0b1021;
+    classDef reader fill:#f3e8ff,stroke:#9333ea,color:#0b1021;
+    class Consumers,Endpoint,Peers input;
+    class Service,Runtime,Core core;
+    class StateFile,Registry store;
+    class Functions,Charts reader;
+```
+
+- Every evaluation runs in the group's runtime, one at a time: it reads the units, asks the core, writes a new epoch,
+  advertises to the peers, answers the consumers, then publishes the status rows and the charts' report.
+- Operator requests reach the runtime through the status registry's control hook and are served between evaluations.
+
+## Journeys
+
+### A group starts and stops
 
 - `Init` and `Check` validate configuration only: names, options, key format, timing bounds, and whether another
   group holds the listen port. They run for DynCfg `test` and for a replacement candidate while the incumbent runtime
   is live, so they never open a socket or touch the state directory.
 - `Run` claims the port, reads the group's state file, and starts the decision core: resumed from the carry-over
-  registry when the previous runtime of the group stopped within the carry-over lifetime, `pending` otherwise. The
-  state file's forced standby is applied before the first decision, whatever the previous runtime left. A group
-  without a listener promotes itself at once, unless it is held. `Run` registers with the ownership service, makes the first
-  decision from the units the service holds, persisting a new epoch first, opens the listener, publishes again with
-  the listener's status and advertised address, and only then signals readiness.
+  registry when the previous runtime of the group stopped within the carry-over lifetime, `pending` otherwise. The state
+  file's forced standby is applied before the first decision, whatever the previous runtime left. A group without a
+  listener promotes itself at once, unless it is held. `Run` registers with the ownership service, makes the first
+  decision from the units the service holds, persisting a new epoch first, opens the listener, publishes again with the
+  listener's status and advertised address, and only then signals readiness.
 - `Run` then evaluates the core on every view change, at the core's next deadline, on an operator request, when the
   local unit list changes and when a local lease ends; a new takeover epoch is written durably before it is
   advertised, reported or answered. Operator requests are served one at a time between evaluations.
-- A listener that cannot be opened (for example the port is taken by another process) does not end `Run`: the
-  member decides alone, its status shows the error, and it retries once per failure timeout. `Run` returns early only
-  on a setup failure (the listen port is used by another group of the plugin, or listen or peer settings that do not
-  validate), when the state cannot be trusted or when a takeover cannot be written; the framework reports the job as failed and
-  retries per `autodetection_retry`.
+- A listener that cannot be opened (for example the port is taken by another process) does not end `Run`: the member
+  decides alone, its status shows the error, and it retries once per failure timeout. `Run` returns early only on a
+  setup failure (the listen port is used by another group of the plugin, or listen or peer settings that do not
+  validate), when the state cannot be trusted or when a takeover cannot be written; the framework reports the job as
+  failed and retries per `autodetection_retry`.
 - On stop (stop, disable, update, restart, removal, plugin shutdown), `Run` first withdraws its registration from the
   ownership service, so the group's local consumers keep their state, then leaves the core's state in the carry-over
   registry, sends the group a leaving notice and leaves it (bounded to one second), closes the listener and releases
@@ -83,14 +107,14 @@ The Functions are process Function providers, so the plugin runs, and answers th
 - `Collect` reports what the running runtime holds; before its first decision and after `Run` returns it fails, so
   no sample is written.
 
-### Carry-over across a replacement
+### A runtime is replaced
 
 A configuration update, a DynCfg restart, a disable then enable or a rotated secret replaces the runtime in the same
 process. Without carry-over the active member would start `pending` and stop its units for a hold-down.
 
-- The stopping runtime first withdraws the group from `ha-status` and the operator Functions, then leaves a snapshot of its
-  decision state (state, epochs, claims) and the time it took its role, keyed by group and member ID. The
-  next runtime of that group takes it, if its epoch is the persisted one.
+- The stopping runtime first withdraws the group from `ha-status` and the operator Functions, then leaves a snapshot of
+  its decision state (state, epochs, claims) and the time it took its role, keyed by group and member ID. The next
+  runtime of that group takes it, if its epoch is the persisted one.
 - Within the carry-over lifetime, half the shorter of the two runtimes' hold-downs after the stop, the new runtime
   resumes: an active member stays active with the same epoch, and `Time In Role` continues; a `pending` member waits
   a full hold-down again, as it has not seen any peer yet. Later it starts `pending`, with its epochs. In both cases
@@ -101,7 +125,7 @@ process. Without carry-over the active member would start `pending` and stop its
   member that took over; it does not fight it.
 - A process start (plugin restart, Agent restart) finds the registry empty and always starts `pending`.
 
-## Collection ownership
+### A plugin asks who collects a unit
 
 A collection plugin reports every coordinated target as a unit (`pkg/ownership`): an identifier, the group, its job
 and the node its jobs report into. This member's answer for a unit decides whether the plugin collects it here.
@@ -113,10 +137,9 @@ jobs, but two other paths keep running on every member:
   (one probe per address without a cached device). The discovered jobs are shared through `ha` in the pipeline's
   template ([discovered jobs](../framework/ownershipunit/README.md#the-ha-option)) and wait in `standby` like any
   shared job, so a takeover does not wait for a scan.
-- Identity acquisition of a shared SNMP-mode vnode
-  ([vnodes](../framework/vnodes/README.md#high-availability)).
+- Identity acquisition of a shared SNMP-mode vnode ([vnodes](../framework/vnodes/README.md#high-availability)).
 
-### Endpoint
+#### Endpoint
 
 - One `collection-ownership` endpoint (netipc, `COLLECTION_OWNERSHIP`) per process, in the Agent's run directory: a
   Unix socket, a named pipe on Windows. The run directory is `NETDATA_RUN_DIR` taken verbatim, since Windows pipe
@@ -126,7 +149,7 @@ jobs, but two other paths keep running on every member:
   with no group opens nothing, and a removed group's consumers are told so instead of losing their provider. An
   endpoint that cannot be opened is retried every 5 s; the process keeps running.
 
-### Leases and routing
+#### Leases and routing
 
 - A lease is held per consumer, group as spelled, and unit: 30 s, renewed every 5 s, ended at once by a release.
   Leases belong to the service, not to a group's runtime, so a runtime replacement keeps them.
@@ -163,7 +186,7 @@ jobs, but two other paths keep running on every member:
   unit coordination does not cover; for the limit the service also logs a warning naming the group, at most once a
   minute.
 
-### Decision and answers
+#### Decision and answers
 
 - Before every evaluation the runtime reads its units, expiring ended leases, and gives their identifiers to the
   decision core. It advertises them to its peers with their nodes, then publishes its answers to the service.
@@ -194,9 +217,9 @@ jobs, but two other paths keep running on every member:
   member's coordinator therefore stops nothing: it takes the role back after the hold-down and answers `OWNED` again.
   After a restart long enough for a peer to take over, its consumers stand by as soon as it sees the active peer.
   - Until then both members collect the unit: the peer takes over once no active member has been visible for the
-    hold-down, and the consumers of the stopped coordinator keep their last decision
-    ([without an answer](../../pkg/ownership/ARCHITECTURE.md#without-an-answer)). A coordinator back before a peer
-    takes over causes no takeover.
+    hold-down, and the consumers of the stopped coordinator keep their last decision ([without an
+    answer](../../pkg/ownership/ARCHITECTURE.md#without-an-answer)). A coordinator back before a peer takes over causes
+    no takeover.
 - The collecting flag a consumer reports is not used: a member claims only units its own decisions gave it, so a
   restarted coordinator claims nothing its consumers collect.
 - A renewal that adds or removes a unit, or changes its node, wakes the runtime and waits up to 1 s for its
@@ -211,26 +234,100 @@ jobs, but two other paths keep running on every member:
   are most likely one target configured under two identities and collected twice. They are counted in
   `ha.unit_issues` and logged once per change. A held member advertises no units and so no nodes: it still reports
   its own units in the count, and its peers stop counting them.
-  - Only nodes known from configuration are reported
-    ([ownership units](../framework/ownershipunit/README.md#resolution)), so a target configured twice whose node is
-    known only once its job collects, for example a WMI host under two addresses, is not detected.
+  - Only nodes known from configuration are reported ([ownership
+    units](../framework/ownershipunit/README.md#resolution)), so a target configured twice whose node is known only once
+    its job collects, for example a WMI host under two addresses, is not detected.
 
-### Size limit
+### An operator intervenes
 
-A group holds at most 10,000 units (the peer unit list's limit; the service refuses more). Measured on a development
-machine (dev-machine trend figures, not CI gates):
+Three operator Functions change this Agent's member of a running group. The group is a required single-select parameter,
+`group`: the dashboard draws it as a dropdown named `Target group` (so it is not confused with the `Group` column's
+filter) of `None`, the default, followed by the running groups, and sends the choice as `selections.group`; an API
+caller names the group directly with `group:<name>` (or a top-level `group` field). Every table response offers the
+groups running then, so the list follows groups that start and stop; an error response carries no list.
 
-- The largest list, 10,000 units of 255-byte identifiers with nodes, is 2.73 MB; it reached a peer and was decoded in
-  about 0.3 s over the encrypted loopback transport (`TestLargestUnitListExchange`), well within the default failure
-  timeout of 5 s. Encoding and decoding take about 3.5 ms each (`BenchmarkLargestUnitListCodec`).
-- Evaluating a member of three whose members each have the same 10,000 units takes about 5 ms
-  (`BenchmarkEvaluateAtTheUnitLimit`); reading 10,000 units from the service about 2.4 ms and renewing them about
-  0.6 ms per renewal interval (`internal/ownersvc` benchmarks).
-- A consumer that starts with 10,000 units sends them in several requests, and each one that adds units triggers one
-  evaluation and one advertisement of the whole list; that burst happens once per start.
-- The `ha-status` units view of a group at the limit, three candidates per unit, is about 3.7 MB of JSON and takes
-  about 9 ms to build and encode (`BenchmarkUnitsViewAtTheUnitLimit`); the Function's UI refreshes it every second
-  while open.
+The dashboard re-sends a table Function's request on every refresh while its time window is live, so a choice is made
+to apply once:
+
+- A group's choice ID is the group name, `:` and a token: a MAC, under a key drawn at random when the plugin starts, of
+  the Function, the group, the role, epoch, membership and role start time of this Agent's member in the group, and the
+  minute it was listed in. It shows nothing about the group and never names one directly.
+- Only this member is signed: every request changes only this member, and everything that makes a listed request out
+  of date changes it too (an applied request, a step-down after another member's takeover, a hold or resume through
+  another request). Peers joining, failing or returning, frequent during the link trouble in which an operator holds a
+  member, leave a choice valid.
+- A choice applies only while its token matches this member now, in the clock minute it was listed in or the next.
+- Re-sent after it applied, a choice changes nothing and answers what it did and when, then how to repeat it:
+  `<result>, applied at <UTC time>; choose <group> again to repeat it`. The dashboard re-sends at once, so this is
+  usually the first answer an operator reads.
+- A chosen request that ended before the group answered (canceled, 499, or timed out, 504) may still have applied.
+  Re-sent while the group runs, once its choice no longer matches, it answers `outcome unknown: the request ended at
+  <UTC time> before the group answered, so it may have applied; the role shown is current; check ha-status, or choose
+  <group> again to repeat it`. While its choice still matches, the request did not change this member, so the re-sent
+  request applies it.
+- For these answers the handler keeps, in memory, two outcomes per Function and group: the choice ID of the last chosen
+  request that the group says changed this member (with its result and time), and that of the last one that ended
+  before the group answered (outcome unknown). They are kept apart, so an earlier choice whose request times out after
+  a later choice applied does not hide the later one. The group's reply says whether the request changed the member;
+  a request that changed nothing records nothing, an outcome is never replaced by a later request of the same choice,
+  and a request of a choice kept as applied that ends unknown is not kept. Only the last applied choice is kept: once a
+  later choice applies, an earlier one that applied is answered `outcome unknown` if it is also kept as unknown, else
+  out of date.
+- Every other choice that no longer matches is answered `not applied: this choice is out of date` and asks to choose
+  the group again: one listed before this member changed for another reason, before a plugin restart (new key, and the
+  applied choices are forgotten), or in a clock minute before the previous one, as when a saved dashboard address
+  restores it.
+- Both answers show the member's role and epoch now, so a page left open never shows a role that is no longer true.
+  The answer of the request that applied shows the role and epoch it left; the runtime publishes them before it
+  replies, so `ha-status` shows the same at once.
+- The dashboard keeps the chosen ID selected and draws it by the name the answer's group list gives it, or as the raw ID
+  when the list lacks it. The answer to a chosen request therefore lists that ID: as the group's entry while it is the
+  group's current choice, otherwise as `<group> (applied)`, `<group> (outcome unknown)` or `<group> (out of date)` next
+  to the group's fresh entry, so repeating the request is one click on `<group>`. An info request and an API caller's
+  answer list the fresh entries only.
+- A request that changed nothing (`already ...`, `not in forced standby`) leaves the member as it was, so its choice
+  keeps answering the same until the member changes or the choice's window ends (the minute it was listed in and the
+  next); after that it is out of date.
+- The admin check comes before a choice is read, and an admin can name a group directly anyway: a choice limits the
+  dashboard's requests, it grants nothing. An info request, which lists the groups by design, and a request already
+  canceled return before the check.
+- The group can still change between the check and the request reaching it; the next re-sent request then changes
+  nothing.
+
+| Function | Effect | Result |
+|---|---|---|
+| `ha-takeover` | Handover: the member takes over with an epoch above every epoch it has seen, and the previous active member steps down when it sees it; both collect until then. It ends a forced standby in the same write. | `active` (with `forced standby ended` when it was held); `already active` changes nothing |
+| `ha-standby` | Forced standby: the member gives up the active role and every unit, takes no part in the election and is never a unit's candidate, until `ha-resume` or `ha-takeover`. The hold survives restarts. | `forced standby`; `already in forced standby` changes nothing |
+| `ha-resume` | Ends a forced standby: the member is `standby` when it sees an active member, otherwise `pending`, waiting the hold-down from now. It never takes the active role at once, and it can win an election under way by its epoch. | `resumed: <role>`; `not in forced standby` changes nothing |
+
+- Each answers once the runtime has saved and made the decision that follows; its table shows the named group's role
+  and epoch then, and the other groups' current state. Collection plugins learn the new answer at their next renewal,
+  within 5 s by default.
+- Access and refusals: the admin access mask (`0x7b`, permission to edit the Agent's configuration) is required. An
+  info request, a call without `group` and the `None` choice (ID `:none`, which no job name can be) change nothing
+  and list the running groups, so opening a Function in the dashboard changes nothing. The dashboard's own filters in
+  the payload, the search term (`query`) and column filters (`selections.<Column>`), are applied by the dashboard and
+  ignored here. A non-admin call (403), a `key:value` argument other than `group` (400), another payload field or
+  selection (400, the Cloud table's request fields aside), a group name selected without a choice (400), an empty
+  group (400) or a group that does not run here (404) changes nothing. A save of `ha-standby` or
+  `ha-resume` that fails before the file is replaced answers 500 and changes nothing; one whose directory sync fails
+  after it applies and answers that it is not confirmed durable (state file, below). A failed takeover write answers
+  500 and ends the group's runtime, the reply saying that a forced standby may have ended. A group that stops first
+  answers 503, and a request whose caller gives up first answers 504 or 499, in which case it may still apply (check
+  `ha-status`).
+
+#### Partition and operator intervention
+
+- In a partition each side without an active member elects its own, and both collect the units both have (availability
+  first). Each side raises `ha_peer_unreachable` for each configured peer it no longer reaches; after the heal,
+  `ha.active_members` shows 2 until the advertisements converge, and `ha-status` shows two `active` rows meanwhile.
+- To stop one side collecting, run `ha-standby` on its members: they stand by and stay held through the heal and
+  through restarts, until `ha-resume` or `ha-takeover`; each of them raises `ha_forced_standby` while held. Holding
+  one standby member does not delay a takeover by the others: a held member is never waited for.
+- A planned handover runs `ha-takeover` on the target member first. Holding the active member instead leaves the group
+  without a collector for the hold-down, until a peer takes over.
+- The Functions need admin access through the Agent's Cloud sign-in; a member reachable only over SSH cannot be held,
+  resumed or promoted from there.
 
 ## Takeover epoch and state
 
@@ -256,9 +353,48 @@ machine (dev-machine trend figures, not CI gates):
   refused) fails the runtime. Nothing is written through a link.
 - Removing a group keeps its file, so a group re-added later continues its epoch. The hold is kept too: a group removed
   while held starts held when it is added again, and `ha-resume` then ends the hold.
-- Compatibility: a build older than the forced standby refuses a held file and a never-active member's
-  `{"takeover_epoch":0}`, so its group fails to start rather than dropping the hold; accepted because the plugin has
-  never shipped.
+
+## Package map
+
+| Part | Owns |
+|---|---|
+| `cmd/haplugin` | The process: resolves the state directory, this Agent's identity, the run directory and the auth token of the ownership endpoint, and runs the shared Go plugin framework |
+| `ha.go` | Composition: the status registry shared by the `group` module and the Functions, and the ownership service |
+| `collector/group` | The `group` module: one job is one group; its runtime, state file, options and charts |
+| `internal/decision` | The policy: role, takeover epoch and unit ownership from what a member sees |
+| `internal/peer` | Peer membership over memberlist: wire codec, failure detection, joins and rejoins |
+| `internal/ownersvc` | The ownership service: the local endpoint, the consumers' leases, routing to groups, the published answers |
+| `internal/status` | The status registry: what each running group publishes, and its control hook |
+| `statusfunc` | The `ha-status` process Function |
+| `controlfunc` | The operator Functions `ha-takeover`, `ha-standby` and `ha-resume` |
+| `config/` | Stock `config/ha.conf` (module toggles), `config/ha/group.conf` (no group by default) and the stock alerts `config/health.d/ha.conf` |
+
+Once per process, `ha.New` creates the status registry and the ownership service, and the `group` module's `Creator`
+creates the listener and carry-over registries. Every group job shares them:
+
+- The status registry, also read by the Functions. A job publishes its rows while its runtime runs and withdraws
+  them when it stops. A replacement runtime publishes under a new token, so its predecessor's late update or
+  withdrawal cannot touch the replacement's rows.
+- The listener registry: which group holds which port. Two groups never share a port, on any address.
+- The carry-over registry: the decision state a stopped runtime leaves for the next runtime of the same group
+  (carry-over, above).
+- The ownership service, also run by the framework as a process service (collection ownership, above). A group's
+  runtime registers with it while it runs.
+
+The Functions are process Function providers, so the plugin runs, and answers them, with no group configured.
+
+## Identity
+
+- Member ID: the Agent's machine GUID (`registry/netdata.public.unique.id` under the library directory), read
+  through `pluginconfig.RegistryUniqueID`. It is the member's memberlist node name. A missing ID fails group
+  configuration permanently, because a member without an identity cannot take part in a group. Two Agents with one
+  ID (a cloned machine) are logged as a conflict; only one of them is admitted.
+- Member name: `NETDATA_HOSTNAME`, which the Agent exports to its plugins; the system host name when the plugin runs
+  outside the Agent. The name is display only.
+- Group name: the job name, limited to lowercase letters, digits, `_` and `-`, starting with a letter or digit, at
+  most 64 characters, and not a Windows device name (`con`, `nul`, `com1`, ...), because it also names the group's
+  state file. Lowercase keeps two groups from sharing a file on case-insensitive file systems. It is part of every
+  peer message (below), so members of different groups never mix.
 
 ## Peer networking
 
@@ -280,11 +416,7 @@ machine (dev-machine trend figures, not CI gates):
   takes about 2.7 MB, under memberlist's 20 MB limit.
 - Leaving notice, sent best effort right before a graceful leave. memberlist reports a leave and a failure alike, so
   this notice is what shows the member as `left`; if it is lost, peers show it `failed`.
-- The node flag was added without a new format version, so a peer built before it refuses a list that carries
-  nodes; accepted because the plugin has never shipped. The `forced_standby` state was added the same way: a peer
-  built before it refuses a held member's metadata, keeps its last accepted advertisement, and accepts its empty unit
-  list, so while the hold lasts it may still see that member as active with no units. Every member of a group is
-  expected to run the same build.
+- Every member of a group is expected to run the same build.
 - Decoding is strict: another version or kind, an unknown state or flag, a malformed or oversized string, units out
   of order or repeated, a count the message cannot hold (checked before allocating) and trailing bytes are refused.
   A member whose ID or metadata does not decode is not admitted. The decoders are fuzzed (`FuzzDecodeMeta`,
@@ -335,12 +467,12 @@ member declares a silent member failed within it, for every group size.
 - Members that join without being listed in `peers` make the group larger than configured, and the bound longer.
 - A member shows `alive` until it is declared failed: memberlist has no suspect event, and reading its internal node
   state is a data race, so there is no intermediate state.
-- Rejoin: every configured peer that is not an alive member is joined at start and then once per failure timeout,
-  so a partition heals within about one failure timeout after the network does. A host name is looked up with a
-  timeout of one failure timeout, and every address it resolves to, other than this member's own and alive members',
-  is joined at once, so one name may list the whole group and a round lasts at most three failure timeouts (lookup,
-  connection, state exchange). Entries that name one address in any spelling (any form of
-  an IP literal, a host name in any letter case) are one peer.
+- Rejoin: every configured peer that is not an alive member is joined at start and then once per failure timeout, so a
+  partition heals within about one failure timeout after the network does. A host name is looked up with a timeout of
+  one failure timeout, and every address it resolves to, other than this member's own and alive members', is joined at
+  once, so one name may list the whole group and a round lasts at most three failure timeouts (lookup, connection, state
+  exchange). Entries that name one address in any spelling (any form of an IP literal, a host name in any letter case)
+  are one peer.
 - Failover bound: a failed active member is replaced within `failure_timeout + hold_down` plus one exchange of
   advertisements and the write of the new takeover epoch (15 s and a little with the defaults); a graceful stop within
   `hold_down` plus that write.
@@ -349,16 +481,32 @@ member declares a silent member failed within it, for every group size.
   measured 380 writes at 4 to 551 ms, with medians of 11 to 19 ms per host and run; in 14 timed takeovers the write and
   the decision step added 12 to 191 ms.
 
-## Operator surface
+## Size limit
 
-Groups are configured in `ha/group.conf` or through Dynamic Configuration. Their DynCfg
-IDs are those of any per-job module (`ha:collector:group`, `ha:collector:group:<name>`), but their path is
-`/collectors/ha/HighAvailability`, not `/collectors/ha/Jobs`: groups are not collectors, so the Dynamic Configuration
-UI shows them in their own sub-tab, High Availability, instead of under Collectors. `ha.go` names that last part
-(`Components.DynCfgSection`) and `cmd/haplugin` passes it to the job manager; the plugin's secret stores keep the
-shared `SecretStores` section, so a group's `key` can come from a secret store. Groups report into no virtual node:
-`Components.DisableVnodes` leaves out the vnode entry (no `Vnodes` section, `vnodes/` not read), and a group that
-sets `vnode` is an invalid configuration.
+A group holds at most 10,000 units (the peer unit list's limit; the service refuses more). Measured on a development
+machine (dev-machine trend figures, not CI gates):
+
+- The largest list, 10,000 units of 255-byte identifiers with nodes, is 2.73 MB; it reached a peer and was decoded in
+  about 0.3 s over the encrypted loopback transport (`TestLargestUnitListExchange`), well within the default failure
+  timeout of 5 s. Encoding and decoding take about 3.5 ms each (`BenchmarkLargestUnitListCodec`).
+- Evaluating a member of three whose members each have the same 10,000 units takes about 5 ms
+  (`BenchmarkEvaluateAtTheUnitLimit`); reading 10,000 units from the service about 2.4 ms and renewing them about
+  0.6 ms per renewal interval (`internal/ownersvc` benchmarks).
+- A consumer that starts with 10,000 units sends them in several requests, and each one that adds units triggers one
+  evaluation and one advertisement of the whole list; that burst happens once per start.
+- The `ha-status` units view of a group at the limit, three candidates per unit, is about 3.7 MB of JSON and takes
+  about 9 ms to build and encode (`BenchmarkUnitsViewAtTheUnitLimit`); the Function's UI refreshes it every second
+  while open.
+
+## Configuration and outputs
+
+Groups are configured in `ha/group.conf` or through Dynamic Configuration. Their DynCfg IDs are those of any per-job
+module (`ha:collector:group`, `ha:collector:group:<name>`), but their path is `/collectors/ha/HighAvailability`, not
+`/collectors/ha/Jobs`: groups are not collectors, so the Dynamic Configuration UI shows them in their own sub-tab, High
+Availability, instead of under Collectors. `ha.go` names that last part (`Components.DynCfgSection`) and `cmd/haplugin`
+passes it to the job manager; the plugin's secret stores keep the shared `SecretStores` section, so a group's `key` can
+come from a secret store. Groups report into no virtual node: `Components.DisableVnodes` leaves out the vnode entry (no
+`Vnodes` section, `vnodes/` not read), and a group that sets `vnode` is an invalid configuration.
 
 | Option | Default | Bounds | Meaning |
 |---|---|---|---|
@@ -392,113 +540,24 @@ lookup `UNDEFINED`:
 | `ha_units_without_owner` | critical | `ha.unit_issues` | `no_owner_overdue` above 0 in any sample of 10 s | 25 to 35 s after a unit loses its owner, when no owner appears in that time; elections, failovers and restarts stay quiet at any `hold_down`. A held member raises it as long after the hold for its units that no member outside forced standby has, and for its units that no peer still collects while it sees no active member that long, as when it starts that long before any member that is not held. A restart of the group starts the time again. Cleared 10 to 20 s after the units have an owner again. |
 | `ha_forced_standby` | warning | `ha.role` | `forced_standby` set in any sample of 10 s | At the first evaluation after `ha-standby`, within 10 s; cleared 10 to 20 s after `ha-resume` or `ha-takeover`. |
 
-`ha-status` returns one row per member of every running group as the local member sees it: itself, every peer
-memberlist knows, and every configured peer that matches no known member (never reached, forgotten after it
-departed, or named by an address the member does not advertise). memberlist keeps a member that failed or left for 30 s; at the first rejoin round after that (at most three
-`failure_timeout`s later), a configured peer is shown by its entry as `failed`, with the name last seen there since
-the group started in `Member` and an empty `Member ID`, and
-any other member is dropped, so `ha.members` stops counting a
-decommissioned member that nobody configured. Columns: `Key` (hidden: `<group>/<member ID>`, or
-`<group>/<address>` for a configured peer that matches no known member), `Group`, `Member`, `Member ID` (hidden), `Address` (for the local
-member, the address it advertises: with a wildcard `listen` and no `advertise`, the address memberlist chose),
-`Local`,
-`Membership` (`alive`, `failed`, `left`), `Role` (as advertised: `active`, `pending`, `standby` or `forced_standby`;
-empty unless alive), `Takeover Epoch`,
-`Time In Role`, `Role Since` (hidden) and `Status` (local row: `no listener`, `listening` or the listener error). A
-split shows as two `active` rows. A group whose runtime is not running is not listed.
+`ha-status` returns one row per member of every running group as the local member sees it: itself, every peer memberlist
+knows, and every configured peer that matches no known member (never reached, forgotten after it departed, or named by
+an address the member does not advertise). memberlist keeps a member that failed or left for 30 s; at the first rejoin
+round after that (at most three `failure_timeout`s later), a configured peer is shown by its entry as `failed`, with the
+name last seen there since the group started in `Member` and an empty `Member ID`, and any other member is dropped, so
+`ha.members` stops counting a decommissioned member that nobody configured. Columns: `Key` (hidden:
+`<group>/<member ID>`, or `<group>/<address>` for a configured peer that matches no known member), `Group`, `Member`,
+`Member ID` (hidden), `Address` (for the local member, the address it advertises: with a wildcard `listen` and no
+`advertise`, the address memberlist chose), `Local`, `Membership` (`alive`, `failed`, `left`), `Role` (as advertised:
+`active`, `pending`, `standby` or `forced_standby`; empty unless alive), `Takeover Epoch`, `Time In Role`, `Role Since`
+(hidden) and `Status` (local row: `no listener`, `listening` or the listener error). A split shows as two `active` rows.
+A group whose runtime is not running is not listed.
 
 With `view:units` it returns one row per unit this member or a visible peer has, in every running group: `Key`
 (hidden: `<group>/<unit>`), `Group`, `Unit`, `Owner` (host name; empty while no owner is decided), `Owner ID`
 (hidden), `Candidates` (host names of the visible members that have the unit, members in forced standby excepted),
 `Candidate IDs` (hidden) and `Candidate Count`. The default view is `members`.
 
-Three operator Functions change this Agent's member of a running group. The group is a required single-select
-parameter, `group`: the dashboard draws it as a dropdown named `Target group` (so it is not confused with the `Group`
-column's filter) of `None`, the default, followed by the running groups, and sends the choice as `selections.group`; an API caller names the group directly with `group:<name>` (or a top-level
-`group` field). Every table response offers the groups running then, so the list follows groups that start and stop;
-an error response carries no list.
-
-The dashboard re-sends a table Function's request on every refresh while its time window is live, so a choice is made
-to apply once:
-
-- A group's choice ID is the group name, `:` and a token: a MAC, under a key drawn at random when the plugin starts, of
-  the Function, the group, the role, epoch, membership and role start time of this Agent's member in the group, and the
-  minute it was listed in. It shows nothing about the group and never names one directly.
-- Only this member is signed: every request changes only this member, and everything that makes a listed request out
-  of date changes it too (an applied request, a step-down after another member's takeover, a hold or resume through
-  another request). Peers joining, failing or returning, frequent during the link trouble in which an operator holds a
-  member, leave a choice valid.
-- A choice applies only while its token matches this member now, in the clock minute it was listed in or the next.
-- Re-sent after it applied, a choice changes nothing and answers what it did and when, then how to repeat it:
-  `<result>, applied at <UTC time>; choose <group> again to repeat it`. The dashboard re-sends at once, so this is
-  usually the first answer an operator reads.
-- A chosen request that ended before the group answered (canceled, 499, or timed out, 504) may still have applied.
-  Re-sent while the group runs, once its choice no longer matches, it answers `outcome unknown: the request ended at <UTC time> before the
-  group answered, so it may have applied; the role shown is current; check ha-status, or choose <group> again to repeat
-  it`. While its choice still matches, the request did not change this member, so the re-sent request applies it.
-- For these answers the handler keeps, in memory, two outcomes per Function and group: the choice ID of the last chosen
-  request that the group says changed this member (with its result and time), and that of the last one that ended
-  before the group answered (outcome unknown). They are kept apart, so an earlier choice whose request times out after
-  a later choice applied does not hide the later one. The group's reply says whether the request changed the member;
-  a request that changed nothing records nothing, an outcome is never replaced by a later request of the same choice,
-  and a request of a choice kept as applied that ends unknown is not kept. Only the last applied choice is kept: once a
-  later choice applies, an earlier one that applied is answered `outcome unknown` if it is also kept as unknown, else
-  out of date.
-- Every other choice that no longer matches is answered `not applied: this choice is out of date` and asks to choose
-  the group again: one listed before this member changed for another reason, before a plugin restart (new key, and the
-  applied choices are forgotten), or in a clock minute before the previous one, as when a saved dashboard address
-  restores it.
-- Both answers show the member's role and epoch now, so a page left open never shows a role that is no longer true.
-  The answer of the request that applied shows the role and epoch it left; the runtime publishes them before it
-  replies, so `ha-status` shows the same at once.
-- The dashboard keeps the chosen ID selected and draws it by the name the answer's group list gives it, or as the raw
-  ID when the list lacks it. The answer to a chosen request therefore lists that ID: as the group's entry while it is
-  the group's current choice, otherwise as `<group> (applied)`, `<group> (outcome unknown)` or `<group> (out of date)` next to the group's fresh
-  entry, so repeating the request is one click on `<group>`. An info request and an API caller's answer list the
-  fresh entries only.
-- A request that changed nothing (`already ...`, `not in forced standby`) leaves the member as it was, so its choice
-  keeps answering the same until the member changes or the choice's window ends (the minute it was listed in and the
-  next); after that it is out of date.
-- The admin check comes before a choice is read, and an admin can name a group directly anyway: a choice limits the
-  dashboard's requests, it grants nothing. An info request, which lists the groups by design, and a request already
-  canceled return before the check.
-- The group can still change between the check and the request reaching it; the next re-sent request then changes
-  nothing.
-
-| Function | Effect | Result |
-|---|---|---|
-| `ha-takeover` | Handover: the member takes over with an epoch above every epoch it has seen, and the previous active member steps down when it sees it; both collect until then. It ends a forced standby in the same write. | `active` (with `forced standby ended` when it was held); `already active` changes nothing |
-| `ha-standby` | Forced standby: the member gives up the active role and every unit, takes no part in the election and is never a unit's candidate, until `ha-resume` or `ha-takeover`. The hold survives restarts. | `forced standby`; `already in forced standby` changes nothing |
-| `ha-resume` | Ends a forced standby: the member is `standby` when it sees an active member, otherwise `pending`, waiting the hold-down from now. It never takes the active role at once, and it can win an election under way by its epoch. | `resumed: <role>`; `not in forced standby` changes nothing |
-
-- Each answers once the runtime has saved and made the decision that follows; its table shows the named group's role
-  and epoch then, and the other groups' current state. Collection plugins learn the new answer at their next renewal,
-  within 5 s by default.
-- Access and refusals: the admin access mask (`0x7b`, permission to edit the Agent's configuration) is required. An
-  info request, a call without `group` and the `None` choice (ID `:none`, which no job name can be) change nothing
-  and list the running groups, so opening a Function in the dashboard changes nothing. The dashboard's own filters in
-  the payload, the search term (`query`) and column filters (`selections.<Column>`), are applied by the dashboard and
-  ignored here. A non-admin call (403), a `key:value` argument other than `group` (400), another payload field or
-  selection (400, the Cloud table's request fields aside), a group name selected without a choice (400), an empty
-  group (400) or a group that does not run here (404) changes nothing. A save of `ha-standby` or
-  `ha-resume` that fails before the file is replaced answers 500 and changes nothing; one whose directory sync fails
-  after it applies and answers that it is not confirmed durable (state file, above). A failed takeover write answers
-  500 and ends the group's runtime, the reply saying that a forced standby may have ended. A group that stops first
-  answers 503, and a request whose caller gives up first answers 504 or 499, in which case it may still apply (check
-  `ha-status`).
-
-### Partition and operator intervention
-
-- In a partition each side without an active member elects its own, and both collect the units both have
-  (availability first). Each side raises `ha_peer_unreachable` for each configured peer it no longer reaches; after the heal,
-  `ha.active_members` shows 2 until the advertisements converge, and `ha-status` shows two `active` rows meanwhile.
-- To stop one side collecting, run `ha-standby` on its members: they stand by and stay held through the heal and
-  through restarts, until `ha-resume` or `ha-takeover`; each of them raises `ha_forced_standby` while held. Holding
-  one standby member does not delay a takeover by the others: a held member is never waited for.
-- A planned handover runs `ha-takeover` on the target member first. Holding the active member instead leaves the group
-  without a collector for the hold-down, until a peer takes over.
-- The Functions need admin access through the Agent's Cloud sign-in; a member reachable only over SSH cannot be held,
-  resumed or promoted from there.
 
 ## Cost
 
@@ -510,10 +569,10 @@ Measured with the framework's runtime charts on, as under the Agent, for groups 
   plus the framework's per-job collection status, duration and chart-engine charts, one state file read per start and
   one durable write per takeover.
 
-A group with a listener adds one `ha.peer_state` chart per `peers` entry, and memberlist: per member one probe per probe interval and gossip to up to three members
-per gossip interval, small UDP packets, plus a TCP push/pull every 30 s. Measured under Agents in separate containers,
-one member each, in a group of five with the default timings (probe interval about 417 ms): about 24 to 26 MB RSS and
-0.4 s of CPU per minute per member.
+A group with a listener adds one `ha.peer_state` chart per `peers` entry, and memberlist: per member one probe per probe
+interval and gossip to up to three members per gossip interval, small UDP packets, plus a TCP push/pull every 30 s.
+Measured under Agents in separate containers, one member each, in a group of five with the default timings (probe
+interval about 417 ms): about 24 to 26 MB RSS and 0.4 s of CPU per minute per member.
 
 ## Tests
 
@@ -522,23 +581,22 @@ one member each, in a group of five with the default timings (probe interval abo
   formation, advertisement exchange, failure within the timeout, graceful leave and rejoin, a member of four isolated
   (both sides checked against the bound) and healed, another key or group refused with the key absent from logs;
   departed members forgotten after the retention.
-- `collector/group`: options and their validation, takeover and epoch persistence, the state file's forms and
-  writes (a hold, a takeover ending it, refused and failed writes), untrusted state, cancellation, collection,
-  the time a unit has been without an owner and the count past a normal election (a member taking over alone or
-  after deferring to a higher-ranked one, held members, an owner or the unit's departure starting the time again),
-  carry-over within and after its lifetime and the saved hold deciding over it, operator requests (results,
-  idempotence, the wait for a reply, a stop, save failures before and after the replace, a failed takeover write), a
-  held group without a listener across restarts; loopback groups of 2 and 3 electing one active member, failover and
-  heal without flapping, graceful hand-over, a replacement keeping the role and an expired one not fighting, a
-  takeover, a hold that hands the group over and a resume that takes nothing back, a held standby member never
-  elected, a partition with one side held through the heal. With `pkg/ownership` consumers over the real endpoint (`ownership_test.go`): one owner of a
-  unit two members have, failover when the owner's host fails and no failback when it returns, a unit only one member
-  has owned there and shown with one candidate on every member, two units reporting into one node flagged on every
-  member, consumers keeping their state when the coordinator stops, a quick coordinator restart that starts and
-  stops nothing, a restart after a peer took over ending in standby, a consumer in another process, a held member's
-  consumers standing by for every unit and taking nothing back on resume, with the unit only it has counted past the
-  bound until then, and the shared-node count on a held member
-  and its peer.
+- `collector/group`: options and their validation, takeover and epoch persistence, the state file's forms and writes (a
+  hold, a takeover ending it, refused and failed writes), untrusted state, cancellation, collection, the time a unit has
+  been without an owner and the count past a normal election (a member taking over alone or after deferring to a
+  higher-ranked one, held members, an owner or the unit's departure starting the time again), carry-over within and
+  after its lifetime and the saved hold deciding over it, operator requests (results, idempotence, the wait for a reply,
+  a stop, save failures before and after the replace, a failed takeover write), a held group without a listener across
+  restarts; loopback groups of 2 and 3 electing one active member, failover and heal without flapping, graceful
+  hand-over, a replacement keeping the role and an expired one not fighting, a takeover, a hold that hands the group
+  over and a resume that takes nothing back, a held standby member never elected, a partition with one side held through
+  the heal. With `pkg/ownership` consumers over the real endpoint (`ownership_test.go`): one owner of a unit two members
+  have, failover when the owner's host fails and no failback when it returns, a unit only one member has owned there and
+  shown with one candidate on every member, two units reporting into one node flagged on every member, consumers keeping
+  their state when the coordinator stops, a quick coordinator restart that starts and stops nothing, a restart after a
+  peer took over ending in standby, a consumer in another process, a held member's consumers standing by for every unit
+  and taking nothing back on resume, with the unit only it has counted past the bound until then, and the shared-node
+  count on a held member and its peer.
 - `internal/ownersvc`: routing (unknown, empty and known groups, the start window), answers from the published
   decision and the bounded wait, the unit list with shared leases, labels, nodes and expiry, version changes, runtime
   replacement and a removed group, the empty group following a renamed group, units the peer list cannot carry refused,
@@ -546,12 +604,13 @@ one member each, in a group of five with the default timings (probe interval abo
 - `internal/status`: registry ordering, replacement tokens, row copies, updates and control requests (only to the
   current publication, without the registry's lock).
 - `controlfunc`: declarations, access, validation, the result table and the error answers of the three Functions.
-- `cmd/haplugin`: the whole plugin over the plugins.d wire, as the Agent drives it: DynCfg add, enable, update,
-  restart, disable, remove and test with groups from files and DynCfg side by side; epochs across a plugin restart;
-  the plugin staying up with no group; a key given as a secret reference staying a reference in DynCfg `get` and
-  never reaching the wire; role changes logged as written with the key as a reference or literal, and the key in
-  neither the log nor the wire; the refusals and results of `ha-takeover`, `ha-standby` and `ha-resume`; the
-  Functions, and both `ha-status` views, checked against `src/plugins.d/FUNCTION_UI_SCHEMA.json`; the time replayed groups take to run (the start window).
+- `cmd/haplugin`: the whole plugin over the plugins.d wire, as the Agent drives it: DynCfg add, enable, update, restart,
+  disable, remove and test with groups from files and DynCfg side by side; epochs across a plugin restart; the plugin
+  staying up with no group; a key given as a secret reference staying a reference in DynCfg `get` and never reaching the
+  wire; role changes logged as written with the key as a reference or literal, and the key in neither the log nor the
+  wire; the refusals and results of `ha-takeover`, `ha-standby` and `ha-resume`; the Functions, and both `ha-status`
+  views, checked against `src/plugins.d/FUNCTION_UI_SCHEMA.json`; the time replayed groups take to run (the start
+  window).
 - `config/health.d/ha.conf`: no integration owns the alerts yet, so `integrations/tests/test_health_alerts.py` does not
   read this directory. Check a change by parsing it with `load_stock_rules` and `check_classification` from
   `integrations/health_alerts.py`, and each lookup against recorded chart samples of the scenario it is meant for.
