@@ -120,14 +120,7 @@ char *generate_provide_alarm_configuration(size_t *len, struct provide_alarm_con
     if (data->cfg.summary)
         cfg->set_summary(data->cfg.summary);
 
-    *len = PROTO_COMPAT_MSG_SIZE(msg);
-    char *bin = (char*)mallocz(*len);
-    if (!msg.SerializeToArray(bin, *len)) {
-        freez(bin);
-        return NULL;
-    }
-
-    return bin;
+    return proto_message_to_bin(msg, len);
 }
 
 char *parse_send_alarm_configuration(const char *data, size_t len)
