@@ -125,6 +125,18 @@ macro_rules! export {
 }
 pub(super) use export;
 
+// Private to Netdata's synchronous cursor. No table or sample layout changes for embedders.
+#[cfg(feature = "netdata-provider")]
+export! {
+    fn netdata_promql_stale_release(value: *const types::CallbackControl, out: *mut *mut i64) {
+        let out = checked::object(out)?;
+        let released = &unsafe { checked::callback(value) }?.stale_through;
+        let slot = if released.get() >= 0 { released.as_ptr() } else { std::ptr::null_mut() };
+        unsafe { out.write(slot) };
+        Ok(types::OK)
+    }
+}
+
 unsafe fn borrow<'a, T, H>(value: *const H) -> Result<&'a T, Invalid> {
     let value = checked::object(value.cast::<Allocation<T>>().cast_mut())?;
     Ok(unsafe { Strong::<T>::borrow_raw(value) })

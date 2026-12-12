@@ -144,18 +144,41 @@ impl MovingScan {
         reader.visit_until(through, row, |sample, row| member(sample, lower, grid, row))
     }
 
+    // These consumers discard every stale marker and release each point before the
+    // next read. In particular no pending histogram replay can need an earlier point.
+    pub(super) fn advance_live<S: SeriesSource>(
+        &self,
+        reader: &mut SeriesReader<S>,
+        tick: i64,
+        row: &mut Row,
+        member: impl FnMut(&SampleRef<'_>, i64, Grid, &Row) -> Result<Option<i64>, ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        #[cfg(feature = "netdata-provider")]
+        row.callback.stale_through.set(0);
+        let result = self.advance_forward(reader, tick, row, member);
+        #[cfg(feature = "netdata-provider")]
+        {
+            let through = row.callback.stale_through.replace(-1);
+            if through > 0 {
+                reader.acknowledge_release(through);
+            }
+        }
+        result
+    }
+
     fn disjoint_members<S: SeriesSource>(
         &self,
         reader: &mut SeriesReader<S>,
         tick: i64,
         row: &mut Row,
         work: &mut WindowWork,
+        may_replay_native: bool,
         mut consume: impl FnMut(&SampleRef<'_>) -> bool,
     ) -> Result<u64, ExecutionError> {
         let mut units = 0;
         let mut release = true;
         work.max_windows = work.max_windows.max(1);
-        self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
+        let visit = |sample: &SampleRef<'_>, lower, grid, row: &Row| {
             let time = sample.time_ms;
             if time > lower && !sample.value.is_stale() {
                 // Only float histograms can change representation at the opening tick.
@@ -173,7 +196,12 @@ impl MovingScan {
             }
             // Stale markers cannot end an earlier member's need for replay.
             Ok(release.then_some(time))
-        })?;
+        };
+        if may_replay_native {
+            self.advance_forward(reader, tick, row, visit)?;
+        } else {
+            self.advance_live(reader, tick, row, visit)?;
+        }
         row.control.check()?;
         Ok(units)
     }
@@ -226,13 +254,13 @@ impl MovingScan {
                 step.consume_native();
                 let units = match &mut number {
                     NumericalFold::Sum(sum) => self.disjoint_members(
-                        reader, tick, row, work, numerical_member(step, histograms, |v| sum.add(v)),
+                        reader, tick, row, work, false, numerical_member(step, histograms, |v| sum.add(v)),
                     ),
                     NumericalFold::Average(avg) => self.disjoint_members(
-                        reader, tick, row, work, numerical_member(step, histograms, |v| avg.add(v)),
+                        reader, tick, row, work, false, numerical_member(step, histograms, |v| avg.add(v)),
                     ),
                     NumericalFold::Variance(var) => self.disjoint_members(
-                        reader, tick, row, work, numerical_member(step, histograms, |v| var.add(v)),
+                        reader, tick, row, work, false, numerical_member(step, histograms, |v| var.add(v)),
                     ),
                 }?;
                 step.numerical = Some(number);
@@ -240,7 +268,7 @@ impl MovingScan {
             } else {
                 let mut failure = None;
                 let mut seen_float = false;
-                let units = self.disjoint_members(reader, tick, row, work, |sample| {
+                let units = self.disjoint_members(reader, tick, row, work, may_replay_native, |sample| {
                     seen_float |= matches!(sample.value, SampleValueRef::Float(_));
                     if failure.is_none() {
                         failure = kernel.receive_with(*sample, histograms).err();
@@ -296,7 +324,7 @@ impl MovingScan {
         };
         let arithmetic = Row::new(row.control, row.account);
         let mut failure = None;
-        let scan = self.advance_forward(reader, tick, row, |&sample, lower, grid, row| {
+        let scan = self.advance_live(reader, tick, row, |&sample, lower, grid, row| {
             let sample = numeric::first_window_view(sample, grid);
             if sample.time_ms > lower && !sample.value.is_stale() {
                 row.samples_read(weight(sample.value));

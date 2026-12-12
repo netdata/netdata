@@ -652,7 +652,7 @@ fn advance<S: SeriesSource, T: Slot>(
     let kind = fold_kind(operator);
     let capacity = scan.live_capacity(tick);
     let mut allocation_failure = None;
-    scan.advance_forward(reader, tick, row, |&sample, lower, grid, row| {
+    scan.advance_live(reader, tick, row, |&sample, lower, grid, row| {
         let sample = numeric::first_window_view(sample, grid);
         if sample.time_ms > lower && !sample.value.is_stale() {
             let units = weight(sample.value);

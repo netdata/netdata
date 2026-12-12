@@ -159,6 +159,21 @@ impl<S: SeriesSource> SeriesReader<S> {
         );
     }
 
+    #[cfg(feature = "netdata-provider")]
+    pub(crate) fn acknowledge_release(&mut self, through: i64) {
+        // A later live point or a completed scan may already have advanced these clocks.
+        // Even a failed read can have released a prefix before reaching the failure.
+        if self.previous().is_none_or(|t| t < through) {
+            self.set_previous(Some(through));
+        }
+        if self.scanned_to().is_none_or(|t| t < through) {
+            self.set_scanned_to(Some(through));
+        }
+        if self.released_through().is_none_or(|t| t < through) {
+            self.set_released_through(Some(through));
+        }
+    }
+
     fn previous(&self) -> Option<i64> {
         (self.clock_valid & PREVIOUS_VALID != 0).then_some(self.previous)
     }

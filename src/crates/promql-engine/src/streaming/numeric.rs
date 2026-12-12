@@ -80,7 +80,7 @@ impl MovingRegression {
         work: &mut WindowWork,
     ) -> Result<(Output, u64), ExecutionError> {
         let mut allocation_failure = None;
-        scan.advance_forward(reader, tick, row, |&sample, _, grid, row| {
+        scan.advance_live(reader, tick, row, |&sample, _, grid, row| {
             let sample = first_window_view(sample, grid);
             if !sample.value.is_stale() {
                 row.samples_read(crate::statistics::weight(sample.value));
