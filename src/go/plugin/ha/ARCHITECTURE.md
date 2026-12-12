@@ -554,12 +554,15 @@ name last seen there since the group started in `Member` and an empty `Member ID
 A group whose runtime is not running is not listed.
 
 With `view:units` it returns one row per unit this member or a visible peer has, in every running group: `Key`
-(hidden: `<group>/<unit>`), `Group`, `Unit`, `Module` and `Job` (the local job that holds the unit, as its consumer
-reported it; empty for a unit only peers have), `Owner` (host name; empty while no owner is decided), `Owner ID`
+(hidden: `<group>/<unit>`), `Group`, `Unit`, `Module` and `Job` (one of the local jobs that hold the unit; empty for a
+unit only peers have), `Owner` (host name; empty while no owner is decided), `Owner ID`
 (hidden), `Candidates` (host names of the visible members that have the unit, members in forced standby excepted),
-`Candidate IDs` (hidden) and `Candidate Count`. The default view is `members`. When several local jobs hold one unit,
-`Module` and `Job` are those of the latest renewal (of equal renewals, the smaller pair), so they can alternate
-between those jobs. Peers do not send labels, so the job of a unit only a peer has is in that peer's own view.
+`Candidate IDs` (hidden) and `Candidate Count`. The default view is `members`. A plugin sends a unit once, with the
+labels of one of its jobs that hold it: the first by key (`<module>_<job>`, or the job name when it is the module's),
+whatever order the jobs started in, so members running the same configuration show the same job. The view does not
+list the unit's other jobs. When several plugins hold one unit, `Module` and `Job` are those of the latest renewal (of
+equal renewals, the smaller pair). Peers do not send labels, so the job of a unit only a peer has is in that peer's
+own view.
 
 
 ## Cost

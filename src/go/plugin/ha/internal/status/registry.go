@@ -105,8 +105,9 @@ type MemberRow struct {
 // UnitRow is what a group knows about one ownership unit: the member that collects it and the members that have it.
 type UnitRow struct {
 	ID string
-	// Module and Job label the local job that holds the unit, as its consumer reported them; empty for a unit only
-	// peers have. When several local jobs hold the unit, they are those of the latest renewal.
+	// Module and Job label one of the local jobs that hold the unit, as its plugin's consumer reports it: of that
+	// plugin's jobs, the one with the smallest key. When several plugins hold the unit, they are those of the latest
+	// renewal. They are empty for a unit only peers have.
 	Module string
 	Job    string
 	// Owner is the member that collects the unit; empty when no owner is decided.
