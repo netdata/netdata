@@ -17,6 +17,7 @@ on:
       - 'packaging/runtime-check.sh'
       - 'system/systemd/tmpfiles.conf.in'
       - 'src/go/cmd/ebpfplugin/**'
+      - 'src/go/plugin/ebpf/cmd/nd-eventjournal/**'
       - 'src/go/plugin/ebpf/config/**'
       - 'src/go/plugin/go.d/collector/snmp_topology/testdata/*.zst'
   pull_request:
@@ -32,6 +33,7 @@ on:
       - 'packaging/runtime-check.sh'
       - 'system/systemd/tmpfiles.conf.in'
       - 'src/go/cmd/ebpfplugin/**'
+      - 'src/go/plugin/ebpf/cmd/nd-eventjournal/**'
       - 'src/go/plugin/ebpf/config/**'
       - 'src/go/plugin/go.d/collector/snmp_topology/testdata/*.zst'
 
