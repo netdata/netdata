@@ -3,7 +3,6 @@
 package group
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -42,9 +41,7 @@ type localState struct {
 
 // peerState is the state of a configured peer entry as the local member sees it.
 type peerState struct {
-	entry string
-	// name is the last known name of the entry's member, or the entry itself while none was seen.
-	name       string
+	entry      string
 	membership status.Membership
 }
 
@@ -221,7 +218,7 @@ type groupRuntime struct {
 	sharedLogged string
 	// noOwnerSince is since when each unit without an owner has had none in this runtime's decisions.
 	noOwnerSince map[string]time.Time
-	// names is the last known name of the members of each configured peer entry, kept while the runtime runs.
+	// names is the last known name of the member of each configured peer entry, kept while the runtime runs.
 	names map[string]string
 	// role is the role reported since roleSince; a resumed runtime starts with its predecessor's.
 	role      decision.State
@@ -427,17 +424,32 @@ func (r *groupRuntime) evaluate() error {
 	r.units = units
 	shared := sharedNodeUnits(units, view)
 	r.logSharedNodes(shared)
-	entries := r.peerStates(view)
+	r.rememberNames(view)
 	r.publication.Update(r.rows(view), r.unitRows(view))
-	c.setLocal(r.localState(view, entries, shared, trackNoOwner(r.noOwnerSince, d.Units, now)))
+	c.setLocal(r.localState(view, peerStates(view), shared, trackNoOwner(r.noOwnerSince, d.Units, now)))
 	return nil
+}
+
+// rememberNames records the name of the member each configured peer entry matches, for the status view to show
+// while the entry matches no known member. An entry that matches several members keeps no name.
+func (r *groupRuntime) rememberNames(view peer.View) {
+	for _, e := range view.Entries {
+		if len(e.Members) != 1 {
+			continue
+		}
+		for _, p := range view.Peers {
+			if p.ID == e.Members[0] && p.Name != "" {
+				r.names[e.Entry] = p.Name
+			}
+		}
+	}
 }
 
 // peerStates returns the state of every configured peer entry whose lookup completed, except an entry that names only
 // this member: failed while it matches no known member, otherwise the least available state of the members it matches
 // (failed, then left, then alive). An entry normally names one member, but it can name several, such as a host name
-// of several addresses. It records the names of the members an entry matches.
-func (r *groupRuntime) peerStates(view peer.View) []peerState {
+// of several addresses.
+func peerStates(view peer.View) []peerState {
 	byID := make(map[string]peer.Peer, len(view.Peers))
 	for _, p := range view.Peers {
 		byID[p.ID] = p
@@ -450,24 +462,14 @@ func (r *groupRuntime) peerStates(view peer.View) []peerState {
 		ms := status.MembershipFailed
 		if len(e.Members) > 0 {
 			ms = status.MembershipAlive
-			var names []string
 			for _, id := range e.Members {
-				p := byID[id]
-				if m := membership(p.State); unavailability(m) > unavailability(ms) {
+				if m := membership(byID[id].State); unavailability(m) > unavailability(ms) {
 					ms = m
 				}
-				if p.Name != "" {
-					names = append(names, p.Name)
-				}
-			}
-			slices.Sort(names)
-			if names = slices.Compact(names); len(names) > 0 {
-				r.names[e.Entry] = strings.Join(names, ", ")
 			}
 		}
 		states = append(states, peerState{
 			entry:      e.Entry,
-			name:       cmp.Or(r.names[e.Entry], e.Entry),
 			membership: ms,
 		})
 	}

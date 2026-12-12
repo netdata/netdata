@@ -47,7 +47,7 @@ func newCollectorMetrics(m metrix.SnapshotMeter) collectorMetrics {
 		),
 		epoch:   m.Gauge("takeover_epoch"),
 		members: members,
-		peerState: m.Vec("peer", "peer_name").StateSet(
+		peerState: m.Vec("peer").StateSet(
 			"peer_state",
 			metrix.WithStateSetStates(memberships...),
 			metrix.WithStateSetMode(metrix.ModeEnum),
@@ -78,7 +78,7 @@ func (c *Collector) Collect(context.Context) error {
 		g.Observe(float64(local.members[ms]))
 	}
 	for _, p := range local.peers {
-		c.metrics.peerState.WithLabelValues(p.entry, p.name).Enable(string(p.membership))
+		c.metrics.peerState.WithLabelValues(p.entry).Enable(string(p.membership))
 	}
 	c.metrics.activeMembers.Observe(float64(local.activeMembers))
 	u := c.metrics.units
