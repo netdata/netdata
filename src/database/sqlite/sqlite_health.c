@@ -59,16 +59,8 @@ static void sql_health_alarm_log_update(RRDHOST *host, ALARM_ENTRY *ae)
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_UPDATE_HEALTH_LOG, &compiled_res))
-                return;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_UPDATE_HEALTH_LOG, &res))
-            return;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_UPDATE_HEALTH_LOG, &compiled_res, &res))
+        return;
 
     int rc;
     struct health_ae_mutable_fields f = health_ae_mutable_fields_get(ae);
@@ -90,10 +82,7 @@ static void sql_health_alarm_log_update(RRDHOST *host, ALARM_ENTRY *ae)
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
 }
 
 /* Health related SQL queries
@@ -207,16 +196,8 @@ static void insert_alert_queue(
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_INSERT_ALERT_PENDING_QUEUE, &compiled_res))
-                return;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_INSERT_ALERT_PENDING_QUEUE, &res))
-            return;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_INSERT_ALERT_PENDING_QUEUE, &compiled_res, &res))
+        return;
 
     int rc;
 
@@ -242,10 +223,7 @@ static void insert_alert_queue(
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
 }
 
 #define SQL_INSERT_HEALTH_LOG_DETAIL                                                                                         \
@@ -261,16 +239,8 @@ static bool sql_health_alarm_log_insert_detail(RRDHOST *host, uint64_t health_lo
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_INSERT_HEALTH_LOG_DETAIL, &compiled_res))
-                return false;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_INSERT_HEALTH_LOG_DETAIL, &res))
-            return false;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_INSERT_HEALTH_LOG_DETAIL, &compiled_res, &res))
+        return false;
 
     int rc = SQLITE_ERROR;
     struct health_ae_mutable_fields f = health_ae_mutable_fields_get(ae);
@@ -310,10 +280,7 @@ static bool sql_health_alarm_log_insert_detail(RRDHOST *host, uint64_t health_lo
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
 
     return rc == SQLITE_DONE;
 }
@@ -333,16 +300,8 @@ static void sql_health_alarm_log_set_latest(RRDHOST *host, uint64_t health_log_i
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_SET_LATEST_TRANSITION, &compiled_res))
-                return;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_SET_LATEST_TRANSITION, &res))
-            return;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_SET_LATEST_TRANSITION, &compiled_res, &res))
+        return;
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &ae->transition_id, sizeof(ae->transition_id), SQLITE_STATIC));
@@ -358,10 +317,7 @@ static void sql_health_alarm_log_set_latest(RRDHOST *host, uint64_t health_log_i
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
 }
 
 // A new alert starts without a latest transition: sql_health_alarm_log_set_latest() names it once its detail is saved.
@@ -379,16 +335,8 @@ static void sql_health_alarm_log_insert(RRDHOST *host, ALARM_ENTRY *ae)
     int rc;
     uint64_t health_log_id;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_INSERT_HEALTH_LOG, &compiled_res))
-                return;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_INSERT_HEALTH_LOG, &res))
-            return;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_INSERT_HEALTH_LOG, &compiled_res, &res))
+        return;
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &host->host_id.uuid, sizeof(host->host_id.uuid), SQLITE_STATIC));
@@ -423,10 +371,7 @@ static void sql_health_alarm_log_insert(RRDHOST *host, ALARM_ENTRY *ae)
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
 }
 
 // The same entry can be saved by two threads at once: the metadata worker saves queued transitions while the
@@ -1132,16 +1077,8 @@ int sql_health_get_last_executed_event(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_S
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_SELECT_HEALTH_LAST_EXECUTED_EVENT, &compiled_res))
-                return ret;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_SELECT_HEALTH_LAST_EXECUTED_EVENT, &res))
-            return ret;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_SELECT_HEALTH_LAST_EXECUTED_EVENT, &compiled_res, &res))
+        return ret;
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &host->host_id.uuid, sizeof(host->host_id.uuid), SQLITE_STATIC));
@@ -1158,10 +1095,7 @@ int sql_health_get_last_executed_event(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_S
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
     return ret;
 }
 

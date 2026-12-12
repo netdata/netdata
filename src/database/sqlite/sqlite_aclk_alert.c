@@ -24,16 +24,8 @@ static inline bool is_event_from_alert_variable_config(int64_t unique_id, nd_uui
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_SELECT_VARIABLE_ALERT_BY_UNIQUE_ID, &compiled_res))
-                return false;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_SELECT_VARIABLE_ALERT_BY_UNIQUE_ID, &res))
-            return false;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_SELECT_VARIABLE_ALERT_BY_UNIQUE_ID, &compiled_res, &res))
+        return false;
 
     bool ret = false;
 
@@ -46,10 +38,7 @@ static inline bool is_event_from_alert_variable_config(int64_t unique_id, nd_uui
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
     return ret;
 }
 
@@ -61,16 +50,8 @@ static void update_alert_version_transition(int64_t health_log_id, int64_t uniqu
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_UPDATE_ALERT_VERSION_TRANSITION, &compiled_res))
-                return;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_UPDATE_ALERT_VERSION_TRANSITION, &res))
-            return;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_UPDATE_ALERT_VERSION_TRANSITION, &compiled_res, &res))
+        return;
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, unique_id));
@@ -83,10 +64,7 @@ static void update_alert_version_transition(int64_t health_log_id, int64_t uniqu
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
 }
 
 //decide if some events should be sent or not
@@ -98,16 +76,8 @@ static bool cloud_status_matches(int64_t health_log_id, RRDCALC_STATUS status)
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_SELECT_LAST_ALERT_STATUS, &compiled_res))
-                return true;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_SELECT_LAST_ALERT_STATUS, &res))
-            return true;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_SELECT_LAST_ALERT_STATUS, &compiled_res, &res))
+        return true;
 
     bool send = false;
 
@@ -123,10 +93,7 @@ static bool cloud_status_matches(int64_t health_log_id, RRDCALC_STATUS status)
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
     return send;
 }
 
@@ -158,16 +125,8 @@ static int insert_alert_to_submit_queue(nd_uuid_t *host_id, int64_t health_log_i
     if (is_event_from_alert_variable_config(unique_id, host_id))
         return 2;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_QUEUE_ALERT_TO_CLOUD, &compiled_res))
-                return -1;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_QUEUE_ALERT_TO_CLOUD, &res))
-            return -1;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_QUEUE_ALERT_TO_CLOUD, &compiled_res, &res))
+        return -1;
 
     int ret = -1;
     int param = 0;
@@ -184,10 +143,7 @@ static int insert_alert_to_submit_queue(nd_uuid_t *host_id, int64_t health_log_i
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
     return ret;
 }
 
@@ -667,16 +623,8 @@ static void delete_alert_from_pending_queue(nd_uuid_t *host_id, int64_t row, int
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_DELETE_PROCESSED_ROWS, &compiled_res))
-                return;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_DELETE_PROCESSED_ROWS, &res))
-            return;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_DELETE_PROCESSED_ROWS, &compiled_res, &res))
+        return;
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_id, sizeof(*host_id), SQLITE_STATIC));
@@ -690,10 +638,7 @@ static void delete_alert_from_pending_queue(nd_uuid_t *host_id, int64_t row, int
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
 }
 
 #define SQL_REBUILD_HOST_ALERT_VERSION_TABLE                                                                           \
@@ -792,16 +737,8 @@ static bool alert_queue_get_next_due(RRDHOST *host, time_t *next_due)
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_ALERT_PENDING_QUEUE_NEXT_DUE, &compiled_res))
-                return false;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_ALERT_PENDING_QUEUE_NEXT_DUE, &res))
-            return false;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_ALERT_PENDING_QUEUE_NEXT_DUE, &compiled_res, &res))
+        return false;
 
     bool ok = false;
     int param = 0;
@@ -815,10 +752,7 @@ static bool alert_queue_get_next_due(RRDHOST *host, time_t *next_due)
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
     return ok;
 }
 
@@ -837,19 +771,9 @@ bool process_alert_pending_queue(RRDHOST *host)
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_PROCESS_ALERT_PENDING_QUEUE, &compiled_res)) {
-                alert_queue_next_due_lower(host, nd_time_t_add_saturating(now, ALERT_QUEUE_RETRY_S));
-                return false;
-            }
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_PROCESS_ALERT_PENDING_QUEUE, &res)) {
-            alert_queue_next_due_lower(host, nd_time_t_add_saturating(now, ALERT_QUEUE_RETRY_S));
-            return false;
-        }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_PROCESS_ALERT_PENDING_QUEUE, &compiled_res, &res)) {
+        alert_queue_next_due_lower(host, nd_time_t_add_saturating(now, ALERT_QUEUE_RETRY_S));
+        return false;
     }
 
     int param = 0;
@@ -887,10 +811,7 @@ bool process_alert_pending_queue(RRDHOST *host)
         nd_log(NDLS_ACCESS, NDLP_NOTICE, "ACLK STA [%s (N/A)]: Processed %d entries, queued %d, kept %d", rrdhost_hostname(host), count, added, kept);
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
 
     // A row left behind (re-pointed during the drain, or a failed delete) is already due, so it brings the gate
     // back to the past and the next call drains it.
@@ -1055,16 +976,8 @@ void alert_hash_mark_sent(nd_uuid_t *hash_id)
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_INSERT_ALERT_HASH_CLOUD, &compiled_res))
-                return;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_INSERT_ALERT_HASH_CLOUD, &res))
-            return;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_INSERT_ALERT_HASH_CLOUD, &compiled_res, &res))
+        return;
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, hash_id, sizeof(*hash_id), SQLITE_STATIC));
@@ -1074,10 +987,7 @@ void alert_hash_mark_sent(nd_uuid_t *hash_id)
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
 }
 
 bool alert_hash_has_transitioned(nd_uuid_t *hash_id)
@@ -1088,16 +998,8 @@ bool alert_hash_has_transitioned(nd_uuid_t *hash_id)
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_SELECT_ALERT_HASH_CLOUD, &compiled_res))
-                return false;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_SELECT_ALERT_HASH_CLOUD, &res))
-            return false;
-    }
+    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_SELECT_ALERT_HASH_CLOUD, &compiled_res, &res))
+        return false;
 
     int param = 0;
     bool found = true;
@@ -1108,10 +1010,7 @@ bool alert_hash_has_transitioned(nd_uuid_t *hash_id)
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
     return found;
 }
 
