@@ -584,41 +584,30 @@ interval about 417 ms): about 24 to 26 MB RSS and 0.4 s of CPU per minute per me
 
 ## Tests
 
-- `internal/peer`: codec round trips, rejections, the largest unit list and the unit limit, the largest list exchanged
-  between two members, fuzz targets; loopback groups of 2 to 4 with a fault-injecting transport (`peertest`):
-  formation, advertisement exchange, failure within the timeout, graceful leave and rejoin, a member of four isolated
-  (both sides checked against the bound) and healed, another key or group refused with the key absent from logs;
-  departed members forgotten after the retention.
-- `collector/group`: options and their validation, takeover and epoch persistence, the state file's forms and writes (a
-  hold, a takeover ending it, refused and failed writes), untrusted state, cancellation, collection, the time a unit has
-  been without an owner and the count past a normal election (a member taking over alone or after deferring to a
-  higher-ranked one, held members, an owner or the unit's departure starting the time again), carry-over within and
-  after its lifetime and the saved hold deciding over it, operator requests (results, idempotence, the wait for a reply,
-  a stop, save failures before and after the replace, a failed takeover write), a held group without a listener across
-  restarts; loopback groups of 2 and 3 electing one active member, failover and heal without flapping, graceful
-  hand-over, a replacement keeping the role and an expired one not fighting, a takeover, a hold that hands the group
-  over and a resume that takes nothing back, a held standby member never elected, a partition with one side held through
-  the heal. With `pkg/ownership` consumers over the real endpoint (`ownership_test.go`): one owner of a unit two members
-  have, failover when the owner's host fails and no failback when it returns, a unit only one member has owned there and
-  shown with one candidate on every member and its job only on that member, two units reporting into one node flagged on
-  every member, consumers keeping their state when the coordinator stops, a quick coordinator restart that starts and
-  stops nothing, a restart after a peer took over ending in standby, a consumer in another process, a held member's
-  consumers standing by for every unit and taking nothing back on resume, with the unit only it has counted past the
-  bound until then, and the shared-node count on a held member and its peer.
-- `internal/ownersvc`: routing (unknown, empty and known groups, the start window), answers from the published
-  decision and the bounded wait, the unit list with shared leases, labels, nodes and expiry, version changes, runtime
-  replacement and a removed group, the empty group following a renamed group, units the peer list cannot carry refused,
-  sweeping, the endpoint's lifecycle; benchmarks at the unit limit.
-- `internal/status`: registry ordering, replacement tokens, row copies, updates and control requests (only to the
-  current publication, without the registry's lock).
-- `controlfunc`: declarations, access, validation, the result table and the error answers of the three Functions.
-- `cmd/haplugin`: the whole plugin over the plugins.d wire, as the Agent drives it: DynCfg add, enable, update, restart,
-  disable, remove and test with groups from files and DynCfg side by side; epochs across a plugin restart; the plugin
-  staying up with no group; a key given as a secret reference staying a reference in DynCfg `get` and never reaching the
-  wire; role changes logged as written with the key as a reference or literal, and the key in neither the log nor the
-  wire; the refusals and results of `ha-takeover`, `ha-standby` and `ha-resume`; the Functions, and both `ha-status`
-  views, checked against `src/plugins.d/FUNCTION_UI_SCHEMA.json`; the time replayed groups take to run (the start
-  window).
+Each package tests its own contract; a test file's name says which part.
+
+- `internal/decision`: the role, epoch and unit rules, one evaluation at a time, in scenarios and in seeded random
+  schedules; its guide lists them.
+- `internal/peer`: the wire codecs and their limits, and loopback groups over a fault-injecting transport (`peertest`):
+  formation, failure detection, leave and rejoin, isolation and heal, and the group key.
+- `collector/group`: configuration, the state file, carry-over, operator requests and the charts' report; loopback
+  groups electing, failing over, handing over and holding; who collects each unit, with `pkg/ownership` consumers over
+  the real endpoint (`ownership_test.go`).
+- `internal/ownersvc`: routing, answers, the unit list built from leases, versions and the endpoint's lifecycle.
+- `internal/status`: registry ordering, replacement and control requests.
+- `controlfunc` and `statusfunc`: declarations, access, validation and the tables of the Functions.
+- `cmd/haplugin`: the whole plugin over the plugins.d wire, as the Agent drives it: DynCfg, secrets, logs, epochs
+  across a restart and the Functions, checked against `src/plugins.d/FUNCTION_UI_SCHEMA.json`.
 - `config/health.d/ha.conf`: no integration owns the alerts yet, so `integrations/tests/test_health_alerts.py` does not
   read this directory. Check a change by parsing it with `load_stock_rules` and `check_classification` from
   `integrations/health_alerts.py`, and each lookup against recorded chart samples of the scenario it is meant for.
+
+Tests other sections cite:
+
+- `TestReplayedGroupsStartWithinTheStartWindow` (`cmd/haplugin`): the start window, in
+  [A plugin asks who collects a unit](#a-plugin-asks-who-collects-a-unit).
+- `FuzzDecodeMeta` and `FuzzDecodeUnitList` (`internal/peer`): strict decoding, in
+  [Transport and wire](#transport-and-wire).
+- `TestLargestUnitListExchange` and `BenchmarkLargestUnitListCodec` (`internal/peer`),
+  `BenchmarkEvaluateAtTheUnitLimit` (`internal/decision`) and `BenchmarkUnitsViewAtTheUnitLimit` (`statusfunc`):
+  [Size limit](#size-limit).
