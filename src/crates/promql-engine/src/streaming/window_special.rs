@@ -245,7 +245,7 @@ impl Overlap {
                 .err();
             prime = Some(seed.time_ms);
         }
-        scan.advance_forward(reader, tick, row, |sample, lower, grid, row| {
+        scan.advance_forward(reader, tick, row, |&sample, lower, grid, row| {
             let sample = numeric::first_window_view(sample, grid);
             if sample.time_ms > lower && !sample.value.is_stale() {
                 let units = weight(sample.value);

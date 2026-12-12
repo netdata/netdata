@@ -241,6 +241,50 @@ fn matrix_arithmetic_replays_stop_at_an_exact_stale_endpoint() {
 }
 
 #[test]
+fn forward_visit_releases_only_the_consumed_prefix_and_stops_at_the_endpoint() {
+    let account = EngineAccounting::default().query();
+    let control = Control::default();
+    let mut cursor = StrictCursor::new(&[1, 3, 5, 7], 7);
+    cursor.terminal_error = true;
+    let mut reader = from_owner(
+        ResourceOwner::new(cursor, ProviderResources::default(), &account),
+        TimeBounds { start_ms: 1, end_ms: 7 },
+        &account,
+    )
+    .unwrap();
+    let mut row = Row::new(&control, &account);
+    let mut received = Vec::new();
+    reader
+        .visit_until(5, &mut row, |sample, _| {
+            received.push(sample.time_ms);
+            // Retain the current member until the next member replaces it.
+            Ok((sample.time_ms > 1).then_some(sample.time_ms - 2))
+        })
+        .unwrap();
+    assert_eq!(received, [1, 3, 5]);
+    let source = &reader.source.as_ref().unwrap().value.cursor.value;
+    assert_eq!((source.from, source.forward, source.forward_decodes), (2, 3, 3));
+    reader
+        .visit_until(7, &mut row, |sample, _| {
+            received.push(sample.time_ms);
+            Ok(Some(sample.time_ms))
+        })
+        .unwrap();
+    assert_eq!(received, [1, 3, 5, 7]);
+    let source = &reader.source.as_ref().unwrap().value.cursor.value;
+    assert_eq!((source.from, source.forward, source.forward_decodes), (4, 4, 4));
+    // An exact hit needs no EOF proof. A separate terminal probe still sees its fault.
+    assert!(matches!(
+        reader.next_until(7, &mut row),
+        Err(ExecutionError::Evaluation(EvaluationError::Storage(
+            StorageError::Provider(ref message)))) if &message[..] == b"terminal fault"
+    ));
+    drop(row);
+    drop(reader);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
 fn bounded_reads_keep_the_successor_and_never_decode_it_twice() {
     let account = EngineAccounting::default().query();
     let control = Control::default();

@@ -815,6 +815,7 @@ impl FoldStep {
     }
 
     // The forward scan checks bounds and staleness before offering a live member.
+    #[inline(always)]
     pub(crate) fn observe_live(
         &mut self,
         sample: &SampleRef<'_>,

@@ -799,7 +799,7 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
     if(!empty_window) flush_gauge_points(cursor);
     PROMQL_PHYSICAL *physical = cursor->physical;
     PROMQL_READ_FRAME frame;
-    RRDENG_READ_OPERATION operation = promql_read_operation(&frame, control);
+    RRDENG_READ_OPERATION operation = {0};
     if(cursor->pending_marker && cursor->pending_marker_ms < from_ms) {
         // A stale marker below the new lower bound is discarded with its gap.
         cursor->pending_marker = false;
@@ -842,21 +842,13 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
     }
     // A coarse slot may end before the release. Never reopen those discarded seconds.
     cursor->from.next = MAX(cursor->from.next, first);
-    cursor_anchor_roles(cursor, first);
+    // A sole reader keeps both anchors until close. Only a tier seam can transfer one.
+    if(physical->span_count > 1) cursor_anchor_roles(cursor, first);
     for(uint32_t i = 0; i < physical->span_count; i++) {
         PROMQL_SPAN_STATE *span = &cursor->spans[i];
         if(!span->reader) continue;
-        if(first > physical->spans[i].last + physical->spans[i].counter_boundary_s) {
-            if(cursor->forward.reader == span->reader) flush_gauge_points(cursor);
-            flush_span_work(cursor, span);
-            RRDENG_READER *reader = span->reader;
-            forget_reader(cursor, reader);
-            rrdeng_reader_close(reader, &operation);
-            span->reader = NULL;
-            span->replay_open = false;
-            continue;
-        }
-        if(empty_window) {
+        bool past_span = first > physical->spans[i].last + physical->spans[i].counter_boundary_s;
+        if(empty_window && !past_span) {
             if(cursor->forward.reader == span->reader && cursor->forward_page_retained &&
                cursor->forward_page.last < first) {
                 flush_gauge_points(cursor);
@@ -866,6 +858,18 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
             }
             rrdeng_reader_window_reset(span->reader);
             rrdeng_reader_window_trim(span->reader, first);
+            span->replay_open = false;
+            continue;
+        }
+        // Trimming consumed positions needs no read or accounting callback.
+        if(!operation.context) operation = promql_read_operation(&frame, control);
+        if(past_span) {
+            if(cursor->forward.reader == span->reader) flush_gauge_points(cursor);
+            flush_span_work(cursor, span);
+            RRDENG_READER *reader = span->reader;
+            forget_reader(cursor, reader);
+            rrdeng_reader_close(reader, &operation);
+            span->reader = NULL;
             span->replay_open = false;
             continue;
         }

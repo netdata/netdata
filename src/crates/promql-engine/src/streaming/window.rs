@@ -16,9 +16,9 @@ fn numerical_member<'a>(
     step: &'a mut FoldStep,
     work: HistogramWork<'a>,
     mut add: impl FnMut(f64) + 'a,
-) -> impl FnMut(SampleRef<'_>) -> bool + 'a {
+) -> impl FnMut(&SampleRef<'_>) -> bool + 'a {
     move |sample| {
-        if let Some(value) = step.observe_live(&sample, work) {
+        if let Some(value) = step.observe_live(sample, work) {
             add(value);
         }
         true
@@ -104,7 +104,7 @@ impl MovingScan {
         decoder: &mut Option<crate::histogram_stats::StatisticsDecoder>,
         row: &mut Row,
     ) -> Result<(), ExecutionError> {
-        self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
+        self.advance_forward(reader, tick, row, |&sample, lower, grid, row| {
             let projected = decoder
                 .as_mut()
                 .map(|decoder| {
@@ -131,7 +131,7 @@ impl MovingScan {
         reader: &mut SeriesReader<S>,
         tick: i64,
         row: &mut Row,
-        mut member: impl FnMut(SampleRef<'_>, i64, Grid, &Row) -> Result<Option<i64>, ExecutionError>,
+        mut member: impl FnMut(&SampleRef<'_>, i64, Grid, &Row) -> Result<Option<i64>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
         // Matrix priming can tighten the opening bounds; never retain the caller's stale pair.
         let bounds = reader.bounds();
@@ -141,18 +141,7 @@ impl MovingScan {
         }
         let lower = tick - self.schedule.width;
         let grid = self.grid(tick);
-        while reader.scanned_to() != Some(through) {
-            let Some(result) = reader.map_next_until(through, row, |point, row| {
-                member(point.sample, lower, grid, row)
-            })?
-            else {
-                break;
-            };
-            if let Some(time) = result? {
-                reader.release_inclusive_row(time, row)?;
-            }
-        }
-        Ok(())
+        reader.visit_until(through, row, |sample, row| member(sample, lower, grid, row))
     }
 
     fn disjoint_members<S: SeriesSource>(
@@ -161,7 +150,7 @@ impl MovingScan {
         tick: i64,
         row: &mut Row,
         work: &mut WindowWork,
-        mut consume: impl FnMut(SampleRef<'_>) -> bool,
+        mut consume: impl FnMut(&SampleRef<'_>) -> bool,
     ) -> Result<u64, ExecutionError> {
         let mut units = 0;
         let mut release = true;
@@ -169,12 +158,18 @@ impl MovingScan {
         self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
             let time = sample.time_ms;
             if time > lower && !sample.value.is_stale() {
-                let sample = numeric::first_window_view(sample, grid);
-                let weight = weight(sample.value);
-                row.samples_read(weight);
-                add_units(&mut units, weight, row.account);
+                // Only float histograms can change representation at the opening tick.
+                let projected;
+                let (member, units_read) = if let SampleValueRef::Float(_) = sample.value {
+                    (sample, 1)
+                } else {
+                    projected = numeric::first_window_view(*sample, grid);
+                    (&projected, weight(projected.value))
+                };
+                row.samples_read(units_read);
+                add_units(&mut units, units_read, row.account);
                 work.folds = work.folds.saturating_add(1);
-                release = consume(sample);
+                release = consume(member);
             }
             // Stale markers cannot end an earlier member's need for replay.
             Ok(release.then_some(time))
@@ -248,7 +243,7 @@ impl MovingScan {
                 let units = self.disjoint_members(reader, tick, row, work, |sample| {
                     seen_float |= matches!(sample.value, SampleValueRef::Float(_));
                     if failure.is_none() {
-                        failure = kernel.receive_with(sample, histograms).err();
+                        failure = kernel.receive_with(*sample, histograms).err();
                     }
                     // A later float makes a native-only second pass unnecessary.
                     !may_replay_native || seen_float
@@ -301,7 +296,7 @@ impl MovingScan {
         };
         let arithmetic = Row::new(row.control, row.account);
         let mut failure = None;
-        let scan = self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
+        let scan = self.advance_forward(reader, tick, row, |&sample, lower, grid, row| {
             let sample = numeric::first_window_view(sample, grid);
             if sample.time_ms > lower && !sample.value.is_stale() {
                 row.samples_read(weight(sample.value));

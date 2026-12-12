@@ -454,27 +454,55 @@ impl<S: SeriesSource> SeriesReader<S> {
         end_ms: i64,
         row: &mut Row,
     ) -> Result<Option<Point<'_>>, ExecutionError> {
-        self.map_next_until(end_ms, row, |point, _| point)
+        self.check_endpoint(end_ms)?;
+        if self.scanned_to() == Some(end_ms) && end_ms != self.bounds.end_ms {
+            return Ok(None);
+        }
+        self.next_in_bounds(end_ms, row)
     }
 
-    pub(crate) fn map_next_until<'a, T>(
-        &'a mut self,
+    pub(crate) fn visit_until(
+        &mut self,
         end_ms: i64,
         row: &mut Row,
-        map: impl FnOnce(Point<'a>, &Row) -> T,
-    ) -> Result<Option<T>, ExecutionError> {
+        mut visit: impl FnMut(&SampleRef<'_>, &Row) -> Result<Option<i64>, ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        if self.scanned_to() == Some(end_ms) {
+            return Ok(());
+        }
+        // The endpoint is fixed for the scan. Drop the point borrow before every release.
+        self.check_endpoint(end_ms)?;
+        while let Some(point) = self.next_in_bounds(end_ms, row)? {
+            let at_end = point.sample.time_ms == end_ms;
+            if let Some(time) = visit(&point.sample, row)? {
+                self.release_inclusive_row(time, row)?;
+            }
+            if at_end {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_endpoint(&mut self, end_ms: i64) -> Result<(), ExecutionError> {
         self.check_stream()?;
-        if end_ms < self.bounds.start_ms
-            || end_ms > self.bounds.end_ms
-            || self.scanned_to().is_some_and(|last| end_ms < last)
-        {
+        if end_ms < self.bounds.start_ms || end_ms > self.bounds.end_ms {
+            return Err(StorageError::Invalid("forward time outside stream bounds").into());
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn next_in_bounds(
+        &mut self,
+        end_ms: i64,
+        row: &mut Row,
+    ) -> Result<Option<Point<'_>>, ExecutionError> {
+        if self.scanned_to().is_some_and(|last| end_ms < last) {
             return Err(StorageError::Invalid("forward time outside stream bounds").into());
         }
         if self.eof {
             self.set_scanned_to(Some(end_ms));
-            return Ok(None);
-        }
-        if self.scanned_to() == Some(end_ms) && end_ms != self.bounds.end_ms {
             return Ok(None);
         }
         let start = self
@@ -507,26 +535,17 @@ impl<S: SeriesSource> SeriesReader<S> {
                     &mut previous,
                     row,
                 );
-                // Write disjoint fields directly while the returned point borrows the source cursor.
-                Self::update_clock(
-                    previous,
-                    &mut self.previous,
-                    &mut self.clock_valid,
-                    PREVIOUS_VALID,
-                );
                 if let Err(error) = validation {
                     drop(point);
                     self.failed = true;
                     return Err(error);
                 }
-                Self::update_clock(
-                    Some(time_ms),
-                    &mut self.scanned_to,
-                    &mut self.clock_valid,
-                    SCANNED_TO_VALID,
-                );
+                // A validated point advances both clocks while it still borrows the cursor.
+                self.previous = time_ms;
+                self.scanned_to = time_ms;
+                self.clock_valid |= PREVIOUS_VALID | SCANNED_TO_VALID;
                 self.eof = false;
-                Ok(Some(map(point, row)))
+                Ok(Some(point))
             }
             CursorNext::BeforeNext => {
                 Self::update_clock(

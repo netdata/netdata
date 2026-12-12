@@ -762,6 +762,7 @@ impl Cursor<'_> {
         }
     }
 
+    #[inline]
     fn release_impl(
         &mut self,
         from_ms: i64,
