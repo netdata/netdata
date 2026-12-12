@@ -754,8 +754,13 @@ BOOL getInstanceName(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType,
     if(!isValidInstanceDefinition(pDataBlock, pObjectType, pInstance))
         return FALSE;
 
-    return getEncodedStringToUTF8(buffer, bufferLen, pObjectType->CodePage,
-                                  ((char *)pInstance + pInstance->NameOffset), pInstance->NameLength);
+    if(!getEncodedStringToUTF8(buffer, bufferLen, pObjectType->CodePage,
+                               ((char *)pInstance + pInstance->NameOffset), pInstance->NameLength))
+        return FALSE;
+
+    // a name that is only the terminator decodes to "": callers key dictionaries by name and dictionary_set()
+    // returns NULL for an empty key, so report it as unnamed
+    return buffer[0] ? TRUE : FALSE;
 }
 
 ALWAYS_INLINE
