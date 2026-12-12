@@ -60,15 +60,8 @@ int api_v1_registry(RRDHOST *host, struct web_client *w, char *url) {
     // Don't cache registry responses
     buffer_no_cacheable(w->response.data);
 
-    while(url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if (!value || !*value) continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if (!name || !*name) continue;
-        if (!value || !*value) continue;
-
-
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
         uint32_t hash = simple_hash(name);
 
         if(hash == hash_action && !strcmp(name, "action")) {

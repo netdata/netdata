@@ -71,6 +71,20 @@ char *format_value_and_unit(char *value_string, size_t value_string_len,
 
 void web_client_ensure_proper_authorization(struct web_client *w);
 
+// Split the next name=value parameter off a URL query string, in place.
+// Consecutive separators are skipped (so "=name=value" gives name/value and "name==value" gives name/"=value").
+// Empty parameters, parameters without a name and parameters with a missing or empty value are skipped.
+// Returns false when the query string is exhausted.
+bool web_api_query_next_param(char **query, char **name, char **value);
+
+// Return the requested tier when it exists, selecting it in options; otherwise tier 0, leaving options unchanged.
+size_t web_api_query_tier(size_t tier, RRDR_OPTIONS *options);
+
+// cardinality_limit=N is used as given; otherwise limit=N asks for the top-N dimensions, plus one slot the engine
+// reserves for the 'remaining N dimensions' aggregate. Agents without limit= ignore it, so clients can send it
+// without version gating. Returns 0 (no limit) when neither is given.
+size_t web_api_query_cardinality_limit(const char *cardinality_limit_str, const char *limit_str);
+
 #include "web_api_v1.h"
 #include "web_api_v2.h"
 #include "web_api_v3.h"

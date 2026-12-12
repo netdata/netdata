@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "mcp-tools-weights.h"
+#include "mcp-tools.h"
 #include "mcp-params.h"
 #include "web/api/web_api.h"
 #include "web/api/queries/weights.h"
@@ -48,32 +49,27 @@ static MCP_RETURN_CODE execute_weights_request(
     CLEAN_BUFFER *labels_buffer = NULL;
     
     // Parse metrics as an array
-    metrics_buffer = mcp_params_parse_array_to_pattern(params, "metrics", false, false, MCP_TOOL_LIST_METRICS, mcpc->error);
-    if (buffer_strlen(mcpc->error) > 0) {
+    if (!mcp_params_parse_array_to_pattern(params, "metrics", false, false, MCP_TOOL_LIST_METRICS, mcpc->error, &metrics_buffer)) {
         return MCP_RC_BAD_REQUEST;
     }
     
     // Parse nodes as array
-    nodes_buffer = mcp_params_parse_array_to_pattern(params, "nodes", false, false, MCP_TOOL_LIST_NODES, mcpc->error);
-    if (buffer_strlen(mcpc->error) > 0) {
+    if (!mcp_params_parse_array_to_pattern(params, "nodes", false, false, MCP_TOOL_LIST_NODES, mcpc->error, &nodes_buffer)) {
         return MCP_RC_BAD_REQUEST;
     }
     
     // Parse instances as an array
-    instances_buffer = mcp_params_parse_array_to_pattern(params, "instances", false, false, MCP_TOOL_GET_METRICS_DETAILS, mcpc->error);
-    if (buffer_strlen(mcpc->error) > 0) {
+    if (!mcp_params_parse_array_to_pattern(params, "instances", false, false, MCP_TOOL_GET_METRICS_DETAILS, mcpc->error, &instances_buffer)) {
         return MCP_RC_BAD_REQUEST;
     }
     
     // Parse dimensions as array
-    dimensions_buffer = mcp_params_parse_array_to_pattern(params, "dimensions", false, false, MCP_TOOL_GET_METRICS_DETAILS, mcpc->error);
-    if (buffer_strlen(mcpc->error) > 0) {
+    if (!mcp_params_parse_array_to_pattern(params, "dimensions", false, false, MCP_TOOL_GET_METRICS_DETAILS, mcpc->error, &dimensions_buffer)) {
         return MCP_RC_BAD_REQUEST;
     }
     
     // Parse labels as object
-    labels_buffer = mcp_params_parse_labels_object(params, MCP_TOOL_GET_METRICS_DETAILS, mcpc->error);
-    if (buffer_strlen(mcpc->error) > 0) {
+    if (!mcp_params_parse_labels_object(params, MCP_TOOL_GET_METRICS_DETAILS, mcpc->error, &labels_buffer)) {
         return MCP_RC_BAD_REQUEST;
     }
     
@@ -174,26 +170,7 @@ static MCP_RETURN_CODE execute_weights_request(
         }
     }
     
-    // Initialize response
-    mcp_init_success_result(mcpc, id);
-
-    // Wrap the response in MCP JSON-RPC format
-    buffer_json_member_add_array(mcpc->result, "content");
-    {
-        buffer_json_add_array_item_object(mcpc->result);
-        {
-            buffer_json_member_add_string(mcpc->result, "type", "text");
-            buffer_json_member_add_string(mcpc->result, "text", buffer_tostring(tmp_buffer));
-        }
-        buffer_json_object_close(mcpc->result);
-    }
-    buffer_json_array_close(mcpc->result);
-    
-    // Close the result object and finalize JSON
-    buffer_json_object_close(mcpc->result); // Close the "result" object
-    buffer_json_finalize(mcpc->result);
-    
-    return MCP_RC_OK;
+    return mcp_tool_text_result(mcpc, id, tmp_buffer);
 }
 
 // Schema helper for common time window parameters

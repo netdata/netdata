@@ -219,14 +219,8 @@ static int api_claim(uint8_t version, struct web_client *w, char *url) {
     char *rooms = NULL;
     char *base_url = NULL;
 
-    while (url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if (!value || !*value) continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if (!name || !*name) continue;
-        if (!value || !*value) continue;
-
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
         if(!strcmp(name, "key"))
             key = value;
         else if(!strcmp(name, "token"))
