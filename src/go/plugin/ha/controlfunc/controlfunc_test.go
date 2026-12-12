@@ -629,6 +629,29 @@ func TestChoiceOutcome(t *testing.T) {
 		assert.Equal(t, staleChoice, row(t, h.HandleRaw(context.Background(), req), "pollers")[3])
 		assert.Empty(t, sim.applied)
 	})
+	t.Run("a choice of a later listing applies while an earlier one waits, which then times out", func(t *testing.T) {
+		sim := newGroupSim()
+		now := testNow
+		h := newHandler(sim, &now)
+		earlier := dashboard(methodStandby, choiceOf(t, list(t, h, methodStandby), "pollers"))
+		now = testNow.Add(choiceWindow)
+		later := dashboard(methodStandby, choiceOf(t, list(t, h, methodStandby), "pollers"))
+		require.NotEqual(t, string(earlier.Payload), string(later.Payload))
+
+		sim.before = func() {
+			assert.Equal(t, "forced standby", row(t, h.HandleRaw(context.Background(), later), "pollers")[3])
+			sim.endErr = context.DeadlineExceeded
+		}
+		assert.Equal(t, 504, h.HandleRaw(context.Background(), earlier).Status)
+		sim.endErr = nil
+
+		assert.Equal(t, "forced standby, applied at 2026-12-12 10:01:30 UTC; choose pollers again to repeat it",
+			row(t, h.HandleRaw(context.Background(), later), "pollers")[3])
+		assert.Equal(t, "outcome unknown: the request ended at 2026-12-12 10:01:30 UTC before the group answered, so "+
+			"it may have applied; the role shown is current; check ha-status, or choose pollers again to repeat it",
+			row(t, h.HandleRaw(context.Background(), earlier), "pollers")[3])
+		assert.Equal(t, []status.Action{status.ActionStandby}, sim.applied)
+	})
 	t.Run("two identical requests at once", func(t *testing.T) {
 		sim := newGroupSim()
 		now := testNow

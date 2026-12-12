@@ -418,14 +418,15 @@ to apply once:
   `<result>, applied at <UTC time>; choose <group> again to repeat it`. The dashboard re-sends at once, so this is
   usually the first answer an operator reads.
 - A chosen request that ended before the group answered (canceled, 499, or timed out, 504) may still have applied.
-  Re-sent once its choice no longer matches, it answers `outcome unknown: the request ended at <UTC time> before the
+  Re-sent while the group runs, once its choice no longer matches, it answers `outcome unknown: the request ended at <UTC time> before the
   group answered, so it may have applied; the role shown is current; check ha-status, or choose <group> again to repeat
   it`. While its choice still matches, the request did not change this member, so the re-sent request applies it.
-- For these answers the handler keeps, in memory, one outcome per Function and group: the choice ID of the last chosen
-  request that the group says changed this member (with its result and time), or that ended before the group
-  answered (outcome unknown). The group's reply says whether the request changed the member; a request that changed
-  nothing records nothing, and an outcome is never replaced by a later request of the same choice, except an unknown
-  one by an applied one.
+- For these answers the handler keeps, in memory, two outcomes per Function and group: the choice ID of the last chosen
+  request that the group says changed this member (with its result and time), and that of the last one that ended
+  before the group answered (outcome unknown). They are kept apart, so an earlier choice whose request times out after
+  a later choice applied does not hide the later one. The group's reply says whether the request changed the member;
+  a request that changed nothing records nothing, an outcome is never replaced by a later request of the same choice,
+  and a choice that applied is not also kept as unknown.
 - Every other choice that no longer matches is answered `not applied: this choice is out of date` and asks to choose
   the group again: one listed before this member changed for another reason, before a plugin restart (new key, and the
   applied choices are forgotten), or in a clock minute before the previous one, as when a saved dashboard address

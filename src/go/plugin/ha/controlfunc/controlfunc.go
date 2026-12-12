@@ -146,7 +146,7 @@ func New(deps Deps) funcapi.MethodHandler {
 		deps:     deps,
 		key:      rand.Text(),
 		now:      time.Now,
-		outcomes: make(map[outcomeKey]outcome),
+		outcomes: make(map[outcomeKey]outcomes),
 	}
 }
 
@@ -157,10 +157,16 @@ type handler struct {
 	now func() time.Time
 
 	mu sync.Mutex
-	// outcomes holds what the last chosen request of each Function and group did, so its re-sent request answers it
+	// outcomes holds what the last chosen requests of each Function and group did, so a re-sent request answers it
 	// once its choice is no longer current. They are lost on a restart, after which the re-sent request is answered
 	// as out of date.
-	outcomes map[outcomeKey]outcome
+	outcomes map[outcomeKey]outcomes
+}
+
+// outcomes are the last applied and the last unknown outcome of a Function and group, kept apart so a request that
+// ends unknown never hides one that applied, as when an earlier choice's request times out after a later one applied.
+type outcomes struct {
+	applied, unknown outcome
 }
 
 type outcomeKey struct{ method, group string }
@@ -392,26 +398,38 @@ func (h *handler) validChoice(m method, g status.Group, id string) bool {
 		hmac.Equal([]byte(id), []byte(h.choice(m, g, window-1)))
 }
 
-// record keeps o as the group's outcome for the Function. It never replaces the outcome of the same choice unless that
-// was unknown and o applied: of two overlapping requests of one choice, only the first applies, and the second, which
-// changed nothing, leaves no outcome.
+// record keeps o as the group's last applied or last unknown outcome for the Function. It never replaces the outcome
+// of the same choice: of two overlapping requests of one choice, only the first applies, and the second, which changed
+// nothing, leaves no outcome. An unknown outcome of a choice that applied is not kept.
 func (h *handler) record(m method, group string, o outcome) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	key := outcomeKey{m.id, group}
-	if prev, ok := h.outcomes[key]; ok && hmac.Equal([]byte(prev.id), []byte(o.id)) && (prev.applied || !o.applied) {
-		return
+	kept := h.outcomes[key]
+	switch {
+	case o.applied && !sameChoice(kept.applied.id, o.id):
+		kept.applied = o
+	case !o.applied && !sameChoice(kept.applied.id, o.id) && !sameChoice(kept.unknown.id, o.id):
+		kept.unknown = o
 	}
-	h.outcomes[key] = o
+	h.outcomes[key] = kept
 }
 
-// outcomeOf returns the outcome kept for the choice id of the group, if any.
+// outcomeOf returns the outcome kept for the choice id of the group, if any; an applied one first.
 func (h *handler) outcomeOf(m method, group, id string) (outcome, bool) {
 	h.mu.Lock()
-	o, ok := h.outcomes[outcomeKey{m.id, group}]
+	kept := h.outcomes[outcomeKey{m.id, group}]
 	h.mu.Unlock()
-	return o, ok && hmac.Equal([]byte(o.id), []byte(id))
+	switch {
+	case sameChoice(kept.applied.id, id):
+		return kept.applied, true
+	case sameChoice(kept.unknown.id, id):
+		return kept.unknown, true
+	}
+	return outcome{}, false
 }
+
+func sameChoice(kept, id string) bool { return kept != "" && hmac.Equal([]byte(kept), []byte(id)) }
 
 // listed returns the choice id of a chosen request as the answer's group list offers it: as the group's entry while it
 // is the group's current choice, otherwise named by its outcome.
