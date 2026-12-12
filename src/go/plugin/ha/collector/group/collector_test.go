@@ -23,23 +23,30 @@ import (
 
 const testMemberID = "11111111-1111-4111-8111-111111111111"
 
-func testDeps(t *testing.T) Dependencies {
+// testProcess is one simulated plugin process: what its group jobs borrow and the registries they share.
+type testProcess struct {
+	Dependencies
+	proc *process
+}
+
+func testDeps(t *testing.T) testProcess {
 	t.Helper()
-	return Dependencies{
-		Registry: status.NewRegistry(),
-		StateDir: filepath.Join(t.TempDir(), "ha"),
-		Member: status.Identity{
-			ID:   testMemberID,
-			Name: "poller-a",
+	return testProcess{
+		Dependencies: Dependencies{
+			Registry: status.NewRegistry(),
+			StateDir: filepath.Join(t.TempDir(), "ha"),
+			Member: status.Identity{
+				ID:   testMemberID,
+				Name: "poller-a",
+			},
+			Ownership: ownersvc.New(ownersvc.Endpoint{}, nil),
 		},
-		Listeners:  NewListeners(),
-		CarryOvers: NewCarryOvers(),
-		Ownership:  ownersvc.New(ownersvc.Endpoint{}, nil),
+		proc: newProcess(),
 	}
 }
 
-func newGroup(deps Dependencies, name string) *Collector {
-	c := New(deps)
+func newGroup(deps testProcess, name string) *Collector {
+	c := newCollector(deps.Dependencies, deps.proc)
 	c.Name = name
 	return c
 }
@@ -49,7 +56,7 @@ func TestConfigurationSerialize(t *testing.T) {
 	require.NoError(t, err)
 	cfgYAML, err := os.ReadFile("testdata/config.yaml")
 	require.NoError(t, err)
-	collecttest.TestConfigurationSerialize(t, New(Dependencies{}), cfgJSON, cfgYAML)
+	collecttest.TestConfigurationSerialize(t, newCollector(Dependencies{}, nil), cfgJSON, cfgYAML)
 }
 
 func TestShippedArtifacts(t *testing.T) {
@@ -91,7 +98,7 @@ func TestInitCheck(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			deps := testDeps(t)
 			if test.modify != nil {
-				test.modify(&deps)
+				test.modify(&deps.Dependencies)
 			}
 			c := newGroup(deps, test.name)
 			err := c.Init(context.Background())
@@ -170,7 +177,7 @@ func TestRunTakesOverWithAHigherEpochOnEveryStart(t *testing.T) {
 
 	for wantEpoch := uint64(1); wantEpoch <= 3; wantEpoch++ {
 		// A process start: no state is carried over from the previous runtime.
-		deps.CarryOvers = NewCarryOvers()
+		deps.proc = newProcess()
 		c := newGroup(deps, "pollers")
 		c.now = func() time.Time { return since }
 		r, err := startGroup(t, c)
@@ -208,7 +215,7 @@ func TestRunGroupsAreIndependent(t *testing.T) {
 	b, err := startGroup(t, newGroup(deps, "b"))
 	require.NoError(t, err)
 	b.stop(t)
-	deps.CarryOvers = NewCarryOvers()
+	deps.proc = newProcess()
 	_, err = startGroup(t, newGroup(deps, "b"))
 	require.NoError(t, err)
 
@@ -436,7 +443,7 @@ func TestInitNetworkOptions(t *testing.T) {
 			deps := testDeps(t)
 			if test.otherHeld {
 				// Any address on the same port conflicts.
-				require.NoError(t, deps.Listeners.Claim("10.0.0.9:7946", "other"))
+				require.NoError(t, deps.proc.listeners.Claim("10.0.0.9:7946", "other"))
 			}
 			c := newGroup(deps, "pollers")
 			test.modify(c)

@@ -35,10 +35,10 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		return err
 	}
 	if c.peerCfg != nil {
-		if err := c.deps.Listeners.Claim(c.peerCfg.Listen, c.Name); err != nil {
+		if err := c.proc.listeners.Claim(c.peerCfg.Listen, c.Name); err != nil {
 			return err
 		}
-		defer c.deps.Listeners.Release(c.peerCfg.Listen, c.Name)
+		defer c.proc.listeners.Release(c.peerCfg.Listen, c.Name)
 	}
 	persisted, err := loadState(c.deps.StateDir, c.Name)
 	if err != nil {
@@ -146,7 +146,7 @@ func (c *Collector) newCore(persisted persistedState) (*decision.Core, carryOver
 		err  error
 	)
 	// A snapshot whose epoch is not the persisted one is not this member's latest state.
-	co, ok := c.deps.CarryOvers.Take(c.Name, c.deps.Member.ID)
+	co, ok := c.proc.carryOvers.Take(c.Name, c.deps.Member.ID)
 	if ok && co.snapshot.Epoch() == persisted.TakeoverEpoch {
 		var continued bool
 		core, continued, err = decision.FromSnapshot(cfg, co.snapshot, now)
@@ -243,7 +243,7 @@ func (r *groupRuntime) stop(keepCarryOver bool) {
 	r.ownership.Close()
 	r.publication.Close()
 	if keepCarryOver {
-		c.deps.CarryOvers.Put(c.Name, c.deps.Member.ID, carryOver{
+		c.proc.carryOvers.Put(c.Name, c.deps.Member.ID, carryOver{
 			snapshot:  r.core.Snapshot(c.now()),
 			role:      r.role,
 			roleSince: r.roleSince,

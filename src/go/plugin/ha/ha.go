@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package ha composes the high availability plugin: the per-group module, the
-// process-level status and operator Functions, and the collection ownership service,
-// over the process registries that New creates.
+// Package ha composes the high availability plugin: the per-group module, the process-level status and operator
+// Functions, and the collection ownership service, over the status registry and the ownership service that New
+// creates.
 package ha
 
 import (
@@ -53,9 +53,9 @@ type Components struct {
 	DisableVnodes bool
 }
 
-// New builds the plugin's components over one status registry shared by every
-// group job and the Functions, the listener and hand-off registries shared by
-// every group job, and one ownership service that every group job registers with.
+// New builds the plugin's components over one status registry shared by every group job and the Functions, and one
+// ownership service that every group job registers with. The group module keeps the state its jobs share in the
+// process itself.
 func New(deps Dependencies) Components {
 	registry := status.NewRegistry()
 	ownership := ownersvc.New(ownersvc.Endpoint{
@@ -71,9 +71,7 @@ func New(deps Dependencies) Components {
 			ID:   deps.MemberID,
 			Name: deps.MemberName,
 		},
-		Listeners:  group.NewListeners(),
-		CarryOvers: group.NewCarryOvers(),
-		Ownership:  ownership,
+		Ownership: ownership,
 	}))
 	return Components{
 		Collectors:    collectors,

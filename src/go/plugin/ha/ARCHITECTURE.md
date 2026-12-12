@@ -20,7 +20,7 @@ relative to `src/go/`.
 | Part | Owns |
 |---|---|
 | `cmd/haplugin` | The process: resolves the state directory, this Agent's identity, the run directory and the auth token of the ownership endpoint, and runs the shared Go plugin framework |
-| `ha.go` | Composition: the process registries shared by the `group` module and the Functions, and the ownership service |
+| `ha.go` | Composition: the status registry shared by the `group` module and the Functions, and the ownership service |
 | `collector/group` | The `group` module: one job is one group; its runtime, state file, options and charts |
 | `internal/decision` | The policy: role, takeover epoch and unit ownership from what a member sees |
 | `internal/peer` | Peer membership over memberlist: wire codec, failure detection, joins and rejoins |
@@ -30,7 +30,8 @@ relative to `src/go/`.
 | `controlfunc` | The operator Functions `ha-takeover`, `ha-standby` and `ha-resume` |
 | `config/` | Stock `config/ha.conf` (module toggles), `config/ha/group.conf` (no group by default) and the stock alerts `config/health.d/ha.conf` |
 
-`ha.New` creates three registries and the ownership service once per process and hands them to every group job:
+Once per process, `ha.New` creates the status registry and the ownership service, and the `group` module's `Creator`
+creates the listener and carry-over registries. Every group job shares them:
 
 - The status registry, also read by the Functions. A job publishes its rows while its runtime runs and withdraws
   them when it stops. A replacement runtime publishes under a new token, so its predecessor's late update or

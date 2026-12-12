@@ -19,21 +19,21 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 )
 
-func control(t *testing.T, deps Dependencies, action status.Action) status.ControlResult {
+func control(t *testing.T, deps testProcess, action status.Action) status.ControlResult {
 	t.Helper()
 	res, err := deps.Registry.Control(context.Background(), "pollers", action)
 	require.NoError(t, err)
 	return res
 }
 
-func readGroupState(t *testing.T, deps Dependencies) persistedState {
+func readGroupState(t *testing.T, deps testProcess) persistedState {
 	t.Helper()
 	st, err := loadState(deps.StateDir, "pollers")
 	require.NoError(t, err)
 	return st
 }
 
-func writeGroupState(t *testing.T, deps Dependencies, st persistedState) {
+func writeGroupState(t *testing.T, deps testProcess, st persistedState) {
 	t.Helper()
 	_, err := storeState(deps.StateDir, "pollers", persistedState{}, st, func(string) error { return nil })
 	require.NoError(t, err)
@@ -52,7 +52,7 @@ func TestRunHoldWithoutListener(t *testing.T) {
 	deps := testDeps(t)
 	start := func() (*Collector, *runningGroup) {
 		// A process start: no state is carried over from the previous runtime.
-		deps.CarryOvers = NewCarryOvers()
+		deps.proc = newProcess()
 		c := newGroup(deps, "pollers")
 		c.HoldDown = confopt.Duration(minHoldDown)
 		r, err := startGroup(t, c)
@@ -248,7 +248,7 @@ func TestRunSavedHoldDecidesOverTheCarriedRole(t *testing.T) {
 			require.Equal(t, decision.RoleActive, core.Evaluate(stopped, nil).Self.Role)
 			tc.carried(core)
 			core.Evaluate(stopped, nil)
-			deps.CarryOvers.Put("pollers", testMemberID, carryOver{
+			deps.proc.carryOvers.Put("pollers", testMemberID, carryOver{
 				snapshot:  core.Snapshot(stopped),
 				roleSince: stopped,
 			})

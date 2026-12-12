@@ -17,7 +17,7 @@ import (
 // A unit counts as without an owner for longer than a normal election only once it has had no owner in every
 // decision for longer than the bound; an owner, or the unit going away, starts its time again.
 func TestNoOwnerOverdue(t *testing.T) {
-	c := New(Dependencies{})
+	c := newCollector(Dependencies{}, nil)
 	holdDown := c.HoldDown.Duration()
 	bound := c.noOwnerBound()
 	require.Equal(t, 25*time.Second, bound, "twice the hold-down and the failure timeout at the defaults")

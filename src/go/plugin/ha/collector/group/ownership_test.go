@@ -68,7 +68,7 @@ func (tc *testCluster) stopCoordinator(id string) {
 func (tc *testCluster) startCoordinator(id, runDir string) {
 	tc.serveOwnership(id, runDir)
 	deps := tc.deps[id]
-	deps.CarryOvers = NewCarryOvers()
+	deps.proc = newProcess()
 	tc.deps[id] = deps
 	tc.start(id)
 }
