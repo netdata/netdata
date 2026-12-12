@@ -398,8 +398,8 @@ With `view:units` it returns one row per unit this member or a visible peer has,
 `Candidate IDs` (hidden) and `Candidate Count`. The default view is `members`.
 
 Three operator Functions change this Agent's member of a running group. The group is a required single-select
-parameter, `group`: the dashboard draws it as a dropdown of `None`, the default, followed by the running groups, and
-sends the choice as `selections.group`; an API caller names the group directly with `group:<name>` (or a top-level
+parameter, `group`: the dashboard draws it as a dropdown named `Target group` (so it is not confused with the `Group`
+column's filter) of `None`, the default, followed by the running groups, and sends the choice as `selections.group`; an API caller names the group directly with `group:<name>` (or a top-level
 `group` field). Every response offers the groups running then, so the list follows groups that start and stop.
 
 The dashboard re-sends a table Function's request on every refresh while its time window is live, so a choice is made
@@ -413,13 +413,22 @@ to apply once:
   another request). Peers joining, failing or returning, frequent during the link trouble in which an operator holds a
   member, leave a choice valid.
 - A choice applies only while its token matches this member now, in the clock minute it was listed in or the next.
-- Re-sent after it applied, a choice changes nothing and answers what it did: its result, marked
-  `already applied at <UTC time>`, with the role and epoch the request left. The handler keeps the last applied choice
-  of each Function and group in memory for this; a request that changed nothing is not kept.
+- Re-sent after it applied, a choice changes nothing and answers what it did and when, then how to repeat it:
+  `<result>, applied at <UTC time>; choose <group> again to repeat it`. The dashboard re-sends at once, so this is
+  usually the first answer an operator reads. The handler keeps the last applied choice of each Function and group in
+  memory for this; a request that changed nothing is not kept.
 - Every other choice that no longer matches is answered `not applied: this choice is out of date` and asks to choose
   the group again: one listed before this member changed for another reason, before a plugin restart (new key, and the
   applied choices are forgotten), or in a clock minute before the previous one, as when a saved dashboard address
   restores it.
+- Both answers show the member's role and epoch now, so a page left open never shows a role that is no longer true.
+  The answer of the request that applied shows the role and epoch it left; the runtime publishes them before it
+  replies, so `ha-status` shows the same at once.
+- The dashboard keeps the chosen ID selected and draws it by the name the answer's group list gives it, or as the raw
+  ID when the list lacks it. The answer to a chosen request therefore lists that ID: as the group's entry while it is
+  the group's current choice, otherwise as `<group> (applied)` or `<group> (out of date)` next to the group's fresh
+  entry, so repeating the request is one click on `<group>`. An info request and an API caller's answer list the
+  fresh entries only.
 - A request that changed nothing (`already ...`, `not in forced standby`) leaves the member as it was, so its choice
   keeps answering the same until the member changes.
 - The admin check comes first, and an admin can name a group directly anyway: a choice limits the dashboard's requests,

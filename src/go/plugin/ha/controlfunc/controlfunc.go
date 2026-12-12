@@ -38,6 +38,10 @@ const (
 	choiceWindow = time.Minute
 	staleChoice  = "not applied: this choice is out of date (this Agent's role in the group changed since the group " +
 		"was listed, the plugin restarted, or the list is over a minute old); choose the group again to apply it"
+	// appliedEntry and staleEntry name a request's choice in the group list once it is no longer the group's current
+	// choice, after the group's name, so the dashboard shows the choice it keeps selected by a name and not by its ID.
+	appliedEntry = " (applied)"
+	staleEntry   = " (out of date)"
 	// adminAccess is HTTP_ACCESS_MAP_OLD_ADMIN from src/libnetdata/user-auth/http-access.h: member access plus viewing
 	// and editing Agent configuration. Only callers holding every bit may change a member's role.
 	adminAccess uint64 = 0x7b
@@ -160,8 +164,20 @@ type appliedKey struct{ method, group string }
 
 type appliedChoice struct {
 	id     string
-	result status.ControlResult
+	result string
 	at     time.Time
+}
+
+// answer is the row of the group a request named and the group list's entry for the request's own choice.
+type answer struct {
+	group  string
+	role   status.Role
+	epoch  uint64
+	result string
+	// choice is the request's choice as the group list offers it, because the dashboard keeps it selected: named after
+	// the group, it is the group's current choice and the group's entry takes its ID; otherwise it is listed after the
+	// group's entry. Empty when the request named no choice.
+	choice funcapi.ParamOption
 }
 
 func (*handler) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) { return nil, nil }
@@ -183,7 +199,7 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 		return funcapi.ErrorResponse(499, "%s", m.canceled)
 	}
 	if req.Info {
-		return h.table(m, "", status.ControlResult{})
+		return h.table(m, answer{})
 	}
 	if !permitted(req.Permissions) {
 		return funcapi.ErrorResponse(403, "permission to edit the Agent's configuration is required")
@@ -197,7 +213,7 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 		return funcapi.ErrorResponse(400, "unsupported argument %q", name)
 	}
 	if !params.Has(paramGroup) {
-		return h.table(m, "", status.ControlResult{})
+		return h.table(m, answer{})
 	}
 	value, err := params.Text(paramGroup)
 	if err != nil {
@@ -208,7 +224,7 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 	case "":
 		return funcapi.ErrorResponse(400, "group is empty")
 	case noGroup:
-		return h.table(m, "", status.ControlResult{})
+		return h.table(m, answer{})
 	}
 	group := value
 	if in.chosen() {
@@ -223,24 +239,22 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 			return funcapi.ErrorResponse(404, "group %q is not running on this Agent", group)
 		}
 		if !h.validChoice(m, g, value) {
-			if res, ok := h.appliedResult(m, group, value); ok {
-				return h.table(m, group, res)
-			}
-			role, epoch := localRole(g)
-			return h.table(m, group, status.ControlResult{
-				Role:   status.Role(role),
-				Epoch:  epoch,
-				Result: staleChoice,
-			})
+			return h.table(m, h.notCurrent(m, g, value))
 		}
 	}
 	res, err := h.deps.Control(ctx, group, m.action)
 	switch {
 	case err == nil:
-		if in.chosen() {
-			h.recordApplied(m, group, value, res)
+		a := answer{
+			group:  group,
+			role:   res.Role,
+			epoch:  res.Epoch,
+			result: res.Result,
 		}
-		return h.table(m, group, res)
+		if in.chosen() {
+			a.choice = h.recordApplied(m, group, value, res.Result)
+		}
+		return h.table(m, a)
 	case errors.Is(err, status.ErrNotRunning):
 		return funcapi.ErrorResponse(404, "group %q is not running on this Agent", group)
 	case errors.Is(err, status.ErrStopped):
@@ -363,29 +377,38 @@ func (h *handler) validChoice(m method, g status.Group, id string) bool {
 
 // recordApplied remembers a chosen request that changed the group: once its choice no longer matches, the re-sent
 // request answers this result instead of "out of date". A request that changed nothing leaves its choice valid, so its
-// re-sent request keeps answering the same.
-func (h *handler) recordApplied(m method, group, id string, res status.ControlResult) {
+// re-sent request keeps answering the same. It returns the choice as the answer's group list offers it.
+func (h *handler) recordApplied(m method, group, id, result string) funcapi.ParamOption {
 	g, running := findGroup(h.deps.Groups(), group)
 	if running && h.validChoice(m, g, id) {
-		return
+		return funcapi.ParamOption{ID: id, Name: group}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.applied[appliedKey{m.id, group}] = appliedChoice{id: id, result: res, at: h.now()}
+	h.applied[appliedKey{m.id, group}] = appliedChoice{id: id, result: result, at: h.now()}
+	return funcapi.ParamOption{ID: id, Name: group + appliedEntry}
 }
 
-// appliedResult answers a re-sent choice that was applied: its result and when, changing nothing.
-func (h *handler) appliedResult(m method, group, id string) (status.ControlResult, bool) {
-	h.mu.Lock()
-	applied, ok := h.applied[appliedKey{m.id, group}]
-	h.mu.Unlock()
-	if !ok || !hmac.Equal([]byte(applied.id), []byte(id)) {
-		return status.ControlResult{}, false
+// notCurrent answers a chosen request whose choice is not the group's current one, changing nothing: a re-sent choice
+// that was applied answers what it did and when, any other is out of date. The row shows the member's current role.
+func (h *handler) notCurrent(m method, g status.Group, id string) answer {
+	role, epoch := localRole(g)
+	a := answer{
+		group:  g.Name,
+		role:   status.Role(role),
+		epoch:  epoch,
+		result: staleChoice,
+		choice: funcapi.ParamOption{ID: id, Name: g.Name + staleEntry},
 	}
-	res := applied.result
-	res.Result = fmt.Sprintf("already applied at %s: %s; this re-sent request changed nothing, choose the group "+
-		"again to repeat it", applied.at.UTC().Format(time.DateTime+" UTC"), res.Result)
-	return res, true
+	h.mu.Lock()
+	applied, ok := h.applied[appliedKey{m.id, g.Name}]
+	h.mu.Unlock()
+	if ok && hmac.Equal([]byte(applied.id), []byte(id)) {
+		a.result = fmt.Sprintf("%s, applied at %s; choose %s again to repeat it", applied.result,
+			applied.at.UTC().Format(time.DateTime+" UTC"), g.Name)
+		a.choice.Name = g.Name + appliedEntry
+	}
+	return a
 }
 
 func findGroup(groups []status.Group, name string) (status.Group, bool) {
@@ -415,7 +438,7 @@ func groupParam(choices []funcapi.ParamOption) funcapi.ParamConfig {
 	}}, choices...)
 	return funcapi.ParamConfig{
 		ID:        paramGroup,
-		Name:      "Group",
+		Name:      "Target group",
 		Help:      "High availability group to apply the request to; None changes nothing and lists the running groups",
 		Selection: funcapi.ParamSelect,
 		Options:   options,
@@ -423,19 +446,19 @@ func groupParam(choices []funcapi.ParamOption) funcapi.ParamConfig {
 }
 
 // table lists the running groups with the local member's role, and offers them in the group selector. The named
-// group's row shows its state once the request was applied and the result; the other rows show their current state.
-func (h *handler) table(m method, named string, res status.ControlResult) *funcapi.FunctionResponse {
+// group's row shows the answer's state and result; the other rows show their current state.
+func (h *handler) table(m method, a answer) *funcapi.FunctionResponse {
 	groups := h.deps.Groups()
 	rows := [][]any{}
 	for _, g := range groups {
-		if g.Name == named {
+		if g.Name == a.group {
 			continue
 		}
 		role, epoch := localRole(g)
 		rows = append(rows, []any{g.Name, role, epoch, ""})
 	}
-	if named != "" {
-		rows = append(rows, []any{named, string(res.Role), res.Epoch, res.Result})
+	if a.group != "" {
+		rows = append(rows, []any{a.group, string(a.role), a.epoch, a.result})
 	}
 	slices.SortFunc(rows, func(a, b []any) int { return strings.Compare(a[0].(string), b[0].(string)) })
 	cols := funcapi.Columns(columns(), func(c funcapi.ColumnMeta) funcapi.ColumnMeta { return c })
@@ -445,7 +468,25 @@ func (h *handler) table(m method, named string, res status.ControlResult) *funca
 		Columns:           cols.BuildColumns(),
 		Data:              rows,
 		DefaultSortColumn: "Group",
-		RequiredParams:    []funcapi.ParamConfig{groupParam(h.choices(m, groups))},
+		RequiredParams:    []funcapi.ParamConfig{groupParam(withChoice(h.choices(m, groups), a))},
+	}
+}
+
+// withChoice adds the request's own choice to the group list's entries, so the dashboard finds the choice it keeps
+// selected there.
+func withChoice(options []funcapi.ParamOption, a answer) []funcapi.ParamOption {
+	if a.choice.ID == "" {
+		return options
+	}
+	i := slices.IndexFunc(options, func(o funcapi.ParamOption) bool { return o.Name == a.group })
+	switch {
+	case i < 0:
+		return append(options, a.choice)
+	case a.choice.Name == a.group:
+		options[i].ID = a.choice.ID
+		return options
+	default:
+		return slices.Insert(options, i+1, a.choice)
 	}
 }
 
@@ -461,9 +502,8 @@ func columns() []funcapi.ColumnMeta {
 			Filter:    funcapi.FieldFilterMultiselect,
 		},
 		{
-			Name: "Role",
-			Tooltip: "Role of this Agent's member: active, pending, standby or forced_standby; for the group the " +
-				"request named, once the request was applied",
+			Name:     "Role",
+			Tooltip:  "Role of this Agent's member: active, pending, standby or forced_standby",
 			Type:     funcapi.FieldTypeString,
 			Visible:  true,
 			Sortable: true,

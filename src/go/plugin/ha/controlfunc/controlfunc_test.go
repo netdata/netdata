@@ -444,15 +444,15 @@ func (s *groupSim) peerTakeover() {
 	s.local.Role, s.local.Since = status.RoleStandby, s.tick()
 }
 
-// alreadyApplied is the answer to a re-sent choice that applied result at testNow.
+// alreadyApplied is the answer to a re-sent choice of pollers that applied result at testNow.
 func alreadyApplied(result string) string {
-	return "already applied at 2026-12-12 10:00:30 UTC: " + result +
-		"; this re-sent request changed nothing, choose the group again to repeat it"
+	return result + ", applied at 2026-12-12 10:00:30 UTC; choose pollers again to repeat it"
 }
 
 // The dashboard re-sends its request on every refresh. A choice applies once: re-sent after it applied, it answers what
 // it did and changes nothing; after this member changed for any other reason, the same request changes nothing and
-// says to choose again. A choice whose request changed nothing stays valid while this member does not change.
+// says to choose again. A choice whose request changed nothing stays valid while this member does not change. A
+// re-sent request that changes nothing shows the member's current role.
 func TestDashboardChoiceAppliesOnce(t *testing.T) {
 	t.Run("takeover, then a peer's takeover", func(t *testing.T) {
 		sim := newGroupSim()
@@ -468,7 +468,7 @@ func TestDashboardChoiceAppliesOnce(t *testing.T) {
 
 		sim.peerTakeover()
 		for range 3 {
-			assert.Equal(t, []any{"pollers", "active", uint64(3), alreadyApplied("active")},
+			assert.Equal(t, []any{"pollers", "standby", uint64(3), alreadyApplied("active")},
 				row(t, h.HandleRaw(context.Background(), req), "pollers"))
 		}
 		assert.Equal(t, []status.Action{status.ActionTakeover}, sim.applied)
@@ -489,7 +489,7 @@ func TestDashboardChoiceAppliesOnce(t *testing.T) {
 		}
 		assert.Equal(t, "resumed: standby", row(t, h.HandleRaw(context.Background(), resume), "pollers")[3])
 		for range 3 {
-			assert.Equal(t, []any{"pollers", "forced_standby", uint64(1), alreadyApplied("forced standby")},
+			assert.Equal(t, []any{"pollers", "standby", uint64(1), alreadyApplied("forced standby")},
 				row(t, h.HandleRaw(context.Background(), standby), "pollers"))
 		}
 		assert.Equal(t, []status.Action{status.ActionStandby, status.ActionResume}, sim.applied)
@@ -544,5 +544,77 @@ func TestDashboardChoiceAppliesOnce(t *testing.T) {
 		// Within the window after the one it was listed in, the choice still applies.
 		now = testNow.Add(choiceWindow)
 		assert.Equal(t, "active", row(t, h.HandleRaw(context.Background(), req), "pollers")[3])
+	})
+}
+
+// options returns the group list of a response.
+func options(t *testing.T, resp *funcapi.FunctionResponse) []funcapi.ParamOption {
+	t.Helper()
+	require.Equal(t, 200, resp.Status, resp.Message)
+	require.Len(t, resp.RequiredParams, 1)
+	return resp.RequiredParams[0].Options
+}
+
+// The dashboard keeps the chosen ID selected and draws it by the name the answer's group list gives it. The answer to
+// a chosen request lists that ID: as the group's entry while it is the group's current choice, otherwise next to the
+// group's fresh entry under a name saying it applied or is out of date. Other requests list the fresh entries only.
+func TestChoiceStaysListed(t *testing.T) {
+	none := funcapi.ParamOption{ID: noGroup, Name: "None", Default: true}
+
+	t.Run("applied, then re-sent", func(t *testing.T) {
+		sim := newGroupSim()
+		now := testNow
+		h := newHandler(sim, &now)
+		choice := choiceOf(t, list(t, h, methodStandby), "pollers")
+		req := dashboard(methodStandby, choice)
+
+		resp := h.HandleRaw(context.Background(), req)
+		assert.Equal(t, "forced standby", row(t, resp, "pollers")[3])
+		applied := []funcapi.ParamOption{
+			none,
+			{ID: choiceOf(t, list(t, h, methodStandby), "pollers"), Name: "pollers"},
+			{ID: choice, Name: "pollers (applied)"},
+		}
+		assert.NotEqual(t, choice, applied[1].ID)
+		assert.Equal(t, applied, options(t, resp))
+		assert.Equal(t, applied, options(t, h.HandleRaw(context.Background(), req)))
+
+		// Neither the info request nor an API caller lists the choice.
+		fresh := []funcapi.ParamOption{none, applied[1]}
+		assert.Equal(t, fresh, options(t, list(t, h, methodStandby)))
+		api := funcapi.RawMethodRequest{
+			Method:      methodStandby,
+			Permissions: admin,
+			Args:        []string{"group:pollers"},
+		}
+		assert.Equal(t, fresh, options(t, h.HandleRaw(context.Background(), api)))
+	})
+	t.Run("out of date", func(t *testing.T) {
+		sim := newGroupSim()
+		now := testNow
+		before := newHandler(sim, &now)
+		choice := choiceOf(t, list(t, before, methodTakeover), "pollers")
+
+		after := newHandler(sim, &now)
+		assert.Equal(t, []funcapi.ParamOption{
+			none,
+			{ID: choiceOf(t, list(t, after, methodTakeover), "pollers"), Name: "pollers"},
+			{ID: choice, Name: "pollers (out of date)"},
+		}, options(t, after.HandleRaw(context.Background(), dashboard(methodTakeover, choice))))
+	})
+	t.Run("current", func(t *testing.T) {
+		sim := newGroupSim()
+		now := testNow
+		h := newHandler(sim, &now)
+		choice := choiceOf(t, list(t, h, methodResume), "pollers")
+		req := dashboard(methodResume, choice)
+		want := []funcapi.ParamOption{none, {ID: choice, Name: "pollers"}}
+
+		assert.Equal(t, want, options(t, h.HandleRaw(context.Background(), req)))
+		// In the next window the group's fresh entry has another ID; the choice listed before is still current.
+		now = testNow.Add(choiceWindow)
+		assert.NotEqual(t, choice, choiceOf(t, list(t, h, methodResume), "pollers"))
+		assert.Equal(t, want, options(t, h.HandleRaw(context.Background(), req)))
+		assert.Empty(t, sim.applied)
 	})
 }

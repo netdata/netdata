@@ -476,7 +476,7 @@ func assertGroupList(t *testing.T, response map[string]any, name string) {
 	param["options"] = nil
 	assert.Equal(t, map[string]any{
 		"id":      "group",
-		"name":    "Group",
+		"name":    "Target group",
 		"help":    "High availability group to apply the request to; None changes nothing and lists the running groups",
 		"type":    "select",
 		"options": nil,
@@ -496,7 +496,8 @@ func filesChoice(t *testing.T, a *haAgent, function string) string {
 }
 
 // The dashboard re-sends its request on every refresh: a choice of the group list applies once, and a choice listed
-// before the group changed, or before a plugin restart, changes nothing.
+// before the group changed, or before a plugin restart, changes nothing. A re-sent request shows the member's current
+// role, and its answer lists the choice the dashboard keeps selected under a name.
 func TestControlFunctionsDashboardChoice(t *testing.T) {
 	stateDir := t.TempDir()
 	confDir := configDir(t, "jobs:\n  - name: files\n")
@@ -506,7 +507,7 @@ func TestControlFunctionsDashboardChoice(t *testing.T) {
 
 	const (
 		stale   = "not applied: this choice is out of date"
-		applied = "already applied at "
+		applied = ", applied at "
 	)
 	dashboard := func(choice string) string {
 		return `{"selections":{"group":["` + choice + `"],"Role":["active"]},"query":"fil","timeout":120000,"last":200}`
@@ -522,25 +523,42 @@ func TestControlFunctionsDashboardChoice(t *testing.T) {
 		row := rows[0].([]any)
 		return row[index("Role")].(string), row[index("Result")].(string), row[index("Takeover Epoch")].(float64)
 	}
+	// listed returns the group list of the answer to a request, as ID and name pairs.
+	listed := func(a *haAgent, function, payload string) [][2]string {
+		t.Helper()
+		status, response := a.requestAs(t, "0x7b", function, payload)
+		require.Equal(t, 200, status, response)
+		var pairs [][2]string
+		for _, o := range response["required_params"].([]any)[0].(map[string]any)["options"].([]any) {
+			option := o.(map[string]any)
+			pairs = append(pairs, [2]string{option["id"].(string), option["name"].(string)})
+		}
+		return pairs
+	}
 
-	standby := dashboard(filesChoice(t, a, "ha-standby"))
+	standbyChoice := filesChoice(t, a, "ha-standby")
+	standby := dashboard(standbyChoice)
 	role, result, _ := send(a, "ha-standby", standby)
 	assert.Equal(t, "forced_standby", role)
 	assert.Equal(t, "forced standby", result)
 	for range 2 {
 		role, result, _ = send(a, "ha-standby", standby)
 		assert.Equal(t, "forced_standby", role)
-		assert.True(t, strings.HasPrefix(result, applied), result)
-		assert.Contains(t, result, ": forced standby; this re-sent request changed nothing")
+		assert.True(t, strings.HasPrefix(result, "forced standby"+applied), result)
+		assert.True(t, strings.HasSuffix(result, " UTC; choose files again to repeat it"), result)
 	}
+	assert.Equal(t, [][2]string{
+		{":none", "None"},
+		{filesChoice(t, a, "ha-standby"), "files"},
+		{standbyChoice, "files (applied)"},
+	}, listed(a, "ha-standby", standby))
 
 	// A resume from elsewhere is not undone by the standby page still refreshing, which keeps answering what its
-	// choice did.
+	// choice did and shows the role the member has now.
 	role, _, _ = send(a, "ha-resume group:files", "")
 	assert.Equal(t, "pending", role)
-	_, result, _ = send(a, "ha-standby", standby)
-	assert.True(t, strings.HasPrefix(result, applied), result)
-	role, _, _ = send(a, "ha-standby", dashboard(":none"))
+	role, result, _ = send(a, "ha-standby", standby)
+	assert.True(t, strings.HasPrefix(result, "forced standby"+applied), result)
 	assert.Equal(t, "pending", role, "the member is not held again")
 
 	takeover := dashboard(filesChoice(t, a, "ha-takeover"))
@@ -550,11 +568,12 @@ func TestControlFunctionsDashboardChoice(t *testing.T) {
 	assert.Equal(t, float64(2), epoch)
 	role, result, epoch = send(a, "ha-takeover", takeover)
 	assert.Equal(t, "active", role)
-	assert.True(t, strings.HasPrefix(result, applied), result)
+	assert.True(t, strings.HasPrefix(result, "active"+applied), result)
 	assert.Equal(t, float64(2), epoch)
 
 	// A choice listed before a plugin restart changes nothing after it, though its request would apply.
-	restored := dashboard(filesChoice(t, a, "ha-standby"))
+	restoredChoice := filesChoice(t, a, "ha-standby")
+	restored := dashboard(restoredChoice)
 	a.stop(t)
 	a = startAgent(t, confDir, stateDir)
 	a.enable(t, "ha:collector:group:files")
@@ -562,6 +581,11 @@ func TestControlFunctionsDashboardChoice(t *testing.T) {
 	role, result, _ = send(a, "ha-standby", restored)
 	assert.Equal(t, "active", role)
 	assert.True(t, strings.HasPrefix(result, stale), result)
+	assert.Equal(t, [][2]string{
+		{":none", "None"},
+		{filesChoice(t, a, "ha-standby"), "files"},
+		{restoredChoice, "files (out of date)"},
+	}, listed(a, "ha-standby", restored))
 	a.stop(t)
 }
 
