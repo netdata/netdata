@@ -17,6 +17,8 @@ They do not establish how often these incidents happen in production.
 | Merge TCP observations into wider time buckets | [Combining polls](#tcp-history-experiment) saved memory for recurring identities and mixed nearby incidents. | A design preserves the original poll boundaries within a [tested memory budget](#cost-of-retaining-tcp-identities) under churn. |
 | Node-wide TCP establishment latency for slow requests | [An unrelated open](#timing-successful-opens) produced the same distribution as a slow foreground handshake. | The aggregate alone changes the next check, or timing can isolate the affected caller, destination and handshake. |
 | Per-workload CPU runnable-delay histogram | [Long waits](#cpu-runnable-delay) showed up in a trace. The same count of long waits led to different results after moving a workload. | The distribution changes a placement decision beyond pressure, throttling, affinity and task totals, and the change improves request latency. |
+| A table of slow sync calls by workload | [Slow PostgreSQL commits](#slow-postgresql-commits-and-file-synchronization) coincided with slow syncs by another writer. Database waits, volume latency and [service I/O pressure](#retaining-io-pressure-for-systemd-services) helped distinguish the workloads. | A real incident leaves the affected workload unclear after those checks, and timing calls by issuer changes the next action. |
+| Treat nonzero exits or failed `execve` calls as job failures | [Short-lived workers](#short-lived-workers-and-service-restarts) produced identical counts with and without progress. The unit journal identified main process restarts. | A recurring failure lacks supervisor evidence and a more specific signal distinguishes failed work from normal retries or searches. |
 
 When setting a direction aside, add the deciding comparison to the relevant section and link it here.
 Record what operators could already see, the counterexample, the limits of the test and what would reopen the question.
@@ -1242,6 +1244,63 @@ All sixteen raw chart totals matched the PID counts exactly. The sums of the sto
 
 The grouped regression uses distinct counts for the four fields and checks the exact expiry boundary, a fresh publication with equal counts, late cgroup membership and interval fallback. It failed on the parent reader and passed with the fix. The replay used the socket collector as the sole publisher. Shared memory v6 timestamps the merged publication, so another module can refresh the timestamp of a cached socket row. [Cgroup socket regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c)
 
+## Short-lived workers and service restarts
+
+**Use the unit journal to check for restarts and the supervisor's progress to check for retries.**
+Counting nonzero exits or failed `execve` calls alone would have flagged successful work in these trials.
+
+Two isolated Debian 13 amd64 guests (Linux 6.12.111, systemd 257 as PID 1) ran a test service that
+attempted to start a short-lived helper five times per second. We used the Agent, apps.plugin and ebpf-dev.plugin
+from `d1272732b755` and go.d.plugin from `226615b74c77`. We enabled `collect_pids` and `report_errors`
+for the process job and collected unit state with [systemdunits](../go.d/collector/systemdunits/README.md).
+Both jobs ran every second. The supervisor recorded each launch result and wrote a completion record
+only when the job could advance.
+
+### One supervisor, different outcomes
+
+Each row covers 24 attempts under the same main PID in the first guest. We summed one-second service
+rates including idle edges and compared them with the launch results, completion records and unit journal.
+The unit stayed active throughout these attempts. Both scope capture failure rates stayed at zero.
+
+| Helper check | Process starts | Task exits | Task creation errors | Supervisor result | Jobs completed |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Required marker present | 24 | 24 | 0 | Status 0 | 24 |
+| Optional marker absent | 24 | 24 | 0 | Status 1 | 24 |
+| Required marker absent | 24 | 24 | 0 | Status 1 | 0 |
+| Same missing requirement with logging | 24 | 24 | 0 | Status 1 | 0 |
+| Service at its task limit | 0 | 0 | 24 | `EAGAIN` | 0 |
+| Limit lifted and marker present | 24 | 24 | 0 | Status 0 | 24 |
+
+The same `grep` command searched identical input in the two absent-marker cases. [Status 1](https://man7.org/linux/man-pages/man1/grep.1.html#EXIT_STATUS) meant no
+match. The supervisor could accept that result for an optional check. For a required check it retried
+the same job. Neither case produced a unit journal message until we added a supervisor summary.
+
+With `pids.max` reduced from 128 to 1, the supervisor alone occupied the available slot. The service's
+`pids.events` field `max` rose by 24. The existing `systemd.service.task_error` chart located the
+failed creation attempts. We needed the controller counters and limit to explain them.
+
+### A missing executable and a successful search
+
+In the second guest we used a search path with a missing first candidate. In one trial the helper
+was available in the second directory. In the other there was no second directory. Both trials showed
+24 starts, 24 exits and zero task creation errors. Both produced 24 `execve` failures with `ENOENT`.
+Kernel events paired by child PID showed a successful `execve` after each miss in the first trial.
+All 24 jobs completed. In the second trial every child exited without a successful `execve` and no job
+completed. The kernel trace was a lab reference. The process job does not report these calls.
+
+### When the main process exited
+
+After the worker trials we made the main process exit with status 17 three times per guest.
+The unit journal recorded all six exits and scheduled restarts. In each guest, systemd's `NRestarts`
+reached three. The one-second unit state chart sampled `activating` once in one guest and twice in
+the other. Neither sampled `failed`. The current service had a new cgroup ID after the restarts.
+Querying the earlier chart ID still returned the worker trials from Agent RAM in both guests.
+
+These tests used a synthetic supervisor and short observation windows. They do not measure production
+frequency, crash signals or the cost of collecting exit details. Revisit tracing when a recurring
+incident lacks useful supervisor evidence and a bounded observation, such as a failed executable search
+followed by exit, can distinguish the failing work from expected behavior and change the next action.
+
 ## Process lifecycle and System V shared memory between app scans
 
 On Debian 13 amd64 (Linux 6.12.111, eight vCPUs), the Go process and SHM collectors on master `b6cb46929f` attributed every measured event to its cgroup. The app charts counted every event from children that apps.plugin classified. Children that lived entirely between two scans added zero to the app charts, even when their parent belonged to the monitored app.
@@ -1659,6 +1718,187 @@ Ranges cover two fresh guests per mode. Worker CPU sums the reading threads’ C
 Across all 32 timed windows the workers verified 57,995,360 reads. Device statistics counted all 1,688,081 direct reads and zero warm reads. In the enabled windows the Agent’s 24 bucket deltas matched the corresponding map deltas, covering 25,057,241 ext4 methods and 816,908 disk requests.
 
 The largest repeatable throughput cost was on warm reads with filesystem tracing. At 16 lanes, worker CPU rose from 2.49–2.65 µs per read with tracing off to 3.50–3.60 µs with both jobs enabled. The Go plugin used 0.40–0.61% of one vCPU across the combined timed windows. Single-lane direct p95 varied from 242 to 315 µs even with tracing off. These two repeats on virtual storage leave the cost on physical NVMe and at higher device queue depths open.
+
+## Slow PostgreSQL commits and file synchronization
+
+**Use the existing workload and volume evidence first.** A slow filesystem sync can explain a slow commit,
+but even simultaneous events on the same device can belong to different applications. These tests support
+holding off on a new per-cgroup table of slow sync calls. A timer limited to the `fsync` and `fdatasync`
+syscalls would also miss some synchronous writes.
+
+In December 2026, isolated Debian 13.8 amd64 guests (Linux 6.12.111, cgroup v2) ran PostgreSQL 17.12
+with local sockets, `fsync=on` and `synchronous_commit=on`. The Agent and `ebpf-dev.plugin` came from
+`d1272732b755`, and `go.d.plugin` from `226615b74c77`. Each trial measured 24 client `COMMIT` calls after
+single-row inserts. A second writer overwrote 8 KiB and synchronized it at each commit. We timed both
+operations, paired kernel events by task, and checked PostgreSQL counters and the Agent's stored samples.
+The trial workloads targeted four commits per second. We enabled `disk`, `filesystem`, `sync` and VFS
+workload collection. We compared one-second Agent samples from those jobs, proc, cgroups, IOPing in
+both read and write mode, and the PostgreSQL collector. The client timer covered only the commit command.
+
+### Two writers on the same volume
+
+The write-ahead log (WAL) and the other writer shared an ext4 volume on a memory-backed virtio disk.
+This isolated delays above the disk. PostgreSQL used `wal_sync_method=fdatasync` with WAL I/O timing disabled.
+We set a cgroup v2 `io.max` write limit of 64 KiB/s first on the database and then on the other writer. In the second
+case we also set PostgreSQL `commit_delay` to 95 ms with `commit_siblings=0`. Times are medians. A slow call
+here took more than 32.768 ms, a heatmap boundary.
+
+| Trial | Commit | Backend fdatasync | Slow backend calls | Slow calls by the second writer |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 0.8 ms | 0.5 ms | 0 | 0 |
+| Limit the database | 124.9 ms | 124.6 ms | 13 | 0 |
+| Limit the other writer and delay commits | 96.0 ms | 0.5 ms | 0 | 12 |
+| Remove both settings | 0.7 ms | 0.5 ms | 0 | 0 |
+
+The client and kernel timestamps put the delay on different sides of the write. With the database limited,
+the backend started its write a median 0.09 ms after the client sent `COMMIT`. With the other writer limited
+and commit delay enabled, 95.2 ms had already elapsed before the backend started writing.
+
+In both slow trials the median `disk.await` write value was 0.25 ms and the median IOPing write including
+sync on the same mount stayed below 0.6 ms. The probe ran outside the limited cgroups. The disk heatmap
+recorded no requests over 32.768 ms. The ext4 sync heatmap recorded slow calls in both trials. The VFS
+charts showed about 25 syncs for the database cgroup and 24 for the other writer in each trial.
+
+The cgroup I/O pressure charts separated the two cases. The database and writer recorded about 1,174 and
+0 ms of stalls with the database limited, then 3 and 1,403 ms when the other writer was limited. We summed
+one-second `cgroup.io_some_pressure_stall_time` samples including idle intervals at the edges and checked
+the totals against `io.pressure`. The workload counts and pressure cover the whole cgroup. The call timings
+above cover only the two issuing tasks. Even with the database limited, its cgroup wrote just 200 KiB
+over about 5.8 seconds according to `io.stat`. An average rate below the limit did not rule out delays.
+
+We repeated the comparison with PostgreSQL using `fsync`. With only the database limited, 12 commits
+finished in under 2 ms and the other 12 took 126–135 ms. The Agent's PostgreSQL active-session samples
+missed the I/O waits in the complete one-second intervals. Database I/O pressure still totaled 1,183 ms.
+Removing the limit brought the median commit back to 1.6 ms. Limiting only the second writer also gave
+a 1.6 ms median commit. With the 95 ms commit delay, the median was about 97 ms whether the second
+writer was limited or unrestricted.
+
+### What changed for systemd services
+
+We repeated the `fsync` trials with synthetic `.service` cgroups under `system.slice` instead of `.scope`
+cgroups. The Agent published `systemd.service.vfs_calls` for both services. In the baseline build, the
+[cgroup collector](../../../collectors/cgroups.plugin/cgroup-charts.c) skipped I/O pressure charts for
+cgroups it classified as systemd services. The experiment tested that classification without running
+a systemd manager.
+
+| Trial | Slow ext4 syncs on the host | Slow syncs by database / other writer in the trace | Kernel I/O pressure, database / other writer |
+| --- | ---: | ---: | ---: |
+| Limit the database | 13 | 13 / 0 | 1,322 / 0 ms |
+| Limit the other writer and delay commits | 13 | 0 / 13 | 1 / 1,284 ms |
+
+The ext4 totals sum the one-second rates above 32.768 ms, including the idle edges. Neither trial had
+a PostgreSQL active-session sample showing an I/O wait. The per-service VFS charts counted 24 or 25 sync
+completions per service without identifying the slow ones. Only the lab trace assigned durations to tasks.
+The kernel `io.pressure` deltas also pointed to the limited service, but a counter read after the incident
+cannot recover those deltas by itself.
+
+### Retaining I/O pressure for systemd services
+
+**Retaining one series separated database stalls from stalls in another service.** The service total
+could not identify the stalled task or device. We compared the baseline with two experimental
+`cgroups.plugin` builds. The resource measurements below apply to these builds.
+
+On cgroup v2, [cgroups.plugin](../../../collectors/cgroups.plugin/sys_fs_cgroup.c) already reads
+`io.pressure` for monitored services when available. We changed only chart publication. The first build
+exposed the increase in the [kernel's `some` total](https://docs.kernel.org/6.12/accounting/psi.html),
+which measures time with at least one task stalled on I/O. We repeated the service trials above with
+PostgreSQL using `fsync`. After removing the limits and waiting over a minute, we queried the original
+intervals. Each sum of one-second samples including idle edges matched the kernel delta within 1 ms.
+
+| Trial | Stored stall time, database / other writer | Slow sync calls in the trace, database / other writer |
+| --- | ---: | ---: |
+| Baseline | 1 / 0 ms | 0 / 0 |
+| Limit the database | 1,295 / 0 ms | 12 / 0 |
+| Limit the other writer | 1 / 1,263 ms | 0 / 12 |
+| Limit the other writer and delay commits | 2 / 1,507 ms | 0 / 12 |
+| Delay commits alone | 2 / 0 ms | 0 / 0 |
+| Remove both settings | 1 / 0 ms | 0 / 0 |
+
+The existing service charts showed 192 KiB and 24 writes for the database in both the baseline and
+database-limited trials. The other writer recorded 192 KiB and 48 writes in all six trials. Those totals
+gave no indication of the change in waiting time.
+
+A second build also recorded `full` stall time, when all non-idle tasks in the service were stalled on
+I/O, and the 10-, 60- and 300-second averages for both counters. Two cases show the limits of these
+additional series.
+
+- **Which task stalled?** We ran a writer in the database service on a separate disk. The service's
+  write limit applied only to that disk. The service accumulated 1,182 ms of `some` and 1,132 ms of `full`
+  stalls. No database sync crossed 32.768 ms. With the 95 ms commit delay added, the service accumulated
+  1,222 ms of `some` stalls and the median commit took 97 ms. The writer made all 13 slow sync calls.
+- **When did the pressure stop?** After we lifted the other service's limit, its 10-second `some`
+  average still ranged from 5.56% to 8.28% during the complete seconds of the commit-delay-only trial.
+  Its stall counter did not advance.
+
+Discovery also matters. In a separate startup test, two bursts of 16 synchronized writes each added
+about 1,034 ms to the writer's kernel counter. The first burst ended before discovery and had no samples.
+The second burst appeared in the history after the chart had a baseline.
+
+#### Cost of keeping service history
+
+In a four-vCPU guest we ran the Agent with 256 synthetic service cgroups, each with one sleeping task.
+We disabled other workload collectors, streaming, health and ML. After discovery we measured 12 collection
+cycles per run, rotating the build order across three runs per build. The table shows additional service
+charts and dimensions, median whole-Agent resident memory at the end of each run, and the range of
+cgroup collector thread CPU time per cycle across runs. RAM mode used 2,048 history entries.
+
+| Service I/O pressure | Extra charts | Extra dimensions | Agent RSS | Collector CPU per cycle |
+| --- | ---: | ---: | ---: | ---: |
+| Standard build | 0 | 0 | 64.6 MiB | 36.0–90.1 ms |
+| `some` stall time | 256 | 256 | 67.6 MiB | 36.8–37.7 ms |
+| All four charts | 1,024 | 2,048 | 84.9 MiB | 38.0–39.1 ms |
+
+In a separate DBEngine check, one run per build gave 40.0, 43.4 and 47.3 MiB of Agent RSS respectively.
+These short tests did not measure long-term retention or streaming costs.
+
+We observed 12 opens and reads of `io.pressure` on each of three watched services over the 12 cycles
+in every run. The collector thread made 39,936 read calls per run in all three builds. One control run
+had uneven sampling and unusually high CPU use. The results cannot resolve a small CPU difference.
+
+For comparing services after an incident, the single `some` stall-time series preserved the distinction
+between services with one eighth of the extra dimensions of the four-chart build. Check any rise against
+database waits, WAL volume latency and other tasks in the service.
+
+### Delay above the backing disk
+
+In another guest we added 60 ms of write delay to one of two device-mapper volumes on separate ext4 mounts.
+The median commit took 67.5 ms when we delayed the WAL volume. With the delay on the other volume and a
+65 ms `commit_delay`, the median was 69.1 ms. The median PostgreSQL `fdatasync` fell from 67.1 to 3.6 ms.
+The median IOPing write on the WAL mount fell from 65.8 to 3.1 ms. The slow probe moved to the other mount.
+On the WAL volume itself, median write await fell from 34 to 2.1 ms. In the first trial the backing
+disk heatmap showed no requests above 32.768 ms. Check the mapped volume even if the backing disk looks fast.
+
+With `track_wal_io_timing` enabled, `pg_stat_wal.wal_sync_time` increased by 1,683 and 104 ms respectively.
+The Agent's one-second PostgreSQL active-session samples showed zero sessions waiting on I/O inside
+both windows. A separate observer sampling the backend roughly every 6 ms saw `WalSync` in both cases.
+In a separate trial the two writers shared one cgroup. All 24 slow calls among the two traced tasks came
+from the other writer. Grouping by cgroup alone would have put them under the database's identity.
+
+### A sync inside a write
+
+With `wal_sync_method=open_datasync` and delay on the WAL volume, all 24 client commits included a
+`pwrite64` with no separate sync syscall by the backend. In a repeat, the kernel's ext4 entry and exit
+events placed one successful sync inside each write. The median write took 69.1 ms and the nested sync
+69.0 ms. PostgreSQL recorded WAL write time and zero separate WAL syncs. Both the write and sync heatmaps
+showed slow calls.
+
+### Limits and next decision
+
+Quiet I/O pressure could coexist with slow syncs. In a separate mapped-volume `fsync` run, the baseline
+median commit was already 26 ms. During a trial with artificial delay only on the other volume, 22 of 24
+database `fsync` calls exceeded 32.768 ms. Database `io.pressure` rose by just 0.8 ms. The WAL-mount IOPing
+write median reached 38.9 ms and the backing disk also showed slow requests. This run cannot establish
+what caused the database stalls.
+
+Setting both ext4 journal batching limits to 60 ms on a memory-backed volume failed to produce a
+predictable 60 ms stall. With two alternating PostgreSQL backends, median commit latency was 1.5 ms
+before the change and 1.6 ms with it.
+
+These comparisons used controlled delays and known tasks. They do not measure production frequency,
+the cost of the eBPF probes or a shared database serving many clients. Revisit workload timing if an operator still
+cannot tell which workload needs attention after checking database waits, I/O pressure, limits and volume
+latency in a real incident. Test the filesystem or VFS boundary and keep the issuing task distinct from
+the affected transaction.
 
 ## RAID1 writes, MD preflushes and member-disk latency
 
