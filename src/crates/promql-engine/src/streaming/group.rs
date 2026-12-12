@@ -2600,7 +2600,7 @@ impl Plan {
                     &scan, operator, reader, tick, row, &mut run.work,
                 )?),
                 WindowInputState::HeaderWindow(fold) => Some(fold.advance(
-                    &scan, operator, reader, tick, range_clock, row, &mut run.work,
+                    &scan, operator, reader, tick, range_clock, true, row, &mut run.work,
                 )?),
                 WindowInputState::Anchored(anchored) => Some(anchored.advance(
                     &scan, operator, reader, tick, range_clock, row, &mut run.work,

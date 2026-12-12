@@ -31,31 +31,44 @@ pub(crate) fn smooth_once(
     let bounds = input
         .data_bounds
         .expect("prepared smoothed selector bounds");
-    let Some(reader) = super::open_matrix(series, bounds, interval, control, account)? else {
+    let mut smooth = crate::range_extended::ForwardSmooth::new(input, account);
+    let mut neighbors = crate::range_extended::SmoothNeighbors::default();
+    let mut fault = None;
+    let Some(reader) = super::open_matrix_observed(series, bounds, interval, control, account, |sample, row| {
+        if !statistics_only && sample.time_ms > interval.lower_ms && sample.time_ms <= interval.end_ms
+            && !sample.value.is_stale()
+        {
+            let value = crate::matrix_reader::window_value(sample.value, sample.time_ms, interval.end_ms);
+            row.samples_read(statistics::weight(value));
+            fault = smooth.capture_neighbors(&mut neighbors, SampleRef { value, ..sample }, row).err();
+        }
+        Ok(())
+    })? else {
         return Ok(crate::range_rates::RateOutput::default());
     };
     let mut reader = reader.with_statistics(statistics_only);
-    let mut smooth = crate::range_extended::ForwardSmooth::new(input, account);
-    if statistics_only {
+    let result = if statistics_only {
         reader.visit_members(super::Read::Forward, row, |_, sample| {
             row.samples_read(statistics::weight(sample.value));
             smooth.receive(sample);
             Ok(())
         })?;
+        smooth.finish_with(row, |consume| {
+            reader.visit_members(super::Read::Replay, row, |index, sample| {
+                Ok(consume(index, sample)?)
+            })
+        })?
     } else {
-        let mut seen_float = false;
-        reader.visit_consuming_members(row, true, |sample| {
+        reader.visit_consuming_members(row, true, true, |sample| {
             row.samples_read(statistics::weight(sample.value));
-            seen_float |= matches!(sample.value, crate::value::SampleValueRef::Float(_));
-            smooth.receive(sample);
-            seen_float
+            if fault.is_none() {
+                fault = smooth.capture_neighbors(&mut neighbors, sample, row).err();
+            }
+            true
         })?;
-    }
-    let result = smooth.finish_with(row, |consume| {
-        reader.visit_members(super::Read::Replay, row, |index, sample| {
-            Ok(consume(index, sample)?)
-        })
-    })?;
+        if let Some(error) = fault { return Err(error.into()); }
+        smooth.finish_with(row, |consume| neighbors.visit(consume).map_err(ExecutionError::from))?
+    };
     reader.release(row)?;
     Ok(result)
 }

@@ -254,28 +254,16 @@ impl MovingScan {
         let WindowOperator::Instant { counter, start_timestamps } = operator else {
             unreachable!("moving instant rate");
         };
-        let capacity = self.live_capacity(tick);
         let arithmetic = Row::new(row.control, row.account);
         let mut failure = None;
         let scan = self.advance_forward(reader, tick, row, |sample, lower, grid, row| {
             let sample = numeric::first_window_view(sample, grid);
             if sample.time_ms > lower && !sample.value.is_stale() {
-                let units = weight(sample.value);
-                row.samples_read(units);
+                row.samples_read(weight(sample.value));
                 if failure.is_none() {
-                    let receive = (|| {
-                        if state.is_none() {
-                            let context = AllocationContext::new(row.account, MemoryKind::Workspace);
-                            *state = Some(AccountedBox::new(InstantTail::new(capacity, row.account)?, &context));
-                        }
-                        let tail = state.as_mut().expect("instant tail");
-                        let live = self.live_memberships(sample.time_ms, lower, capacity);
-                        tail.observe(sample, units, live, start_timestamps, &arithmetic)?;
-                        work.max_windows = work.max_windows.max(live as u64);
-                        work.folds = work.folds.saturating_add(live as u64);
-                        Ok::<_, ExecutionError>(())
-                    })();
-                    failure = receive.err();
+                    failure = InstantTail::receive(
+                        state, self, tick, sample, start_timestamps, &arithmetic, work,
+                    ).err();
                 }
             }
             Ok(Some(sample.time_ms))
@@ -286,31 +274,7 @@ impl MovingScan {
         if let Some(error) = failure {
             return Err(error);
         }
-        let Some(tail) = state else {
-            return Ok((Output::default(), 0, None));
-        };
-        let units = tail.units.settle(0);
-        let next_lower = (tick != self.ticks.end_ms)
-            .then(|| tick + self.schedule.step_ms - self.schedule.width);
-        let mut result = if let [Some(first), Some(last)] = &mut tail.points {
-            let take_last = next_lower.is_none_or(|lower| last.time_ms() <= lower);
-            let last_is_float = last.is_float();
-            let result = first.evaluate(last, counter, take_last, row.control, row.account)?;
-            // A consumed histogram becomes a placeholder which has no float lease.
-            if take_last && !last_is_float {
-                tail.points[1] = None;
-            }
-            result.into()
-        } else {
-            Output::default()
-        };
-        result.nonempty = units != 0;
-        if let Some(lower) = next_lower {
-            tail.expire(lower);
-        } else {
-            *state = None;
-        }
-        Ok((result, units, None))
+        InstantTail::settle(state, self, tick, counter, row)
     }
 
     pub(super) fn evaluate_tick<S: SeriesSource>(
@@ -527,6 +491,68 @@ impl InstantTail {
             units: LiveSlots::new(capacity, || 0, account)?,
             float_samples: OwnedSamples::new(account, 0),
         })
+    }
+
+    pub(super) fn receive(
+        state: &mut Option<AccountedBox<Self>>,
+        scan: &MovingScan,
+        tick: i64,
+        sample: SampleRef<'_>,
+        start_timestamps: bool,
+        row: &Row,
+        work: &mut WindowWork,
+    ) -> Result<(), ExecutionError> {
+        let lower = tick - scan.schedule.width;
+        if sample.time_ms <= lower || sample.value.is_stale() {
+            return Ok(());
+        }
+        let capacity = scan.live_capacity(tick);
+        let tail = match state {
+            Some(tail) => tail,
+            None => state.insert(AccountedBox::new(
+                Self::new(capacity, row.account)?,
+                &AllocationContext::new(row.account, MemoryKind::Workspace),
+            )),
+        };
+        let live = scan.live_memberships(sample.time_ms, lower, capacity);
+        tail.observe(sample, weight(sample.value), live, start_timestamps, row)?;
+        work.max_windows = work.max_windows.max(live as u64);
+        work.folds = work.folds.saturating_add(live as u64);
+        Ok(())
+    }
+
+    pub(super) fn settle(
+        state: &mut Option<AccountedBox<Self>>,
+        scan: &MovingScan,
+        tick: i64,
+        counter: bool,
+        row: &Row,
+    ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
+        let Some(tail) = state else {
+            return Ok((Output::default(), 0, None));
+        };
+        let units = tail.units.settle(0);
+        let next_lower = (tick != scan.ticks.end_ms)
+            .then(|| tick + scan.schedule.step_ms - scan.schedule.width);
+        let mut result = if let [Some(first), Some(last)] = &mut tail.points {
+            let take_last = next_lower.is_none_or(|lower| last.time_ms() <= lower);
+            let last_is_float = last.is_float();
+            let result = first.evaluate(last, counter, take_last, row.control, row.account)?;
+            // A consumed histogram becomes a placeholder which has no float lease.
+            if take_last && !last_is_float {
+                tail.points[1] = None;
+            }
+            result.into()
+        } else {
+            Output::default()
+        };
+        result.nonempty = units != 0;
+        if let Some(lower) = next_lower {
+            tail.expire(lower);
+        } else {
+            *state = None;
+        }
+        Ok((result, units, None))
     }
 
     fn expire(&mut self, lower: i64) {

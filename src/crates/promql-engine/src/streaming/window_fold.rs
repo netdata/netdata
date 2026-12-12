@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
-    window::{LiveSlots, window_function},
+    window::{InstantTail, LiveSlots, window_function},
     *,
 };
 use crate::{
@@ -20,6 +20,7 @@ enum HeaderKernel {
     Fold(MovingFold),
     Rate(window_rate::MovingRate),
     Endpoint(window_endpoint::MovingEndpoint),
+    Instant(Option<AccountedBox<InstantTail>>),
 }
 
 impl HeaderKernel {
@@ -42,6 +43,13 @@ impl HeaderKernel {
                 let sample = numeric::first_window_view(sample, scan.grid(tick));
                 endpoint.receive_computed(scan, tick, sample, None, row, work).map(|_| ())
             }
+            Self::Instant(tail) => {
+                let WindowOperator::Instant { start_timestamps, .. } = operator else {
+                    unreachable!("instant header window");
+                };
+                let sample = numeric::first_window_view(sample, scan.grid(tick));
+                InstantTail::receive(tail, scan, tick, sample, start_timestamps, row, work)
+            }
         }
     }
 }
@@ -63,6 +71,7 @@ impl HeaderWindow {
                 HeaderKernel::Endpoint(window_endpoint::MovingEndpoint::First(None))
             }
             WindowOperator::Last => HeaderKernel::Endpoint(window_endpoint::MovingEndpoint::Last(None)),
+            WindowOperator::Instant { .. } => HeaderKernel::Instant(None),
             _ => HeaderKernel::Fold(MovingFold::new(operator)?),
         };
         Some(Self {
@@ -91,6 +100,7 @@ impl HeaderWindow {
         reader: &mut SeriesReader<S>,
         tick: i64,
         range_clock: Option<(i64, i64)>,
+        credit_reads: bool,
         row: &mut Row,
         work: &mut WindowWork,
     ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
@@ -107,11 +117,18 @@ impl HeaderWindow {
                 Err(error) => Some(error.into()),
             };
         }
+        if let Some(seed) = released_seed
+            && seed < tick.min(reader.bounds().end_ms)
+        {
+            reader.set_scanned_to(Some(seed));
+            reader.release_inclusive_row(seed, row)?;
+            released_seed = None;
+        }
         scan.advance_forward(reader, tick, row, |sample, lower, _, row| {
             let histogram = !matches!(sample.value, SampleValueRef::Float(_));
             let (acquired, _acquired_samples) = self.acquisition
                 .next_with(sample.value, HistogramWork::streaming(row))?;
-            if sample.time_ms > lower && !sample.value.is_stale() {
+            if credit_reads && sample.time_ms > lower && !sample.value.is_stale() {
                 row.samples_read(weight(acquired.as_ref()));
             }
             if fault.is_none() {
@@ -151,6 +168,12 @@ impl HeaderWindow {
                 return rate.settle_at(scan, operator, tick, range_clock, row);
             }
             HeaderKernel::Endpoint(endpoint) => endpoint.settle_computed(scan, tick, None, row)?,
+            HeaderKernel::Instant(tail) => {
+                let WindowOperator::Instant { counter, .. } = operator else {
+                    unreachable!("instant header window");
+                };
+                return InstantTail::settle(tail, scan, tick, counter, row);
+            }
         };
         Ok((output, units, None))
     }

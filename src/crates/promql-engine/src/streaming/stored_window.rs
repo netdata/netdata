@@ -8,7 +8,10 @@ use crate::{
     result::OwnedValue,
     statistics::{ValueParts, add_units, weight},
     streaming::selector::{SelectorPoint, SelectorValue},
-    streaming::{CursorSource, MatrixInterval, MatrixStream, Read, SeriesSource, open_matrix},
+    streaming::{
+        CursorSource, MatrixInterval, MatrixStream, Read, Row, SeriesSource, open_matrix,
+        open_matrix_observed,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -230,26 +233,26 @@ where
         for (ordinal, series_row) in roster.iter().enumerate() {
             run.control.check()?;
             let series = &series_row.value;
-            let Some(reader) = open_matrix(
-                series,
-                run.scope.data_bounds,
-                window.matrix,
-                run.control,
-                run.account,
-            )?
-            else {
-                continue;
+            let value = if spec.plan.statistics_only
+                && let RangeFunction::Rate(RateFunction::Instant { counter }) = window.function
+                && let Some(width) = window.matrix.end_ms.checked_sub(window.matrix.lower_ms)
+                    .filter(|width| *width > 0)
+            {
+                let operator = WindowOperator::Instant {
+                    counter, start_timestamps: physical.start_timestamps,
+                };
+                run.evaluate_header_instant(window, operator, width, series, row)?
+            } else {
+                let Some(reader) = open_matrix(
+                    series, run.scope.data_bounds, window.matrix, run.control, run.account,
+                )? else {
+                    continue;
+                };
+                run.evaluate_stored(
+                    window, physical, series, reader.with_statistics(spec.plan.statistics_only), row,
+                )?
             };
-            let Some(value) = run.evaluate_stored(
-                window,
-                physical,
-                series,
-                reader.with_statistics(spec.plan.statistics_only),
-                row,
-            )?
-            else {
-                continue;
-            };
+            let Some(value) = value else { continue; };
             let Some(value) = Self::map_value(
                 &mut run.map_effects,
                 value,
@@ -377,6 +380,41 @@ where
 }
 
 impl FoldRun<'_> {
+    fn evaluate_header_instant(
+        &mut self,
+        window: StoredWindow,
+        operator: WindowOperator,
+        width: i64,
+        series: &impl Series,
+        row: &mut Row,
+    ) -> Result<Option<ValueParts>, ExecutionError> {
+        let mut header = window_fold::HeaderWindow::new(operator).expect("instant header window");
+        let Some(reader) = open_matrix_observed(
+            series, self.scope.data_bounds, window.matrix, self.control, self.account,
+            |sample, row| { header.seed(sample, row); Ok(()) },
+        )? else {
+            return Ok(None);
+        };
+        let mut reader = reader.into_reader();
+        let tick = window.matrix.end_ms;
+        let scan = MovingScan {
+            ticks: TimeBounds { start_ms: tick, end_ms: tick },
+            schedule: WindowSchedule { width, step_ms: width, range_ns: 0, max_windows: 1 },
+            statistics_only: true,
+        };
+        let (output, units, _) = header.advance(
+            &scan, operator, &mut reader, tick, None, false, row, &mut self.work,
+        )?;
+        if !window.invariant { row.samples_read(units); }
+        if units != 0 {
+            self.scope.prepared.sample_statistics_time(
+                self.plan.fold, window.value_time_ms, self.control, self.account,
+            )?;
+        }
+        reader.close(row)?;
+        self.stored_output(window, series, output, units)
+    }
+
     pub(super) fn rate_clock(&self, plan: &Plan, physical_end: i64) -> (i64, i64) {
         let Expr::Selector(selector) = &self.compiled.expression.arena[plan.selector].expression else {
             unreachable!("stored rate requires a selector");
@@ -436,7 +474,7 @@ impl FoldRun<'_> {
             let mut accumulator = window_rate::MovingRate::new(physical.start_timestamps);
             let mut fault = None;
             let mut units = 0;
-            reader.visit_consuming_members(row, kind != RateKind::Delta, |sample| {
+            reader.visit_consuming_members(row, kind != RateKind::Delta, false, |sample| {
                 add_units(&mut units, weight(sample.value), row.account);
                 if fault.is_none() {
                     fault = accumulator.receive_computed(
@@ -526,7 +564,7 @@ impl FoldRun<'_> {
             );
             if consume_input && !self.plan.statistics_only && window.extended_rate.is_some() {
                 let mut seen_float = false;
-                reader.visit_consuming_members(row, true, |sample| {
+                reader.visit_consuming_members(row, true, false, |sample| {
                     seen_float |= matches!(sample.value, SampleValueRef::Float(_));
                     receive(sample);
                     seen_float

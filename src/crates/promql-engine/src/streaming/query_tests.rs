@@ -4256,6 +4256,37 @@ fn smoothed_selector_interpolates_once_on_its_source_clock() {
 }
 
 #[test]
+fn smoothed_native_selector_reads_the_widened_population_once() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut options = EngineOptions { lookback_ms: 1000, ..Default::default() };
+    options.parser.extended_range_selectors = true;
+    let mut provider = FixtureProvider::new(4, 1, 1);
+    provider.series[0].source.sample = |index| {
+        let (time_ms, count) = [(4000, 100.), (4500, 4.), (5500, 8.), (6000, 100.)][index];
+        Sample {
+            time_ms,
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count, zero_count: count, ..Default::default()
+            }),
+            ..crate::test_storage::counter(index)
+        }
+    };
+    let query = engine.compile(b"counter_total smoothed", options, &control).unwrap();
+    let (result, observed) = collect(&query, &provider, QueryRequest::Instant { time_ms: 5000 });
+    let OwnedValue::Histogram(histogram) = &result.series[0].points[0].value else {
+        panic!("expected native interpolation");
+    };
+    // At 5s, the bracketing counts 4 and 8 give 6. The upper endpoint
+    // only participates in widened type classification and the lower endpoint is open.
+    assert_eq!(histogram.as_ref().count, 6.0);
+    assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
+    assert_eq!(observed.samples_fetched, 4);
+    drop((result, query));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn stored_extended_rates_keep_boundary_resets_in_reference_order() {
     fn sample(index: usize) -> Sample {
         let (time_ms, value) = [
@@ -9410,6 +9441,65 @@ fn computed_rates_fold_the_same_float_inputs_once() {
         );
         assert_eq!(work.samples_fetched, 6);
         assert_eq!(work.statistics.samples.total_queryable_samples, 8);
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn computed_instant_tail_admits_the_upper_histogram_on_the_next_tick() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut provider = binary_provider(3, 1, &[b"a", b"b"]);
+    for (series, unit) in provider.series.iter_mut().zip([b"other".as_slice(), b"bytes"]) {
+        series.labels[1] = (b"__unit__".to_vec(), unit.to_vec());
+    }
+    provider.series[1].source.sample = |index| {
+        if index == 1 { return zero_histogram(index); }
+        Sample {
+            value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
+            ..crate::test_storage::counter(index)
+        }
+    };
+    for (function, value) in [("irate", -2.0_f64), ("idelta", -1.0)] {
+        let query = engine.compile(
+            format!("{function}(((-a) or (-b))[2s:1s])").as_bytes(),
+            EngineOptions { delayed_name_removal: true, ..Default::default() }, &control,
+        ).unwrap();
+        let (answer, _) = collect(&query, &provider, range(2_000, 3_000, 1_000));
+        // Go uses just the float at the exact upper edge. At the next tick the
+        // histogram at 2s replaces the float at 2s and the mixed pair produces no row.
+        assert_eq!(floats(&answer.series[0]), [(2_000, value.to_bits())], "{function}");
+        assert!(answer.annotations.iter().any(|note| note.kind == AnnotationKind::MixedFloatsHistograms));
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn header_instant_tails_fetch_every_physical_input_once() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut provider = FixtureProvider::new(6, 1, 1);
+    provider.series[0].source.sample = |index| {
+        let count = index as f64 + 1.0;
+        Sample {
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count, zero_count: count, ..Default::default()
+            }),
+            ..crate::test_storage::counter(index)
+        }
+    };
+    for (selector, fetched) in [("counter_total[4s]", 6), ("counter_total[4s] @ 4", 4)] {
+        for function in ["irate", "idelta"] {
+            let query = engine.compile(
+                format!("histogram_count({function}({selector}))").as_bytes(),
+                EngineOptions::default(), &control,
+            ).unwrap();
+            let (answer, work) = collect(&query, &provider, range(4_000, 6_000, 2_000));
+            let bits = 1.0_f64.to_bits(); // The newest two counts increase by one over one second.
+            assert_eq!(floats(&answer.series[0]), [(4_000, bits), (6_000, bits)]);
+            assert_eq!(work.samples_fetched, fetched, "{function} {selector}");
+            assert_eq!(work.statistics.samples.total_queryable_samples, 8 * 11);
+        }
     }
     engine.accounting.snapshot().assert_memory_released();
 }

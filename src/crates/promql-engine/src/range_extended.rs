@@ -835,6 +835,25 @@ pub(crate) struct ForwardSmooth {
     capture: crate::statistics::OwnedSamples,
 }
 
+#[derive(Default)]
+pub(crate) struct SmoothNeighbors {
+    before: Option<(u64, Point)>,
+    at_or_after: Option<(u64, Point)>,
+}
+
+impl SmoothNeighbors {
+    pub(crate) fn visit(&self, consume: &mut Visit<'_>) -> Result<(), StorageError> {
+        for (index, point) in self.before.iter().chain(&self.at_or_after) {
+            consume(*index, SampleRef {
+                time_ms: point.time,
+                start_time_ms: 0,
+                value: point.value.as_ref(),
+            })?;
+        }
+        Ok(())
+    }
+}
+
 impl ForwardSmooth {
     pub(crate) fn new(input: RateInput, account: &QueryAccounting) -> Self {
         Self {
@@ -868,6 +887,38 @@ impl ForwardSmooth {
             }
             self.float = Some((sample.time_ms.min(lookup), value));
         }
+    }
+
+    pub(crate) fn capture_neighbors(
+        &mut self,
+        neighbors: &mut SmoothNeighbors,
+        sample: SampleRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(), StorageError> {
+        let index = self.description.count;
+        let settled = self.description.at_end.is_some();
+        self.receive(sample);
+        if self.description.floats {
+            *neighbors = SmoothNeighbors::default();
+        } else if !settled {
+            let lookup = self.input.range_end_ms;
+            let slot = if sample.time_ms < lookup {
+                &mut neighbors.before
+            } else {
+                if sample.time_ms == lookup {
+                    neighbors.before = None;
+                }
+                &mut neighbors.at_or_after
+            };
+            *slot = None;
+            let value = retain_histogram_with(sample.value, row.account, HistogramWork::streaming(row))?;
+            *slot = Some((index, Point {
+                time: sample.time_ms,
+                value: OwnedValue::Histogram(value),
+                float_samples: None,
+            }));
+        }
+        Ok(())
     }
 
     pub(crate) fn finish<E>(

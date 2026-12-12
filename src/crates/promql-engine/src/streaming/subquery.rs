@@ -3,6 +3,7 @@
 use super::graph::graph_run::{self, GraphRun};
 use super::*;
 use crate::{
+    range_step::Output,
     result::{OwnedLabels, OwnedValue},
     statistics::ValueParts,
     storage::LabelRef,
@@ -129,6 +130,7 @@ impl ForwardWindow {
             Operator::Window(WindowOperator::Rolling(RollingOperator::Extrapolated {
                 start_timestamps, ..
             })) => Some(WindowState::Rate(window_rate::MovingRate::new(start_timestamps))),
+            Operator::Window(WindowOperator::Instant { .. }) => Some(WindowState::Instant(None)),
             Operator::Window(operator) => window_fold::MovingFold::new(operator)
                 .map(WindowState::Fold),
             Operator::Numeric(NumericWindow {
@@ -205,6 +207,44 @@ impl ForwardWindow {
                 )?;
                 return Ok(Some(through));
             }
+            (WindowState::Instant(state), Operator::Window(WindowOperator::Instant {
+                counter, start_timestamps,
+            })) => {
+                let lower = outer_time - self.scan.schedule.width;
+                let capacity = self.scan.live_capacity(outer_time);
+                let mut receive = |sample: SampleRef<'_>| {
+                    if sample.time_ms <= lower {
+                        return Ok::<_, ExecutionError>(());
+                    }
+                    let state = match state {
+                        Some(state) => state,
+                        None => state.insert(AccountedBox::new(
+                            ComputedInstant {
+                                tails: crate::range_rates::InstantStep::new(counter, start_timestamps),
+                                logical: window::LiveSlots::new(capacity, || 0, row.account)?,
+                            },
+                            &AllocationContext::new(row.account, MemoryKind::Workspace),
+                        )),
+                    };
+                    let live = self.scan.live_memberships(sample.time_ms, lower, capacity);
+                    if !sample.value.is_stale() {
+                        work.max_windows = work.max_windows.max(live as u64);
+                        work.folds = work.folds.saturating_add(live as u64);
+                        state.receive(numeric::first_window_view(sample, grid), live, row)?;
+                    }
+                    Ok(())
+                };
+                receive(first)?;
+                if let Some(companion) = companion {
+                    if companion.time_ms == outer_time {
+                        // The current tick only sees the first lane. Keep this one slot
+                        // until settlement can hand the companion to the next tick.
+                        if capacity > 1 { return Ok(None); }
+                    } else {
+                        receive(companion)?;
+                    }
+                }
+            }
             (WindowState::Fold(fold), Operator::Window(operator)) => {
                 for (lane, point) in std::iter::once(first).chain(companion).enumerate() {
                     fold.receive_computed(
@@ -242,12 +282,55 @@ enum WindowState {
     Replay(Option<crate::histogram_stats::StatisticsDecoder>),
     Fold(window_fold::MovingFold),
     Rate(window_rate::MovingRate),
+    Instant(Option<AccountedBox<ComputedInstant>>),
     Endpoint(window_endpoint::MovingEndpoint, Option<ValueParts>),
     Transition(
         Option<AccountedBox<window_transitions::Transitions>>,
         Option<(i64, ExecutionError)>,
     ),
     Regression(Option<AccountedBox<numeric::MovingRegression>>),
+}
+
+struct ComputedInstant {
+    tails: crate::range_rates::InstantStep,
+    logical: window::LiveSlots<u64>,
+}
+
+impl ComputedInstant {
+    fn receive(&mut self, sample: SampleRef<'_>, live: usize, row: &crate::streaming::Row)
+        -> Result<(), ExecutionError>
+    {
+        self.tails.receive_with(sample, crate::histogram_work::HistogramWork::streaming(row))?;
+        for units in self.logical.live_mut(live) {
+            crate::statistics::add_units(units, crate::statistics::weight(sample.value), row.account);
+        }
+        Ok(())
+    }
+
+    fn settle(
+        &mut self,
+        scan: &MovingScan,
+        physical: i64,
+        final_tick: bool,
+        companion: Option<SampleRef<'_>>,
+        row: &crate::streaming::Row,
+    ) -> Result<(Output, u64), ExecutionError> {
+        let units = self.logical.settle(0);
+        let mut result: Output = self.tails.finish_window(final_tick, row.control, row.account)?.into();
+        result.nonempty = units != 0;
+        if !final_tick {
+            let next = physical + scan.schedule.step_ms;
+            let lower = next - scan.schedule.width;
+            self.tails.expire(lower);
+            if let Some(companion) = companion
+                && companion.time_ms > lower && !companion.value.is_stale()
+            {
+                let live = scan.live_memberships(companion.time_ms, lower, scan.live_capacity(next));
+                self.receive(numeric::first_window_view(companion, scan.grid(physical)), live, row)?;
+            }
+        }
+        Ok((result, units))
+    }
 }
 
 pub(super) struct TypedRow {
@@ -814,6 +897,16 @@ impl ComputedWindowState {
                         }
                     });
                     (result, units, release, None)
+                }
+                WindowState::Instant(state) => {
+                    let result = if let Some(tail) = state {
+                        tail.settle(&scan, physical, final_tick,
+                            typed.input.produced_lanes(physical).nth(1), row)?
+                    } else {
+                        (Output::default(), 0)
+                    };
+                    if final_tick { *state = None; }
+                    (result.0, result.1, typed.input.scanned_to(), None)
                 }
                 WindowState::Endpoint(endpoint, current) => {
                     let (result, units) = endpoint.settle_computed(&scan, physical, current.take(), row)?;

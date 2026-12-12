@@ -155,12 +155,7 @@ impl Step {
                 kind,
                 step: FloatStep::new(input, kind),
             },
-            RateFunction::Instant { counter } => Self::Instant(InstantStep {
-                start_timestamps: input.window.start_timestamps,
-                counter,
-                floats: [None, None],
-                histograms: [None, None],
-            }),
+            RateFunction::Instant { counter } => Self::Instant(InstantStep::new(counter, input.window.start_timestamps)),
         }
     }
     pub(crate) fn receive(
@@ -906,6 +901,18 @@ pub(crate) struct InstantStep {
     histograms: [Option<HeldInstantPoint>; 2],
 }
 impl InstantStep {
+    pub(crate) fn new(counter: bool, start_timestamps: bool) -> Self {
+        Self { counter, start_timestamps, floats: [None, None], histograms: [None, None] }
+    }
+
+    pub(crate) fn expire(&mut self, lower: i64) {
+        for point in self.floats.iter_mut().chain(&mut self.histograms) {
+            if point.as_ref().is_some_and(|held| held.point.time <= lower) {
+                *point = None;
+            }
+        }
+    }
+
     fn scan<S: Series>(
         &mut self,
         series: &S,
@@ -967,7 +974,7 @@ impl InstantStep {
         self.receive_with(sample, HistogramWork::new(control, account))
     }
 
-    fn receive_with(
+    pub(crate) fn receive_with(
         &mut self,
         sample: SampleRef<'_>,
         work: HistogramWork<'_>,
@@ -1009,51 +1016,66 @@ impl InstantStep {
         });
         Ok(())
     }
+    pub(crate) fn finish_window(
+        &mut self,
+        consume: bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<RateOutput, StorageError> {
+        let times = std::array::from_fn::<_, 4, _>(|index| {
+            self.operand(index).as_ref().map(|held| held.point.time)
+        });
+        let [Some(first), Some(last)] = instant_operands(times) else {
+            return Ok(RateOutput::default());
+        };
+        let mut latest = self.operand_mut(last).take().expect("selected latest instant operand");
+        let result = self.operand(first).as_ref().expect("selected first instant operand")
+            .point.evaluate(&mut latest.point, self.counter, consume, control, account);
+        if !consume {
+            *self.operand_mut(last) = Some(latest);
+        }
+        result
+    }
+
     fn finish(
         &mut self,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<RateOutput, StorageError> {
-        let counter = self.counter;
-        let mut first = None::<HeldInstantPoint>;
-        let mut last = None::<HeldInstantPoint>;
-        for point in std::mem::take(&mut self.floats).into_iter().flatten() {
-            if first.is_none() {
-                first = Some(point);
-            } else {
-                last = Some(point);
-            }
-        }
-        // Per-kind tails precede the source insertion switch, including equal-time cases.
-        for held in std::mem::take(&mut self.histograms).into_iter().flatten() {
-            if let Some(left) = &first {
-                if let Some(right) = &last {
-                    if held.point.time < left.point.time {
-                        continue;
-                    }
-                    if held.point.time > right.point.time {
-                        first = last.take();
-                        last = Some(held);
-                    } else {
-                        first = Some(held);
-                    }
-                } else if held.point.time < left.point.time {
-                    last = first.take();
-                    first = Some(held);
-                } else {
-                    last = Some(held);
-                }
-            } else {
-                first = Some(held);
-            }
-        }
-        let (Some(first), Some(mut last)) = (first, last) else {
-            return Ok(RateOutput::default());
-        };
-        first
-            .point
-            .evaluate(&mut last.point, counter, true, control, account)
+        let output = self.finish_window(true, control, account);
+        self.floats = [None, None];
+        self.histograms = [None, None];
+        output
     }
+
+    fn operand(&self, index: usize) -> &Option<HeldInstantPoint> {
+        if index < 2 { &self.floats[index] } else { &self.histograms[index - 2] }
+    }
+
+    fn operand_mut(&mut self, index: usize) -> &mut Option<HeldInstantPoint> {
+        if index < 2 { &mut self.floats[index] } else { &mut self.histograms[index - 2] }
+    }
+}
+
+fn instant_operands(times: [Option<i64>; 4]) -> [Option<usize>; 2] {
+    let mut operands = [None, None];
+    for (index, time) in times.into_iter().enumerate() {
+        let Some(time) = time else { continue };
+        // Insert floats before histograms to reproduce Go's equal-time selection.
+        match operands {
+            [None, _] => operands[0] = Some(index),
+            [Some(first), None] if time < times[first].unwrap() => {
+                operands = [Some(index), Some(first)];
+            }
+            [_, None] => operands[1] = Some(index),
+            [Some(first), Some(_)] if time < times[first].unwrap() => (),
+            [_, Some(last)] if time > times[last].unwrap() => {
+                operands = [Some(last), Some(index)];
+            }
+            _ => operands[0] = Some(index),
+        }
+    }
+    operands
 }
 impl InstantPoint {
     pub(crate) fn time_ms(&self) -> i64 {
