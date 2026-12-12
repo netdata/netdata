@@ -130,10 +130,8 @@ fn fill_output_labels(
     account: &QueryAccounting,
 ) -> Result<(), Interrupted> {
     labels.clear();
-    for (index, value) in values.iter().enumerate() {
-        if index % 64 == 0 {
-            control.check()?;
-        }
+    for value in values {
+        control.check()?;
         account.work(1);
         labels.push_with_capacity_hint(
             types::Label {

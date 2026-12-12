@@ -269,16 +269,21 @@ fn measured(
         after.work - before.work,
         (labels.len() + 2 * points.len()) as u64 * rounds
     );
-    assert_eq!(
-        after.memory[MemoryKind::Workspace as usize].current,
-        before.memory[MemoryKind::Workspace as usize].current
-    );
     let memory = after.memory[MemoryKind::Workspace as usize];
+    let before = before.memory[MemoryKind::Workspace as usize];
+    // The sink reuses exactly one descriptor per label across calls. Borrowed
+    // label bytes and the temporary point descriptors do not survive a call.
+    let descriptors = (labels.len() * std::mem::size_of::<types::Label>()) as u64;
+    assert_eq!(memory.current - before.current, descriptors);
     assert_eq!(
-        memory.acquired - before.memory[MemoryKind::Workspace as usize].acquired,
-        memory.released - before.memory[MemoryKind::Workspace as usize].released
+        (memory.acquired - before.acquired) - (memory.released - before.released),
+        descriptors
     );
     sink.abort();
+    assert_eq!(
+        account.snapshot().memory[MemoryKind::Workspace as usize].current,
+        before.current
+    );
     drop(sink);
     assert_eq!(fixture.aborts.get(), 1);
     drop(account);

@@ -2059,6 +2059,8 @@ mod tests {
                 cursor.next_with(5000, &mut row).unwrap(),
                 CursorNext::End
             ));
+            // Both forward points and the replayed point publish at row completion.
+            row.end();
             assert_eq!(account.snapshot().samples_fetched, 3);
             drop(cursor);
             account.snapshot().assert_memory_released();

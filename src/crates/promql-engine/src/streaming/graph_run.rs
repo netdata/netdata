@@ -1877,12 +1877,8 @@ where
                             (id, &owned_labels)
                         } else if let Some((projection, labels)) = &mut source_labels {
                             let series = &roster[sample.ordinal].value;
-                            collect_projected_labels(series, *projection, labels, |index| {
-                                if index % 64 == 0 {
-                                    control.check()
-                                } else {
-                                    Ok(())
-                                }
+                            collect_projected_labels(series, *projection, labels, |_| {
+                                control.check()
                             })?;
                             (sample.ordinal, labels)
                         } else {
