@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package group implements the per-job module of the high availability plugin.
-// One job is one group: its name is the group name, and its runtime connects the
-// local member to its peers, decides its role and publishes the group's status.
+// Package group implements the per-job module of the high availability plugin. One job is one group: its name is the
+// group name, and its runtime connects the local member to its peers, decides its role and publishes the group's
+// status.
 package group
 
 import (
@@ -67,23 +67,36 @@ type Dependencies struct {
 	StateDir string
 	// Member is this Agent's identity in every group.
 	Member status.Identity
-	// Listeners keeps two groups from claiming one port.
-	Listeners *Listeners
-	// CarryOvers carries a member's decision state from a stopped runtime of a group to the next one.
-	CarryOvers *CarryOvers
 	// Ownership serves the local consumers' leases and the group's answers to them.
 	Ownership *ownersvc.Service
 }
 
+// process is the state the group jobs of one plugin process share. Creator makes one, and the plugin calls Creator
+// once per process.
+type process struct {
+	// listeners keeps two groups from claiming one port.
+	listeners *listeners
+	// carryOvers carries a member's decision state from a stopped runtime of a group to the next one.
+	carryOvers *carryOvers
+}
+
+func newProcess() *process {
+	return &process{
+		listeners:  newListeners(),
+		carryOvers: newCarryOvers(),
+	}
+}
+
 func Creator(deps Dependencies) collectorapi.Creator {
+	proc := newProcess()
 	return collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		CreateV2:        func() collectorapi.CollectorV2 { return New(deps) },
+		CreateV2:        func() collectorapi.CollectorV2 { return newCollector(deps, proc) },
 		Config:          func() any { return &Config{} },
 	}
 }
 
-func New(deps Dependencies) *Collector {
+func newCollector(deps Dependencies, proc *process) *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
@@ -91,6 +104,7 @@ func New(deps Dependencies) *Collector {
 			FailureTimeout: confopt.Duration(defaultFailureTimeout),
 		},
 		deps:    deps,
+		proc:    proc,
 		store:   store,
 		metrics: newCollectorMetrics(store.Write().SnapshotMeter("")),
 		now:     time.Now,
@@ -103,6 +117,7 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	deps    Dependencies
+	proc    *process
 	store   metrix.CollectorStore
 	metrics collectorMetrics
 	now     func() time.Time
@@ -128,9 +143,8 @@ func (c *Collector) Configuration() any                 { return c.Config }
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 func (c *Collector) ChartTemplateYAML() string          { return charts }
 
-// Init validates the configuration and the process inputs. It reads no state and
-// opens nothing: configuration tests and replacement candidates run it while the
-// group's current runtime is live.
+// Init validates the configuration and the process inputs. It reads no state and opens nothing: configuration tests and
+// replacement candidates run it while the group's current runtime is live.
 func (c *Collector) Init(context.Context) error {
 	if err := ownership.ValidateGroupName(c.Name); err != nil {
 		return collectorapi.PermanentError(err)
@@ -142,7 +156,7 @@ func (c *Collector) Init(context.Context) error {
 		return collectorapi.PermanentError(errors.New("group state directory is not configured"))
 	case c.deps.Member.ID == "":
 		return collectorapi.PermanentError(errors.New("the Agent's unique ID is not available"))
-	case c.deps.Listeners == nil || c.deps.CarryOvers == nil || c.deps.Ownership == nil:
+	case c.proc == nil || c.deps.Ownership == nil:
 		return collectorapi.PermanentError(errors.New("group process registries are not configured"))
 	}
 	if err := c.validateTiming(); err != nil {
@@ -153,7 +167,7 @@ func (c *Collector) Init(context.Context) error {
 		return collectorapi.PermanentError(err)
 	}
 	if network != nil {
-		if other := c.deps.Listeners.Holder(network.Listen, c.Name); other != "" {
+		if other := c.proc.listeners.Holder(network.Listen, c.Name); other != "" {
 			return collectorapi.PermanentError(fmt.Errorf("listen port is used by group %q", other))
 		}
 	}

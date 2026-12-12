@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package controlfunc serves the high availability operator Functions: a takeover that makes this Agent's member the
-// active member of one running group, and a forced standby that holds the member out of the group until it is
-// resumed.
+// Package controlfunc serves the high availability operator Functions, each applied to one running group: ha-takeover
+// makes this Agent's member the active member, ha-standby holds the member in forced standby, and ha-resume ends the
+// forced standby.
 package controlfunc
 
 import (
@@ -203,21 +203,9 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 	case noGroup:
 		return h.table(m, namedRow{})
 	}
-	group := value
-	if in.chosen() {
-		name, _, ok := strings.Cut(value, ":")
-		if !ok {
-			return funcapi.ErrorResponse(400, "the group selection takes a choice of the group list; name a group "+
-				"directly with group:<name>")
-		}
-		group = name
-		g, running := findGroup(h.deps.Groups(), group)
-		if !running {
-			return funcapi.ErrorResponse(404, "group %q is not running on this Agent", group)
-		}
-		if !h.validChoice(m, g, value) {
-			return h.table(m, h.notCurrent(m, g, value))
-		}
+	group, resp := h.targetGroup(m, in, value)
+	if resp != nil {
+		return resp
 	}
 	res, err := h.deps.Control(ctx, group, m.action)
 	if in.chosen() {
@@ -228,18 +216,45 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 			h.record(m, group, outcome{id: value, at: h.now()})
 		}
 	}
+	if err != nil {
+		return controlError(m, group, err)
+	}
+	a := namedRow{
+		group:  group,
+		role:   res.Role,
+		epoch:  res.Epoch,
+		result: res.Result,
+	}
+	if in.chosen() {
+		a.choice = h.listed(m, group, value)
+	}
+	return h.table(m, a)
+}
+
+// targetGroup returns the group a request names. A dashboard choice names it with its token, which must still be
+// current; otherwise it returns the response to send instead.
+func (h *handler) targetGroup(m method, in requestSources, value string) (string, *funcapi.FunctionResponse) {
+	if !in.chosen() {
+		return value, nil
+	}
+	group, _, ok := strings.Cut(value, ":")
+	if !ok {
+		return "", funcapi.ErrorResponse(400, "the group selection takes a choice of the group list; name a group "+
+			"directly with group:<name>")
+	}
+	g, running := findGroup(h.deps.Groups(), group)
+	if !running {
+		return "", funcapi.ErrorResponse(404, "group %q is not running on this Agent", group)
+	}
+	if !h.validChoice(m, g, value) {
+		return "", h.table(m, h.notCurrent(m, g, value))
+	}
+	return group, nil
+}
+
+// controlError maps a failed control request to its response.
+func controlError(m method, group string, err error) *funcapi.FunctionResponse {
 	switch {
-	case err == nil:
-		a := namedRow{
-			group:  group,
-			role:   res.Role,
-			epoch:  res.Epoch,
-			result: res.Result,
-		}
-		if in.chosen() {
-			a.choice = h.listed(m, group, value)
-		}
-		return h.table(m, a)
 	case errors.Is(err, status.ErrNotRunning):
 		return funcapi.ErrorResponse(404, "group %q is not running on this Agent", group)
 	case errors.Is(err, status.ErrStopped):

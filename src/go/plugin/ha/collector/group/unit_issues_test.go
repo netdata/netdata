@@ -17,7 +17,7 @@ import (
 // A unit counts as without an owner for longer than a normal election only once it has had no owner in every
 // decision for longer than the bound; an owner, or the unit going away, starts its time again.
 func TestNoOwnerOverdue(t *testing.T) {
-	c := New(Dependencies{})
+	c := newCollector(Dependencies{}, nil)
 	holdDown := c.HoldDown.Duration()
 	bound := c.noOwnerBound()
 	require.Equal(t, 25*time.Second, bound, "twice the hold-down and the failure timeout at the defaults")
@@ -146,7 +146,7 @@ func TestNoOwnerOverdue(t *testing.T) {
 // earlier list arrives after the empty one it advertised.
 func TestSharedNodeUnits(t *testing.T) {
 	node := peer.NodeID{1}
-	local := ownersvc.Units{Units: []ownersvc.Unit{{ID: "x", Node: ownersvc.NodeID(node)}}}
+	local := ownersvc.Units{Units: []ownersvc.Unit{{ID: "x", Node: node}}}
 	peerWith := func(state peer.MemberState, advertised decision.Role) peer.Peer {
 		return peer.Peer{
 			ID:         "b",
@@ -175,8 +175,8 @@ func TestSharedNodeUnits(t *testing.T) {
 		},
 		"the local member's own units on one node": {
 			units: ownersvc.Units{Units: []ownersvc.Unit{
-				{ID: "x", Node: ownersvc.NodeID(node)},
-				{ID: "z", Node: ownersvc.NodeID(node)},
+				{ID: "x", Node: node},
+				{ID: "z", Node: node},
 			}},
 			want: []string{"x", "z"},
 		},

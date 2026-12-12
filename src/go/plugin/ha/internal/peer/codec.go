@@ -29,8 +29,9 @@ import (
 //	version(1) kind(1) member ID(1+n)
 //
 // Units are sorted by ID with no repeats. A unit whose node is known (the node its jobs report into, as the local
-// consumers sent it) carries the node flag and the 16-byte node ID, which is never all zero. The digest is the FNV-1a 64-bit hash of the unit list from the unit count
-// on, so a receiver can tell whether the list it holds is the one the metadata announces.
+// consumers sent it) carries the node flag and the 16-byte node ID, which is never all zero. The digest is the FNV-1a
+// 64-bit hash of the unit list from the unit count on, so a receiver can tell whether the list it holds is the one the
+// metadata announces.
 const (
 	formatVersion byte = 1
 	kindUnitList  byte = 1

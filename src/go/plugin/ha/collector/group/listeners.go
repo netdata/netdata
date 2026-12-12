@@ -8,21 +8,21 @@ import (
 	"sync"
 )
 
-// Listeners records which group holds which listener port in this process. Two groups never share a port, on any
-// address: each group has its own listener, key and members. The process owns one Listeners for every group job.
-type Listeners struct {
+// listeners records which group holds which listener port in this process. Two groups never share a port, on any
+// address: each group has its own listener, key and members. The process holds one for every group job.
+type listeners struct {
 	mu     sync.Mutex
 	byPort map[string]string // port -> group
 }
 
-func NewListeners() *Listeners {
-	return &Listeners{
+func newListeners() *listeners {
+	return &listeners{
 		byPort: make(map[string]string),
 	}
 }
 
 // Holder returns the group other than group that holds the port of listen, or empty.
-func (l *Listeners) Holder(listen, group string) string {
+func (l *listeners) Holder(listen, group string) string {
 	port, err := listenPort(listen)
 	if err != nil {
 		return ""
@@ -36,7 +36,7 @@ func (l *Listeners) Holder(listen, group string) string {
 }
 
 // Claim records that group holds the port of listen. It fails when another group holds it.
-func (l *Listeners) Claim(listen, group string) error {
+func (l *listeners) Claim(listen, group string) error {
 	port, err := listenPort(listen)
 	if err != nil {
 		return err
@@ -51,7 +51,7 @@ func (l *Listeners) Claim(listen, group string) error {
 }
 
 // Release removes the claim of group on the port of listen.
-func (l *Listeners) Release(listen, group string) {
+func (l *listeners) Release(listen, group string) {
 	port, err := listenPort(listen)
 	if err != nil {
 		return

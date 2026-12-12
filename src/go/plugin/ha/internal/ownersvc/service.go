@@ -16,6 +16,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
 )
 
 // Timing of the service.
@@ -41,9 +42,6 @@ type Endpoint struct {
 	AuthToken uint64
 	Err       error
 }
-
-// NodeID is the node a unit's jobs report into.
-type NodeID [16]byte
 
 // Service serves collection ownership for the groups of one process. It is safe for concurrent use.
 type Service struct {
@@ -84,7 +82,7 @@ type lease struct {
 	group   string
 	module  string
 	job     string
-	node    NodeID
+	node    peer.NodeID
 	renewed time.Time
 	expires time.Time
 }

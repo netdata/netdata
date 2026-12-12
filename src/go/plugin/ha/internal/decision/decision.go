@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package decision is the policy core of one high availability group: from what a member sees of its group, it
-// decides the member's state, the group's active member and the owner of every ownership unit.
+// decides the member's role, the group's active member and the owner of every ownership unit.
 //
 // The core is pure. It performs no I/O, starts no goroutines and never reads the clock: the caller passes the time
 // and the membership view to every call. One Core serves one group and holds no state outside itself. See
@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Role is a member's state. Members advertise it to each other.
+// Role is a member's role in its group. Members advertise it to each other.
 type Role uint8
 
 const (
@@ -29,8 +29,8 @@ const (
 	RoleForcedStandby
 )
 
-func (s Role) String() string {
-	switch s {
+func (r Role) String() string {
+	switch r {
 	case RolePending:
 		return "pending"
 	case RoleStandby:
@@ -44,7 +44,7 @@ func (s Role) String() string {
 	}
 }
 
-// Member is what one member advertises to the others: its identity, state, takeover epoch and the units its local
+// Member is what one member advertises to the others: its identity, role, takeover epoch and the units its local
 // consumers hold leases on.
 type Member struct {
 	ID    string
@@ -87,7 +87,7 @@ func (u Unit) SingleCandidate() bool {
 
 // Decision is the result of one evaluation.
 type Decision struct {
-	// Self is what this member advertises to its peers now, its state and the units it owns included. Units is
+	// Self is what this member advertises to its peers now, its role and the units it owns included. Units is
 	// sorted by ID; it is empty in forced standby, so peers never count the member as a candidate.
 	Self Member
 	// PersistEpoch is true when Self.Epoch changed since the previous decision. The caller MUST persist it before it

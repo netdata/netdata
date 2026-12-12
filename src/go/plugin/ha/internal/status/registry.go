@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package status holds the in-memory state every running group publishes for the
-// plugin's Functions: the member rows the status Function shows, and the control hook
-// the operator Functions call. The binary owns one Registry and passes it to
-// every group job and to the Functions; nothing in it is package-global.
+// Package status holds the in-memory state every running group publishes for the plugin's Functions: the member rows
+// the status Function shows, and the control hook the operator Functions call. The binary owns one Registry and passes
+// it to every group job and to the Functions; nothing in it is package-global.
 package status
 
 import (
@@ -103,8 +102,7 @@ type MemberRow struct {
 	Status string
 }
 
-// UnitRow is what a group knows about one ownership unit: the member that collects it and the members that have
-// it.
+// UnitRow is what a group knows about one ownership unit: the member that collects it and the members that have it.
 type UnitRow struct {
 	ID string
 	// Owner is the member that collects the unit; empty when no owner is decided.
@@ -128,6 +126,7 @@ type Registry struct {
 	next   uint64
 }
 
+// published is a group's entry: the token of the publication that owns it, its rows and its control hook.
 type published struct {
 	token   uint64
 	members []MemberRow
@@ -135,6 +134,7 @@ type published struct {
 	control Control
 }
 
+// NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
 	return &Registry{
 		groups: make(map[string]published),
@@ -179,6 +179,7 @@ func (p *Publication) Update(members []MemberRow, units []UnitRow) {
 	}
 }
 
+// Close removes the group's entry, unless a successor replaced the publication. Only the first call has an effect.
 func (p *Publication) Close() {
 	p.once.Do(func() {
 		r := p.registry

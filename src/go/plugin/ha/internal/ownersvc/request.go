@@ -9,72 +9,29 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
 )
 
-// HandleOwnership implements ownership.Provider.
+// HandleOwnership implements ownership.Provider. It admits every item under the service's lock, lets the groups
+// whose unit list changed decide, and answers from their decisions.
 func (s *Service) HandleOwnership(req *ownership.Request) (ownership.Reply, bool) {
 	statuses := make([]ownership.Status, len(req.Items))
 	// routed holds the group of every renewal routed to one; its answer is read after the group decides.
 	routed := make([]string, len(req.Items))
-	// changed holds the version each changed group must decide with before this request is answered.
-	changed := make(map[string]uint64)
-	// expired holds the groups whose ended leases this request already dropped: a full group is scanned once per
-	// request, however many of its items are over the limit.
-	var expired map[string]bool
 
 	s.mu.Lock()
-	now := s.now()
-	for i, item := range req.Items {
-		key := leaseKey{consumer: req.ConsumerID, spelling: item.Unit.Group, unit: item.Unit.ID}
-		h := s.leases[key]
-		if item.Release {
-			if h != nil {
-				s.dropAndMarkLocked(key, h, changed)
-			}
-			statuses[i] = ownership.StatusReleased
-			continue
-		}
-		// The member's unit list goes to its peers, so a unit the list cannot carry is refused rather than held.
-		if !ownership.ValidUnitID(item.Unit.ID) || peer.CheckUnitID(item.Unit.ID) != nil {
-			statuses[i] = ownership.StatusInvalidUnit
-			continue
-		}
-		group, status := s.resolveLocked(item.Unit.Group, now)
-		if h != nil && h.group != group {
-			// The spelling no longer routes to the lease's group: the empty spelling resolved anew, or the group
-			// is gone.
-			s.dropAndMarkLocked(key, h, changed)
-			h = nil
-		}
-		if group == "" {
-			statuses[i] = status
-			continue
-		}
-		if g := s.groups[group]; h == nil && g.leasesPerUnit[key.unit] == 0 && len(g.leasesPerUnit) >= peer.MaxUnits {
-			if !expired[group] {
-				if expired == nil {
-					expired = make(map[string]bool)
-				}
-				expired[group] = true
-				s.expireLocked(group, now, changed)
-			}
-			if len(g.leasesPerUnit) >= peer.MaxUnits {
-				s.log.Limit("ha-ownership-limit:"+group, 1, time.Minute).Warningf(
-					"group %s holds %d units, the most a group can: unit %s is refused", group, peer.MaxUnits, item.Unit.ID)
-				statuses[i] = ownership.StatusInvalidUnit
-				continue
-			}
-		}
-		if s.renewLocked(key, h, group, item, now) {
-			changed[group] = s.groups[group].version
-		}
-		routed[i] = group
+	a := admission{
+		now:      s.now(),
+		consumer: req.ConsumerID,
+		changed:  make(map[string]uint64),
 	}
-	notify := s.notifiersLocked(changed)
+	for i, item := range req.Items {
+		routed[i], statuses[i] = s.admitLocked(&a, item)
+	}
+	notify := s.notifiersLocked(a.changed)
 	s.mu.Unlock()
 
 	for _, fn := range notify {
 		fn()
 	}
-	s.awaitDecisions(changed)
+	s.awaitDecisions(a.changed)
 
 	s.mu.Lock()
 	for i, group := range routed {
@@ -96,6 +53,62 @@ func (s *Service) HandleOwnership(req *ownership.Request) (ownership.Reply, bool
 		Renew:            s.renewEvery,
 		Statuses:         statuses,
 	}, true
+}
+
+// admission is what one request carries from item to item while the service admits them.
+type admission struct {
+	now      time.Time
+	consumer uint64
+	// changed holds the version each changed group must decide with before the request is answered.
+	changed map[string]uint64
+	// expired holds the groups whose ended leases the request already dropped: a full group is scanned once per
+	// request, however many of its items are over the limit.
+	expired map[string]bool
+}
+
+// admitLocked applies one item of a request: a release drops its lease, a renewal starts or renews it. It returns the
+// group a renewal is routed to, whose answer is read once the group decides, or empty and the item's status.
+func (s *Service) admitLocked(a *admission, item ownership.Item) (string, ownership.Status) {
+	key := leaseKey{consumer: a.consumer, spelling: item.Unit.Group, unit: item.Unit.ID}
+	h := s.leases[key]
+	if item.Release {
+		if h != nil {
+			s.dropAndMarkLocked(key, h, a.changed)
+		}
+		return "", ownership.StatusReleased
+	}
+	// The member's unit list goes to its peers, so a unit the list cannot carry is refused rather than held.
+	if !ownership.ValidUnitID(item.Unit.ID) || peer.CheckUnitID(item.Unit.ID) != nil {
+		return "", ownership.StatusInvalidUnit
+	}
+	group, status := s.resolveLocked(item.Unit.Group, a.now)
+	if h != nil && h.group != group {
+		// The spelling no longer routes to the lease's group: the empty spelling resolved anew, or the group
+		// is gone.
+		s.dropAndMarkLocked(key, h, a.changed)
+		h = nil
+	}
+	if group == "" {
+		return "", status
+	}
+	if g := s.groups[group]; h == nil && g.leasesPerUnit[key.unit] == 0 && len(g.leasesPerUnit) >= peer.MaxUnits {
+		if !a.expired[group] {
+			if a.expired == nil {
+				a.expired = make(map[string]bool)
+			}
+			a.expired[group] = true
+			s.expireLocked(group, a.now, a.changed)
+		}
+		if len(g.leasesPerUnit) >= peer.MaxUnits {
+			s.log.Limit("ha-ownership-limit:"+group, 1, time.Minute).Warningf(
+				"group %s holds %d units, the most a group can: unit %s is refused", group, peer.MaxUnits, item.Unit.ID)
+			return "", ownership.StatusInvalidUnit
+		}
+	}
+	if s.renewLocked(key, h, group, item, a.now) {
+		a.changed[group] = s.groups[group].version
+	}
+	return group, 0
 }
 
 // resolveLocked routes a group spelling. It returns the group, or empty with the answer for a unit that cannot be
@@ -155,7 +168,7 @@ func (s *Service) renewLocked(key leaseKey, h *lease, group string, item ownersh
 		g.leasesPerUnit[key.unit]++
 		changed = g.leasesPerUnit[key.unit] == 1
 	}
-	node := NodeID(item.Unit.NodeID)
+	node := peer.NodeID(item.Unit.NodeID)
 	changed = changed || node != h.node
 	h.module, h.job = item.Unit.Module, item.Unit.Job
 	h.node = node

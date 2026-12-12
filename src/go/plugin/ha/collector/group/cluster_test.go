@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -21,7 +20,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
-	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer/peertest"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 )
@@ -43,7 +41,7 @@ type testCluster struct {
 	net      *peertest.Network
 	ids      []string
 	addrs    map[string]string
-	deps     map[string]Dependencies
+	deps     map[string]testProcess
 	running  map[string]*runningGroup
 	// services stops each member's ownership service; set by withOwnership.
 	services map[string]func()
@@ -56,22 +54,12 @@ func newTestCluster(t *testing.T, ids ...string) *testCluster {
 		net:      peertest.NewNetwork(),
 		ids:      ids,
 		addrs:    make(map[string]string),
-		deps:     make(map[string]Dependencies),
+		deps:     make(map[string]testProcess),
 		running:  make(map[string]*runningGroup),
 	}
 	for _, id := range ids {
 		tc.addrs[id] = peertest.FreeAddr(t)
-		tc.deps[id] = Dependencies{
-			Registry: status.NewRegistry(),
-			StateDir: filepath.Join(t.TempDir(), "ha"),
-			Member: status.Identity{
-				ID:   id,
-				Name: "host-" + id,
-			},
-			Listeners:  NewListeners(),
-			CarryOvers: NewCarryOvers(),
-			Ownership:  ownersvc.New(ownersvc.Endpoint{}, nil),
-		}
+		tc.deps[id] = newTestProcess(t, id, "host-"+id)
 	}
 	return tc
 }
@@ -462,7 +450,7 @@ func TestGroupPendingTimeIsCarriedOnlyWithinTheLifetime(t *testing.T) {
 				HoldDown: testHoldDown,
 			}, 0, pendingSince)
 			require.NoError(t, err)
-			deps.CarryOvers.Put(testGroup, "a", carryOver{
+			deps.proc.carryOvers.Put(testGroup, "a", carryOver{
 				snapshot:  core.Snapshot(stopped),
 				role:      decision.RolePending,
 				roleSince: pendingSince,

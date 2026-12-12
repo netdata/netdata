@@ -42,41 +42,36 @@ func (s Snapshot) Epoch() uint64 {
 	return s.epoch
 }
 
-// carryOverLifetime is how long a snapshot stays resumable: half the shorter of the hold-down it was taken with and
+// carryOverLifetime is how long a snapshot can be continued: half the shorter of the hold-down it was taken with and
 // the successor's hold-down. Peers start their hold-down no earlier than they see the member stop, so a member that
-// resumes within this lifetime has at least half a hold-down to rejoin and advertise its state before any peer can
+// continues within this lifetime has at least half a hold-down to rejoin and advertise its state before any peer can
 // take over.
 func carryOverLifetime(s Snapshot, cfg Config) time.Duration {
 	return min(s.holdDown, cfg.HoldDown) / 2
 }
 
-// Resumes reports whether FromSnapshot at now continues the snapshot's role, that is, whether now is within the
-// carry-over lifetime.
-func Resumes(s Snapshot, cfg Config, now time.Time) bool {
-	return now.Sub(s.taken) < carryOverLifetime(s, cfg)
-}
-
-// FromSnapshot returns the core of a member that continues from a snapshot of its previous runtime at now.
+// FromSnapshot returns the core of a member that continues from a snapshot of its previous runtime at now, and
+// whether it continues the snapshot's role: whether now is within the carry-over lifetime.
 //
 // Within the carry-over lifetime, the member continues in the snapshot's state, with its epochs and claims: an active
 // member stays active with the same epoch. A pending member waits a full hold-down from now, as its first evaluation
 // comes before it sees any peer. After the lifetime, the member starts pending as New does, with the snapshot's
 // epochs but no claims. A forced standby carries over in both cases: it is an operator's hold, not decision state.
 // Units are the caller's: it sets them before the first evaluation. The snapshot MUST belong to the same member.
-func FromSnapshot(cfg Config, s Snapshot, now time.Time) (*Core, error) {
+func FromSnapshot(cfg Config, s Snapshot, now time.Time) (*Core, bool, error) {
 	if s.self != cfg.Self {
-		return nil, errors.New("decision: snapshot belongs to another member")
+		return nil, false, errors.New("decision: snapshot belongs to another member")
 	}
 	c, err := New(cfg, s.epoch, now)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	c.maxSeen = max(s.maxSeen, s.epoch)
 	c.held = s.held
-	if !Resumes(s, cfg, now) {
-		return c, nil
+	if now.Sub(s.taken) >= carryOverLifetime(s, cfg) {
+		return c, false, nil
 	}
 	c.role = s.role
 	maps.Copy(c.collecting, s.collecting)
-	return c, nil
+	return c, true, nil
 }
