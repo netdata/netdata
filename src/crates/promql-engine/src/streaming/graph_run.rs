@@ -316,7 +316,10 @@ where
             account,
             ..
         } = *ctx;
-        if !resource.expanded {
+        let blocked_before_input = arguments
+            .as_ref()
+            .is_some_and(|args| args.blocked_before_input());
+        if !resource.expanded && !blocked_before_input {
             graph.bind_reached_literals(compiled, scope.prepared, control, account)?;
         }
         let Graph {
@@ -332,7 +335,7 @@ where
             selection_labels,
         } = graph;
         let plan: &'r Plan = plan;
-        let has_binary = binary.is_some();
+        let has_binary = binary.is_some() && !blocked_before_input;
         let has_info = nodes
             .iter()
             .any(|node| matches!(node.operation, Operation::Info));
@@ -347,28 +350,32 @@ where
             progress.keep_private();
         }
         let generic_raw = matches!(plan.matrix_call, MatrixCall::Generic(_)) && storage.is_some();
-        if plan.matrix_call == MatrixCall::RejectedModifier {
+        if !blocked_before_input && plan.matrix_call == MatrixCall::RejectedModifier {
             let error = crate::evaluator::matrix_modifier_error(
                 &compiled.expression, scope.prepared, plan.fold, control, account,
             )?.expect("bound matrix modifier");
             return Err(error.evaluation_error(control, account).into());
         }
-        if generic_raw && plan.map_grid.start_ms != plan.map_grid.end_ms {
+        if !blocked_before_input && generic_raw && plan.map_grid.start_ms != plan.map_grid.end_ms {
             let text = crate::binary_labels::formatted(
                 format_args!("cannot do range evaluation of matrix selector"), control, account,
             )?;
             return Err(EvaluationError::Runtime(text).into());
         }
-        let expansion = Graph::expand_input(
-            storage,
-            selection_labels,
-            resource,
-            compiled,
-            scope.prepared,
-            catalog,
-            control,
-            account,
-        );
+        let expansion = if blocked_before_input {
+            Ok(())
+        } else {
+            Graph::expand_input(
+                storage,
+                selection_labels,
+                resource,
+                compiled,
+                scope.prepared,
+                catalog,
+                control,
+                account,
+            )
+        };
         let expansion_failure = match expansion {
             Err(error) if plan.dynamic_smoothing() && numeric::deferrable(&error) => Some(error),
             other => {
@@ -376,7 +383,7 @@ where
                 None
             }
         };
-        if plan.matrix_call == MatrixCall::AbsenceCapacity {
+        if !blocked_before_input && plan.matrix_call == MatrixCall::AbsenceCapacity {
             if !catalog.roster_view(plan.selector).is_empty() {
                 return Err(EvaluationError::Unsupported("signed absence grid with a source").into());
             }
@@ -384,7 +391,7 @@ where
             let grid = Grid::from(scope.prepared.evaluator_header());
             scope.prepared.slice_capacity(grid.steps().expect("nonzero interval"), control, account)?;
         }
-        if generic_raw || plan.matrix_call == MatrixCall::ExhaustedScalar {
+        if !blocked_before_input && (generic_raw || plan.matrix_call == MatrixCall::ExhaustedScalar) {
             let arena = &compiled.expression.arena;
             let Expr::Matrix { range, .. } = arena[plan.argument].expression else {
                 unreachable!("stored matrix argument")
@@ -416,7 +423,7 @@ where
             plan.matrix_call.finish_generic(scope.prepared, control, account)?;
         }
         let roster = storage
-            .filter(|_| expansion_failure.is_none() && !generic_raw)
+            .filter(|_| !blocked_before_input && expansion_failure.is_none() && !generic_raw)
             .map_or(&[][..], |input| catalog.roster_view(input.selector));
         let notes = &mut resource.notes;
         progress.set_publish(!*fixed);
@@ -454,6 +461,7 @@ where
         }
         if let Some(selection) = selection_labels.as_mut()
             && run.range_failure.is_none()
+            && !blocked_before_input
         {
             selection.preflight(scope.prepared, catalog, plan.selector, control, account)?;
         }
@@ -479,7 +487,7 @@ where
         let mut members = None;
         let mut fold_members = None;
         let mut window_members = None;
-        if !skip {
+        if !skip && !blocked_before_input {
             let grouped_leaf = nodes.iter().any(|parent| {
                 matches!(parent.operation, Operation::Aggregate | Operation::Rule)
                     && parent.children.first() == Some(&0)
@@ -631,7 +639,7 @@ where
             }
         }
         Ok(move |runs: &mut Runs<'r, 'q, Q>| {
-            if !skip {
+            if !skip && !blocked_before_input {
                 let mut rule_specs = AccountedVec::new(account, MemoryKind::Workspace);
                 for node in nodes.iter_mut() {
                     rule_specs.push(node.rule.take());
@@ -1017,6 +1025,9 @@ where
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<AccountedVec<crate::evaluator_roster::Descriptor>, ExecutionError> {
+        if self.blocked_before_input() {
+            return Ok(AccountedVec::new(account, MemoryKind::Workspace));
+        }
         Graph::current_descriptors(
             self.nodes,
             &mut self.states,
@@ -1082,7 +1093,15 @@ where
     }
 
     pub(in crate::execution) fn cardinality(&self) -> usize {
-        Graph::cardinality(self.nodes, &self.states, self.root)
+        if self.blocked_before_input() {
+            0
+        } else {
+            Graph::cardinality(self.nodes, &self.states, self.root)
+        }
+    }
+
+    pub(super) fn blocked_before_input(&self) -> bool {
+        self.states.is_empty() && self.arguments.as_ref().is_some_and(|args| args.failed())
     }
 
     pub(in crate::execution) fn output(&self, owner: usize) -> &TickVector {
@@ -1098,7 +1117,7 @@ where
     }
 
     pub(in crate::execution) fn fixed_complete(&self) -> bool {
-        if self.complete.is_none() || !self.nodes[self.root].fixed {
+        if self.complete.is_none() || !self.nodes[self.root].fixed || self.blocked_before_input() {
             return false;
         }
         match &self.states[self.root] {
@@ -1548,7 +1567,7 @@ where
         let mut owner = self;
         loop {
             let node = &owner.nodes[index];
-            if owner.skip || node.name_policy != NamePolicy::LastProductive {
+            if owner.skip || owner.blocked_before_input() || node.name_policy != NamePolicy::LastProductive {
                 return false;
             }
             // A label call can adopt another input's mark only if their full keys can merge.
@@ -1634,12 +1653,13 @@ where
             return self.finish_work(runs, true);
         }
         let delayed = self.run.compiled.options.delayed_name_removal;
-        let histogram_root = matches!(self.states[self.root], RuntimeState::Histogram(_));
-        let computed_window = matches!(self.states[self.root], RuntimeState::ComputedWindow(_));
+        let root_state = self.states.get(self.root);
+        let histogram_root = matches!(root_state, Some(RuntimeState::Histogram(_)));
+        let computed_window = matches!(root_state, Some(RuntimeState::ComputedWindow(_)));
         let group_cleanup = if matches!(&self.nodes[0].operation, Operation::Window(spec) if spec.plan.delays_window_group_labels(delayed))
         {
-            match &self.states[self.root] {
-                RuntimeState::Aggregate(_) | RuntimeState::ComputedAggregate(_) => {
+            match root_state {
+                Some(RuntimeState::Aggregate(_) | RuntimeState::ComputedAggregate(_)) => {
                     let Expr::Aggregate {
                         grouping, without, ..
                     } = &self.run.compiled.expression.arena[self.nodes[self.root].ast].expression
@@ -1654,7 +1674,7 @@ where
                     )?
                 }
                 // Ranking preserves its selected row's mark. A label write can clear it.
-                RuntimeState::Rule(_) | RuntimeState::Map(_) => self
+                Some(RuntimeState::Rule(_) | RuntimeState::Map(_)) => self
                     .nodes
                     .iter()
                     .any(|node| matches!(node.operation, Operation::Aggregate)),
@@ -1686,12 +1706,12 @@ where
                 self.run.control,
             )? == MatrixConsumer::RootInvariant;
         // A computed roster can acquire colliding groups after its first tick.
-        let aggregate_aliases = match &self.states[self.root] {
-            RuntimeState::Aggregate(state) => state
+        let aggregate_aliases = match root_state {
+            Some(RuntimeState::Aggregate(state)) => state
                 .collisions
                 .as_ref()
                 .is_some_and(|collisions| collisions.has_collisions()),
-            RuntimeState::ComputedAggregate(_) => delayed,
+            Some(RuntimeState::ComputedAggregate(_)) => delayed,
             _ => false,
         };
         let delayed_publication = delayed
@@ -1699,7 +1719,7 @@ where
                 self.nodes[self.root].name_policy,
                 NamePolicy::LastProductive | NamePolicy::Drop
             ) || Graph::maps_computed_window(self.nodes, self.root)
-                || self.states[self.root].has_deferred_collisions()
+                || root_state.is_some_and(RuntimeState::has_deferred_collisions)
                 || matches!(
                     self.nodes[self.root].operation,
                     Operation::Binary
@@ -1744,7 +1764,7 @@ where
                 !ordinal_major
                     && publication.is_none()
                     && provisional.is_none()
-                    && !matches!(self.states[self.root], RuntimeState::ComputedWindow(_))
+                    && !computed_window
             })
             .map(|projection| {
                 (

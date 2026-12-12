@@ -8500,7 +8500,7 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
         }
     }
 
-    let mut provider = binary_provider(3, 1, &[b"a", b"b", b"c"]);
+    let mut provider = binary_provider(3, 1, &[b"a", b"b", b"c", b"d"]);
     provider.filter_selectors = true;
     for series in &mut provider.series {
         series.labels.retain(|(name, _)| name != b"instance");
@@ -8533,8 +8533,21 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
         provider.assert_closed();
         provider.series[failed].source.fail_position = None;
     }
-    provider.series[2].source.fail_open = true;
-    for expression in [format!("{nested} or c"), format!("scalar({nested}) + c")] {
+    // Binary setup can open the cursor before evaluation. Arm the later read.
+    // The scalar-left case can avoid expanding its input entirely.
+    for (expression, later, fail_open, logical) in [
+        (format!("{nested} or c"), 2, false, 24),
+        (format!("scalar({nested}) + c"), 2, true, 24),
+        (format!("c or (scalar({nested}) + d)"), 3, true, 26),
+        (
+            format!("histogram_fraction(scalar(c), scalar({nested}), d)"),
+            3,
+            true,
+            26,
+        ),
+    ] {
+        provider.series[later].source.fail_open = fail_open;
+        provider.series[later].source.fail_position = (!fail_open).then_some(0);
         let query = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
@@ -8551,11 +8564,30 @@ fn failed_invariant_unwrap_preserves_completed_logical_samples() {
         );
         assert_eq!(
             report.observations.statistics.samples.total_queryable_samples,
-            24,
+            logical,
             "{expression}"
         );
         provider.assert_closed();
+        provider.series[later].source.fail_open = false;
+        provider.series[later].source.fail_position = None;
     }
+
+    provider.series[2].source.fail_position = Some(2);
+    provider.series[3].source.fail_open = true;
+    let expr = format!("histogram_fraction(scalar(c), scalar({nested}), d)");
+    let query = engine
+        .compile(expr.as_bytes(), EngineOptions::default(), &control)
+        .unwrap();
+    let report = query.collect_reported(&provider, range(2000, 3000, 1000), &control);
+    assert!(matches!(
+        report.result,
+        Err(ExecutionError::Evaluation(EvaluationError::Storage(_)))
+    ));
+    assert_eq!(
+        report.observations.statistics.samples.total_queryable_samples,
+        1
+    );
+    provider.assert_closed();
 }
 
 #[test]

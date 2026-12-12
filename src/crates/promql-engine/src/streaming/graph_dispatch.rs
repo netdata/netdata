@@ -29,6 +29,10 @@ enum TickAction {
         position: usize,
         previous: Option<ScalarSource>,
     },
+    BlockedArguments {
+        index: usize,
+        previous: Option<(usize, i64)>,
+    },
     Visit(EvaluationFrame),
     Input {
         parent: EvaluationFrame,
@@ -111,7 +115,7 @@ where
             self.run.control,
             self.run.account,
         )?;
-        if self.nodes[self.root].fixed {
+        if self.nodes[self.root].fixed && !self.blocked_before_input() {
             let index = (time - self.run.plan.first) / self.run.plan.schedule.step_ms;
             self.run.scope.prepared.statistics_index(
                 self.nodes[self.root].ast,
@@ -221,18 +225,14 @@ where
                                             args.reached(index);
                                         }
                                         if let Some(time) = time {
-                                            let result = returned.take().expect("scalar result");
-                                            let blocked = matches!(result, Ok(Produced::Blocked));
                                             args.receive(
                                                 index,
                                                 time,
-                                                result,
+                                                returned.take().expect("scalar result"),
                                                 plan.dynamic_smoothing(),
                                                 ctx.account,
                                             )?;
-                                            // A blocked scalar before the input owns the error.
-                                            // Settle its earlier operands before entering the body.
-                                            if blocked || plan.matrix_call == MatrixCall::RejectedModifier {
+                                            if plan.matrix_call == MatrixCall::RejectedModifier {
                                                 let (child, operands) = child_run(runs, id);
                                                 if let Some(next) = time.checked_add(child.run.plan.schedule.step_ms)
                                                     .filter(|&t| t <= child.run.plan.last)
@@ -287,8 +287,9 @@ where
                             .map(|b| b.left)
                             .or_else(|| input.graph.subquery.as_ref().map(|s| s.child));
                         let second = input.graph.binary.as_ref().map(|b| b.right);
+                        let blocked = arguments.as_ref().is_some_and(|args| args.blocked_before_input());
                         let finish = Self::enter(input, ctx, arguments, chain + 1 < initial.len())?;
-                        if let Some(id) = first {
+                        if let Some(id) = first.filter(|_| !blocked) {
                             bindings.push(finish);
                             stack.push(frame(TickAction::BindOpen));
                             if let Some(id) = second {
@@ -451,6 +452,35 @@ where
                 }
             };
         match action {
+            TickAction::BlockedArguments { mut index, previous } => {
+                let args = owner.arguments.as_mut().expect("blocked scalar input");
+                if let Some((id, time)) = previous {
+                    let result = returned.take().expect("completed scalar argument");
+                    if let Err(error) = &result {
+                        let (child, descendants) = child_run(children, id);
+                        child.record_failure(descendants, time, error);
+                        args.limit_failure(index - 1);
+                    }
+                    args.receive(index - 1, time, result, false, owner.run.account)?;
+                }
+                // The failed scalar prevents body activation. Earlier arguments
+                // still advance on the request clock and can supply the first error.
+                while args.next_active(&mut index, at).is_some() {
+                    if let arguments::ScalarRead::Child(id, time) = args.read(index - 1, at) {
+                        stack.push(frame(TickAction::BlockedArguments {
+                            index,
+                            previous: Some((id, time)),
+                        }));
+                        return Ok(Some(visit_child(
+                            stack,
+                            id,
+                            children[id].as_ref().expect("active argument").root,
+                            time,
+                        )));
+                    }
+                }
+                *returned = Some(Ok(Produced::Blocked));
+            }
             TickAction::Bind {
                 local,
                 mut position,
@@ -560,6 +590,12 @@ where
                 return Ok(Some(frame(TickAction::Visit(parent))));
             }
             TickAction::Visit(mut local) => {
+                if owner.blocked_before_input() {
+                    return Ok(Some(frame(TickAction::BlockedArguments {
+                        index: 0,
+                        previous: None,
+                    })));
+                }
                 let node = &owner.nodes[local.node];
                 if local.next_child == 0
                     && let RuntimeState::Map(state) = &mut owner.states[local.node]

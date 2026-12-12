@@ -119,6 +119,16 @@ impl Arguments {
         self.failure.is_some()
     }
 
+    pub(super) fn blocked_before_input(&self) -> bool {
+        self.failure.as_ref().is_some_and(|failure| {
+            failure.error.is_none() && self.slots[failure.index].before_input
+        })
+    }
+
+    pub(super) fn limit_failure(&mut self, index: usize) {
+        self.failure.as_mut().expect("blocked arguments").index = index;
+    }
+
     pub(in super::super) fn blocked(&self, owner: usize) -> bool {
         self.failure
             .as_ref()
