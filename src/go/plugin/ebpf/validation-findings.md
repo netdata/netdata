@@ -2015,14 +2015,97 @@ ordinary storage latency produces a similar gap.
 In a run allowed to thaw without signaling the plugin, live publication resumed. The affected
 interval remained partial and reported 15,468 lost socket packets. One fresh control exchange
 incremented both the question and reply charts by one and yielded exactly one retained row.
-Socket drops count packets and cannot give an exact count of missing queries. The initial opt-in
-version accepts this temporary gap. The follow-up covers reads, writes and recovery.
-[DNS history storage isolation](https://github.com/netdata/netdata/issues/25302)
+Socket drops count packets and cannot give an exact count of missing queries. This gap in
+the original recorder prompted the [storage isolation work](https://github.com/netdata/netdata/issues/25302).
 
 Anonymous requests to the stock Agent returned HTTP 403 for both DNS history metadata and
 data. Positive Logs queries and DynCfg job changes used an isolated development Agent that
 granted the required access. The fixture used the Agent HTTP API and synthetic loopback traffic.
 Production sign-in, the browser UI and Kubernetes networking were outside this run.
+
+#### DNS history storage isolation
+
+On Debian 13.7 amd64 (Linux `6.12.111+deb13-amd64`), a private Agent ran DNS and the process
+collector with the journal on a separate ext4 volume. We compared the in-process recorder
+at `1b5ddf3fbf` with the companion at `cf1dc833ad` for writes and `ee144bc19f` for cold reads.
+The client counted completed synthetic UDP exchanges. We checked the Agent's chart data,
+the timestamp of the live table and the names in the journal independently.
+
+| Test | In-process recorder | Companion |
+|---|---|---|
+| Freeze the journal for 15.2 s during 48,000 exchanges at 5,600/s, plus two control queries | The DNS question counter advanced by 4,502. Both DNS and process chart frames stopped for 14.59 s. | The counter advanced by 48,002. Both charts continued with gaps of at most 1.01 s. All 47 live requests succeeded. |
+| Pause the device for about 18 s while searching five cold archives | The longest observed gaps in DNS and process chart updates were 17.76 s and 16.71 s. Both searches returned 504. | The longest observed gap for either chart was 1.30 s. The blocked search returned 503 after 4.90 s and the concurrent search returned 503 in 2 ms. A retry succeeded after resume. |
+
+For the write test we timed chart frames on the way to the Agent. For the cold read we polled
+the Agent and checked archive residency before the search. It fell from 7,022 pages to zero.
+The reading thread waited in `folio_wait_bit_common`. A timeout freed the caller while the
+blocked read still occupied the only search slot.
+
+Live continuity and history completeness are separate. In the write test the journal held
+5,127 distinct workload names after thaw. The recorder rejected 42,873 more at admission.
+Together they account for all 48,000 exchanges. Both controls appeared once. The affected
+search reported `partial`. Counting rejected checkpoints as lost transactions would inflate
+that total.
+
+At `0ada6ac062`, the cold read still occupied one slot after its caller timed out. Eleven
+more searches returned 503 within 7.5 ms each. The plugin held 22 file descriptors and the
+helper held 9–11. The same processes served a search successfully after resume. In a separate
+test, two 8,000-row responses completed while delivery of the first overlapped the next
+search. Peak sampled proportional set size (PSS) across the two Go processes reached 124 MiB.
+A request for 40,000 rows exhausted a 12-second budget. Response size limits alone cannot
+predict memory use or completion time.
+
+Two helper terminations left the plugin running. A search for a known missing name returned
+`unknown`. A fresh control appeared once and a later quiet interval was `verified`.
+In a separate restart with the journal still frozen, the original helper outlived its parent.
+It remained the only journal owner through 57 checks while the replacement Agent used the
+same state directory. After thaw the successor stored a fresh control once. These trials cover
+a separate journal volume and a healthy, stable state directory.
+
+**Recording cost.** We alternated build order and measured total process CPU through an
+eight-second drain. With recording off at 600/s, one pair peaked at 28 MiB PSS in process
+and 36 MiB with the companion. With recording on, both builds retained all 12,000 replies
+in each of two runs. The in-process recorder used 2.62–2.74 CPU seconds and 35–36 MiB
+peak sampled PSS. The companion build at `ee144bc19f` used 1.99–2.08 seconds and 51–53 MiB.
+
+At 5,600/s with repeated searches, one early companion run dropped 11,168 history entries.
+At `0ada6ac062`, all three runs retained 33,600 replies each and all 34 searches during
+traffic succeeded. One of three baseline runs retained only 23,552 replies and coincided
+with higher guest I/O wait. The earlier outlier lacked guest measurements, so its cause
+remains open. A further run at `cf1dc833ad` counted 33,600 questions, kept 32,903 replies
+and rejected 697 at admission. Ten searches succeeded and one returned 503. With recording
+off, expiry caught up after thaw while process chart timestamps continued to advance every
+second. The expired interval returned `unknown`.
+
+**Burst retention.** In three 12,000-reply bursts at 30,000/s, `0ada6ac062` captured all
+questions but retained only 8,812–11,102 replies. The in-process recorder retained
+11,996–12,000. Timing the companion showed that a full 1,024-entry writer queue forced
+repeated syncs while the parent waited for confirmation. A sync could take longer than the
+time needed to fill the parent queue. When the writer's queue fills, the companion waits
+2 ms and retries only an event the writer declined. If the queue is still full, the sync
+also confirms earlier writes. Capture continues independently. Both queues keep their
+original limits.
+
+Six more pairs on disk-backed ext4 gave the following results at `80a2e8657e`. Both builds
+retained every reply in two of six runs. There were no duplicate names.
+
+| Measure per burst | In process | Companion |
+|---|---:|---:|
+| Retained replies, range | 8,542–12,000 | 6,006–12,000 |
+| Retained replies, median rounded to nearest row | 11,948 | 11,643 |
+| Peak sampled PSS, median | 35 MiB | 46 MiB |
+
+The lowest companion result coincided with 207 ms of guest I/O pressure during a 400 ms
+burst. The charts counted all 12,000 questions and the recorder reported 5,994 rejections.
+For a control we put the ext4 image on tmpfs and repeated three pairs with the companion at
+`cf1dc833ad`. The companion retained 12,000 in each run. The baseline retained 11,958,
+12,000 and 12,000, matching its question counts. This control removes the physical write
+delay. It does not establish a safe production rate or equal loss on a busy disk.
+
+The installed Agent binary in an isolated, unclaimed instance denied unsigned data and
+metadata requests with 403. Successful searches used the development Agent's HTTP API.
+The local dashboard listed DNS history but required a connected Agent to show results.
+Signed-in dashboard behavior was outside this test.
 
 #### Latest known-good recording window
 

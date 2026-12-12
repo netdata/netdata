@@ -1011,6 +1011,8 @@ An uncertain event may already be on disk. The plugin avoids duplicates by leavi
 the next helper's queue. Check capture drops and skips separately. After a helper restart,
 allow the five-second DNS timeout and a new durable checkpoint before relying on verified
 coverage for a fresh interval. Earlier intervals can remain unknown.
+See the [storage isolation trials](validation-findings.md#dns-history-storage-isolation) for
+measured chart gaps, history losses and resource costs.
 
 ## Arena drop charts
 
