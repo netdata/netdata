@@ -24,7 +24,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: netdata/testdata
-          ref: master
+          ref: 7699996d92025ae061e6f8bc21ae0229f28bd194 # netdata/testdata#28
           path: src/go/testdata
           sparse-checkout: promql
       - name: Verify and replay external references
