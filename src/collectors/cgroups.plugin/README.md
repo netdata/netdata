@@ -268,8 +268,8 @@ Overlapping waits count once. For example, 500 ms of stalls over five seconds av
 
 Netdata adds this chart automatically for each monitored cgroup v2 service with a readable `some` total in
 `io.pressure`. The first reading establishes a baseline. An unchanged counter produces zero. Work before
-discovery or entirely between scans can go unrecorded. After a failed reading or an observed restart, collection
-needs a new baseline. A restart between scans can go undetected if the counter has already caught up.
+discovery or entirely between scans can go unrecorded. The Agent takes a new baseline after a failed reading,
+a counter decrease, or replacement of the service cgroup, even if the new counter is higher.
 
 The Agent can spread an increase across adjacent samples. To estimate total stall time, multiply each complete
 sample by its duration in seconds and sum over a window with quiet periods on both sides. A gap means there is

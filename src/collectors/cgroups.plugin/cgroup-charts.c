@@ -1415,8 +1415,8 @@ void update_io_some_pressure_stall_time_chart(struct cgroup *cg) {
 
     collected_number total = (collected_number)pcs->total_time.value_total;
     collected_number previous = rrddim_set_by_pointer(chart, pcs->total_time.rdtotal, total);
-    // A new unit can reuse a retained chart. A counter drop can also signal a restart between scans.
-    if (service && unlikely(first || total < previous))
+    // Both the chart and the service path can outlive the counter.
+    if (service && unlikely(first || cg->service_io_source.replaced || total < previous))
         chart->restart_rates = true;
 
     rrdset_done(chart);

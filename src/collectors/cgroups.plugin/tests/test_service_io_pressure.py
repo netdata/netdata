@@ -78,9 +78,9 @@ def check(root, agent):
     pressure = root / "groups/system.slice/probe.service/io.pressure"
 
     def write(total):
-        tmp = root / "next"
-        tmp.write_text(f"{ROW}{total}\n{FULL}")
-        tmp.replace(pressure)
+        # Keep the inode stable for updates within a lifetime. Overwrite the whole row in one write.
+        with pressure.open("r+b" if pressure.exists() else "wb") as file:
+            file.write(f"{ROW}{total}\n{FULL}".encode().ljust(128, b"\n"))
 
     write(5500000)
     time.sleep(4)
@@ -123,6 +123,16 @@ def check(root, agent):
     write(8100000)
     time.sleep(4)
     check_total(850)
+
+    # A replacement can outpace the old counter without discovery ever seeing a missing path.
+    new_pressure = root / "next"
+    new_pressure.write_text(ROW + "9000000\n" + FULL)
+    new_pressure.replace(pressure)
+    time.sleep(4)
+    check_total(850)
+    write(9200000)
+    time.sleep(4)
+    check_total(1050)
 
 
 def main(binary):

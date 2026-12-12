@@ -1001,8 +1001,8 @@ modules:
             discovery scans can be missed. The chart cannot identify the stalled task or device.
         performance_impact:
           description: |
-            I/O pressure adds one time series per eligible service, including idle services, without additional
-            file reads.
+            I/O pressure adds one time series per eligible service, including idle services. The Agent checks
+            the identity of the open pressure file once per valid sample without reading it again.
     metrics:
       folding:
         title: Metrics

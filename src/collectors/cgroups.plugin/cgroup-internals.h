@@ -295,6 +295,10 @@ struct cgroup {
 
     struct pressure cpu_pressure;
     struct pressure io_pressure;
+    struct service_io_source {
+        ino_t inode;
+        bool replaced;
+    } service_io_source;
     struct pressure memory_pressure;
     struct pressure irq_pressure;
 
