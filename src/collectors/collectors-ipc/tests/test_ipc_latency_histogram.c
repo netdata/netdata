@@ -64,16 +64,19 @@ static int test_emitter_output(void)
     ipc_latency_histogram_observe(&h, 999999);
     ipc_latency_histogram_observe(&h, 5000000);
 
-    char path[] = "/tmp/ipc-latency-histogram-test-XXXXXX";
-    int fd = mkstemp(path);
-    if (fd == -1) {
-        perror("mkstemp");
+    // capture stdout in a pipe: the output is far smaller than the pipe buffer
+    int fds[2];
+    if (pipe(fds) == -1) {
+        perror("pipe");
         return 1;
     }
 
     fflush(stdout);
     int saved_stdout = dup(STDOUT_FILENO);
-    dup2(fd, STDOUT_FILENO);
+    if (saved_stdout == -1 || dup2(fds[1], STDOUT_FILENO) == -1) {
+        perror("redirect stdout");
+        return 1;
+    }
 
     ipc_latency_histogram_chart_definition(
         "netdata.test_duration", "Test Request Duration", "requests/s", "test.plugin",
@@ -81,13 +84,18 @@ static int test_emitter_output(void)
     ipc_latency_histogram_chart_values("netdata.test_duration", USEC_PER_SEC, &h);
 
     fflush(stdout);
-    dup2(saved_stdout, STDOUT_FILENO);
+    if (dup2(saved_stdout, STDOUT_FILENO) == -1) {
+        perror("restore stdout");
+        return 1;
+    }
     close(saved_stdout);
+    close(fds[1]);
 
     char actual[sizeof(expected_output) * 2] = { 0 };
-    ssize_t n = pread(fd, actual, sizeof(actual) - 1, 0);
-    close(fd);
-    unlink(path);
+    ssize_t n = 0, r;
+    while (n < (ssize_t)sizeof(actual) - 1 && (r = read(fds[0], actual + n, sizeof(actual) - 1 - (size_t)n)) > 0)
+        n += r;
+    close(fds[0]);
 
     if (n == (ssize_t)(sizeof(expected_output) - 1) && memcmp(actual, expected_output, (size_t)n) == 0)
         return 0;

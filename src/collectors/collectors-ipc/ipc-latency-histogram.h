@@ -6,9 +6,9 @@
 #include "libnetdata/libnetdata.h"
 
 // Request-duration histogram shared by the collectors' IPC self-telemetry
-// (netdata.collector.ipc.*). Buckets compare exact microseconds: le_Xms counts
-// durations <= X ms. Observed by worker threads, read by the chart thread,
-// hence relaxed atomics.
+// (netdata.collector.ipc.*). Buckets are disjoint and compare exact microseconds:
+// le_Xms counts durations in (previous bound, X ms], gt_1000ms the rest.
+// Observed by worker threads, read by the chart thread, hence relaxed atomics.
 
 #define IPC_LATENCY_HISTOGRAM_BUCKETS 8
 
@@ -47,10 +47,10 @@ static inline uint64_t ipc_latency_histogram_get(IPC_LATENCY_HISTOGRAM *h, size_
 // The caller holds the plugin's stdout mutex.
 static inline void ipc_latency_histogram_chart_definition(
     const char *id, const char *title, const char *units, const char *family,
-    const char *context, long priority, int update_every)
+    const char *context, long priority, int chart_update_every)
 {
     fprintf(stdout, "CHART %s '' '%s' '%s' %s %s stacked %ld %d\n",
-            id, title, units, family, context, priority, update_every);
+            id, title, units, family, context, priority, chart_update_every);
     for (size_t i = 0; i < IPC_LATENCY_HISTOGRAM_BUCKETS; i++)
         fprintf(stdout, "DIMENSION %s '' incremental 1 1\n", ipc_latency_histogram_dims[i]);
 }
