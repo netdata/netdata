@@ -1,14 +1,9 @@
 # metrix
 
-`metrix` is the metrics storage and read API used by go.d `ModuleV2` collectors and runtime/internal components. A
-collector writes metrics into a store each collect cycle; readers (chart planning, tooling) see a consistent, immutable
-snapshot of the last successful cycle.
+`metrix` stores metrics for go.d `CollectorV2` jobs and runtime components. A collector writes observations during
+`Collect`. Readers see an immutable snapshot with the last committed series and the status of the latest attempt.
 
-This document is human-oriented. Read it top to bottom as a journey: the plain-language model first, then the collect
-cycle, then the part that makes metrix safe for unbounded metric streams — **descriptor identity and retention** — and
-finally the precise API reference, contracts, and pitfalls.
-
-**Audience**: `ModuleV2` collector authors and framework contributors.
+**Audience**: `CollectorV2` collector authors and framework contributors.
 
 **See also**: [charttpl](/src/go/plugin/framework/charttpl/README.md) (template DSL),
 [chartengine](/src/go/plugin/framework/chartengine/README.md) (compile + plan),
@@ -16,20 +11,16 @@ finally the precise API reference, contracts, and pitfalls.
 
 ## What metrix Does
 
-A collector does not build charts or hold metric state itself. It **observes values into a store**, and the store owns
-everything else: series identity, per-name descriptors, snapshot publication, and lifecycle.
-
-The central rule is simple:
-
-> One metric **name** has exactly one **descriptor**. The store resolves and publishes that descriptor atomically at
-> commit, keeps it while the name is in use, and **evicts it after the name goes idle** — so an unbounded stream of
-> metric names (statsd, push, client-driven names) cannot grow the store without bound.
+A collector observes values into a store. The store manages series identity, descriptors and snapshot publication.
+Each metric **name** has one canonical **descriptor** across all labels and host scopes. By default, the collector
+store evicts idle series and eventually their descriptors. This limits how long old names accumulate. Memory use
+still depends on the number of distinct series and names observed within the retention window.
 
 Two store flavors exist for two kinds of producer:
 
 | Consumer                         | Store type       | Typical usage                                              |
 |----------------------------------|------------------|------------------------------------------------------------|
-| Collector jobs (`ModuleV2`)      | `CollectorStore` | Cycle-scoped writes, snapshot reads, chart planning input  |
+| Collector jobs (`CollectorV2`)   | `CollectorStore` | Cycle-scoped writes, snapshot reads, chart planning input  |
 | Internal/runtime instrumentation | `RuntimeStore`   | Stateful immediate-commit writes, runtime metrics planning |
 
 The rest of this document is mostly about `CollectorStore` (the cycle model and the descriptor lifecycle).
@@ -51,7 +42,7 @@ Current ownership map:
 | --- | --- |
 | Public API contracts | `interfaces.go`, `types.go`, `options.go`, `read_options.go`, `errors.go`, `host_scope.go` |
 | Shared store model and series helpers | `store_model.go`, `descriptor_model.go`, `series_helpers.go`, `identity.go`, `retention.go` |
-| Collector store facade, cycle commit, descriptor lifecycle | `collector_store.go`, `collector_cycle.go`, `collector_retention.go`, `descriptor_resolution.go`, `descriptor_registry.go`, `descriptor_schema.go` |
+| Collector store facade, cycle commit, descriptor lifecycle | `collector_store.go`, `collector_cycle.go`, `collector_scalar.go`, `collector_retention.go`, `descriptor_resolution.go`, `descriptor_registry.go`, `descriptor_schema.go` |
 | Runtime store, immediate writes, overlay snapshots | `runtime_store.go`, `runtime_model.go`, `runtime_write.go`, `runtime_commit.go` |
 | Write API, meters, Vec, instruments | `backend.go`, `meter.go`, `vec.go`, `vec_cache.go`, `vec_factory.go`, `vec_handles.go`, `gauge.go`, `counter.go`, `histogram.go`, `summary.go`, `summary_sketch.go`, `stateset.go`, `measureset.go`, `measureset_normalize.go`, `measureset_store.go`, `seeded.go` |
 | Labels, label sets, metadata, validation | `labels.go`, `labelset.go`, `meta.go`, `value_validation.go` |
@@ -66,7 +57,7 @@ part precise.
 
 | Term | Plain meaning |
 | --- | --- |
-| **Series** | One time series: a metric **name** plus a canonical **label set**. |
+| **Series** | One time series identified by its host scope key, metric **name** and canonical **label set**. |
 | **Descriptor** | The per-**name** contract: kind (gauge/counter/…), mode, freshness, window, type schema (histogram bounds / summary quantiles), and metadata. One per name. |
 | **Cycle** | One collect round. Collector writes are **staged**, then published all-at-once on success. |
 | **Snapshot** | The immutable published view readers see. Swapped atomically at commit. |
@@ -104,20 +95,20 @@ Key properties that fall out of this shape:
   index or flattened-view request for a CollectorStore snapshot synchronizes one builder; subsequent readers use the
   published immutable result concurrently.
 - **Writes are invisible until commit.** A half-collected or failed cycle never leaks partial data to readers.
-- **Commit is transactional.** Either the whole cycle publishes, or (on `AbortCycle` / an unresolvable conflict) nothing
-  changes.
+- **Commit is transactional.** An aborted cycle or failed commit preserves the previous series and `LastSuccessSeq`.
+  The new snapshot records the failed attempt in `LastAttemptSeq` and `LastAttemptStatus`.
 
 ## The Collect Cycle
 
-A `CollectorStore` write only exists inside a cycle. The job runtime drives the cycle around the collector's `Collect`;
-`ModuleV2` collectors just write.
+JobV2 opens a cycle around `Collect`. A `CollectorV2` implementation can bind handles during setup, but writing
+an observation outside an active cycle panics. The runtime owns the following transitions.
 
 | Phase   | Action                                                                                         |
 |---------|------------------------------------------------------------------------------------------------|
 | Begin   | Open a staged frame (`BeginCycle`).                                                             |
 | Collect | Collector writes via `Write().SnapshotMeter(...)` or `Write().StatefulMeter(...)`.             |
 | Success | `CommitCycleSuccess` resolves descriptors, applies retention, and publishes a new snapshot.     |
-| Failure | `AbortCycle` discards all staged writes and staged registrations — the committed state is untouched. |
+| Failure | `AbortCycle` discards staged writes and registrations. A commit error already closes the cycle. |
 
 `RuntimeStore` has **no cycle API**: writes commit immediately, each producing a new overlay snapshot, and it is
 **stateful-only** (snapshot-mode registration returns an error; calling snapshot record methods panics). A producer
@@ -129,8 +120,8 @@ The chartengine runtime aggregator publishes each job cycle's rollup this way.
 
 ## Metric Identity: Names, Series, and Descriptors
 
-Every write resolves to a **series** — the metric name plus a canonical key built from its sorted labels. Many series
-can share one name (same metric, different label values).
+A **series** is identified by its host scope key, metric name and sorted labels. The same metric and labels in
+two scopes produce two distinct series.
 
 All series of a name share **one descriptor**. The descriptor is the name's contract and is the thing whose growth
 metrix bounds:
@@ -145,8 +136,7 @@ that name with it, so readers, the registry, and every series agree regardless o
 
 ## Descriptor Lifecycle and Retention
 
-This is the core of why metrix is safe for push-style, client-driven metric names. It applies to `CollectorStore`
-(`RuntimeStore` has its own bounded retention path).
+These rules apply to `CollectorStore`. `RuntimeStore` manages retention separately.
 
 ### Two coupled retentions
 
@@ -157,8 +147,8 @@ Two things age out, on the **successful-commit clock** (only successful commits 
 2. **Descriptor grace** — after a name's *last* series is gone, its descriptor is kept for `descriptorGraceCycles` more
    successful commits (in case the name returns), then swept from the registry.
 
-So a fully idle name's descriptor lives `expire + grace` successful commits past its last observation. Defaults:
-`expire = 10`, `maxSeries = 0` (disabled), `grace = expire` (so grace ≥ expire holds by construction).
+With the defaults, an idle name loses its last series after 10 successful commits and its descriptor after 10 more.
+A series cap can evict a series earlier. Disabling series expiry removes the time bound on descriptor retention.
 
 ### The descriptor state machine
 
@@ -205,15 +195,18 @@ an incompatible authority is resolved by state:
 | --- | --- |
 | New name, one authority | **Accept**. |
 | Incompatible kind, old kind **not** observed this cycle (idle/in-grace) | **Supersede** — drop the old series + descriptor, install the new. |
-| Incompatible kinds both observed this cycle (a truly-live conflict) | **Fail** the whole commit (loud; transactional — nothing published). |
+| Incompatible kinds both observed this cycle (a truly-live conflict) | **Fail** the whole commit and record a failed attempt. |
 | Multiple incompatible kinds, none established | **Drop** this name for the cycle; other names still commit. |
 
 ### Consumers that cache per-name state
 
-A consumer that caches handles keyed off a metric name (the prometheus writer) must keep its cache alive at least as
-long as metrix keeps the descriptor, or it would re-register a name metrix still holds. The store exposes this via an
-**optional** interface (type assertion; not part of `CollectorStore`, so existing implementations and fakes keep
-compiling):
+Keep accepted handles for at least `DescriptorRetentionWindow()` successful commits after their last use.
+Dropping them earlier can cause a name to be registered again while the store still holds its descriptor.
+The [Prometheus writer](../../plugin/go.d/collector/prometheus/writer.go) ages accepted handles on
+`SuccessfulCommits()` and drops them when the window expires. A handle staged for the first time in an aborted
+cycle was never accepted and can be discarded immediately.
+
+Obtain the retention policy with a type assertion. This interface is optional on `CollectorStore`.
 
 ```go
 type DescriptorRetention interface {
@@ -244,7 +237,8 @@ it reads:
 
 **Freshness** decides visibility for non-raw reads:
 
-- `FreshnessCycle` — the series must have been observed in the latest successful cycle to be visible.
+- `FreshnessCycle` — the latest attempt must have succeeded and observed the series. After a failure, a new reader
+  needs `ReadRaw()` to see the last committed values for these series.
 - `FreshnessCommitted` — the series stays visible as long as it is committed, even if not re-observed this cycle.
 
 **Window** decides how stateful histogram/summary instruments accumulate:
@@ -259,9 +253,10 @@ The `Reader` interface exposes typed getters (`Value/Delta/Histogram/Summary/Sta
 
 `CollectorStore` owns read acceleration at the published-snapshot boundary:
 
-- The first `Read(ReadFlatten())` for one exact snapshot builds the complete flattened scalar projection and its
-  deterministic indexes.
-- Later flattened readers of that snapshot reuse the same immutable projection.
+- With only gauges and counters, `Read(ReadFlatten())` returns a reader over the canonical snapshot. The first
+  operation that needs the name and scope index, such as `Family`, builds it for both views.
+- With structured families, the first `Read(ReadFlatten())` builds the scalar projection and its index together.
+  Later flattened readers of that snapshot share both.
 - A successful commit and a failed/aborted attempt each publish a new exact snapshot, so freshness metadata and cached
   projections cannot cross the boundary.
 - Scalar gauge/counter series are shared with the canonical snapshot because committed series are immutable. Structured
@@ -271,9 +266,15 @@ The `Reader` interface exposes typed getters (`Value/Delta/Histogram/Summary/Sta
 - Text is per family, not per snapshot: consumers keep series IDs and label values across snapshots (chartengine route
   caches, dimension names), so a retained ID pins only its own family's text.
 - Raw and flattened readers use immutable per-scope name indexes ordered by scope, name and labels key.
-  A structured projection holds a weak reference to the previous order through the collector snapshot. If it is
-  available at the same size, the builder checks every key and sort position against the new projection. It sorts
-  on a mismatch or a missing hint. The hint keeps no projected series alive.
+  For structured data, the new collector snapshot holds a weak reference to the previous flattened index.
+  When building the projection, it checks that the index is still available and the same size, then validates
+  the keys and their order. It falls back to sorting if any check fails. The hint keeps no projected series alive.
+
+To separate commit cost from lazy read work, use `BenchmarkCollectorCommitSparseAtCardinality` for sparse writes
+and commit at a fixed retained population. `BenchmarkCollectorStoreFirstReadAfterCommit` times the first `Family`
+lookup with commit outside the timer. Its fixture uses only gauges, so even the flattened case measures the
+shared index. For measurements that include emission, see the
+[framework benchmark guide](../../plugin/framework/chartengine/README.md#performance-validation).
 
 `RuntimeStore` deliberately keeps per-read flattening because its immediate-write overlay snapshots have a different
 lifetime and reuse profile. It still uses the same deterministic reader indexes within each read.
@@ -377,8 +378,9 @@ NaN, while min/max ignore it when a finite contributor exists. Availability does
 
 ### Schema example
 
+Bind the instrument once on the store returned by the collector's `MetricStore()`.
+
 ```go
-store := metrix.NewCollectorStore()
 meter := store.Write().SnapshotMeter("svc")
 latency := meter.MeasureSetGauge(
 	"latency",
@@ -388,14 +390,15 @@ latency := meter.MeasureSetGauge(
 	),
 	metrix.WithUnit("seconds"),
 )
+
+// During Collect, while JobV2 has the cycle open.
 latency.ObserveFields(map[string]metrix.SampleValue{
 	"value": 1.5,
 	"ratio": math.NaN(), // Declared, but unavailable in this snapshot.
 })
 ```
 
-As with other snapshot instruments, write inside the framework-managed collection cycle. A subsequent complete
-snapshot with a finite `ratio` restores its value on the same dimension.
+A subsequent complete snapshot with a finite `ratio` restores its value on the same dimension.
 
 ### Stateful singular-write example
 
@@ -465,14 +468,21 @@ use the runtime write sequence.
 
 ### Collector write path
 
+Use the store returned by `MetricStore()`. Keep the counter handle on the collector across calls.
+
 ```go
-store := metrix.NewCollectorStore()
+// Bind once during setup.
 meter := store.Write().SnapshotMeter("mysql")
-qps := meter.Counter("queries_total")
-qps.ObserveTotal(42)
+queries := meter.Counter("queries_total")
+
+// During Collect, while JobV2 has the cycle open.
+queries.ObserveTotal(42)
 ```
 
 ### Read path for planning
+
+Read the new values after a successful metric commit. For a standalone example that drives the cycle, see
+[chartengine's end-to-end example](../../plugin/framework/chartengine/README.md#end-to-end-example-single-flow).
 
 ```go
 reader := store.Read(metrix.ReadRaw(), metrix.ReadFlatten())
@@ -482,6 +492,8 @@ _ = ok
 ```
 
 ### Direct MeasureSet read
+
+After committing the [schema example](#schema-example), use the same store to read the structured point.
 
 ```go
 reader := store.Read()
@@ -502,15 +514,13 @@ For a complete collector integration pattern (cycle management, error handling),
 
 ## Contracts and Pitfalls
 
-- **Descriptor lifetime is not permanent.** A fully idle name evicts after `expire + grace` successful commits and can
-  then be re-registered with a changed contract. Consumers that cache per-name handles must read `DescriptorRetention`
-  and not outlive the window.
-- **Aborted cycles freeze the clocks.** Retention, grace, and the sweep advance only on successful commits, so endpoint
+- **Descriptor lifetime** depends on series retention and grace. [Age accepted handles](#consumers-that-cache-per-name-state)
+  on the same successful-commit clock. After eviction a name can return with a different contract.
+- **Aborted cycles pause retention.** Retention, grace, and the sweep advance only on successful commits, so endpoint
   downtime does not age anything out.
 - **Label sets** — `LabelSet` is store-owned; do not share between stores.
-- **Counter deltas** — `Delta()` requires a contiguous sequence (N, N+1). In `CollectorStore` this is per-cycle (a
-  missed successful cycle breaks the delta); in `RuntimeStore` it is per-series per-write (skipping a write does not
-  break it).
+- **Counter deltas** require observations on consecutive attempts in `CollectorStore`. A failed attempt or a
+  successful cycle that skips the counter breaks the sequence. `RuntimeStore` tracks writes per series.
 - **Snapshot freshness** — snapshot-mode instruments cannot use `FreshnessCommitted`.
 - **Runtime writes** — `RuntimeStore` rejects snapshot-mode registration with an error; calling snapshot record methods
   (`ObserveTotal`, `ObservePoint`) panics. MeasureSet families work only through `StatefulMeter(...)`.
@@ -538,6 +548,6 @@ For a complete collector integration pattern (cycle management, error handling),
 | Descriptor eviction | One O(descriptor-universe) sweep at commit after retention, skipped when a stable scalar commit proves all registered names are live; `instrumentZeroSince` tracks idle-since on the successful-commit clock. |
 | Runtime commit | Overlay/compaction strategy with its own retention pruning; a single-write overlay holds its series inline, and a batch publishes one overlay for all its writes. |
 | Collector read projection | One failure-safe lazy flattened view per exact published snapshot; concurrent first users synchronize on one complete build. A snapshot holding only gauge and counter series is its own flattened view (same series, collect meta and index); any other snapshot gets a flattened projection. |
-| Iteration | Immutable per-scope name indexes and pre-sorted names; scoped traversal is independent of foreign-scope series. A collector snapshot's index is built lazily by its first reader, starting from the scalar order of the snapshot it replaced if a reader built that one: the order is reused when it names every scalar series of the new snapshot at its sort position (one key lookup per entry, no allocation), otherwise the series are sorted. The hint is dropped once the index is built. |
-| Identity | Canonical metric+labels key with a stable `SeriesIdentity` hash. |
+| Iteration | Immutable per-scope name indexes keep scoped traversal independent of foreign series. A stable scalar commit supplies the exact order. Otherwise the canonical index builder tries the previous snapshot's scalar order, validates keys and positions, and sorts if the hint is missing or invalid. It drops the hint after building the index. |
+| Identity | The host scope key, metric name and canonical labels determine the `SeriesIdentity` hash. |
 | Committed series layout | A series keeps its ID, key, name, labels and host scope in an immutable identity that every committed generation of the series shares, so a commit's clone of a written series copies only its values; a host scope refresh gives the series a new identity. Histogram, summary, StateSet and MeasureSet state lives in a separate aggregates value: gauge and counter series share one read-only empty value, and a non-scalar series owns its own, copied into every clone in the clone's allocation. Normalized StateSet maps are immutable across snapshots. Each observation builds a private map and each typed read returns a copy. |
