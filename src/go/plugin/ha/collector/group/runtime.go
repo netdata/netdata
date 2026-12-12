@@ -44,7 +44,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err != nil {
 		return err
 	}
-	core, resumed, err := c.newCore(persisted)
+	core, kept, err := c.newCore(persisted)
 	if err != nil {
 		return err
 	}
@@ -55,11 +55,11 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		controlCh: make(chan controlRequest),
 		stopped:   make(chan struct{}),
 		unitsCh:   make(chan struct{}, 1),
-		// A new runtime counts from its own first decision, even when it resumes its predecessor's role.
+		// A new runtime counts from its own first decision, even when it continues its predecessor's role.
 		noOwnerSince:   make(map[string]time.Time),
 		entryNames:     make(map[string]string),
-		role:           resumed.role,
-		roleSince:      resumed.roleSince,
+		role:           kept.role,
+		roleSince:      kept.roleSince,
 		listenerStatus: statusNoListener,
 	}
 	if c.peerCfg == nil && !persisted.ForcedStandby {
@@ -189,7 +189,7 @@ type groupRuntime struct {
 	noOwnerSince map[string]time.Time
 	// entryNames is the last known name of the member of each configured peer entry, kept while the runtime runs.
 	entryNames map[string]string
-	// role is the role reported since roleSince; a resumed runtime starts with its predecessor's.
+	// role is the role reported since roleSince; a continued runtime starts with its predecessor's.
 	role           decision.Role
 	roleSince      time.Time
 	listenerStatus string

@@ -131,17 +131,18 @@ func TestResumeKeepsHighestEpochSeen(t *testing.T) {
 	snapshot := core.Snapshot(testStart)
 	assert.Equal(t, uint64(1), snapshot.Epoch())
 
-	// Resumed after the lifetime with no peer visible, the member takes over above the epoch it saw before.
-	resumed, _, err := FromSnapshot(cfg, snapshot, testStart.Add(testHoldDown))
+	// Started from the snapshot after the lifetime with no peer visible, the member takes over above the epoch it saw
+	// before.
+	next, _, err := FromSnapshot(cfg, snapshot, testStart.Add(testHoldDown))
 	require.NoError(t, err)
-	d := resumed.Evaluate(testStart.Add(3*testHoldDown), nil)
+	d := next.Evaluate(testStart.Add(3*testHoldDown), nil)
 	assert.Equal(t, RoleActive, d.Self.Role)
 	assert.Equal(t, uint64(10), d.Self.Epoch)
 	assert.True(t, d.PersistEpoch)
 }
 
-// A resumed pending member waits a full hold-down from its resume: its first evaluation comes before it sees any
-// peer, so the time it waited before the stop cannot let it take over blind.
+// A pending member continued from a snapshot waits a full hold-down from its start: its first evaluation comes before
+// it sees any peer, so the time it waited before the stop cannot let it take over blind.
 func TestResumedPendingMemberWaitsAgain(t *testing.T) {
 	cfg := Config{
 		Self:     "a",
@@ -153,8 +154,8 @@ func TestResumedPendingMemberWaitsAgain(t *testing.T) {
 	require.Equal(t, RolePending, core.Evaluate(stop, nil).Self.Role)
 	snapshot := core.Snapshot(stop)
 
-	resume := stop.Add(10 * time.Millisecond)
-	resumed, _, err := FromSnapshot(cfg, snapshot, resume)
+	start := stop.Add(10 * time.Millisecond)
+	next, _, err := FromSnapshot(cfg, snapshot, start)
 	require.NoError(t, err)
 	assert.Equal(t, Decision{
 		Self: Member{
@@ -163,8 +164,8 @@ func TestResumedPendingMemberWaitsAgain(t *testing.T) {
 			Epoch: 4,
 		},
 		Units:          []Unit{},
-		NextEvaluation: resume.Add(testHoldDown),
-	}, resumed.Evaluate(resume, nil))
+		NextEvaluation: start.Add(testHoldDown),
+	}, next.Evaluate(start, nil))
 }
 
 func TestResumeKeepsHold(t *testing.T) {
@@ -189,10 +190,10 @@ func TestResumeKeepsHold(t *testing.T) {
 			snapshot := core.Snapshot(stop)
 
 			now := stop.Add(tc.resumeAfter)
-			resumed, _, err := FromSnapshot(cfg, snapshot, now)
+			next, _, err := FromSnapshot(cfg, snapshot, now)
 			require.NoError(t, err)
-			resumed.SetUnits([]string{"u"})
-			assert.True(t, resumed.Held())
+			next.SetUnits([]string{"u"})
+			assert.True(t, next.Held())
 			assert.Equal(t, Decision{
 				Self: Member{
 					ID:    "a",
@@ -200,7 +201,7 @@ func TestResumeKeepsHold(t *testing.T) {
 					Epoch: 4,
 				},
 				Units: []Unit{{ID: "u", Candidates: []string{}}},
-			}, resumed.Evaluate(now, nil))
+			}, next.Evaluate(now, nil))
 		})
 	}
 }

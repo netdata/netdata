@@ -33,21 +33,21 @@ func newCarryOvers() *carryOvers {
 }
 
 // Put leaves the state of member's stopped runtime of group, replacing any earlier one.
-func (h *carryOvers) Put(group, member string, ho carryOver) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	ho.member = member
-	h.byGroup[group] = ho
+func (c *carryOvers) Put(group, member string, co carryOver) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	co.member = member
+	c.byGroup[group] = co
 }
 
 // Take removes and returns the state left for group by member. The caller decides whether it is still current.
-func (h *carryOvers) Take(group, member string) (carryOver, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	ho, ok := h.byGroup[group]
-	delete(h.byGroup, group)
-	if !ok || ho.member != member {
+func (c *carryOvers) Take(group, member string) (carryOver, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	co, ok := c.byGroup[group]
+	delete(c.byGroup, group)
+	if !ok || co.member != member {
 		return carryOver{}, false
 	}
-	return ho, true
+	return co, true
 }

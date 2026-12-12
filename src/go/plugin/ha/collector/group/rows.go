@@ -108,8 +108,8 @@ func (r *groupRuntime) unitRows(view peer.View) []status.UnitRow {
 	return rows
 }
 
-func role(s decision.Role) status.Role {
-	switch s {
+func role(r decision.Role) status.Role {
+	switch r {
 	case decision.RoleActive:
 		return status.RoleActive
 	case decision.RoleStandby:

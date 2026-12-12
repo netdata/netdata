@@ -96,13 +96,13 @@ func (c *Core) Held() bool {
 
 // Evaluate decides with the peers this member sees now. Peers carry what each one last advertised; entries with an
 // empty ID or this member's ID are ignored, and of two entries with one ID the first-ranked is used, the more
-// advanced state (active, then standby, then forced standby, then pending) breaking a tie.
+// advanced role (active, then standby, then forced standby, then pending) breaking a tie.
 func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 	view := c.normalize(peers)
 	for i, p := range view {
 		c.maxSeen = max(c.maxSeen, p.Epoch)
 		if p.Role == RoleForcedStandby {
-			// A held member advertises no units: a held peer's list arrived after its new state and is stale.
+			// A held member advertises no units: a held peer's list arrived after its new role and is stale.
 			view[i].Units = nil
 		}
 	}
@@ -171,8 +171,8 @@ func (c *Core) normalize(peers []Member) []Member {
 
 // advancement orders states for the tie-break of two entries with one ID and equal rank: a member that sees an active
 // member is more advanced than one held out of the group, which is more advanced than one that waits to take over.
-func advancement(s Role) int {
-	switch s {
+func advancement(r Role) int {
+	switch r {
 	case RoleActive:
 		return 3
 	case RoleStandby:
