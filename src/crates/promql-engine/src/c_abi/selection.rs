@@ -30,7 +30,7 @@ impl Selector {
 
 export! {
     fn netdata_promql_selector_compile(raw_engine: *const types::Engine, source: types::Bytes, raw_control: *const types::Control, out: *mut *mut types::Selector, out_report: *mut *mut types::Report) {
-        checked::distinct_outputs(out, out_report)?;
+        let (out, out_report) = checked::distinct_outputs(out, out_report)?;
         unsafe { out.write(std::ptr::null_mut()); out_report.write(std::ptr::null_mut()); }
         let engine = unsafe { borrow::<Engine, _>(raw_engine) }?;
         let source = unsafe { checked::bytes(source) }?;
@@ -65,20 +65,20 @@ export! {
     }
     fn netdata_promql_selector_release(value: *mut types::Selector) { unsafe { release::<Selector, _>(value) } }
     fn netdata_promql_selector_matcher_count(value: *const types::Selector, out: *mut u64) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         let selector = unsafe { borrow::<Selector, _>(value) }?;
         unsafe { out.write(selector.matchers().iter().flatten().count() as u64) };
         Ok(types::OK)
     }
     fn netdata_promql_selector_matcher(value: *const types::Selector, index: u64, out: *mut types::Matcher) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         let selector = unsafe { borrow::<Selector, _>(value) }?;
         let matcher = selector.matchers().iter().flatten().nth(usize::try_from(index).map_err(|_| Invalid("matcher index overflow"))?).ok_or(Invalid("matcher index out of bounds"))?;
         unsafe { out.write(types::Matcher { kind: matcher.kind as u32, reserved: 0, name: types::Bytes::of(&matcher.name), value: types::Bytes::of(&matcher.value) }) };
         Ok(types::OK)
     }
     fn netdata_promql_selector_nonempty(value: *const types::Selector, raw_control: *const types::Control, out: *mut u32) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         unsafe { out.write(0) };
         let selector = unsafe { borrow::<Selector, _>(value) }?;
         let control = unsafe { control(raw_control, &selector.engine) }?;
@@ -93,7 +93,7 @@ export! {
         control.check().map_or_else(|error| Ok(interrupted_status(error)), |()| Ok(types::OK))
     }
     fn netdata_promql_selector_matches(value: *const types::Selector, labels: types::Labels, raw_control: *const types::Control, out: *mut u32) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         unsafe { out.write(0) };
         let selector = unsafe { borrow::<Selector, _>(value) }?;
         let control = unsafe { control(raw_control, &selector.engine) }?;

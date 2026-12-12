@@ -80,9 +80,9 @@ impl<T> Strong<T> {
             owned: PhantomData,
         }
     }
-    pub(crate) unsafe fn borrow_raw<'a>(allocation: *const Allocation<T>) -> &'a T {
+    pub(crate) unsafe fn borrow_raw<'a>(allocation: NonNull<Allocation<T>>) -> &'a T {
         // The raw owner's paired release cannot race or precede this borrow.
-        unsafe { &(*allocation).value }
+        unsafe { &allocation.as_ref().value }
     }
 }
 impl<T: ?Sized> Strong<T> {
@@ -206,7 +206,10 @@ mod tests {
         let raw = owner.into_raw();
         drop(account);
         assert_eq!(engine.snapshot().memory[1].current, bytes);
-        assert_eq!(*unsafe { Strong::<u64>::borrow_raw(raw) }, 11);
+        assert_eq!(
+            *unsafe { Strong::<u64>::borrow_raw(NonNull::new(raw).unwrap()) },
+            11
+        );
         let owner = unsafe { Strong::<u64>::from_raw(raw) };
         assert_eq!(*owner, 11);
         drop(owner);

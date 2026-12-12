@@ -27,7 +27,7 @@ unsafe fn parse<T: Copy + Default>(
         &CoreControl,
     ) -> Result<Result<T, AccountedVec<u8>>, Interrupted>,
 ) -> Result<u32, Invalid> {
-    checked::distinct_outputs(out, out_report)?;
+    let (out, out_report) = checked::distinct_outputs(out, out_report)?;
     unsafe {
         out.write(T::default());
         out_report.write(std::ptr::null_mut());
@@ -70,7 +70,7 @@ impl Write for types::NumericText {
 
 export! {
     fn netdata_promql_api_rune_is_print(value: u32, out: *mut u32) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         unsafe { out.write(u32::from(crate::frontend::is_print(value))) };
         Ok(types::OK)
     }
@@ -86,7 +86,7 @@ export! {
         unsafe { parse(engine, source, raw_control, out, out_report, http::parse_limit) }
     }
     fn netdata_promql_api_float_text(value_bits: u64, out: *mut types::NumericText) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         let text = crate::float_text::float_text(f64::from_bits(value_bits), crate::float_text::FloatTextStyle::PrometheusApi);
         let mut value = types::NumericText::default();
         value.bytes[..text.as_bytes().len()].copy_from_slice(text.as_bytes());
@@ -95,14 +95,14 @@ export! {
         Ok(types::OK)
     }
     fn netdata_promql_api_scalar_float_text(value_bits: u64, out: *mut types::NumericText) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         let mut value = types::NumericText::default();
         value.len = crate::float_text::fixed_text_into(f64::from_bits(value_bits), &mut value.bytes).expect("fixed float capacity") as u32;
         unsafe { out.write(value) };
         Ok(types::OK)
     }
     fn netdata_promql_api_scalar_timestamp_text(time_ms: i64, out: *mut types::NumericText) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         let text = crate::float_text::float_text(time_ms as f64 / 1000.0, crate::float_text::FloatTextStyle::PrometheusApi);
         let mut value = types::NumericText::default();
         value.bytes[..text.as_bytes().len()].copy_from_slice(text.as_bytes());
@@ -111,7 +111,7 @@ export! {
         Ok(types::OK)
     }
     fn netdata_promql_api_timestamp_text(time_ms: i64, out: *mut types::NumericText) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         let mut text = types::NumericText::default();
         let time = if time_ms < 0 {
             text.write_str("-").expect("fixed timestamp capacity");

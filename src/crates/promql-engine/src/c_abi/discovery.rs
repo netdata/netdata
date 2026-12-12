@@ -123,7 +123,7 @@ export! {
                               bounds: types::Bounds, raw_selectors: *const *const types::Selector, selector_count: u64,
                               raw_control: *const types::Control, raw_output: *const types::Output,
                               out_report: *mut *mut types::Report) {
-        unsafe { checked::output(out_report) }?;
+        let out_report = checked::object(out_report)?;
         unsafe { out_report.write(std::ptr::null_mut()) };
         let mut sink = unsafe { output::Sink::new(raw_output) }?;
         let engine = unsafe { borrow::<Engine, _>(raw_engine) }?;

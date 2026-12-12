@@ -126,8 +126,7 @@ macro_rules! export {
 pub(super) use export;
 
 unsafe fn borrow<'a, T, H>(value: *const H) -> Result<&'a T, Invalid> {
-    let value = value.cast::<Allocation<T>>();
-    checked::region(value, 1)?;
+    let value = checked::object(value.cast::<Allocation<T>>().cast_mut())?;
     Ok(unsafe { Strong::<T>::borrow_raw(value) })
 }
 unsafe fn release<T, H>(value: *mut H) -> Result<u32, Invalid> {
@@ -291,7 +290,7 @@ unsafe fn execute(
     raw_output: *const types::Output,
     out_report: *mut *mut types::Report,
 ) -> Result<u32, Invalid> {
-    unsafe { checked::output(out_report) }?;
+    let out_report = checked::object(out_report)?;
     unsafe { out_report.write(std::ptr::null_mut()) };
     let mut sink = unsafe { output::Sink::new(raw_output) }?;
     let query = unsafe { borrow::<CompiledQuery, _>(query) }?;
@@ -319,7 +318,7 @@ unsafe fn collect(
     out_result: *mut *mut types::ResultHandle,
     out_report: *mut *mut types::Report,
 ) -> Result<u32, Invalid> {
-    checked::distinct_outputs(out_result, out_report)?;
+    let (out_result, out_report) = checked::distinct_outputs(out_result, out_report)?;
     unsafe {
         out_result.write(std::ptr::null_mut());
         out_report.write(std::ptr::null_mut());
@@ -380,18 +379,18 @@ export! {
         Ok(types::OK)
     }
     fn netdata_promql_engine_options_default(out: *mut types::EngineOptions) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         let options = EngineOptions::default();
         unsafe { out.write(types::EngineOptions { header: types::Header::of::<types::EngineOptions>(), flags: types::DURATION_EXPRESSIONS, reserved: 0, lookback_ms: options.lookback_ms, no_step_subquery_interval_ms: options.no_step_subquery_interval_ms }) };
         Ok(types::OK)
     }
     fn netdata_promql_control_options_default(out: *mut types::ControlOptions) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         unsafe { out.write(types::ControlOptions { header: types::Header::of::<types::ControlOptions>(), ..types::ControlOptions::default() }) };
         Ok(types::OK)
     }
     fn netdata_promql_engine_create(options: *const types::EngineOptions, out: *mut *mut types::Engine) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         unsafe { out.write(std::ptr::null_mut()) };
         let options = if options.is_null() { EngineOptions::default() } else { engine_options(unsafe { checked::versioned(options) }?)? };
         let core = CoreEngine::default();
@@ -402,7 +401,7 @@ export! {
     }
     fn netdata_promql_engine_release(value: *mut types::Engine) { unsafe { release::<Engine, _>(value) } }
     fn netdata_promql_control_create(engine: *const types::Engine, options: *const types::ControlOptions, out: *mut *mut types::Control) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         unsafe { out.write(std::ptr::null_mut()) };
         let engine = unsafe { borrow::<Engine, _>(engine) }?;
         let options = if options.is_null() { types::ControlOptions::default() } else { unsafe { checked::versioned(options) }? };
@@ -419,26 +418,26 @@ export! {
         Ok(types::OK)
     }
     fn netdata_promql_control_state(value: *const types::Control, out: *mut types::ControlState) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         let value = control_state(unsafe { borrow::<CoreControl, _>(value) }?);
         unsafe { out.write(value) };
         Ok(types::OK)
     }
     fn netdata_promql_callback_control_state(value: *const types::CallbackControl, out: *mut types::ControlState) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         let value = control_state(unsafe { checked::callback(value) }?.control);
         unsafe { out.write(value) };
         Ok(types::OK)
     }
     fn netdata_promql_callback_accounting(value: *const types::CallbackControl, out: *mut *const types::AccountingContext) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         unsafe { out.write(std::ptr::null()) };
         let value = unsafe { checked::callback(value) }?;
         unsafe { out.write(checked::accounting_context(value.account)) };
         Ok(types::OK)
     }
     fn netdata_promql_allocation_acquire(value: *const types::AccountingContext, kind: u32, bytes: u64, out: *mut *mut types::AllocationHandle) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         unsafe { out.write(std::ptr::null_mut()) };
         let kind = allocation_kind(kind)?;
         let account = unsafe { checked::accounting(value) }?;
@@ -454,7 +453,7 @@ export! {
     fn netdata_promql_allocation_release(value: *mut types::AllocationHandle) { unsafe { release::<ForeignAllocation, _>(value) } }
     fn netdata_promql_control_release(value: *mut types::Control) { unsafe { release::<CoreControl, _>(value) } }
     fn netdata_promql_compile(engine: *const types::Engine, source: types::Bytes, raw_control: *const types::Control, out_query: *mut *mut types::Query, out_report: *mut *mut types::Report) {
-        checked::distinct_outputs(out_query, out_report)?;
+        let (out_query, out_report) = checked::distinct_outputs(out_query, out_report)?;
         unsafe { out_query.write(std::ptr::null_mut()); out_report.write(std::ptr::null_mut()); }
         let engine = unsafe { borrow::<Engine, _>(engine) }?;
         let source = unsafe { checked::bytes(source) }?;

@@ -9,7 +9,7 @@ unsafe fn visit(
     context: *mut std::ffi::c_void,
     out_report: *mut *mut types::Report,
 ) -> Result<u32, Invalid> {
-    unsafe { checked::output(out_report) }?;
+    let out_report = checked::object(out_report)?;
     unsafe { out_report.write(std::ptr::null_mut()) };
     let callback = callback.ok_or(Invalid("missing histogram bucket callback"))?;
     let control = unsafe { checked::callback(raw_control) }?;

@@ -2,6 +2,30 @@
 use super::*;
 
 #[test]
+fn compile_validates_both_slots_before_clearing_either_handle() {
+    let mut query = ptr::dangling_mut::<types::Query>();
+    let slot = &raw mut query;
+    let compile = |report| unsafe {
+        netdata_promql_compile(
+            ptr::null(),
+            types::Bytes::of(b"m"),
+            ptr::null(),
+            slot,
+            report,
+        )
+    };
+    // An invalid or overlapping report slot must leave the query slot untouched.
+    for bad in [ptr::null_mut(), slot.cast()] {
+        assert_eq!(compile(bad), types::INVALID_ARGUMENT);
+        assert_eq!(query, ptr::dangling_mut());
+    }
+    // Once both slots validate, the missing engine fails after initialization.
+    let mut report = ptr::dangling_mut();
+    assert_eq!(compile(&mut report), types::INVALID_ARGUMENT);
+    assert!(query.is_null() && report.is_null());
+}
+
+#[test]
 fn compilation_reports_preserve_native_order_spans_and_owner_lifetimes() {
     for source in [
         b"sum(m) by (a, a) + unknown(m)".as_slice(),

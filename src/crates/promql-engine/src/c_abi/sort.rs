@@ -9,8 +9,7 @@ unsafe fn sort(
     context: *mut std::ffi::c_void,
     out_report: *mut *mut types::Report,
 ) -> Result<u32, Invalid> {
-    unsafe { checked::output(out_report) }?;
-    let (report_begin, report_end) = checked::region(out_report, 1)?;
+    let (out_report, report_begin, report_end) = checked::object_region(out_report)?;
     let (begin, end) = match checked::region(indices, count) {
         Ok(region) => region,
         Err(error) => {

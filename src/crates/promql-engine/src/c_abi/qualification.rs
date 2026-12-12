@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 export! {
     fn netdata_promql_qualification_request(engine: *const types::Engine, transaction: *const [u8; 16], series_trace: Option<SeriesTrace>, out: *mut *mut types::Engine) {
-        unsafe { checked::output(out) }?;
+        let out = checked::object(out)?;
         unsafe { out.write(std::ptr::null_mut()) };
         let engine = unsafe { borrow::<Engine, _>(engine) }?;
         let id = unsafe { checked::read(transaction) }?;

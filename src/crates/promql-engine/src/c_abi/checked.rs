@@ -5,6 +5,7 @@ use crate::{
     accounting::{AccountedVec, MemoryKind, QueryAccounting},
     storage::Control,
 };
+use std::ptr::NonNull;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Invalid(pub &'static str);
@@ -54,16 +55,26 @@ pub(crate) unsafe fn versioned<T: Copy>(value: *const T) -> Result<T, Invalid> {
     }
     unsafe { read(value) }
 }
-pub(crate) unsafe fn output<T>(value: *mut T) -> Result<(), Invalid> {
-    region(value, 1).map(|_| ())
+// A slot's address stays non-null even when its initial payload is a null handle.
+// Keep it a pointer so validation never borrows uninitialized C storage.
+pub(super) fn object_region<T>(value: *mut T) -> Result<(NonNull<T>, usize, usize), Invalid> {
+    let (begin, end) = region(value, 1)?;
+    let ptr = NonNull::new(value).ok_or(Invalid("null or misaligned pointer"))?;
+    Ok((ptr, begin, end))
 }
-pub(crate) fn distinct_outputs<A, B>(a: *mut A, b: *mut B) -> Result<(), Invalid> {
-    let (a, ae) = region(a, 1)?;
-    let (b, be) = region(b, 1)?;
-    if a < be && b < ae {
+pub(crate) fn object<T>(value: *mut T) -> Result<NonNull<T>, Invalid> {
+    object_region(value).map(|(ptr, _, _)| ptr)
+}
+pub(crate) fn distinct_outputs<A, B>(
+    a: *mut A,
+    b: *mut B,
+) -> Result<(NonNull<A>, NonNull<B>), Invalid> {
+    let (a, start_a, end_a) = object_region(a)?;
+    let (b, start_b, end_b) = object_region(b)?;
+    if start_a < end_b && start_b < end_a {
         return Err(Invalid("overlapping output slots"));
     }
-    Ok(())
+    Ok((a, b))
 }
 pub(crate) fn present(value: u32) -> Result<bool, Invalid> {
     match value {
@@ -104,9 +115,8 @@ impl<'a> Callback<'a> {
 pub(crate) unsafe fn callback<'a>(
     value: *const types::CallbackControl,
 ) -> Result<&'a Callback<'a>, Invalid> {
-    let value = value.cast::<Callback<'a>>();
-    region(value, 1)?;
-    Ok(unsafe { &*value })
+    let value = object(value.cast::<Callback<'a>>().cast_mut())?;
+    Ok(unsafe { value.as_ref() })
 }
 pub(crate) fn accounting_context(account: &QueryAccounting) -> *const types::AccountingContext {
     (account as *const QueryAccounting).cast()
@@ -114,9 +124,8 @@ pub(crate) fn accounting_context(account: &QueryAccounting) -> *const types::Acc
 pub(crate) unsafe fn accounting<'a>(
     value: *const types::AccountingContext,
 ) -> Result<&'a QueryAccounting, Invalid> {
-    let value = value.cast::<QueryAccounting>();
-    region(value, 1)?;
-    Ok(unsafe { &*value })
+    let value = object(value.cast::<QueryAccounting>().cast_mut())?;
+    Ok(unsafe { value.as_ref() })
 }
 pub(crate) unsafe fn returned_error(
     value: Bytes,
