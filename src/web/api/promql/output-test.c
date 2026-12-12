@@ -394,8 +394,13 @@ static int output_case(netdata_promql_engine_t *engine, const char *name, const 
                          uint64_t points, bool gzip, uint32_t wanted, const char *literal) {
     netdata_promql_query_t *query = NULL;
     netdata_promql_report_t *report = NULL;
+    netdata_promql_engine_observations_t before = {0};
+    int errors = wanted != NETDATA_PROMQL_OK && netdata_promql_engine_observations(engine, &before) != NETDATA_PROMQL_OK;
     uint32_t status = netdata_promql_compile(engine, promql_bytes(expression), NULL, &query, &report);
-    int errors = status != NETDATA_PROMQL_OK || !report;
+    errors += status != NETDATA_PROMQL_OK || !report;
+    netdata_promql_query_observations_t compiled = {0};
+    if(wanted != NETDATA_PROMQL_OK && report)
+        errors += netdata_promql_report_live_observations(report, &compiled) != NETDATA_PROMQL_OK;
     OUTPUT_PREPARATION preparation = {.gzip = gzip};
     bool dense = strcmp(name, "dense-20x360") == 0;
     if(!errors) errors += netdata_promql_report_accounted(report, prepare_output, &preparation, NULL) != NETDATA_PROMQL_OK;
@@ -442,8 +447,10 @@ static int output_case(netdata_promql_engine_t *engine, const char *name, const 
     }
     else {
         errors += body != NULL;
+        // Both successful compilation and failed execution keep one Rust Report in Result.
+        // Sample compilation before creating the sink so the comparison excludes C output.
         if(report && netdata_promql_report_live_observations(report, &observations) == NETDATA_PROMQL_OK)
-            errors += observations.memory[NETDATA_PROMQL_MEMORY_RESULT].current != 0;
+            errors += observations.memory[NETDATA_PROMQL_MEMORY_RESULT].current != compiled.memory[NETDATA_PROMQL_MEMORY_RESULT].current;
         else errors++;
     }
     if(errors && report) {
@@ -455,6 +462,11 @@ static int output_case(netdata_promql_engine_t *engine, const char *name, const 
     promql_output_destroy(preparation.output);
     if(report) netdata_promql_report_release(report);
     if(query) netdata_promql_query_release(query);
+    if(wanted != NETDATA_PROMQL_OK) {
+        netdata_promql_engine_observations_t after = {0};
+        errors += netdata_promql_engine_observations(engine, &after) != NETDATA_PROMQL_OK ||
+            after.memory[NETDATA_PROMQL_MEMORY_RESULT].current != before.memory[NETDATA_PROMQL_MEMORY_RESULT].current;
+    }
     printf("{\"output_case\":\"%s\",\"status\":%u,\"errors\":%d,\"points\":%"PRIu64
            ",\"body_bytes\":%"PRIu64",\"result_peak\":%"PRIu64",\"workspace_peak\":%"PRIu64"}\n",
            name, status, errors, points, body_bytes,
