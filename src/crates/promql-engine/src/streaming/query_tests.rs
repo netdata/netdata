@@ -4272,17 +4272,20 @@ fn smoothed_native_selector_reads_the_widened_population_once() {
             ..crate::test_storage::counter(index)
         }
     };
-    let query = engine.compile(b"counter_total smoothed", options, &control).unwrap();
-    let (result, observed) = collect(&query, &provider, QueryRequest::Instant { time_ms: 5000 });
-    let OwnedValue::Histogram(histogram) = &result.series[0].points[0].value else {
-        panic!("expected native interpolation");
-    };
-    // At 5s, the bracketing counts 4 and 8 give 6. The upper endpoint
-    // only participates in widened type classification and the lower endpoint is open.
-    assert_eq!(histogram.as_ref().count, 6.0);
-    assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
-    assert_eq!(observed.samples_fetched, 4);
-    drop((result, query));
+    for (expression, header) in [("counter_total smoothed", false), ("histogram_count(counter_total smoothed)", true)] {
+        let query = engine.compile(expression.as_bytes(), options, &control).unwrap();
+        let (result, observed) = collect(&query, &provider, QueryRequest::Instant { time_ms: 5000 });
+        let count = match (&result.series[0].points[0].value, header) {
+            (OwnedValue::Float(count), true) => *count,
+            (OwnedValue::Histogram(histogram), false) => histogram.as_ref().count,
+            _ => panic!("expected native interpolation"),
+        };
+        // Smoothing admits (4s, 6s], so only the 4.5s, 5.5s and 6s positions
+        // are fetched. At 5s, the bracketing counts 4 and 8 give 6.
+        assert_eq!(count, 6.0);
+        assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
+        assert_eq!(observed.samples_fetched, 3);
+    }
     engine.accounting.snapshot().assert_memory_released();
 }
 
@@ -9441,35 +9444,6 @@ fn computed_rates_fold_the_same_float_inputs_once() {
         );
         assert_eq!(work.samples_fetched, 6);
         assert_eq!(work.statistics.samples.total_queryable_samples, 8);
-    }
-    engine.accounting.snapshot().assert_memory_released();
-}
-
-#[test]
-fn computed_instant_tail_admits_the_upper_histogram_on_the_next_tick() {
-    let control = Control::default();
-    let engine = Engine::default();
-    let mut provider = binary_provider(3, 1, &[b"a", b"b"]);
-    for (series, unit) in provider.series.iter_mut().zip([b"other".as_slice(), b"bytes"]) {
-        series.labels[1] = (b"__unit__".to_vec(), unit.to_vec());
-    }
-    provider.series[1].source.sample = |index| {
-        if index == 1 { return zero_histogram(index); }
-        Sample {
-            value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
-            ..crate::test_storage::counter(index)
-        }
-    };
-    for (function, value) in [("irate", -2.0_f64), ("idelta", -1.0)] {
-        let query = engine.compile(
-            format!("{function}(((-a) or (-b))[2s:1s])").as_bytes(),
-            EngineOptions { delayed_name_removal: true, ..Default::default() }, &control,
-        ).unwrap();
-        let (answer, _) = collect(&query, &provider, range(2_000, 3_000, 1_000));
-        // Go uses just the float at the exact upper edge. At the next tick the
-        // histogram at 2s replaces the float at 2s and the mixed pair produces no row.
-        assert_eq!(floats(&answer.series[0]), [(2_000, value.to_bits())], "{function}");
-        assert!(answer.annotations.iter().any(|note| note.kind == AnnotationKind::MixedFloatsHistograms));
     }
     engine.accounting.snapshot().assert_memory_released();
 }

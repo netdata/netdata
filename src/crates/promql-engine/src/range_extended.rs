@@ -902,6 +902,9 @@ impl ForwardSmooth {
             *neighbors = SmoothNeighbors::default();
         } else if !settled {
             let lookup = self.input.range_end_ms;
+            if sample.time_ms > lookup && neighbors.before.is_none() {
+                return Ok(());
+            }
             let slot = if sample.time_ms < lookup {
                 &mut neighbors.before
             } else {

@@ -259,17 +259,27 @@ impl<S: SeriesSource> MatrixStream<S> {
         &mut self,
         row: &Row,
         preserve_end_probe: bool,
-        prime_consumed: bool,
         mut consume: impl FnMut(SampleRef<'_>) -> bool,
     ) -> Result<(), ExecutionError> {
         let end = self.end_ms;
         let mut release = true;
-        self.visit_eager(row, true, preserve_end_probe, prime_consumed, |sample| {
+        self.visit_eager(row, true, preserve_end_probe, false, |sample| {
             if !sample.value.is_stale() {
                 let value = crate::matrix_reader::window_value(sample.value, sample.time_ms, end);
                 release = consume(SampleRef { value, ..sample });
             }
             Ok(release)
+        })
+    }
+
+    pub(crate) fn visit_after_consuming_prime(
+        &mut self,
+        row: &Row,
+        mut consume: impl FnMut(SampleRef<'_>),
+    ) -> Result<(), ExecutionError> {
+        self.visit_eager(row, false, true, true, |sample| {
+            consume(sample);
+            Ok(true)
         })
     }
 

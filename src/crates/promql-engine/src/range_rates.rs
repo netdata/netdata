@@ -1018,7 +1018,7 @@ impl InstantStep {
     }
     pub(crate) fn finish_window(
         &mut self,
-        consume: bool,
+        consume_through: i64,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<RateOutput, StorageError> {
@@ -1029,6 +1029,7 @@ impl InstantStep {
             return Ok(RateOutput::default());
         };
         let mut latest = self.operand_mut(last).take().expect("selected latest instant operand");
+        let consume = latest.point.time <= consume_through;
         let result = self.operand(first).as_ref().expect("selected first instant operand")
             .point.evaluate(&mut latest.point, self.counter, consume, control, account);
         if !consume {
@@ -1042,7 +1043,7 @@ impl InstantStep {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<RateOutput, StorageError> {
-        let output = self.finish_window(true, control, account);
+        let output = self.finish_window(i64::MAX, control, account);
         self.floats = [None, None];
         self.histograms = [None, None];
         output

@@ -474,7 +474,7 @@ impl FoldRun<'_> {
             let mut accumulator = window_rate::MovingRate::new(physical.start_timestamps);
             let mut fault = None;
             let mut units = 0;
-            reader.visit_consuming_members(row, kind != RateKind::Delta, false, |sample| {
+            reader.visit_consuming_members(row, kind != RateKind::Delta, |sample| {
                 add_units(&mut units, weight(sample.value), row.account);
                 if fault.is_none() {
                     fault = accumulator.receive_computed(
@@ -564,7 +564,7 @@ impl FoldRun<'_> {
             );
             if consume_input && !self.plan.statistics_only && window.extended_rate.is_some() {
                 let mut seen_float = false;
-                reader.visit_consuming_members(row, true, false, |sample| {
+                reader.visit_consuming_members(row, true, |sample| {
                     seen_float |= matches!(sample.value, SampleValueRef::Float(_));
                     receive(sample);
                     seen_float

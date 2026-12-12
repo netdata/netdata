@@ -33,42 +33,36 @@ pub(crate) fn smooth_once(
         .expect("prepared smoothed selector bounds");
     let mut smooth = crate::range_extended::ForwardSmooth::new(input, account);
     let mut neighbors = crate::range_extended::SmoothNeighbors::default();
-    let mut fault = None;
-    let Some(reader) = super::open_matrix_observed(series, bounds, interval, control, account, |sample, row| {
-        if !statistics_only && sample.time_ms > interval.lower_ms && sample.time_ms <= interval.end_ms
-            && !sample.value.is_stale()
-        {
-            let value = crate::matrix_reader::window_value(sample.value, sample.time_ms, interval.end_ms);
-            row.samples_read(statistics::weight(value));
-            fault = smooth.capture_neighbors(&mut neighbors, SampleRef { value, ..sample }, row).err();
+    let mut decoder = statistics_only.then(crate::histogram_stats::StatisticsDecoder::default);
+    let mut failure = None;
+    let mut receive = |sample: SampleRef<'_>, row: &Row| {
+        if failure.is_some() {
+            return;
         }
+        failure = (|| {
+            let projected = decoder.as_mut().map(|decoder| {
+                decoder.next_with(sample.value, crate::histogram_work::HistogramWork::streaming(row))
+            }).transpose()?;
+            if sample.time_ms > interval.lower_ms && sample.time_ms <= interval.end_ms
+                && !sample.value.is_stale()
+            {
+                let value = projected.as_ref().map_or(sample.value, |(value, _)| value.as_ref());
+                let value = crate::matrix_reader::window_value(value, sample.time_ms, interval.end_ms);
+                row.samples_read(statistics::weight(value));
+                smooth.capture_neighbors(&mut neighbors, SampleRef { value, ..sample }, row)?;
+            }
+            Ok::<_, StorageError>(())
+        })().err();
+    };
+    let Some(mut reader) = super::open_matrix_observed(series, bounds, interval, control, account, |sample, row| {
+        receive(sample, row);
         Ok(())
     })? else {
         return Ok(crate::range_rates::RateOutput::default());
     };
-    let mut reader = reader.with_statistics(statistics_only);
-    let result = if statistics_only {
-        reader.visit_members(super::Read::Forward, row, |_, sample| {
-            row.samples_read(statistics::weight(sample.value));
-            smooth.receive(sample);
-            Ok(())
-        })?;
-        smooth.finish_with(row, |consume| {
-            reader.visit_members(super::Read::Replay, row, |index, sample| {
-                Ok(consume(index, sample)?)
-            })
-        })?
-    } else {
-        reader.visit_consuming_members(row, true, true, |sample| {
-            row.samples_read(statistics::weight(sample.value));
-            if fault.is_none() {
-                fault = smooth.capture_neighbors(&mut neighbors, sample, row).err();
-            }
-            true
-        })?;
-        if let Some(error) = fault { return Err(error.into()); }
-        smooth.finish_with(row, |consume| neighbors.visit(consume).map_err(ExecutionError::from))?
-    };
+    reader.visit_after_consuming_prime(row, |sample| receive(sample, row))?;
+    if let Some(error) = failure { return Err(error.into()); }
+    let result = smooth.finish_with(row, |consume| neighbors.visit(consume).map_err(ExecutionError::from))?;
     reader.release(row)?;
     Ok(result)
 }

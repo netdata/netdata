@@ -314,19 +314,22 @@ impl ComputedInstant {
         final_tick: bool,
         companion: Option<SampleRef<'_>>,
         row: &crate::streaming::Row,
+        work: &mut WindowWork,
     ) -> Result<(Output, u64), ExecutionError> {
         let units = self.logical.settle(0);
-        let mut result: Output = self.tails.finish_window(final_tick, row.control, row.account)?.into();
+        let next = (!final_tick).then(|| physical + scan.schedule.step_ms);
+        let lower = next.map_or(i64::MAX, |next| next - scan.schedule.width);
+        let mut result: Output = self.tails.finish_window(lower, row.control, row.account)?.into();
         result.nonempty = units != 0;
-        if !final_tick {
-            let next = physical + scan.schedule.step_ms;
-            let lower = next - scan.schedule.width;
+        if let Some(next) = next {
             self.tails.expire(lower);
             if let Some(companion) = companion
                 && companion.time_ms > lower && !companion.value.is_stale()
             {
                 let live = scan.live_memberships(companion.time_ms, lower, scan.live_capacity(next));
                 self.receive(numeric::first_window_view(companion, scan.grid(physical)), live, row)?;
+                work.max_windows = work.max_windows.max(live as u64);
+                work.folds = work.folds.saturating_add(live as u64);
             }
         }
         Ok((result, units))
@@ -901,7 +904,7 @@ impl ComputedWindowState {
                 WindowState::Instant(state) => {
                     let result = if let Some(tail) = state {
                         tail.settle(&scan, physical, final_tick,
-                            typed.input.produced_lanes(physical).nth(1), row)?
+                            typed.input.produced_lanes(physical).nth(1), row, &mut run.work)?
                     } else {
                         (Output::default(), 0)
                     };
@@ -1151,5 +1154,64 @@ impl ComputedWindowState {
     }
     pub(super) fn restore_output(&mut self, output: super::graph::TickVector) {
         self.output = Some(output);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        accounting::EngineAccounting,
+        annotations::AnnotationKind,
+        histogram::FloatHistogram,
+        streaming::Row,
+        value::SampleValueRef,
+    };
+
+    #[test]
+    fn computed_instant_tail_defers_the_exact_upper_histogram() {
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let row = Row::new(&control, &account);
+        let histogram = FloatHistogram { count: 4.0, zero_count: 4.0, ..Default::default() };
+        let companion = SampleRef {
+            time_ms: 2_000, start_time_ms: 0,
+            value: SampleValueRef::FloatHistogram(histogram.as_ref()),
+        };
+        let float = |time| SampleRef {
+            time_ms: time, start_time_ms: 0, value: SampleValueRef::Float(time as f64 / 1000.0),
+        };
+        let scan = MovingScan {
+            ticks: TimeBounds { start_ms: 2_000, end_ms: 3_000 },
+            schedule: WindowSchedule { width: 2_000, step_ms: 1_000, range_ns: 2_000_000_000, max_windows: 2 },
+            statistics_only: false,
+        };
+        for counter in [false, true] {
+            let forward = ForwardWindow {
+                scan,
+                operator: Operator::Window(WindowOperator::Instant { counter, start_timestamps: false }),
+            };
+            let mut state = forward.state().unwrap();
+            let mut work = WindowWork::default();
+            let accept = forward.receive(&mut state, 2_000, 2_000, [float(1_000)].into_iter(), &row, &mut work).unwrap();
+            assert_eq!(accept, Some(1_000));
+            let retain = forward.receive(&mut state, 2_000, 2_000, [float(2_000), companion].into_iter(), &row, &mut work).unwrap();
+            assert_eq!(retain, None);
+            let WindowState::Instant(Some(tail)) = &mut state else { unreachable!() };
+            let (first, units) = tail.settle(&scan, 2_000, false, Some(companion), &row, &mut work).unwrap();
+            // Go engine.go:3120–3165 takes only the float at the exact upper edge.
+            assert!(matches!(first.value, Some(OwnedValue::Float(1.0))));
+            assert_eq!(units, 2);
+            forward.receive(&mut state, 3_000, 3_000, [float(3_000)].into_iter(), &row, &mut work).unwrap();
+            let WindowState::Instant(Some(tail)) = &mut state else { unreachable!() };
+            let (second, units) = tail.settle(&scan, 3_000, true, None, &row, &mut work).unwrap();
+            // Go functions.go:851–896 replaces the earlier equal-time float with the histogram.
+            assert!(second.value.is_none());
+            assert_eq!(second.annotations[0], Some(AnnotationKind::MixedFloatsHistograms));
+            assert_eq!(units, 2 + 11);
+            // One membership at 1s, two at 2s, then the deferred companion and one at 3s.
+            assert_eq!(work.folds, 5);
+        }
+        account.snapshot().assert_memory_released();
     }
 }
