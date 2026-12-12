@@ -152,7 +152,7 @@ A step SOW cites the umbrella's decisions by number instead of restating them.>
 
 ## Steps <!-- sow:umbrella-only -->
 
-See "Umbrella And Step SOWs" in `AGENTS.md`; delete this section in non-umbrella SOWs.
+See `.agents/instructions/sow.md#umbrella-and-step-sows`. Omit this section in non-umbrella SOWs.
 
 | # | Step SOW | Status | PR |
 |---|---|---|---|
