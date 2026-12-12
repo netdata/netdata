@@ -126,8 +126,9 @@ func textPlanExpression(content string) string {
 }
 
 // ParseText reads a plan in PostgreSQL's text EXPLAIN format, as pg_stat_monitor and Aurora record it, into the
-// rows of the plan table. The Node column keeps each node line as recorded. It never fails: a line it cannot place
-// becomes a detail of the closest node, so a cut plan shows what it holds.
+// rows of the plan table. The Node column keeps each node's label as recorded, without its indentation and child
+// arrow. It never fails: a line it cannot place becomes a detail of the closest node, so a cut plan shows what it
+// holds.
 func ParseText(text string) []Row {
 	return parseTextPlanLines(textPlanLines(text))
 }
@@ -205,7 +206,7 @@ func parseTextNode(label, subplan string, id, parent, depth int) Row {
 		ID:           id,
 		Parent:       parent,
 		Depth:        depth,
-		Node:         nodeLine(depth, subplan, label),
+		Node:         nodeLine(subplan, label),
 		Relationship: subplan,
 	}
 	if suffix != "" {

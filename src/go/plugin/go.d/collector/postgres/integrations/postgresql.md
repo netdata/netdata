@@ -1047,9 +1047,10 @@ One row per active session, with its statement, timing, wait event and client.
 
 ### Query Plan
 
-Shows how PostgreSQL runs a statement from [Top Queries](#top-queries), one row per plan node, indented under
+Shows how PostgreSQL runs a statement from [Top Queries](#top-queries), one row per plan node, as a tree under
 the node it feeds: which scans, joins and sorts add the most estimated cost, whether it uses the index you
-expect, and which plans its executions used and how often. The `plan` parameter picks the plan; `auto` shows
+expect, and which plans its executions used and how often. Sorting by another column lists the nodes
+without the tree. The `plan` parameter picks the plan; `auto` shows
 the recorded plan with the most time, or the estimated plan when the statement has none. Open it from a Top
 Queries row with the row's Query Plan action, or pick the statement here. An open view refreshes every five
 minutes.
@@ -1269,7 +1270,7 @@ non-default planner settings it used.
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
 | Order | integer |  | hidden | Position of the node in the plan, in `EXPLAIN` order, top first. |
-| Node | string |  |  | The operation, index and scan target in a psql-style label, indented under the node it feeds. The first node of a subplan starts with the subplan's name, such as `CTE c` or `InitPlan 1`. A recorded plan shows each node's label as the server recorded it; its estimates and measurements are in the other columns. |
+| Node | string |  |  | The operation, index and scan target in a psql-style label, shown in plan order as a tree under the node it feeds. The first node of a subplan starts with the subplan's name, such as `CTE c` or `InitPlan 1`. A recorded plan shows each node's label as the server recorded it, without its indentation; its estimates and measurements are in the other columns. |
 | Cost % | float | % |  | The share of the plan's estimated cost the node adds by itself: its Self Cost divided by the highest total cost in the plan. |
 | Self Cost | float |  |  | Estimated cost of the node alone: its total cost minus its children's, in planner cost units. A Nested Loop counts its inner side once, so its own cost includes the repeated inner scans. |
 | Est. Total Cost | float |  |  | Estimated cost of the node and every node below it, in planner cost units. Compare costs within one plan, not across servers. |

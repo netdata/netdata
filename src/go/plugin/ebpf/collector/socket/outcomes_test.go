@@ -31,7 +31,7 @@ import (
 )
 
 func TestSocketTCPOutcomeCharts(t *testing.T) {
-	collecttest.AssertChartTemplateSchema(t, outcomeChartTemplate)
+	collecttest.AssertChartTemplateSchema(t, chartTemplate)
 	reader := ebpftest.NewReader[tcpoutcome.Counters](t.Context())
 	c := New(pidpublish.New())
 	c.CollectTCPOutcomes = true

@@ -34,6 +34,8 @@ type localState struct {
 	members       map[status.Membership]int
 	activeMembers int
 	units         unitCounts
+	// noOwnerSince holds, for every unit without an owner in the latest decision, since when it has had none.
+	noOwnerSince []time.Time
 }
 
 // unitCounts sums up the units of the group as the local member sees them.
@@ -79,9 +81,11 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		controlCh: make(chan controlRequest),
 		stopped:   make(chan struct{}),
 		unitsCh:   make(chan struct{}, 1),
-		role:      resumed.role,
-		roleSince: resumed.roleSince,
-		status:    statusNoListener,
+		// A new runtime counts from its own first decision, even when it resumes its predecessor's role.
+		noOwnerSince: make(map[string]time.Time),
+		role:         resumed.role,
+		roleSince:    resumed.roleSince,
+		status:       statusNoListener,
 	}
 	if c.network == nil && !saved.ForcedStandby {
 		// A group of one has nobody to wait for.
@@ -204,6 +208,8 @@ type groupRuntime struct {
 	units ownersvc.Units
 	// sharedLogged is the shared-node report last logged, so it is logged once per change.
 	sharedLogged string
+	// noOwnerSince is since when each unit without an owner has had none in this runtime's decisions.
+	noOwnerSince map[string]time.Time
 	// role is the role reported since roleSince; a resumed runtime starts with its predecessor's.
 	role      decision.State
 	roleSince time.Time
@@ -409,8 +415,48 @@ func (r *groupRuntime) evaluate() error {
 	shared := sharedNodeUnits(units, view)
 	r.logSharedNodes(shared)
 	r.publication.Update(r.rows(view), r.unitRows(view))
-	c.setLocal(r.localState(view, shared))
+	c.setLocal(r.localState(view, shared, trackNoOwner(r.noOwnerSince, d.Units, now)))
 	return nil
+}
+
+// trackNoOwner updates since, from the units of a decision made at now, to since when each unit has had no owner:
+// a unit keeps its time while it stays without an owner and loses it once it has an owner or is gone. It returns
+// the times, a new slice the caller may keep.
+func trackNoOwner(since map[string]time.Time, units []decision.Unit, now time.Time) []time.Time {
+	seen := make(map[string]bool, len(since))
+	for _, u := range units {
+		if u.Owner != "" {
+			continue
+		}
+		seen[u.ID] = true
+		if _, ok := since[u.ID]; !ok {
+			since[u.ID] = now
+		}
+	}
+	maps.DeleteFunc(since, func(id string, _ time.Time) bool { return !seen[id] })
+	return slices.Collect(maps.Values(since))
+}
+
+// noOwnerBound is the longest a normal election leaves a unit without an owner in this member's decisions. A member
+// that is not held and sees no active member takes over by its own timer within twice the hold-down of losing sight
+// of one, and from then on every unit it or a visible peer has gets an owner, except a unit only held members have.
+// A held member waits for its peers instead: a peer may declare a failed active member failed later than this member
+// does, by less than the failure timeout, then takes over by its own timer within twice the hold-down, and its
+// takeover reaches this member with the write of its epoch and one exchange of advertisements. Twice the hold-down
+// covers the peer's election; the failure timeout covers its later detection, the write and the exchange.
+func (c *Collector) noOwnerBound() time.Duration {
+	return 2*c.HoldDown.Duration() + c.FailureTimeout.Duration()
+}
+
+// overdueUnits counts the units that have had no owner for longer than bound at now.
+func overdueUnits(noOwnerSince []time.Time, now time.Time, bound time.Duration) int {
+	var n int
+	for _, t := range noOwnerSince {
+		if now.Sub(t) > bound {
+			n++
+		}
+	}
+	return n
 }
 
 // answers maps the decision to the answer every local consumer of a unit gets. In forced standby every local unit is
@@ -619,7 +665,7 @@ func (r *groupRuntime) unitRows(view peer.View) []status.UnitState {
 	return rows
 }
 
-func (r *groupRuntime) localState(view peer.View, shared []string) *localState {
+func (r *groupRuntime) localState(view peer.View, shared []string, noOwnerSince []time.Time) *localState {
 	members := map[status.Membership]int{
 		status.MembershipAlive: 1,
 	}
@@ -648,6 +694,7 @@ func (r *groupRuntime) localState(view peer.View, shared []string) *localState {
 		members:       members,
 		activeMembers: len(r.decision.ActiveMembers),
 		units:         units,
+		noOwnerSince:  noOwnerSince,
 	}
 }
 

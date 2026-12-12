@@ -2,7 +2,7 @@
 
 **Netdata is an observability platform for systems, networks, clouds and applications, designed to simplify and automate operations and troubleshooting, with high-fidelity, real-time insights, and with your metrics, logs and traces kept in your own infrastructure.**
 
-Install it, and every system and application you run is collected, charted, scored for anomalies and watched by alerts from the first minute. You start with working dashboards and alerts, not a blank page, and shape them from there: add your own, tune the ones that matter, and choose which ones notify you. It works the same on your first node and on a very large fleet.
+Install it, and every system and application you run is collected, charted, scored for anomalies and watched by alerts from the first minute. You start with working dashboards and alerts, not a blank page, and shape them from there: add your own, tune the ones that matter, and choose which ones notify you. It works the same on your first node and on a very large fleet. And when something breaks, Netdata shows you where to look and tells you what caused it, with the evidence.
 
 Instead of centralizing the data, Netdata **distributes the observability engine** to each system, **keeping data local** while providing **unified access**. This architecture enables **linear scaling** to millions of metrics per second and terabytes of logs, **automated root cause analysis**, a faster experience and significantly **lower total cost of ownership**.
 
@@ -10,7 +10,7 @@ This page explains what Netdata is and the principles behind it. [Netdata Design
 
 ## What it covers
 
-- **Observability platform:** metrics, logs, traces, machine learning, topologies, flows, anomalies, forecasting and live views, in one platform.
+- **Observability platform:** metrics, logs, traces, machine learning, topologies, flows, anomalies, forecasting and live views, with automated root cause analysis and an AI SRE over all of them, in one platform.
 - **Systems:** Linux, Windows, macOS and FreeBSD, from IoT and edge devices to bare-metal servers, virtual machines, Kubernetes, HPC and data centers.
 - **Networks:** 1,750+ SNMP profiles, 150k+ SNMP trap profiles, BGP, NetFlow, sFlow and IPFIX flows, topology, and licence management. See the [network performance monitoring docs](/docs/npm/README.md).
 - **Clouds:** AWS, Azure and GCP, plus private and hybrid clouds.
@@ -18,13 +18,19 @@ This page explains what Netdata is and the principles behind it. [Netdata Design
 
 ## How Netdata is different
 
+### AI at the core
+
+**Machine learning, a scoring engine and AI work together to find the root cause and impact of problems automatically.**
+
+Machine learning runs inside every Agent and Parent and scores every metric for anomalies as it is collected. When many metrics turn anomalous together, Netdata lists that period as a Finding, so you know where to look even when no alert fired. A scoring engine ranks the metrics that behaved unusually or changed in a Finding or in any time window you select. Netdata AI investigates from that evidence and, in about two minutes, gives you a report: the root cause, what it affected, the order in which things happened and what to do next, with the theories it tested and dropped. The AI SRE does this on its own, day and night, for alerts and for anomalies no alert covered, and sends the report to your team's channels. The MCP server gives any AI assistant the same evidence. You can install Netdata in the middle of a crisis and get real-time insights and AI-assisted troubleshooting immediately.
+
 ### Automated
 
 **Netdata does the work other approaches leave to your team.**
 
 It discovers collection sources and starts collecting. It builds dashboards algorithmically from the structure of the data, so every metric has a correct chart. It ships pre-configured alerts that watch each instance of the components it finds. It discovers dependencies between systems and applications. It runs machine learning on every metric, and it manages itself.
 
-At 3 a.m., you search for a metric, find it already charted, and see which metrics behaved unusually in the incident window.
+At 3 a.m., you search for a metric, find it already charted, see which metrics behaved unusually in the incident window, and ask for the root cause with one click.
 
 ### High fidelity, in real time
 
@@ -41,12 +47,6 @@ Because Netdata evaluates every metric every second, anomalies such as traffic f
 **Data is stored where it is created: on your Agents and Parents.**
 
 Your metrics, logs and traces leave your servers only when someone views them. Netdata Cloud routes queries to the nodes that hold the data and merges the answers, and it is not in the data path. Every Agent keeps working without Cloud and without internet access. Netdata meets data-sovereignty and residency requirements by design, and keeping data at the edge means no egress charges for monitoring data.
-
-### AI at the core
-
-**Machine learning, a scoring engine and AI work together to find the root cause and impact of problems automatically.**
-
-Machine learning runs inside every Agent and Parent and scores every metric for anomalies as it is collected. A scoring engine ranks the metrics that behaved unusually or changed in any time window you select. Netdata AI investigates from that evidence, performs root-cause and impact analysis and writes AI reports. The MCP server gives any AI assistant the same evidence. You can install Netdata in the middle of a crisis and get real-time insights and AI-assisted troubleshooting immediately.
 
 ## The principles behind it
 
@@ -95,6 +95,7 @@ The same rule holds across the fleet: when a node does not answer a query, the d
 
 Alerts are templates that apply to each database, web server, container and service as it appears, so new instances are covered automatically and an alert tells you which instance is failing. Conditions that matter but should not wake anyone are visible on the dashboard but do not send notifications by default. Every stock alert can be edited or disabled, and you can add your own, from the dashboard or in configuration files. See [notifications](/docs/alerts-and-notifications/notifications/README.md) for the channels your team uses.
 
+- **Every alert can be investigated:** Ask AI on an alert, or in its email, returns whether it is a real problem, its cause and its impact.
 - **Coverage from the start**, plus your own alerts where you need them.
 - **Early detection** of component failures before they become service outages.
 
@@ -133,7 +134,7 @@ flowchart TB
     P1("**Parent 1**")
     P2("**Parent 2**")
 
-    NC("**Netdata Cloud**<br/>Dashboards, Alerts, AI")
+    NC("**Netdata Cloud**<br/>Dashboards, Alerts, AI SRE")
 
     C1 -->|streaming| P1
     C2 -->|streaming| P1
@@ -159,7 +160,7 @@ flowchart TB
 |---|---|
 | [**Netdata Agent**](/docs/deployment-guides/standalone-deployment.md) | The complete engine on every system: collection, storage, query engine, dashboard, machine learning and alerting. It works alone, with no other component. |
 | [**Netdata Parent**](/docs/deployment-guides/deployment-with-centralization-points.md) | The same software, configured as a Parent. It receives streams from many Agents, stores their metrics, runs machine learning and alerts for them, and answers queries for them. Parents form active-active clusters. |
-| [**Netdata Cloud**](/docs/netdata-cloud/README.md) | SaaS or On-Prem, including air-gapped. Routes each query to the Parents that hold the data, merges the results, and adds users, roles, notifications and AI. It is not in the data path. |
+| [**Netdata Cloud**](/docs/netdata-cloud/README.md) | SaaS or On-Prem, including air-gapped. Routes each query to the Parents that hold the data, merges the results, and adds users, roles, notifications, Netdata AI and the AI SRE. It is not in the data path. |
 
 ## Who it is for
 
@@ -169,7 +170,7 @@ flowchart TB
 
 - **It collects everything, every second.** Collecting everything is usually too expensive, so teams have to choose what to watch, and during a crisis the data they need is often missing. Netdata stores data as close as possible to the systems that produce it, in compact databases, so complete coverage costs under 5% of one CPU core, about 200 MB of RAM and a few GB of disk per node, instead of a monitoring bill that rivals the infrastructure it monitors, and gives you the most complete picture when it matters most.
 - **It visualizes everything.** Usually every chart is built and maintained by hand, so dashboards cover only what someone thought of in advance, and large setups drift into hundreds of inconsistent dashboards nobody trusts. Netdata gives every metric its meaning at collection time and builds the dashboards from it, so every metric has a correct chart, organized the same way across every node, and nothing is missing when you go looking for it.
-- **It runs machine learning on every metric.** Netdata uses machine learning to model the behavior of the infrastructure and applications. During an incident, anomalies appear in clusters across related components, revealing dependencies that would otherwise go unnoticed and showing how problems cascade across systems, networks and applications. Netdata uses these clusters to rank what changed and gives them to its AI as context to reason about the cause. This is the basis of its automated root-cause analysis.
+- **It runs machine learning on every metric.** Netdata uses machine learning to model the behavior of the infrastructure and applications. During an incident, anomalies appear in clusters across related components, revealing dependencies that would otherwise go unnoticed and showing how problems cascade across systems, networks and applications. Netdata uses these clusters to show you when and where something went wrong (Findings), to rank what changed, and as the context its AI reasons from to find the cause. This is the basis of its automated root-cause analysis.
 - **It needs no specialized skills.** Observability usually depends on query languages and dashboard engineering, so troubleshooting waits for the few experts who know them. In Netdata, every engineer works with the same views and the same tools, with no query language to learn. Every engineer can investigate incidents on their own and learns the environment by seeing the whole picture.
 
 Netdata is full-stack observability: infrastructure, applications, networks, databases, logs and cloud. It is not a business-intelligence, SIEM, ITSM or data-warehouse platform; it can export metrics and forward logs and traces to the systems that are.
@@ -180,12 +181,12 @@ Netdata is full-stack observability: infrastructure, applications, networks, dat
 
 - **Discovery:** applications, containers and services are found and monitored automatically. See the [Complete Product Description](/docs/netdata-complete-product-description.md).
 - **A verified chart for every metric,** organized in a table of contents that adapts to the data. See [Netdata charts](/docs/dashboards-and-charts/netdata-charts.md).
+- **Root cause analysis:** Findings in the Anomalies tab, and Netdata AI to investigate any of them, any alert or any period you highlight; or connect your own AI assistant through the [MCP server](/docs/netdata-ai/mcp/README.md).
 - **Anomaly detection** on every metric. See [machine learning](/docs/ml-ai/ml-anomaly-detection/ml-anomaly-detection.md).
 - **Pre-configured alerts** for systems and applications, with [notifications](/docs/alerts-and-notifications/notifications/README.md) to the tools your team uses.
 - **Logs:** systemd journal, Windows event logs and macOS unified logs, explored in place, and OpenTelemetry logs ingested and stored locally or on S3. See [working with logs](/docs/category-overview-pages/working-with-logs.md).
 - **OpenTelemetry metrics, logs and traces** through OTLP. See [OpenTelemetry](/docs/category-overview-pages/opentelemetry.md).
 - **Live views:** processes, network connections, systemd units and more, through [Functions](/docs/top-monitoring-netdata-functions.md).
-- **AI:** ask Netdata AI, or connect any AI assistant through the [MCP server](/docs/netdata-ai/mcp/README.md).
 
 Custom dashboards are supported but optional: Netdata provides single-node, multi-node and fleet-level dashboards automatically.
 
@@ -228,7 +229,11 @@ Netdata configurations are infrastructure-as-code friendly, and provisioning sys
 
 ### What does Netdata replace?
 
-Netdata is a complete, standalone observability platform: it covers collection, storage, dashboards, alerting and machine learning in one product.
+Netdata is a complete, standalone observability platform: it covers collection, storage, dashboards, alerting, machine learning and root cause analysis in one product.
+
+### Does Netdata tell me what is wrong, or only show me data?
+
+It tells you. Findings point to the periods worth investigating, and one click on a Finding, an alert or a highlighted period returns the root cause, the impact and the next steps, with the evidence. The AI SRE does the same without being asked.
 
 ### Do I need to run anything besides Netdata?
 

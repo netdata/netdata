@@ -372,6 +372,64 @@ attempting to attach probes.
 sudo env NETDATA_EBPF_TEST_NO_BTF=1 ./coverage.test -test.v -test.run '^TestNoKernelBTF$'
 ```
 
+## Check TCP accept queue overflows
+
+Use a quiet, disposable Linux guest with kernel BTF, IPv4 and IPv6 loopback,
+and privileges to attach the probes. Keep unrelated inbound traffic idle.
+This check binds each listener before tracing starts and reads its socket
+cookie only after a burst. It checks IPv4, native IPv6 and IPv4-mapped IPv6,
+listener identity after close, interval rotation and cumulative counters.
+
+```sh
+sudo env NETDATA_EBPF_TEST_TCP_ACCEPT_OVERFLOWS=1 \
+    ./coverage.test -test.v -test.run '^TestTCPAcceptOverflows$'
+```
+
+To verify workload labels, run the test in a cgroup v2 leaf with a 63-byte
+name and set `NETDATA_EBPF_TEST_TCP_WORKLOAD` to that name. Repeat with a
+64-byte leaf and set the variable to an empty string.
+
+For a live comparison, baseline each receiving namespace's
+`TcpExt.ListenOverflows` and leave tracing active through listener close.
+Bracket the final map sample with stable kernel readings. A socket's drop
+counter includes other events and cannot establish an overflow split
+between co-bound listeners. See the [attribution checks](../../validation-findings.md#tcp-accept-queue-overflows).
+
+## Check outbound TCP retransmissions
+
+Use a quiet, disposable Linux VM with kernel BTF, loopback IPv4 and IPv6
+and privileges to attach the probes. The test filters packets on its own
+receiving sockets. It compares retries with the sender's `TCP_INFO` before
+and after reconnecting the same descriptor to a new destination. It also
+checks reverse traffic, mapped IPv6, retries after a write-side shutdown,
+idle polls and cumulative chart inputs.
+
+```sh
+sudo env NETDATA_EBPF_TEST_TCP_RETRANSMISSIONS=1 \
+    ./coverage.test -test.v -test.run '^TestTCPRetransmissions$'
+```
+
+Both this test and `TestTCPOutcomes` can check the connecting cgroup name.
+Run the test process in a cgroup v2 leaf of 62 or 63 bytes and set
+`NETDATA_EBPF_TEST_TCP_WORKLOAD` to the exact leaf name. Repeat with a
+64-byte or longer leaf and set the variable to an empty string to verify
+that neither probe reports a truncated name. Leaving the variable unset
+skips the name check.
+
+The capacity check holds 32,768 active opens in the handshake. It needs a
+high file descriptor limit and enough guest memory for the pending sockets.
+Verify that two more attempts produce two untracked opens, including one
+that establishes and retransmits. After a slot is freed, a new connection
+must report exactly its own segments.
+
+```sh
+sudo sh -c 'ulimit -n 65536 && exec env NETDATA_EBPF_TEST_TCP_RETRANSMISSION_CAPACITY=1 \
+    ./coverage.test -test.v -test.run "^TestTCPRetransmissionCapacity$"'
+```
+
+See [the installed Agent comparison](../../validation-findings.md#outbound-tcp-retransmissions)
+for group pressure, timing and cost.
+
 ## Check outbound TCP outcomes
 
 Use a quiet Linux amd64 guest with BTF, IPv4 and IPv6 loopback and client

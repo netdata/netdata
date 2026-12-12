@@ -13,7 +13,8 @@
 |-----------------------|----------------------------------------------------------|
 | `charttpl`            | Template decode/defaults/validation                      |
 | `chartengine.Compile` | Build immutable program IR                               |
-| `Engine.PreparePlan`  | Prepare plan actions plus explicit commit/abort boundary |
+| `Engine.PreparePlan`  | Build an owned plan with explicit commit and abort       |
+| `Engine.PrepareEmission` | Lend actions to JobV2 for synchronous serialization   |
 | `chartemit.ApplyPlan` | Emit plan to Netdata wire protocol                       |
 
 ## Collector-Facing Contract
@@ -125,23 +126,25 @@ between scopes; mutable route caches and lifecycle state remain scope-owned.
 
 ## End-to-End Example (Single Flow)
 
+This standalone example drives one collection and publishes an owned plan. In a real job, the runtime manages
+the cycle and reuses the engine across collections. The collector binds instruments once and writes during `Collect`.
+
+The two commits have different purposes. The metric commit makes the observations readable. The plan commit
+advances chart state only after `admit` accepts the complete buffered output. If collection fails before the
+metric commit, call `AbortCycle`. A failed `CommitCycleSuccess` already closes the cycle.
+
 ```go
-runStart := time.Now() // the collection time of this run's samples
+func publishExample(admit func([]byte) error) error {
+	store := metrix.NewCollectorStore()
+	managed, _ := metrix.AsCycleManagedStore(store)
+	cycle := managed.CycleController()
+	requests := store.Write().SnapshotMeter("app").Counter("requests_total")
 
-// 1) Collector writes metrics.
-store := metrix.NewCollectorStore()
-meter := store.Write().SnapshotMeter("app")
-meter.Counter("requests_total").ObserveTotal(100)
-
-// 2) Engine loads chart template.
-engine, err := chartengine.New(
-	chartengine.WithEnginePolicy(chartengine.EnginePolicy{
-		Autogen: &chartengine.AutogenPolicy{Enabled: false},
-	}),
-)
-// handle err
-
-err = engine.LoadYAML([]byte(`
+	engine, err := chartengine.New()
+	if err != nil {
+		return err
+	}
+	err = engine.LoadYAML([]byte(`
 version: v1
 groups:
   - family: App
@@ -155,30 +158,41 @@ groups:
           - selector: app.requests_total
             name: requests
 `), 1)
-// handle err
+	if err != nil {
+		return err
+	}
 
-// 3) Prepare plan from flattened+raw reader, emit it, then commit.
-// ReadFlatten() is included even for templates with static dimensions
-// because it is required for inferred dimensions, structured-family autogen,
-// and is the standard pattern.
-attempt, err := engine.PreparePlan(store.Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-// handle err
-plan := attempt.Plan()
-defer attempt.Abort()
+	runStart := time.Now()
+	cycle.BeginCycle()
+	requests.ObserveTotal(100)
+	if err := cycle.CommitCycleSuccess(); err != nil {
+		return err
+	}
 
-// Every chart update ends with its collection time (see jobruntime "Chart Sample Times").
-err = chartemit.ApplyPlan(api, plan, chartemit.EmitEnv{
-	TypeID:      "plugin.job",
-	UpdateEvery: 1,
-	Plugin:      "example",
-	Module:      "example",
-	JobName:     "example",
-	CollectedAt: netdataapi.NewSampleTime(runStart),
-})
-// handle err
-err = attempt.Commit()
-// handle err
+	reader := store.Read(metrix.ReadRaw(), metrix.ReadFlatten())
+	attempt, err := engine.PreparePlan(reader)
+	if err != nil {
+		return err
+	}
+	defer attempt.Abort() // No-op after commit.
 
+	var output bytes.Buffer
+	env := chartemit.EmitEnv{
+		TypeID:      "plugin.job",
+		UpdateEvery: 1,
+		Plugin:      "example",
+		Module:      "example",
+		JobName:     "example",
+		CollectedAt: netdataapi.NewSampleTime(runStart),
+	}
+	if err := chartemit.ApplyPlan(netdataapi.New(&output), attempt.Plan(), env); err != nil {
+		return err
+	}
+	if err := admit(output.Bytes()); err != nil {
+		return err
+	}
+	return attempt.Commit()
+}
 ```
 
 ## PreparePlan Lifecycle
@@ -186,8 +200,9 @@ err = attempt.Commit()
 Plans returned by `PreparePlan` and `PreparePlanWithOptions` own their update actions.
 They can be inspected after commit, abort and later builds. JobV2 calls
 `Engine.PrepareEmission` to serialize each host scope synchronously using a reusable
-update buffer. The returned `EmissionAttempt` keeps the transaction and lifecycle
-actions needed for publication and cleanup.
+update buffer. Only use borrowed updates and their dimension values inside the
+serialization callback. The returned `EmissionAttempt` keeps the transaction and
+lifecycle actions needed for publication and cleanup.
 
 `PreparePlan` executes a deterministic phase pipeline.
 Terms like "materialized state" and "route cache" are defined in the Engine State section below.
@@ -243,10 +258,10 @@ flag, so validation tooling does not reproduce compiler or planner precedence ru
 
 | Scenario                                                                       | Required reader mode                                                       |
 |--------------------------------------------------------------------------------|----------------------------------------------------------------------------|
-| Static named dimensions only                                                   | `Read(...)` is sufficient (no flatten needed)                              |
+| Static named dimensions over scalar series                                    | `Read()` is sufficient                                                    |
 | Inferred dimensions (`name` and `name_from_label` omitted)                     | Must use flattened reader metadata (`ReadFlatten`)                         |
-| Structured autogen families (`Histogram`, `Summary`, `StateSet`, `MeasureSet`) | Must use flattened reader metadata (`ReadFlatten`) or they are not visible |
-| Runtime/default `CollectorV2` path                                                | `Read(ReadRaw(), ReadFlatten())`                                           |
+| Structured families used by selectors or autogen                               | `ReadFlatten()` exposes the projected scalar series                        |
+| JobV2 and collector publication benchmarks, per host scope                     | `Read(ReadRaw(), ReadFlatten(), ReadHostScope(key))`                       |
 
 If inferred dimensions are present without flattened reader metadata, `PreparePlan` returns an explicit error.
 
@@ -517,24 +532,59 @@ once per cycle; when the store implements `metrix.RuntimeBatchWriter`, a flush p
 
 ## Performance Validation
 
-Steady collector-mode benchmarks must advance the successful collection sequence. Replanning a previously committed
-sequence intentionally deduplicates its updates, so a repeated-snapshot benchmark must instead use runtime planner mode.
-Benchmarks should verify emitted chart/dimension counts and values after warmup.
+For changes to synchronous emission, start with `BenchmarkBV2CycleLabeledEntities`. An improvement to
+`PrepareEmission` can be invisible in `collecttest.BenchmarkPublication` because that helper builds owned plans.
 
-Planning work is O(scanned series + retained charts); allocations follow what changed and the plan output. An
-unchanged chart allocates only its boxed update action: per-build chart state and the journal's record slices are
-engine scratch reused between builds, update values come from a block sized by the previous build, and the abort journal
-records only sequence stamps and scratch values of observed charts (transient per attempt). New or changed charts,
-labels and dimensions additionally allocate their definitions. Each plan also pays a small constant setup (build
-context, the attempt with its inline journal, one callback per series pass). `TestAutogenWarmPlanAllocationEnvelope` guards the steady envelope and
-`TestPlanAbortRestoresCommittedState` the abort contract.
+| Question | Benchmark | Timed work |
+| --- | --- | --- |
+| What does a steady JobV2 cycle cost? | `BenchmarkBV2CycleLabeledEntities` | Warm `runOnce` with 300 or 2,100 labeled series in one scope, from synthetic metric writes through synchronous emission to `io.Discard`. |
+| How does the job scale across hosts? | `BenchmarkBV2CollectAndEmitMultiScope`, `BenchmarkBV2CollectAndEmitRetainedScopes` | The same job path with one series per scope. The first varies live scopes (1, 8, 64). The second alternates observing all 64 and half of them. |
+| What does publication cost for a specific collector? | `BenchmarkPublication` in a collector package | Template capture, metric commit, scope discovery, reads, `PreparePlanWithOptions`, serialization into a buffer, plan commit and runtime metrics flush. |
+| How much time goes into planning? | `BenchmarkBuildPlanBySeriesCardinality`, `BenchmarkAutogenMixedChurn` | Build and commit owned plans from prepared readers. Collection, metric commit and serialization are outside the timer. |
 
-`BenchmarkAutogenMixedChurn` measures a bounded population with stable, partially replaced, or fully replaced
-identities; `BenchmarkCollectExpiryRemovals` covers stable, partial, and mass expiry across chart/dimension shapes.
-Metric collection and fixture setup are outside those planner/expiry timers. Expiry scans retained charts and enabled
-dimensions but sorts only actual removals. Steady expiry allocates no removal memory; staging and output still scale
-with retained/output cardinality. Unit allocation envelopes guard these properties; elapsed benchmark timings are
-development-machine trends, not CI limits.
+The JobV2 fixtures exclude scheduling, external collection I/O and Agent backpressure.
+The collector helper stops the timer around `BeginCycle` and `Collect`, including writes. It visits only fresh
+visible scopes and skips JobV2 output admission. Its `charts/cycle` is the nonzero count of chart updates that
+matched across the last three warmup cycles. It does not count dimensions or average the timed iterations.
+
+Run the corresponding commands from `src/go`.
+
+```bash
+go test -run '^$' -bench '^BenchmarkBV2CycleLabeledEntities$' -benchmem ./plugin/framework/jobruntime
+go test -run '^$' -bench '^BenchmarkBV2CollectAndEmit(MultiScope|RetainedScopes)$' -benchmem ./plugin/framework/jobruntime
+go test -run '^$' -bench '^BenchmarkPublication$' -benchmem ./plugin/go.d/collector/prometheus
+go test -run '^$' -bench '^Benchmark(BuildPlanBySeriesCardinality|AutogenMixedChurn)$' -benchmem ./plugin/framework/chartengine
+```
+
+Compare repeated runs of the same workload on the same machine (for example, add `-count=6` and use `benchstat`).
+Check both `B/op` and `allocs/op`. Reusing one large value block may save many bytes but only one allocation.
+Treat `ns/op` as a development-machine trend.
+
+When adding a benchmark, verify chart and dimension counts and values after warmup. In collector mode, commit
+a new collection for each iteration. Replanning an already committed sequence deduplicates updates. If using a
+synthetic reader, advance `LastSuccessSeq` and set `LastSeenSuccessSeq` to match for each observed series, as
+`benchmarkSequenceReader` does. Otherwise the default planner filters those series out. Use `WithRuntimePlannerMode()`
+for runtime-store fixtures that repeat a snapshot.
+
+### Interpreting planner costs
+
+Work depends on series scanned, matching routes, retained charts and dimensions, and emitted values. Public plans
+own a boxed update per unchanged chart and a dimension value block sized from the previous build. JobV2 borrows
+update headers and dimension values through the serialization callback. Each engine keeps one cleared value block
+between calls and drops oversized storage after a large decrease in use. `TestEmissionBufferOwnership` and
+`TestEmissionReusesValuesAfterScanError` cover reuse and failure handling.
+
+Both paths reuse chart scratch and journal record slices. For unchanged charts the journal records sequence stamps
+and scratch values. The planner verifies that chart IDs are strictly increasing in the previous order and sorts
+again on a mismatch, a spill or a gap in the block. New or changed charts, labels and dimensions additionally
+allocate their definitions. `TestAutogenWarmPlanAllocationEnvelope` guards steady allocations and
+`TestPlanAbortRestoresCommittedState` covers rollback.
+
+`BenchmarkAutogenMixedChurn` varies the fraction of identities replaced in a bounded population.
+`BenchmarkCollectExpiryRemovals` isolates expiry across chart and dimension shapes. Expiry scans retained
+charts and enabled dimensions but sorts only actual removals. Steady expiry allocates no removal memory.
+
+### Context limits
 
 Output admission reuses each candidate chart's distinct observed count: O(candidate charts + contexts) work and
 O(contexts) additional state per attempt, with no second dimension set or source scan. Changed raw context aliases
@@ -556,9 +606,11 @@ and cached labels through omission/recovery; admission itself does not add a pas
 includes repeated growth and recovery. Candidate sizing follows the pre-admission population to avoid repeated cold
 chart-state allocations for omitted contexts.
 
-Chart variables add no work to engines whose templates declare none (one match-index check per series and per updated
-chart) except about 16 bytes per updated chart: the boxed `UpdateChartAction` carries a variable slice header, 64 instead
-of 48 bytes after size-class rounding; the allocation count is unchanged. With variables, each routed variable value is one entry in a per-build map sized from the previous build and
-each emitted value one slot in a per-build block, so allocations stay constant per build rather than per series.
-`BenchmarkBuildPlanChartVariables` compares one chart per instance without variables, with variables fed for one
-instance in ten, and with variables fed for every instance.
+### Chart variable costs
+
+`BenchmarkBuildPlanChartVariables` measures owned plans with one chart per instance. It compares no variable
+declarations with two variables supplied for one in ten instances or for every instance. Even without declarations,
+each boxed `UpdateChartAction` includes a variable slice header. JobV2 reuses the update headers, so the per-chart
+allocation cost of boxing does not apply there. Both paths allocate variable storage on demand. A per-build map
+holds routed variables and a separate block holds emitted variable values. The borrowed dimension block does
+not include these values.

@@ -99,6 +99,11 @@ retain that inventory; the next nonempty admission on a different host replaces 
 Host changes stage materialized reset in the plan attempt. Rejected output preserves the old host's state, and old-host
 retirements are never sent to the new host. Function-only jobs do not require a chart provider.
 
+JobV2 calls `Engine.PrepareEmission` for each scope. `chartemit.ApplyPlan` serializes borrowed updates into a
+buffer inside the callback. JobV2 copies the bytes for output admission and keeps the `EmissionAttempt` for commit
+or abort. The borrowed actions are valid only inside the callback. To measure this path, use the
+[JobV2 benchmarks](../chartengine/README.md#performance-validation).
+
 ## Periodic Collection Offsets
 
 The job manager sends the same tick to its scheduled jobs and gives each job a fixed offset, so jobs with one interval

@@ -99,8 +99,12 @@ func (c *Core) Held() bool {
 // advanced state (active, then standby, then forced standby, then pending) breaking a tie.
 func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 	view := c.normalize(peers)
-	for _, p := range view {
+	for i, p := range view {
 		c.maxSeen = max(c.maxSeen, p.Epoch)
+		if p.State == StateForcedStandby {
+			// A held member advertises no units: a held peer's list arrived after its new state and is stale.
+			view[i].Units = nil
+		}
 	}
 
 	c.updateState(now, view)
@@ -235,8 +239,7 @@ type holder struct {
 }
 
 // decideUnits builds the candidates and owner of every unit known to this member or a visible peer. A member in
-// forced standby lists its units but is never their candidate: a peer may still hold its last unit list, claims
-// included, until the empty list it advertises in forced standby arrives.
+// forced standby, which only this member can be with units listed, lists its units but is never their candidate.
 func decideUnits(members []Member, actives []string) []Unit {
 	holders := make(map[string][]holder)
 	for _, m := range members {

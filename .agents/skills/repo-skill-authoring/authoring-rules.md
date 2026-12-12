@@ -10,7 +10,7 @@ names.
 
 | Owner section | What you must get from it |
 |---|---|
-| `AGENTS.md#project-skills` | where runtime skills live; the same-PR rule for gap-closing and pointer-fixing updates; the slimming pass every skill change ends with and what it reports; the public-skill convention (audience boundary, symlinks, script shape, token safety, the live how-tos catalog); output/reference skill trees and their no-rename rule; the grouped skills index |
+| `.agents/instructions/skills.md#project-skills` | runtime and output skills, same-PR updates, slimming, operator boundaries, symlinks, scripts, token safety and catalogs |
 | `AGENTS.md#durable-ai-facing-artifact-formatting` | retrieval structure, requirement words next to the action, prose width, reflow-only commits |
 | `AGENTS.md#sensitive-data-in-durable-artifacts`, `.agents/sensitive-data-discipline.md#allowed-alternatives` | the public-artifact assumption and the sanitized-evidence requirement; the `<repo>/`-prefixed path form for prose (an anchor citation stays repo-relative without it) |
 | `AGENTS.md#enforcement` | what `.agents/sow/audit.sh` hard-fails on and what the PR gate `.github/workflows/sow.yml` re-checks |
@@ -94,16 +94,15 @@ Structure and routing:
 - When a skill serves more than one audience, `SKILL.md` routes by audience and a topic file SHOULD serve one. Split
   into two skills only when the audiences differ and the seam cuts no shared step and no facts that change together;
   otherwise one skill with a router.
-- The required public catalog shape is owned by `AGENTS.md#project-skills`; capture timing and authorization by
-  `AGENTS.md#knowledge-capture`. In a runtime skill an index file in any subdirectory (`how-tos/INDEX.md`,
-  `recipes/INDEX.md`) is optional: keep it when `SKILL.md` routes it and every listed file exists, otherwise list the
-  files in `SKILL.md`.
+- The required public catalog shape follows `.agents/instructions/skills.md#project-skills`. Capture timing and
+  authorization follow `AGENTS.md#knowledge-capture`. Runtime subdirectory indexes such as `how-tos/INDEX.md`
+  are optional. Keep one when `SKILL.md` routes it and all entries exist. Otherwise list files in `SKILL.md`.
 - A peer skill gets one routing sentence. A one-way prerequisite MAY be declared (an entry-point skill, a
   read-this-first skill).
 - Two skills MUST NOT require each other. When two skills claim one directory, each carries one boundary line.
 - The description names discriminative tasks and representative user phrases, with useful near-miss boundaries.
   Put important review and operation triggers early. Keep exhaustive producer, command and field mappings inside the
-  task router or references; the root index is a concise pointer, not another full trigger inventory.
+  task router or references; keep the grouped index concise.
 - Invocation and review reference selection follow `AGENTS.md#skill-selection`; route the relevant contracts without
   duplicating that policy or forking domain rules by reviewer lens.
 - Recommended skeleton, each element with the skill that shows it: frontmatter trigger (all); an owners block with one

@@ -47,6 +47,14 @@ its own envelope; `RowLinks` is ignored there. Wire semantics belong to the
 [Function contract](../../../plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#selector-relationships) and its
 [row links section](../../../plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#row-links-and-comparisons).
 
+## Tree rows
+
+`ColumnMeta.TreeParent` (and `Column.TreeParent`) serializes as the column's `tree_parent`: the column holding each
+row's parent, as the parent row's `UniqueKey` value, so the dashboard can draw the declaring column as a tree.
+`ValidateTreeParent` requires at most one declaration, naming another column, and a `unique_key` column; the Function
+controller answers a managed data response that fails it with 500. Wire semantics belong to the
+[tree rows section](../../../plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#tree-rows) of the Function contract.
+
 ## Topology focus metadata
 
 `ParamConfig.Focus` declares optional roots/depth roles for aggregate-first topology focus. `RequiredParam` clones

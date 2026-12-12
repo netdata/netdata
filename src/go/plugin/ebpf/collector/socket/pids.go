@@ -29,7 +29,7 @@ func (c *Collector) runPIDs(ctx context.Context, reader native.Reader, pids pidt
 
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return context.Cause(ctx)
 		case <-ticker.C:
 		}
 	}

@@ -24,16 +24,16 @@ func TestPlanRows_TreeShape(t *testing.T) {
 			fixture: "pg17_generic_partition_parallel.json",
 			want: []shape{
 				{node: "Finalize Aggregate"},
-				{node: "->  Gather", relationship: "Outer", details: "Single Copy: false; Workers Planned: 2"},
-				{node: "      ->  Partial Aggregate", relationship: "Outer"},
-				{node: "            ->  Parallel Append", relationship: "Outer", details: "Subplans Removed: 0"},
+				{node: "Gather", relationship: "Outer", details: "Single Copy: false; Workers Planned: 2"},
+				{node: "Partial Aggregate", relationship: "Outer"},
+				{node: "Parallel Append", relationship: "Outer", details: "Subplans Removed: 0"},
 				{
-					node:         "                  ->  Parallel Seq Scan on app.ev1 ev_1",
+					node:         "Parallel Seq Scan on app.ev1 ev_1",
 					relationship: "Member",
 					conditions:   "Filter: ((ev_1.ts >= $1) AND (ev_1.v > $2))",
 				},
 				{
-					node:         "                  ->  Parallel Seq Scan on app.ev2 ev_2",
+					node:         "Parallel Seq Scan on app.ev2 ev_2",
 					relationship: "Member",
 					conditions:   "Filter: ((ev_2.ts >= $1) AND (ev_2.v > $2))",
 				},
@@ -44,37 +44,37 @@ func TestPlanRows_TreeShape(t *testing.T) {
 			want: []shape{
 				{node: "Nested Loop Semi Join", details: "Inner Unique: false"},
 				{
-					node:         "->  CTE big: HashAggregate",
+					node:         "CTE big: HashAggregate",
 					relationship: "CTE big",
 					details:      "Group Key: orders.customer_id; Planned Partitions: 0",
 				},
-				{node: "      ->  Seq Scan on app.orders", relationship: "Outer"},
-				{node: "->  InitPlan 2: Aggregate", relationship: "InitPlan 2"},
-				{node: "      ->  Seq Scan on app.customers", relationship: "Outer"},
+				{node: "Seq Scan on app.orders", relationship: "Outer"},
+				{node: "InitPlan 2: Aggregate", relationship: "InitPlan 2"},
+				{node: "Seq Scan on app.customers", relationship: "Outer"},
 				{
-					node:         "->  Hash Join",
+					node:         "Hash Join",
 					relationship: "Outer",
 					conditions:   "Hash Cond: (c.id = big.customer_id)",
 					details:      "Inner Unique: true",
 				},
 				{
-					node:         "      ->  Seq Scan on app.customers c",
+					node:         "Seq Scan on app.customers c",
 					relationship: "Outer",
 					conditions:   "Filter: (c.region = (InitPlan 2).col1)",
 				},
-				{node: "      ->  Hash", relationship: "Inner"},
+				{node: "Hash", relationship: "Inner"},
 				{
-					node:         "            ->  HashAggregate",
+					node:         "HashAggregate",
 					relationship: "Outer",
 					details:      "Group Key: big.customer_id; Planned Partitions: 0",
 				},
 				{
-					node:         "                  ->  CTE Scan on big",
+					node:         "CTE Scan on big",
 					relationship: "Outer",
 					conditions:   "Filter: (big.s > $1)",
 				},
 				{
-					node:         "->  Index Scan using orders_customer_idx on app.orders o",
+					node:         "Index Scan using orders_customer_idx on app.orders o",
 					relationship: "Inner",
 					conditions:   "Filter: (o.status = $2); Index Cond: (o.customer_id = c.id)",
 				},
@@ -236,7 +236,7 @@ func TestNodeIdentity(t *testing.T) {
 			textRows := ParseText("Append\n" + text)
 			require.Len(t, textRows, 2)
 			assert.Equal(t, tc.want, textRows[1].identity)
-			assert.Equal(t, "->  "+tc.text, textRows[1].Node, "estimates have their own columns")
+			assert.Equal(t, tc.text, textRows[1].Node, "estimates have their own columns")
 		})
 	}
 }

@@ -94,13 +94,28 @@ func sameSystemMetadata(a, b *snmputils.SysInfo) bool {
 	return a.Name == b.Name && a.Descr == b.Descr && a.Contact == b.Contact && a.Location == b.Location
 }
 
+// createsDeviceVnode reports whether the job builds the device's vnode itself.
+func (c *Collector) createsDeviceVnode() bool {
+	return c.CreateVnode && c.Vnode == ""
+}
+
+// deviceDownThreshold is the number of failed polls after which the device
+// vnode goes stale. A configured value below 1 would give the node no stale
+// period, so the default is used instead; Config keeps the written value.
+func (c *Collector) deviceDownThreshold() int {
+	if c.VnodeDeviceDownThreshold < 1 {
+		return defaultConfig().VnodeDeviceDownThreshold
+	}
+	return c.VnodeDeviceDownThreshold
+}
+
 func (c *Collector) applyDeviceMetadata(si *snmputils.SysInfo, metadata map[string]ddsnmp.MetaTag) error {
 	var vnode *vnodes.VirtualNode
-	if c.CreateVnode && c.Vnode == "" {
+	if c.createsDeviceVnode() {
 		var baseLabels map[string]string
-		if c.UpdateEvery >= 1 && c.VnodeDeviceDownThreshold >= 1 {
+		if c.UpdateEvery >= 1 {
 			baseLabels = map[string]string{
-				"_node_stale_after_seconds": strconv.Itoa(c.VnodeDeviceDownThreshold*c.UpdateEvery + 2),
+				"_node_stale_after_seconds": strconv.Itoa(c.deviceDownThreshold()*c.UpdateEvery + 2),
 			}
 		}
 		identity, err := ddsnmp.ComposeDeviceIdentity(si, metadata, ddsnmp.DeviceIdentityOptions{

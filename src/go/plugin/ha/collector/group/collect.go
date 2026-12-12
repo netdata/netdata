@@ -22,6 +22,7 @@ type unitMetrics struct {
 	ownedHere       metrix.SnapshotGauge
 	ownedElsewhere  metrix.SnapshotGauge
 	noOwner         metrix.SnapshotGauge
+	noOwnerOverdue  metrix.SnapshotGauge
 	singleCandidate metrix.SnapshotGauge
 	sharedNode      metrix.SnapshotGauge
 }
@@ -48,6 +49,7 @@ func newCollectorMetrics(m metrix.SnapshotMeter) collectorMetrics {
 			ownedHere:       m.Gauge("units_owned_here"),
 			ownedElsewhere:  m.Gauge("units_owned_elsewhere"),
 			noOwner:         m.Gauge("units_no_owner"),
+			noOwnerOverdue:  m.Gauge("units_no_owner_overdue"),
 			singleCandidate: m.Gauge("units_single_candidate"),
 			sharedNode:      m.Gauge("units_shared_node"),
 		},
@@ -55,7 +57,8 @@ func newCollectorMetrics(m metrix.SnapshotMeter) collectorMetrics {
 }
 
 // Collect reports the local member's role and takeover epoch, and the group's members, active members and units as
-// the local member sees them, as the running runtime holds them.
+// the local member sees them, as the running runtime holds them. Units without an owner for longer than a normal
+// election are counted at the time of the collection.
 func (c *Collector) Collect(context.Context) error {
 	local, ok := c.localState()
 	if !ok {
@@ -71,6 +74,7 @@ func (c *Collector) Collect(context.Context) error {
 	u.ownedHere.Observe(float64(local.units.ownedHere))
 	u.ownedElsewhere.Observe(float64(local.units.ownedElsewhere))
 	u.noOwner.Observe(float64(local.units.noOwner))
+	u.noOwnerOverdue.Observe(float64(overdueUnits(local.noOwnerSince, c.now(), c.noOwnerBound())))
 	u.singleCandidate.Observe(float64(local.units.singleCandidate))
 	u.sharedNode.Observe(float64(local.units.sharedNode))
 	return nil

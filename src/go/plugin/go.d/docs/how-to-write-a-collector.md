@@ -464,6 +464,16 @@ Recommended test coverage:
 Do not let tests depend on real credentials or live services unless the test is explicitly an integration test gated
 outside the default unit-test path.
 
+### Benchmarking V2 publication
+
+Use `collecttest.BenchmarkPublication` with a repeatable fixture to measure the cost of publishing a collector's
+metrics. See [Prometheus](../collector/prometheus/publication_bench_test.go) for a generated workload and
+[Cato Networks](../collector/cato_networks/publication_bench_test.go) for multiple host scopes. Keep the number
+of chart updates stable across warmup cycles.
+
+The helper excludes `Collect` and builds owned plans. For changes to metric writes or JobV2's synchronous emission,
+use the [framework benchmark guide](../../framework/chartengine/README.md#performance-validation).
+
 ## Validate Locally
 
 From `src/go`, run the narrow collector tests:

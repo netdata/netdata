@@ -4,7 +4,6 @@ package explain
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,7 +22,7 @@ func TestParseText(t *testing.T) {
 			fixture: "recorded_pgsm24_index_only.txt",
 			want: []Row{
 				{ID: 1, Node: "Aggregate", NodeType: "Aggregate"},
-				{ID: 2, Parent: 1, Depth: 1, Node: "->  Index Only Scan using p3_orders_customer on p3_orders",
+				{ID: 2, Parent: 1, Depth: 1, Node: "Index Only Scan using p3_orders_customer on p3_orders",
 					NodeType: "Index Only Scan", Index: "p3_orders_customer", Relation: "p3_orders",
 					Conditions: "Index Cond: (customer = 700)"},
 			},
@@ -32,14 +31,14 @@ func TestParseText(t *testing.T) {
 			fixture: "recorded_pgsm24_subplan.txt",
 			want: []Row{
 				{ID: 1, Node: "Limit", NodeType: "Limit"},
-				{ID: 2, Parent: 1, Depth: 1, Node: "->  Index Scan using p3_orders_pkey on p3_orders o",
+				{ID: 2, Parent: 1, Depth: 1, Node: "Index Scan using p3_orders_pkey on p3_orders o",
 					NodeType: "Index Scan", Index: "p3_orders_pkey", Relation: "p3_orders",
 					Conditions: "Index Cond: (id < 500); Filter: (status = 'open'::text)"},
 				{
 					ID:           3,
 					Parent:       2,
 					Depth:        2,
-					Node:         "      ->  SubPlan 2: Result",
+					Node:         "SubPlan 2: Result",
 					NodeType:     "Result",
 					Relationship: "SubPlan 2",
 				},
@@ -47,12 +46,12 @@ func TestParseText(t *testing.T) {
 					ID:           4,
 					Parent:       3,
 					Depth:        3,
-					Node:         "            ->  InitPlan 1: Limit",
+					Node:         "InitPlan 1: Limit",
 					NodeType:     "Limit",
 					Relationship: "InitPlan 1",
 				},
 				{ID: 5, Parent: 4, Depth: 4,
-					Node:     "                  ->  Index Scan Backward using p3_orders_pkey on p3_orders i",
+					Node:     "Index Scan Backward using p3_orders_pkey on p3_orders i",
 					NodeType: "Index Scan", Index: "p3_orders_pkey", Relation: "p3_orders",
 					Conditions: "Filter: (customer = o.customer)"},
 			},
@@ -61,15 +60,15 @@ func TestParseText(t *testing.T) {
 			fixture: "recorded_pgsm24_cte_initplan.txt",
 			want: []Row{
 				{ID: 1, Node: "HashAggregate", NodeType: "Aggregate", Details: "Group Key: o.status"},
-				{ID: 2, Parent: 1, Depth: 1, Node: "->  CTE c: HashAggregate", NodeType: "Aggregate",
+				{ID: 2, Parent: 1, Depth: 1, Node: "CTE c: HashAggregate", NodeType: "Aggregate",
 					Relationship: "CTE c", Details: "Group Key: p3_orders.customer"},
-				{ID: 3, Parent: 2, Depth: 2, Node: "      ->  Seq Scan on p3_orders", NodeType: "Seq Scan",
+				{ID: 3, Parent: 2, Depth: 2, Node: "Seq Scan on p3_orders", NodeType: "Seq Scan",
 					Relation: "p3_orders"},
 				{
 					ID:           4,
 					Parent:       1,
 					Depth:        1,
-					Node:         "->  InitPlan 2: Aggregate",
+					Node:         "InitPlan 2: Aggregate",
 					NodeType:     "Aggregate",
 					Relationship: "InitPlan 2",
 				},
@@ -77,17 +76,17 @@ func TestParseText(t *testing.T) {
 					ID:         5,
 					Parent:     4,
 					Depth:      2,
-					Node:       "      ->  Seq Scan on p3_orders p3_orders_1",
+					Node:       "Seq Scan on p3_orders p3_orders_1",
 					NodeType:   "Seq Scan",
 					Relation:   "p3_orders",
 					Conditions: "Filter: (status = 'open'::text)",
 				},
-				{ID: 6, Parent: 1, Depth: 1, Node: "->  Hash Join", NodeType: "Hash Join",
+				{ID: 6, Parent: 1, Depth: 1, Node: "Hash Join", NodeType: "Hash Join",
 					Conditions: "Hash Cond: (o.customer = c.customer)"},
-				{ID: 7, Parent: 6, Depth: 2, Node: "      ->  Seq Scan on p3_orders o", NodeType: "Seq Scan",
+				{ID: 7, Parent: 6, Depth: 2, Node: "Seq Scan on p3_orders o", NodeType: "Seq Scan",
 					Relation: "p3_orders", Conditions: "Filter: ((id)::numeric > (InitPlan 2).col1)"},
-				{ID: 8, Parent: 6, Depth: 2, Node: "      ->  Hash", NodeType: "Hash"},
-				{ID: 9, Parent: 8, Depth: 3, Node: "            ->  CTE Scan on c", NodeType: "CTE Scan"},
+				{ID: 8, Parent: 6, Depth: 2, Node: "Hash", NodeType: "Hash"},
+				{ID: 9, Parent: 8, Depth: 3, Node: "CTE Scan on c", NodeType: "CTE Scan"},
 			},
 		},
 		"estimated costs": {
@@ -96,7 +95,7 @@ func TestParseText(t *testing.T) {
 				{ID: 1, Node: "Update on p3_orders", NodeType: "ModifyTable",
 					Relation: "p3_orders", StartupCost: 0.29, TotalCost: 8.47, PlanRows: "0", Estimated: true},
 				{ID: 2, Parent: 1, Depth: 1,
-					Node:     "->  Index Scan using p3_orders_customer on p3_orders",
+					Node:     "Index Scan using p3_orders_customer on p3_orders",
 					NodeType: "Index Scan", Index: "p3_orders_customer", Relation: "p3_orders",
 					StartupCost: 0.29, TotalCost: 8.47, PlanRows: "2", Width: 38, Estimated: true,
 					Conditions: "Index Cond: (customer = 76)"},
@@ -117,7 +116,7 @@ func TestParseText(t *testing.T) {
 					Details:     "Actual: time=0.031..0.031 rows=0 loops=1; Planning Time: 0.046 ms; Execution Time: 0.056 ms",
 				},
 				{ID: 2, Parent: 1, Depth: 1,
-					Node:     "->  Index Scan using p3_orders_customer on p3_orders",
+					Node:     "Index Scan using p3_orders_customer on p3_orders",
 					NodeType: "Index Scan", Index: "p3_orders_customer", Relation: "p3_orders",
 					StartupCost: 0.29, TotalCost: 8.47, PlanRows: "2", Width: 38, Estimated: true,
 					Details: "Actual: time=0.021..0.021 rows=0 loops=1", Conditions: "Index Cond: (customer = 76)"},
@@ -145,7 +144,7 @@ func TestParseText_CutPlan(t *testing.T) {
 		ID:       14,
 		Parent:   8,
 		Depth:    8,
-		Node:     strings.Repeat(" ", 42) + "->  I",
+		Node:     "I",
 		NodeType: "I",
 	}}, rows[len(rows)-1:])
 }
@@ -167,7 +166,7 @@ func TestParseText_Robustness(t *testing.T) {
 			text: "  Limit\n->  Seq Scan on t\n",
 			want: []Row{
 				{ID: 1, Node: "Limit", NodeType: "Limit"},
-				{ID: 2, Parent: 1, Depth: 1, Node: "->  Seq Scan on t", NodeType: "Seq Scan", Relation: "t"},
+				{ID: 2, Parent: 1, Depth: 1, Node: "Seq Scan on t", NodeType: "Seq Scan", Relation: "t"},
 			},
 		},
 		"verbose output and never executed": {
@@ -189,9 +188,9 @@ func TestParseText_Robustness(t *testing.T) {
 			want: []Row{
 				{ID: 1, Node: "Hash Join", NodeType: "Hash Join",
 					Details: "Actual: time=0.020..0.031 rows=2 loops=1"},
-				{ID: 2, Parent: 1, Depth: 1, Node: "->  Seq Scan on t", NodeType: "Seq Scan",
+				{ID: 2, Parent: 1, Depth: 1, Node: "Seq Scan on t", NodeType: "Seq Scan",
 					Relation: "t", Details: "Actual: rows=5 loops=1"},
-				{ID: 3, Parent: 1, Depth: 1, Node: "->  Hash", NodeType: "Hash",
+				{ID: 3, Parent: 1, Depth: 1, Node: "Hash", NodeType: "Hash",
 					Details: "Actual: never executed"},
 			},
 		},

@@ -4,6 +4,24 @@ Use this record when evaluating changes to `ebpf-dev.plugin`. The December 2026 
 
 The [kernel coverage matrix and runnable workloads](tests/kernelcoverage/README.md) cover supported kernels and expected attachment failures. Add new measurements here with the tested revision, kernel and architecture, workload, independent reference, result and limits. When a fix lands, keep the failing baseline and identify the revision that changed the result.
 
+## Operator investigations
+
+Before adding a probe, chart or longer history, check which decision it would change. These December 2026
+experiments used controlled workloads. They establish what the signals could distinguish in those tests.
+They do not establish how often these incidents happen in production.
+
+| Proposal set aside | Deciding evidence | Revisit when |
+| --- | --- | --- |
+| Another OOM probe or continuous ancestor collection | [A shared limit and a node-wide OOM](#shared-limits-and-node-wide-ooms) looked the same at the victim. The kernel journal distinguished them. | A missing parent changes which budget an operator adjusts, or a probe can recover a missing constraint reliably. |
+| Longer TCP retry and overflow history | [Live identities expired](#tcp-diagnosis-after-sockets-close). [Original polls](#which-tcp-evidence-survives-a-delay) sometimes distinguished competing listeners. Request logs already named the retry candidates in these tests. | A shared endpoint has independently managed listeners and the available logs and queue metrics leave the operator investigating the wrong workload. |
+| Merge TCP observations into wider time buckets | [Combining polls](#tcp-history-experiment) saved memory for recurring identities and mixed nearby incidents. | A design preserves the original poll boundaries within a [tested memory budget](#cost-of-retaining-tcp-identities) under churn. |
+| Node-wide TCP establishment latency for slow requests | [An unrelated open](#timing-successful-opens) produced the same distribution as a slow foreground handshake. | The aggregate alone changes the next check, or timing can isolate the affected caller, destination and handshake. |
+| Per-workload CPU runnable-delay histogram | [Long waits](#cpu-runnable-delay) showed up in a trace. The same count of long waits led to different results after moving a workload. | The distribution changes a placement decision beyond pressure, throttling, affinity and task totals, and the change improves request latency. |
+
+When setting a direction aside, add the deciding comparison to the relevant section and link it here.
+Record what operators could already see, the counterexample, the limits of the test and what would reopen the question.
+Keep the measurements when a later test changes the recommendation.
+
 ## Host TCP and UDP protocol counters
 
 On Debian 13 amd64 (Linux 6.12), the development `network-protocols` Function
@@ -55,6 +73,439 @@ Anonymous HTTP and streaming calls and a signed-in caller outside the Space
 were denied. The native sampler regression also verified that a matching
 chart read is reused even when the file changes before the Function sample
 is published, and that each IP family uses its own read interval.
+
+## TCP diagnosis after sockets close
+
+On Debian 13 amd64 (Linux 6.12.111), revision `d1272732b755` ran the three
+optional TCP modes at one-second intervals. The tests used isolated
+loopback traffic, Agent chart queries, plugin Function responses and detailed
+Network Viewer snapshots. The listener and sender controls exposed two
+ambiguities when investigating an earlier spike.
+
+- **One workload, two destinations.** One cgroup held established connections
+  to two different ports. In each of two bursts, sender `TCP_INFO` recorded
+  two retries on one connection and none on the other. The affected port
+  switched between bursts. The retransmission table distinguished the ports.
+  The workload and segment count alone were identical.
+- **One address, port and workload, two listeners.** With `SO_REUSEPORT`, the
+  listener queues held 3 and 15 connections against backlogs of 2 and 96.
+  Only the smaller listener could overflow with 32 offered clients. Its
+  cookie accounted for all 42 kernel `ListenOverflows` increments. The
+  follow-up 74 seconds after the first post-closure snapshot found both
+  the overflow and retransmission tables empty. The failure table still
+  showed 14 `closed_pending` opens to that endpoint. They identified the
+  initiating workload, while the affected listener cookie was gone.
+
+In a separate run, three repetitions each of four incidents were sampled
+during the event and again 601 seconds after each fixture ended. The Agent
+still charted six outbound retransmissions, 111 accept queue overflows and
+27 refused opens across the original run. One live poll identified the
+listener with 28 of the eventual 42 overflows already visible. The two
+one-minute tables had lost all six retry and overflow incidents by the
+follow-up. The longer failure window still identified each refused destination,
+but each row now counted 12 opens
+because three more followed the original nine. Each paused reader had
+32 KiB queued in the live Viewer and no sender retries. The queue evidence
+disappeared when the sockets closed.
+
+Replaying the latest contributions recorded at each poll recovered the
+initiating workload and peer or the listener for all six bursts. The
+collector has no ten-minute selector for these events. This offline
+comparison measured available evidence, without testing operator speed or
+the cost of longer retention.
+
+### TCP history experiment
+
+The current retry and overflow Functions show recent observations. A local
+Go experiment on `d1272732b755` compared saving each sealed interval with
+merging up to ten seconds of intervals. It kept the existing tables intact.
+The plugin does not offer either experimental history or a time selector for these events.
+
+Replaying the twelve loopback incidents above preserved each original poll's contributions.
+The replay flagged counts in a sample crossing the selected boundary separately. With ten-second
+grouping, one selection crossed two adjacent intervals. One held 26 overflows from another listener
+and the other held 42 on the target listener. Shifting the grouping start across ten alignments exposed
+unrelated activity from either signal in six to nine of the twelve windows. A competing endpoint for
+the same signal appeared in at most one window per alignment. These results depend on incident spacing.
+
+### Cost of retaining TCP identities
+
+A separate Go benchmark exercised both current window publishers on one
+Debian 13 amd64 VM CPU. In each mode the test added the same synthetic population
+per signal per poll. With history enabled it retained up to 900 seconds
+and 32,768 entries per signal, dropping whole intervals when full. One
+entry here is an identity and its count in a single interval. A recurring
+identity therefore consumes multiple entries. The current recent tables
+instead limit the number of distinct keys. These spans are snapshots
+after 1,800 simulated seconds. They vary as whole intervals expire.
+
+| Active groups per signal every second | Original polls retained | Ten-second groups retained |
+| --- | ---: | ---: |
+| 32 recurring | 900 s | 900 s |
+| 128 recurring | 256 s | 900 s |
+| 128 new each poll | 256 s | 250 s |
+| 1,024 new each poll | 32 s | 30 s |
+
+With 32 recurring groups per signal, median time per combined update over
+six alternating runs was 37.6 µs for today's windows, 47.0 µs with original
+polls retained and 40.3 µs with ten-second grouping. The two histories
+together added about 4.8 MiB and 0.49 MiB of live Go heap respectively
+using shared workload names. Both native readers copy workload names
+into Go strings. A separate test allocated fresh strings with identical
+contents per observation. Retaining original polls used 5.63 MiB for
+12-byte names and 8.27 MiB for 63-byte names. These measurements exclude
+kernel capture, response encoding and transport. The timings describe
+this VM only.
+
+### Which TCP evidence survives a delay?
+
+On Debian 13 amd64 (Linux 6.12.111), two isolated KVM guests tested
+`d1272732b755`. One ran the Agent with all three optional TCP modes
+enabled at the default ten-second cadence. Established senders used
+loopback. A second guest opened connections over virtio Ethernet to pairs
+of listeners sharing an endpoint with `SO_REUSEPORT`. The client and
+the monitored server had separate kernels. A pending open on the client
+gave the server no outbound failure row.
+
+The main run recorded five retry cases, five overflow cases and four
+controls. More than ten minutes later the sockets and recent retry and
+overflow rows had gone. One refused open still appeared in the failure
+table. The stored charts still accounted for 22 retransmitted segments
+and 288 overflow events, including background activity. The references
+were sender `TCP_INFO` deltas and the server's `ListenOverflows` counter.
+One process created the listeners in synthetic cgroups. Queue depths,
+socket cookies and cgroups identified the affected listening sockets.
+These observations cannot identify the process accepting connections.
+An overflow count does not measure failed requests.
+
+An offline replay compared each identity's last positive sample with
+the original poll contributions. Neither historical view is available
+in the plugin. We filtered by the caller or listening endpoint from
+synthetic service records.
+
+| Situation | What the evidence supported |
+| --- | --- |
+| Ten main cases | Listing all last hits, even later hits, gave the same candidate sets as the original polls. Restricting last hits to the selected minute recovered the full set in only three cases. |
+| Two peers or two listener workloads active again later | In four additional cases checked 136–147 seconds later, both alternatives appeared in the last-hit list. The original polls distinguished the earlier peer or listener workload in all four when the log only identified the caller or endpoint. |
+| Slow request and an unrelated retry in the same poll | The caller used two peers. Only the unrelated peer retried. Both views pointed to it when filtered by caller alone. The request's logged destination excluded it. |
+
+The selected minute ended at the next ten-second wall-clock mark after
+the service record. In both runs the relevant poll crossed the end of
+that minute in every positive case. A thirty-second range centered on
+the record fully contained the relevant polls. Assigning the whole
+count to a shorter incident would overstate the available precision.
+
+The workloads were timed relative to polling. A request log listing
+destinations already supplied the peer candidates in all seven retry
+cases. A listener cookie added no new service owner when both sockets
+belonged to one workload. These examples test attribution under known
+conditions. They do not measure incident frequency or operator decisions.
+
+## TCP accept queue overflows
+
+The December 2026 change `b410a5c330` on #25370 (`1837da98eb`) attributed
+ordinary inbound TCP overflows to the listening socket. Sampling queue depth
+and socket drops missed 295 of 204,029 events in an earlier concurrent drain.
+The new probes measure the change to the receiving CPU's namespace counter
+around TCP request and child creation. They account once for nested calls
+sharing that counter. A retry can overflow the queue again.
+
+### Attribution and ingress
+
+Both architectures used the same CO-RE object (SHA-256 prefix
+`d9cdf8247adfa759`). Each replay bracketed the final sample with stable
+`TcpExt.ListenOverflows` readings. The production reader and kernel agreed
+after drain with zero unattributed events and zero observation errors.
+
+| Debian receiver | Traffic | Observed / kernel events |
+| --- | --- | ---: |
+| amd64 6.12.111 | 21 loopback cases with an independent probe at the kernel decision | 41,991 / 41,991 |
+| arm64 6.12.117 | Guest-to-guest virtio Ethernet, two boots | 271,013 / 271,013 and 270,868 / 270,868 |
+| amd64 7.3.6 | Guest-to-guest virtio Ethernet | 205,442 / 205,442 |
+
+The independent reference on 6.12.111 verified each of 37 socket lifetimes.
+Nine concurrent `SO_REUSEPORT` cases accounted for 23,275 events. Two
+listeners with the same namespace, endpoint, backlog and cgroup split
+1,429 and 1,647. Native IPv6 split 43 and 43. IPv4 mapped into IPv6 split
+49 and 37, keeping the bound family. Deferred accepts also reconciled.
+The fixture first requested each socket cookie from userspace after traffic.
+
+Each Ethernet run covered 35 instrumented and 18 uninstrumented trials.
+The instrumented trials submitted 322,208 opens per run. Interface counters
+confirmed ingress with idle loopback. Forcing each sibling verified identity.
+For unrestricted concurrent traffic on these kernels, only the combined
+count had an independent reference. Separate loopback tests exercised
+listeners opened before attachment in all three address cases.
+
+After integration with the outbound retransmission collector, a Debian amd64
+7.3.6 replay checked the listener, retransmission and outbound failure workload
+labels. All three kept a complete 63-byte cgroup leaf and omitted a 64-byte
+leaf. For both leaves, IPv4, IPv6 and mapped-IPv6 listener counts matched
+`TcpExt.ListenOverflows` after close. The overhead measurements below predate
+this label fix.
+
+### Installed Agent on Debian amd64 6.12.111
+
+With the recovery fix at `201be9dcc0` (plugin SHA-256 prefix
+`03436f8c35c1`), the one-second run counted 1,485 events across 18 listener
+rows. The parent namespace contributed 1,427 and two private namespaces
+contributed 58. All 18 socket cgroup IDs matched, including a transferred
+descriptor. The integrated chart total was 1,484.999964. The raw grouped
+count and Function row sum both equaled 1,485. There were no unattributed
+events or observation errors. The tests included a full but idle queue,
+sub-second bursts, retries, rebinds, concurrent drains and deferred accepts.
+The default ten-second interval captured all 17 events in a separate burst.
+A bound-device check showed the correct IPv4 interface index.
+
+A separate test forced ordinary kernel SYN cookies. Linux sent and received
+three cookies. The parent and a private namespace each recorded 29 overflows.
+The eBPF total was 58 and the existing proc chart integrated to 28.999995
+in the parent. A custom BPF program can invoke a separate SYN-cookie helper
+outside the observed receive hooks. Such increments can be absent without
+an observation error. Keep the proc chart and alert for the kernel's complete
+monitored-namespace statistic.
+
+With more than 1,024 affected listeners in a sample, the collector counted
+1,027 grouped events and 76 unattributed. Existing keys kept counting and a
+previously omitted listener entered on the next poll. Across the churn run,
+5,530 grouped plus 76 unattributed matched the 5,606 kernel events. The Agent
+integrated 5,530.000063 grouped and 75.999998 unattributed. Dropping whole
+intervals left 3,600 rows and exposed the shorter window. Idle rows
+expired. Stopping the job released the maps, links and view.
+
+The job exercised all 16 mode combinations, a 503 before the first
+sample and runtime configuration changes. All 15 denied requests returned
+403. Authorized calls used the trusted plugin transport. Signed-out requests
+used the Agent HTTP API. With only PID collection enabled, 17 real
+overflows produced no overflow charts or Function. Hiding
+kernel BTF prevented startup and left no attached probes. Restoring BTF and
+retrying in the same plugin process attached all six programs.
+
+### Cost of continuous observation
+
+On virtual Ethernet, the mean summed program runtime per submitted open
+for healthy, burst and shared-listener traffic was 454, 464 and 551 ns on
+the isolated arm64 repeat and 989, 1,027 and 1,152 ns on amd64 7.3.6.
+The first arm64 run measured 235, 240 and 271 ns. Relative throughput
+changes varied in sign across paired trials. Median and maximum map scan
+times were 14.67 and 28.85 ms on the arm64 repeat and 0.19 and 0.48 ms
+on amd64. These virtual machines do not establish physical NIC costs.
+
+The 6.12.111 cost runs used the installed Agent and the earlier plugin
+(SHA-256 prefix `fc04ab0a8fda`) with the same probe, before the IPv4
+interface display and exceptional map recovery fixes. Each comparison kept
+PID tracking enabled and alternated the order of six pairs. The loopback
+worker, Agent and plugin shared one guest CPU. BPF runtime accounting was off. In the 2.5-second
+trials, all 1,125,493 overflows across 1,456,116 instrumented opens
+reconciled. The table reports median rates, median per-trial totals with
+tracing enabled, and median paired changes in CPU time per offered open.
+The guest total includes the worker and plugin.
+
+| Workload | Opens/s off → on | Accepts | Overflows | Guest µs/open (range) | Worker µs/open | Plugin µs/open |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Healthy | 12,402 → 11,698 | 29,245.5 | 0 | +4.69 (−2.76 to +9.20) | +4.37 | +0.02 |
+| Bursts | 5,290 → 5,281 | 621 | 12,627 | −6.83 (−12.56 to +6.37) | +1.58 | −0.01 |
+| Sustained | 42,481 → 41,256 | 3 | 103,165 | +0.59 (−2.06 to +1.99) | +0.41 | +0.05 |
+| Shared port | 32,964 → 32,666 | 12,780 | 69,012 | +0.91 (−2.37 to +3.64) | +0.53 | <0.01 in magnitude |
+| Full map | 5,706 → 5,677 | 13,200 | 4,400 | +1.71 (−5.68 to +19.13) | −0.03 | +1.14 |
+
+One light guest briefly overlapped the short comparisons. Healthy throughput
+fell 5.68% in the median pair. An isolated repeat with six eight-second pairs
+confirmed a cost even with zero overflows. Every open succeeded, 600,188 off
+and 572,948 on. Median rates were 12,499 and 11,914 opens/s. The median
+**paired** change was −6.72% (−7.95% to +2.07%). Median p95 time for one
+connect, accept and close cycle rose from 116 to 125.5 µs. Paired CPU deltas
+were +5.60 µs/open for the guest, +5.11 for the worker and +0.106 for the
+plugin. These results describe a single-CPU loopback workload.
+
+- At idle the median increase was 4 ms/s of guest CPU including 2 ms/s
+  of plugin CPU. Maps added 423,184 bytes of locked memory. Median plugin
+  RSS across workloads ranged from 23.3–23.9 MiB off and 24.7–27.1 MiB on.
+- Two separate profiled pairs measured added BPF runtime of 808–904 ns/open
+  healthy, 482–542 in bursts, 518–679 sustained, 526–534 on shared ports
+  and 988–1,547 at capacity. This measures time in BPF programs and explains
+  only part of the end-to-end cost.
+- The highest per-trial p95 and maximum were both 33.50 ms for a scan
+  and 55.21 ms for an authorized Function call. The small samples of 3–4
+  scans and 6–8 requests per trial put p95 at the maximum. Separately,
+  polling the Agent's HTTP chart list ten times per second took 1.97–2.65 ms
+  at p95 and 5.35 ms at most. Agent CPU rose from 10 to 30 ms per 2.5 seconds
+  in those trials.
+
+### Recovery during map rotation
+
+In an arm64 test build, injected failures exercised the shared map handling
+with live TCP traffic. Failure before a switch kept both 17-event bursts
+for the next read. Failures during scanning, partial deletion or reservation
+of the unattributed slot each returned only the next 17 events on recovery.
+Cumulative counters kept all 136 events. Concurrent rotations reconciled
+19,997 overflows after drain. The retransmission reader passed the same
+four fault cases and matched `TCP_INFO` for IPv4, IPv6 and mapped connections.
+
+At `b410a5c330` an uncertain accept map switch stopped all socket modes.
+A managed job regression reproduced the outage. At `201be9dcc0` the
+accept reader waits for a verified switch and discards both ambiguous
+intervals. The arm64 test simulated a switch that took effect and one
+that did not, then repeated each with another rotation, partial deletion
+or reservation failure. All eight cases returned only the next 17 events
+and the cumulative count matched all 20,643 events in the run.
+
+An amd64 test build injected the failure into the installed Agent's plugin.
+The accept table returned 503 while the charts counted 29 overflows and
+both outbound Functions returned 200. The table recovered with a gap warning
+and showed the next 21 events once. A slow poll made the table stale, then
+the next 17 events brought its window to 38. The same process reported
+67 raw events and the Agent integrated 66.999991. At `7df9661409` a failed
+detail read hides the previous sample immediately, even while the independent
+counter read is pending. Repeating the fault test gave 67 raw events and
+66.999999 integrated.
+
+## Outbound TCP retransmissions
+
+Use the [socket job's recent table](README.md#outbound-tcp-retransmissions)
+to find connecting workloads and peers while a problem is happening. In
+a preliminary comparison, live and close-time observation both accounted for
+988 segments on 315 affected IPv4 connections. Waiting for close hid retries
+for almost 12 seconds on connections held for 12 seconds. Neither measurement
+indicates how many application requests failed.
+
+### What the observer counts
+
+The December 2026 replay used the development plugin at `cea201abf3`,
+the installed Agent at `838ddd97b4` and a Debian 13.8 amd64 guest running
+`6.12.111+deb13-amd64` with four vCPUs and 2 GiB of RAM. Only synthetic
+loopback traffic ran in the guest. The Agent API used a Unix socket.
+We compared each sender's change in `TCP_INFO.tcpi_total_retrans` with
+the unfiltered Function rows, raw cumulative chart values and integrated
+Agent rates after an idle baseline and drain. We checked namespace
+`RetransSegs` only where we could account for excluded traffic separately.
+
+| Check | Result |
+| --- | --- |
+| One-second polls | 57 segments across 15 groups. The stored rates integrated to 57.000001. The table included retries before a long connection closed and after three short connections opened and closed between polls. |
+| Default ten-second polls | 10 segments across four groups. The table showed activity on a socket held open for 40 seconds. |
+| Origin identity | The connecting cgroup remained stable through a move, descriptor transfer, process exit and FIN retransmission. Two cgroups with the same leaf name stayed distinct. Recreating a namespace with the same workload and peer produced a separate row. |
+| Socket identity | Reconnecting the same descriptor to another port and reusing a tuple on a different CPU both started fresh. IPv4, native IPv6, mapped IPv6 and link-local IPv6 with an interface scope matched the sender. |
+| Handshake and recovery | Simultaneous open excluded two handshake retries and included four data retries. Fast Open fallback excluded one SYN and included one payload replay. Selective ACK recovery counted one fast retransmission with zero timeouts. |
+| Local send errors | Linux advanced the counter while the local queue rejected packets. The retry was visible before recovery. All three attempts matched after drain. |
+| Exclusions | Passive sends, pre-attach sockets, handshake-only loss, TCP repair and a negotiated Multipath TCP first subflow contributed no rows or chart increments. |
+
+The two live bursts first appeared 0.53–0.60 seconds after the sender
+finished its check at one-second cadence and 9.55–9.58 seconds later
+at ten-second cadence. Those waits depend on the position of a burst
+within the poll interval.
+
+The [kernel replay](tests/kernelcoverage/README.md#check-outbound-tcp-retransmissions)
+matched 12 sender segments on each of amd64 and emulated arm64
+(`6.12.117+deb13-cloud-arm64`). The initial return probe on
+`__tcp_retransmit_skb` alone missed the arm64 retries even though it attached.
+That kernel also had a compiler-generated split symbol. The final probe uses
+the retransmission tracepoint and checks both ordinary and Tail Loss Probe
+returns. Reading a segment total twice contributes zero the second time.
+
+In separate test builds we suppressed callbacks to simulate nested events.
+Omitting the retransmission tracepoint initially lost one of four segments.
+The return hooks recovered all four. Omitting establishment had silently
+hidden four retries. The corrected observer reported one untracked open
+and no guessed segment count.
+
+We repeated the omitted-establishment test with a write-side shutdown
+before the first retry. The sender reached `FIN_WAIT1` and `TCP_INFO`
+recorded two retries. Previously the observer reported neither the retries
+nor a warning. It now reports one untracked open when it sees the socket
+leave `ESTABLISHED`. A direct `AF_UNSPEC` disconnect with the same missing
+baseline also reports one untracked open. Neither case invents a segment
+count. With establishment observed, the half-close control counted both
+retries. Connection refusal and a simultaneous open closed from `SYN_RECV`
+reported zero tracking losses. These tests injected the callback omission
+directly. They do not measure how often the kernel skips a callback.
+
+### Capacity, interruption and recovery
+
+- **Group pressure.** 1,100 destinations with two retries each produced
+  2,048 grouped and 152 unattributed segments in a single sample. Two fresh
+  retries on the same previously excluded socket appeared in the next
+  sample. The window then held 1,025 groups and still showed 152 unattributed.
+- **Socket pressure.** With 32,768 slots occupied, one pending and one
+  established connection raised tracking loss by two. Retries on the missed
+  socket did not affect either segment counter. Freeing one slot admitted
+  a fresh connection and counted its two retries.
+- **Paused reader.** Eight waves on 768 sockets sharing 24 destinations
+  produced 6,144 Tail Loss Probes and 6,144 timeouts. After a four-second
+  plugin pause, the raw counters and all 24 rows agreed on 12,288 segments.
+  Two one-second Agent rate buckets were empty. Summing the remaining buckets
+  undercounts the burst. A delayed raw sample cannot recreate the missing
+  time series.
+- **Map errors.** A failed switch preserved the next complete interval.
+  A scan error, partial delete or failed overflow-slot reset each discarded
+  the damaged batch. The next clean batch contained only new retries.
+  In a separate timed run, 99 consecutive amd64 and 107 arm64 switches
+  each accounted for all nine retries during continuous rotation. Switch
+  p95/max was 27.8/31.8 ms on amd64 and 16.0/18.8 ms on emulated arm64. Injecting
+  a 250 ms delay in the switch kept the reader alive through cancellation.
+  Physical shutdown took 980 ms and 827 ms respectively, including detach.
+- **Retention and access.** The installed Agent exercised all eight switch
+  combinations, reload, idle expiry and anonymous HTTP denial. A controlled
+  plugin transport exercised the sensitive permission mask. An offline
+  dashboard replay displayed coverage for empty, partial and 4,096-row
+  responses. No live Cloud authorization was tested.
+
+### Cost and limits of the comparison
+
+The earlier single-port prototype compared tracing off, ring delivery and
+in-kernel aggregation in all six orders. With 1,024 connections and repeated
+loss to four destinations, median whole-guest CPU was 278, 370 and 293 ms
+per 1,000 connections respectively. With 1,024 destinations it was 273, 381
+and 303 ms. In a four-second pause the ring missed 7,607 of 12,288 segments.
+The maps kept all of them. Those figures explain the choice of aggregation.
+The prototype excluded the installed Agent and Function.
+
+For the installed job we left PID collection and TCP outcomes on at one
+second. We ran four fresh jobs in order with retransmissions off, on, on
+and off. A client requested the table every 530 ms, including when it was
+disabled. Kernel program timing was off. Ranges below span the two trials
+per setting. CPU is milliseconds per 1,000 opens and includes both ends
+of the synthetic workload in the worker figure.
+
+| Traffic | Worker off / on | Plugin off / on | Whole guest off / on |
+| --- | ---: | ---: | ---: |
+| Healthy connect, request and reply | 135–138 / 139–143 | 1.06–1.29 / 1.50–1.75 | 141–144 / 145–150 |
+| 768 sockets, 24 peers | 605–635 / 605–616 | 117 / 156–169 | 1,289–1,523 / 1,224–1,380 |
+| 768 sockets, 768 peers | 595–661 / 642–652 | 91–117 / 286–313 | 1,341–1,393 / 1,823–1,862 |
+
+- Healthy throughput fell from 7,219 to 7,127 opens/s and from 7,379 to
+  6,945 opens/s in the two pairs (1.3% and 5.9%). Connect and accept p95
+  was 92–111 microseconds off and 89–91 on. Including a request and reply
+  gave 150–167 microseconds off and 148 on.
+- Each loss phase used 14 waves and counted 21,504 retries. Recovery p95
+  was 448–458 ms across modes. High fan-out increased the cost of building
+  and serving the table. With 768 peers, Function p95 reached 14 ms and
+  plugin CPU reached 250 ms over 10.49 seconds. With 24 peers it used
+  120–130 ms over a similar period. Idle plugin CPU rose from 6.7 to
+  11.7–12.5 ms per second. CPU ticks were 10 ms.
+- The five maps reported 6,428,624 bytes of locked memory, including
+  6,031,040 for connection tracking. Peak sampled plugin RSS was 29.3 MiB
+  with the option enabled and 27.1 MiB with it disabled. Across 96 distinct
+  observed samples the native scan p95/max was 28.1/29.1 ms. Sample
+  spacing p95/max was 1.001/1.147 seconds. No observed interval exceeded
+  1.5 seconds.
+
+A separate check put all retries on the accepted sockets of 768 local
+connections. Each trial excluded all 10,752 of those segments. A refused
+connect loop reached 28,847–30,260 attempts/s with the option off and
+28,928–30,700 with it enabled. The corresponding p95 times were 48–50 and
+44–48 microseconds. These two pairs used build `6d8ad9736c`.
+Neither case generated a grouped or unattributed retry.
+
+Healthy churn varied enough to warrant a second experiment. Eight
+alternating trials on `6d8ad9736c` gave median throughput of 6,945 opens/s
+with the option off and 6,566 with it on. Median request p95, including
+connect, changed from 160.5 to 170.5 microseconds. Enabling kernel program
+timing separately measured 2.76 microseconds per open in the new programs.
+Connect and state processing accounted for 1.89 microseconds. A healthy
+connection still pays to record its origin, follow state and clean up.
+Program time overlaps application CPU. These virtual-machine measurements
+do not predict a fixed slowdown on other systems.
 
 ## Outbound TCP connection outcomes
 
@@ -147,6 +598,49 @@ The four-mode check also passed at `fe7a32365f`.
   attempts/s in the missed bucket. All 46 refusals reached the kernel
   counter. Read failures and loss of individual connection outcomes are
   independent.
+
+### Timing successful opens
+
+On Debian 13 amd64 (Linux 6.12.111), an experimental copy of the outcome
+observer at `d1272732b755` timed local TCP connect entry to the
+`ESTABLISHED` transition. It recorded one of seven duration buckets
+on each successful completion. The unchanged Agent ran alongside it
+with the three optional TCP modes enabled at ten-second polling.
+Per-PID collection was off.
+The plugin does not publish this distribution.
+
+Across 15 loopback trials the stored charts accounted for 231 starts,
+230 establishments and one refusal. The private observer timed all 230
+successes. In a separate test with only two pending slots, five clients
+connected successfully but the observer timed two and reported three
+unknown outcomes. The normal limit is 4,096 pending attempts.
+
+Delaying the SYN-ACK by 140 ms and delaying a service reply by 140 ms
+produced similar request durations. With no competing slow connection,
+only the first case added a slow establishment. In three pairs of mixed
+trials, we moved the handshake delay to a neighboring workload while
+delaying the foreground reply. All six intervals had the same distribution,
+with 33 opens under 1 ms and one between 100 and 250 ms. The two
+workloads ran sequentially within each interval. A pooled request also
+shared an interval with a slow open from another workload.
+
+The same-target Portcheck collector measured 140 ms on both dials during
+a sustained delay and 1 ms or less when the brief delay fell between
+checks. With the foreground sockets deliberately held open, Network
+Viewer showed a smoothed RTT around 123 ms for the delayed handshakes
+and under 1 ms for the delayed replies in the mixed trials. Those rows
+disappeared after closure.
+
+The timer also includes time before the first packet. With a warm TCP
+Fast Open cookie, `connect()` returned in 0.05 ms and the application
+waited 140 ms to write. The observer measured 140.30 ms. Loopback packet
+timestamps put the SYN and SYN-ACK less than 0.01 ms apart. Conversely,
+a nonblocking client that checked readiness late observed about 140 ms
+even though TCP established in under 1 ms.
+
+This comparison tests which delays the measurements can distinguish.
+It does not measure production frequency, operator performance or
+the incremental cost of shipping a timing chart.
 
 ### Cost of the internal chart path
 
@@ -670,7 +1164,7 @@ The next publication arrived after 6.001 s and 6.000 s in the normal trials and 
 
 A later reader change at `8424cb059a` measures age during snapshot refresh and uses that age for every PID row in the poll. If the snapshot is at least as old as a PID row’s socket interval, that row contributes zero sent and received bytes, even if the PID first appears in the cgroup after expiry. A fresh publication with identical byte counts starts a new interval. The C regression failed on the parent reader and passed with the fix. [Cgroup reader regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c)
 
-The shipped Go writer can publish nonzero per-PID retransmit deltas. The development writer counts retransmits at host scope and writes zero to the PID row. The cgroup reader aggregates TCP close deltas from both writers. The same expiry applies to both the retransmit and TCP close fields. [Shipped Go socket rows](../../../collectors/ebpf.plugin/ebpfgo.plugin/socket_shared_memory.go) · [Development socket rows](internal/pidshm/writer_linux.go)
+The shipped Go writer can publish nonzero per-PID retransmit deltas. The development writer keeps the PID retransmit field at zero. The [outbound observer](#outbound-tcp-retransmissions) groups retries by connecting cgroup and peer separately. The cgroup reader aggregates TCP close deltas from both writers. The same expiry applies to both the retransmit and TCP close fields. [Shipped Go socket rows](../../../collectors/ebpf.plugin/ebpfgo.plugin/socket_shared_memory.go) · [Development socket rows](internal/pidshm/writer_linux.go)
 
 The v6 timestamp belongs to the whole publication. When another module republishes a cached socket row, the reader sees the same bytes and interval it would see for a new socket sample with identical traffic. Such a publication can still extend the old rate. The Debian comparison used the socket collector as the sole publisher. [v6 socket row and snapshot header](../../../collectors/ebpf.plugin/ebpfgo.plugin/apps_ebpf_shared_pid_row.h) · [Development publisher’s retained samples](pidpublish/service.go)
 
@@ -886,6 +1380,111 @@ The table gives the range across fresh guests. Worker CPU comes from the workloa
 | Scoped | 2 | 16.9–17.6 | 15.9–16.3 | 116.2–164.2 | 220.9–243.4 |
 
 Swap CPU is divided by traced reads plus writes. In tracing-enabled runs, the CPU figure per OOM mark includes roughly three seconds of recurring collection by both jobs. At this pace the scoped plugin averaged 7.1–7.9% of one CPU during the OOM phase. Scoped collection used more plugin CPU in both workloads. Worker CPU varied across repeats, including with tracing off.
+
+## Shared limits and node-wide OOMs
+
+Two Debian 13 amd64 guests on Linux 6.12.111 ran the Agent from `d1272732b755`
+with cgroup v2, no swap, the standard cgroup selection rules and the naming
+helper. The Go plugin ran only `oomkill` with `collect_pids` enabled at the
+default ten-second interval. The test used predefined app groups and gave
+the intended victim a high OOM score. A separate observer compared local
+cgroup counters and limits with kernel journal summaries, tracepoint records
+and worker exit statuses.
+
+In the first guest, a 32 MiB parent limit covered two sibling scopes.
+When one worker allocated memory, the resident in the other scope died.
+The parent recorded two local `oom` increments and zero local kills.
+The victim scope recorded one local `oom_kill` and zero local `oom` events.
+The parent slice had no chart under the default selection rules. In the
+second guest, a node-wide OOM produced the same victim-local counts.
+The kernel summaries distinguished the parent limit from `global_oom`.
+
+Across eight cgroup pressure cases in the first guest, integrating the
+Agent's rates over their sample intervals gave ten kernel kill counts,
+nine host marks, eight app marks and seven cgroup or service marks.
+Nine distinct OOM victims exited. During a group kill the kernel logged
+the same PID twice and counted three kills for two exits. App and cgroup
+attributions overlap. A service outside the monitored paths and a short-lived
+scope were missing from the scoped counts.
+
+The observer sampled local counters along selected paths. It saw pressure at six of the eight limits.
+Its selection omitted a filtered branch and its polls missed a short-lived scope. In a control with a
+15 MiB `memory.high` threshold and a 64 MiB cap, the observer saw 85 `high` events and no OOM. A SIGKILL control also
+left the host OOM count unchanged.
+
+The journal identified the primary victim and limiting path in each of the
+eight cases, including two concurrent limits. The group kill produced only
+one primary summary. These observations depend on kernel message format
+and journal availability. [Investigating victim marks](README.md#find-the-limit-behind-a-victim-mark)
+
+## CPU runnable delay
+
+**Check quota and CPU placement before attributing a slow request to the scheduler.** A runnable task can wait
+on a busy CPU while the node has spare capacity. A quota can also produce long waits. A workload can contain
+both the task serving a request and unrelated work.
+
+Two isolated Debian 13.8 amd64 guests (Linux 6.12.111, four vCPUs, cgroup v2) ran the Agent at
+`d1272732b755`. Each trial sent 60 commands per worker at ten per second over pipes. Each CPU command used
+about 5 ms of thread CPU. Latency runs from dispatch to worker completion. The table shows nearest-rank p95
+and interval totals. We summed one-second Agent samples including the adjacent idle samples to capture the
+edges of each trial. The two chart columns use `cgroup.cpu_some_pressure_stall_time` (CPU pressure stall
+information, or PSI) and `cgroup.throttled_duration`. The task column is the change in the second field of
+`/proc/PID/schedstat`. We also read `cpu.pressure`, `cpu.stat`, task affinity and TASKSTATS CPU delay directly.
+
+| Single worker | Command p95 | Task wait | Cgroup CPU PSI | Cgroup throttling |
+| --- | ---: | ---: | ---: | ---: |
+| Alone | 5.3 ms | 0 ms | 3 ms | 0 ms |
+| Share one CPU with a busy neighbor | 13.1 ms | 307 ms | 308 ms | 0 ms |
+| Move the worker to a spare CPU, keep the neighbor busy | 5.2 ms | 0 ms | 2 ms | 0 ms |
+| Limit the worker to 4 ms per 50 ms, no neighbor | 24.5 ms | 1,154 ms | 1,157 ms | 1,152 ms |
+| Sleep for 30 ms instead of using CPU | 30.5 ms | 0 ms | 0 ms | 0 ms |
+
+With the busy neighbor, the node averaged about 25% utilization and the worker's cgroup about 5%.
+The opt-in per-core utilization chart showed the shared CPU near saturation. The worker's affinity allowed
+only that CPU. Moving it left the neighbor on the original CPU. A later return to contention produced
+108 ms of task wait and 11.0 ms p95. The size of the penalty varied. In the quota trial the kernel recorded
+60 throttled periods. Adding throttling time to task wait would double count much of that delay here.
+
+The host CPU PSI chart (`system.cpu_some_pressure_stall_time`) sampled every two seconds. Looking only at
+complete intervals within the trials in the table, it showed 89–101 ms/s with the busy neighbor, under 2 ms/s
+after the move and 181–182 ms/s under quota. The later return to contention gave 51–68 ms/s. Host pressure
+alone could not distinguish the source of the wait.
+
+An initial contention trial with both `sched_schedstats` and `task_delayacct` off still reported 307 ms of
+wait in both task totals on this kernel. For the per-wait comparison we enabled both settings, started fresh
+workers and filtered `sched_stat_wait` events by worker PID. The traces and task totals are lab references.
+No eBPF scheduler probe ran.
+
+### When totals hide long waits
+
+We gave the worker's cgroup idle scheduling priority (`cpu.idle=1`). On the same CPU a normal-priority neighbor
+started a 30 ms CPU burst just before one command each second, or a 3 ms burst just before every command.
+We repeated the pair in reverse order. Across the four trials, the worker accumulated 178–182 ms of wait
+and the Agent showed 179–182 ms of cgroup CPU pressure.
+
+Each long-burst trial had six individual waits over 10 ms and a command p95 of 35 ms. The timestamps put
+all six waits inside the commands that competed with the bursts. One additional command in the first trial
+took 37.6 ms with only 0.012 ms of traced wait. Its delay remains unexplained. Neither short-burst trial had
+a wait over 10 ms. Both had a p95 near 8 ms. Moving the worker to a spare CPU during the long-burst pattern
+reduced p95 to 5.3 ms.
+
+### Which worker benefited from moving?
+
+In the second guest, two workers shared one app name, priority and cgroup. Once per second one worker
+competed with the 30 ms burst and the other slept for 35 ms. We swapped their roles and repeated each
+case with both workers moved to a spare CPU. The neighbor stayed in place.
+
+| Worker competing for CPU | Cgroup CPU PSI before move | Waits over 10 ms before move, both workers | Foreground p95 before move | Foreground p95 after move |
+| --- | ---: | ---: | ---: | ---: |
+| Foreground | 182 ms | 6 | 35.0 ms | 5.3 ms |
+| Background | 183 ms | 6 | 35.3 ms | 35.3 ms |
+
+In both cases the move eliminated all waits over 10 ms. Knowing which worker served the request
+let us distinguish the two cases using its own wait total before the move (about 180 ms versus 0.2 ms).
+A histogram can reveal a tail that totals hide. The number of long waits in the workload alone could
+not tell us whether moving it would help the request. This comparison used known, long-lived workers
+and deliberately timed interference. It did not measure scheduler probe overhead, short-lived tasks
+or the ability to identify a request's worker in a production service.
 
 ## Hardware and software interrupt time under disk and UDP load
 
@@ -1578,7 +2177,7 @@ These tests used disposable guests during the port. The linked coverage guide gi
 
 - **FD and dcstat probe selection.** The shipped fd base object missed all four failed open calls in an amd64 Linux 7.3.4 control. On arm64 Linux 7.0.14 it reported four opens and zero errors when two calls returned `ENOENT`. The shipped buffer object counted the errors in the amd64 control. For dcstat, 1,024 guaranteed negative `d_lookup` returns on Debian yielded zero host misses with PID monitoring disabled in the released base object and 1,024 with the buffer object. These controls distinguish a probe returning the wrong value from a PID record lost in transit. [FD workload](https://github.com/netdata/netdata/pull/25109) · [dcstat workload](https://github.com/netdata/netdata/pull/25104)
 - **Concurrent mount failures.** In a four-vCPU Debian 6.12 amd64 guest, 64 mounts blocked while one more mount failed. All 65 ultimately returned `ENOENT`. The kretprobe counted 65 entries and 10 errors. The fexit probe counted all 65 entries and all 65 errors. This is the workload behind the choice of fexit for mount error accounting. [Mount workload](tests/kernelcoverage/README.md#check-mount-and-sync-syscall-accounting)
-- **Socket completion and retransmits.** On a two-vCPU Debian 6.12 guest, two blocked TCP reads yielded 256/256 bytes in the original dev PID path. With 32 blocked reads it reported only 1,280/4,096 bytes. The socket completion tracepoint observed all 32. The corrected collector passed exact 32-way read and splice checks on amd64 and arm64. Kernel TLS, zero-copy reads and error results have dedicated controls. In a separate induced-loss test with a descriptor held by another process, `TCP_INFO` and the host counter each recorded a retransmit. Retransmits remain host-only because a shared descriptor does not identify a unique process owner. [Socket workload](tests/kernelcoverage/README.md#check-per-process-socket-accounting) · [Concurrent receive fix](https://github.com/netdata/netdata/pull/25176)
+- **Socket completion and retransmits.** On a two-vCPU Debian 6.12 guest, two blocked TCP reads yielded 256/256 bytes in the original dev PID path. With 32 blocked reads it reported only 1,280/4,096 bytes. The socket completion tracepoint observed all 32. The corrected collector passed exact 32-way read and splice checks on amd64 and arm64. Kernel TLS, zero-copy reads and error results have dedicated controls. In a separate induced-loss test with a descriptor held by another process, `TCP_INFO` and the host counter each recorded a retransmit. A shared descriptor does not identify a unique process owner. The [outbound observer](#outbound-tcp-retransmissions) retains the original connecting cgroup instead. [Socket workload](tests/kernelcoverage/README.md#check-per-process-socket-accounting) · [Concurrent receive fix](https://github.com/netdata/netdata/pull/25176)
 - **DNS queue pressure.** The shipped parser reported a timeout after 712 µs in a 513-query burst with a five-second timeout. The native bounded tracker test reported 512 genuine expirations in its 513-query case. The segmented-response workload above tests a different source of false timeouts. [DNS collector tests](https://github.com/netdata/netdata/pull/25178)
 - **Process lifecycle.** In Debian 6.12 amd64 and arm64 guests, two exiting tasks with delayed group-leader cleanup triggered one `release_task` entry and two `sched_process_free` events. A separate io_uring worker generated a `sched_wakeup_new` event and no `sched_process_fork` event. These observations informed the native task-creation and release hooks. [Process workload](tests/kernelcoverage/README.md#process-lifecycle)
 - **Swap, System V shared memory and VFS.** With reclaim driven by another cgroup, all 3,072 refaulted swap reads kept their original memory charge after worker migration on amd64 and arm64. System V calls from a process that migrated into a new cgroup followed the issuer. Three bursts integrated within 1% of the expected per-issuer counts in installed charts. For VFS, the Debian 6.12 worker verified returned byte counts, short I/O, EOF, failures and cgroup migration during a blocked read. A scoped VFS run on tmpfs measured 2,308 ns per `pwrite` with VFS and process scopes enabled and 1,883 ns before attachment. Debian 7.4-rc4 inlined the VFS wrappers and only partial `msync` reached the range hook. The native job checks coverage before publishing the fsync dimension. [Swap workload](tests/kernelcoverage/README.md#swap-requests-and-workload-ownership) · [SHM workload](tests/kernelcoverage/README.md#system-v-shared-memory-calls) · [VFS workload](tests/kernelcoverage/README.md#completed-vfs-operations)

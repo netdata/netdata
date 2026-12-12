@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package group
+
+import (
+	"testing"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// A unit counts as without an owner for longer than a normal election only once it has had no owner in every
+// decision for longer than the bound; an owner, or the unit going away, starts its time again.
+func TestNoOwnerOverdue(t *testing.T) {
+	c := New(Dependencies{})
+	holdDown := c.HoldDown.Duration()
+	bound := c.noOwnerBound()
+	require.Equal(t, 25*time.Second, bound, "twice the hold-down and the failure timeout at the defaults")
+
+	activePeer := func(units ...string) decision.Member {
+		m := decision.Member{
+			ID:    "b",
+			State: decision.StateActive,
+			Epoch: 1,
+		}
+		for _, u := range units {
+			m.Units = append(m.Units, decision.HeldUnit{
+				ID:         u,
+				Collecting: true,
+			})
+		}
+		return m
+	}
+	// "0" ranks above this member "a" at an equal epoch.
+	pendingPeer := decision.Member{
+		ID:    "0",
+		State: decision.StatePending,
+		Units: []decision.HeldUnit{{ID: "x"}},
+	}
+	type evaluation struct {
+		units []string
+		peers []decision.Member
+	}
+	type step struct {
+		at   time.Duration
+		eval *evaluation // nil: a collection only
+		want int
+	}
+	tests := map[string]struct {
+		held  bool
+		steps []step
+	}{
+		"a member alone takes over within the hold-down": {
+			steps: []step{
+				{at: 0, eval: &evaluation{units: []string{"x"}}},
+				{at: holdDown, eval: &evaluation{units: []string{"x"}}},
+				{at: bound + time.Second},
+			},
+		},
+		"a member that defers to a higher-ranked pending peer takes over within twice the hold-down": {
+			steps: []step{
+				{at: 0, eval: &evaluation{units: []string{"x"}, peers: []decision.Member{pendingPeer}}},
+				{at: holdDown, eval: &evaluation{units: []string{"x"}, peers: []decision.Member{pendingPeer}}},
+				{at: 2 * holdDown, eval: &evaluation{units: []string{"x"}, peers: []decision.Member{pendingPeer}}},
+				{at: bound + time.Second},
+			},
+		},
+		"a held member alone counts its unit after the bound": {
+			held: true,
+			steps: []step{
+				{at: 0, eval: &evaluation{units: []string{"x"}}},
+				{at: bound},
+				{at: bound + time.Second, want: 1},
+			},
+		},
+		"a held member counts only the units no member outside forced standby has": {
+			held: true,
+			steps: []step{
+				{at: 0, eval: &evaluation{units: []string{"x", "y"}, peers: []decision.Member{activePeer("x")}}},
+				{at: bound + time.Second, want: 1},
+			},
+		},
+		"a held member counts the units of electing peers only until they elect": {
+			held: true,
+			steps: []step{
+				{at: 0, eval: &evaluation{units: []string{"x", "y"}, peers: []decision.Member{pendingPeer}}},
+				{at: 2 * holdDown, eval: &evaluation{units: []string{"x", "y"}, peers: []decision.Member{activePeer("x")}}},
+				{at: bound + time.Second, want: 1},
+			},
+		},
+		"an owner starts the time again": {
+			held: true,
+			steps: []step{
+				{at: 0, eval: &evaluation{units: []string{"x"}, peers: []decision.Member{activePeer("x")}}},
+				{at: 5 * time.Second, eval: &evaluation{units: []string{"x"}}},
+				{at: 10 * time.Second, eval: &evaluation{units: []string{"x"}, peers: []decision.Member{activePeer("x")}}},
+				{at: 15 * time.Second, eval: &evaluation{units: []string{"x"}}},
+				{at: 5*time.Second + bound + time.Second},
+				{at: 15*time.Second + bound + time.Second, want: 1},
+			},
+		},
+		"a unit that goes away starts its time again": {
+			held: true,
+			steps: []step{
+				{at: 0, eval: &evaluation{units: []string{"x"}}},
+				{at: 10 * time.Second, eval: &evaluation{}},
+				{at: 20 * time.Second, eval: &evaluation{units: []string{"x"}}},
+				{at: bound + time.Second},
+				{at: 20*time.Second + bound + time.Second, want: 1},
+			},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			start := time.Unix(1_000_000, 0)
+			core, err := decision.New(decision.Config{
+				Self:     "a",
+				HoldDown: holdDown,
+			}, 0, start)
+			require.NoError(t, err)
+			if tc.held {
+				core.Hold()
+			}
+			since := make(map[string]time.Time)
+			var noOwnerSince []time.Time
+			for _, s := range tc.steps {
+				now := start.Add(s.at)
+				if s.eval != nil {
+					core.SetUnits(s.eval.units)
+					d := core.Evaluate(now, s.eval.peers)
+					noOwnerSince = trackNoOwner(since, d.Units, now)
+				}
+				assert.Equal(t, s.want, overdueUnits(noOwnerSince, now, bound), "at %v", s.at)
+			}
+		})
+	}
+}

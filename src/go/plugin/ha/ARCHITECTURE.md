@@ -28,7 +28,7 @@ relative to `src/go/`.
 | `internal/status` | The status registry: what each running group publishes, and its control hook |
 | `statusfunc` | The `ha-status` process Function |
 | `controlfunc` | The operator Functions `ha-takeover`, `ha-standby` and `ha-resume` |
-| `config/` | Stock `config/ha.conf` (module toggles) and `config/ha/group.conf` (no group by default) |
+| `config/` | Stock `config/ha.conf` (module toggles), `config/ha/group.conf` (no group by default) and the stock alerts `config/health.d/ha.conf` |
 
 `ha.New` creates three registries and the ownership service once per process and hands them to every group job:
 
@@ -171,6 +171,19 @@ jobs, but two other paths keep running on every member:
   no active member is visible.
 - A member in forced standby answers `STANDBY` for every local unit, a new one and one only it has included, so its
   consumers stop at their next renewal. Its peers do not see its units; a unit only it has has no owner.
+- The runtime keeps in memory since when each unit has had no owner in its decisions: from the first decision that
+  leaves it without one until a decision gives it an owner or no longer lists it. A new runtime (a job restart, a
+  plugin or Agent restart) does not take these times over, even when it resumes the role of the runtime it replaces:
+  it counts from its own first decision.
+  - A unit counts as without an owner past a normal election (`ha.unit_issues`, `no_owner_overdue`) once that time
+    exceeds twice `hold_down` plus `failure_timeout`, 25 s at the defaults; the count is taken at each collection.
+    The bound assumes every member of the group uses the same `hold_down` and `failure_timeout`.
+  - A member that is not held and sees no active member takes over by its own timer within twice the hold-down, and
+    from then on every unit it or a visible peer has gets an owner, except a unit only held members have.
+  - A held member waits for its peers' election instead. A peer can declare a failed active member failed later
+    than this member, by less than the failure timeout, then takes over by its own timer within twice the hold-down,
+    and its takeover reaches this member after the epoch write and one exchange of advertisements. Twice the
+    hold-down covers the peer's election; the failure timeout covers its later detection, the write and the exchange.
 - A hold takes effect only while the group's runtime runs: a coordinator that is down leaves its consumers on their
   last answer, and a group that is disabled or removed is answered `PENDING` for 30 s after it stops, then `NO_GROUP`,
   so its consumers collect. Nothing fences a member.
@@ -352,7 +365,18 @@ The framework's `update_every` and `autodetection_retry` apply as for any module
 | `ha.members` | `alive`, `failed`, `left` | members | Members as this member sees them, itself included; configured peers that match no known member count as `failed` |
 | `ha.active_members` | `active` | members | Active members this member sees, itself included: 0 none, 1 normal, 2 or more a split |
 | `ha.units` | `owned_here`, `owned_elsewhere`, `no_owner` | units | Units this member or a visible peer has, by owner; on a held member its own units are included, with no owner unless a member that is not held owns them |
-| `ha.unit_issues` | `single_candidate`, `shared_node` | units | Units only one visible member has (no failover for them), and units that report into a node another unit also reports into (the units of held peers are not counted) |
+| `ha.unit_issues` | `single_candidate`, `shared_node`, `no_owner_overdue` | units | Units only one visible member has (no failover for them); units that report into a node another unit also reports into (the units of held peers are not counted); units that have had no owner for longer than a normal election, twice `hold_down` plus `failure_timeout` |
+
+Stock alerts, in `config/health.d/ha.conf`, installed with the plugin (the `plugin-ha` component) into the stock
+health directory. Each template applies per group, evaluates every 10 s, is sent to `sysadmin` and keeps a non-finite
+lookup `UNDEFINED`:
+
+| Alert | Severity | Chart | Raised when | Timing at the defaults |
+|---|---|---|---|---|
+| `ha_peer_unreachable` | warning | `ha.members` | `failed` above 0 for every sample of 30 s | For a peer in this member's `peers`: about 30 to 40 s after it is declared failed; a peer restart under about 30 s is quiet. A lasting graceful departure shows `left` first and raises once the configured peer counts as `failed`, about 60 to 90 s later. A `peers` entry that matches no member raises it for as long as it stays. When the Agent starts after a stop of 30 s or more, a configured peer that is absent raises it at one of the first evaluations rather than after 30 s: the chart still holds samples from before the stop, so the lookup runs over the few taken since the start. A member known only through another member is forgotten 30 to 45 s after it fails, so it raises the alert briefly or not at all: list every member in every member's `peers`. |
+| `ha_multiple_active_members` | critical | `ha.active_members` | `active` above 1 for every sample of 10 s | Two active members last until both see each other, one exchange of advertisements after a handover (about one second), so it raises only on advertisements that do not converge, such as members of different builds. |
+| `ha_units_without_owner` | critical | `ha.unit_issues` | `no_owner_overdue` above 0 in any sample of 10 s | 25 to 35 s after a unit loses its owner, when no owner appears in that time; elections, failovers and restarts stay quiet at any `hold_down`. A held member raises it as long after the hold for its units that no member outside forced standby has, and for its units that no peer still collects while it sees no active member that long, as when it starts that long before any member that is not held. A restart of the group starts the time again. Cleared 10 to 20 s after the units have an owner again. |
+| `ha_forced_standby` | warning | `ha.role` | `forced_standby` set in any sample of 10 s | At the first evaluation after `ha-standby`, within 10 s; cleared 10 to 20 s after `ha-resume` or `ha-takeover`. |
 
 `ha-status` returns one row per member of every running group as the local member sees it: itself, every peer
 memberlist knows, and every configured peer that matches no known member (never reached, forgotten after it
@@ -397,11 +421,11 @@ Three operator Functions change this Agent's member of a running group, `group:<
 ### Partition and operator intervention
 
 - In a partition each side without an active member elects its own, and both collect the units both have
-  (availability first). `ha.active_members` shows 2 or more on a member that sees both, and `ha-status` shows two
-  `active` rows.
+  (availability first). Each side raises `ha_peer_unreachable` for the members it no longer reaches; after the heal,
+  `ha.active_members` shows 2 until the advertisements converge, and `ha-status` shows two `active` rows meanwhile.
 - To stop one side collecting, run `ha-standby` on its members: they stand by and stay held through the heal and
-  through restarts, until `ha-resume` or `ha-takeover`. Holding one standby member does not delay a takeover by the
-  others: a held member is never waited for.
+  through restarts, until `ha-resume` or `ha-takeover`; each of them raises `ha_forced_standby` while held. Holding
+  one standby member does not delay a takeover by the others: a held member is never waited for.
 - A planned handover runs `ha-takeover` on the target member first. Holding the active member instead leaves the group
   without a collector for the hold-down, until a peer takes over.
 - The Functions need admin access through the Agent's Cloud sign-in; a member reachable only over SSH cannot be held,
@@ -431,6 +455,8 @@ one member each, in a group of five with the default timings (probe interval abo
   departed members forgotten after the retention.
 - `collector/group`: options and their validation, takeover and epoch persistence, the state file's forms and
   writes (a hold, a takeover ending it, refused and failed writes), untrusted state, cancellation, collection,
+  the time a unit has been without an owner and the count past a normal election (a member taking over alone or
+  after deferring to a higher-ranked one, held members, an owner or the unit's departure starting the time again),
   carry-over within and after its lifetime and the saved hold deciding over it, operator requests (results,
   idempotence, the wait for a reply, a stop, save failures before and after the replace, a failed takeover write), a
   held group without a listener across restarts; loopback groups of 2 and 3 electing one active member, failover and
@@ -441,7 +467,8 @@ one member each, in a group of five with the default timings (probe interval abo
   has owned there and shown with one candidate on every member, two units reporting into one node flagged on every
   member, consumers keeping their state when the coordinator stops, a quick coordinator restart that starts and
   stops nothing, a restart after a peer took over ending in standby, a consumer in another process, a held member's
-  consumers standing by for every unit and taking nothing back on resume, and the shared-node count on a held member
+  consumers standing by for every unit and taking nothing back on resume, with the unit only it has counted past the
+  bound until then, and the shared-node count on a held member
   and its peer.
 - `internal/ownersvc`: routing (unknown, empty and known groups, the start window), answers from the published
   decision and the bounded wait, the unit list with shared leases, labels, nodes and expiry, version changes, runtime
@@ -456,3 +483,6 @@ one member each, in a group of five with the default timings (probe interval abo
   never reaching the wire; role changes logged as written with the key as a reference or literal, and the key in
   neither the log nor the wire; the refusals and results of `ha-takeover`, `ha-standby` and `ha-resume`; the
   Functions, and both `ha-status` views, checked against `src/plugins.d/FUNCTION_UI_SCHEMA.json`; the time replayed groups take to run (the start window).
+- `config/health.d/ha.conf`: no integration owns the alerts yet, so `integrations/tests/test_health_alerts.py` does not
+  read this directory. Check a change by parsing it with `load_stock_rules` and `check_classification` from
+  `integrations/health_alerts.py`, and each lookup against recorded chart samples of the scenario it is meant for.

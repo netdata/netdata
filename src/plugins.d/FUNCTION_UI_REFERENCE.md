@@ -328,7 +328,8 @@ Row 3: message="error info", category="testing"
       "default_expanded_filter": false,
       "summary": "sum",           // Aggregation (backend only)
       "dummy": false,             // True for hidden/internal columns
-      "compare_with": "col_id"    // Column holding an earlier version of this value
+      "compare_with": "col_id",   // Column holding an earlier version of this value
+      "tree_parent": "col_id"     // Column holding each row's parent unique_key value: draw this column as a tree
     }
   },
   
@@ -396,6 +397,12 @@ around the object disables the styling. See
 taken from the row or the request; a column's `compare_with` names the column holding an earlier version of its
 value. Both apply to Log Explorer data responses too: the go.d event-journal logs handler sets `compare_with`. See
 [Row links and comparisons](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#row-links-and-comparisons).
+
+### Tree Rows
+
+A column's `tree_parent` names the column holding each row's parent: the parent row's value of the `unique_key`
+column. Clients may then show the declaring column as a tree in the rows' order. See
+[Tree rows](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#tree-rows).
 
 ## Log Explorer Format
 

@@ -144,6 +144,25 @@ else
   fail "CRITICAL sensitive-data warning is missing from AGENTS.md"
 fi
 
+# Codex reads project instructions from the root down, sharing one default byte limit across the chain.
+while IFS= read -r -d '' guide; do
+  dir=$(dirname "$guide")
+  total=0
+  while :; do
+    if [ -f "$dir/AGENTS.md" ]; then
+      bytes=$(wc -c < "$dir/AGENTS.md") || fail "cannot read $dir/AGENTS.md"
+      total=$((total + bytes))
+    fi
+    [ "$dir" = "." ] && break
+    dir=$(dirname "$dir")
+  done
+  if [ "$total" -gt 32768 ]; then
+    fail "$guide instruction chain is $total bytes (limit 32768); move task details to linked references"
+  else
+    ok "$guide instruction chain fits ($total bytes)"
+  fi
+done < <(git ls-files -z -- AGENTS.md '*/AGENTS.md')
+
 section "SOW layout"
 for path in .agents/sow/q .agents/sow/specs; do
   if [ -d "$path" ]; then
@@ -342,7 +361,7 @@ if command -v rg >/dev/null 2>&1; then
     # Scan committed surfaces only; .agents/sow/specs is local-only working memory.
     # The path class allows '/' so nested specs (e.g. snmp-traps/...) are caught.
     rg --no-filename -o '\.agents/sow/specs/[A-Za-z0-9._/-]+\.md' \
-      AGENTS.md .agents/skills docs src \
+      AGENTS.md .agents/instructions .agents/skills docs src \
       -g '*.md' -g 'SKILL.md' -g '*.sh' -g '*.yml' \
       -g '!TODO*.md' -g '!**/TODO*.md' \
       2>/dev/null | sort -u
@@ -384,7 +403,7 @@ if [ -d .agents/skills ]; then
     fail "no area table found under '## Areas' in .agents/skills/README.md"
     skills_bad=1
   fi
-  index_block=$(awk '/^Skills index \(/ { p = 1 } /^Public skills \(/ { p = 0 } p' AGENTS.md)
+  index_block=$(awk '/^## / { p = ($0 == "## Skills Index") } p' .agents/skills/INDEX.md)
   for dir in .agents/skills/*; do
     name=$(basename "$dir")
     if [ -L "$dir" ]; then
@@ -421,15 +440,15 @@ if [ -d .agents/skills ]; then
       fail "skill $name: frontmatter name '$fm_name' differs from the directory name"
       skills_bad=1
     fi
-    if ! printf '%s\n' "$index_block" | grep -Fq "\`$name\`"; then
-      fail "skill $name is not in the AGENTS.md skills index"
+    if [[ $index_block != *"\`$name\`"* ]]; then
+      fail "skill $name is not in .agents/skills/INDEX.md"
       skills_bad=1
     fi
   done
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
     if [ ! -e ".agents/skills/$entry" ]; then
-      fail "the AGENTS.md skills index names $entry, which has no directory"
+      fail ".agents/skills/INDEX.md names $entry, which has no directory"
       skills_bad=1
     fi
   done < <(printf '%s\n' "$index_block" | grep -oE '^ *- `[a-z0-9-]+`:' | sed -E 's/^ *- `([a-z0-9-]+)`:/\1/')
@@ -459,7 +478,7 @@ if [ -d .agents/skills ]; then
   done < <(git grep -n -o -E '(source "([^/.]*/)?|\]\()(\.\./)+[A-Za-z0-9_./-]+' \
              -- '.agents/skills/**' 'docs/netdata-ai/skills/**' \
              | sed -E 's/^([^:]*):[0-9]+:(source "([^/.]*\/)?|\]\()/\1|/; s/[.,;:)]*$//' | sort -u)
-  # Owner-section anchors. A skill cites a section of the document that owns a fact as `path/to/doc.md#anchor`
+  # Instructions and skills cite a section of the document that owns a fact as `path/to/doc.md#anchor`
   # (heading slug, see md_heading_slugs). The file must exist and a heading with that slug must exist, so renaming
   # or removing a heading in an owner document fails here until every skill that cites it is updated. Paths are
   # repo-relative (with or without a leading /), or relative to the citing file when they start with ./ or ../.
@@ -482,7 +501,7 @@ if [ -d .agents/skills ]; then
       fail "$file cites $ref but no heading in $target has the anchor #$anchor"
       skills_bad=1
     fi
-  done < <(git ls-files -- '.agents/skills/**' 'docs/netdata-ai/skills/**' \
+  done < <(git ls-files -- AGENTS.md '.agents/instructions/**' '.agents/skills/**' 'docs/netdata-ai/skills/**' \
              | while IFS= read -r skill_file; do
                  [ -f "$skill_file" ] || continue
                  # Leading "(" on the patterns: bash 3.2 (macOS /bin/bash) ends the enclosing <( ) at a bare ")".
@@ -534,11 +553,12 @@ if [ -d .agents/skills ]; then
   done < <(find -L .agents/skills -type f 2>/dev/null | sort)
 fi
 
-if [ -d .agents/skill-verification ]; then
+for dir in .agents/instructions .agents/skill-verification; do
+  [ -d "$dir" ] || continue
   while IFS= read -r file; do
     scan_files+=("$file")
-  done < <(find .agents/skill-verification -type f 2>/dev/null | sort)
-fi
+  done < <(find "$dir" -type f 2>/dev/null | sort)
+done
 
 if [ "${#scan_files[@]}" -eq 0 ]; then
   warn "no files selected for sensitive-data scan"
