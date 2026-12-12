@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -21,7 +20,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
-	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer/peertest"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 )
@@ -61,18 +59,7 @@ func newTestCluster(t *testing.T, ids ...string) *testCluster {
 	}
 	for _, id := range ids {
 		tc.addrs[id] = peertest.FreeAddr(t)
-		tc.deps[id] = testProcess{
-			Dependencies: Dependencies{
-				Registry: status.NewRegistry(),
-				StateDir: filepath.Join(t.TempDir(), "ha"),
-				Member: status.Identity{
-					ID:   id,
-					Name: "host-" + id,
-				},
-				Ownership: ownersvc.New(ownersvc.Endpoint{}, nil),
-			},
-			proc: newProcess(),
-		}
+		tc.deps[id] = newTestProcess(t, id, "host-"+id)
 	}
 	return tc
 }

@@ -29,20 +29,26 @@ type testProcess struct {
 	proc *process
 }
 
-func testDeps(t *testing.T) testProcess {
+// newTestProcess returns a process of the member with the given ID and host name, with its own state directory.
+func newTestProcess(t *testing.T, id, name string) testProcess {
 	t.Helper()
 	return testProcess{
 		Dependencies: Dependencies{
 			Registry: status.NewRegistry(),
 			StateDir: filepath.Join(t.TempDir(), "ha"),
 			Member: status.Identity{
-				ID:   testMemberID,
-				Name: "poller-a",
+				ID:   id,
+				Name: name,
 			},
 			Ownership: ownersvc.New(ownersvc.Endpoint{}, nil),
 		},
 		proc: newProcess(),
 	}
+}
+
+func testDeps(t *testing.T) testProcess {
+	t.Helper()
+	return newTestProcess(t, testMemberID, "poller-a")
 }
 
 func newGroup(deps testProcess, name string) *Collector {
