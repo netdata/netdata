@@ -1203,7 +1203,7 @@ static void test_shutdown_output(SPAWN_SERVER *server, const char *argv0) {
 }
 
 static int plugin_wait_for_signal(void) {
-    // the shutdown classification tests kill this child with SIGSEGV too: no core files
+    // the shutdown classification tests kill this child with SIGABRT too: no core files
     struct rlimit no_core = { 0, 0 };
     if(setrlimit(RLIMIT_CORE, &no_core) != 0)
         return 80;
@@ -1295,7 +1295,7 @@ static void test_popen_shutdown_kill_classification(const char *argv0) {
         { "plugin-wait-for-signal", SIGKILL, 0, false, SPAWN_POPEN_RC_KILLED, true },
         { "plugin-wait-for-signal", SIGKILL, 3000, true, -1, false },
         { "plugin-wait-for-signal", SIGTERM, 3000, false, 0, false },
-        { "plugin-wait-for-signal", SIGSEGV, 3000, false, -1, false },
+        { "plugin-wait-for-signal", SIGABRT, 3000, false, -1, false },
         // ignores SIGTERM, so the shutdown escalates to SIGKILL itself
         { "plugin-shutdown-drain", 0, 100, false, -1, false },
     };
