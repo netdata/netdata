@@ -28,13 +28,13 @@ func testDeps(t *testing.T) Dependencies {
 	return Dependencies{
 		Registry: status.NewRegistry(),
 		StateDir: filepath.Join(t.TempDir(), "ha"),
-		Member: status.Member{
+		Member: status.Identity{
 			ID:   testMemberID,
 			Name: "poller-a",
 		},
-		Listeners: NewListeners(),
-		Handoffs:  NewHandoffs(),
-		Ownership: ownersvc.New(ownersvc.Endpoint{}, nil),
+		Listeners:  NewListeners(),
+		CarryOvers: NewCarryOvers(),
+		Ownership:  ownersvc.New(ownersvc.Endpoint{}, nil),
 	}
 }
 
@@ -170,7 +170,7 @@ func TestRunTakesOverWithAHigherEpochOnEveryStart(t *testing.T) {
 
 	for wantEpoch := uint64(1); wantEpoch <= 3; wantEpoch++ {
 		// A process start: no state is carried over from the previous runtime.
-		deps.Handoffs = NewHandoffs()
+		deps.CarryOvers = NewCarryOvers()
 		c := newGroup(deps, "pollers")
 		c.now = func() time.Time { return since }
 		r, err := startGroup(t, c)
@@ -178,13 +178,13 @@ func TestRunTakesOverWithAHigherEpochOnEveryStart(t *testing.T) {
 
 		st, err := readState(statePath(deps.StateDir, "pollers"))
 		require.NoError(t, err)
-		assert.Equal(t, groupState{
+		assert.Equal(t, persistedState{
 			TakeoverEpoch: wantEpoch,
 		}, st, "the epoch is durable before readiness")
 		assert.Equal(t, []status.Group{{
 			Name: "pollers",
-			Members: []status.MemberState{{
-				Member:     deps.Member,
+			Members: []status.MemberRow{{
+				Identity:   deps.Member,
 				Local:      true,
 				Membership: status.MembershipAlive,
 				Role:       status.RoleActive,
@@ -208,7 +208,7 @@ func TestRunGroupsAreIndependent(t *testing.T) {
 	b, err := startGroup(t, newGroup(deps, "b"))
 	require.NoError(t, err)
 	b.stop(t)
-	deps.Handoffs = NewHandoffs()
+	deps.CarryOvers = NewCarryOvers()
 	_, err = startGroup(t, newGroup(deps, "b"))
 	require.NoError(t, err)
 
@@ -368,7 +368,7 @@ func TestRunCarriesOverTheRole(t *testing.T) {
 		c.now = clock
 		r, err := startGroup(t, c)
 		require.NoError(t, err)
-		local, ok := c.localState()
+		local, ok := c.latestReport()
 		require.True(t, ok)
 		assert.Equal(t, status.RoleActive, local.role, "after %v", test.after)
 		assert.Equal(t, test.wantEpoch, local.epoch, "after %v", test.after)

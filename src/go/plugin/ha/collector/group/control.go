@@ -65,7 +65,7 @@ func (r *groupRuntime) applyControl(action status.Action) (controlReply, error) 
 		case !hold && !r.core.Held():
 			return r.reply("not in forced standby"), nil
 		}
-		note, err := r.save(groupState{TakeoverEpoch: r.saved.TakeoverEpoch, ForcedStandby: hold})
+		note, err := r.save(persistedState{TakeoverEpoch: r.persisted.TakeoverEpoch, ForcedStandby: hold})
 		if err != nil {
 			return controlReply{err: err}, nil
 		}
@@ -119,13 +119,13 @@ func (r *groupRuntime) reply(result string) controlReply {
 // save writes next as the group's state. An error means the file kept its state and nothing changed. When the file
 // holds next but the directory sync failed, next is in force, as the file holds it, and the returned note says the
 // save is not confirmed durable.
-func (r *groupRuntime) save(next groupState) (note string, err error) {
+func (r *groupRuntime) save(next persistedState) (note string, err error) {
 	c := r.c
-	replaced, err := storeState(c.deps.StateDir, c.Name, r.saved, next, c.syncDir)
+	replaced, err := storeState(c.deps.StateDir, c.Name, r.persisted, next, c.syncDir)
 	if !replaced {
 		return "", err
 	}
-	r.saved = next
+	r.persisted = next
 	if err != nil {
 		c.Warningf("group %s: %v", c.Name, err)
 		return fmt.Sprintf("saved, but the save is not confirmed durable: %v", err), nil

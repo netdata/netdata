@@ -25,8 +25,8 @@ func (d publishingDeps) Groups() []status.Group {
 	*d.clock = d.clock.Add(time.Second)
 	return []status.Group{{
 		Name: "pollers",
-		Members: []status.MemberState{{
-			Member: status.Member{
+		Members: []status.MemberRow{{
+			Identity: status.Identity{
 				ID:   "id",
 				Name: "poller-a",
 			},
@@ -53,13 +53,13 @@ func TestTimeInRoleIsNeverNegative(t *testing.T) {
 type unitDeps struct{}
 
 func (unitDeps) Groups() []status.Group {
-	a := status.Member{ID: "id-a", Name: "poller-a"}
-	b := status.Member{ID: "id-b"}
+	a := status.Identity{ID: "id-a", Name: "poller-a"}
+	b := status.Identity{ID: "id-b"}
 	return []status.Group{{
 		Name: "pollers",
-		Units: []status.UnitState{
-			{ID: "manual:core", Owner: a, Candidates: []status.Member{a, b}},
-			{ID: "target:3f2a", Candidates: []status.Member{b}},
+		Units: []status.UnitRow{
+			{ID: "manual:core", Owner: a, Candidates: []status.Identity{a, b}},
+			{ID: "target:3f2a", Candidates: []status.Identity{b}},
 		},
 	}}
 }
@@ -85,14 +85,14 @@ func TestUnitsView(t *testing.T) {
 type limitDeps struct{ groups []status.Group }
 
 func newLimitDeps() limitDeps {
-	members := []status.Member{
+	members := []status.Identity{
 		{ID: "8f6c1d2e-0a4b-4c3d-9e8f-7a6b5c4d3e2f", Name: "poller-a.example.internal"},
 		{ID: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", Name: "poller-b.example.internal"},
 		{ID: "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a", Name: "poller-c.example.internal"},
 	}
-	units := make([]status.UnitState, 10000)
+	units := make([]status.UnitRow, 10000)
 	for i := range units {
-		units[i] = status.UnitState{ID: fmt.Sprintf("target:%032x", i), Owner: members[i%3], Candidates: members}
+		units[i] = status.UnitRow{ID: fmt.Sprintf("target:%032x", i), Owner: members[i%3], Candidates: members}
 	}
 	return limitDeps{groups: []status.Group{{Name: "pollers", Units: units}}}
 }
@@ -121,8 +121,8 @@ type unmatchedPeerDeps struct{}
 func (unmatchedPeerDeps) Groups() []status.Group {
 	return []status.Group{{
 		Name: "pollers",
-		Members: []status.MemberState{{
-			Member: status.Member{
+		Members: []status.MemberRow{{
+			Identity: status.Identity{
 				Name: "lab-m3",
 			},
 			Address:    "lab-m3:7946",

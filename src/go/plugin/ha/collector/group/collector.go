@@ -66,11 +66,11 @@ type Dependencies struct {
 	// StateDir holds one state file per group.
 	StateDir string
 	// Member is this Agent's identity in every group.
-	Member status.Member
+	Member status.Identity
 	// Listeners keeps two groups from claiming one port.
 	Listeners *Listeners
-	// Handoffs carries a member's decision state from a stopped runtime of a group to the next one.
-	Handoffs *Handoffs
+	// CarryOvers carries a member's decision state from a stopped runtime of a group to the next one.
+	CarryOvers *CarryOvers
 	// Ownership serves the local consumers' leases and the group's answers to them.
 	Ownership *ownersvc.Service
 }
@@ -107,15 +107,15 @@ type Collector struct {
 	metrics collectorMetrics
 	now     func() time.Time
 
-	// network is the validated peer configuration; nil for a group without a listener.
-	network *peer.Config
+	// peerCfg is the validated peer configuration; nil for a group without a listener.
+	peerCfg *peer.Config
 	// newTransport, when set, replaces the network transport; tests use it.
 	newTransport transportFactory
 	// syncDir makes a directory's entries durable: safefile.SyncDir outside tests.
 	syncDir func(dir string) error
 
-	mu    sync.Mutex
-	local *localState // set by Run while it runs
+	mu     sync.Mutex
+	latest *report // set by Run while it runs
 }
 
 var (
@@ -142,13 +142,13 @@ func (c *Collector) Init(context.Context) error {
 		return collectorapi.PermanentError(errors.New("group state directory is not configured"))
 	case c.deps.Member.ID == "":
 		return collectorapi.PermanentError(errors.New("the Agent's unique ID is not available"))
-	case c.deps.Listeners == nil || c.deps.Handoffs == nil || c.deps.Ownership == nil:
+	case c.deps.Listeners == nil || c.deps.CarryOvers == nil || c.deps.Ownership == nil:
 		return collectorapi.PermanentError(errors.New("group process registries are not configured"))
 	}
 	if err := c.validateTiming(); err != nil {
 		return collectorapi.PermanentError(err)
 	}
-	network, err := c.peerConfig()
+	network, err := c.buildPeerConfig()
 	if err != nil {
 		return collectorapi.PermanentError(err)
 	}
@@ -157,7 +157,7 @@ func (c *Collector) Init(context.Context) error {
 			return collectorapi.PermanentError(fmt.Errorf("listen port is used by group %q", other))
 		}
 	}
-	c.network = network
+	c.peerCfg = network
 	return nil
 }
 
@@ -171,9 +171,9 @@ func (c *Collector) validateTiming() error {
 	return nil
 }
 
-// peerConfig validates the network options and returns the peer configuration, or nil when the group has no
+// buildPeerConfig validates the network options and returns the peer configuration, or nil when the group has no
 // listener. Errors never include the key.
-func (c *Collector) peerConfig() (*peer.Config, error) {
+func (c *Collector) buildPeerConfig() (*peer.Config, error) {
 	if c.Listen == "" {
 		switch {
 		case c.Advertise != "":

@@ -30,7 +30,7 @@ func TestChoiceOfStoppedGroup(t *testing.T) {
 // groupSim is one group, pollers, of this Agent's member and one peer, with the control results the group runtime
 // gives: an applied request changes the member's role and when it took it, a repeated one changes nothing.
 type groupSim struct {
-	local, peer status.MemberState
+	local, peer status.MemberRow
 	clock       time.Time
 	applied     []status.Action
 	// before, when set, runs once as a request reaches the group, before the group applies it.
@@ -42,18 +42,18 @@ type groupSim struct {
 
 func newGroupSim() *groupSim {
 	return &groupSim{
-		local: status.MemberState{
-			Member: status.Member{ID: "a"},
-			Local:  true,
-			Role:   status.RoleStandby,
-			Epoch:  1,
-			Since:  testNow,
+		local: status.MemberRow{
+			Identity: status.Identity{ID: "a"},
+			Local:    true,
+			Role:     status.RoleStandby,
+			Epoch:    1,
+			Since:    testNow,
 		},
-		peer: status.MemberState{
-			Member: status.Member{ID: "b"},
-			Role:   status.RoleActive,
-			Epoch:  2,
-			Since:  testNow,
+		peer: status.MemberRow{
+			Identity: status.Identity{ID: "b"},
+			Role:     status.RoleActive,
+			Epoch:    2,
+			Since:    testNow,
 		},
 		clock: testNow,
 	}
@@ -62,7 +62,7 @@ func newGroupSim() *groupSim {
 func (s *groupSim) Groups() []status.Group {
 	return []status.Group{{
 		Name:    "pollers",
-		Members: []status.MemberState{s.local, s.peer},
+		Members: []status.MemberRow{s.local, s.peer},
 	}}
 }
 

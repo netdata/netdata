@@ -104,7 +104,7 @@ var methods = []method{
 	},
 }
 
-func lookup(id string) (method, bool) {
+func methodByID(id string) (method, bool) {
 	i := slices.IndexFunc(methods, func(m method) bool { return m.id == id })
 	if i < 0 {
 		return method{}, false
@@ -168,7 +168,7 @@ func (*handler) Handle(_ context.Context, method string, _ funcapi.ResolvedParam
 // group, and answers once the group applied it. Info, a request without a group or with the None choice, and every
 // refused request change nothing.
 func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
-	m, ok := lookup(req.Method)
+	m, ok := methodByID(req.Method)
 	if !ok {
 		return funcapi.NotFoundResponse(req.Method)
 	}
@@ -176,7 +176,7 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 		return funcapi.ErrorResponse(499, "%s", m.canceled)
 	}
 	if req.Info {
-		return h.table(m, answer{})
+		return h.table(m, namedRow{})
 	}
 	if !permitted(req.Permissions) {
 		return funcapi.ErrorResponse(403, "permission to edit the Agent's configuration is required")
@@ -190,7 +190,7 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 		return funcapi.ErrorResponse(400, "unsupported argument %q", name)
 	}
 	if !params.Has(paramGroup) {
-		return h.table(m, answer{})
+		return h.table(m, namedRow{})
 	}
 	value, err := params.Text(paramGroup)
 	if err != nil {
@@ -201,7 +201,7 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 	case "":
 		return funcapi.ErrorResponse(400, "group is empty")
 	case noGroup:
-		return h.table(m, answer{})
+		return h.table(m, namedRow{})
 	}
 	group := value
 	if in.chosen() {
@@ -230,7 +230,7 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 	}
 	switch {
 	case err == nil:
-		a := answer{
+		a := namedRow{
 			group:  group,
 			role:   res.Role,
 			epoch:  res.Epoch,

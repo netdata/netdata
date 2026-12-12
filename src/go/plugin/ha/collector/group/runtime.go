@@ -34,11 +34,11 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if c.network != nil {
-		if err := c.deps.Listeners.Claim(c.network.Listen, c.Name); err != nil {
+	if c.peerCfg != nil {
+		if err := c.deps.Listeners.Claim(c.peerCfg.Listen, c.Name); err != nil {
 			return err
 		}
-		defer c.deps.Listeners.Release(c.network.Listen, c.Name)
+		defer c.deps.Listeners.Release(c.peerCfg.Listen, c.Name)
 	}
 	saved, err := loadState(c.deps.StateDir, c.Name)
 	if err != nil {
@@ -51,23 +51,23 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	r := &groupRuntime{
 		c:         c,
 		core:      core,
-		saved:     saved,
+		persisted: saved,
 		controlCh: make(chan controlRequest),
 		stopped:   make(chan struct{}),
 		unitsCh:   make(chan struct{}, 1),
 		// A new runtime counts from its own first decision, even when it resumes its predecessor's role.
-		noOwnerSince: make(map[string]time.Time),
-		names:        make(map[string]string),
-		role:         resumed.role,
-		roleSince:    resumed.roleSince,
-		status:       statusNoListener,
+		noOwnerSince:   make(map[string]time.Time),
+		entryNames:     make(map[string]string),
+		role:           resumed.role,
+		roleSince:      resumed.roleSince,
+		listenerStatus: statusNoListener,
 	}
-	if c.network == nil && !saved.ForcedStandby {
+	if c.peerCfg == nil && !saved.ForcedStandby {
 		// A group of one has nobody to wait for.
 		core.Promote()
 	}
-	if c.network != nil {
-		cfg := *c.network
+	if c.peerCfg != nil {
+		cfg := *c.peerCfg
 		if c.newTransport != nil {
 			cfg.NewTransport = c.newTransport(cfg.Listen)
 		}
@@ -79,8 +79,8 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	defer r.publication.Close()
 	// Every return releases the control requests that wait for this runtime.
 	defer close(r.stopped)
-	defer c.setLocal(nil)
-	r.ownership = c.deps.Ownership.Register(c.Name, r.requestUnits)
+	defer c.setReport(nil)
+	r.ownership = c.deps.Ownership.Register(c.Name, r.unitsChanged)
 	defer r.ownership.Close()
 
 	if err := r.evaluate(); err != nil {
@@ -134,10 +134,10 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 // newCore resumes the member's state left by the group's previous runtime in this process, or starts pending. It
 // also returns what that runtime left when its state is resumed, so the reported role keeps its start time; empty
 // otherwise. The saved state decides the forced standby, whatever the previous runtime left.
-func (c *Collector) newCore(saved groupState) (*decision.Core, handoff, error) {
+func (c *Collector) newCore(saved persistedState) (*decision.Core, carryOver, error) {
 	core, ho, err := c.resumeOrNew(saved.TakeoverEpoch)
 	if err != nil {
-		return nil, handoff{}, err
+		return nil, carryOver{}, err
 	}
 	if saved.ForcedStandby {
 		core.Hold()
@@ -147,22 +147,22 @@ func (c *Collector) newCore(saved groupState) (*decision.Core, handoff, error) {
 	return core, ho, nil
 }
 
-func (c *Collector) resumeOrNew(epoch uint64) (*decision.Core, handoff, error) {
+func (c *Collector) resumeOrNew(epoch uint64) (*decision.Core, carryOver, error) {
 	cfg := decision.Config{
 		Self:     c.deps.Member.ID,
 		HoldDown: c.HoldDown.Duration(),
 	}
 	now := c.now()
 	// A snapshot whose epoch is not the persisted one is not this member's latest state.
-	if ho, ok := c.deps.Handoffs.Take(c.Name, c.deps.Member.ID); ok && ho.snapshot.Epoch() == epoch {
+	if ho, ok := c.deps.CarryOvers.Take(c.Name, c.deps.Member.ID); ok && ho.snapshot.Epoch() == epoch {
 		core, err := decision.FromSnapshot(cfg, ho.snapshot, now)
 		if !decision.Resumes(ho.snapshot, cfg, now) {
-			ho = handoff{}
+			ho = carryOver{}
 		}
 		return core, ho, err
 	}
 	core, err := decision.New(cfg, epoch, now)
-	return core, handoff{}, err
+	return core, carryOver{}, err
 }
 
 type groupRuntime struct {
@@ -176,25 +176,25 @@ type groupRuntime struct {
 	stopped   chan struct{}
 	unitsCh   chan struct{}
 
-	// saved is the group's state as the state file holds it. The core's forced standby always equals its hold.
-	saved    groupState
-	decision decision.Decision
+	// persisted is the group's state as the state file holds it. The core's forced standby always equals its hold.
+	persisted persistedState
+	decision  decision.Decision
 	// units is the local unit list the decision was made with.
 	units ownersvc.Units
 	// sharedLogged is the shared-node report last logged, so it is logged once per change.
 	sharedLogged string
 	// noOwnerSince is since when each unit without an owner has had none in this runtime's decisions.
 	noOwnerSince map[string]time.Time
-	// names is the last known name of the member of each configured peer entry, kept while the runtime runs.
-	names map[string]string
+	// entryNames is the last known name of the member of each configured peer entry, kept while the runtime runs.
+	entryNames map[string]string
 	// role is the role reported since roleSince; a resumed runtime starts with its predecessor's.
-	role      decision.Role
-	roleSince time.Time
-	status    string
+	role           decision.Role
+	roleSince      time.Time
+	listenerStatus string
 }
 
-// requestUnits asks for an evaluation because the local unit list changed.
-func (r *groupRuntime) requestUnits() {
+// unitsChanged asks for an evaluation because the local unit list changed.
+func (r *groupRuntime) unitsChanged() {
 	select {
 	case r.unitsCh <- struct{}{}:
 	default:
@@ -208,13 +208,13 @@ func (r *groupRuntime) startNetwork() <-chan time.Time {
 	}
 	c := r.c
 	if err := r.membership.Start(); err != nil {
-		r.status = fmt.Sprintf("listener error: %v", err)
+		r.listenerStatus = fmt.Sprintf("listener error: %v", err)
 		// The error holds the bind address, which may come from a secret reference: ha-status shows it.
 		c.Limit("ha-group-listener:"+c.Name, 1, time.Minute).Warning(
 			publicLine("group %s: cannot open the peer listener; ha-status shows the error", c.Name))
 		return time.After(c.FailureTimeout.Duration())
 	}
-	r.status = statusListening
+	r.listenerStatus = statusListening
 	c.Info(publicLine("group %s: listening for peers", c.Name))
 	return nil
 }
@@ -234,14 +234,14 @@ func (r *groupRuntime) schedule(timer *time.Timer) {
 
 // stop first tells the group's local consumers to keep their state, so they neither start nor stop collecting while
 // the member leaves. Then it withdraws the group's status, so the operator Functions refuse the group while it leaves;
-// a request already waiting is answered that the group stopped. With handOver it leaves the
-// member's state for the group's next runtime. Then it leaves the group.
-func (r *groupRuntime) stop(handOver bool) {
+// a request already waiting is answered that the group stopped. With keepCarryOver it leaves the member's decision
+// state for the group's next runtime. Then it leaves the group.
+func (r *groupRuntime) stop(keepCarryOver bool) {
 	c := r.c
 	r.ownership.Close()
 	r.publication.Close()
-	if handOver {
-		c.deps.Handoffs.Put(c.Name, c.deps.Member.ID, handoff{
+	if keepCarryOver {
+		c.deps.CarryOvers.Put(c.Name, c.deps.Member.ID, carryOver{
 			snapshot:  r.core.Snapshot(c.now()),
 			role:      r.role,
 			roleSince: r.roleSince,

@@ -130,11 +130,11 @@ func (h *handler) listed(m method, group, id string) funcapi.ParamOption {
 
 // notCurrent answers a chosen request whose choice is not the group's current one, changing nothing: by the outcome of
 // the choice's request when one is kept, otherwise as out of date. The row shows the member's current role.
-func (h *handler) notCurrent(m method, g status.Group, id string) answer {
+func (h *handler) notCurrent(m method, g status.Group, id string) namedRow {
 	role, epoch := localRole(g)
-	a := answer{
+	a := namedRow{
 		group:  g.Name,
-		role:   status.Role(role),
+		role:   role,
 		epoch:  epoch,
 		result: staleChoice,
 		choice: funcapi.ParamOption{ID: id, Name: g.Name + staleEntry},

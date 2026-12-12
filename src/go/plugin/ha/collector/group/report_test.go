@@ -40,21 +40,21 @@ func TestPeerStates(t *testing.T) {
 			{Entry: "slow.example:7946"},
 		},
 	}
-	assert.Equal(t, []peerState{
+	assert.Equal(t, []entryState{
 		{entry: "lab-m2:7946", membership: status.MembershipAlive},
 		{entry: "lab-m3:7946", membership: status.MembershipFailed},
 		{entry: "lab-m4:7946", membership: status.MembershipLeft},
 		{entry: "pollers.example:7946", membership: status.MembershipLeft},
 		{entry: "192.0.2.14:7946", membership: status.MembershipFailed},
-	}, peerStates(view))
+	}, entryStates(view))
 }
 
 // The status view shows a configured peer that matches no known member with the name last seen at its entry and no
 // member ID; an entry that matched several members, or none yet, shows no name.
 func TestRememberedNames(t *testing.T) {
 	r := &groupRuntime{
-		c:     &Collector{},
-		names: make(map[string]string),
+		c:          &Collector{},
+		entryNames: make(map[string]string),
 	}
 	r.c.Name = "pollers"
 	m3 := peer.Peer{ID: "m3", Name: "lab-m3", State: peer.Alive}
@@ -74,9 +74,9 @@ func TestRememberedNames(t *testing.T) {
 		},
 	}
 	r.rememberNames(forgotten)
-	assert.Equal(t, []status.MemberState{
+	assert.Equal(t, []status.MemberRow{
 		{Address: "192.0.2.14:7946", Membership: status.MembershipFailed},
-		{Member: status.Member{Name: "lab-m3"}, Address: "lab-m3:7946", Membership: status.MembershipFailed},
+		{Identity: status.Identity{Name: "lab-m3"}, Address: "lab-m3:7946", Membership: status.MembershipFailed},
 		{Address: "pollers.example:7946", Membership: status.MembershipFailed},
 	}, r.rows(forgotten)[1:], "after this member's own row, sorted by entry")
 
@@ -86,20 +86,20 @@ func TestRememberedNames(t *testing.T) {
 		Peers:           []peer.Peer{m3},
 		ConfiguredPeers: []peer.ConfiguredPeer{{Entry: "lab-m3:7946", LookedUp: true, Members: []string{"m3"}}},
 	})
-	assert.Equal(t, "lab-m3-new", r.names["lab-m3:7946"])
+	assert.Equal(t, "lab-m3-new", r.entryNames["lab-m3:7946"])
 
 	// An entry that comes to match several members drops the name it had.
 	r.rememberNames(peer.View{
 		Peers:           []peer.Peer{m3, {ID: "m4", Name: "lab-m4", State: peer.Alive}},
 		ConfiguredPeers: []peer.ConfiguredPeer{{Entry: "lab-m3:7946", LookedUp: true, Members: []string{"m3", "m4"}}},
 	})
-	assert.NotContains(t, r.names, "lab-m3:7946")
+	assert.NotContains(t, r.entryNames, "lab-m3:7946")
 }
 
 // The chart has one instance per entry, its ID built from the entry, labeled with the entry only.
 func TestPeerStateCharts(t *testing.T) {
 	c := newGroup(testDeps(t), "pollers")
-	plan := newPeerStatePlanner(t, c).collect([]peerState{
+	plan := newPeerStatePlanner(t, c).collect([]entryState{
 		{entry: "lab-m2.example:7946", membership: status.MembershipFailed},
 		{entry: "[2001:db8::3]:7946", membership: status.MembershipFailed},
 		{entry: "192.0.2.14:7946", membership: status.MembershipAlive},
@@ -121,7 +121,7 @@ func TestPeerStateCharts(t *testing.T) {
 // makes the Agent reset the chart's alerts.
 func TestPeerStateLabelsStayTheSame(t *testing.T) {
 	r := &groupRuntime{
-		names: make(map[string]string),
+		entryNames: make(map[string]string),
 	}
 	c := newGroup(testDeps(t), "pollers")
 	p := newPeerStatePlanner(t, c)
@@ -132,7 +132,7 @@ func TestPeerStateLabelsStayTheSame(t *testing.T) {
 			ConfiguredPeers: []peer.ConfiguredPeer{{Entry: "lab-m3:7946", LookedUp: true, Members: members}},
 		}
 		r.rememberNames(view)
-		return p.collect(peerStates(view))
+		return p.collect(entryStates(view))
 	}
 
 	plan := collect(nil)
@@ -157,7 +157,7 @@ func TestPeerStateLabelsStayTheSame(t *testing.T) {
 	plan = collect(nil)
 	assert.Empty(t, createdPeerCharts(plan), "forgotten")
 	assert.Empty(t, relabeledPeerCharts(plan), "forgotten")
-	assert.Equal(t, "lab-m3", r.names["lab-m3:7946"], "the status view keeps the name")
+	assert.Equal(t, "lab-m3", r.entryNames["lab-m3:7946"], "the status view keeps the name")
 }
 
 // The alert text names the peer by its configured entry, the same for a peer seen before and one never seen; every
@@ -169,7 +169,7 @@ func TestPeerUnreachableAlertText(t *testing.T) {
 	require.Equal(t, peerStateContext, fields["on"])
 
 	c := newGroup(testDeps(t), "pollers")
-	plan := newPeerStatePlanner(t, c).collect([]peerState{
+	plan := newPeerStatePlanner(t, c).collect([]entryState{
 		{entry: "lab-m3:7946", membership: status.MembershipFailed},
 		{entry: "192.0.2.14:7946", membership: status.MembershipFailed},
 	})
@@ -246,9 +246,9 @@ func newPeerStatePlanner(t *testing.T, c *Collector) *peerStatePlanner {
 }
 
 // collect collects the peer states once and returns the chart plan the engine builds from them.
-func (p *peerStatePlanner) collect(states []peerState) chartengine.Plan {
+func (p *peerStatePlanner) collect(states []entryState) chartengine.Plan {
 	p.t.Helper()
-	p.c.setLocal(&localState{
+	p.c.setReport(&report{
 		role:    status.RoleActive,
 		epoch:   1,
 		members: map[status.Membership]int{status.MembershipAlive: 1},

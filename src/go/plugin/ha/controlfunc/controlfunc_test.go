@@ -32,7 +32,7 @@ func (d *fakeDeps) Groups() []status.Group {
 	for _, name := range d.running {
 		groups = append(groups, status.Group{
 			Name: name,
-			Members: []status.MemberState{{
+			Members: []status.MemberRow{{
 				Local: true,
 				Role:  status.RoleStandby,
 				Epoch: 3,

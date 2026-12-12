@@ -9,8 +9,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 )
 
-// localState is what the running runtime reports to Collect.
-type localState struct {
+// report is what the running runtime reports to Collect.
+type report struct {
 	role          status.Role
 	epoch         uint64
 	members       map[status.Membership]int
@@ -18,11 +18,11 @@ type localState struct {
 	units         unitCounts
 	// noOwnerSince holds, for every unit without an owner in the latest decision, since when it has had none.
 	noOwnerSince []time.Time
-	peers        []peerState
+	peers        []entryState
 }
 
-// peerState is the state of a configured peer entry as the local member sees it.
-type peerState struct {
+// entryState is the state of a configured peer entry as the local member sees it.
+type entryState struct {
 	entry      string
 	membership status.Membership
 }
@@ -36,16 +36,16 @@ type unitCounts struct {
 	sharedNode      int
 }
 
-// peerStates returns the state of every configured peer entry whose lookup completed, except an entry that names only
+// entryStates returns the state of every configured peer entry whose lookup completed, except an entry that names only
 // this member: failed while it matches no known member, otherwise the least available state of the members it matches
 // (failed, then left, then alive). An entry normally names one member, but it can name several, such as a host name
 // of several addresses.
-func peerStates(view peer.View) []peerState {
+func entryStates(view peer.View) []entryState {
 	byID := make(map[string]peer.Peer, len(view.Peers))
 	for _, p := range view.Peers {
 		byID[p.ID] = p
 	}
-	var states []peerState
+	var states []entryState
 	for _, e := range view.ConfiguredPeers {
 		if !e.LookedUp || (e.Self && len(e.Members) == 0) {
 			continue
@@ -59,7 +59,7 @@ func peerStates(view peer.View) []peerState {
 				}
 			}
 		}
-		states = append(states, peerState{
+		states = append(states, entryState{
 			entry:      e.Entry,
 			membership: ms,
 		})
@@ -79,8 +79,8 @@ func unavailability(ms status.Membership) int {
 	}
 }
 
-func (r *groupRuntime) localState(view peer.View, peers []peerState, shared []string,
-	noOwnerSince []time.Time) *localState {
+func (r *groupRuntime) buildReport(view peer.View, peers []entryState, shared []string,
+	noOwnerSince []time.Time) *report {
 	members := map[status.Membership]int{
 		status.MembershipAlive: 1,
 	}
@@ -103,7 +103,7 @@ func (r *groupRuntime) localState(view peer.View, peers []peerState, shared []st
 		}
 	}
 	units.sharedNode = len(shared)
-	return &localState{
+	return &report{
 		role:          role(r.decision.Self.Role),
 		epoch:         r.decision.Self.Epoch,
 		members:       members,
@@ -114,17 +114,17 @@ func (r *groupRuntime) localState(view peer.View, peers []peerState, shared []st
 	}
 }
 
-func (c *Collector) setLocal(s *localState) {
+func (c *Collector) setReport(s *report) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.local = s
+	c.latest = s
 }
 
-func (c *Collector) localState() (localState, bool) {
+func (c *Collector) latestReport() (report, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.local == nil {
-		return localState{}, false
+	if c.latest == nil {
+		return report{}, false
 	}
-	return *c.local, true
+	return *c.latest, true
 }

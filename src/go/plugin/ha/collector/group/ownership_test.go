@@ -68,7 +68,7 @@ func (tc *testCluster) stopCoordinator(id string) {
 func (tc *testCluster) startCoordinator(id, runDir string) {
 	tc.serveOwnership(id, runDir)
 	deps := tc.deps[id]
-	deps.Handoffs = NewHandoffs()
+	deps.CarryOvers = NewCarryOvers()
 	tc.deps[id] = deps
 	tc.start(id)
 }
@@ -153,14 +153,14 @@ var (
 )
 
 // unitRows returns the member's view of the group's units.
-func (tc *testCluster) unitRows(id string) []status.UnitState {
+func (tc *testCluster) unitRows(id string) []status.UnitRow {
 	for _, g := range tc.deps[id].Registry.Groups() {
 		return g.Units
 	}
 	return nil
 }
 
-func (tc *testCluster) member(id string) status.Member {
+func (tc *testCluster) member(id string) status.Identity {
 	return tc.deps[id].Member
 }
 
@@ -181,10 +181,10 @@ func TestOwnershipOneOwnerFailoverNoFailback(t *testing.T) {
 	tc.wait(ownershipWait, "one owner of the unit", func() bool {
 		return consumers[active].decision("job") == ownedAnswer && consumers[other].decision("job") == standbyAnswer
 	})
-	want := []status.UnitState{{
+	want := []status.UnitRow{{
 		ID:         "manual:x",
 		Owner:      tc.member(active),
-		Candidates: []status.Member{tc.member("a"), tc.member("b")},
+		Candidates: []status.Identity{tc.member("a"), tc.member("b")},
 	}}
 	tc.wait(testSlack, "both members show the owner", func() bool {
 		return assert.ObjectsAreEqual(want, tc.unitRows("a")) && assert.ObjectsAreEqual(want, tc.unitRows("b"))
@@ -229,10 +229,10 @@ func TestOwnershipSingleCandidate(t *testing.T) {
 	tc.wait(ownershipWait, "the only candidate owns the unit", func() bool {
 		return only.decision("job") == ownedAnswer
 	})
-	want := []status.UnitState{{
+	want := []status.UnitRow{{
 		ID:         "manual:y",
 		Owner:      tc.member("b"),
-		Candidates: []status.Member{tc.member("b")},
+		Candidates: []status.Identity{tc.member("b")},
 	}}
 	tc.wait(testSlack, "both members show one candidate", func() bool {
 		return assert.ObjectsAreEqual(want, tc.unitRows("a")) && assert.ObjectsAreEqual(want, tc.unitRows("b"))

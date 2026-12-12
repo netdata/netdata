@@ -13,20 +13,20 @@ import (
 func (r *groupRuntime) rememberNames(view peer.View) {
 	for _, e := range view.ConfiguredPeers {
 		if len(e.Members) > 1 {
-			delete(r.names, e.Entry)
+			delete(r.entryNames, e.Entry)
 		}
 		if len(e.Members) != 1 {
 			continue
 		}
 		for _, p := range view.Peers {
 			if p.ID == e.Members[0] && p.Name != "" {
-				r.names[e.Entry] = p.Name
+				r.entryNames[e.Entry] = p.Name
 			}
 		}
 	}
 }
 
-func (r *groupRuntime) rows(view peer.View) []status.MemberState {
+func (r *groupRuntime) rows(view peer.View) []status.MemberRow {
 	c := r.c
 	// The address peers use once the listener runs; before that, the configured one.
 	var address string
@@ -39,19 +39,19 @@ func (r *groupRuntime) rows(view peer.View) []status.MemberState {
 	if address == "" {
 		address = c.Listen
 	}
-	rows := []status.MemberState{{
-		Member:     c.deps.Member,
+	rows := []status.MemberRow{{
+		Identity:   c.deps.Member,
 		Address:    address,
 		Local:      true,
 		Membership: status.MembershipAlive,
 		Role:       role(r.decision.Self.Role),
 		Epoch:      r.decision.Self.Epoch,
 		Since:      r.roleSince,
-		Status:     r.status,
+		Status:     r.listenerStatus,
 	}}
 	for _, p := range view.Peers {
-		row := status.MemberState{
-			Member: status.Member{
+		row := status.MemberRow{
+			Identity: status.Identity{
 				ID:   p.ID,
 				Name: p.Name,
 			},
@@ -66,10 +66,10 @@ func (r *groupRuntime) rows(view peer.View) []status.MemberState {
 		rows = append(rows, row)
 	}
 	for _, entry := range view.Unmatched() {
-		rows = append(rows, status.MemberState{
+		rows = append(rows, status.MemberRow{
 			// The last known name only: an ID from the past may belong to another Agent now.
-			Member: status.Member{
-				Name: r.names[entry],
+			Identity: status.Identity{
+				Name: r.entryNames[entry],
 			},
 			Address:    entry,
 			Membership: status.MembershipFailed,
@@ -79,7 +79,7 @@ func (r *groupRuntime) rows(view peer.View) []status.MemberState {
 }
 
 // unitRows returns one row per unit the local member or a visible peer has.
-func (r *groupRuntime) unitRows(view peer.View) []status.UnitState {
+func (r *groupRuntime) unitRows(view peer.View) []status.UnitRow {
 	if len(r.decision.Units) == 0 {
 		return nil
 	}
@@ -87,19 +87,19 @@ func (r *groupRuntime) unitRows(view peer.View) []status.UnitState {
 	for _, p := range view.Peers {
 		names[p.ID] = p.Name
 	}
-	member := func(id string) status.Member {
+	member := func(id string) status.Identity {
 		if id == "" {
-			return status.Member{}
+			return status.Identity{}
 		}
-		return status.Member{ID: id, Name: names[id]}
+		return status.Identity{ID: id, Name: names[id]}
 	}
-	rows := make([]status.UnitState, 0, len(r.decision.Units))
+	rows := make([]status.UnitRow, 0, len(r.decision.Units))
 	for _, u := range r.decision.Units {
-		candidates := make([]status.Member, 0, len(u.Candidates))
+		candidates := make([]status.Identity, 0, len(u.Candidates))
 		for _, id := range u.Candidates {
 			candidates = append(candidates, member(id))
 		}
-		rows = append(rows, status.UnitState{
+		rows = append(rows, status.UnitRow{
 			ID:         u.ID,
 			Owner:      member(u.Owner),
 			Candidates: candidates,

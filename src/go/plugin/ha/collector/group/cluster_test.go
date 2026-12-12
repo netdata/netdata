@@ -64,13 +64,13 @@ func newTestCluster(t *testing.T, ids ...string) *testCluster {
 		tc.deps[id] = Dependencies{
 			Registry: status.NewRegistry(),
 			StateDir: filepath.Join(t.TempDir(), "ha"),
-			Member: status.Member{
+			Member: status.Identity{
 				ID:   id,
 				Name: "host-" + id,
 			},
-			Listeners: NewListeners(),
-			Handoffs:  NewHandoffs(),
-			Ownership: ownersvc.New(ownersvc.Endpoint{}, nil),
+			Listeners:  NewListeners(),
+			CarryOvers: NewCarryOvers(),
+			Ownership:  ownersvc.New(ownersvc.Endpoint{}, nil),
 		}
 	}
 	return tc
@@ -109,7 +109,7 @@ func (tc *testCluster) stop(id string) {
 }
 
 // local returns the member's own row, or false when its group does not run.
-func (tc *testCluster) local(id string) (status.MemberState, bool) {
+func (tc *testCluster) local(id string) (status.MemberRow, bool) {
 	for _, g := range tc.deps[id].Registry.Groups() {
 		for _, m := range g.Members {
 			if m.Local {
@@ -117,7 +117,7 @@ func (tc *testCluster) local(id string) (status.MemberState, bool) {
 			}
 		}
 	}
-	return status.MemberState{}, false
+	return status.MemberRow{}, false
 }
 
 // roles returns the role of every running member.
@@ -462,7 +462,7 @@ func TestGroupPendingTimeIsCarriedOnlyWithinTheLifetime(t *testing.T) {
 				HoldDown: testHoldDown,
 			}, 0, pendingSince)
 			require.NoError(t, err)
-			deps.Handoffs.Put(testGroup, "a", handoff{
+			deps.CarryOvers.Put(testGroup, "a", carryOver{
 				snapshot:  core.Snapshot(stopped),
 				role:      decision.RolePending,
 				roleSince: pendingSince,

@@ -30,14 +30,14 @@ func (r *groupRuntime) evaluate() error {
 	d := r.core.Evaluate(now, peers)
 	if d.PersistEpoch {
 		// A takeover never happens in forced standby, and a promotion ends it: the new state holds no hold.
-		next := groupState{TakeoverEpoch: d.Self.Epoch}
-		if next.TakeoverEpoch <= r.saved.TakeoverEpoch {
+		next := persistedState{TakeoverEpoch: d.Self.Epoch}
+		if next.TakeoverEpoch <= r.persisted.TakeoverEpoch {
 			return fmt.Errorf("group state %s: takeover epoch is exhausted", statePath(c.deps.StateDir, c.Name))
 		}
-		if _, err := storeState(c.deps.StateDir, c.Name, r.saved, next, c.syncDir); err != nil {
+		if _, err := storeState(c.deps.StateDir, c.Name, r.persisted, next, c.syncDir); err != nil {
 			return err
 		}
-		r.saved = next
+		r.persisted = next
 	}
 	if r.membership != nil {
 		// A member in forced standby advertises no units, so no nodes either.
@@ -66,7 +66,7 @@ func (r *groupRuntime) evaluate() error {
 	r.logSharedNodes(shared)
 	r.rememberNames(view)
 	r.publication.Update(r.rows(view), r.unitRows(view))
-	c.setLocal(r.localState(view, peerStates(view), shared, trackNoOwner(r.noOwnerSince, d.Units, now)))
+	c.setReport(r.buildReport(view, entryStates(view), shared, trackNoOwner(r.noOwnerSince, d.Units, now)))
 	return nil
 }
 

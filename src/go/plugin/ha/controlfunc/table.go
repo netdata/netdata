@@ -10,8 +10,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 )
 
-// answer is the row of the group a request named and the group list's entry for the request's own choice.
-type answer struct {
+// namedRow is the row of the group a request named and the group list's entry for the request's own choice.
+type namedRow struct {
 	group  string
 	role   status.Role
 	epoch  uint64
@@ -31,10 +31,10 @@ func findGroup(groups []status.Group, name string) (status.Group, bool) {
 }
 
 // localRole returns the local member's role and epoch in the group.
-func localRole(g status.Group) (string, uint64) {
+func localRole(g status.Group) (status.Role, uint64) {
 	for _, member := range g.Members {
 		if member.Local {
-			return string(member.Role), member.Epoch
+			return member.Role, member.Epoch
 		}
 	}
 	return "", 0
@@ -58,7 +58,7 @@ func groupParam(choices []funcapi.ParamOption) funcapi.ParamConfig {
 
 // table lists the running groups with the local member's role, and offers them in the group selector. The named
 // group's row shows the answer's state and result; the other rows show their current state.
-func (h *handler) table(m method, a answer) *funcapi.FunctionResponse {
+func (h *handler) table(m method, a namedRow) *funcapi.FunctionResponse {
 	groups := h.deps.Groups()
 	rows := [][]any{}
 	for _, g := range groups {
@@ -66,7 +66,7 @@ func (h *handler) table(m method, a answer) *funcapi.FunctionResponse {
 			continue
 		}
 		role, epoch := localRole(g)
-		rows = append(rows, []any{g.Name, role, epoch, ""})
+		rows = append(rows, []any{g.Name, string(role), epoch, ""})
 	}
 	if a.group != "" {
 		rows = append(rows, []any{a.group, string(a.role), a.epoch, a.result})
@@ -85,7 +85,7 @@ func (h *handler) table(m method, a answer) *funcapi.FunctionResponse {
 
 // withChoice adds the request's own choice to the group list's entries, so the dashboard finds the choice it keeps
 // selected there.
-func withChoice(options []funcapi.ParamOption, a answer) []funcapi.ParamOption {
+func withChoice(options []funcapi.ParamOption, a namedRow) []funcapi.ParamOption {
 	if a.choice.ID == "" {
 		return options
 	}
