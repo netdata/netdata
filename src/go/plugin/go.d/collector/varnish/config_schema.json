@@ -36,7 +36,7 @@
       "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
     },
     "instance_name": {
-      "ui:help": "This corresponds to the `-n` argument used with the [varnishstat](https://varnish-cache.org/docs/trunk/reference/varnishstat.html) command. If not provided, the hostname will be used."
+      "ui:help": "This corresponds to the `-n` argument used with the [varnishstat](https://varnish-cache.org/docs/trunk/reference/varnishstat.html) command. If not provided, `varnishstat` uses its default instance. On the host, use an instance name without `/` (other than `.` or `..`), or an absolute path to a working directory that, like its parent directories, is not owned by or writable by the `netdata` user (the parent directories must be searchable by it; on macOS, none may have an access control list)."
     }
   }
 }

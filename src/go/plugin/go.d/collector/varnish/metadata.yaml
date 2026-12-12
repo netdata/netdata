@@ -71,7 +71,7 @@ modules:
               group: Collection
 
             - name: instance_name
-              description: "Specifies the name of the Varnish instance to collect metrics from. This corresponds to the `-n` argument used with the [varnishstat](https://varnish-cache.org/docs/trunk/reference/varnishstat.html) command."
+              description: "Specifies the name of the Varnish instance to collect metrics from. This corresponds to the `-n` argument used with the [varnishstat](https://varnish-cache.org/docs/trunk/reference/varnishstat.html) command. If empty, `varnishstat` uses its default instance. When `varnishstat` runs on the host (not in a Docker container), the value is either an instance name without `/` (other than `.` or `..`), or an absolute path to the instance's working directory; that directory and its parent directories must not be owned by or writable by the `netdata` user, and the parent directories must be searchable by it (on macOS, none of these directories may have an access control list)."
               default_value: ""
               required: false
               group: Target
