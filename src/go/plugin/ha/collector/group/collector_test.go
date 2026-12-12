@@ -382,10 +382,10 @@ func TestRunCarriesOverTheRole(t *testing.T) {
 		c.now = clock
 		r, err := startGroup(t, c)
 		require.NoError(t, err)
-		local, ok := c.latestReport()
+		latest, ok := c.latestReport()
 		require.True(t, ok)
-		assert.Equal(t, status.RoleActive, local.role, "after %v", test.after)
-		assert.Equal(t, test.wantEpoch, local.epoch, "after %v", test.after)
+		assert.Equal(t, status.RoleActive, latest.role, "after %v", test.after)
+		assert.Equal(t, test.wantEpoch, latest.epoch, "after %v", test.after)
 		groups := tp.Registry.Groups()
 		require.Len(t, groups, 1)
 		require.Len(t, groups[0].Members, 1)

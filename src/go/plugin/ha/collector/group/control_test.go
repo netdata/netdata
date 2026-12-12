@@ -41,9 +41,9 @@ func writeGroupState(t *testing.T, tp testProcess, st persistedState) {
 
 func localRole(t *testing.T, c *Collector) (status.Role, uint64) {
 	t.Helper()
-	local, ok := c.latestReport()
+	latest, ok := c.latestReport()
 	require.True(t, ok)
-	return local.role, local.epoch
+	return latest.role, latest.epoch
 }
 
 // A group without a listener can be held too: it then stays held across process starts instead of taking over, a
