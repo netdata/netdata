@@ -276,6 +276,9 @@ sample by its duration in seconds and sum over a window with quiet periods on bo
 no measurement for that interval. Compare the result with application waits and disk latency to investigate the
 cause. The service total alone cannot identify the task, system call or device involved.
 
+Older Parents that receive raw counters can calculate a rate across a collection gap or service restart.
+Check the Child's local chart when investigating those intervals.
+
 ### Network traffic of a systemd service
 
 cgroups.plugin does not produce per-service network bandwidth, packets, or error
