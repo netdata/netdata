@@ -17,6 +17,67 @@ pub(super) enum MovingEndpoint {
 }
 
 impl MovingEndpoint {
+    pub(super) fn receive_computed(
+        &mut self,
+        scan: &MovingScan,
+        tick: i64,
+        first: SampleRef<'_>,
+        companion: Option<SampleRef<'_>>,
+        row: &Row,
+        work: &mut WindowWork,
+    ) -> Result<Option<ValueParts>, ExecutionError> {
+        let lower = tick - scan.schedule.width;
+        if first.time_ms <= lower {
+            return Ok(None);
+        }
+        let capacity = scan.live_capacity(tick);
+        let live = scan.live_memberships(first.time_ms, lower, capacity);
+        let skip = usize::from(first.time_ms == tick);
+        let companion = companion.filter(|sample| skip < live && !sample.value.is_stale());
+        let mut current = None;
+        match self {
+            Self::First(state) => {
+                // In windows seeing both lanes a histogram wins a first-timestamp tie.
+                if let Some(histogram) = companion {
+                    receive(state, capacity, histogram, skip, live, row, work)?;
+                }
+                receive(state, capacity, first, 0, live, row, work)?;
+            }
+            Self::Last(state) => {
+                receive(state, capacity, first, 0, live, row, work)?;
+                if let Some(histogram) = companion {
+                    if skip != 0 {
+                        current = state.as_mut().and_then(|state| state.last.take_value());
+                    }
+                    receive(state, capacity, histogram, skip, live, row, work)?;
+                }
+            }
+        }
+        Ok(current)
+    }
+
+    pub(super) fn settle_computed(
+        &mut self,
+        scan: &MovingScan,
+        tick: i64,
+        current: Option<ValueParts>,
+        row: &Row,
+    ) -> Result<(Output, u64), ExecutionError> {
+        let next = next_lower(scan, tick);
+        match self {
+            Self::First(state) => settle(state, next, row),
+            Self::Last(state) => {
+                if let Some(current) = current {
+                    let state = state.as_mut().expect("mixed last endpoint");
+                    let units = state.units.settle(0);
+                    Ok((endpoint_output((units != 0).then_some(current), units), units))
+                } else {
+                    settle(state, next, row)
+                }
+            }
+        }
+    }
+
     pub(super) fn advance<S: SeriesSource>(
         &mut self,
         scan: &MovingScan,
@@ -40,6 +101,7 @@ trait Endpoint {
         &mut self,
         sample: SampleRef<'_>,
         units: u64,
+        skip: usize,
         live: usize,
         row: &Row,
     ) -> Result<(), ExecutionError>;
@@ -118,12 +180,13 @@ impl Endpoint for First {
         &mut self,
         sample: SampleRef<'_>,
         units: u64,
+        skip: usize,
         live: usize,
         row: &Row,
     ) -> Result<(), ExecutionError> {
         let mut captured = None;
         let mut floats = 0;
-        for slot in self.slots.live_mut(live) {
+        for slot in self.slots.live_mut(live).skip(skip) {
             add_units(&mut slot.units, units, row.account);
             if slot.first.is_none() {
                 if captured.is_none() {
@@ -173,12 +236,13 @@ impl Endpoint for Last {
         &mut self,
         sample: SampleRef<'_>,
         units: u64,
+        skip: usize,
         live: usize,
         row: &Row,
     ) -> Result<(), ExecutionError> {
         self.last
             .update_with(FoldKind::Last, sample, HistogramWork::streaming(row))?;
-        for credit in self.units.live_mut(live) {
+        for credit in self.units.live_mut(live).skip(skip) {
             add_units(credit, units, row.account);
         }
         Ok(())
@@ -209,6 +273,60 @@ impl Endpoint for Last {
     }
 }
 
+fn receive<T: Endpoint>(
+    state: &mut Option<AccountedBox<T>>,
+    capacity: usize,
+    sample: SampleRef<'_>,
+    skip: usize,
+    live: usize,
+    row: &Row,
+    work: &mut WindowWork,
+) -> Result<(), ExecutionError> {
+    if sample.value.is_stale() {
+        return Ok(());
+    }
+    if state.is_none() {
+        let context = AllocationContext::new(row.account, MemoryKind::Workspace);
+        *state = Some(AccountedBox::new(T::new(capacity, row.account)?, &context));
+    }
+    work.max_windows = work.max_windows.max(live as u64);
+    work.folds = work.folds.saturating_add((live - skip) as u64);
+    state.as_mut().expect("endpoint slots").receive(
+        sample, weight(sample.value), skip, live, row,
+    )
+}
+
+fn next_lower(scan: &MovingScan, tick: i64) -> Option<i64> {
+    (tick != scan.ticks.end_ms).then(|| tick + scan.schedule.step_ms - scan.schedule.width)
+}
+
+fn endpoint_output(value: Option<ValueParts>, units: u64) -> Output {
+    let mut output = Output {
+        nonempty: units != 0,
+        ..Output::default()
+    };
+    if let Some(parts) = value {
+        output.value = Some(parts.value);
+        output.float_samples = parts.float_samples;
+    }
+    output
+}
+
+fn settle<T: Endpoint>(
+    state: &mut Option<AccountedBox<T>>,
+    next_lower: Option<i64>,
+    row: &Row,
+) -> Result<(Output, u64), ExecutionError> {
+    let Some(endpoints) = state else {
+        return Ok((Output::default(), 0));
+    };
+    let (value, units) = endpoints.settle(next_lower, row)?;
+    if next_lower.is_none() {
+        *state = None;
+    }
+    Ok((endpoint_output(value, units), units))
+}
+
 fn advance<S: SeriesSource, T: Endpoint>(
     state: &mut Option<AccountedBox<T>>,
     scan: &MovingScan,
@@ -226,22 +344,8 @@ fn advance<S: SeriesSource, T: Endpoint>(
             let units = weight(sample.value);
             row.samples_read(units);
             if failure.is_none() {
-                let receive = (|| {
-                    if state.is_none() {
-                        let context = AllocationContext::new(row.account, MemoryKind::Workspace);
-                        *state = Some(AccountedBox::new(T::new(capacity, row.account)?, &context));
-                    }
-                    let live = scan.live_memberships(sample.time_ms, lower, capacity);
-                    work.max_windows = work.max_windows.max(live as u64);
-                    work.folds = work.folds.saturating_add(live as u64);
-                    state.as_mut().expect("endpoint slots").receive(
-                        sample,
-                        units,
-                        live,
-                        &arithmetic,
-                    )
-                })();
-                failure = receive.err();
+                let live = scan.live_memberships(sample.time_ms, lower, capacity);
+                failure = receive(state, capacity, sample, 0, live, &arithmetic, work).err();
             }
         }
         Ok(Some(sample.time_ms))
@@ -252,22 +356,6 @@ fn advance<S: SeriesSource, T: Endpoint>(
     if let Some(error) = failure {
         return Err(error);
     }
-    let Some(endpoints) = state else {
-        return Ok((Output::default(), 0, None));
-    };
-    let next_lower =
-        (tick != scan.ticks.end_ms).then(|| tick + scan.schedule.step_ms - scan.schedule.width);
-    let (value, units) = endpoints.settle(next_lower, row)?;
-    if next_lower.is_none() {
-        *state = None;
-    }
-    let mut output = Output {
-        nonempty: units != 0,
-        ..Output::default()
-    };
-    if let Some(parts) = value {
-        output.value = Some(parts.value);
-        output.float_samples = parts.float_samples;
-    }
+    let (output, units) = settle(state, next_lower(scan, tick), row)?;
     Ok((output, units, None))
 }

@@ -9359,6 +9359,34 @@ fn computed_count_releases_inner_points_in_overlapping_and_disjoint_windows() {
 }
 
 #[test]
+fn computed_endpoints_and_transitions_feed_overlapping_windows() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let provider = FixtureProvider::new(6, 1, 1);
+    // y=t has three rising transitions and no resets in each four-point window.
+    for (function, first, second) in [
+        ("first_over_time", 1.0_f64, 3.0_f64),
+        ("last_over_time", 4.0, 6.0),
+        ("changes", 3.0, 3.0),
+        ("resets", 0.0, 0.0),
+    ] {
+        let expression = format!("{function}(counter_total[4s:1s])");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let (answer, work) = collect(&query, &provider, range(4_000, 6_000, 2_000));
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(4_000, first.to_bits()), (6_000, second.to_bits())],
+            "{function}"
+        );
+        assert_eq!(work.samples_fetched, 6);
+        assert_eq!(work.statistics.samples.total_queryable_samples, 8);
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn computed_count_sample_peak_is_independent_of_inner_history() {
     let control = Control::default();
     let engine = Engine::default();

@@ -3,7 +3,7 @@ use super::{window::LiveSlots, *};
 use crate::{
     accounting::AccountedBox,
     histogram_work::HistogramWork,
-    range_reduce::Previous,
+    range_reduce::{FoldError, Previous},
     range_step::{Output, fold_error},
     result::OwnedValue,
     statistics::{add_units, hold_float, weight},
@@ -31,67 +31,14 @@ impl Transitions {
         row: &mut Row,
         work: &mut WindowWork,
     ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
-        let WindowOperator::Transitions {
-            kind,
-            start_timestamps,
-            anchored: false,
-            ..
-        } = operator
-        else {
-            unreachable!("ordinary moving transitions");
-        };
-        let capacity = scan.live_capacity(tick);
         let arithmetic = Row::new(row.control, row.account);
         let mut failure = None;
         let result = scan.advance_forward(reader, tick, row, |sample, lower, grid, row| {
             let sample = numeric::first_window_view(sample, grid);
             if sample.time_ms > lower && !sample.value.is_stale() {
-                let units = weight(sample.value);
-                row.samples_read(units);
+                row.samples_read(weight(sample.value));
                 if failure.is_none() {
-                    let receive = (|| {
-                        if state.is_none() {
-                            let context =
-                                AllocationContext::new(row.account, MemoryKind::Workspace);
-                            *state = Some(AccountedBox::new(
-                                Self {
-                                    windows: LiveSlots::new(
-                                        capacity,
-                                        Transition::default,
-                                        row.account,
-                                    )?,
-                                    previous: None,
-                                },
-                                &context,
-                            ));
-                        }
-                        let state = state.as_mut().expect("transition slots");
-                        let previous = state.previous.as_ref().map(Previous::time_ms);
-                        let changed = Previous::advance_with(
-                            &mut state.previous,
-                            sample,
-                            kind,
-                            start_timestamps,
-                            HistogramWork::streaming(&arithmetic),
-                        )
-                        .map_err(fold_error)?;
-                        let live = scan.live_memberships(sample.time_ms, lower, capacity);
-                        // A transition belongs to the windows containing the preceding point.
-                        // The arrival time is already at or before every live window's right edge.
-                        let changed_windows = previous
-                            .filter(|&time| changed && time > lower)
-                            .map_or(0, |time| scan.live_memberships(time, lower, capacity));
-                        for (offset, window) in state.windows.live_mut(live).enumerate() {
-                            add_units(&mut window.units, units, row.account);
-                            window.changes = window
-                                .changes
-                                .wrapping_add(i64::from(offset < changed_windows));
-                        }
-                        work.max_windows = work.max_windows.max(live as u64);
-                        work.folds = work.folds.saturating_add(live as u64);
-                        Ok::<_, ExecutionError>(())
-                    })();
-                    failure = receive.err();
+                    failure = Self::receive(state, scan, operator, tick, sample, 0, &arithmetic, work).err();
                 }
             }
             Ok(Some(sample.time_ms))
@@ -102,8 +49,97 @@ impl Transitions {
         if let Some(error) = failure {
             return Err(error);
         }
+        let (output, units) = Self::settle(state, scan, tick, row);
+        Ok((output, units, None))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn receive(
+        state: &mut Option<AccountedBox<Self>>,
+        scan: &MovingScan,
+        operator: WindowOperator,
+        tick: i64,
+        sample: SampleRef<'_>,
+        skip: usize,
+        row: &Row,
+        work: &mut WindowWork,
+    ) -> Result<(), ExecutionError> {
+        let WindowOperator::Transitions { kind, start_timestamps, anchored: false, .. } = operator else {
+            unreachable!("ordinary moving transitions");
+        };
+        let lower = tick - scan.schedule.width;
+        if sample.time_ms <= lower || sample.value.is_stale() {
+            return Ok(());
+        }
+        let capacity = scan.live_capacity(tick);
+        let live = scan.live_memberships(sample.time_ms, lower, capacity);
+        if skip >= live {
+            return Ok(());
+        }
+        if state.is_none() {
+            *state = Some(AccountedBox::new(
+                Self {
+                    windows: LiveSlots::new(capacity, Transition::default, row.account)?,
+                    previous: None,
+                },
+                &AllocationContext::new(row.account, MemoryKind::Workspace),
+            ));
+        }
+        let state = state.as_mut().expect("transition slots");
+        if state.previous.as_ref().is_some_and(|point| point.time_ms() <= lower) {
+            state.previous = None;
+        }
+        let previous = state.previous.as_ref().map(Previous::time_ms);
+        let changed = Previous::advance_with(
+            &mut state.previous, sample, kind, start_timestamps, HistogramWork::streaming(row),
+        ).map_err(fold_error)?;
+        // Only windows that still contain the predecessor count this transition.
+        let changed_windows = previous.filter(|_| changed)
+            .map_or(0, |time| scan.live_memberships(time, lower, capacity));
+        let units = weight(sample.value);
+        for (offset, window) in state.windows.live_mut(live).enumerate().skip(skip) {
+            add_units(&mut window.units, units, row.account);
+            window.changes = window.changes.wrapping_add(i64::from(offset < changed_windows));
+        }
+        work.max_windows = work.max_windows.max(live as u64);
+        work.folds = work.folds.saturating_add((live - skip) as u64);
+        Ok(())
+    }
+
+    pub(super) fn companion_error(
+        scan: &MovingScan,
+        operator: WindowOperator,
+        tick: i64,
+        first: SampleRef<'_>,
+        companion: SampleRef<'_>,
+    ) -> Option<(i64, ExecutionError)> {
+        if first.value.is_stale() || companion.value.is_stale() {
+            return None;
+        }
+        let WindowOperator::Transitions { kind, .. } = operator else {
+            unreachable!("ordinary moving transitions");
+        };
+        let visible = if first.time_ms == tick {
+            tick.checked_add(scan.schedule.step_ms)?
+        } else {
+            tick
+        };
+        if visible > scan.ticks.end_ms || first.time_ms <= visible - scan.schedule.width {
+            return None;
+        }
+        Some((visible, fold_error(FoldError::NonAdvancingMerge {
+            kind, time_ms: first.time_ms,
+        }).into()))
+    }
+
+    pub(super) fn settle(
+        state: &mut Option<AccountedBox<Self>>,
+        scan: &MovingScan,
+        tick: i64,
+        row: &Row,
+    ) -> (Output, u64) {
         let Some(slots) = state else {
-            return Ok((Output::default(), 0, None));
+            return (Output::default(), 0);
         };
         let done = slots.windows.settle(Transition::default());
         if tick == scan.ticks.end_ms {
@@ -122,7 +158,7 @@ impl Transitions {
         let float_samples = value
             .as_ref()
             .and_then(|value| hold_float(row.account, value.as_ref()));
-        Ok((
+        (
             Output {
                 value,
                 float_samples,
@@ -130,7 +166,6 @@ impl Transitions {
                 ..Output::default()
             },
             done.units,
-            None,
-        ))
+        )
     }
 }

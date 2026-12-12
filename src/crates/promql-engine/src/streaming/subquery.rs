@@ -117,6 +117,15 @@ impl ForwardWindow {
 
     fn state(self) -> Option<WindowState> {
         match self.operator {
+            Operator::Window(WindowOperator::Select(FoldKind::First)) => {
+                Some(WindowState::Endpoint(window_endpoint::MovingEndpoint::First(None), None))
+            }
+            Operator::Window(WindowOperator::Last) => {
+                Some(WindowState::Endpoint(window_endpoint::MovingEndpoint::Last(None), None))
+            }
+            Operator::Window(WindowOperator::Transitions { anchored: false, .. }) => {
+                Some(WindowState::Transition(None, None))
+            }
             Operator::Window(operator) => window_fold::MovingFold::computed(operator)
                 .map(WindowState::Fold),
             Operator::Numeric(NumericWindow {
@@ -126,6 +135,82 @@ impl ForwardWindow {
             _ => None,
         }
     }
+
+    fn receive<'a>(
+        self,
+        state: &mut WindowState,
+        outer_time: i64,
+        request_time: i64,
+        mut lanes: impl Iterator<Item = SampleRef<'a>>,
+        row: &crate::streaming::Row,
+        work: &mut WindowWork,
+    ) -> Result<(), ExecutionError> {
+        let grid = Grid {
+            start_ms: self.scan.ticks.start_ms,
+            end_ms: outer_time,
+            interval_ms: self.scan.schedule.step_ms,
+        };
+        let Some(first) = lanes.next() else {
+            return Ok(());
+        };
+        let companion = lanes.next();
+        match (state, self.operator) {
+            (WindowState::Endpoint(endpoint, current), Operator::Window(_)) => {
+                *current = endpoint.receive_computed(
+                    &self.scan,
+                    outer_time,
+                    numeric::first_window_view(first, grid),
+                    companion.map(|point| numeric::first_window_view(point, grid)),
+                    row,
+                    work,
+                )?;
+            }
+            (WindowState::Transition(state, failure), Operator::Window(operator)) => {
+                use window_transitions::Transitions;
+                if failure.is_none() {
+                    let first = numeric::first_window_view(first, grid);
+                    let result = Transitions::receive(
+                        state, &self.scan, operator, outer_time, first, 0, row, work,
+                    );
+                    if let Err(error) = result {
+                        *failure = Some((outer_time, error));
+                    } else if let Some(companion) = companion {
+                        *failure = Transitions::companion_error(
+                            &self.scan, operator, outer_time, first, companion,
+                        );
+                        if first.value.is_stale() {
+                            let companion = numeric::first_window_view(companion, grid);
+                            let skip = usize::from(companion.time_ms == outer_time);
+                            if let Err(error) = Transitions::receive(
+                                state, &self.scan, operator, outer_time, companion, skip, row, work,
+                            ) {
+                                *failure = Some((outer_time, error));
+                            }
+                        }
+                    }
+                }
+            }
+            (WindowState::Fold(fold), Operator::Window(operator)) => {
+                for (lane, point) in std::iter::once(first).chain(companion).enumerate() {
+                    fold.receive_computed(
+                        &self.scan, operator, outer_time, point, lane != 0, row, work,
+                    )?;
+                }
+            }
+            (WindowState::Regression(state), Operator::Numeric(window)) => {
+                for (lane, point) in std::iter::once(first).chain(companion).enumerate() {
+                    let sample = numeric::first_window_view(point, grid);
+                    let skip = usize::from(lane != 0 && point.time_ms == outer_time);
+                    numeric::MovingRegression::receive(
+                        state, &self.scan, window, outer_time, request_time, sample, skip, row, work,
+                    )?;
+                }
+            }
+            _ => unreachable!("computed forward window"),
+        }
+        Ok(())
+    }
+
 }
 
 fn physical_scan(plan: &Plan, clock: Clock) -> MovingScan {
@@ -141,6 +226,11 @@ fn physical_scan(plan: &Plan, clock: Clock) -> MovingScan {
 enum WindowState {
     Replay(Option<crate::histogram_stats::StatisticsDecoder>),
     Fold(window_fold::MovingFold),
+    Endpoint(window_endpoint::MovingEndpoint, Option<ValueParts>),
+    Transition(
+        Option<AccountedBox<window_transitions::Transitions>>,
+        Option<(i64, ExecutionError)>,
+    ),
     Regression(Option<AccountedBox<numeric::MovingRegression>>),
 }
 
@@ -514,30 +604,10 @@ impl SubqueryState {
             }
             typed.input.produce(inner_time, start, value, row)?;
             if let Some(forward) = self.forward_window {
-                for (lane, point) in typed.input.produced_lanes(inner_time).enumerate() {
-                    match (&mut typed.window, forward.operator) {
-                        (WindowState::Fold(fold), Operator::Window(operator)) => {
-                            fold.receive_computed(
-                                &forward.scan, operator, outer_time, point, lane != 0, row,
-                                &mut run.work,
-                            )?;
-                        }
-                        (WindowState::Regression(state), Operator::Numeric(window)) => {
-                            let grid = Grid {
-                                start_ms: forward.scan.ticks.start_ms,
-                                end_ms: outer_time,
-                                interval_ms: forward.scan.schedule.step_ms,
-                            };
-                            let sample = numeric::first_window_view(point, grid);
-                            let skip = usize::from(lane != 0 && point.time_ms == outer_time);
-                            numeric::MovingRegression::receive(
-                                state, &forward.scan, window, outer_time, request_time, sample,
-                                skip, row, &mut run.work,
-                            )?;
-                        }
-                        _ => unreachable!("computed forward window"),
-                    }
-                }
+                forward.receive(
+                    &mut typed.window, outer_time, request_time,
+                    typed.input.produced_lanes(inner_time), row, &mut run.work,
+                )?;
                 typed.input.release_inclusive_row(inner_time, row)?;
             } else if retain_from > inner_time {
                 crate::streaming::Vector::release(&mut typed.input, retain_from, row)?;
@@ -710,6 +780,20 @@ impl ComputedWindowState {
             let (mut result, units, released, release_from) = match &mut typed.window {
                 WindowState::Fold(fold) => {
                     let (result, units) = fold.settle_computed(operator, final_tick, row);
+                    (result, units, None, None)
+                }
+                WindowState::Endpoint(endpoint, current) => {
+                    let (result, units) = endpoint.settle_computed(&scan, physical, current.take(), row)?;
+                    (result, units, None, None)
+                }
+                WindowState::Transition(state, failure) => {
+                    if let Some((_, error)) = failure.take_if(|(tick, _)| *tick <= physical) {
+                        row.control.check()?;
+                        return Err(error);
+                    }
+                    let (result, units) = window_transitions::Transitions::settle(
+                        state, &scan, physical, row,
+                    );
                     (result, units, None, None)
                 }
                 WindowState::Regression(_) => unreachable!("numeric computed window"),
