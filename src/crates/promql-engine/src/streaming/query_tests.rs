@@ -2953,6 +2953,26 @@ fn disjoint_delta_and_regression_fetch_each_input_once() {
 }
 
 #[test]
+fn overlapping_regressions_use_the_request_clock_with_a_source_offset() {
+    let query = Engine::default().compile(
+        b"predict_linear(counter_total[3s] offset 1s, time())",
+        EngineOptions::default(),
+        &Control::default(),
+    ).unwrap();
+    let provider = FixtureProvider::new(8, 17, 1);
+    let (answer, stats) = collect(&query, &provider, range(5000, 9000, 2000));
+    // At request tick T, the last source time is T-1s. The source value equals
+    // its time, so the slope is 1, the intercept is T, and the horizon is T.
+    assert_eq!(
+        floats(&answer.series[0]),
+        [(5000, 10.0_f64.to_bits()), (7000, 14.0_f64.to_bits()), (9000, 18.0_f64.to_bits())]
+    );
+    assert_eq!(stats.statistics.samples.total_queryable_samples, 9);
+    drop(answer);
+    stats.assert_memory_released();
+}
+
+#[test]
 fn overlapping_instant_rates_keep_pair_operands_and_weighted_expiry() {
     fn sample(index: usize) -> Sample {
         Sample {

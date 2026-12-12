@@ -116,7 +116,7 @@ impl NumericRangeError {
 }
 
 #[derive(Default)]
-struct Regression {
+pub(crate) struct Regression {
     count: u64,
     n: f64,
     x: f64,
@@ -132,7 +132,7 @@ struct Regression {
     intercept_time: i64,
 }
 impl Regression {
-    fn add(&mut self, time: i64, value: f64, intercept_time: Option<i64>) {
+    pub(crate) fn add(&mut self, time: i64, value: f64, intercept_time: Option<i64>) {
         if self.count == 0 {
             self.initial = value;
             self.constant = true;
@@ -172,6 +172,21 @@ impl Regression {
             );
             (slope, intercept)
         }
+    }
+
+    pub(crate) fn count(&self) -> u64 {
+        self.count
+    }
+
+    pub(crate) fn value(self, kind: NumericRangeFunction, horizon: f64) -> Option<f64> {
+        (self.count >= 2).then(|| {
+            let (slope, intercept) = self.finish();
+            if kind == NumericRangeFunction::Deriv {
+                slope
+            } else {
+                source_add(intercept, source_mul(slope, horizon))
+            }
+        })
     }
 }
 
@@ -324,17 +339,10 @@ impl NumericStep {
             Accumulator::Regression(state) => state.count,
             Accumulator::Smoothing(state) => state.count,
         };
-        let value = (count >= 2).then(|| match self.accumulator {
-            Accumulator::Regression(regression) => {
-                let (slope, intercept) = regression.finish();
-                if self.function == NumericRangeFunction::Deriv {
-                    slope
-                } else {
-                    source_add(intercept, source_mul(slope, self.parameters[0]))
-                }
-            }
-            Accumulator::Smoothing(smoothing) => smoothing.current,
-        });
+        let value = match self.accumulator {
+            Accumulator::Regression(regression) => regression.value(self.function, self.parameters[0]),
+            Accumulator::Smoothing(smoothing) => (count >= 2).then_some(smoothing.current),
+        };
         let state_samples = self.state_samples.take();
         let float_samples = if value.is_some() && self.function == NumericRangeFunction::Smoothing {
             let mut samples = state_samples.expect("completed smoothing state");

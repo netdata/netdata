@@ -176,6 +176,8 @@ enum WindowInputState {
     Instant(Option<AccountedBox<window::InstantTail>>),
     Rate(window_rate::MovingRate),
     Fold(window_fold::MovingFold),
+    Transition(Option<AccountedBox<window_transitions::Transitions>>),
+    Regression(Option<AccountedBox<numeric::MovingRegression>>),
 }
 
 struct PendingValue {
@@ -265,7 +267,16 @@ impl MemberInput for WindowInput {
     ) -> (Self, Self::State<'a>) {
         let moving = plan.fixed.is_none() && !plan.statistics_only && plan.schedule.width > 0;
         let overlap = moving && plan.schedule.step_ms < plan.schedule.width;
-        let state = if let WindowOperator::Rolling(RollingOperator::Extrapolated {
+        let read = || WindowInputState::Read(
+            plan.statistics_only.then(crate::histogram_stats::StatisticsDecoder::default),
+        );
+        let state = if let Operator::Numeric(window) = plan.operator {
+            if overlap && matches!(window.kind, NumericRangeFunction::Deriv | NumericRangeFunction::PredictLinear) {
+                WindowInputState::Regression(None)
+            } else {
+                read()
+            }
+        } else if let WindowOperator::Rolling(RollingOperator::Extrapolated {
             kind,
             start_timestamps,
         }) = config
@@ -281,10 +292,10 @@ impl MemberInput for WindowInput {
             && let Some(fold) = window_fold::MovingFold::new(config)
         {
             WindowInputState::Fold(fold)
+        } else if overlap && matches!(config, WindowOperator::Transitions { anchored: false, .. }) {
+            WindowInputState::Transition(None)
         } else {
-            WindowInputState::Read(
-                plan.statistics_only.then(crate::histogram_stats::StatisticsDecoder::default),
-            )
+            read()
         };
         (
             Self { operator: config, state },
@@ -1892,22 +1903,31 @@ where
                             end_ms: evaluation_time,
                             interval_ms: plan.schedule.step_ms,
                         };
-                        let (mut result, units) = numeric::ranked_window(
-                            plan.statistics_only,
-                            plan.fixed.is_none()
-                                && plan.schedule.width > 0
-                                && plan.schedule.step_ms >= plan.schedule.width,
-                            window,
-                            &mut self.readers[ordinal],
-                            grid,
-                            request_time,
-                            range,
-                            row,
-                            run.control,
-                            run.account,
-                            &mut run.work,
-                            &mut run.numeric_scratch,
-                        )?;
+                        let (mut result, units) = if let WindowInputState::Regression(state) =
+                            &mut self.members[ordinal].input.state
+                        {
+                            numeric::MovingRegression::advance(
+                                state, &plan.series_scan(), window, &mut self.readers[ordinal],
+                                evaluation_time, request_time, row, &mut run.work,
+                            )?
+                        } else {
+                            numeric::ranked_window(
+                                plan.statistics_only,
+                                plan.fixed.is_none()
+                                    && plan.schedule.width > 0
+                                    && plan.schedule.step_ms >= plan.schedule.width,
+                                window,
+                                &mut self.readers[ordinal],
+                                grid,
+                                request_time,
+                                range,
+                                row,
+                                run.control,
+                                run.account,
+                                &mut run.work,
+                                &mut run.numeric_scratch,
+                            )?
+                        };
                         let name = membership.at(source).name;
                         run.annotations(&result, Some(window.parameters[0]), name)?;
                         let before = run.progress.units();
@@ -2511,6 +2531,14 @@ impl Plan {
             };
             let range_clock = nominal_end.map(|end| run.rate_clock(self, end));
             let forward = match &mut member.input.state {
+                WindowInputState::Regression(_) => {
+                    // A numeric peer-open failure drains only the reached source prefix.
+                    scan.advance_tick(reader, tick, &mut None, row)?;
+                    None
+                }
+                WindowInputState::Transition(state) => Some(window_transitions::Transitions::advance(
+                    state, &scan, operator, reader, tick, row, &mut run.work,
+                )?),
                 WindowInputState::Fold(fold) => Some(fold.advance(
                     &scan, operator, reader, tick, row, &mut run.work,
                 )?),

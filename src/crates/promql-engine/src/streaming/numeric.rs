@@ -1,11 +1,98 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::{
+    accounting::AccountedBox,
+    annotations::AnnotationKind,
     matrix_reader::window_value,
+    range_numeric::{NumericRangeOutput, Regression},
     range_step::{Kernel, Output, Pass},
     statistics::add_units,
     streaming::{Row, SeriesReader, SeriesSource},
 };
+
+#[derive(Default)]
+struct RegressionSlot {
+    fit: Regression,
+    units: u64,
+    histograms: bool,
+}
+
+pub(super) struct MovingRegression(super::window::LiveSlots<RegressionSlot>);
+
+impl MovingRegression {
+    pub(super) fn advance<S: SeriesSource>(
+        state: &mut Option<AccountedBox<Self>>,
+        scan: &MovingScan,
+        window: NumericWindow,
+        reader: &mut SeriesReader<S>,
+        tick: i64,
+        request_time: i64,
+        row: &mut Row,
+        work: &mut WindowWork,
+    ) -> Result<(Output, u64), ExecutionError> {
+        let capacity = scan.live_capacity(tick);
+        let predict = window.kind == NumericRangeFunction::PredictLinear;
+        let mut allocation_failure = None;
+        scan.advance_forward(reader, tick, row, |sample, lower, grid, row| {
+            let sample = first_window_view(sample, grid);
+            if !sample.value.is_stale() {
+                let units = crate::statistics::weight(sample.value);
+                row.samples_read(units);
+                if sample.time_ms > lower {
+                    if state.is_none() && allocation_failure.is_none() {
+                        match super::window::LiveSlots::new(capacity, RegressionSlot::default, row.account) {
+                            Ok(slots) => *state = Some(AccountedBox::new(
+                                Self(slots),
+                                &AllocationContext::new(row.account, MemoryKind::Workspace),
+                            )),
+                            Err(error) => allocation_failure = Some(error),
+                        }
+                    }
+                    if let Some(state) = state {
+                        let live = scan.live_memberships(sample.time_ms, lower, capacity);
+                        for (offset, slot) in state.0.live_mut(live).enumerate() {
+                            add_units(&mut slot.units, units, row.account);
+                            if let SampleValueRef::Float(value) = sample.value {
+                                // The fit uses the request clock. The horizon is applied at settlement.
+                                let origin = predict.then(|| request_time + offset as i64 * scan.schedule.step_ms);
+                                slot.fit.add(sample.time_ms, value, origin);
+                            } else {
+                                slot.histograms = true;
+                            }
+                        }
+                        row.work(live as u64);
+                        work.max_windows = work.max_windows.max(live as u64);
+                        work.folds = work.folds.saturating_add(live as u64);
+                    }
+                }
+            }
+            Ok(Some(sample.time_ms))
+        })?;
+        row.control.check()?;
+        if let Some(error) = allocation_failure {
+            return Err(error);
+        }
+        let Some(slots) = state else {
+            return Ok((Output::default(), 0));
+        };
+        let completed = slots.0.settle(RegressionSlot::default());
+        if tick == scan.ticks.end_ms {
+            *state = None;
+        }
+        let seen_float = completed.fit.count() > 0;
+        let value = completed.fit.value(window.kind, window.parameters[0]);
+        let result = NumericRangeOutput {
+            float_samples: value.map(|_| crate::statistics::OwnedSamples::new(row.account, 1)),
+            value,
+            nonempty: completed.units != 0,
+            annotation: (seen_float && completed.histograms)
+                .then_some(AnnotationKind::HistogramIgnoredInMixedRange),
+            invalid_quantile: false,
+            progress: None,
+        };
+        Ok((result.into(), completed.units))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct NumericWindow {

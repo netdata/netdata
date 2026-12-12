@@ -45,6 +45,8 @@ mod window;
 mod window_fold;
 #[path = "window_rate.rs"]
 mod window_rate;
+#[path = "window_transitions.rs"]
+mod window_transitions;
 
 #[path = "graph_compile.rs"]
 mod graph_compile;
