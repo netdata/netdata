@@ -756,8 +756,13 @@ BOOL getInstanceName(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType,
     if(!isValidInstanceDefinition(pDataBlock, pObjectType, pInstance))
         return FALSE;
 
-    return getEncodedStringToUTF8(buffer, bufferLen, pObjectType->CodePage,
-                                  ((char *)pInstance + pInstance->NameOffset), pInstance->NameLength);
+    if(!getEncodedStringToUTF8(buffer, bufferLen, pObjectType->CodePage,
+                               ((char *)pInstance + pInstance->NameOffset), pInstance->NameLength))
+        return FALSE;
+
+    // a name that is only the terminator decodes to "": callers key dictionaries by name and dictionary_set()
+    // returns NULL for an empty key, so report it as unnamed
+    return buffer[0] ? TRUE : FALSE;
 }
 
 ALWAYS_INLINE
@@ -1206,8 +1211,30 @@ int perflib_object_scope_unittest(void) {
         }
     }
 
+    // instance names: a name decodes, a name that is only the terminator is reported as unnamed
+    if(pi) {
+        char name[16];
+        if(!getInstanceName(pdb, instanced, pi, name, sizeof(name)) || strcmp(name, "X") != 0) {
+            fprintf(stderr, "perflib object scope unittest: instance name did not decode to \"X\"\n");
+            errors++;
+        }
+
+        WCHAR *wname = (WCHAR *)((BYTE *)pi + pi->NameOffset);
+        DWORD saved_length = pi->NameLength;
+        WCHAR saved_char = wname[0];
+        pi->NameLength = sizeof(WCHAR);
+        wname[0] = L'\0';
+        BOOL named = getInstanceName(pdb, instanced, pi, name, sizeof(name));
+        pi->NameLength = saved_length;
+        wname[0] = saved_char;
+        if(named) {
+            fprintf(stderr, "perflib object scope unittest: an empty instance name was returned as a name\n");
+            errors++;
+        }
+    }
+
     if(!errors)
-        fprintf(stderr, "perflib object scope unittest: 5 cases passed\n");
+        fprintf(stderr, "perflib object scope unittest: 7 cases passed\n");
     return errors;
 }
 
