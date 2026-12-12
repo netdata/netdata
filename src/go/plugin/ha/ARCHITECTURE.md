@@ -354,8 +354,10 @@ Groups are configured in `ha/group.conf` or through Dynamic Configuration. Their
 IDs are those of any per-job module (`ha:collector:group`, `ha:collector:group:<name>`), but their path is
 `/collectors/ha/HighAvailability`, not `/collectors/ha/Jobs`: groups are not collectors, so the Dynamic Configuration
 UI shows them in their own sub-tab, High Availability, instead of under Collectors. `ha.go` names that last part
-(`Components.DynCfgSection`) and `cmd/haplugin` passes it to the job manager; the plugin's virtual nodes and secret
-stores keep the shared `Vnodes` and `SecretStores` sections.
+(`Components.DynCfgSection`) and `cmd/haplugin` passes it to the job manager; the plugin's secret stores keep the
+shared `SecretStores` section, so a group's `key` can come from a secret store. Groups report into no virtual node:
+`Components.DisableVnodes` leaves out the vnode entry (no `Vnodes` section, `vnodes/` not read), and a group that
+sets `vnode` is an invalid configuration.
 
 | Option | Default | Bounds | Meaning |
 |---|---|---|---|

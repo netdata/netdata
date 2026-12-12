@@ -94,6 +94,11 @@ type Config struct {
 	Secrets       *SecretsConfig            // nil disables all secret services
 	InitialVnodes map[string]*vnodes.Config // file-configured vnodes
 
+	// DisableVnodes leaves out virtual nodes: no vnode DynCfg template,
+	// entries or commands, and a job that names a vnode is an invalid
+	// configuration. It excludes InitialVnodes and SNMPVnodeAcquirer.
+	DisableVnodes bool
+
 	Services         []ProcessService                  // optional process-owned background services
 	ProcessFunctions []funcapi.ProcessFunctionProvider // independent of collector selection
 
@@ -164,6 +169,9 @@ func NewProcess(config Config) (*Process, error) {
 	}
 	if err := config.Secrets.validate(); err != nil {
 		return nil, err
+	}
+	if config.DisableVnodes && (len(config.InitialVnodes) != 0 || config.SNMPVnodeAcquirer != nil) {
+		return nil, errors.New("jobmgr composition: vnodes are disabled but vnode inputs are set")
 	}
 	initialVnodes := make(map[string]*vnodes.Config, len(config.InitialVnodes))
 	for id, vnode := range config.InitialVnodes {
@@ -237,6 +245,7 @@ func NewProcess(config Config) (*Process, error) {
 			Runtime:           config.Runtime,
 			InitialVnodes:     initialVnodes,
 			SNMPVnodeAcquirer: config.SNMPVnodeAcquirer,
+			DisableVnodes:     config.DisableVnodes,
 			Ownership:         gate,
 		},
 		Secrets: secretConfig,
