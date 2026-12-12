@@ -132,17 +132,6 @@ char *generate_alarm_log_entry(size_t *len, struct alarm_log_entry *data)
     return proto_message_to_bin(le, len);
 }
 
-char *generate_alarm_checkpoint(size_t *len, struct alarm_checkpoint *data)
-{
-    AlarmCheckpoint msg;
-
-    msg.set_claim_id(data->claim_id);
-    msg.set_node_id(data->node_id);
-    msg.set_checksum(data->checksum);
-
-    return proto_message_to_bin(msg, len);
-}
-
 struct send_alarm_snapshot *parse_send_alarm_snapshot(const char *data, size_t len)
 {
     SendAlarmSnapshot msg;
