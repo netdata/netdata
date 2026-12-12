@@ -106,7 +106,7 @@ func (r *groupRuntime) publishStatus(view peer.View, d decision.Decision, units 
 	shared := sharedNodeUnits(units, view)
 	r.logSharedNodes(shared)
 	r.rememberNames(view)
-	r.publication.Update(r.rows(view), r.unitRows(view))
+	r.publication.Update(r.memberRows(view), r.unitRows(view))
 	r.c.setReport(r.buildReport(view, entryStates(view), shared, trackNoOwner(r.noOwnerSince, d.Units, now)))
 }
 

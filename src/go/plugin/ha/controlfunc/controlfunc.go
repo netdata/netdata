@@ -219,16 +219,16 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 	if err != nil {
 		return controlError(m, group, err)
 	}
-	a := namedRow{
+	named := namedRow{
 		group:  group,
 		role:   res.Role,
 		epoch:  res.Epoch,
 		result: res.Result,
 	}
 	if in.chosen() {
-		a.choice = h.listed(m, group, value)
+		named.choice = h.listed(m, group, value)
 	}
-	return h.table(m, a)
+	return h.table(m, named)
 }
 
 // targetGroup returns the group a request names. A dashboard choice names it with its token, which must still be

@@ -132,7 +132,7 @@ func (h *handler) listed(m method, group, id string) funcapi.ParamOption {
 // the choice's request when one is kept, otherwise as out of date. The row shows the member's current role.
 func (h *handler) notCurrent(m method, g status.Group, id string) namedRow {
 	role, epoch := localRole(g)
-	a := namedRow{
+	named := namedRow{
 		group:  g.Name,
 		role:   role,
 		epoch:  epoch,
@@ -143,14 +143,14 @@ func (h *handler) notCurrent(m method, g status.Group, id string) namedRow {
 	switch {
 	case !ok:
 	case o.applied:
-		a.result = fmt.Sprintf("%s, applied at %s; choose %s again to repeat it", o.result, utcTime(o.at), g.Name)
-		a.choice.Name = g.Name + appliedEntry
+		named.result = fmt.Sprintf("%s, applied at %s; choose %s again to repeat it", o.result, utcTime(o.at), g.Name)
+		named.choice.Name = g.Name + appliedEntry
 	default:
-		a.result = fmt.Sprintf("outcome unknown: the request ended at %s before the group answered, so it may have "+
+		named.result = fmt.Sprintf("outcome unknown: the request ended at %s before the group answered, so it may have "+
 			"applied; the role shown is current; check ha-status, or choose %s again to repeat it", utcTime(o.at), g.Name)
-		a.choice.Name = g.Name + unknownEntry
+		named.choice.Name = g.Name + unknownEntry
 	}
-	return a
+	return named
 }
 
 func utcTime(t time.Time) string { return t.UTC().Format(time.DateTime + " UTC") }

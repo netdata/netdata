@@ -18,7 +18,7 @@ type report struct {
 	units         unitCounts
 	// noOwnerSince holds, for every unit without an owner in the latest decision, since when it has had none.
 	noOwnerSince []time.Time
-	peers        []entryState
+	entries      []entryState
 }
 
 // entryState is the state of a configured peer entry as the local member sees it.
@@ -79,7 +79,7 @@ func unavailability(ms status.Membership) int {
 	}
 }
 
-func (r *groupRuntime) buildReport(view peer.View, peers []entryState, shared []string,
+func (r *groupRuntime) buildReport(view peer.View, entries []entryState, shared []string,
 	noOwnerSince []time.Time) *report {
 	members := map[status.Membership]int{
 		status.MembershipAlive: 1,
@@ -110,14 +110,14 @@ func (r *groupRuntime) buildReport(view peer.View, peers []entryState, shared []
 		activeMembers: len(r.decision.ActiveMembers),
 		units:         units,
 		noOwnerSince:  noOwnerSince,
-		peers:         peers,
+		entries:       entries,
 	}
 }
 
-func (c *Collector) setReport(s *report) {
+func (c *Collector) setReport(latest *report) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.latest = s
+	c.latest = latest
 }
 
 func (c *Collector) latestReport() (report, bool) {

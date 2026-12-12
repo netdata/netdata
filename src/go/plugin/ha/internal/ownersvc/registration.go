@@ -76,9 +76,9 @@ func (r *Registration) Units(now time.Time) Units {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	type acc struct {
-		unit              Unit
-		labeled, noded    time.Time
-		hasLabel, hasNode bool
+		unit                      Unit
+		labelRenewed, nodeRenewed time.Time
+		hasLabel, hasNode         bool
 	}
 	units := make(map[string]*acc)
 	var next time.Time
@@ -102,14 +102,14 @@ func (r *Registration) Units(now time.Time) Units {
 		// The latest renewal labels the unit; of equal renewals the smaller value wins, so the result does not
 		// depend on map order.
 		label := l.module + "\x00" + l.job
-		if !a.hasLabel || l.renewed.After(a.labeled) ||
-			(l.renewed.Equal(a.labeled) && label < a.unit.Module+"\x00"+a.unit.Job) {
-			a.hasLabel, a.labeled = true, l.renewed
+		if !a.hasLabel || l.renewed.After(a.labelRenewed) ||
+			(l.renewed.Equal(a.labelRenewed) && label < a.unit.Module+"\x00"+a.unit.Job) {
+			a.hasLabel, a.labelRenewed = true, l.renewed
 			a.unit.Module, a.unit.Job = l.module, l.job
 		}
-		if l.node != (peer.NodeID{}) && (!a.hasNode || l.renewed.After(a.noded) ||
-			(l.renewed.Equal(a.noded) && string(l.node[:]) < string(a.unit.Node[:]))) {
-			a.hasNode, a.noded = true, l.renewed
+		if l.node != (peer.NodeID{}) && (!a.hasNode || l.renewed.After(a.nodeRenewed) ||
+			(l.renewed.Equal(a.nodeRenewed) && string(l.node[:]) < string(a.unit.Node[:]))) {
+			a.hasNode, a.nodeRenewed = true, l.renewed
 			a.unit.Node = l.node
 		}
 	}

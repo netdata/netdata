@@ -237,7 +237,7 @@ func (m *Membership) memberlistConfig() (*memberlist.Config, error) {
 	conf.GossipVerifyIncoming = true
 	conf.GossipVerifyOutgoing = true
 
-	probe := m.cfg.ProbeInterval()
+	probe := m.cfg.probeInterval()
 	conf.ProbeInterval = probe
 	conf.ProbeTimeout = probe / 2
 	conf.SuspicionMult = suspicionMult

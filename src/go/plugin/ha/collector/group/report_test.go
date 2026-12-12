@@ -78,7 +78,7 @@ func TestRememberedNames(t *testing.T) {
 		{Address: "192.0.2.14:7946", Membership: status.MembershipFailed},
 		{Identity: status.Identity{Name: "lab-m3"}, Address: "lab-m3:7946", Membership: status.MembershipFailed},
 		{Address: "pollers.example:7946", Membership: status.MembershipFailed},
-	}, r.rows(forgotten)[1:], "after this member's own row, sorted by entry")
+	}, r.memberRows(forgotten)[1:], "after this member's own row, sorted by entry")
 
 	// A member that comes back under another name renames its entry.
 	m3.Name = "lab-m3-new"
@@ -252,7 +252,7 @@ func (p *peerStatePlanner) collect(states []entryState) chartengine.Plan {
 		role:    status.RoleActive,
 		epoch:   1,
 		members: map[status.Membership]int{status.MembershipAlive: 1},
-		peers:   states,
+		entries: states,
 	})
 	_, err := collecttest.CollectScalarSeries(p.c)
 	require.NoError(p.t, err)

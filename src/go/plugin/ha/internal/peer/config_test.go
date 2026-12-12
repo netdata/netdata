@@ -72,7 +72,7 @@ func TestProbeIntervalBoundsFailureDetection(t *testing.T) {
 				FailureTimeout: 5 * time.Second,
 			}
 			n := float64(size)
-			probe := cfg.ProbeInterval()
+			probe := cfg.probeInterval()
 			// Worst case for one member: wait for the next probe, the probe itself, then the suspicion.
 			suspicion := time.Duration(suspicionMult * max(1, math.Log10(n)) * float64(probe))
 			worst := time.Duration(probeWait(size))*probe + probe + suspicion
@@ -107,7 +107,7 @@ func TestProbeWaitBoundsTheProbeGap(t *testing.T) {
 					FailureTimeout: testFailureTimeout,
 					NewTransport:   network.Transport(addrs[i]),
 				}
-				probe = cfg.ProbeInterval()
+				probe = cfg.probeInterval()
 				m, err := New(cfg)
 				require.NoError(t, err)
 				conf, err := m.memberlistConfig()
