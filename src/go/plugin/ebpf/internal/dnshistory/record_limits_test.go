@@ -160,6 +160,20 @@ func TestRecordCreditSplitsBatchBeforeNextExposure(t *testing.T) {
 	c, _, _ = historySnapshot(s)
 	require.Equal(t, uint64(2*unsettledLimit), c.synced)
 	require.Zero(t, c.exposed)
+
+	// Pressure can force a sync partway through the next batch. Only
+	// events from that batch can still be outstanding after the receipt.
+	done = dispatch(1)
+	accept(recordEvents, 1, 2*unsettledLimit)
+	require.NoError(t, <-done)
+	time.Sleep(time.Millisecond)
+	start := time.Now()
+	done = dispatch(2)
+	accept(recordEvents, 2, 2*unsettledLimit+2)
+	require.NoError(t, <-done)
+	c, _, _ = historySnapshot(s)
+	require.Equal(t, uint64(1), c.exposed)
+	require.False(t, c.since.Before(start))
 }
 
 func TestOffProbeRecoversBeforeFirstEnable(t *testing.T) {

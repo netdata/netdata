@@ -25,6 +25,7 @@ type recordingLink struct {
 	*pump
 	conn        *recordSocket
 	attempted   uint64
+	batchAt     time.Time
 	ack         recordingReceipt
 	prepared    *Run
 	initialized bool
@@ -91,6 +92,10 @@ func (l *recordingLink) exchange(kind uint8, data []byte) error {
 	counts.exposed = l.attempted - a.settled()
 	if counts.exposed == 0 {
 		counts.since = time.Time{}
+	} else if a.Synced > l.ack.Synced || a.Uncertain > l.ack.Uncertain {
+		// A pressure sync settles all older batches. A simple rejection
+		// does not, so it must not reset the oldest outstanding age.
+		counts.since = l.batchAt
 	}
 	l.ack = a
 	s.ready = a.Ready != 0 && l.initialized
@@ -198,8 +203,9 @@ func (l *recordingLink) dispatch(ctx context.Context) error {
 			s.gate.Unlock()
 			return context.Canceled
 		}
+		l.batchAt = time.Now()
 		if s.counts.exposed == 0 {
-			s.counts.since = time.Now()
+			s.counts.since = l.batchAt
 		}
 		s.counts.exposed += uint64(n)
 		l.attempted += uint64(n)
