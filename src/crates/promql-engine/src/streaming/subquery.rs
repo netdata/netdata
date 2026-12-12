@@ -842,7 +842,12 @@ impl ComputedWindowState {
                 interval_ms: plan.schedule.step_ms,
             };
             let reduced = if let WindowState::Regression(state) = &mut typed.window {
-                Ok(numeric::MovingRegression::settle(state, window, time == plan.last, row))
+                Ok(numeric::MovingRegression::settle(
+                    state,
+                    window,
+                    plan.fixed.is_some() || time == plan.last,
+                    row,
+                ))
             } else {
                 numeric::ranked_window(
                     false,

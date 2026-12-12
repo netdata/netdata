@@ -9359,6 +9359,30 @@ fn computed_count_releases_inner_points_in_overlapping_and_disjoint_windows() {
 }
 
 #[test]
+fn invariant_computed_count_uses_one_inner_window_for_all_request_ticks() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"count_over_time(counter_total[4s:1s] @ 4)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(4, 1, 1);
+    let (answer, work) = collect(&query, &provider, range(6_000, 10_000, 2_000));
+    // The fixed source members at 1s through 4s contribute to each of three outputs.
+    assert_eq!(
+        floats(&answer.series[0]),
+        [(6_000, 4.0_f64.to_bits()), (8_000, 4.0_f64.to_bits()), (10_000, 4.0_f64.to_bits())]
+    );
+    assert_eq!(work.statistics.samples.total_queryable_samples, 12);
+    assert_eq!(work.samples_fetched, 4);
+    drop((answer, query));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn computed_predict_keeps_request_origin_while_releasing_offset_inner_points() {
     let control = Control::default();
     let engine = Engine::default();

@@ -3504,7 +3504,8 @@ impl<'q> Graph<'q> {
             first: grid.start_ms,
             last: average.last,
         };
-        let forward_window = (!average.clock.fixed && average.matrix_call == MatrixCall::Window)
+        let forward_window = (average.matrix_call == MatrixCall::Window
+            && (!average.clock.fixed || parent.fixed.is_some()))
             .then(|| subquery::ForwardWindow::new(&parent, average.clock))
             .flatten();
         Self::raw(
