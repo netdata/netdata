@@ -68,7 +68,7 @@ func newCollectorMetrics(m metrix.SnapshotMeter) collectorMetrics {
 // members and units as the local member sees them, as the running runtime holds them. Units without an owner for
 // longer than a normal election are counted at the time of the collection.
 func (c *Collector) Collect(context.Context) error {
-	local, ok := c.localState()
+	local, ok := c.latestReport()
 	if !ok {
 		return errors.New("group runtime is not running")
 	}

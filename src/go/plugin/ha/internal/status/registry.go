@@ -35,8 +35,8 @@ type Action int
 const (
 	// ActionTakeover makes the member active. It ends a forced standby.
 	ActionTakeover Action = iota + 1
-	// ActionStandby holds the member in forced standby.
-	ActionStandby
+	// ActionHold holds the member in forced standby.
+	ActionHold
 	// ActionResume ends a forced standby.
 	ActionResume
 )
@@ -79,16 +79,16 @@ const (
 // Memberships lists every membership value, in a fixed order.
 var Memberships = []Membership{MembershipAlive, MembershipFailed, MembershipLeft}
 
-// Member identifies one coordinator: the Agent's machine GUID and its host name.
-type Member struct {
+// Identity identifies one coordinator: the Agent's machine GUID and its host name.
+type Identity struct {
 	ID   string
 	Name string
 }
 
-// MemberState is what a group knows about one of its members.
-type MemberState struct {
-	// Member is empty for a configured peer that matches no known member; Address then holds its configured entry.
-	Member
+// MemberRow is what a group knows about one of its members.
+type MemberRow struct {
+	// Identity is empty for a configured peer that matches no known member; Address then holds its configured entry.
+	Identity
 	// Address is the member's peer address, or the configured entry of a peer that matches no known member.
 	Address string
 	// Local is true for the local member.
@@ -103,22 +103,22 @@ type MemberState struct {
 	Status string
 }
 
-// UnitState is what a group knows about one ownership unit: the member that collects it and the members that have
+// UnitRow is what a group knows about one ownership unit: the member that collects it and the members that have
 // it.
-type UnitState struct {
+type UnitRow struct {
 	ID string
 	// Owner is the member that collects the unit; empty when no owner is decided.
-	Owner Member
+	Owner Identity
 	// Candidates are the visible members whose consumers hold the unit, sorted by ID. One candidate means no other
 	// member can take the unit over.
-	Candidates []Member
+	Candidates []Identity
 }
 
 // Group is a snapshot of one running group: its members and the units any of them has.
 type Group struct {
 	Name    string
-	Members []MemberState
-	Units   []UnitState
+	Members []MemberRow
+	Units   []UnitRow
 }
 
 // Registry is the set of running groups. It is safe for concurrent use.
@@ -130,8 +130,8 @@ type Registry struct {
 
 type published struct {
 	token   uint64
-	members []MemberState
-	units   []UnitState
+	members []MemberRow
+	units   []UnitRow
 	control Control
 }
 
@@ -151,7 +151,7 @@ type Publication struct {
 
 // Publish adds or replaces the group's entry. control, when set, serves the operator requests; Registry.Control calls
 // it without holding the registry's lock. A replaced publication's Update and Close leave its successor in place.
-func (r *Registry) Publish(group string, members []MemberState, control Control) *Publication {
+func (r *Registry) Publish(group string, members []MemberRow, control Control) *Publication {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.next++
@@ -168,7 +168,7 @@ func (r *Registry) Publish(group string, members []MemberState, control Control)
 }
 
 // Update replaces the group's member and unit rows, unless a successor replaced the publication.
-func (p *Publication) Update(members []MemberState, units []UnitState) {
+func (p *Publication) Update(members []MemberRow, units []UnitRow) {
 	r := p.registry
 	r.mu.Lock()
 	defer r.mu.Unlock()

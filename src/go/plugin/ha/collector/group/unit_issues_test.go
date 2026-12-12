@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,11 +25,11 @@ func TestNoOwnerOverdue(t *testing.T) {
 	activePeer := func(units ...string) decision.Member {
 		m := decision.Member{
 			ID:    "b",
-			State: decision.StateActive,
+			Role:  decision.RoleActive,
 			Epoch: 1,
 		}
 		for _, u := range units {
-			m.Units = append(m.Units, decision.HeldUnit{
+			m.Units = append(m.Units, decision.AdvertisedUnit{
 				ID:         u,
 				Collecting: true,
 			})
@@ -37,8 +39,8 @@ func TestNoOwnerOverdue(t *testing.T) {
 	// "0" ranks above this member "a" at an equal epoch.
 	pendingPeer := decision.Member{
 		ID:    "0",
-		State: decision.StatePending,
-		Units: []decision.HeldUnit{{ID: "x"}},
+		Role:  decision.RolePending,
+		Units: []decision.AdvertisedUnit{{ID: "x"}},
 	}
 	type evaluation struct {
 		units []string
@@ -135,6 +137,53 @@ func TestNoOwnerOverdue(t *testing.T) {
 				}
 				assert.Equal(t, s.want, overdueUnits(noOwnerSince, now, bound), "at %v", s.at)
 			}
+		})
+	}
+}
+
+// Units count as sharing a node only when their collectors may run: the local member's own units, held or not, and
+// the units of alive peers that are not held. A held peer's node list may still be held after its hold, when an
+// earlier list arrives after the empty one it advertised.
+func TestSharedNodeUnits(t *testing.T) {
+	node := peer.NodeID{1}
+	local := ownersvc.Units{Units: []ownersvc.Unit{{ID: "x", Node: ownersvc.NodeID(node)}}}
+	peerWith := func(state peer.MemberState, advertised decision.Role) peer.Peer {
+		return peer.Peer{
+			ID:         "b",
+			State:      state,
+			Advertised: decision.Member{ID: "b", Role: advertised},
+			Nodes:      map[string]peer.NodeID{"y": node},
+		}
+	}
+	tests := map[string]struct {
+		units ownersvc.Units
+		view  peer.View
+		want  []string
+	}{
+		"a local unit and a peer's unit on one node": {
+			units: local,
+			view:  peer.View{Peers: []peer.Peer{peerWith(peer.Alive, decision.RoleStandby)}},
+			want:  []string{"x", "y"},
+		},
+		"a held peer's units are not counted": {
+			units: local,
+			view:  peer.View{Peers: []peer.Peer{peerWith(peer.Alive, decision.RoleForcedStandby)}},
+		},
+		"a failed peer's units are not counted": {
+			units: local,
+			view:  peer.View{Peers: []peer.Peer{peerWith(peer.Failed, decision.RoleActive)}},
+		},
+		"the local member's own units on one node": {
+			units: ownersvc.Units{Units: []ownersvc.Unit{
+				{ID: "x", Node: ownersvc.NodeID(node)},
+				{ID: "z", Node: ownersvc.NodeID(node)},
+			}},
+			want: []string{"x", "z"},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, sharedNodeUnits(tc.units, tc.view))
 		})
 	}
 }

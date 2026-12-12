@@ -64,13 +64,13 @@ func newTestCluster(t *testing.T, ids ...string) *testCluster {
 		tc.deps[id] = Dependencies{
 			Registry: status.NewRegistry(),
 			StateDir: filepath.Join(t.TempDir(), "ha"),
-			Member: status.Member{
+			Member: status.Identity{
 				ID:   id,
 				Name: "host-" + id,
 			},
-			Listeners: NewListeners(),
-			Handoffs:  NewHandoffs(),
-			Ownership: ownersvc.New(ownersvc.Endpoint{}, nil),
+			Listeners:  NewListeners(),
+			CarryOvers: NewCarryOvers(),
+			Ownership:  ownersvc.New(ownersvc.Endpoint{}, nil),
 		}
 	}
 	return tc
@@ -109,7 +109,7 @@ func (tc *testCluster) stop(id string) {
 }
 
 // local returns the member's own row, or false when its group does not run.
-func (tc *testCluster) local(id string) (status.MemberState, bool) {
+func (tc *testCluster) local(id string) (status.MemberRow, bool) {
 	for _, g := range tc.deps[id].Registry.Groups() {
 		for _, m := range g.Members {
 			if m.Local {
@@ -117,7 +117,7 @@ func (tc *testCluster) local(id string) (status.MemberState, bool) {
 			}
 		}
 	}
-	return status.MemberState{}, false
+	return status.MemberRow{}, false
 }
 
 // roles returns the role of every running member.
@@ -352,8 +352,8 @@ func TestGroupStandbyHandsOver(t *testing.T) {
 		Epoch:   before.Epoch,
 		Result:  "forced standby",
 		Changed: true,
-	}, tc.control(old, status.ActionStandby))
-	assert.Equal(t, "already in forced standby", tc.control(old, status.ActionStandby).Result)
+	}, tc.control(old, status.ActionHold))
+	assert.Equal(t, "already in forced standby", tc.control(old, status.ActionHold).Result)
 	held := time.Now()
 	tc.wait(testHoldDown+2*testSlack, "the other member takes over", func() bool {
 		return slices.Equal(tc.activeMembers(ids...), []string{next})
@@ -378,7 +378,7 @@ func TestGroupHeldStandbyIsNotElected(t *testing.T) {
 	old := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
 	rest := tc.others(old)
 	held, other := rest[0], rest[1]
-	tc.control(held, status.ActionStandby)
+	tc.control(held, status.ActionHold)
 
 	tc.isolate(old)
 	cut := time.Now()
@@ -403,7 +403,7 @@ func TestGroupPartitionHoldOneSide(t *testing.T) {
 	replacement := tc.waitOneActive(testFailureTimeout+testHoldDown+testSlack, rest...)
 	assert.Equal(t, sorted([]string{old, replacement}), sorted(tc.activeMembers(ids...)), "each side has an active member")
 
-	tc.control(old, status.ActionStandby)
+	tc.control(old, status.ActionHold)
 	assert.Equal(t, []string{replacement}, tc.activeMembers(ids...))
 	tc.net.Heal()
 	assert.Equal(t, []string{replacement}, tc.watch(testFailureTimeout+testSlack, ids...), "one active member")
@@ -462,9 +462,9 @@ func TestGroupPendingTimeIsCarriedOnlyWithinTheLifetime(t *testing.T) {
 				HoldDown: testHoldDown,
 			}, 0, pendingSince)
 			require.NoError(t, err)
-			deps.Handoffs.Put(testGroup, "a", handoff{
+			deps.CarryOvers.Put(testGroup, "a", carryOver{
 				snapshot:  core.Snapshot(stopped),
-				role:      decision.StatePending,
+				role:      decision.RolePending,
 				roleSince: pendingSince,
 			})
 			now := stopped.Add(test.after)

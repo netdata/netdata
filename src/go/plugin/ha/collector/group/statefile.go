@@ -13,8 +13,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/safefile"
 )
 
-// groupState is the persisted state of one group on this member.
-type groupState struct {
+// persistedState is the persisted state of one group on this member.
+type persistedState struct {
 	// TakeoverEpoch is the epoch at which this member last took the active role, zero when it never did. A new
 	// takeover uses a higher one, so it never goes down across restarts and configuration changes.
 	TakeoverEpoch uint64 `json:"takeover_epoch"`
@@ -30,39 +30,39 @@ func statePath(dir, group string) string {
 // readState returns the group's persisted state; a missing file is the zero state.
 // A file that cannot be read or parsed is an error: starting from zero instead
 // could lower the epoch.
-func readState(path string) (groupState, error) {
+func readState(path string) (persistedState, error) {
 	data, err := safefile.ReadNoFollow(path, safefile.MaxSize)
 	if errors.Is(err, os.ErrNotExist) {
-		return groupState{}, nil
+		return persistedState{}, nil
 	}
 	if err != nil {
-		return groupState{}, fmt.Errorf("read group state %s: %w", path, err)
+		return persistedState{}, fmt.Errorf("read group state %s: %w", path, err)
 	}
 	st, err := parseState(data)
 	if err != nil {
-		return groupState{}, fmt.Errorf("parse group state %s: %w", path, err)
+		return persistedState{}, fmt.Errorf("parse group state %s: %w", path, err)
 	}
 	return st, nil
 }
 
 // parseState accepts only the exact bytes storeState writes. Anything else, even valid JSON such as a duplicate or
 // case-variant key, is refused rather than read as some state, which could lower the epoch or drop a hold.
-func parseState(data []byte) (groupState, error) {
-	var st groupState
+func parseState(data []byte) (persistedState, error) {
+	var st persistedState
 	if err := json.Unmarshal(data, &st); err != nil {
-		return groupState{}, err
+		return persistedState{}, err
 	}
 	want, err := encodeState(st)
 	if err != nil {
-		return groupState{}, err
+		return persistedState{}, err
 	}
 	if !bytes.Equal(data, want) {
-		return groupState{}, errors.New("not a state this plugin writes")
+		return persistedState{}, errors.New("not a state this plugin writes")
 	}
 	return st, nil
 }
 
-func encodeState(st groupState) ([]byte, error) {
+func encodeState(st persistedState) ([]byte, error) {
 	data, err := json.Marshal(st)
 	if err != nil {
 		return nil, err
@@ -71,7 +71,7 @@ func encodeState(st groupState) ([]byte, error) {
 }
 
 // loadState returns the group's persisted state; the zero state when none was persisted.
-func loadState(dir, group string) (groupState, error) {
+func loadState(dir, group string) (persistedState, error) {
 	return readState(statePath(dir, group))
 }
 
@@ -80,7 +80,7 @@ func loadState(dir, group string) (groupState, error) {
 //
 // replaced reports whether the file holds next: an error with replaced false means the file kept prev; with replaced
 // true, the file holds next but the directory sync that makes it durable failed.
-func storeState(dir, group string, prev, next groupState, syncDir func(string) error) (replaced bool, err error) {
+func storeState(dir, group string, prev, next persistedState, syncDir func(string) error) (replaced bool, err error) {
 	path := statePath(dir, group)
 	if next.TakeoverEpoch < prev.TakeoverEpoch {
 		return false, fmt.Errorf("group state %s: takeover epoch would go down", path)

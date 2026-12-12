@@ -247,7 +247,7 @@ func checkConverged(c *cluster) error {
 	var actives []string
 	allHeld := true
 	for _, id := range ids {
-		if c.nodes[id].last.Self.State == StateActive {
+		if c.nodes[id].last.Self.Role == RoleActive {
 			actives = append(actives, id)
 		}
 		allHeld = allHeld && c.nodes[id].held
@@ -268,10 +268,10 @@ func checkConverged(c *cluster) error {
 	candidates := make(map[string][]string)
 	for _, id := range ids {
 		n := c.nodes[id]
-		if n.last.Active != active || n.last.Split() {
+		if split := len(n.last.ActiveMembers) > 1; firstActive(n.last) != active || split {
 			errs = append(
 				errs,
-				fmt.Errorf("%s sees active %q (split %v), want %q", id, n.last.Active, n.last.Split(), active),
+				fmt.Errorf("%s sees active %q (split %v), want %q", id, firstActive(n.last), split, active),
 			)
 		}
 		for _, u := range n.units {
@@ -353,7 +353,7 @@ func countLackedUnits(c *cluster) int {
 	for _, id := range c.ids() {
 		d := c.nodes[id].last
 		for _, u := range d.Units {
-			if d.Owns(u.ID) && d.Self.State != StateActive {
+			if d.Owns(u.ID) && d.Self.Role != RoleActive {
 				n++
 			}
 		}
@@ -402,7 +402,7 @@ func checkNoFailback(c *cluster) error {
 	var returning *node
 	for _, id := range c.ids() {
 		n := c.nodes[id]
-		if n.last.Self.State == StateActive {
+		if n.last.Self.Role == RoleActive {
 			continue
 		}
 		if returning == nil || compareRank(n.last.Self, returning.last.Self) < 0 {

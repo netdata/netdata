@@ -36,7 +36,7 @@ relative to `src/go/`.
   them when it stops. A replacement runtime publishes under a new token, so its predecessor's late update or
   withdrawal cannot touch the replacement's rows.
 - The listener registry: which group holds which port. Two groups never share a port, on any address.
-- The hand-off registry: the decision state a stopped runtime leaves for the next runtime of the same group
+- The carry-over registry: the decision state a stopped runtime leaves for the next runtime of the same group
   (carry-over, below).
 - The ownership service, also run by the framework as a process service (collection ownership, below). A group's
   runtime registers with it while it runs.
@@ -61,7 +61,7 @@ The Functions are process Function providers, so the plugin runs, and answers th
 - `Init` and `Check` validate configuration only: names, options, key format, timing bounds, and whether another
   group holds the listen port. They run for DynCfg `test` and for a replacement candidate while the incumbent runtime
   is live, so they never open a socket or touch the state directory.
-- `Run` claims the port, reads the group's state file, and starts the decision core: resumed from the hand-off
+- `Run` claims the port, reads the group's state file, and starts the decision core: resumed from the carry-over
   registry when the previous runtime of the group stopped within the carry-over lifetime, `pending` otherwise. The
   state file's forced standby is applied before the first decision, whatever the previous runtime left. A group
   without a listener promotes itself at once, unless it is held. `Run` registers with the ownership service, makes the first
@@ -76,7 +76,7 @@ The Functions are process Function providers, so the plugin runs, and answers th
   validate), when the state cannot be trusted or when a takeover cannot be written; the framework reports the job as failed and
   retries per `autodetection_retry`.
 - On stop (stop, disable, update, restart, removal, plugin shutdown), `Run` first withdraws its registration from the
-  ownership service, so the group's local consumers keep their state, then leaves the core's state in the hand-off
+  ownership service, so the group's local consumers keep their state, then leaves the core's state in the carry-over
   registry, sends the group a leaving notice and leaves it (bounded to one second), closes the listener and releases
   the port.
 - `Collect` reports what the running runtime holds; before its first decision and after `Run` returns it fails, so
@@ -131,7 +131,7 @@ jobs, but two other paths keep running on every member:
   Leases belong to the service, not to a group's runtime, so a runtime replacement keeps them.
 - Routing: an explicit group goes to that group; the empty group to the only running group, or, while none runs, to
   the only one that stopped in the last 30 s. The empty group and the explicit name of the only group are therefore
-  one unit, with one holder per spelling.
+  one unit, with one lease per spelling.
 - The empty group is routed as soon as exactly one group runs, also within the start window, so the usual host with
   one group answers its units at once; answering `PENDING` for the whole window instead would leave every empty-group
   unit uncollected for 30 s at each start. The consequence with several groups configured: until a second group runs,

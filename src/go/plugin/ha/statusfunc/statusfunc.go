@@ -19,9 +19,9 @@ const (
 	paramView    = "view"
 	viewMembers  = "members"
 	viewUnits    = "units"
-	// FunctionName is the public name. It is flat, so the UI lists it with the
+	// functionName is the public name. It is flat, so the UI lists it with the
 	// host's other system Functions.
-	FunctionName = "ha-status"
+	functionName = "ha-status"
 )
 
 // Deps is the status the Function reads.
@@ -32,7 +32,7 @@ type Deps interface {
 func Declarations() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{{
 		ID:             methodStatus,
-		FunctionName:   FunctionName,
+		FunctionName:   functionName,
 		Name:           "High Availability",
 		UpdateEvery:    1,
 		Help:           "Members of the high availability groups configured on this Agent, with their membership, role and takeover epoch, or the groups' units with their owner and candidates",
@@ -95,10 +95,10 @@ func (h *handler) members() *funcapi.FunctionResponse {
 	rows := [][]any{}
 	for _, group := range groups {
 		for _, m := range group.Members {
-			rows = append(rows, row(group.Name, m, now))
+			rows = append(rows, memberRow(group.Name, m, now))
 		}
 	}
-	cols := funcapi.Columns(columns(), func(c funcapi.ColumnMeta) funcapi.ColumnMeta { return c })
+	cols := funcapi.Columns(memberColumns(), func(c funcapi.ColumnMeta) funcapi.ColumnMeta { return c })
 	return &funcapi.FunctionResponse{
 		Status: 200,
 		Help: "One row per member of every running group, as this Agent sees it: itself, every peer it knows and " +
@@ -112,7 +112,7 @@ func (h *handler) members() *funcapi.FunctionResponse {
 	}
 }
 
-func row(group string, m status.MemberState, now time.Time) []any {
+func memberRow(group string, m status.MemberRow, now time.Time) []any {
 	key := group + "/" + m.ID
 	var epoch, timeInRole, since any
 	if m.ID == "" {
@@ -166,7 +166,7 @@ func (h *handler) units() *funcapi.FunctionResponse {
 	}
 }
 
-func unitRow(group string, u status.UnitState) []any {
+func unitRow(group string, u status.UnitRow) []any {
 	names := make([]string, 0, len(u.Candidates))
 	ids := make([]string, 0, len(u.Candidates))
 	for _, m := range u.Candidates {
@@ -186,7 +186,7 @@ func unitRow(group string, u status.UnitState) []any {
 }
 
 // memberName is a member's host name, or its ID while the name is not known.
-func memberName(m status.Member) string {
+func memberName(m status.Identity) string {
 	if m.Name != "" {
 		return m.Name
 	}
@@ -221,7 +221,7 @@ func unitColumns() []funcapi.ColumnMeta {
 	}
 }
 
-func columns() []funcapi.ColumnMeta {
+func memberColumns() []funcapi.ColumnMeta {
 	return []funcapi.ColumnMeta{
 		{
 			Name:      "Key",

@@ -67,13 +67,13 @@ func New(deps Dependencies) Components {
 	collectors.Register("group", group.Creator(group.Dependencies{
 		Registry: registry,
 		StateDir: filepath.Join(deps.StateDir, "ha"),
-		Member: status.Member{
+		Member: status.Identity{
 			ID:   deps.MemberID,
 			Name: deps.MemberName,
 		},
-		Listeners: group.NewListeners(),
-		Handoffs:  group.NewHandoffs(),
-		Ownership: ownership,
+		Listeners:  group.NewListeners(),
+		CarryOvers: group.NewCarryOvers(),
+		Ownership:  ownership,
 	}))
 	return Components{
 		Collectors:    collectors,

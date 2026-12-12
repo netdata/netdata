@@ -327,7 +327,7 @@ func TestServiceRuntimeReplacement(t *testing.T) {
 	clock.Add(undecidedGrace)
 	assert.Equal(t, []ownership.Status{ownership.StatusNoGroup}, ask(t, s, 1, renewal("dc1", "manual:a")))
 	s.mu.Lock()
-	_, held := s.holders[holderKey{consumer: 1, spelling: "dc1", unit: "manual:a"}]
+	_, held := s.leases[leaseKey{consumer: 1, spelling: "dc1", unit: "manual:a"}]
 	s.mu.Unlock()
 	assert.False(t, held)
 }
@@ -346,7 +346,7 @@ func TestServiceEmptyGroupMovesWithTheOnlyGroup(t *testing.T) {
 	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 1, renewal("", "manual:a")))
 	assert.Equal(t, []string{"manual:a"}, second.reg.Units(clock.Now()).IDs())
 	s.mu.Lock()
-	assert.Len(t, s.holders, 1)
+	assert.Len(t, s.leases, 1)
 	s.mu.Unlock()
 }
 
@@ -360,14 +360,14 @@ func TestServiceSweep(t *testing.T) {
 	// Within the grace, the stopped group keeps its leases.
 	s.sweep()
 	s.mu.Lock()
-	assert.Len(t, s.holders, 1)
+	assert.Len(t, s.leases, 1)
 	s.mu.Unlock()
 
 	clock.Add(ownership.DefaultLease)
 	s.sweep()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	assert.Empty(t, s.holders)
+	assert.Empty(t, s.leases)
 	assert.Empty(t, s.groups)
 }
 

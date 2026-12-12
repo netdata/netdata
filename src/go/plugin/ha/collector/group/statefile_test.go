@@ -16,30 +16,30 @@ import (
 // only the epoch.
 func TestStateRoundTrip(t *testing.T) {
 	tests := map[string]struct {
-		state groupState
+		state persistedState
 		file  string
 	}{
 		"epoch only": {
-			state: groupState{
+			state: persistedState{
 				TakeoverEpoch: 5,
 			},
 			file: "{\"takeover_epoch\":5}\n",
 		},
 		"held": {
-			state: groupState{
+			state: persistedState{
 				TakeoverEpoch: 5,
 				ForcedStandby: true,
 			},
 			file: "{\"takeover_epoch\":5,\"forced_standby\":true}\n",
 		},
 		"held before any takeover": {
-			state: groupState{
+			state: persistedState{
 				ForcedStandby: true,
 			},
 			file: "{\"takeover_epoch\":0,\"forced_standby\":true}\n",
 		},
 		"resumed before any takeover": {
-			state: groupState{},
+			state: persistedState{},
 			file:  "{\"takeover_epoch\":0}\n",
 		},
 	}
@@ -58,7 +58,7 @@ func TestStateRoundTrip(t *testing.T) {
 func TestStoreState(t *testing.T) {
 	errSync := errors.New("sync failed")
 	tests := map[string]struct {
-		prev, next groupState
+		prev, next persistedState
 		// failSync names the directory whose sync fails: "dir" or "parent".
 		failSync     string
 		dirIsFile    bool
@@ -67,10 +67,10 @@ func TestStoreState(t *testing.T) {
 		wantFile     string
 	}{
 		"a hold keeps the epoch": {
-			prev: groupState{
+			prev: persistedState{
 				TakeoverEpoch: 5,
 			},
-			next: groupState{
+			next: persistedState{
 				TakeoverEpoch: 5,
 				ForcedStandby: true,
 			},
@@ -78,31 +78,31 @@ func TestStoreState(t *testing.T) {
 			wantFile:     "{\"takeover_epoch\":5,\"forced_standby\":true}\n",
 		},
 		"a takeover ends the hold in one write": {
-			prev: groupState{
+			prev: persistedState{
 				TakeoverEpoch: 5,
 				ForcedStandby: true,
 			},
-			next: groupState{
+			next: persistedState{
 				TakeoverEpoch: 6,
 			},
 			wantReplaced: true,
 			wantFile:     "{\"takeover_epoch\":6}\n",
 		},
 		"an epoch that goes down is refused": {
-			prev: groupState{
+			prev: persistedState{
 				TakeoverEpoch: 5,
 			},
-			next: groupState{
+			next: persistedState{
 				TakeoverEpoch: 4,
 			},
 			wantErr:  true,
 			wantFile: "{\"takeover_epoch\":5}\n",
 		},
 		"a state directory that is a regular file changes nothing": {
-			prev: groupState{
+			prev: persistedState{
 				TakeoverEpoch: 5,
 			},
-			next: groupState{
+			next: persistedState{
 				TakeoverEpoch: 5,
 				ForcedStandby: true,
 			},
@@ -110,10 +110,10 @@ func TestStoreState(t *testing.T) {
 			wantErr:   true,
 		},
 		"a failed sync of the parent changes nothing": {
-			prev: groupState{
+			prev: persistedState{
 				TakeoverEpoch: 5,
 			},
-			next: groupState{
+			next: persistedState{
 				TakeoverEpoch: 5,
 				ForcedStandby: true,
 			},
@@ -122,10 +122,10 @@ func TestStoreState(t *testing.T) {
 			wantFile: "{\"takeover_epoch\":5}\n",
 		},
 		"a failed sync after the replace leaves the new state": {
-			prev: groupState{
+			prev: persistedState{
 				TakeoverEpoch: 5,
 			},
-			next: groupState{
+			next: persistedState{
 				TakeoverEpoch: 5,
 				ForcedStandby: true,
 			},
@@ -141,7 +141,7 @@ func TestStoreState(t *testing.T) {
 			if tc.dirIsFile {
 				require.NoError(t, os.WriteFile(dir, nil, 0o640))
 			} else {
-				_, err := storeState(dir, "pollers", groupState{}, tc.prev, func(string) error { return nil })
+				_, err := storeState(dir, "pollers", persistedState{}, tc.prev, func(string) error { return nil })
 				require.NoError(t, err)
 			}
 			syncDir := func(d string) error {

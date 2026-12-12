@@ -14,58 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
-	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
-	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer/peertest"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 )
-
-func TestAnswers(t *testing.T) {
-	units := ownersvc.Units{
-		Units: []ownersvc.Unit{{ID: "mine"}, {ID: "new"}, {ID: "only-here"}, {ID: "theirs"}},
-	}
-	decided := []decision.Unit{
-		{ID: "mine", Owner: "a", Candidates: []string{"a", "b"}},
-		{ID: "only-here", Candidates: []string{"a"}},
-		{ID: "theirs", Owner: "b", Candidates: []string{"a", "b"}},
-	}
-	tests := map[string]struct {
-		state decision.State
-		want  map[string]ownership.Status
-	}{
-		"standby": {
-			state: decision.StateStandby,
-			// A unit the decision does not list yet gets no answer.
-			want: map[string]ownership.Status{
-				"mine":      ownership.StatusOwned,
-				"only-here": ownership.StatusPending,
-				"theirs":    ownership.StatusStandby,
-			},
-		},
-		"forced standby answers every local unit STANDBY": {
-			state: decision.StateForcedStandby,
-			want: map[string]ownership.Status{
-				"mine":      ownership.StatusStandby,
-				"new":       ownership.StatusStandby,
-				"only-here": ownership.StatusStandby,
-				"theirs":    ownership.StatusStandby,
-			},
-		},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			d := decision.Decision{
-				Self: decision.Member{
-					ID:    "a",
-					State: tc.state,
-				},
-				Units: decided,
-			}
-			assert.Equal(t, tc.want, answers(d, units))
-		})
-	}
-}
 
 func control(t *testing.T, deps Dependencies, action status.Action) status.ControlResult {
 	t.Helper()
@@ -74,22 +26,22 @@ func control(t *testing.T, deps Dependencies, action status.Action) status.Contr
 	return res
 }
 
-func readGroupState(t *testing.T, deps Dependencies) groupState {
+func readGroupState(t *testing.T, deps Dependencies) persistedState {
 	t.Helper()
 	st, err := readState(statePath(deps.StateDir, "pollers"))
 	require.NoError(t, err)
 	return st
 }
 
-func writeGroupState(t *testing.T, deps Dependencies, st groupState) {
+func writeGroupState(t *testing.T, deps Dependencies, st persistedState) {
 	t.Helper()
-	_, err := storeState(deps.StateDir, "pollers", groupState{}, st, func(string) error { return nil })
+	_, err := storeState(deps.StateDir, "pollers", persistedState{}, st, func(string) error { return nil })
 	require.NoError(t, err)
 }
 
 func localRole(t *testing.T, c *Collector) (status.Role, uint64) {
 	t.Helper()
-	local, ok := c.localState()
+	local, ok := c.latestReport()
 	require.True(t, ok)
 	return local.role, local.epoch
 }
@@ -100,7 +52,7 @@ func TestRunHoldWithoutListener(t *testing.T) {
 	deps := testDeps(t)
 	start := func() (*Collector, *runningGroup) {
 		// A process start: no state is carried over from the previous runtime.
-		deps.Handoffs = NewHandoffs()
+		deps.CarryOvers = NewCarryOvers()
 		c := newGroup(deps, "pollers")
 		c.HoldDown = confopt.Duration(minHoldDown)
 		r, err := startGroup(t, c)
@@ -123,8 +75,8 @@ func TestRunHoldWithoutListener(t *testing.T) {
 		Epoch:   1,
 		Result:  "forced standby",
 		Changed: true,
-	}, control(t, deps, status.ActionStandby))
-	assert.Equal(t, groupState{
+	}, control(t, deps, status.ActionHold))
+	assert.Equal(t, persistedState{
 		TakeoverEpoch: 1,
 		ForcedStandby: true,
 	}, readGroupState(t, deps))
@@ -132,7 +84,7 @@ func TestRunHoldWithoutListener(t *testing.T) {
 		Role:   status.RoleForcedStandby,
 		Epoch:  1,
 		Result: "already in forced standby",
-	}, control(t, deps, status.ActionStandby))
+	}, control(t, deps, status.ActionHold))
 	r.stop(t)
 
 	c, r = start()
@@ -146,7 +98,7 @@ func TestRunHoldWithoutListener(t *testing.T) {
 		Result:  "resumed: pending",
 		Changed: true,
 	}, control(t, deps, status.ActionResume))
-	assert.Equal(t, groupState{
+	assert.Equal(t, persistedState{
 		TakeoverEpoch: 1,
 	}, readGroupState(t, deps))
 	require.Eventually(t, func() bool {
@@ -156,14 +108,14 @@ func TestRunHoldWithoutListener(t *testing.T) {
 	_, epoch = localRole(t, c)
 	assert.Equal(t, uint64(2), epoch)
 
-	control(t, deps, status.ActionStandby)
+	control(t, deps, status.ActionHold)
 	assert.Equal(t, status.ControlResult{
 		Role:    status.RoleActive,
 		Epoch:   3,
 		Result:  "active, forced standby ended",
 		Changed: true,
 	}, control(t, deps, status.ActionTakeover))
-	assert.Equal(t, groupState{
+	assert.Equal(t, persistedState{
 		TakeoverEpoch: 3,
 	}, readGroupState(t, deps))
 	r.stop(t)
@@ -180,7 +132,7 @@ func TestRunHoldSaveFailures(t *testing.T) {
 		require.NoError(t, os.RemoveAll(deps.StateDir))
 		require.NoError(t, os.WriteFile(deps.StateDir, nil, 0o640))
 
-		_, err = deps.Registry.Control(context.Background(), "pollers", status.ActionStandby)
+		_, err = deps.Registry.Control(context.Background(), "pollers", status.ActionHold)
 		require.Error(t, err)
 		role, epoch := localRole(t, c)
 		assert.Equal(t, status.RoleActive, role)
@@ -205,11 +157,11 @@ func TestRunHoldSaveFailures(t *testing.T) {
 		require.NoError(t, err)
 		fail.Store(true)
 
-		res := control(t, deps, status.ActionStandby)
+		res := control(t, deps, status.ActionHold)
 		assert.Equal(t, status.RoleForcedStandby, res.Role)
 		assert.Contains(t, res.Result, "forced standby; saved, but the save is not confirmed durable: ")
 		assert.Contains(t, res.Result, "injected")
-		assert.Equal(t, groupState{
+		assert.Equal(t, persistedState{
 			TakeoverEpoch: 1,
 			ForcedStandby: true,
 		}, readGroupState(t, deps))
@@ -220,7 +172,7 @@ func TestRunHoldSaveFailures(t *testing.T) {
 // says the hold may have ended. The member had never taken over: its file holds the hold with epoch zero.
 func TestRunHeldTakeoverWriteFailure(t *testing.T) {
 	deps := testDeps(t)
-	writeGroupState(t, deps, groupState{
+	writeGroupState(t, deps, persistedState{
 		ForcedStandby: true,
 	})
 	c := newGroup(deps, "pollers")
@@ -249,14 +201,14 @@ func TestRunHeldTakeoverWriteFailure(t *testing.T) {
 func TestRunSavedHoldDecidesOverTheCarriedRole(t *testing.T) {
 	tests := map[string]struct {
 		carried   func(c *decision.Core)
-		saved     groupState
+		saved     persistedState
 		listener  bool
 		wantRole  status.Role
 		wantEpoch uint64
 	}{
 		"a saved hold overrides a carried active role": {
 			carried: func(*decision.Core) {},
-			saved: groupState{
+			saved: persistedState{
 				TakeoverEpoch: 1,
 				ForcedStandby: true,
 			},
@@ -266,7 +218,7 @@ func TestRunSavedHoldDecidesOverTheCarriedRole(t *testing.T) {
 		// A group without a listener that is not held takes over at every start.
 		"a carried hold the file no longer has ends": {
 			carried: func(c *decision.Core) { c.Hold() },
-			saved: groupState{
+			saved: persistedState{
 				TakeoverEpoch: 1,
 			},
 			wantRole:  status.RoleActive,
@@ -275,7 +227,7 @@ func TestRunSavedHoldDecidesOverTheCarriedRole(t *testing.T) {
 		// A group with a listener does not promote itself, so only the saved state ends the carried hold.
 		"a carried hold the file no longer has ends in a group with a listener": {
 			carried: func(c *decision.Core) { c.Hold() },
-			saved: groupState{
+			saved: persistedState{
 				TakeoverEpoch: 1,
 			},
 			listener:  true,
@@ -293,10 +245,10 @@ func TestRunSavedHoldDecidesOverTheCarriedRole(t *testing.T) {
 			}, 0, stopped)
 			require.NoError(t, err)
 			core.Promote()
-			require.Equal(t, decision.StateActive, core.Evaluate(stopped, nil).Self.State)
+			require.Equal(t, decision.RoleActive, core.Evaluate(stopped, nil).Self.Role)
 			tc.carried(core)
 			core.Evaluate(stopped, nil)
-			deps.Handoffs.Put("pollers", testMemberID, handoff{
+			deps.CarryOvers.Put("pollers", testMemberID, carryOver{
 				snapshot:  core.Snapshot(stopped),
 				roleSince: stopped,
 			})
