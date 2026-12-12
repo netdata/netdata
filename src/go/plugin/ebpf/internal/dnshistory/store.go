@@ -30,7 +30,6 @@ const (
 
 type streamWriter interface {
 	Write(dns.Event) error
-	Flush() error
 	RetentionInventory() (eventjournal.RetentionInventory, error)
 	Close() error
 }
@@ -41,6 +40,20 @@ type Store struct {
 
 	open func(context.Context, eventjournal.Policy) (streamWriter, error)
 
+	isolated      bool
+	boot          bootstrap
+	queriesRemote *querySession
+	session       uint64
+	ready         bool
+	stage         string
+	admitted      uint64
+	counts        historyCounts
+	abort         chan struct{}
+	shutdownErr   error
+	incoming      chan *ownerRequest
+
+	fenced bool
+	launch func(context.Context) (*companion, error)
 	// The gate linearizes lifecycle transitions with the small, nonblocking
 	// channel send. No I/O or recorder work runs under the gate.
 	gate             sync.Mutex
@@ -73,6 +86,17 @@ func New() *Store {
 	return newStore(eventjournal.StreamDir(Namespace, Owner), time.Now, queueCapacity)
 }
 
+// NewIsolated constructs the live plugin's producer. Only the companion opens a journal.
+func NewIsolated() *Store {
+	s := New()
+	s.isolated = true
+	s.launch = launchHistory
+	s.boot = defaultBootstrap(s.dir)
+	s.open = nil
+	s.abort = make(chan struct{}, 1)
+	return s
+}
+
 func newStore(dir string, now func() time.Time, capacity int) *Store {
 	s := &Store{
 		dir:     dir,
@@ -83,15 +107,19 @@ func newStore(dir string, now func() time.Time, capacity int) *Store {
 		done:    make(chan struct{}),
 		queries: make(chan coverageQuery),
 	}
-	host := eventjournal.NewHostIdentity(eventjournal.DefaultHostConfig)
+	s.bindHost(eventjournal.DefaultHostConfig)
+	return s
+}
+
+func (s *Store) bindHost(config func() eventjournal.HostConfig) {
+	host := eventjournal.NewHostIdentity(config)
 	s.open = func(ctx context.Context, policy eventjournal.Policy) (streamWriter, error) {
 		identity, err := host.Fresh()
 		if err != nil {
 			return nil, err
 		}
-		return openHistoryWriter(ctx, dir, policy, identity, 1024)
+		return openHistoryWriter(ctx, s.dir, policy, identity, 1024)
 	}
-	return s
 }
 
 func (s *Store) Dir() string { return s.dir }
@@ -105,7 +133,11 @@ func (s *Store) Run(ctx context.Context) {
 		s.wallHigh = s.offSince
 	}
 	s.gate.Unlock()
-	go s.work()
+	if s.isolated {
+		go s.supervise()
+	} else {
+		go s.work()
+	}
 	<-ctx.Done()
 	s.gate.Lock()
 	defer s.gate.Unlock()
@@ -119,10 +151,23 @@ func (s *Store) Run(ctx context.Context) {
 // Finalize waits for queued work and the final durable checkpoint. A stalled
 // filesystem cannot extend the process's shutdown budget.
 func (s *Store) Finalize(ctx context.Context) error {
+	if deadline, ok := ctx.Deadline(); ok && s.isolated {
+		timer := time.AfterFunc(time.Until(deadline)-50*time.Millisecond, func() {
+			select {
+			case s.abort <- struct{}{}:
+			default:
+			}
+		})
+		defer timer.Stop()
+	}
 	select {
 	case <-s.done:
-		return nil
+		return s.shutdownErr
 	case <-ctx.Done():
+		select {
+		case s.abort <- struct{}{}:
+		default:
+		}
 		return ctx.Err()
 	}
 }

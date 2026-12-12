@@ -81,7 +81,7 @@ func (w *worker) load(create bool) error {
 		return err
 	}
 	if !exists {
-		w.absent = true
+		w.absent, w.storageFailed = true, false
 		return nil
 	}
 	locker := filelock.New(dir)
@@ -109,7 +109,10 @@ func (w *worker) load(create bool) error {
 }
 
 func (w *worker) failedStorage() {
+	w.receipt.Uncertain += w.pending
+	w.pending = 0
 	w.storageFailed = true
+	w.store.queryFiles.Store(nil)
 	w.writeFault = w.run.recording()
 	w.retryAt = w.store.now().Add(retryInterval)
 	w.retained = nil

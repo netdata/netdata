@@ -981,11 +981,38 @@ failures interrupt verification. A missed question can also hide its reply or it
 timeout. Verification resumes after the affected deadlines pass and a fresh checkpoint reaches
 storage. A repeated wall-clock interval can be ambiguous across recordings.
 
-A full history queue or a failed journal open allows capture and node charts to continue. A hard
-filesystem stall, such as a guest filesystem freeze during a snapshot, can pause the entire
-development eBPF plugin while it accesses the journal. In the Debian test the same plugin resumed
-after thaw, reported the affected window as partial and counted fresh traffic normally.
-[Storage isolation follow-up](https://github.com/netdata/netdata/issues/25302)
+#### When history falls behind
+
+The plugin runs one `ebpf-dns-history` process for journal writes, searches and expiry. It stays
+running when recording is off so existing journals remain searchable and age limits still apply.
+If only the journal volume stalls, the plugin can keep updating the live table and charts.
+History can still miss transactions. The queue holds 4,096 entries, including checkpoints.
+When it fills, the plugin rejects new history entries and continues capture.
+
+Only one history search can run at a time. Retry a busy or unavailable 503 after the earlier
+search finishes or storage recovers. A client timeout can leave a disk read in progress.
+If the helper exits, the plugin starts another one automatically. A blocked owner may need
+to finish before its replacement can take over. Restarting the plugin also interrupts live
+collection and cannot release a lock still held by the old helper.
+
+Check the plugin log for `DNS history` messages. The counters cover the current plugin process
+and reset on plugin restart.
+
+| Field | What it means |
+| --- | --- |
+| `queue_rejected` | DNS events that could not enter the full queue |
+| `missed_checkpoints` | Rejected coverage samples, counted separately from events |
+| `unsubmitted` | Admitted events known to have been discarded before writing |
+| `exposed` | Events sent or being sent whose outcomes are still pending |
+| `uncertain` | Events whose outcome could no longer be confirmed |
+| `synced` | Events confirmed by the writer, including those later removed by retention |
+
+An uncertain event may already be on disk. The plugin avoids duplicates by leaving it out of
+the next helper's queue. Check capture drops and skips separately. After a helper restart,
+allow the five-second DNS timeout and a new durable checkpoint before relying on verified
+coverage for a fresh interval. Earlier intervals can remain unknown.
+See the [storage isolation trials](validation-findings.md#dns-history-storage-isolation) for
+measured chart gaps, history losses and resource costs.
 
 ## Arena drop charts
 
@@ -1026,6 +1053,14 @@ capabilities, including when DNS is disabled. DNS uses `CAP_NET_RAW` to open a
 packet socket. Stock Debian 13 requires `CAP_SYS_ADMIN` to attach these kprobes
 at its default `kernel.perf_event_paranoid=3`.
 [Debian kernel patch](https://sources.debian.org/patches/linux/6.12.111-1/features/all/security-perf-allow-further-restriction-of-perf_event_open.patch/)
+
+The same install places `ebpf-dns-history` next to `ebpf-dev.plugin`, owned by root and the
+service group with mode `0750` and no file capabilities. Keep both binaries at the same
+version. The plugin launches the companion through `nd-run` under the service account.
+It needs write access to the Netdata state directory (normally `/var/lib/netdata`) to
+coordinate ownership across restarts. Keep that directory available independently of
+the journal volume. If history stays unavailable, check the binaries, launcher and directory
+permissions. A log entry with `stage=owner_busy` indicates another owner still holds the lock.
 
 The stock Netdata systemd unit permits both capabilities in its bounding set.
 A custom unit or container must also permit both. With a custom

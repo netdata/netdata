@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dnshistory
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/functions"
+)
+
+func queryPair(t *testing.T, scan QueryScan) (*Store, net.Conn) {
+	t.Helper()
+	parent, child := NewIsolated(), New()
+	parent.session, parent.ready = 1, true
+	child.session, child.ready = 1, true
+	p, c := net.Pipe()
+	go func() {
+		defer p.Close()
+		_ = parent.connectQueries(t.Context(), p, 1)
+	}()
+	go func() {
+		defer c.Close()
+		_ = child.ServeQueries(t.Context(), c, 1, scan)
+	}()
+	synctest.Wait()
+	return parent, p
+}
+
+func TestQueryCancellationRetainsSlotUntilReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var started, canceled int
+		s, conn := queryPair(t, func(ctx context.Context, req funcapi.RawMethodRequest) QueryResult {
+			started++
+			if started == 1 {
+				<-ctx.Done()
+				canceled++
+				<-release
+			}
+			return QueryResult{
+				Response: funcapi.RawResponse(map[string]any{"status": 200, "data": []any{started}}),
+			}
+		})
+		defer conn.Close()
+		req := funcapi.RawMethodRequest{
+			Method:      QueryMethod,
+			Permissions: "0x13",
+			Info:        true,
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		busy := func(r QueryResult) {
+			t.Helper()
+			require.Equal(t, 503, r.Response.RawResponse["status"])
+			require.Equal(t, ReasonRecorderBusy, r.Response.RawResponse["dns_coverage"].(Coverage).Reason)
+		}
+		busy(s.Query(ctx, req))
+		synctest.Wait()
+		require.Zero(t, started)
+
+		ctx, cancel = context.WithCancel(t.Context())
+		result := make(chan QueryResult, 1)
+		go func() { result <- s.Query(ctx, req) }()
+		synctest.Wait()
+		require.Equal(t, 1, started)
+		busy(s.Query(t.Context(), req))
+		cancel()
+		busy(<-result)
+		synctest.Wait()
+		require.Equal(t, 1, canceled)
+		busy(s.Query(t.Context(), req))
+		close(release)
+		synctest.Wait()
+		fresh := s.Query(t.Context(), req).Response.RawResponse
+		require.Equal(t, 200, fresh["status"])
+		require.JSONEq(t, "[2]", string(fresh["data"].(json.RawMessage)))
+	})
+}
+
+func TestQueryTimeoutAndDisconnect(t *testing.T) {
+	for name, tc := range map[string]struct {
+		timeout, deadline, limit time.Duration
+		disconnect               bool
+	}{
+		"advertised default": {limit: time.Minute},
+		"caller budget":      {timeout: 12 * time.Second, limit: 12 * time.Second},
+		"earlier deadline":   {timeout: time.Minute, deadline: time.Second, limit: time.Second},
+		"disconnected":       {disconnect: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var timeout time.Duration
+				s, conn := queryPair(t, func(ctx context.Context, req funcapi.RawMethodRequest) QueryResult {
+					timeout = req.Timeout
+					<-ctx.Done()
+					return QueryResult{
+						Response: funcapi.ErrorResponse(400, "stale"),
+					}
+				})
+				defer conn.Close()
+				ctx := t.Context()
+				if tc.deadline > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.deadline)
+					defer cancel()
+				}
+				start := time.Now()
+				if tc.disconnect {
+					time.AfterFunc(time.Second, func() { _ = conn.Close() })
+				}
+				req := funcapi.RawMethodRequest{
+					Method:      QueryMethod,
+					Permissions: "0x13",
+					Timeout:     tc.timeout,
+				}
+				raw := s.Query(ctx, req).Response.RawResponse
+				elapsed := time.Since(start)
+				synctest.Wait()
+				require.Equal(t, 503, raw["status"])
+				coverage := raw["dns_coverage"].(Coverage)
+				if tc.disconnect {
+					require.Equal(t, time.Second, elapsed)
+					require.Equal(t, ReasonStorage, coverage.Reason)
+				} else {
+					require.Equal(t, ReasonRecorderBusy, coverage.Reason)
+					require.Less(t, elapsed, tc.limit)
+					require.GreaterOrEqual(t, elapsed, tc.limit-time.Second/10)
+					require.Equal(t, elapsed, timeout)
+				}
+			})
+		})
+	}
+}
+
+func TestQueryChildEnforcesAccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		child := New()
+		child.session, child.ready = 1, true
+		p, c := net.Pipe()
+		defer p.Close()
+		var scans int
+		go func() {
+			defer c.Close()
+			_ = child.ServeQueries(t.Context(), c, 1, func(context.Context, funcapi.RawMethodRequest) QueryResult {
+				scans++
+				return QueryResult{
+					Response: funcapi.ErrorResponse(500, "unexpected"),
+				}
+			})
+		}()
+		require.NoError(t, exchangeQueryHello(p, 1, true))
+		for i, mask := range []uint64{0, 3, 0x11, 0x12} {
+			h := queryHeader{
+				Magic:   queryMagic,
+				Session: 1,
+				Kind:    queryStart,
+				ID:      uint64(i + 1),
+			}
+			require.NoError(t, writeQuery(p, h, queryParams{
+				Info:    1,
+				Access:  mask,
+				Timeout: time.Minute,
+			}, nil))
+			var reply queryHeader
+			require.NoError(t, binary.Read(p, binary.LittleEndian, &reply))
+			require.Equal(t, h.ID, reply.ID)
+			result, err := readQueryResult(p, reply.Size)
+			require.NoError(t, err)
+			require.Equal(t, 403, result.Response.RawResponse["status"])
+		}
+		synctest.Wait()
+		require.Zero(t, scans)
+	})
+}
+
+func TestQueryProtocolBounds(t *testing.T) {
+	_, _, err := readQueryRequest(bytes.NewReader(nil), functions.MaximumInputBodyBytes+1)
+	require.ErrorIs(t, err, errProtocol)
+	_, err = readQueryResult(bytes.NewReader(nil), lifecycle.FunctionPayloadBytes+1)
+	require.ErrorIs(t, err, errProtocol)
+	_, err = readQueryResult(bytes.NewReader(nil), 0)
+	require.ErrorIs(t, err, errProtocol)
+	_, err = readQueryResult(bytes.NewReader(encodeControl(queryEvidence{
+		Empty: 1,
+	})), 1)
+	require.ErrorIs(t, err, errProtocol)
+	_, err = readQueryResult(bytes.NewReader(append(encodeControl(queryEvidence{}), '{')), 2)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	_, _, err = readQueryRequest(bytes.NewReader(encodeControl(queryParams{
+		Timeout: time.Second,
+		Info:    2,
+	})), 0)
+	require.ErrorIs(t, err, errProtocol)
+}
+
+func TestQueryResponsePreservesNumbersAndStatus(t *testing.T) {
+	const payload = `{"status":503,"last_modified":18446744073709551615,"data":[[9007199254740993,1e9]],"message":{"title":"Retry"}}`
+	raw, err := decodeQueryResponse([]byte(payload))
+	require.NoError(t, err)
+	require.Equal(t, 503, raw["status"])
+	body, err := json.Marshal(raw)
+	require.NoError(t, err)
+	require.Contains(t, string(body), `"last_modified":18446744073709551615`)
+	require.Contains(t, string(body), `"data":[[9007199254740993,1e9]]`)
+	for name, body := range map[string]string{
+		"no object":     "[]",
+		"missing":       "{}",
+		"duplicate":     `{"status":503,"status":200}`,
+		"status string": `{"status":"503"}`,
+		"invalid code":  `{"status":600}`,
+		"fraction":      `{"status":503.5}`,
+		"extra object":  `{"status":200}{}`,
+		"depth":         `{"status":200,"data":` + strings.Repeat("[", 10000) + strings.Repeat("]", 10000) + "}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := decodeQueryResponse([]byte(body))
+			require.ErrorIs(t, err, errProtocol)
+		})
+	}
+}
+
+func TestQueryRejectsMismatchedReply(t *testing.T) {
+	for name, edit := range map[string]func(*queryHeader){
+		"version":    func(h *queryHeader) { h.Magic++ },
+		"direction":  func(h *queryHeader) { h.Kind = queryStart },
+		"session":    func(h *queryHeader) { h.Session++ },
+		"request":    func(h *queryHeader) { h.ID-- },
+		"generation": func(h *queryHeader) { h.Generation++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := NewIsolated()
+				s.session, s.ready = 1, true
+				p, c := net.Pipe()
+				defer p.Close()
+				defer c.Close()
+				failure := make(chan error, 1)
+				go func() { failure <- s.connectQueries(t.Context(), p, 1) }()
+				require.NoError(t, exchangeQueryHello(c, 1, false))
+				synctest.Wait()
+				result := make(chan QueryResult, 1)
+				go func() {
+					result <- s.Query(t.Context(), funcapi.RawMethodRequest{
+						Method:      QueryMethod,
+						Permissions: "0x13",
+					})
+				}()
+				var h queryHeader
+				require.NoError(t, binary.Read(c, binary.LittleEndian, &h))
+				_, _, err := readQueryRequest(c, h.Size)
+				require.NoError(t, err)
+				h.Kind = queryReply
+				edit(&h)
+				require.NoError(t, binary.Write(c, binary.LittleEndian, h))
+				require.ErrorIs(t, <-failure, errProtocol)
+				raw := (<-result).Response.RawResponse
+				require.Equal(t, 503, raw["status"])
+				require.Equal(t, ReasonStorage, raw["dns_coverage"].(Coverage).Reason)
+			})
+		})
+	}
+}
+
+func TestQuerySeesClockRegressionBeforeCapture(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewIsolated()
+		clock := newClock()
+		s.now = clock.now
+		var after, before int64
+		LaunchTestOwner(t, s, func(ctx context.Context, c net.Conn, id uint64, owner *Store) error {
+			return owner.ServeQueries(ctx, c, id, func(ctx context.Context, _ funcapi.RawMethodRequest) QueryResult {
+				proof := owner.Proof()
+				coverage := owner.CoverageAt(ctx, after, before, proof)
+				return QueryResult{
+					Response: funcapi.RawResponse(map[string]any{"status": 200, "dns_coverage": coverage}),
+					Window:   true,
+					Proof:    proof,
+					After:    after,
+					Before:   before,
+				}
+			})
+		})
+		stop := startStore(t, s)
+		defer stop()
+		run := s.Begin(defaultPolicy())
+		after = clock.afterWarmup()
+		before = clock.step(time.Second)
+		time.Sleep(7 * time.Second)
+		run.checkpointAt(before, dns.Stats{})
+		synctest.Wait()
+		query := func() Coverage {
+			resp := s.Query(t.Context(), funcapi.RawMethodRequest{
+				Method:      QueryMethod,
+				Permissions: "0x13",
+			})
+			return resp.Response.RawResponse["dns_coverage"].(Coverage)
+		}
+		require.Equal(t, StateVerified, query().State)
+		clock.step(-time.Second)
+		require.Equal(t, StateUnknown, query().State)
+		require.Empty(t, s.Proof())
+		clock.step(time.Second)
+		run.checkpointAt(before, dns.Stats{})
+		synctest.Wait()
+		require.NotEqual(t, StateVerified, query().State)
+	})
+}

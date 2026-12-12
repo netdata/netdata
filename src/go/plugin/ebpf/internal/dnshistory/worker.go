@@ -36,6 +36,9 @@ type worker struct {
 	latestWrite       int64
 	retentionBaseline bool
 
+	receipt recordingReceipt
+	pending uint64
+
 	proof           Proof
 	epoch           uint64
 	checkedRevision uint64
@@ -54,6 +57,8 @@ func (s *Store) work() {
 	w.ensureWriter(false)
 	for {
 		select {
+		case req := <-s.incoming:
+			req.reply <- w.applyRecord(req)
 		case m := <-s.queue:
 			w.handle(m)
 		case <-s.changed:
@@ -76,7 +81,17 @@ func (s *Store) work() {
 			}
 			return
 		}
+		// An idle poll or query may acquire or lose storage without a recording frame.
+		if s.incoming != nil {
+			s.gate.Lock()
+			s.ready = w.available()
+			s.gate.Unlock()
+		}
 	}
+}
+
+func (w *worker) available() bool {
+	return !w.storageFailed && (w.writer != nil || w.absent && w.run == nil)
 }
 
 // Snapshot the admitted prefix and desired generation together. Release the
@@ -201,26 +216,47 @@ func (w *worker) publishProof() {
 	}
 }
 
-func (w *worker) write(e dns.Event) {
+func (w *worker) write(e dns.Event) bool {
 	if e.TimestampUsec <= 0 {
-		return // Admission records the rejection in the next checkpoint.
+		return false // Admission records the rejection in the next checkpoint.
 	}
-	w.latestWrite = max(w.latestWrite, e.TimestampUsec)
 	w.ensureWriter(true)
+	var err error
+	if w.writer != nil {
+		err = w.enqueue(e)
+	}
+	// The inventory during enqueue covers only preceding events. Include
+	// this timestamp in the recovery guard even if the write failed.
+	w.latestWrite = max(w.latestWrite, e.TimestampUsec)
 	if w.writer == nil {
 		w.writeFault = true
-		return
-	}
-	err := w.writer.Write(e)
-	if errors.Is(err, eventjournal.ErrQueueFull) {
-		err = w.writer.Flush()
-		if err == nil {
-			err = w.writer.Write(e)
-		}
+		return false
 	}
 	if err != nil {
 		w.writerFailed()
-		return
+		return false
 	}
 	w.wrote++
+	w.pending++
+	return true
+}
+
+func (w *worker) enqueue(e dns.Event) error {
+	err := w.writer.Write(e)
+	if !errors.Is(err, eventjournal.ErrQueueFull) {
+		return err
+	}
+	// The asynchronous writer often needs only a few slots. Give it one
+	// chance to drain before forcing a disk sync. Only the owner waits.
+	time.Sleep(2 * time.Millisecond)
+	if err = w.writer.Write(e); !errors.Is(err, eventjournal.ErrQueueFull) {
+		return err
+	}
+	// Use a required sync to settle outstanding events as well. Queue full
+	// guarantees the rejected event was never handed to the writer.
+	w.refresh()
+	if w.writer == nil {
+		return err
+	}
+	return w.writer.Write(e)
 }

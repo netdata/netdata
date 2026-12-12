@@ -137,6 +137,67 @@ func TestStoreOpenStallAndRecoveryAreIsolatedFromCapture(t *testing.T) {
 	assert.Equal(t, StateVerified, s.Coverage(t.Context(), healthyStart, healthyEnd).State)
 }
 
+// Return the real writer's non-admission error before accepting the next event.
+type busyHistoryWriter struct {
+	streamWriter
+	full int
+}
+
+func (b *busyHistoryWriter) Write(e dns.Event) error {
+	if b.full > 0 {
+		b.full--
+		return eventjournal.ErrQueueFull
+	}
+	return b.streamWriter.Write(e)
+}
+
+func TestWriterPressurePreservesSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		full       int
+		failSync   bool
+		wantSynced uint64
+	}{
+		{name: "transient", full: 1},
+		{name: "persistent", full: 2, wantSynced: 1},
+		{name: "failed sync", full: 2, failSync: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newClock()
+			s := storeWithJournal(testDir(t), c, 8)
+			w := worker{store: s}
+			require.True(t, w.prepare(stateFor(s.Begin(defaultPolicy()))))
+			require.NotNil(t, w.writer)
+			defer w.lease.UnlockAll()
+			defer w.closeWriter()
+			at := c.afterWarmup()
+			if tc.failSync {
+				w.writer = &failInventoryAfterWrite{streamWriter: w.writer}
+			}
+			require.True(t, w.write(transaction(at, "before.example")))
+			busy := &busyHistoryWriter{streamWriter: w.writer, full: tc.full}
+			w.writer = busy
+			reply := w.applyRecord(&ownerRequest{kind: recordEvents, events: []dns.Event{transaction(at+1, "next.example")}})
+			require.NoError(t, reply.err)
+			require.Equal(t, tc.wantSynced, reply.receipt.Synced)
+			if tc.failSync {
+				// The first event may be durable. The second never entered the writer.
+				require.Equal(t, uint64(1), reply.receipt.Uncertain)
+				require.Equal(t, uint64(1), reply.receipt.Rejected)
+				require.Zero(t, reply.receipt.Ready)
+				require.Empty(t, s.Proof())
+				return
+			}
+			require.Zero(t, reply.receipt.Rejected+reply.receipt.Uncertain)
+			finish := w.applyRecord(&ownerRequest{kind: recordFinish})
+			require.NoError(t, finish.err)
+			require.Equal(t, uint64(2), finish.receipt.Synced)
+			require.Equal(t, uint64(2), w.retained.Rows)
+			require.Empty(t, s.Proof())
+		})
+	}
+}
+
 type failInventoryAfterWrite struct {
 	streamWriter
 	written bool
@@ -149,7 +210,7 @@ func (f *failInventoryAfterWrite) Write(e dns.Event) error {
 
 func (f *failInventoryAfterWrite) RetentionInventory() (eventjournal.RetentionInventory, error) {
 	if f.written {
-		_ = f.streamWriter.Flush()
+		_, _ = f.streamWriter.RetentionInventory()
 		return eventjournal.RetentionInventory{}, errors.New("test durability unconfirmed")
 	}
 	return f.streamWriter.RetentionInventory()
