@@ -2102,10 +2102,16 @@ For a control we put the ext4 image on tmpfs and repeated three pairs with the c
 12,000 and 12,000, matching its question counts. This control removes the physical write
 delay. It does not establish a safe production rate or equal loss on a busy disk.
 
-The installed Agent binary in an isolated, unclaimed instance denied unsigned data and
-metadata requests with 403. Successful searches used the development Agent's HTTP API.
-The local dashboard listed DNS history but required a connected Agent to show results.
-Signed-in dashboard behavior was outside this test.
+**Dashboard access and refresh.** An isolated, unclaimed Agent denied unsigned metadata
+and data requests with HTTP 403. The storage tests used the development Agent's HTTP API.
+
+On a connected Agent with the companion at `cf1dc833ad` and live recording disabled,
+anonymous access to DNS history returned 403. In one signed-in Chrome tab, Logs showed
+12,000 synthetic replies. A full query name matched one row and the 3–4 µs latency filter
+matched the expected 1,878. Live refresh preserved each selection. Clearing each filter
+restored all 12,000 results. The Agent logged 106 authenticated DNS history requests,
+all HTTP 200. This covers one dashboard session. A second search that overlaps an active
+scan can still receive a retryable 503.
 
 #### Latest known-good recording window
 
