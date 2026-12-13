@@ -37,6 +37,9 @@ impl<'a> HistogramWork<'a> {
     pub(crate) fn account(self) -> &'a QueryAccounting {
         self.account.expect("histogram work account")
     }
+    pub(crate) fn is_streaming(self) -> bool {
+        self.row.is_some()
+    }
     pub(crate) fn control(self) -> &'a Control {
         self.control.expect("histogram work control")
     }

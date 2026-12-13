@@ -995,7 +995,9 @@ impl InstantStep {
                 .float_samples
                 .take_if(|samples| samples.accounting().same_query(account))
         });
-        if let Some(samples) = &mut float_samples {
+        // A streaming float copy only charges row work. The occupied slot stays
+        // charged throughout. Checked copies can still fail after expiration.
+        if !work.is_streaming() && let Some(samples) = &mut float_samples {
             samples.resize(0);
         }
         points[0] = points[1].take();
@@ -1006,7 +1008,9 @@ impl InstantStep {
             work,
         )?;
         if let Some(samples) = &mut float_samples {
-            samples.resize(1);
+            if !work.is_streaming() {
+                samples.resize(1);
+            }
         } else {
             float_samples = crate::statistics::hold_float(account, point.value.as_ref());
         }
@@ -3738,6 +3742,34 @@ mod tests {
                 count.min(2) as u64 + u64::from(count >= 2),
                 "repeated endpoint ownership: count={count} page={page} counter={counter} start={start} matrix={matrix}"
             );
+        }
+    }
+
+    #[test]
+    fn streaming_instant_floats_charge_occupied_slots_until_expiry() {
+        for counter in [false, true] {
+            let account = EngineAccounting::default().query();
+            let control = Control::default();
+            let row = crate::streaming::Row::new(&control, &account);
+            let mut step = InstantStep::new(counter, false);
+            let (_, owners) =
+                crate::test_storage::observe_sample_owners(&account, &control, false, || {
+                    for index in 0..4096 {
+                        step.receive_with(
+                            crate::test_storage::counter(index).as_ref(),
+                            HistogramWork::streaming(&row),
+                        )
+                        .unwrap();
+                    }
+                });
+            // Each input costs a copy, but only two floats can be live.
+            assert_eq!(row.work.get(), 4096);
+            assert_eq!((owners.created, owners.released), (2, 0));
+            assert_eq!(account.current_samples(), 2);
+            step.expire(4_095_000);
+            assert_eq!(account.current_samples(), 1);
+            step.expire(4_096_000);
+            assert_eq!(account.current_samples(), 0);
         }
     }
 

@@ -5386,7 +5386,9 @@ A rejected fallback-sharing experiment is recorded under
 
 - **Choice:** recycle only an oldest Float sample handle whose underlying QueryState matches the incoming
   account. Existing Strong allocation identity recognizes clones and excludes independent queries.
-- **Failure order:** expire credit before shifting endpoints and the unchanged checked value copy. Restore
+- A streaming float replaces a same-query float in an occupied slot. Its copy charges one unit of
+  row work and cannot interrupt midway, so the slot keeps its sample credit until it expires.
+- For a cancellable copy, expire credit before shifting endpoints and copying the value. Restore
   one unit after success. On failure, the zero-credit temporary drops and the shifted newest remains.
   Different-query handles keep the original drop-and-create path.
 - **Reason:** a long Float window retains two endpoints, yet the previous receiver cloned and dropped a
