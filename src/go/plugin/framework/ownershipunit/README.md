@@ -156,7 +156,7 @@ from the hostname.
 | go.d `postgres`, `pgbouncer` | `host` and `port` of a URL or keyword DSN (`pgdsn.Target`, default port 5432); no host or a socket directory is local; nothing for several hosts, `hostaddr` or `service` |
 | go.d `mssql` | `host`, `port` (1433 without an instance) and, without a port, `instance` of a `sqlserver://` URL or ADO DSN; `.`, `(local)` and `lpc` are local; nothing for ODBC, named pipes or quoted values |
 | go.d `oracledb` | `host`, `port` and `service` (lowercased) of the `oracle://` DSN; nothing for `connStr` or a server list |
-| go.d `mongodb` | `host` and `port` of one host (default 27017), `hosts` (the sorted seed list) or `srv` (the `mongodb+srv` name) |
+| go.d `mongodb` | `host` and `port` of one host (default 27017), `hosts` (the sorted seed list) or `srv` (the `mongodb+srv` name, with `srv_service` for an `srvServiceName` other than `mongodb`) |
 | go.d `cato_networks`, `meraki` | `host` and `port` of the API URL and `account_id` or `organization_id` |
 | go.d `whoisquery` | `domain`: the source, lowercased without a trailing dot |
 | go.d `x509check` | `host` and `port` of the source URL; `file` is local |

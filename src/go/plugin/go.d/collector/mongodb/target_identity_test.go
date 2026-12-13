@@ -64,11 +64,26 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "uri: mongodb+srv://netdata:sentinel-a@Cluster0.Target.Example/?tls=true\n",
 			want:   map[string]string{"srv": "cluster0.target.example"},
 		},
-		"default URI":           {config: "{}\n", wantLocal: true},
-		"local member":          {config: "uri: mongodb://192.0.2.10,localhost\n", wantLocal: true},
-		"socket":                {config: "uri: mongodb://%2Ftmp%2Fmongodb-27017.sock\n", wantLocal: true},
-		"host a reference":      {config: "uri: mongodb://${env:MONGO_HOST}:27017\n"},
-		"whole URI a reference": {config: "uri: '${store:vault:mongodb:uri}'\n"},
+		"srv, default service name": {
+			config: "uri: mongodb+srv://Cluster0.Target.Example/?srvServiceName=MongoDB\n",
+			want:   map[string]string{"srv": "cluster0.target.example"},
+		},
+		"srv, custom service name": {
+			config: "uri: mongodb+srv://Cluster0.Target.Example/?tls=true&SRVSERVICENAME=Custom\n",
+			want:   map[string]string{"srv": "cluster0.target.example", "srv_service": "custom"},
+		},
+		"srv, the last service name wins": {
+			config: "uri: mongodb+srv://cluster0.target.example/db?srvServiceName=a;srvServiceName=b\n",
+			want:   map[string]string{"srv": "cluster0.target.example", "srv_service": "b"},
+		},
+		"srv, empty service name":  {config: "uri: mongodb+srv://cluster0.target.example/?srvServiceName=\n"},
+		"srv, option without =":    {config: "uri: mongodb+srv://cluster0.target.example/?tls\n"},
+		"service name without srv": {config: "uri: mongodb://192.0.2.10/?srvServiceName=custom\n"},
+		"default URI":              {config: "{}\n", wantLocal: true},
+		"local member":             {config: "uri: mongodb://192.0.2.10,localhost\n", wantLocal: true},
+		"socket":                   {config: "uri: mongodb://%2Ftmp%2Fmongodb-27017.sock\n", wantLocal: true},
+		"host a reference":         {config: "uri: mongodb://${env:MONGO_HOST}:27017\n"},
+		"whole URI a reference":    {config: "uri: '${store:vault:mongodb:uri}'\n"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
