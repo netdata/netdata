@@ -992,8 +992,17 @@ static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_ACCOU
                 RRDENG_READ_OPERATION counting = {.context = &probe, .poll = fixture_window_poll};
                 errors += !rrdeng_reader_window_visit(reader, from, until, fixture_window_count, &probe, &counting, &error);
                 errors += probe.points != (size_t)(until - from + 1) || probe.polls > acquired + 1;
-                rrdeng_reader_window_trim(reader, pages[1].first);
+                // Every consumed position drops out of replay immediately. The pin
+                // survives through the last eligible slot and no further.
+                for(time_t t = from; t <= pages[0].last; t++) {
+                    rrdeng_reader_window_trim(reader, t);
+                    errors += rrdeng_reader_window_reached(reader, t - 1);
+                    errors += !rrdeng_reader_window_reached(reader, t);
+                    errors += !fixture_pin_state(section, id, pages[0].first, true);
+                }
+                rrdeng_reader_window_trim(reader, pages[0].last + 1);
                 errors += !fixture_pin_state(section, id, pages[0].first, false);
+                rrdeng_reader_window_trim(reader, pages[1].first);
                 errors += !fixture_pin_state(section, id, pages[1].first, !collision_case);
                 expected = pages[1].first;
                 errors += !rrdeng_reader_window_visit(reader, expected, until, fixture_window_point, &expected, &operation, &error);
@@ -1117,6 +1126,14 @@ static int fixture_reader_anchor_window(struct rrdengine_instance *ctx, READ_TES
             }
             rrdeng_reader_window_reset(reader);
             if(!collision) errors += !fixture_pin_state(section, id, pages[1].first, false);
+            if(!replacement) {
+                rrdeng_reader_window_trim(reader, pages[0].last);
+                errors += rrdeng_reader_window_reached(reader, pages[0].last - 1);
+                errors += !rrdeng_reader_window_reached(reader, pages[0].last);
+                errors += !fixture_pin_state(section, id, pages[0].first, true);
+                rrdeng_reader_window_trim(reader, pages[0].last + 1);
+                errors += !fixture_pin_state(section, id, pages[0].first, false);
+            }
             time_t lower = pages[1].first + 2;
             errors += !rrdeng_reader_window_release(reader, lower, &operation, &error);
             errors += !fixture_pin_state(section, id, pages[0].first, false);
