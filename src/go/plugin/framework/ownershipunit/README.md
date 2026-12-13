@@ -152,4 +152,19 @@ from the hostname.
 | go.d `docker` | `host` and `port` of the Docker host URL in `address` (`tcp`, `http` or `https`, default port 80: the client sends plain HTTP); `unix` and `npipe` are local; other schemes declare nothing |
 | go.d `freeradius` | `host` from `address` and `port` from `port` |
 | go.d `portcheck` | `host` alone (empty `port`): the checked ports are what a job collects |
-| go.d `mysql` | `network` and `address` of the DSN; nothing for `my.cnf`, an empty DSN or a DSN that does not parse |
+| go.d `mysql`, `proxysql` | `network` and `address` of the DSN without its parameters (`mysqldsn.Target`); nothing for `my.cnf`, an empty DSN or a DSN that does not parse; a Unix socket or a local host is local |
+| go.d `postgres`, `pgbouncer` | `host` and `port` of a URL or keyword DSN (`pgdsn.Target`, default port 5432); no host or a socket directory is local; nothing for several hosts, `hostaddr` or `service`, nor when the DSN leaves the host or port to a set `PGHOST`, `PGPORT` or `PGSERVICE` |
+| go.d `mssql` | `host`, `port` (1433 without an instance) and, without a port (a port of 0 counts as none), `instance` of a `sqlserver://` URL or ADO DSN; `.`, `(local)` and `lpc` are local; nothing for ODBC, named pipes or quoted values |
+| go.d `oracledb` | `host`, `port` (default 1521) and `sid` (as written) or, without a SID, `service` (lowercased) of the `oracle://` DSN; a `UNIX SOCKET` is local; nothing for `connStr` or a server list |
+| go.d `mongodb` | `host` and `port` of one host (default 27017), `hosts` (the sorted seed list) or `srv` (the `mongodb+srv` name, with `srv_service` for an `srvServiceName` other than `mongodb`) |
+| go.d `cato_networks`, `meraki` | `host` and `port` of the API URL and `account_id` or `organization_id` |
+| go.d `whoisquery` | `domain`: the source, lowercased without a trailing dot |
+| go.d `x509check` | `host` and `port` of the source URL; `file` is local |
+| go.d `phpfpm` | `socket` (local), else the `address`, else the `url` |
+| ibm.d `websphere_pmi`, `websphere_mp` | `host` and `port` of the URL the collector scrapes (`websphere_mp`: an absolute `metrics_endpoint` replaces `url`) |
+| ibm.d `websphere_jmx` | `host` and `port` of the naming service in `jmx_url`'s `/jndi/` part (rmi default 1099), else of the service URL |
+| ibm.d `mq` | `host` and `port` of the listener |
+| ibm.d `db2` | `host`, `port` and `database` from the DSN keywords; nothing without `HOSTNAME` (a catalogued alias) or without `PORT` (the client's configuration supplies it) |
+| ibm.d `as400` | `host` and `port` (default 8471) from the DSN's `SYSTEM` and `PORT`, else `hostname` and `port` |
+| ipmi | `host` and `port` (default 623) for the `lan` and `lanplus` drivers; `open` is local |
+| dem `lighthouse` | `host` and `port` of the audited URL |
