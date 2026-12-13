@@ -371,6 +371,37 @@ func TestOwnershipGateRestatesStandbyWhileTheResumedWaitDecides(t *testing.T) {
 	h.running()
 }
 
+// A standby job that a change of its secret store stops and starts again
+// still waits for ownership: until its resumed activation commits the wait
+// again, a frame that restates it shows standby.
+func TestOwnershipGateRestatesStandbyAcrossASecretStoreRestart(t *testing.T) {
+	h := newGateHarnessWithStore(t)
+	h.addShared(`,"option_str":"${store:vault:main:key}"`)
+	h.standby()
+	mark := len(h.statusFrames())
+
+	entered, release := h.probe.holdCreate()
+	t.Cleanup(release)
+	update := h.submit([]string{"go.d:secretstore:vault:main", "update"}, `{"value":"new"}`)
+	gateReached(t, entered)
+	h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+update+" ")
+	code, body := h.result(update)
+	require.Equal(t, 200, code, body)
+
+	enable := h.submit([]string{gateExternal, "enable"}, "")
+	h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+enable+" ")
+	require.Eventually(t, func() bool { return h.frameAfterResult(enable) != "" }, 5*time.Second, time.Millisecond)
+	require.Equal(t, dyncfg.StatusStandby.String(), h.frameAfterResult(enable), "the enable's restatement")
+
+	release()
+	h.waitGraph(dyncfg.StatusAccepted)
+	require.Never(t, func() bool { return slices.Contains(h.statusFrames()[mark:], dyncfg.StatusAccepted.String()) },
+		200*time.Millisecond, time.Millisecond, "frames %v", h.statusFrames()[mark:])
+
+	h.consumer.grant(gateUnitID)
+	h.running()
+}
+
 func TestOwnershipGateRestartReachingStandbyAnswers503(t *testing.T) {
 	h := newGateHarness(t)
 	h.addShared("")
