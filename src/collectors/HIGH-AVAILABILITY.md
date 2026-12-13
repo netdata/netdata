@@ -63,8 +63,9 @@ Agent's own collection plugins.
   [Share jobs](#share-jobs)). A target configured on one member only is collected by that member only, and has no
   failover.
 - **One open port.** Each member listens on one port that you choose, for UDP and TCP. Allow it inbound from the other
-  members only. On Windows the installer adds an inbound rule for `ha.plugin.exe`; on Linux open it in your
-  firewall.
+  members only. On Linux open it in your firewall. On Windows the installer adds an inbound rule for `ha.plugin.exe`
+  that allows any address; an Agent update restores the rule if you change it, so restrict access with your own
+  rules or network firewall.
 - **Docker.** Use host networking, or publish the port for UDP and TCP and set `advertise` to the address the other
   members reach.
 - **A shared key.** All members of a group use the same 32-byte key. Keep it in a file and reference it with a

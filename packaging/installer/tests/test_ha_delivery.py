@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validate ha.plugin platform defaults, native packaging and installed modes without a full build."""
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,6 +19,16 @@ FIREWALL = '{http://wixtoolset.org/schemas/v4/wxs/firewall}'
 
 def cpack_line(config, key):
     return next((line for line in config.splitlines() if line.startswith('set(' + key + ' ')), '')
+
+
+def preprocess_ha(wxs):
+    """Applies the WiX preprocessor's HAPlugin define and its if blocks, the only ones netdata.wxs uses."""
+    value = re.search(r'<\?define HAPlugin = (\d) \?>', wxs).group(1)
+    blocks = re.compile(r'<\?if \$\(var\.HAPlugin\) = 1 \?>(.*?)<\?endif\?>', re.DOTALL)
+    output = blocks.sub(lambda match: match.group(1) if value == '1' else '', wxs)
+    if '<?if' in output or '<?endif' in output:
+        raise ValueError('netdata.wxs has a preprocessor block the test does not evaluate')
+    return output
 
 
 def command_stubs(test, *names):
@@ -151,17 +162,21 @@ endif()
         for options, enabled in (((), True), (('-DENABLE_PLUGIN_HA=OFF',), False)):
             with self.subTest(options=options):
                 wxs = (self.configure('Windows', *options) / 'netdata.wxs').read_text()
-                # The WiX preprocessor drops the rule and its component reference when HAPlugin is 0.
                 self.assertIn('<?define HAPlugin = ' + ('1' if enabled else '0') + ' ?>', wxs)
-                rendered[enabled] = ElementTree.fromstring(wxs)
+                package = ElementTree.fromstring(preprocess_ha(wxs))
+                references = [element.get('Id') for element in package.iter(WIX + 'ComponentRef')]
+                rules = list(package.iter(FIREWALL + 'FirewallException'))
+                self.assertEqual(len(rules), 1 if enabled else 0)
+                self.assertEqual(references.count('NetdataHAPluginFirewall'), 1 if enabled else 0)
+                rendered[enabled] = package
         package = rendered[True]
-        rules = list(package.iter(FIREWALL + 'FirewallException'))
-        self.assertEqual(len(rules), 1)
-        rule = rules[0].attrib
+        rule = next(package.iter(FIREWALL + 'FirewallException')).attrib
         # Every protocol and port: the plugin listens on UDP and TCP of the port a group chooses.
         for attribute in ('Protocol', 'Port', 'Outbound', 'Action', 'Enabled'):
             self.assertNotIn(attribute, rule)
         self.assertEqual((rule['Scope'], rule['Profile']), ('any', 'all'))
+        # A host whose firewall service is not running must still install, update and remove the Agent.
+        self.assertEqual(rule['IgnoreFailure'], 'yes')
         component = next(element for element in package.iter(WIX + 'Component')
                          if element.find(FIREWALL + 'FirewallException') is not None)
         self.assertIn(component.get('Id'), [element.get('Id') for element in package.iter(WIX + 'ComponentRef')])

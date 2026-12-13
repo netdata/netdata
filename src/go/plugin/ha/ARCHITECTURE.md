@@ -5,8 +5,8 @@ failure and agree on which member holds the active role.
 
 - **Status.** It is experimental. Builds include it by default on Linux and Windows (`ENABLE_PLUGIN_HA`, installer
   `--disable-plugin-ha` to leave it out); native packages ship it as `netdata-plugin-ha`, which `netdata` recommends,
-  and the static, Docker and Windows installers include it. Its user-facing pages are `collector/group/metadata.yaml` and
-  `src/collectors/HIGH-AVAILABILITY.md`.
+  and the static, Docker and Windows installers include it. Its user-facing pages are
+  `collector/group/metadata.yaml` and `src/collectors/HIGH-AVAILABILITY.md`.
 - **Network.** A group without a `listen` address has one member, the local Agent, and opens no socket. A group with
   one runs a peer listener (UDP and TCP on one port) over `hashicorp/memberlist`, encrypted and authenticated with the
   group's key.
@@ -926,8 +926,9 @@ on, compression on, `UDPBufferSize` (1400 bytes), no `CIDRsAllowed` filter.
   - A member whose port is closed may not be reached.
   - With the port closed on every member, no member joins another, each shows its configured peers as failed, and each
     takes the active role.
-  - The Windows installer adds an inbound rule for `ha.plugin.exe` (any port and protocol, every profile) and removes
-    it on uninstall. An Agent installed without that rule needs the port opened by hand.
+  - The Windows installer adds an inbound rule for `ha.plugin.exe` (any port, protocol and remote address, every
+    profile), recreates it on every upgrade and removes it on uninstall. It skips the rule when the firewall service
+    is not running, and an Agent installed without the rule needs the port opened by hand.
 - **Same build.** Every member of a group is expected to run the same build.
 
 What members send each other:

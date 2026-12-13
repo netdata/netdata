@@ -98,7 +98,7 @@ modules:
               Reference the file with `key: ${file:/etc/netdata/ha-pollers.key}` rather than typing the key into the configuration.
           - title: Open the group port between members
             description: |
-              Allow the `listen` port inbound, both UDP and TCP, from the other members only. On Windows the installer adds an inbound rule for `ha.plugin.exe`. In Docker, use host networking, or publish the port for UDP and TCP and set `advertise` to the address the other members reach.
+              Allow the `listen` port inbound, both UDP and TCP, from the other members only. On Windows the installer adds an inbound rule for `ha.plugin.exe` that allows any address, and an Agent update restores it if you change it. In Docker, use host networking, or publish the port for UDP and TCP and set `advertise` to the address the other members reach.
 
               With the port closed, members cannot see each other: each shows its peers as failed and takes the active role, so the shared jobs are collected more than once.
       configuration:

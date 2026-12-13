@@ -755,7 +755,7 @@ jobs:
         id: ha-firewall-uninstall
         if: needs.file-check.outputs.run == 'true'
         run: |
-          $uninstallProc = Start-Process "msiexec" "/qn /x `"$PWD\dist-artifacts\netdata-x64.msi`" /l* `"$PWD\msi-uninstall.log`"" -Wait -NoNewWindow -PassThru
+          $uninstallProc = Start-Process "msiexec" "/qn /norestart /x `"$PWD\dist-artifacts\netdata-x64.msi`" /l* `"$PWD\msi-uninstall.log`"" -Wait -NoNewWindow -PassThru
           Write-Output "Exit Code: $($uninstallProc.ExitCode)"
           if ($uninstallProc.ExitCode -notin @(0, 3010)) {
               Get-Content "$PWD\msi-uninstall.log"
@@ -776,6 +776,8 @@ jobs:
               Fetch Windows installers: ${{ steps.fetch-windows.outcome }}
               Install Netdata: ${{ steps.install-netdata.outcome }}
               Check agent linking: ${{ steps.linker-check.outcome }}
+              Check high availability firewall rule: ${{ steps.ha-firewall-check.outcome }}
+              Uninstall and check the rule is removed: ${{ steps.ha-firewall-uninstall.outcome }}
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
         if: >-
           ${{

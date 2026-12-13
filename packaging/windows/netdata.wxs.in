@@ -262,7 +262,8 @@
                  UDP and TCP; ha.plugin.exe opens no port until then. The rule names the program, so it allows
                  any port and protocol, from any address, in every network profile: Windows often places server
                  networks in the Public profile. The Firewall extension adds it on install and removes it on
-                 uninstall. -->
+                 uninstall; a major upgrade removes and adds it again. IgnoreFailure keeps a host whose firewall
+                 service is not running installable: the port is then opened by hand. -->
             <Component Id="NetdataHAPluginFirewall" Directory="USRLIBEXECNETDATADIR" Guid="cd399b1d-db3a-4961-b4ca-a18f5bf1967a">
                 <CreateFolder />
                 <fw:FirewallException Id="NetdataHAPluginInbound"
@@ -270,7 +271,8 @@
                                       Description="Lets the members of a Netdata high availability group reach this Agent."
                                       Program="[USRLIBEXECNETDATADIR]plugins.d\ha.plugin.exe"
                                       Scope="any"
-                                      Profile="all" />
+                                      Profile="all"
+                                      IgnoreFailure="yes" />
             </Component>
             <?endif?>
 
