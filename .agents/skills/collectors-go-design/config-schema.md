@@ -231,7 +231,7 @@ writes it (`src/go/plugin/framework/vnodes/config_schema.json`). A form for anot
 ```json
 "ha": {
   "title": "High availability",
-  "description": "Share every job that reports into this virtual node with the other Netdata Agents of a high availability group: one Agent collects them at a time, and they move between Agents together.",
+  "description": "Share every job that reports into this virtual node with the other Netdata Agents of a high availability group: one Agent collects them at a time, and they move between Agents together. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
   "type": ["object", "null"],
   "properties": {
     "enabled": {"title": "Enabled", "description": "Collect this node's jobs from one Agent of the group at a time. Every Agent of the group needs the same virtual node and jobs.", "type": "boolean"},
@@ -248,6 +248,8 @@ writes it (`src/go/plugin/framework/vnodes/config_schema.json`). A form for anot
 - The patterns mirror `ownershipunit.Option.Validate` and `ownership.ValidateGroupName`; the plugin alone rejects the
   reserved Windows device names.
 - A shared vnode needs `stale_after`: the vnode form adds a root `if`/`then` rule for it when `ha.enabled` is true.
+- The section description ends with the experimental sentence while the plugin is experimental; drop it from every
+  form together when that label goes.
 
 ## 8. Alignment With metadata.yaml
 

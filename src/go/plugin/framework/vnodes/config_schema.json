@@ -47,7 +47,7 @@
       },
       "ha": {
         "title": "High availability",
-        "description": "Share every job that reports into this virtual node with the other Netdata Agents of a high availability group: one Agent collects them at a time, and they move between Agents together.",
+        "description": "Share every job that reports into this virtual node with the other Netdata Agents of a high availability group: one Agent collects them at a time, and they move between Agents together. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
         "type": [
           "object",
           "null"
