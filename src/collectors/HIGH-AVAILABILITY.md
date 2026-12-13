@@ -112,8 +112,9 @@ including the timing options `hold_down` and `failure_timeout`. Use the same tim
 ## Share jobs
 
 A job joins the group with its `ha` option. It works in collector job files, as a module default at the top of a job
-file, on a virtual node, and in a service discovery template. A module default reaches only the jobs of its own file;
-jobs added in Dynamic Configuration or by service discovery need their own `ha`.
+file, on a virtual node, in a service discovery template, and in the High availability section of the Dynamic
+Configuration forms that have one. A module default reaches only the jobs of its own file; jobs added in Dynamic
+Configuration or by service discovery need their own `ha`.
 
 ```yaml
 jobs:
@@ -135,11 +136,8 @@ How a job's unit is identified decides which jobs on different members are the s
 - A job that reports into a virtual node belongs to the node's unit. Set `ha` on the virtual node; a job that
   references a virtual node and sets `ha` itself is rejected. Every job of a shared virtual node moves with it. A
   shared virtual node also needs `stale_after`, so the member that stops collecting takes the node offline.
-- An SNMP job that creates its own device node is identified by that node, derived from its `hostname`. Spell the
-  hostname the same way on every member.
-- A `mysql` job is identified by the address in its DSN, and a `windows` job of `wmi.plugin` by its `endpoint`. Write
-  the address the same way on every member: an IP address on one member and a host name on another make two units.
-- Otherwise a job is identified by its collector and job name, so give it the same name on every member.
+- For every other job, the `ha` option on its collector's integration page states what identifies the job; write
+  those values the same way on every member.
 - `ha.name`, on the job or on its virtual node, overrides all of these.
 
 Jobs created by service discovery are shared when the discovery pipeline's template renders an `ha` option into them.
@@ -263,7 +261,7 @@ Override an alert as for any stock alert ([alert configuration](/src/health/REFE
 | `ha-status` shows a member alive and an extra `failed` row for the same member | Its `peers` entry names another address than the one the member advertises | Write the `Address` that the member's own `ha-status` row shows, or set `advertise` on that member |
 | Every member is `active` and shows its peers as failed | The port is closed between members, or the members use different keys | Open the port for UDP and TCP; use the same key file on every member |
 | The `Status` column shows `no private IP address found` | `listen` is a wildcard on a host with only public addresses | Set `advertise` to the address the others reach |
-| Two members collect the same target | The jobs differ in their identifying values, so they are two units; or a member has no running `ha.plugin` or no such group, and collects within about 60 s | Write the job name, address or virtual node the same on every member, or set the same `ha.name`; check that each member runs the group the job names |
+| Two members collect the same target | The jobs differ in their identifying values, so they are two units; or a member has no running `ha.plugin` or no such group, and collects within about 60 s | Write the identifying values of the job's integration page the same on every member, or set the same `ha.name`; check that each member runs the group the job names |
 | A target has no owner | Every member that has it is held, or no active member is visible | Run `ha-resume` on a held member, or check the members in `ha-status` |
 
 The [integration page](/src/go/plugin/ha/collector/group/integrations/high_availability_group.md) lists the
