@@ -41,6 +41,21 @@ func TestCollector_TargetIdentityHosts(t *testing.T) {
 			config: "address: tcp://192.0.2.10\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "80"},
 		},
+		// The client sends every scheme but unix and npipe as plain HTTP to the
+		// address as written.
+		"https without a port": {
+			config: "address: https://192.0.2.10\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "80"},
+		},
+		"http without a port": {
+			config: "address: http://192.0.2.10\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "80"},
+		},
+		"https with a port": {
+			config: "address: https://192.0.2.10:2376\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "2376"},
+		},
+		"ssh is not supported": {config: "address: ssh://192.0.2.10\n"},
 		"unix socket":          {config: "address: unix:///var/run/docker.sock\n", wantLocal: true},
 		"named pipe":           {config: "address: npipe:////./pipe/docker_engine\n", wantLocal: true},
 		"named pipe, any case": {config: "address: NPIPE:////./pipe/docker_engine\n", wantLocal: true},
