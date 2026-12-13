@@ -107,6 +107,7 @@ the input `host` and `port`:
 - The host is canonical: an unmapped IP address, or a lowercase host name without the trailing dot.
 - The port is the explicit one, else the default: for a URL, http 80, https 443 and the schemes the collector adds or
   replaces; for an address, the collector's default port. No default leaves the port empty.
+- An address may carry the `tcp://` or `udp://` prefix the go.d socket helper accepts.
 - A URL's scheme, user information, path, query and fragment are left out: they do not name another server, and user
   information and queries can hold credentials. Jobs that reach different targets through one endpoint, such as
   exporter probes selected by a query, share a unit and so move together.
@@ -121,7 +122,8 @@ the input `host` and `port`:
 A URL and an address that name one endpoint declare one target, so a collector that accepts both keeps its unit when
 the user switches.
 
-A collector whose endpoint is the top-level `url` key declares with `TargetFromURLKey`, passing its default URL. It
+A collector whose endpoint is the top-level `url` key declares with `TargetFromURLKey`, passing its default URL, and
+one whose endpoint is the top-level `address` key with `TargetFromAddressKey`, passing its default address. Each
 decodes only that key.
 
 The target hash is SHA-256 over `netdata-ownership-target-v1`, a NUL byte, then each input key in byte order followed

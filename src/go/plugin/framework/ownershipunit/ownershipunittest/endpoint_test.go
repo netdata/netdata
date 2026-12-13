@@ -101,3 +101,28 @@ func TestAssertAddressTarget(t *testing.T) {
 		Unit:        "target:go.d:example:a4c673b33123a8a6f74ec11c20ccb1f1",
 	})
 }
+
+type addressKeyConfig struct {
+	Address  string `yaml:"address"`
+	Password string `yaml:"password"`
+}
+
+// fromAddressKey declares through TargetFromAddressKey, as most address
+// collectors do.
+type fromAddressKey struct{ addressKeyConfig }
+
+func (c *fromAddressKey) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
+	return ownershipunit.TargetFromAddressKey(decode, c.Address, 11211)
+}
+
+func TestAssertAddressTargetFromAddressKey(t *testing.T) {
+	AssertAddressTarget(t, Endpoint{
+		New:         func() Declare { return (&fromAddressKey{addressKeyConfig{Address: "127.0.0.1:11211"}}).TargetIdentity },
+		Config:      addressKeyConfig{},
+		Key:         "address",
+		DefaultPort: 11211,
+		Default:     "127.0.0.1:11211",
+		Credentials: []string{"password"},
+		Unit:        "target:go.d:example:a4c673b33123a8a6f74ec11c20ccb1f1",
+	})
+}
