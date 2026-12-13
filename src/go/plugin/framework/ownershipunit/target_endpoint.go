@@ -58,7 +58,7 @@ func URLTarget(raw string, defaultPorts map[string]int) (TargetIdentity, error) 
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		if isLocalHost(authorityHost(raw)) {
+		if unparsedLocal(urlAuthority(raw)) {
 			return TargetIdentity{}, ErrLocalTarget
 		}
 		return TargetIdentity{}, nil
@@ -106,7 +106,7 @@ func AddressTarget(address string, defaultPort int) (TargetIdentity, error) {
 		// ":port" dials the local machine.
 		return TargetIdentity{}, ErrLocalTarget
 	}
-	if err != nil && isLocalHost(leadingHost(address)) {
+	if err != nil && unparsedLocal(address) {
 		return TargetIdentity{}, ErrLocalTarget
 	}
 	if err != nil {
@@ -180,9 +180,9 @@ func localHost(host string) bool {
 // isLocalHost reports whether a host as written is literal and local.
 func isLocalHost(host string) bool { return LiteralHost(host) && localHost(canonicalHost(host)) }
 
-// authorityHost returns the host of a URL that url.Parse rejects, read
-// leniently from its authority, or "" when it has none.
-func authorityHost(raw string) string {
+// urlAuthority returns the "host:port" part of a URL that url.Parse rejects,
+// read leniently from its authority, or "" when it has none.
+func urlAuthority(raw string) string {
 	_, authority, ok := strings.Cut(raw, "://")
 	if !ok {
 		return ""
@@ -193,7 +193,16 @@ func authorityHost(raw string) string {
 	if i := strings.LastIndex(authority, "@"); i >= 0 {
 		authority = authority[i+1:]
 	}
-	return leadingHost(authority)
+	return authority
+}
+
+// unparsedLocal reports whether a "host:port" text that does not parse, such
+// as one whose port is a secret reference, names the local machine: its host
+// is local, or it is empty before a port part (":port"). A text starting with
+// "::" is an unbracketed IPv6 address, not an empty host.
+func unparsedLocal(hostPort string) bool {
+	emptyHost := strings.HasPrefix(hostPort, ":") && !strings.HasPrefix(hostPort, "::")
+	return emptyHost || isLocalHost(leadingHost(hostPort))
 }
 
 // leadingHost returns the host that starts a "host:port" text read
