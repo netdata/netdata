@@ -168,3 +168,29 @@ from the hostname.
 | ibm.d `as400` | `host` and `port` (default 8471) from the DSN's `SYSTEM` and `PORT`, else `hostname` and `port` |
 | ipmi | `host` and `port` (default 623) for the `lan` and `lanplus` drivers; `open` is local |
 | dem `lighthouse` | `host` and `port` of the audited URL |
+
+## Forms and integration pages
+
+A collector offers the option to operators only when it can collect from a target on another host. A collector that
+only watches the Agent's own host does not offer it, although the job manager accepts `ha` on every job.
+
+- Job form: `form_job.json` is the one source of the section (`JobForm`). Every offering collector's
+  `config_schema.json` carries an exact copy: the `ha` property right after `vnode` on its tab (last on the first tab
+  without `vnode`), its `uiSchema` entry, and, when the form has `vnode`, the root `allOf` rule that refuses `ha` next
+  to a set `vnode`. ibm.d's `docgen` copies it into the generated forms. A wording change is made in `form_job.json`
+  and copied to every form; `TestConfigSchemasOfferHAAlike` in the go.d collector package fails on a copy that
+  differs or sits elsewhere.
+- A collector that declares a target identity MUST offer the section: each plugin's `TestTargetIdentifiersOfferHA`
+  calls `ownershipunittest.AssertTargetIdentifiersOfferHA` with the registry the plugin runs.
+- Integration page: each offering collector's `metadata.yaml` has an `ha` option row with the form's description and
+  a one-sentence `detailed_description` saying how a job is identified (ibm.d: `ha_identity` in `module.yaml`). The
+  setup template renders the shared explanation of the option above that sentence. `TestConfigSchemasDocumentHA`
+  keeps the rows and the forms in step.
+
+Offering collectors that declare no target identity, so a job is identified by its name:
+
+| Collector | Why |
+|---|---|
+| go.d `azure_monitor`, `cloudwatch`, `dns_query`, `dockerhub`, `ping`, `s3check` | A job holds a list of targets. An input built from the list would split the unit whenever one member's list differs, and the job is what the user copies between members. |
+| go.d `sql` | The DSN grammar depends on `driver`; there is no parser without loading driver code. |
+| scripts.d `nagios`, dem `journey` | The target is inside free-form arguments or a browser script. |
