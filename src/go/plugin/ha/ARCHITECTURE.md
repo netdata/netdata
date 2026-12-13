@@ -1279,7 +1279,8 @@ Each package tests its own contract; a test file's name says which part.
 The stock alerts (`src/health/health.d/ha.conf`):
 
 - `integrations/tests/test_health_alerts.py` checks their owner (the `group` module's `metadata.yaml`), classification
-  and the dimensions they read; `collector/group` tests check their targets against the chart template.
+  and the dimensions they read; `collector/group` tests check their targets against the chart template, and their
+  units and dimensions against the integration page.
 - Check a lookup change against recorded chart samples of the scenario it is meant for.
 
 Tests other sections cite:
