@@ -73,6 +73,7 @@ func AssertURLTarget(t *testing.T, e Endpoint) {
 			url("localhost:8080", "/"),
 			url("127.0.0.1:8080", "/"),
 			url("[::1]:8080", "/"),
+			url(":8080", "/"),
 		},
 		reference: "${env:TARGET_URL}",
 	})
@@ -102,6 +103,7 @@ func AssertAddressTarget(t *testing.T, e Endpoint) {
 			"localhost:8080",
 			"127.0.0.1:8080",
 			"[::1]:8080",
+			":8080",
 			"/run/target.sock",
 		},
 		reference: "${env:TARGET_ADDRESS}",

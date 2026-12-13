@@ -62,6 +62,11 @@ func URLTarget(raw string, defaultPorts map[string]int) (TargetIdentity, error) 
 		return TargetIdentity{}, ErrLocalTarget
 	}
 	host := u.Hostname()
+	if u.Host != "" && host == "" {
+		// An authority with a port and no host, such as "http://:8080", dials
+		// the local machine.
+		return TargetIdentity{}, ErrLocalTarget
+	}
 	if u.Opaque != "" || !LiteralHost(host) {
 		return TargetIdentity{}, nil
 	}
@@ -95,6 +100,10 @@ func AddressTarget(address string, defaultPort int) (TargetIdentity, error) {
 	}
 
 	host, port, err := net.SplitHostPort(address)
+	if err == nil && host == "" {
+		// ":port" dials the local machine.
+		return TargetIdentity{}, ErrLocalTarget
+	}
 	if err != nil && isLocalHost(leadingHost(address)) {
 		return TargetIdentity{}, ErrLocalTarget
 	}

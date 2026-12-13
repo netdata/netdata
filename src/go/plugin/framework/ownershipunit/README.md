@@ -108,11 +108,12 @@ the input `host` and `port`:
 - The port is the explicit one, else the default: for a URL, http 80, https 443 and the schemes the collector adds or
   replaces; for an address, the collector's default port. No default leaves the port empty.
 - A URL's scheme, user information, path, query and fragment are left out: they do not name another server, and user
-  information and queries can hold credentials.
+  information and queries can hold credentials. Jobs that reach different targets through one endpoint, such as
+  exporter probes selected by a query, share a unit and so move together.
 - A value that does not parse, or whose host is not literal (`LiteralHost`) or whose port is not a number, such as a
   secret reference, declares nothing: the job falls back to its name.
-- A local host, a `unix` or `file` URL, or a socket path address (`/path`, `unix:...`) returns `ErrLocalTarget`, also
-  when its port is a secret reference. Local hosts are `localhost` and `*.localhost`, the loopback names common
+- A local host, an empty host with a port (`http://:8080`, `:8080`), a `unix` or `file` URL, or a socket path address
+  (`/path`, `unix:...`) returns `ErrLocalTarget`, also when its port is a secret reference. Local hosts are `localhost` and `*.localhost`, the loopback names common
   distributions put in `/etc/hosts` (such as `localhost.localdomain` and `ip6-localhost`), and loopback and unspecified
   addresses. A per-host private address, such as a container bridge address, looks equal on every member but is not
   detected: such a job needs `ha.name`.
