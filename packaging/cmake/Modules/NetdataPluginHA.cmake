@@ -28,4 +28,6 @@ if(ENABLE_PLUGIN_HA)
             COMPONENT plugin-ha
             DESTINATION ${LIBCONFIG_DEST}
             FILES_MATCHING PATTERN "*.conf")
+
+    netdata_add_deb_copyright(plugin-ha netdata-plugin-ha)
 endif()

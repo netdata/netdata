@@ -171,16 +171,17 @@ For repository submission, managed archives or an SRE release handoff, use
    endpoint lock files to avoid an ownership failure, because that can break lock exclusion.
 
 The focused delivery suites provide examples for dependency, account-ordering metadata, component staging and
-privileges: `packaging/installer/tests/test_ipmi_delivery.py` (setuid) and `test_wmi_delivery.py` (a file capability
-without a setuid fallback). From the repository root, with Python 3, Bash and CMake supporting the RPM packaging
+privileges: `packaging/installer/tests/test_ipmi_delivery.py` (setuid), `test_wmi_delivery.py` (a file capability
+without a setuid fallback) and `test_ha_delivery.py` (no privilege, mode 0750 `root:netdata`). From the repository root, with Python 3, Bash and CMake supporting the RPM packaging
 configuration on `PATH`:
 
 ```bash
 python3 -m unittest discover packaging/installer/tests 'test_*ipmi*.py' -v
 python3 -m unittest discover packaging/installer/tests 'test_*wmi*.py' -v
+python3 packaging/installer/tests/test_ha_delivery.py -v
 ```
 
-`.github/workflows/installer-tests.yml` (`ipmi-delivery`, `wmi-delivery`) owns the test-tool setup. Use its CMake
+`.github/workflows/installer-tests.yml` (`ipmi-delivery`, `wmi-delivery`, `ha-delivery`) owns the test-tool setup. Use its CMake
 requirement when reproducing CI; missing CMake skips the metadata test class. Check for skips before reporting
 coverage. These tests use temporary fixtures and do not prove a real DEB/RPM install transaction.
 

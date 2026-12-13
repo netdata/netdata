@@ -174,6 +174,22 @@ class PrepareFleetTests(unittest.TestCase):
                 for path in paths:
                     self.assertEqual((target / path).is_file(), keep == 'wmi', path)
 
+    def test_ha_capability_follows_selection(self):
+        paths = ('usr/libexec/netdata/plugins.d/ha.plugin',
+                 'usr/lib/netdata/conf.d/ha.conf',
+                 'usr/lib/netdata/conf.d/ha/group.conf')
+        for path in paths:
+            self.put(path, 'stock HA')
+        for keep in ('ha', 'none'):
+            with self.subTest(keep=keep):
+                target = self.root / ('ha-' + keep)
+                self.run_script('--source', self.source, '--keep', keep,
+                                '--strip-mode', 'none', '--apply', '--output', target)
+                manifest = json.loads((target / 'usr/share/netdata/fleet-manifest.json').read_text())
+                self.assertEqual('ha' in manifest['resolved'], keep == 'ha')
+                for path in paths:
+                    self.assertEqual((target / path).is_file(), keep == 'ha', path)
+
     def test_otelcol_follows_go_selection(self):
         paths = ('usr/libexec/netdata/plugins.d/otelcol.plugin',
                  'usr/libexec/netdata/plugins.d/netdata-otelcol',

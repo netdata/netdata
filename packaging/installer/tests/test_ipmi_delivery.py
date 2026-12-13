@@ -209,7 +209,7 @@ class IPMIPermissionTests(unittest.TestCase):
                  'ENABLE_DEM', 'ENABLE_WMI', 'ENABLE_EBPF_DEV')
         output = '\nprintf "%s\\n" ' + ' '.join('"$' + flag + '"' for flag in flags)
         for options, enabled in (
-                ((), {'ENABLE_GO', 'ENABLE_SCRIPTS', 'ENABLE_IPMI', 'ENABLE_DEM', 'ENABLE_WMI'}),
+                ((), {'ENABLE_GO', 'ENABLE_SCRIPTS', 'ENABLE_HA', 'ENABLE_IPMI', 'ENABLE_DEM', 'ENABLE_WMI'}),
                 (('--disable-go',), set()),
                 (('--enable-plugin-ibm', '--enable-plugin-scripts', '--enable-plugin-statsd', '--enable-plugin-ha',
                   '--enable-plugin-ipmi', '--enable-plugin-dem', '--enable-plugin-wmi', '--disable-go'), set()),
@@ -223,7 +223,7 @@ class IPMIPermissionTests(unittest.TestCase):
                 (('--disable-go', '--enable-plugin-go', '--enable-plugin-ibm', '--enable-plugin-scripts',
                   '--enable-plugin-statsd', '--enable-plugin-ha', '--enable-plugin-ipmi', '--enable-plugin-dem',
                   '--enable-plugin-wmi', '--enable-plugin-ebpf-dev'), set(flags)),
-                (('--disable-plugin-go',), {'ENABLE_SCRIPTS', 'ENABLE_IPMI', 'ENABLE_DEM', 'ENABLE_WMI'})):
+                (('--disable-plugin-go',), {'ENABLE_SCRIPTS', 'ENABLE_HA', 'ENABLE_IPMI', 'ENABLE_DEM', 'ENABLE_WMI'})):
             with self.subTest(options=options):
                 result = subprocess.run(['bash', '-c', parser + output, 'installer-fixture', *options],
                                         capture_output=True, text=True)

@@ -208,6 +208,16 @@ for path in /usr/libexec/netdata/plugins.d/otelcol.plugin /usr/libexec/netdata/p
             /etc/netdata/otelcol/pipelines; do
   check_package_owner "${path}" netdata-plugin-otelcol
 done
+for path in /usr/libexec/netdata/plugins.d/ha.plugin /usr/lib/netdata/conf.d/ha.conf \
+            /usr/lib/netdata/conf.d/ha/group.conf; do
+  check_package_owner "${path}" netdata-plugin-ha
+done
+check_package_owner /usr/lib/netdata/conf.d/health.d/ha.conf netdata
+ha_plugin_mode=$(stat -c '%a %U:%G' /usr/libexec/netdata/plugins.d/ha.plugin) || exit 1
+if [ "${ha_plugin_mode}" != "750 root:netdata" ]; then
+  printf "ERROR: expected 750 root:netdata on ha.plugin, found %s\n" "${ha_plugin_mode}" >&2
+  exit 1
+fi
 
 trap dump_log EXIT
 

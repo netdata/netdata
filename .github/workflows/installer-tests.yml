@@ -71,6 +71,7 @@ jobs:
             packaging/installer/tests/test_ebpf_dev_delivery.py
             packaging/installer/tests/test_*ipmi*.py
             packaging/installer/tests/test_*wmi*.py
+            packaging/installer/tests/test_ha_delivery.py
             packaging/docker/**
             packaging/makeself/**
             packaging/cmake/**
@@ -536,6 +537,23 @@ jobs:
           echo "$RUNNER_TEMP/wmi-test-tools/bin" >> "$GITHUB_PATH"
       - name: Run WMI packaging, installer and Docker tests
         run: python3 -m unittest discover packaging/installer/tests 'test_*wmi*.py' -v
+
+  ha-delivery:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    name: HA delivery
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install RPM packaging test tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ha-test-tools"
+          "$RUNNER_TEMP/ha-test-tools/bin/pip" install 'cmake>=4.1,<5'
+          echo "$RUNNER_TEMP/ha-test-tools/bin" >> "$GITHUB_PATH"
+      - name: Run HA packaging, installer and Docker tests
+        run: python3 packaging/installer/tests/test_ha_delivery.py -v
 
   prepare-fleet:
     needs: changes
