@@ -553,10 +553,10 @@ func TestWithCarriedKeys(t *testing.T) {
 			payload: `{"url":"x"}`,
 			want:    `{"url":"x"}`,
 		},
-		"appended after the collector's fields": {
+		"added to the collector's fields": {
 			payload: `{"url":"x","timeout":1}`,
 			option:  map[any]any{"enabled": true, "name": "unit-a"},
-			want:    `{"url":"x","timeout":1,"ha":{"enabled":true,"name":"unit-a"}}`,
+			want:    `{"ha":{"enabled":true,"name":"unit-a"},"timeout":1,"url":"x"}`,
 		},
 		"empty configuration": {
 			payload: `{}`,
@@ -566,7 +566,7 @@ func TestWithCarriedKeys(t *testing.T) {
 		"kept as written, even when invalid": {
 			payload: `{"url":"x"}`,
 			option:  map[any]any{"enabled": "maybe", 1: []any{map[any]any{"a": "b"}}},
-			want:    `{"url":"x","ha":{"1":[{"a":"b"}],"enabled":"maybe"}}`,
+			want:    `{"ha":{"1":[{"a":"b"}],"enabled":"maybe"},"url":"x"}`,
 		},
 		"a value JSON cannot hold is left out": {
 			payload: `{"url":"x"}`,
@@ -591,8 +591,7 @@ func TestWithCarriedKeys(t *testing.T) {
 				config["ha"] = test.option
 			}
 			got := withCarriedKeys([]byte(test.payload), config)
-			require.JSONEq(t, test.want, string(got))
-			require.Equal(t, test.want, string(got), "field order")
+			require.Equal(t, test.want, string(got))
 		})
 	}
 }

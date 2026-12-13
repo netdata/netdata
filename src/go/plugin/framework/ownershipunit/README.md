@@ -24,7 +24,7 @@ vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
   of its jobs, so jobs that write one node are one unit however they are marked.
 - A module default reaches the jobs of its own file that set no `ha` and reference no vnode. Jobs created through
   DynCfg and jobs from service discovery do not inherit it (`confgroup.Default.HA`).
-- DynCfg `get` returns the job's effective `ha` (its own, or the module default it inherited) after the collector's own
+- DynCfg `get` returns the job's effective `ha` (its own, or the module default it inherited) with the collector's own
   fields: no collector configuration carries it, and a form that saves what `get` returned keeps sharing the job. A
   collector configuration that has an `ha` key of its own is returned unchanged. `joboutput.CarriedKeys` lists the
   keys `get` carries this way, so a rule test of configuration forms can tell which form properties need no collector

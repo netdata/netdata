@@ -3,7 +3,6 @@
 package joboutput
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -100,9 +99,6 @@ func withCarriedKeys(payload []byte, config confgroup.Config) []byte {
 	if err := json.Unmarshal(payload, &fields); err != nil || fields == nil {
 		return payload
 	}
-	// Appending keeps the collector's field order, which the form follows.
-	body := bytes.TrimRight(payload, " \t\r\n")
-	out := bytes.Clone(body[:len(body)-1])
 	added := false
 	for _, key := range CarriedKeys() {
 		option := config.Get(key)
@@ -113,17 +109,19 @@ func withCarriedKeys(payload []byte, config confgroup.Config) []byte {
 		if err != nil {
 			continue
 		}
-		name, _ := json.Marshal(key)
-		if len(fields) > 0 || added {
-			out = append(out, ',')
-		}
-		out = append(append(append(out, name...), ':'), value...)
+		fields[key] = value
 		added = true
 	}
 	if !added {
 		return payload
 	}
-	return append(out, '}')
+	// The collector's values are kept as encoded; the form orders fields by
+	// its schema, not by the payload.
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return payload
+	}
+	return out
 }
 
 // jsonCompatible turns the mappings YAML decodes (map[any]any) into
