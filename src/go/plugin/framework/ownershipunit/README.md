@@ -113,10 +113,10 @@ the input `host` and `port`:
 - A value that does not parse, or whose host is not literal (`LiteralHost`) or whose port is not a number, such as a
   secret reference, declares nothing: the job falls back to its name.
 - A local host, an empty host with a port (`http://:8080`, `:8080`), a `unix` or `file` URL, or a socket path address
-  (`/path`, `unix:...`) returns `ErrLocalTarget`, also when its port is a secret reference. Local hosts are `localhost` and `*.localhost`, the loopback names common
-  distributions put in `/etc/hosts` (such as `localhost.localdomain` and `ip6-localhost`), and loopback and unspecified
-  addresses. A per-host private address, such as a container bridge address, looks equal on every member but is not
-  detected: such a job needs `ha.name`.
+  (`/path`, `unix:...`) returns `ErrLocalTarget`, also when its port is a secret reference. Local hosts are
+  `localhost` and `*.localhost`, the loopback names common distributions put in `/etc/hosts` (such as
+  `localhost.localdomain` and `ip6-localhost`), and loopback and unspecified addresses. A per-host private address,
+  such as a container bridge address, looks equal on every member but is not detected: such a job needs `ha.name`.
 
 A URL and an address that name one endpoint declare one target, so a collector that accepts both keeps its unit when
 the user switches.
