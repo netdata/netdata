@@ -59,6 +59,17 @@ pub(crate) trait SeriesSource {
         bounds: TimeBounds,
         row: &mut Row,
     ) -> Result<CursorNext<'_>, ExecutionError>;
+    /// Let forward scans consume a borrowed point before returning through the adapters.
+    #[inline(always)]
+    fn map_next_point<'a, T>(
+        &'a mut self,
+        bounds: TimeBounds,
+        row: &mut Row,
+        map: impl FnOnce(&CursorNext<'a>, &Row) -> T,
+    ) -> Result<T, ExecutionError> {
+        let next = self.next_point(bounds, row)?;
+        Ok(map(&next, row))
+    }
     /// The first retained computed successor, if one exists. Disk successors remain C-owned.
     fn next_sample_ms(&self) -> Option<i64> {
         None
@@ -483,7 +494,12 @@ impl<S: SeriesSource> SeriesReader<S> {
         let Some(bounds) = self.forward_bounds(end_ms)? else {
             return Ok(None);
         };
-        self.read_next(bounds, self.previous(), row)
+        self.read_next(bounds, self.previous(), row, |point, _| {
+            Ok(Point {
+                sample: point.sample,
+                rollup_interval_s: point.rollup_interval_s,
+            })
+        })
     }
 
     pub(crate) fn visit_until(
@@ -501,9 +517,10 @@ impl<S: SeriesSource> SeriesReader<S> {
             return Ok(());
         };
         let mut previous = self.previous();
-        while let Some(point) = self.read_next(bounds, previous, row)? {
-            let time_ms = point.sample.time_ms;
-            if let Some(time) = visit(&point.sample, row)? {
+        while let Some((time_ms, release)) = self.read_next(bounds, previous, row, |point, row| {
+            Ok((point.sample.time_ms, visit(&point.sample, row)?))
+        })? {
+            if let Some(time) = release {
                 self.release_inclusive_row(time, row)?;
             }
             if time_ms >= end_ms {
@@ -544,23 +561,17 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     #[inline(always)]
-    fn read_next(
-        &mut self,
+    fn read_next<'a, T>(
+        &'a mut self,
         bounds: TimeBounds,
         previous: Option<i64>,
         row: &mut Row,
-    ) -> Result<Option<Point<'_>>, ExecutionError> {
+        mut consume: impl FnMut(&Point<'a>, &Row) -> Result<T, ExecutionError>,
+    ) -> Result<Option<T>, ExecutionError> {
         let end_ms = bounds.end_ms;
         let source = self.source.as_mut().expect("checked stream");
         row.provider_call();
-        let next = match source.value.next_point(bounds, row) {
-            Ok(next) => next,
-            Err(error) => {
-                self.failed = true;
-                return Err(error);
-            }
-        };
-        match next {
+        let mut accept = |next: &CursorNext<'a>, row: &Row| match next {
             CursorNext::Point(point) => {
                 let time_ms = point.sample.time_ms;
                 let validation = validate_stream_sample(
@@ -573,7 +584,6 @@ impl<S: SeriesSource> SeriesReader<S> {
                     row,
                 );
                 if let Err(error) = validation {
-                    drop(point);
                     self.failed = true;
                     return Err(error);
                 }
@@ -581,7 +591,7 @@ impl<S: SeriesSource> SeriesReader<S> {
                 self.previous = time_ms;
                 self.scanned_to = time_ms;
                 self.clock_valid |= PREVIOUS_VALID | SCANNED_TO_VALID;
-                Ok(Some(point))
+                consume(point, row).map(Some)
             }
             CursorNext::BeforeNext => {
                 Self::update_clock(
@@ -601,6 +611,13 @@ impl<S: SeriesSource> SeriesReader<S> {
                 );
                 self.eof = true;
                 Ok(None)
+            }
+        };
+        match source.value.map_next_point(bounds, row, &mut accept) {
+            Ok(result) => result,
+            Err(error) => {
+                self.failed = true;
+                Err(error)
             }
         }
     }

@@ -701,26 +701,29 @@ impl Cursor<'_> {
             callback.account.work(1);
             callback.account.samples_fetched(1);
         }
-        let value = if sample.value.kind == types::VALUE_FLOAT {
-            SampleValueRef::Float(f64::from_bits(unsafe { sample.value.payload.float_bits }))
-        } else {
-            let mut footprint = Footprint::new(callback.account);
-            let value = unsafe { histogram_value(sample.value, Some(&mut footprint)) }?;
-            self.borrowed.resize(footprint.bytes()?);
-            value
+        // Finish each variant directly so a float never copies a histogram view.
+        let mut finish = |value| {
+            if row.is_none() {
+                callback.control.check()?;
+            }
+            self.point.valid = true;
+            Ok(storage::CursorNext::Point(crate::point::Point {
+                sample: SampleRef {
+                    time_ms: sample.time_ms,
+                    start_time_ms: sample.start_time_ms,
+                    value,
+                },
+                rollup_interval_s: point.rollup_interval_s,
+            }))
         };
-        if row.is_none() {
-            callback.control.check()?;
+        if sample.value.kind == types::VALUE_FLOAT {
+            let bits = unsafe { sample.value.payload.float_bits };
+            return finish(SampleValueRef::Float(f64::from_bits(bits)));
         }
-        self.point.valid = true;
-        Ok(storage::CursorNext::Point(crate::point::Point {
-            sample: SampleRef {
-                time_ms: sample.time_ms,
-                start_time_ms: sample.start_time_ms,
-                value,
-            },
-            rollup_interval_s: point.rollup_interval_s,
-        }))
+        let mut footprint = Footprint::new(callback.account);
+        let value = unsafe { histogram_value(sample.value, Some(&mut footprint)) }?;
+        self.borrowed.resize(footprint.bytes()?);
+        finish(value)
     }
 
     #[inline(always)]
@@ -926,7 +929,8 @@ impl storage::VectorCursor for Cursor<'_> {
         let callback = checked::Callback::new(control, self.owner.provider.account);
         self.next_impl::<false>(until_ms, &callback, None)
     }
-    #[inline(always)]
+    // Return the active variant directly in the slot borrowed by the forward scan.
+    #[inline(never)]
     fn next_with(
         &mut self,
         until_ms: i64,
