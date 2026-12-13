@@ -19,6 +19,14 @@ on:
       - 'src/go/cmd/ebpfplugin/**'
       - 'src/go/plugin/ebpf/config/**'
       - 'src/go/plugin/go.d/collector/snmp_topology/testdata/*.zst'
+      - 'packaging/utils/coverity-scan.sh'
+      - 'packaging/windows/netdata.wxs.in'
+      - 'packaging/windows/install-dependencies.ps1'
+      - 'packaging/windows/msi-extension.bat'
+      - 'packaging/windows/wix-installer.sh'
+      - 'packaging/windows/package.ps1'
+      - 'src/health/health.d/ha.conf'
+      - 'src/go/plugin/ha/config/**'
   pull_request:
     paths:
       - '.github/workflows/installer-tests.yml'
@@ -34,6 +42,14 @@ on:
       - 'src/go/cmd/ebpfplugin/**'
       - 'src/go/plugin/ebpf/config/**'
       - 'src/go/plugin/go.d/collector/snmp_topology/testdata/*.zst'
+      - 'packaging/utils/coverity-scan.sh'
+      - 'packaging/windows/netdata.wxs.in'
+      - 'packaging/windows/install-dependencies.ps1'
+      - 'packaging/windows/msi-extension.bat'
+      - 'packaging/windows/wix-installer.sh'
+      - 'packaging/windows/package.ps1'
+      - 'src/health/health.d/ha.conf'
+      - 'src/go/plugin/ha/config/**'
 
 permissions:
   contents: read
@@ -81,6 +97,14 @@ jobs:
             src/go/cmd/ebpfplugin/**
             src/go/plugin/ebpf/config/**
             src/go/plugin/go.d/collector/snmp_topology/testdata/*.zst
+            packaging/utils/coverity-scan.sh
+            packaging/windows/netdata.wxs.in
+            packaging/windows/install-dependencies.ps1
+            packaging/windows/msi-extension.bat
+            packaging/windows/wix-installer.sh
+            packaging/windows/package.ps1
+            src/health/health.d/ha.conf
+            src/go/plugin/ha/config/**
             system/systemd/tmpfiles.conf.in
           files_ignore: |
             **/*.md
