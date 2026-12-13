@@ -52,9 +52,7 @@ func (c *ownershipTestV2) TargetIdentity(decode func(into any) error) (ownership
 	if target.Address == "" {
 		return ownershipunit.TargetIdentity{}, nil
 	}
-	return ownershipunit.TargetIdentity{
-		Input: map[string]string{"address": target.Address},
-	}, nil
+	return ownershipunit.TargetIdentity{Input: map[string]string{"address": target.Address}}, nil
 }
 
 func (c *ownershipTestV2) Cleanup(ctx context.Context) {
@@ -86,9 +84,7 @@ func (m *ownershipTestModules) creator(declares bool) collectorapi.Creator {
 			if !declares {
 				return &base
 			}
-			module := &ownershipTestV2{
-				factoryTestV2: base,
-			}
+			module := &ownershipTestV2{factoryTestV2: base}
 			if m.modify != nil {
 				m.modify(module)
 			}
@@ -108,11 +104,8 @@ func ownershipTestConfig(extra map[string]any) confgroup.Config {
 
 func sharedVnode(option *ownershipunit.Option) jobruntime.VnodeSnapshot {
 	return jobruntime.VnodeSnapshot{
-		Vnode: &vnodes.VirtualNode{
-			GUID:     ownershipTestGUID,
-			Hostname: "router",
-		},
-		HA: option,
+		Vnode: &vnodes.VirtualNode{GUID: ownershipTestGUID, Hostname: "router"},
+		HA:    option,
 	}
 }
 
@@ -120,11 +113,7 @@ func TestFactoryResolveOwnershipUnit(t *testing.T) {
 	address := "${env:ROUTER_ADDRESS}:161"
 	targetHash, err := ownershipunit.TargetHash(map[string]string{"address": address})
 	require.NoError(t, err)
-	label := ownershipunit.Label{
-		Plugin: "test",
-		Module: "module",
-		Job:    "job",
-	}
+	label := ownershipunit.Label{Plugin: "test", Module: "module", Job: "job"}
 
 	tests := map[string]struct {
 		declares bool
@@ -154,32 +143,20 @@ func TestFactoryResolveOwnershipUnit(t *testing.T) {
 		},
 		"collector without the capability": {
 			config: map[string]any{"ha": map[string]any{"enabled": true}},
-			want: &ownershipunit.Unit{
-				ID:    "job:test:module:job",
-				Label: label,
-			},
+			want:   &ownershipunit.Unit{ID: "job:test:module:job", Label: label},
 			probes: 1,
 		},
 		"manual name probes only for the node": {
 			declares: true,
 			config:   map[string]any{"address": address, "ha": map[any]any{"name": "core-router"}},
-			want: &ownershipunit.Unit{
-				ID:    "manual:core-router",
-				Label: label,
-			},
-			probes: 1,
+			want:     &ownershipunit.Unit{ID: "manual:core-router", Label: label},
+			probes:   1,
 		},
 		"shared vnode needs no probe": {
 			declares: true,
 			config:   map[string]any{"address": address, "vnode": "router"},
-			vnode: sharedVnode(&ownershipunit.Option{
-				Enabled: new(true),
-			}),
-			want: &ownershipunit.Unit{
-				ID:    "node:" + ownershipTestGUID,
-				Node:  ownershipTestGUID,
-				Label: label,
-			},
+			vnode:    sharedVnode(&ownershipunit.Option{Enabled: new(true)}),
+			want:     &ownershipunit.Unit{ID: "node:" + ownershipTestGUID, Node: ownershipTestGUID, Label: label},
 		},
 		"unshared vnode": {
 			declares: true,
@@ -272,10 +249,7 @@ func TestFactoryOwnershipUnitDeclarationFailures(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			modules := &ownershipTestModules{
-				modify:      test.modify,
-				createPanic: test.createPanic,
-			}
+			modules := &ownershipTestModules{modify: test.modify, createPanic: test.createPanic}
 			factory, _ := newFactoryTestHarness(t, modules.creator(true), nil)
 			config := ownershipTestConfig(map[string]any{"ha": map[any]any{"enabled": true}})
 			if test.address != nil {
@@ -367,10 +341,7 @@ func TestFactoryConstructedJobCarriesOwnershipUnit(t *testing.T) {
 				context.Background(),
 				factory,
 				ownershipTestConfig(test.config),
-				lifecycle.ResourceIdentity{
-					ID:         "module_job",
-					Generation: 1,
-				},
+				lifecycle.ResourceIdentity{ID: "module_job", Generation: 1},
 				permit,
 			)
 			require.NoError(t, err)
@@ -379,11 +350,7 @@ func TestFactoryConstructedJobCarriesOwnershipUnit(t *testing.T) {
 			unit, ok := prepared.state.constructed.OwnershipUnit()
 			assert.Equal(t, test.wantUnit, ok)
 			if test.wantUnit {
-				assert.Equal(t, ownershipunit.Label{
-					Plugin: "test",
-					Module: "module",
-					Job:    "job",
-				}, unit.Label)
+				assert.Equal(t, ownershipunit.Label{Plugin: "test", Module: "module", Job: "job"}, unit.Label)
 				assert.Regexp(t, `^target:test:module:[0-9a-f]{32}$`, unit.ID)
 			}
 
@@ -425,9 +392,7 @@ func TestConfigModuleFactoryTargetIdentityDoesNotResolveReferences(t *testing.T)
 		return nil, errors.New("unexpected resolution")
 	}
 	configModules, err := NewConfigModuleFactory(ConfigModuleFactoryConfig{
-		Modules: collectorapi.Registry{
-			"module": modules.creator(true),
-		},
+		Modules: collectorapi.Registry{"module": modules.creator(true)},
 		Configs: testConfigResolver(t, testAtomicResolver(t), failingScope),
 	})
 	require.NoError(t, err)
@@ -437,9 +402,7 @@ func TestConfigModuleFactoryTargetIdentityDoesNotResolveReferences(t *testing.T)
 	identity, err := configModules.TargetIdentity(context.Background(), config)
 
 	require.NoError(t, err)
-	assert.Equal(t, ownershipunit.TargetIdentity{
-		Input: map[string]string{"address": reference},
-	}, identity)
+	assert.Equal(t, ownershipunit.TargetIdentity{Input: map[string]string{"address": reference}}, identity)
 	assert.Equal(t, 1, modules.created)
 }
 
@@ -471,9 +434,7 @@ func TestConfigModuleFactoryTargetIdentityIgnoresUnresolvedTypedFields(t *testin
 		return nil, errors.New("store unavailable")
 	}
 	configModules, err := NewConfigModuleFactory(ConfigModuleFactoryConfig{
-		Modules: collectorapi.Registry{
-			"module": modules.creator(true),
-		},
+		Modules: collectorapi.Registry{"module": modules.creator(true)},
 		Configs: testConfigResolver(t, testAtomicResolver(t), unavailableScope),
 	})
 	require.NoError(t, err)
@@ -488,18 +449,14 @@ func TestConfigModuleFactoryTargetIdentityIgnoresUnresolvedTypedFields(t *testin
 	identity, err := configModules.TargetIdentity(ctx, config)
 
 	require.NoError(t, err)
-	assert.Equal(t, ownershipunit.TargetIdentity{
-		Input: map[string]string{"address": "192.0.2.10:161"},
-	}, identity)
+	assert.Equal(t, ownershipunit.TargetIdentity{Input: map[string]string{"address": "192.0.2.10:161"}}, identity)
 }
 
 // The declaration runs on a fresh module that holds only the collector's
 // defaults: an omitted identifying field and the same value written out give
 // one identifier, and nothing else of the configuration is applied.
 func TestConfigModuleFactoryTargetIdentityUsesDefaults(t *testing.T) {
-	modules := &ownershipTestModules{
-		modify: func(m *ownershipTestV2) { m.Address = "192.0.2.10:161" },
-	}
+	modules := &ownershipTestModules{modify: func(m *ownershipTestV2) { m.Address = "192.0.2.10:161" }}
 	factory, _ := newFactoryTestHarness(t, modules.creator(true), nil)
 	resolve := func(extra map[string]any) ownershipunit.Unit {
 		t.Helper()
