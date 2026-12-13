@@ -20,11 +20,8 @@ import (
 // configReadBackGaps are known violations of the read-back rule below, kept visible until each is
 // fixed in its collector. An entry that starts passing fails the test, so the fix removes it here.
 var configReadBackGaps = map[string][]string{
-	"fluentd":   {"permit_plugin"},
-	"mssql":     {"autodetection_retry"},
-	"pihole":    {"setup_vars_path"},
-	"ping":      {"autodetection_retry"},
-	"wireguard": {"autodetection_retry"},
+	"fluentd": {"permit_plugin"},
+	"pihole":  {"setup_vars_path"},
 }
 
 // TestConfigSchemaPropertiesSurviveConfigurationReadBack is a rule over every registered go.d
