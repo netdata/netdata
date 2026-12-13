@@ -942,8 +942,9 @@ What members send each other:
     the next sequence.
   - A receiver ignores a list with the incarnation of the list it holds and a lower sequence.
   - A list with another incarnation replaces the held one: the member restarted, and its sequence counts from 1 again.
-    A list the previous runtime sent replaces a newer runtime's list only if it arrives after it, which takes a stream
-    held back for a whole restart.
+    A list the previous runtime sent replaces a newer runtime's list if it arrives after it. Stop does not wait for a
+    send in progress, which can take up to the failure timeout, so this can follow a restart within the same process;
+    the member's next changed list or state exchange replaces it.
   - A member that failed or left and comes back with the same runtime continues its sequence, so its next list is
     newer than the one held.
   - A list from a member memberlist has not reported yet is kept, because memberlist can deliver a member's message
