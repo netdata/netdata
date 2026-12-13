@@ -274,6 +274,14 @@ Each data row is one plan node, in plan order: `Node` holds its label
 without indentation, `Parent` the `Order` of the node it feeds, and
 `Depth` its level, so rebuild the plan tree from those columns.
 
+When `ha.plugin` runs, `ha-status` lists its high availability groups:
+`view:members` (the default) or `view:units`. `ha-takeover`,
+`ha-standby` and `ha-resume` change the node's member of the group
+named by `group:<name>`; a call without it lists the running groups
+and changes nothing. They need admin access (permission to edit the
+node's configuration) and answer 403 to other callers
+(`src/go/plugin/ha/ARCHITECTURE.md`, "An operator intervenes").
+
 ---
 
 ## Examples (table-snapshot Functions)
