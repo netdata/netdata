@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -99,33 +100,41 @@ func TestCollector_Init_RemoteAddressIgnoresDisabledUnboundConf(t *testing.T) {
 
 func TestCollector_initConfig_ConfPathAppliesOnlyToLocalAddress(t *testing.T) {
 	tests := map[string]struct {
-		address     string
-		confPath    string
-		wantEnabled bool
-		wantApplied bool
+		address       string
+		confPath      string
+		interfacesErr bool
+		wantEnabled   bool
+		wantApplied   bool
 	}{
-		"remote IPv4":                     {address: "203.0.113.11:8953", confPath: "testdata/unbound.conf", wantEnabled: true},
-		"remote IPv6":                     {address: "[2001:db8::1]:8953", confPath: "testdata/unbound.conf", wantEnabled: true},
-		"remote hostname":                 {address: "unbound.example.com:8953", confPath: "testdata/unbound.conf", wantEnabled: true},
-		"remote hostname without port":    {address: "unbound.example.com", confPath: "testdata/unbound.conf", wantEnabled: true},
-		"remote with tcp scheme":          {address: "tcp://198.51.100.7:8953", confPath: "testdata/unbound.conf", wantEnabled: true},
-		"remote with control disabled":    {address: "203.0.113.11:8953", confPath: "testdata/unbound_disabled.conf", wantEnabled: true},
-		"loopback IPv4":                   {address: "127.0.0.1:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"loopback IPv4 other":             {address: "127.0.0.2:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"loopback IPv4 with tcp scheme":   {address: "tcp://127.0.0.1:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"loopback IPv4 without port":      {address: "127.0.0.1", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"loopback IPv6":                   {address: "[::1]:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"loopback IPv6 without port":      {address: "::1", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"loopback IPv6 bracketed no port": {address: "[::1]", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"unspecified IPv4":                {address: "0.0.0.0:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"unspecified IPv6":                {address: "[::]:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"empty host":                      {address: ":8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"localhost":                       {address: "localhost:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"localhost uppercase":             {address: "LOCALHOST:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"localhost without port":          {address: "localhost", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"unix socket":                     {address: "/var/run/unbound.sock", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"unix socket with scheme":         {address: "unix:///var/run/unbound.sock", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
-		"loopback with control disabled":  {address: "127.0.0.1:8953", confPath: "testdata/unbound_disabled.conf", wantEnabled: false},
+		"remote IPv4":                          {address: "203.0.113.11:8953", confPath: "testdata/unbound.conf", wantEnabled: true},
+		"remote IPv6":                          {address: "[2001:db8::1]:8953", confPath: "testdata/unbound.conf", wantEnabled: true},
+		"remote hostname":                      {address: "unbound.example.com:8953", confPath: "testdata/unbound.conf", wantEnabled: true},
+		"remote hostname without port":         {address: "unbound.example.com", confPath: "testdata/unbound.conf", wantEnabled: true},
+		"remote with tcp scheme":               {address: "tcp://198.51.100.7:8953", confPath: "testdata/unbound.conf", wantEnabled: true},
+		"remote with control disabled":         {address: "203.0.113.11:8953", confPath: "testdata/unbound_disabled.conf", wantEnabled: true},
+		"loopback IPv4":                        {address: "127.0.0.1:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback IPv4 other":                  {address: "127.0.0.2:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback IPv4 with tcp scheme":        {address: "tcp://127.0.0.1:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback IPv4 without port":           {address: "127.0.0.1", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback IPv6":                        {address: "[::1]:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback IPv6 without port":           {address: "::1", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback IPv6 bracketed no port":      {address: "[::1]", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"unspecified IPv4":                     {address: "0.0.0.0:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"unspecified IPv6":                     {address: "[::]:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"empty host":                           {address: ":8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"localhost":                            {address: "localhost:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"localhost uppercase":                  {address: "LOCALHOST:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"localhost without port":               {address: "localhost", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"unix socket":                          {address: "/var/run/unbound.sock", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"unix socket with scheme":              {address: "unix:///var/run/unbound.sock", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback with control disabled":       {address: "127.0.0.1:8953", confPath: "testdata/unbound_disabled.conf", wantEnabled: false},
+		"host interface IPv4":                  {address: "192.0.2.10:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"host interface IPv4 without port":     {address: "192.0.2.10", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"host interface IPv6":                  {address: "[2001:db8::10]:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"host interface IPv6 with zone":        {address: "[fe80::10%eth0]:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"host interface with control disabled": {address: "192.0.2.10:8953", confPath: "testdata/unbound_disabled.conf", wantEnabled: false},
+		"same subnet, not an interface IP":     {address: "192.0.2.11:8953", confPath: "testdata/unbound.conf", wantEnabled: true},
+		"interface list unavailable":           {address: "192.0.2.10:8953", confPath: "testdata/unbound.conf", interfacesErr: true, wantEnabled: true},
 	}
 
 	for name, test := range tests {
@@ -133,6 +142,17 @@ func TestCollector_initConfig_ConfPathAppliesOnlyToLocalAddress(t *testing.T) {
 			collr := New()
 			collr.Address = test.address
 			collr.ConfPath = test.confPath
+			collr.interfaceAddrs = func() ([]net.Addr, error) {
+				if test.interfacesErr {
+					return nil, errors.New("mock interface addresses error")
+				}
+				return []net.Addr{
+					&net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)},
+					&net.IPNet{IP: net.ParseIP("192.0.2.10"), Mask: net.CIDRMask(24, 32)},
+					&net.IPNet{IP: net.ParseIP("2001:db8::10"), Mask: net.CIDRMask(64, 128)},
+					&net.IPNet{IP: net.ParseIP("fe80::10"), Mask: net.CIDRMask(64, 128)},
+				}, nil
+			}
 
 			want := collr.Config
 			if test.wantApplied {

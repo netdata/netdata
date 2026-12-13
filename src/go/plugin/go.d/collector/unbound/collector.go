@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -40,8 +41,9 @@ func New() *Collector {
 				InsecureSkipVerify: true,
 			},
 		},
-		curCache: newCollectCache(),
-		cache:    newCollectCache(),
+		curCache:       newCollectCache(),
+		cache:          newCollectCache(),
+		interfaceAddrs: net.InterfaceAddrs,
 	}
 }
 
@@ -64,6 +66,8 @@ type Collector struct {
 	charts *collectorapi.Charts
 
 	client socket.Client
+
+	interfaceAddrs func() ([]net.Addr, error) // this host's interface addresses, for the 'conf_path' locality check
 
 	cache            collectCache
 	curCache         collectCache

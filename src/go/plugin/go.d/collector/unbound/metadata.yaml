@@ -58,7 +58,7 @@ modules:
               - `control-key-file` should be readable by `netdata` user
               - `control-cert-file` should be readable by `netdata` user
 
-              For auto-detection parameters from `unbound.conf` (used only when `address` is local):
+              For auto-detection parameters from `unbound.conf` (used only when `address` is on this host):
 
               - `unbound.conf` should be readable by `netdata` user
               - if you have several configuration files (include feature) all of them should be readable by `netdata` user
@@ -94,7 +94,7 @@ modules:
               required: false
               group: Target
             - name: conf_path
-              description: Absolute path to the Unbound configuration file on this host. Read only when `address`, as written, is a loopback or unspecified IP, `localhost`, or a Unix socket; any other address, including another IP of this host, is treated as remote and the file is ignored. When read, the values it sets for `address`, `use_tls`, `tls_cert`, `tls_key` and `cumulative_stats` replace the job's, and a `control-enable` value of `no` stops the job.
+              description: Absolute path to the Unbound configuration file on this host. Read only when `address`, as written, is local (a loopback or unspecified IP, an IP of one of this host's network interfaces, `localhost`, or a Unix socket). Any other address, including a hostname, is treated as remote and the file is ignored. When read, the values it sets for `address`, `use_tls`, `tls_cert`, `tls_key` and `cumulative_stats` replace the job's, and a `control-enable` value of `no` stops the job.
               default_value: /etc/unbound/unbound.conf
               required: false
               group: Target

@@ -33,7 +33,7 @@
       },
       "conf_path": {
         "title": "Path to unbound.conf",
-        "description": "The absolute path to the Unbound configuration file on this host. Read only when the address is a loopback or unspecified IP, localhost, or a Unix socket (another IP of this host counts as remote); its settings then replace the job's address, TLS and cumulative stats settings, and 'control-enable: no' stops the job.",
+        "description": "The absolute path to the Unbound configuration file on this host. Read only when the address is a loopback or unspecified IP, an IP of this host's network interfaces, localhost, or a Unix socket (hostnames count as remote); its settings then replace the job's address, TLS and cumulative stats settings, and 'control-enable: no' stops the job.",
         "type": "string",
         "default": "/etc/unbound/unbound.conf"
       },

@@ -23,7 +23,7 @@ func (c *Collector) initConfig() (enabled bool) {
 
 	// The file describes the unbound daemon on this host, so it must not override the settings of a job
 	// that targets another server.
-	if !isLocalAddress(c.Address) {
+	if !c.isLocalAddress(c.Address) {
 		c.Infof("'address' is not local to this host, not reading '%s' for parameters auto detection", c.ConfPath)
 		return true
 	}
@@ -104,8 +104,9 @@ func (c *Collector) initClient(ctx context.Context) (err error) {
 }
 
 // isLocalAddress reports whether address, as written, names this host: a Unix socket, an empty host,
-// "localhost", or a loopback or unspecified IP. Hostnames are not resolved, so any other name counts as remote.
-func isLocalAddress(address string) bool {
+// "localhost", a loopback or unspecified IP, or an IP assigned to one of this host's network interfaces.
+// Hostnames are not resolved, so any other name counts as remote.
+func (c *Collector) isLocalAddress(address string) bool {
 	if socket.IsUnixSocket(address) {
 		return true
 	}
@@ -122,7 +123,35 @@ func isLocalAddress(address string) bool {
 		return true
 	}
 	ip, err := netip.ParseAddr(host)
-	return err == nil && (ip.IsLoopback() || ip.IsUnspecified())
+	if err != nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsUnspecified() || c.isInterfaceIP(ip)
+}
+
+// isInterfaceIP reports whether ip is assigned to one of this host's network interfaces. An IPv6 zone is
+// ignored: the interface address list does not say which interface holds an address.
+func (c *Collector) isInterfaceIP(ip netip.Addr) bool {
+	addrs, err := c.interfaceAddrs()
+	if err != nil {
+		c.Debugf("reading network interface addresses: %v, treating 'address' as remote", err)
+		return false
+	}
+
+	ip = ip.WithZone("").Unmap()
+	for _, addr := range addrs {
+		var ifaceIP net.IP
+		switch v := addr.(type) {
+		case *net.IPNet:
+			ifaceIP = v.IP
+		case *net.IPAddr:
+			ifaceIP = v.IP
+		}
+		if a, ok := netip.AddrFromSlice(ifaceIP); ok && a.Unmap() == ip {
+			return true
+		}
+	}
+	return false
 }
 
 func adjustControlInterface(value string) string {
