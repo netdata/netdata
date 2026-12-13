@@ -348,11 +348,13 @@ state space, set an explicit `every:`, and disclose the differences:
 - A new chart may become runnable with up to one chart update interval less history than the requested lookup window.
   Therefore an already-active condition can raise up to roughly one source beat before `D` after chart creation. Do not
   conceal this with a hand-authored "window complete" flag.
-- A chart with stored history from before an Agent or collector restart is runnable after two collections: the gate in
-  `rrdcalc_isrunnable` (`src/health/health_event_loop.c`) checks only the first and last stored entries, and the
-  stopped period is a gap. A `min` or `countif` persistence check can then decide on two samples and raise at the first
-  evaluations after a start. When that false raise matters, let the source report the duration as a source-owned
-  derived dimension.
+- A restart does not make a lookup wait for a window of new samples. `rrdcalc_isrunnable`
+  (`src/health/health_event_loop.c`) needs two collections since the chart's collection state started (reset by an
+  Agent restart or by a collection gap long enough for `rrdset_timed_done` to reset the chart; a shorter collector
+  restart keeps it), then checks only that the oldest stored entry is no newer, and the newest no older, than the
+  window start (within one update interval). The stopped period is a gap, so a `min` or `countif` persistence check
+  can decide on the few samples around it and raise at the first evaluations after a start. When that false raise
+  matters, let the source report the duration as a source-owned derived dimension.
 - A missing sample does not reset an observation window. Values before and after a partial gap may contribute to the same
   lookup. Collection-failure ownership remains separate unless the alert contract explicitly owns freshness.
 - One health rule has one historical database lookup. A predicate combining multiple dimensions cannot gain exact
