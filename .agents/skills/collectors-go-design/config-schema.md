@@ -290,11 +290,10 @@ a wrong schema; they never restate a file, and a failure is fixed in the schema,
 The file also asserts that its glob list covers every `config_schema*.json` under `src/go/plugin` except the ibm.d
 generated schemas and `framework/charttpl`, so a new schema outside the list fails the build.
 
-`config_readback_test.go` in the same package runs over every registered go.d collector instead of files:
-`TestConfigSchemaPropertiesSurviveConfigurationReadBack` requires each top-level schema property, including
-`vnode`, `update_every` and `autodetection_retry`, to have a YAML field and to come back from `Configuration()`.
-DynCfg sends that JSON to the form, so a property the config struct lacks is lost when the job is saved. Fix the
-config struct, or the schema when the property does not match a key the collector reads.
+`TestConfigSchemaPropertiesSurviveConfigurationReadBack` (`config_readback_test.go`, every registered go.d collector)
+requires each top-level property to have a YAML field and to come back from `Configuration()`, the JSON DynCfg sends to
+the form; a missing one is lost when the job is saved. Fix the config struct, or the schema when its key is not one
+the collector reads.
 
 Per-collector tests (the metadata alignment opt-in is in sections 3 and 8): test `validate()` by mutating a valid
 `Config`. Do not write tests that restate the schema (`operator-surface.md`, section 5). The section 4 default rule is a drift
@@ -313,4 +312,4 @@ decoding (`upsd`'s test).
 4. Secrets masked, usernames and paths not; no realistic credentials anywhere.
 5. Defaults equal the constructor; no `default` on precedence-driven options; no `minItems` on optional arrays.
 6. Standard options use the section 7 wording.
-7. `go test ./collector/ -run TestConfigSchemas` and the collector's own tests pass.
+7. `go test ./collector/ -run TestConfigSchema` and the collector's own tests pass.
