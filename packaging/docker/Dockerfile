@@ -103,6 +103,10 @@ RUN mkdir -p /app/usr/sbin/ \
     if [ -f /app/usr/libexec/netdata/plugins.d/ipmi.plugin ]; then \
         chmod u=rwx,g=rx,o=,u+s /app/usr/libexec/netdata/plugins.d/ipmi.plugin; \
     fi && \
+    # Present only in an image built with --enable-plugin-ebpf-profiler in EXTRA_INSTALL_OPTS.
+    if [ -f /app/usr/libexec/netdata/plugins.d/ebpf-profiler.plugin ]; then \
+        chmod u=rwx,g=rx,o=,u+s /app/usr/libexec/netdata/plugins.d/ebpf-profiler.plugin; \
+    fi && \
     # Group write permissions due to: https://github.com/netdata/netdata/pull/6543
     find /app/var/lib/netdata /app/var/cache/netdata -type d -exec chmod 0770 {} \; && \
     find /app/var/lib/netdata /app/var/cache/netdata -type f -exec chmod 0660 {} \; && \
@@ -222,6 +226,11 @@ RUN addgroup --gid ${NETDATA_GID} --system "${DOCKER_GRP}" && \
         chown "root:${NETDATA_GID}" /usr/libexec/netdata/plugins.d/netdata-otelcol && \
         chmod 0750 /usr/libexec/netdata/plugins.d/netdata-otelcol && \
         setcap cap_net_bind_service=p /usr/libexec/netdata/plugins.d/netdata-otelcol; \
+    fi && \
+    if [ -f /usr/libexec/netdata/plugins.d/ebpf-profiler.plugin ]; then \
+        chown "root:${NETDATA_GID}" /usr/libexec/netdata/plugins.d/ebpf-profiler.plugin && \
+        chmod u=rwx,g=rx,o=,u+s /usr/libexec/netdata/plugins.d/ebpf-profiler.plugin && \
+        test $(stat -c %a /usr/libexec/netdata/plugins.d/ebpf-profiler.plugin) = "4750"; \
     fi && \
     cp -va /etc/netdata /etc/netdata.stock
 

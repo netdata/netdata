@@ -24,6 +24,7 @@ its distro; a build request alone does not authorize installing packages on the 
 | Diagnose a missing account or wrong installed owner | `./SKILL.md#account-creation-and-payload-ownership`; selected scriptlets and transaction log |
 | Investigate source/updater callers or shared service integration | `.agents/skills/packaging-installers/SKILL.md`; package hook semantics stay here |
 | Reproduce a published package transaction | `./SKILL.md#transaction-inputs` |
+| Package a plugin that needs a capability the service lacks | `./SKILL.md#service-capabilities-for-a-plugin` |
 | Validate a native packaging change | `./SKILL.md#validate-at-the-relevant-layer`; metadata and transaction evidence |
 
 ## Source Owners
@@ -152,6 +153,18 @@ For repository submission, managed archives or an SRE release handoff, use
   Keep existing explicit creation until the replacement is demonstrated; record unavailable evidence as a limitation.
 - When install logs report a missing account, a scriptlet failure or fallback to `root`, investigate ordering before
   weakening ownership checks. Verify final mode and user/group names, including setuid/capabilities where applicable.
+
+## Service Capabilities For A Plugin
+
+- A capability that `netdata.service` does not grant MUST be added to the unit. Neither a file capability nor the
+  setuid bit can exceed the unit's `CapabilityBoundingSet`; `packaging/runtime-check.sh` checks file capabilities
+  against it.
+- Ship the grant as a drop-in owned by the plugin's component. `packaging/cmake/Modules/NetdataPluginEbpfProfiler.cmake`
+  stages `netdata.service.d/ebpf-profiler.conf` next to the unit for native packages and in the service toolbox for
+  source and static installs, where `system/install-service.sh.in` installs it with the unit.
+- A running Agent keeps the bounding set it started with. The plugin's scriptlets MUST reload systemd and SHOULD
+  restart the Agent only when the running process lacks the capability (`CapBnd` of the unit's `MainPID`).
+  Validate in a container that runs systemd: fixture tests do not execute `systemctl`.
 
 ## Validate At The Relevant Layer
 

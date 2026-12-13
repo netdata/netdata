@@ -24,4 +24,24 @@ if(ENABLE_PLUGIN_EBPF_PROFILER)
     install(FILES src/collectors/ebpf.plugin/ebpfprofiler.plugin/ebpf-profiler.conf
             COMPONENT plugin-ebpf-profiler
             DESTINATION ${LIBCONFIG_DEST})
+
+    # The drop-in that adds CAP_SYSLOG to the capability bounding set of
+    # netdata.service. A file capability on the plugin cannot do this: the
+    # bounding set of the service limits what any plugin can hold. A native
+    # package owns the drop-in next to the unit; every other build keeps it in
+    # the service toolbox, from where install-service.sh installs it with the
+    # unit.
+    if(NETDATA_STAGE_HOST_FILES)
+        install(FILES src/collectors/ebpf.plugin/ebpfprofiler.plugin/systemd-ebpf-profiler.conf
+                RENAME ebpf-profiler.conf
+                COMPONENT plugin-ebpf-profiler
+                DESTINATION ${HOST_SYSTEMD_UNIT_DEST}/netdata.service.d)
+    elseif(NETDATA_STAGE_SERVICE_TOOLBOX)
+        install(FILES src/collectors/ebpf.plugin/ebpfprofiler.plugin/systemd-ebpf-profiler.conf
+                RENAME ebpf-profiler.conf
+                COMPONENT plugin-ebpf-profiler
+                DESTINATION ${SYSTEM_DEST}/systemd/netdata.service.d)
+    endif()
+
+    netdata_add_deb_copyright(plugin-ebpf-profiler netdata-plugin-ebpf-profiler)
 endif()

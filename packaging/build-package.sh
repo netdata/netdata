@@ -97,6 +97,7 @@ case "${PKG_TYPE}" in
             amd64)
                 add_cmake_option ENABLE_PLUGIN_XENSTAT On
                 add_cmake_option ENABLE_PLUGIN_EBPF On
+                add_cmake_option ENABLE_PLUGIN_EBPF_PROFILER On
                 add_cmake_option ENABLE_PLUGIN_IBM On
                 ;;
             arm64)
@@ -161,6 +162,13 @@ case "${PKG_TYPE}" in
             add_cmake_option ENABLE_PLUGIN_IBM On
         else
             add_cmake_option ENABLE_PLUGIN_IBM Off
+        fi
+
+        # ebpf-profiler.plugin is a separate package that the main package only
+        # suggests. It needs kernel 5.10 or later, which the legacy tier does
+        # not have, and it is validated on x86_64 only.
+        if [ "${arch}" = "x86_64" ] && [ "${is_legacy_rpm}" = 0 ]; then
+            add_cmake_option ENABLE_PLUGIN_EBPF_PROFILER On
         fi
 
         add_cmake_option ENABLE_PLUGIN_XENSTAT Off

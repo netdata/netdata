@@ -865,10 +865,12 @@ if issystemd; then
     for path in "${unit_path}" ${override_paths} ; do
       rm_file "${path}"
     done
+    # The drop-in directories, when the removal above left them empty.
+    for path in ${override_paths} ; do
+      rmdir "$(dirname "${path}")" 2> /dev/null || true
+    done
   done
 
-  # The CAP_SYSLOG drop-in that the source installer adds with ebpf-profiler.plugin.
-  rm_file /etc/systemd/system/netdata.service.d/ebpf-profiler.conf
   rm_file /usr/lib/systemd/journald@netdata.conf.d/netdata.conf
   rm_file /lib/systemd/journald@netdata.conf.d/netdata.conf
   rm_dir /usr/lib/systemd/journald@netdata.conf.d/

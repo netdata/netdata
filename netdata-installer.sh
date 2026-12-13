@@ -1287,17 +1287,6 @@ else
   install_netdata_service || run_failed "Cannot install netdata init service."
 fi
 
-# ebpf-profiler.plugin reads kernel symbol addresses, which needs CAP_SYSLOG;
-# netdata.service does not grant it. Add it with a drop-in only when the plugin
-# is installed. The uninstaller removes the drop-in.
-if [ "$(id -u)" -eq 0 ] && [ -d /run/systemd/system ] &&
-  [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-profiler.plugin" ]; then
-  run mkdir -p /etc/systemd/system/netdata.service.d
-  run install -m 0644 "${NETDATA_SOURCE_DIR}/src/collectors/ebpf.plugin/ebpfprofiler.plugin/systemd-ebpf-profiler.conf" \
-    /etc/systemd/system/netdata.service.d/ebpf-profiler.conf
-  run systemctl daemon-reload
-fi
-
 # -----------------------------------------------------------------------------
 # check if we can re-start netdata
 

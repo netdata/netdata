@@ -1,0 +1,33 @@
+#!/bin/sh
+
+set -e
+
+# True when netdata.service runs with a capability bounding set that lacks
+# CAP_SYSLOG (bit 34), which is what the drop-in of this package adds.
+netdata_lacks_cap_syslog() {
+  pid="$(systemctl show -p MainPID netdata.service 2>/dev/null | cut -d = -f 2)"
+  case "${pid}" in
+    ''|0) return 1 ;;
+  esac
+  capbnd="$(sed -n 's/^CapBnd:[[:space:]]*//p' "/proc/${pid}/status" 2>/dev/null)"
+  [ -n "${capbnd}" ] || return 1
+  [ "$(( (0x${capbnd} >> 34) & 1 ))" -eq 0 ]
+}
+
+case "$1" in
+  configure|reconfigure)
+    chown root:netdata /usr/libexec/netdata/plugins.d/ebpf-profiler.plugin
+    chmod -f 4750 /usr/libexec/netdata/plugins.d/ebpf-profiler.plugin
+
+    # A running Agent keeps the bounding set it started with, so the plugin
+    # would disable itself until the next restart.
+    if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+      systemctl daemon-reload || true
+      if netdata_lacks_cap_syslog && command -v deb-systemd-invoke >/dev/null 2>&1; then
+        deb-systemd-invoke try-restart netdata.service || true
+      fi
+    fi
+    ;;
+esac
+
+exit 0

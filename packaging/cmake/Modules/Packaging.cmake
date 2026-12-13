@@ -278,6 +278,10 @@ if(ENABLE_PLUGIN_WMI)
   string(APPEND CPACK_DEBIAN_NETDATA_PACKAGE_RECOMMENDS ", netdata-plugin-wmi")
 endif()
 
+if(ENABLE_PLUGIN_EBPF_PROFILER)
+  string(APPEND CPACK_DEBIAN_NETDATA_PACKAGE_SUGGESTS ", netdata-plugin-ebpf-profiler")
+endif()
+
 if(ENABLE_PLUGIN_DEBUGFS)
         list(APPEND _main_deps "netdata-plugin-debugfs")
 endif()
@@ -373,6 +377,9 @@ if(NETDATA_RPM_HAVE_WEAK_DEPS)
   endif()
   if(ENABLE_PLUGIN_IPMI)
     list(APPEND _rpm_main_suggests "netdata-plugin-ipmi = ${CPACK_PACKAGE_VERSION}")
+  endif()
+  if(ENABLE_PLUGIN_EBPF_PROFILER)
+    list(APPEND _rpm_main_suggests "netdata-plugin-ebpf-profiler = ${CPACK_PACKAGE_VERSION}")
   endif()
   if(ENABLE_PLUGIN_CUPS)
     list(APPEND _rpm_main_suggests "netdata-plugin-cups = ${CPACK_PACKAGE_VERSION}")
@@ -672,6 +679,42 @@ set(CPACK_RPM_PLUGIN-EBPF_USER_FILELIST
 if(ENABLE_PLUGIN_EBPF_GO)
   list(APPEND CPACK_RPM_PLUGIN-EBPF_USER_FILELIST
        "%attr(4750,root,netdata) /usr/libexec/netdata/plugins.d/ebpf-go.plugin")
+endif()
+
+#
+# ebpf-profiler.plugin
+#
+
+if(ENABLE_PLUGIN_EBPF_PROFILER)
+  set(CPACK_COMPONENT_PLUGIN-EBPF-PROFILER_DEPENDS "netdata")
+  set(CPACK_COMPONENT_PLUGIN-EBPF-PROFILER_DESCRIPTION
+      "The eBPF continuous profiling plugin for the Netdata Agent
+ This plugin profiles every process of the host with eBPF and sends the
+ profiles to the OpenTelemetry plugin of the Agent, which stores them.
+ Installing this package turns profiling on.")
+
+  set(CPACK_DEBIAN_PLUGIN-EBPF-PROFILER_PACKAGE_NAME "netdata-plugin-ebpf-profiler")
+  set(CPACK_DEBIAN_PLUGIN-EBPF-PROFILER_PACKAGE_SECTION "net")
+  set(CPACK_DEBIAN_PLUGIN-EBPF-PROFILER_PACKAGE_PREDEPENDS "netdata-user")
+  set(CPACK_DEBIAN_PLUGIN-EBPF-PROFILER_PACKAGE_CONTROL_EXTRA
+      "${PKG_FILES_PATH}/deb/plugin-ebpf-profiler/postinst"
+      "${PKG_FILES_PATH}/deb/plugin-ebpf-profiler/postrm")
+  set(CPACK_DEBIAN_PLUGIN-EBPF-PROFILER_DEBUGINFO_PACKAGE Off)
+
+  set(CPACK_RPM_PLUGIN-EBPF-PROFILER_PACKAGE_NAME "netdata-plugin-ebpf-profiler")
+  set(CPACK_RPM_PLUGIN-EBPF-PROFILER_PACKAGE_SUMMARY "The eBPF continuous profiling plugin for the Netdata Agent")
+  set(CPACK_RPM_PLUGIN-EBPF-PROFILER_PACKAGE_REQUIRES "netdata = ${CPACK_PACKAGE_VERSION}")
+  set(CPACK_RPM_PLUGIN-EBPF-PROFILER_POST_INSTALL_SCRIPT_FILE "${PKG_FILES_PATH}/rpm/plugin-ebpf-profiler/post")
+  set(CPACK_RPM_PLUGIN-EBPF-PROFILER_POST_UNINSTALL_SCRIPT_FILE "${PKG_FILES_PATH}/rpm/plugin-ebpf-profiler/postun")
+  if(NETDATA_RPM_USER_PREDEP)
+    set(CPACK_RPM_PLUGIN-EBPF-PROFILER_PACKAGE_REQUIRES_PRE "${NETDATA_RPM_USER_PREDEP}")
+  endif()
+  set(CPACK_RPM_PLUGIN-EBPF-PROFILER_DEFAULT_USER "root")
+  set(CPACK_RPM_PLUGIN-EBPF-PROFILER_DEFAULT_GROUP "netdata")
+  set(CPACK_RPM_PLUGIN-EBPF-PROFILER_USER_FILELIST
+      "%attr(4750,root,netdata) /usr/libexec/netdata/plugins.d/ebpf-profiler.plugin"
+      "%dir %attr(0755,root,root) /usr/lib/systemd/system/netdata.service.d"
+      "%attr(0644,root,root) /usr/lib/systemd/system/netdata.service.d/ebpf-profiler.conf")
 endif()
 
 #
@@ -1452,6 +1495,9 @@ if(ENABLE_PLUGIN_EBPF)
 endif()
 if(ENABLE_LEGACY_EBPF_PROGRAMS)
         list(APPEND CPACK_COMPONENTS_ALL "ebpf-code-legacy")
+endif()
+if(ENABLE_PLUGIN_EBPF_PROFILER)
+  list(APPEND CPACK_COMPONENTS_ALL "plugin-ebpf-profiler")
 endif()
 if(ENABLE_PLUGIN_FREEIPMI)
         list(APPEND CPACK_COMPONENTS_ALL "plugin-freeipmi")

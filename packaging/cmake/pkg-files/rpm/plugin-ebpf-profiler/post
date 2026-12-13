@@ -1,0 +1,16 @@
+# A running Agent keeps the capability bounding set it started with. Restart
+# it only when that set lacks CAP_SYSLOG (bit 34), which the drop-in of this
+# package adds; without it the plugin disables itself.
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || :
+    pid="$(systemctl show -p MainPID netdata.service 2>/dev/null | cut -d = -f 2)"
+    case "${pid}" in
+        ''|0) ;;
+        *)
+            capbnd="$(sed -n 's/^CapBnd:[[:space:]]*//p' "/proc/${pid}/status" 2>/dev/null)"
+            if [ -n "${capbnd}" ] && [ "$(( (0x${capbnd} >> 34) & 1 ))" -eq 0 ]; then
+                systemctl try-restart netdata.service || :
+            fi
+            ;;
+    esac
+fi

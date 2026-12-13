@@ -309,18 +309,21 @@ if [ -d "${NETDATA_LIBEXEC_PREFIX}" ]; then
         :
     fi
 
-    ipmi_plugin="${NETDATA_LIBEXEC_PREFIX}/plugins.d/ipmi.plugin"
-    if [ -f "${ipmi_plugin}" ]; then
-        ipmi_mode="$(stat -c '%a' "${ipmi_plugin}")"
-        ipmi_owner="$(stat -c '%U:%G' "${ipmi_plugin}")"
-        case "${ipmi_mode}:${ipmi_owner}" in
-            4750:root:netdata) ;;
-            *)
-                success=0
-                echo "!!! ${ipmi_plugin} has ${ipmi_mode} ${ipmi_owner}, expected setuid root:netdata"
-                ;;
-        esac
-    fi
+    # Optional plugins that are setuid root and executable only by the netdata group.
+    for setuid_part in ipmi.plugin ebpf-profiler.plugin; do
+        setuid_plugin="${NETDATA_LIBEXEC_PREFIX}/plugins.d/${setuid_part}"
+        if [ -f "${setuid_plugin}" ]; then
+            setuid_mode="$(stat -c '%a' "${setuid_plugin}")"
+            setuid_owner="$(stat -c '%U:%G' "${setuid_plugin}")"
+            case "${setuid_mode}:${setuid_owner}" in
+                4750:root:netdata) ;;
+                *)
+                    success=0
+                    echo "!!! ${setuid_plugin} has ${setuid_mode} ${setuid_owner}, expected setuid root:netdata"
+                    ;;
+            esac
+        fi
+    done
 
     # wmi.plugin may carry CAP_NET_RAW, so only root and the netdata group may run it.
     wmi_plugin="${NETDATA_LIBEXEC_PREFIX}/plugins.d/wmi.plugin"
