@@ -67,7 +67,7 @@ func TestConfigurationSerialize(t *testing.T) {
 
 func TestShippedArtifacts(t *testing.T) {
 	collecttest.AssertChartTemplateSchema(t, charts)
-	healthConfig, err := os.ReadFile(filepath.Join("..", "..", "config", "health.d", "ha.conf"))
+	healthConfig, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "health", "health.d", "ha.conf"))
 	require.NoError(t, err)
 	collecttest.AssertHealthAlertsTargetChartTemplate(t, healthConfig, charts)
 

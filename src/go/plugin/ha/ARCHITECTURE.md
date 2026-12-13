@@ -719,7 +719,7 @@ sequenceDiagram
 | `internal/status` | The status registry: what each running group publishes, and its control hook |
 | `statusfunc` | The `ha-status` process Function |
 | `controlfunc` | The operator Functions `ha-takeover`, `ha-standby` and `ha-resume` |
-| `config/` | Stock `config/ha.conf` (module toggles), `config/ha/group.conf` (no group by default) and the stock alerts `config/health.d/ha.conf` |
+| `config/` | Stock `config/ha.conf` (module toggles) and `config/ha/group.conf` (no group by default); the stock alerts are the repository's `src/health/health.d/ha.conf` |
 
 Once per process, `ha.New` creates the status registry and the ownership service, and the `group` module's `Creator`
 creates the listener and carry-over registries. Every group job shares them:
@@ -1139,9 +1139,9 @@ machine (dev-machine trend figures, not CI gates):
 
 ### Alerts
 
-Stock alerts, in `config/health.d/ha.conf`, installed with the plugin (the `plugin-ha` component) into the stock
-health directory. Each template applies per group, evaluates every 10 s, is sent to `sysadmin` and keeps a non-finite
-lookup `UNDEFINED`.
+Stock alerts, in the repository's `src/health/health.d/ha.conf`, installed on every Agent with the other stock alerts;
+without the plugin they match no chart. The integration page lists them. Each template applies per group, evaluates
+every 10 s, is sent to `sysadmin` and keeps a non-finite lookup `UNDEFINED`.
 
 | Alert | Severity | Chart | Raised when | Timing at the defaults |
 |---|---|---|---|---|
@@ -1276,11 +1276,11 @@ Each package tests its own contract; a test file's name says which part.
 | `controlfunc`, `statusfunc` | Declarations, access, validation and the tables of the Functions |
 | `cmd/haplugin` | The whole plugin over the plugins.d wire, as the Agent drives it: DynCfg, secrets, logs, epochs across a restart and the Functions, checked against `src/plugins.d/FUNCTION_UI_SCHEMA.json` |
 
-`config/health.d/ha.conf`:
+The stock alerts (`src/health/health.d/ha.conf`):
 
-- No integration owns the alerts yet, so `integrations/tests/test_health_alerts.py` does not read this directory.
-- Check a change by parsing it with `load_stock_rules` and `check_classification` from `integrations/health_alerts.py`,
-  and each lookup against recorded chart samples of the scenario it is meant for.
+- `integrations/tests/test_health_alerts.py` checks their owner (the `group` module's `metadata.yaml`), classification
+  and the dimensions they read; `collector/group` tests check their targets against the chart template.
+- Check a lookup change against recorded chart samples of the scenario it is meant for.
 
 Tests other sections cite:
 
