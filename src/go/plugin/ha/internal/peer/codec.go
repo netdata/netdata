@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -18,7 +17,7 @@ import (
 //
 // Metadata, gossiped by memberlist with every alive message (at most memberlist's 512 bytes):
 //
-//	version(1) state(1) epoch(8) unit count(4) unit digest(8) name(1+n)
+//	version(1) role(1) epoch(8) name(1+n)
 //
 // Unit list, sent by state exchange (memberlist push/pull and a reliable message on change):
 //
@@ -29,9 +28,7 @@ import (
 //	version(1) kind(1) member ID(1+n)
 //
 // Units are sorted by ID with no repeats. A unit whose node is known (the node its jobs report into, as the local
-// consumers sent it) carries the node flag and the 16-byte node ID, which is never all zero. The digest is the FNV-1a
-// 64-bit hash of the unit list from the unit count on, so a receiver can tell whether the list it holds is the one the
-// metadata announces.
+// consumers sent it) carries the node flag and the 16-byte node ID, which is never all zero.
 const (
 	formatVersion byte = 1
 	kindUnitList  byte = 1
@@ -44,7 +41,7 @@ const (
 
 	maxString = 255
 	// metaFixedSize is the metadata before the name.
-	metaFixedSize = 1 + 1 + 8 + 4 + 8
+	metaFixedSize = 1 + 1 + 8
 	// maxMetaSize is the largest metadata this codec produces: the fixed part and the longest name.
 	maxMetaSize = metaFixedSize + 1 + maxString
 )
@@ -56,10 +53,8 @@ const MaxUnits = 10000
 
 // meta is what a member gossips about itself.
 type meta struct {
-	Role       decision.Role
-	Epoch      uint64
-	UnitCount  uint32
-	UnitDigest uint64
+	Role  decision.Role
+	Epoch uint64
 	// Name is the member's host name, for display.
 	Name string
 }
@@ -88,8 +83,6 @@ func encodeMeta(m meta) ([]byte, error) {
 	b := make([]byte, 0, metaFixedSize+1+len(name))
 	b = append(b, formatVersion, byte(m.Role))
 	b = binary.BigEndian.AppendUint64(b, m.Epoch)
-	b = binary.BigEndian.AppendUint32(b, m.UnitCount)
-	b = binary.BigEndian.AppendUint64(b, m.UnitDigest)
 	b = appendString(b, name)
 	return b, nil
 }
@@ -103,8 +96,6 @@ func decodeMeta(b []byte) (meta, error) {
 	var m meta
 	state := decision.Role(r.byte())
 	m.Epoch = r.uint64()
-	m.UnitCount = r.uint32()
-	m.UnitDigest = r.uint64()
 	m.Name = r.string()
 	if err := r.finish(); err != nil {
 		return meta{}, fmt.Errorf("metadata: %w", err)
@@ -119,25 +110,24 @@ func decodeMeta(b []byte) (meta, error) {
 	return m, nil
 }
 
-// encodeUnitList encodes a member's unit list and returns it with its count and digest for the metadata. Units
-// MUST be sorted by ID with no repeats, as decision.Decision.Self holds them.
-func encodeUnitList(l unitList) (data []byte, count uint32, digest uint64, err error) {
+// encodeUnitList encodes a member's unit list. Units MUST be sorted by ID with no repeats, as decision.Decision.Self
+// holds them.
+func encodeUnitList(l unitList) ([]byte, error) {
 	if err := checkID(l.Member); err != nil {
-		return nil, 0, 0, fmt.Errorf("member ID: %w", err)
+		return nil, fmt.Errorf("member ID: %w", err)
 	}
 	if len(l.Units) > MaxUnits {
-		return nil, 0, 0, fmt.Errorf("%d units, more than %d", len(l.Units), MaxUnits)
+		return nil, fmt.Errorf("%d units, more than %d", len(l.Units), MaxUnits)
 	}
 	b := []byte{formatVersion, kindUnitList}
 	b = appendString(b, l.Member)
-	start := len(b)
 	b = binary.BigEndian.AppendUint32(b, uint32(len(l.Units)))
 	for i, u := range l.Units {
 		if err := CheckUnitID(u.ID); err != nil {
-			return nil, 0, 0, fmt.Errorf("unit %d: %w", i, err)
+			return nil, fmt.Errorf("unit %d: %w", i, err)
 		}
 		if i > 0 && strings.Compare(l.Units[i-1].ID, u.ID) >= 0 {
-			return nil, 0, 0, errors.New("units are not sorted without repeats")
+			return nil, errors.New("units are not sorted without repeats")
 		}
 		b = appendString(b, u.ID)
 		var flags byte
@@ -154,32 +144,31 @@ func encodeUnitList(l unitList) (data []byte, count uint32, digest uint64, err e
 			b = append(b, node[:]...)
 		}
 	}
-	return b, uint32(len(l.Units)), unitDigest(b[start:]), nil
+	return b, nil
 }
 
-// decodeUnitList decodes a unit list and returns it with its digest. It rejects another version or kind, a
+// decodeUnitList decodes a unit list. It rejects another version or kind, a
 // malformed ID or unit, unknown flags, a zero node, units out of order or repeated, a count that does not match, and
 // trailing bytes, before any unit list is built.
-func decodeUnitList(b []byte) (unitList, uint64, error) {
+func decodeUnitList(b []byte) (unitList, error) {
 	r := reader{b: b}
 	if err := r.header(kindUnitList); err != nil {
-		return unitList{}, 0, err
+		return unitList{}, err
 	}
 	member := r.string()
-	start := r.off
 	count := r.uint32()
 	if r.err != nil {
-		return unitList{}, 0, fmt.Errorf("unit list: %w", r.err)
+		return unitList{}, fmt.Errorf("unit list: %w", r.err)
 	}
 	if err := checkID(member); err != nil {
-		return unitList{}, 0, fmt.Errorf("unit list: member ID: %w", err)
+		return unitList{}, fmt.Errorf("unit list: member ID: %w", err)
 	}
 	if count > MaxUnits {
-		return unitList{}, 0, fmt.Errorf("unit list: %d units, more than %d", count, MaxUnits)
+		return unitList{}, fmt.Errorf("unit list: %d units, more than %d", count, MaxUnits)
 	}
 	// Every unit takes at least three bytes, so a count the message cannot hold is refused before allocating.
 	if uint64(count)*3 > uint64(len(b)-r.off) {
-		return unitList{}, 0, errors.New("unit list: count exceeds the message")
+		return unitList{}, errors.New("unit list: count exceeds the message")
 	}
 	units := make([]decision.AdvertisedUnit, 0, count)
 	var nodes map[string]NodeID
@@ -191,17 +180,17 @@ func decodeUnitList(b []byte) (unitList, uint64, error) {
 			copy(node[:], r.take(nodeIDSize))
 		}
 		if r.err != nil {
-			return unitList{}, 0, fmt.Errorf("unit list: unit %d: %w", i, r.err)
+			return unitList{}, fmt.Errorf("unit list: unit %d: %w", i, r.err)
 		}
 		if err := CheckUnitID(id); err != nil {
-			return unitList{}, 0, fmt.Errorf("unit list: unit %d: %w", i, err)
+			return unitList{}, fmt.Errorf("unit list: unit %d: %w", i, err)
 		}
 		if flags&^(flagCollecting|flagNode) != 0 {
-			return unitList{}, 0, fmt.Errorf("unit list: unit %d: unknown flags %#x", i, flags)
+			return unitList{}, fmt.Errorf("unit list: unit %d: unknown flags %#x", i, flags)
 		}
 		if flags&flagNode != 0 {
 			if node == (NodeID{}) {
-				return unitList{}, 0, fmt.Errorf("unit list: unit %d: zero node", i)
+				return unitList{}, fmt.Errorf("unit list: unit %d: zero node", i)
 			}
 			if nodes == nil {
 				nodes = make(map[string]NodeID)
@@ -209,7 +198,7 @@ func decodeUnitList(b []byte) (unitList, uint64, error) {
 			nodes[id] = node
 		}
 		if n := len(units); n > 0 && strings.Compare(units[n-1].ID, id) >= 0 {
-			return unitList{}, 0, errors.New("unit list: units are not sorted without repeats")
+			return unitList{}, errors.New("unit list: units are not sorted without repeats")
 		}
 		units = append(units, decision.AdvertisedUnit{
 			ID:         id,
@@ -217,13 +206,13 @@ func decodeUnitList(b []byte) (unitList, uint64, error) {
 		})
 	}
 	if err := r.finish(); err != nil {
-		return unitList{}, 0, fmt.Errorf("unit list: %w", err)
+		return unitList{}, fmt.Errorf("unit list: %w", err)
 	}
 	return unitList{
 		Member: member,
 		Units:  units,
 		Nodes:  nodes,
-	}, unitDigest(b[start:]), nil
+	}, nil
 }
 
 // encodeLeaving encodes the notice that a member leaves the group.
@@ -256,12 +245,6 @@ func messageKind(b []byte) byte {
 		return 0
 	}
 	return b[1]
-}
-
-func unitDigest(b []byte) uint64 {
-	h := fnv.New64a()
-	_, _ = h.Write(b)
-	return h.Sum64()
 }
 
 func validRole(s decision.Role) bool {
