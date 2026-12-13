@@ -348,6 +348,11 @@ state space, set an explicit `every:`, and disclose the differences:
 - A new chart may become runnable with up to one chart update interval less history than the requested lookup window.
   Therefore an already-active condition can raise up to roughly one source beat before `D` after chart creation. Do not
   conceal this with a hand-authored "window complete" flag.
+- A chart with stored history from before an Agent or collector restart is runnable after two collections: the gate in
+  `rrdcalc_isrunnable` (`src/health/health_event_loop.c`) checks only the first and last stored entries, and the
+  stopped period is a gap. A `min` or `countif` persistence check can then decide on two samples and raise at the first
+  evaluations after a start. When that false raise matters, let the source report the duration as a source-owned
+  derived dimension.
 - A missing sample does not reset an observation window. Values before and after a partial gap may contribute to the same
   lookup. Collection-failure ownership remains separate unless the alert contract explicitly owns freshness.
 - One health rule has one historical database lookup. A predicate combining multiple dimensions cannot gain exact
@@ -357,10 +362,10 @@ state space, set an explicit `every:`, and disclose the differences:
 - Do not lengthen the window mechanically by one assumed collector interval. Collector cadence is configurable, and that
   does not repair partial gaps or create a source-engine pending state.
 
-For every persistence adaptation, prove: chart startup, observed active history, each recovery state, each higher/lower
-enumerated state, a partial source gap, a stale non-runnable lookup, collection resumption, chart obsoletion, and the
-configured evaluation cadence. Never invent a `pending` state that Netdata does not expose, and never declare fidelity
-from the look of an expression alone.
+For every persistence adaptation, prove: chart startup, a restart with stored history, observed active history, each
+recovery state, each higher/lower enumerated state, a partial source gap, a stale non-runnable lookup, collection
+resumption, chart obsoletion, and the configured evaluation cadence. Never invent a `pending` state that Netdata does
+not expose, and never declare fidelity from the look of an expression alone.
 
 ## Keep Ownership And Identity Non-Duplicating
 
