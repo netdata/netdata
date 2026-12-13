@@ -137,7 +137,8 @@ from the hostname.
   default endpoint and credential keys. The suite checks job file and DynCfg sources, credentials, user information,
   path and query not changing the target, host and port changing it, the default port, an omitted key declaring the
   default endpoint, host spellings, local targets, a secret reference, the decoded and credential keys, and pins the
-  unit identifier the base endpoint resolves to (`Endpoint.Unit`).
+  unit identifier the base endpoint resolves to (`Endpoint.Unit`). The plugin and module in that identifier are taken
+  as written: the suite does not check them against the registered module name.
 
 | Collector | Declares |
 |---|---|

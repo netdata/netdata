@@ -39,6 +39,10 @@ func TestCollector_TargetIdentityLDAPSchemes(t *testing.T) {
 		"ldapi is a socket":   {config: "url: ldapi://%2Fvar%2Frun%2Fslapd%2Fldapi\n", wantLocal: true},
 		"ldapi, any case":     {config: "url: LDAPI:///\n", wantLocal: true},
 		"explicit ldaps port": {config: "url: ldaps://192.0.2.10:1636\n", wantPort: "1636"},
+		"cldap default port":  {config: "url: cldap://192.0.2.10\n", wantPort: "389"},
+		"no host":             {config: "url: ldap:///\n", wantLocal: true},
+		"no host, ldaps":      {config: "url: ldaps://\n", wantLocal: true},
+		"no host, a port":     {config: "url: ldap://:389\n", wantLocal: true},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

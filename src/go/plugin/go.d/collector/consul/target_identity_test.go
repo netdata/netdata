@@ -19,7 +19,7 @@ func TestCollector_TargetIdentity(t *testing.T) {
 		Scheme:      "http",
 		DefaultPort: 80,
 		Default:     New().URL,
-		Credentials: []string{"username", "password", "proxy_username", "proxy_password", "bearer_token_file"},
+		Credentials: []string{"username", "password", "proxy_username", "proxy_password", "bearer_token_file", "acl_token"},
 		Unit:        "target:go.d:consul:a4c673b33123a8a6f74ec11c20ccb1f1",
 	})
 }
