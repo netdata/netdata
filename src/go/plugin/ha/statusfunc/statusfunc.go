@@ -33,7 +33,7 @@ func Declarations() []funcapi.FunctionConfig {
 		FunctionName:   functionName,
 		Name:           "High Availability",
 		UpdateEvery:    1,
-		Help:           "Members of the high availability groups configured on this Agent, with their membership, role and takeover epoch, or the groups' units with their owner and candidates",
+		Help:           "Members of the high availability groups configured on this Agent, with their membership, role and takeover epoch, or the groups' units with one of their local jobs, owner and candidates",
 		ResponseType:   "table",
 		RequiredParams: params(),
 	}}
@@ -157,7 +157,9 @@ func (h *handler) units() *funcapi.FunctionResponse {
 			"that collection plugins coordinate through the group. The owner collects the unit; the candidates are " +
 			"the members whose plugins have it, except members in forced standby, so with one candidate no other " +
 			"member can take it over. A unit has no owner while no active member is visible, or when only members in " +
-			"forced standby have it; a member in forced standby lists its own units but its peers do not see them.",
+			"forced standby have it; a member in forced standby lists its own units but its peers do not see them. " +
+			"Module and Job name one of the local jobs that hold the unit: of one plugin's jobs the first by name, " +
+			"of several plugins' the one that renewed it last. They are empty for a unit only peers have.",
 		Columns:           cols.BuildColumns(),
 		Data:              rows,
 		DefaultSortColumn: "Group",
@@ -175,6 +177,8 @@ func unitRow(group string, u status.UnitRow) []any {
 		group + "/" + u.ID,
 		group,
 		u.ID,
+		u.Module,
+		u.Job,
 		memberName(u.Owner),
 		u.Owner.ID,
 		strings.Join(names, ", "),
@@ -201,6 +205,9 @@ func unitColumns() []funcapi.ColumnMeta {
 		},
 		textColumn("Group", "High availability group, named after its job", true),
 		textColumn("Unit", "Unit identifier the collection plugins report: one coordinated target", true),
+		textColumn("Module", "Module of the local job named in Job; empty for a unit only peers have", true),
+		textColumn("Job", "One of the local jobs that hold the unit: of one plugin's jobs the first by name, of "+
+			"several plugins' the one that renewed it last; empty for a unit only peers have", true),
 		textColumn("Owner", "Host name of the member that collects the unit; empty while no owner is decided", true),
 		textColumn("Owner ID", "Unique ID of the owner's Agent (its machine GUID)", false),
 		textColumn("Candidates", "Host names of the members whose plugins have the unit, except members in forced "+

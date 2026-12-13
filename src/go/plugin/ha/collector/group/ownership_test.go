@@ -183,6 +183,8 @@ func TestOwnershipOneOwnerFailoverNoFailback(t *testing.T) {
 	})
 	want := []status.UnitRow{{
 		ID:         "manual:x",
+		Module:     "snmp",
+		Job:        "manual:x",
 		Owner:      tc.member(active),
 		Candidates: []status.Identity{tc.member("a"), tc.member("b")},
 	}}
@@ -216,6 +218,36 @@ func TestOwnershipOneOwnerFailoverNoFailback(t *testing.T) {
 	}
 }
 
+// A unit that two local jobs hold shows the same job on every member, whatever order each member's jobs started in.
+func TestOwnershipUnitOfTwoJobs(t *testing.T) {
+	ids := []string{"a", "b"}
+	tc := newTestCluster(t, ids...)
+	runDirs := withOwnership(t, tc)
+	tc.startAll()
+	active := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
+	job := func(name string) ownership.Unit {
+		return ownership.Unit{ID: "manual:x", Group: testGroup, Module: "snmp", Job: name}
+	}
+	startOrder := map[string][]string{"a": {"sw-2", "sw-1"}, "b": {"sw-1", "sw-2"}}
+	for _, id := range ids {
+		c := tc.startConsumer(id, runDirs[id], nil)
+		for _, name := range startOrder[id] {
+			c.Set(name, job(name))
+		}
+	}
+
+	want := []status.UnitRow{{
+		ID:         "manual:x",
+		Module:     "snmp",
+		Job:        "sw-1",
+		Owner:      tc.member(active),
+		Candidates: []status.Identity{tc.member("a"), tc.member("b")},
+	}}
+	tc.wait(ownershipWait, "both members show the first job", func() bool {
+		return assert.ObjectsAreEqual(want, tc.unitRows("a")) && assert.ObjectsAreEqual(want, tc.unitRows("b"))
+	})
+}
+
 // A unit only one member has is collected there, whichever member is active, and every member shows it with a
 // single candidate.
 func TestOwnershipSingleCandidate(t *testing.T) {
@@ -229,13 +261,21 @@ func TestOwnershipSingleCandidate(t *testing.T) {
 	tc.wait(ownershipWait, "the only candidate owns the unit", func() bool {
 		return only.decision("job") == ownedAnswer
 	})
-	want := []status.UnitRow{{
+	// Only the member whose consumer holds the unit knows its job.
+	onPeer := []status.UnitRow{{
 		ID:         "manual:y",
 		Owner:      tc.member("b"),
 		Candidates: []status.Identity{tc.member("b")},
 	}}
+	onHolder := []status.UnitRow{{
+		ID:         "manual:y",
+		Module:     "snmp",
+		Job:        "manual:y",
+		Owner:      tc.member("b"),
+		Candidates: []status.Identity{tc.member("b")},
+	}}
 	tc.wait(testSlack, "both members show one candidate", func() bool {
-		return assert.ObjectsAreEqual(want, tc.unitRows("a")) && assert.ObjectsAreEqual(want, tc.unitRows("b"))
+		return assert.ObjectsAreEqual(onPeer, tc.unitRows("a")) && assert.ObjectsAreEqual(onHolder, tc.unitRows("b"))
 	})
 	for _, id := range ids {
 		got, err := collectSeries(tc, id)

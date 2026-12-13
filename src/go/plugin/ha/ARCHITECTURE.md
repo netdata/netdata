@@ -496,9 +496,9 @@ machine (dev-machine trend figures, not CI gates):
   0.6 ms per renewal interval (`internal/ownersvc` benchmarks).
 - A consumer that starts with 10,000 units sends them in several requests, and each one that adds units triggers one
   evaluation and one advertisement of the whole list; that burst happens once per start.
-- The `ha-status` units view of a group at the limit, three candidates per unit, is about 3.7 MB of JSON and takes
-  about 9 ms to build and encode (`BenchmarkUnitsViewAtTheUnitLimit`); the Function's UI refreshes it every second
-  while open.
+- The `ha-status` units view of a group at the limit, three candidates and a local job per unit, is about 3.9 MB of JSON
+  and takes about 10 ms to build and encode (`BenchmarkUnitsViewAtTheUnitLimit`); the Function's UI refreshes it every
+  second while open.
 
 ## Configuration and outputs
 
@@ -556,9 +556,15 @@ name last seen there since the group started in `Member` and an empty `Member ID
 A group whose runtime is not running is not listed.
 
 With `view:units` it returns one row per unit this member or a visible peer has, in every running group: `Key`
-(hidden: `<group>/<unit>`), `Group`, `Unit`, `Owner` (host name; empty while no owner is decided), `Owner ID`
+(hidden: `<group>/<unit>`), `Group`, `Unit`, `Module` and `Job` (one of the local jobs that hold the unit; empty for a
+unit only peers have), `Owner` (host name; empty while no owner is decided), `Owner ID`
 (hidden), `Candidates` (host names of the visible members that have the unit, members in forced standby excepted),
-`Candidate IDs` (hidden) and `Candidate Count`. The default view is `members`.
+`Candidate IDs` (hidden) and `Candidate Count`. The default view is `members`. A plugin sends a unit once, with the
+labels of one of its jobs that hold it: the first by key (`<module>_<job>`, or the job name when it is the module's),
+whatever order the jobs started in, so members running the same configuration show the same job. The view does not
+list the unit's other jobs. When several plugins hold one unit, `Module` and `Job` are those of the latest renewal (of
+equal renewals, the smaller pair). Peers do not send labels, so the job of a unit only a peer has is in that peer's
+own view.
 
 
 ## Cost
@@ -594,11 +600,11 @@ interval about 417 ms): about 24 to 26 MB RSS and 0.4 s of CPU per minute per me
   over and a resume that takes nothing back, a held standby member never elected, a partition with one side held through
   the heal. With `pkg/ownership` consumers over the real endpoint (`ownership_test.go`): one owner of a unit two members
   have, failover when the owner's host fails and no failback when it returns, a unit only one member has owned there and
-  shown with one candidate on every member, two units reporting into one node flagged on every member, consumers keeping
-  their state when the coordinator stops, a quick coordinator restart that starts and stops nothing, a restart after a
-  peer took over ending in standby, a consumer in another process, a held member's consumers standing by for every unit
-  and taking nothing back on resume, with the unit only it has counted past the bound until then, and the shared-node
-  count on a held member and its peer.
+  shown with one candidate on every member and its job only on that member, two units reporting into one node flagged on
+  every member, consumers keeping their state when the coordinator stops, a quick coordinator restart that starts and
+  stops nothing, a restart after a peer took over ending in standby, a consumer in another process, a held member's
+  consumers standing by for every unit and taking nothing back on resume, with the unit only it has counted past the
+  bound until then, and the shared-node count on a held member and its peer.
 - `internal/ownersvc`: routing (unknown, empty and known groups, the start window), answers from the published
   decision and the bounded wait, the unit list with shared leases, labels, nodes and expiry, version changes, runtime
   replacement and a removed group, the empty group following a renamed group, units the peer list cannot carry refused,

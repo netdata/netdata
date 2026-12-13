@@ -58,7 +58,7 @@ func (unitDeps) Groups() []status.Group {
 	return []status.Group{{
 		Name: "pollers",
 		Units: []status.UnitRow{
-			{ID: "manual:core", Owner: a, Candidates: []status.Identity{a, b}},
+			{ID: "manual:core", Module: "snmp", Job: "core", Owner: a, Candidates: []status.Identity{a, b}},
 			{ID: "target:3f2a", Candidates: []status.Identity{b}},
 		},
 	}}
@@ -71,8 +71,8 @@ func TestUnitsView(t *testing.T) {
 	resp := h.Handle(context.Background(), methodStatus, params)
 	require.Equal(t, 200, resp.Status)
 	assert.Equal(t, [][]any{
-		{"pollers/manual:core", "pollers", "manual:core", "poller-a", "id-a", "poller-a, id-b", "id-a, id-b", 2},
-		{"pollers/target:3f2a", "pollers", "target:3f2a", "", "", "id-b", "id-b", 1},
+		{"pollers/manual:core", "pollers", "manual:core", "snmp", "core", "poller-a", "id-a", "poller-a, id-b", "id-a, id-b", 2},
+		{"pollers/target:3f2a", "pollers", "target:3f2a", "", "", "", "", "id-b", "id-b", 1},
 	}, resp.Data)
 
 	// Without the parameter, the Function lists members.
@@ -81,7 +81,7 @@ func TestUnitsView(t *testing.T) {
 	assert.Equal(t, [][]any{}, resp.Data)
 }
 
-// limitDeps is one group at the unit limit, 10,000 units, each with three candidates.
+// limitDeps is one group at the unit limit, 10,000 units, each with three candidates and a local job.
 type limitDeps struct{ groups []status.Group }
 
 func newLimitDeps() limitDeps {
@@ -92,7 +92,13 @@ func newLimitDeps() limitDeps {
 	}
 	units := make([]status.UnitRow, 10000)
 	for i := range units {
-		units[i] = status.UnitRow{ID: fmt.Sprintf("target:%032x", i), Owner: members[i%3], Candidates: members}
+		units[i] = status.UnitRow{
+			ID:         fmt.Sprintf("target:%032x", i),
+			Module:     "snmp",
+			Job:        fmt.Sprintf("switch-%05d", i),
+			Owner:      members[i%3],
+			Candidates: members,
+		}
 	}
 	return limitDeps{groups: []status.Group{{Name: "pollers", Units: units}}}
 }
