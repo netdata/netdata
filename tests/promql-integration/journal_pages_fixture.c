@@ -127,9 +127,17 @@ static int check_alternating_journals(void) {
     other.file.fileno = 8;
     RRDENG_READER *reader = &current.reader;
     reader->verified_file = 0;
+    reader->verified_page = 0;
     RRDENG_READ_ERROR error = {0};
     DEMAND_CANDIDATE candidate = {0};
     int errors = 0;
+    list_copies = 0;
+    // A cached page at 1020 ties the first disk candidate. The next lookup
+    // can still reuse the checksum of that list.
+    candidate.first = candidate.last = 1020;
+    errors += !journal_candidate(reader, &current.file, 1015, &candidate, NULL, NULL, &error);
+    errors += candidate.file != NULL;
+    candidate_release(reader, &candidate);
     // At 1015 and 1025 only file 7 can supply the next page. File 8 ends at 1010.
     for(time_t t = 1015; t <= 1025; t += 10) {
         errors += !journal_candidate(reader, &current.file, t, &candidate, NULL, NULL, &error);
@@ -138,6 +146,7 @@ static int check_alternating_journals(void) {
         errors += reader->verified_file != current.file.fileno || reader->verified_page != current.metric.page_offset;
         candidate_release(reader, &candidate);
     }
+    errors += list_copies != 1;
     // A new list with the same offset must still pass CRC, even outside the search range.
     other.file.fileno = 9;
     other.bytes[trace_first] ^= 1;

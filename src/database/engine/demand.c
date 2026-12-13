@@ -391,6 +391,11 @@ static bool cache_candidate(RRDENG_READER *reader, PGC *cache, bool main, time_t
     return true;
 }
 
+static void remember_page_list(RRDENG_READER *reader, uint32_t file, uint32_t offset) {
+    reader->verified_file = file;
+    reader->verified_page = offset;
+}
+
 static bool journal_candidate(RRDENG_READER *reader, struct rrdengine_datafile *file, time_t minimum,
                               DEMAND_CANDIDATE *best, CADENCE_CHECK *check,
                               const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
@@ -409,6 +414,9 @@ static bool journal_candidate(RRDENG_READER *reader, struct rrdengine_datafile *
                                reader->verified_file != file->fileno || reader->verified_page != metric.page_offset,
                                operation, error, &offset))
         return false;
+    // PGC can win every lookup. Keep the first verified list even then.
+    if(!reader->verified_page)
+        remember_page_list(reader, file->fileno, metric.page_offset);
     time_t base = header.start_time_ut / USEC_PER_SEC;
     uint32_t lo = 0, hi = metric.entries;
     struct journal_page_list page = {0}, probe;
@@ -460,8 +468,7 @@ static bool journal_candidate(RRDENG_READER *reader, struct rrdengine_datafile *
             return false;
         // Keep the winning list verified across successive lookups. A journal
         // for the same metric beyond the requested range must not evict it.
-        reader->verified_file = file->fileno;
-        reader->verified_page = metric.page_offset;
+        remember_page_list(reader, file->fileno, metric.page_offset);
         candidate_release(reader, best);
         *best = candidate;
     }

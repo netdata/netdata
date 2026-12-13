@@ -6,8 +6,9 @@ when its binary search finished. Both now retain the descriptor at the latest
 right-bound update and use that copy. Every original search probe, cancellation
 poll, selected-entry validation and file-reference operation remains.
 
-The reader remembers the verified page list of the winning candidate. A lookup
-in a second journal cannot evict this proof when it finds no better candidate.
+The reader remembers the first verified page list even when the page cache
+wins every lookup. A better disk candidate replaces that proof. A lookup
+in a second journal cannot evict it when it finds no better candidate.
 Read-ahead for the same metric and promise starts with the reader's proof and
 changes only its own copy. A different file or offset requires a checksum even
 when the list turns out to be outside the query.

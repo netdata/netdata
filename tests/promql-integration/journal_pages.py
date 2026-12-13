@@ -58,12 +58,13 @@ static bool nd_uuid_eq(const nd_uuid_t a, const nd_uuid_t b) { return !memcmp(a,
 // Extent decoding is outside this fixture; the complete Agent checks its disk geometry.
 static bool rrdeng_valid_extent_disk_size(size_t size) { return size == 4096; }
 static size_t trace_first, trace_bytes;
-static unsigned trace_count, trace_indices[64];
+static unsigned trace_count, trace_indices[64], list_copies;
 """
 
 COPY = r"""
 static bool journal_copy(struct rrdengine_journalfile *journal, size_t offset, void *out, size_t bytes) {
 #ifdef TRACE_COPIES
+    if(offset == trace_first && bytes > sizeof(struct journal_page_list)) list_copies++;
     if(bytes == sizeof(struct journal_page_list) && offset >= trace_first &&
        offset - trace_first < trace_bytes && (offset - trace_first) % sizeof(struct journal_page_list) == 0) {
         if(trace_count == sizeof(trace_indices) / sizeof(*trace_indices)) abort();
@@ -116,7 +117,8 @@ def main():
     code += function(demand, "check_page_cadence") + "\n"
     code += function(demand, "journal_copy").replace("journal_copy(", "page_test_copy(", 1) + COPY
     for name in ["journal_metric", "journal_crc", "journal_pages_verified", "journal_directory_verified",
-                 "better_candidate", "candidate_release", "journal_metric_overlaps", "journal_candidate"]:
+                 "better_candidate", "candidate_release", "journal_metric_overlaps", "remember_page_list",
+                 "journal_candidate"]:
         code += "\n" + function(demand, name) + "\n"
     (run / "libnetdata").mkdir()
     (run / "libnetdata/libnetdata.h").write_text(SHIM)
