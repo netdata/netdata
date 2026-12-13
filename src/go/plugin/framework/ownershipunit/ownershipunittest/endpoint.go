@@ -33,6 +33,11 @@ type Endpoint struct {
 	// DefaultPort is the port the collector connects to when the endpoint
 	// names none, or 0 when it has none.
 	DefaultPort int
+	// Default is the endpoint the collector uses when the key is omitted,
+	// as its configuration defaults hold it, or "" when it has none. A job
+	// that omits the key MUST declare what writing the default declares,
+	// often ErrLocalTarget.
+	Default string
 	// Credentials are the dotted paths of the keys holding credentials or
 	// tokens, such as "password"; changing them keeps the target.
 	Credentials []string
@@ -174,6 +179,12 @@ func (e Endpoint) assert(t *testing.T, cases endpointCases) {
 			assert.Zero(t, identity)
 		})
 	}
+	t.Run("omitted key declares the default", func(t *testing.T) {
+		omitted, omittedErr := FromYAML(t, e.New(), "{}\n")
+		written, writtenErr := FromYAML(t, e.New(), marshal(t, yaml.Marshal, e.config(e.Default, nil)))
+		assert.Equal(t, written, omitted)
+		assert.Equal(t, writtenErr, omittedErr)
+	})
 	t.Run("reference falls back to the job name", func(t *testing.T) {
 		assert.Zero(t, e.declare(t, cases.reference, nil))
 	})

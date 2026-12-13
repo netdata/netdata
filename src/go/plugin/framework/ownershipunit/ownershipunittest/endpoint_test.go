@@ -16,6 +16,12 @@ type urlConfig struct {
 
 type urlCollector struct{ urlConfig }
 
+const testDefaultURL = "http://127.0.0.1:8080/status"
+
+func newURLCollector() *urlCollector {
+	return &urlCollector{urlConfig: urlConfig{URL: testDefaultURL}}
+}
+
 func (c *urlCollector) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
 	cfg := struct {
 		URL string `yaml:"url"`
@@ -53,11 +59,12 @@ func TestAssertURLTarget(t *testing.T) {
 		t.Run(scheme, func(t *testing.T) {
 			defaults := map[string]int{"http": 80, "https": 443, "redis": 6379}
 			AssertURLTarget(t, Endpoint{
-				New:         func() Declare { return (&urlCollector{}).TargetIdentity },
+				New:         func() Declare { return newURLCollector().TargetIdentity },
 				Config:      urlConfig{},
 				Key:         "url",
 				Scheme:      scheme,
 				DefaultPort: defaults[scheme],
+				Default:     testDefaultURL,
 				Credentials: []string{"username", "password"},
 			})
 		})

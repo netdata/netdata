@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -45,10 +46,15 @@ var urlDefaultPorts = map[string]int{
 // A URL that does not parse, names no host or a host that is not literal
 // (LiteralHost), such as a secret reference, declares nothing: the job falls
 // back to its name. A unix or file URL, or a local host, returns
-// ErrLocalTarget.
+// ErrLocalTarget, also when the rest of the URL does not parse, such as a
+// port written as a secret reference.
 func URLTarget(raw string, defaultPorts map[string]int) (TargetIdentity, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
 	if err != nil {
+		if isLocalHost(authorityHost(raw)) {
+			return TargetIdentity{}, ErrLocalTarget
+		}
 		return TargetIdentity{}, nil
 	}
 	switch u.Scheme {
@@ -81,7 +87,7 @@ func URLTarget(raw string, defaultPorts map[string]int) (TargetIdentity, error) 
 // An address that does not parse, or whose host is not literal (LiteralHost)
 // or whose port is not a number, such as a secret reference, declares
 // nothing: the job falls back to its name. A Unix socket path ("/path" or
-// "unix:..."), or a local host, returns ErrLocalTarget.
+// "unix:..."), or a local host whatever its port, returns ErrLocalTarget.
 func AddressTarget(address string, defaultPort int) (TargetIdentity, error) {
 	address = strings.TrimSpace(address)
 	if strings.HasPrefix(address, "/") || strings.HasPrefix(address, "unix:") {
@@ -89,6 +95,9 @@ func AddressTarget(address string, defaultPort int) (TargetIdentity, error) {
 	}
 
 	host, port, err := net.SplitHostPort(address)
+	if err != nil && isLocalHost(leadingHost(address)) {
+		return TargetIdentity{}, ErrLocalTarget
+	}
 	if err != nil {
 		// No port: a host name or an IPv6 address, bare or in brackets.
 		// LiteralHost rejects anything else.
@@ -109,18 +118,19 @@ func AddressTarget(address string, defaultPort int) (TargetIdentity, error) {
 }
 
 // endpointTarget returns the identity of a literal host and a port, or
-// ErrLocalTarget for a local host.
+// ErrLocalTarget for a local host. The host is checked first: a local host
+// with a port that is not a number is still local.
 func endpointTarget(host, port string) (TargetIdentity, error) {
+	host = canonicalHost(host)
+	if localHost(host) {
+		return TargetIdentity{}, ErrLocalTarget
+	}
 	if port != "" {
 		n, err := strconv.ParseUint(port, 10, 16)
 		if err != nil {
 			return TargetIdentity{}, nil
 		}
 		port = strconv.FormatUint(n, 10)
-	}
-	host = canonicalHost(host)
-	if localHost(host) {
-		return TargetIdentity{}, ErrLocalTarget
 	}
 	return TargetIdentity{
 		Input: map[string]string{InputHost: host, InputPort: port},
@@ -136,10 +146,54 @@ func canonicalHost(host string) string {
 	return strings.ToLower(strings.TrimSuffix(host, "."))
 }
 
+// loopbackNames are the loopback host names that common Linux distributions
+// put in /etc/hosts.
+var loopbackNames = []string{
+	"localhost.localdomain",
+	"localhost4",
+	"localhost4.localdomain4",
+	"localhost6",
+	"localhost6.localdomain6",
+	"ip6-localhost",
+	"ip6-loopback",
+}
+
 // localHost reports whether a canonical host names the Agent's own machine.
 func localHost(host string) bool {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return addr.IsLoopback() || addr.IsUnspecified()
 	}
-	return host == "localhost" || strings.HasSuffix(host, ".localhost")
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") || slices.Contains(loopbackNames, host)
+}
+
+// isLocalHost reports whether a host as written is literal and local.
+func isLocalHost(host string) bool { return LiteralHost(host) && localHost(canonicalHost(host)) }
+
+// authorityHost returns the host of a URL that url.Parse rejects, read
+// leniently from its authority, or "" when it has none.
+func authorityHost(raw string) string {
+	_, authority, ok := strings.Cut(raw, "://")
+	if !ok {
+		return ""
+	}
+	if i := strings.IndexAny(authority, "/?#"); i >= 0 {
+		authority = authority[:i]
+	}
+	if i := strings.LastIndex(authority, "@"); i >= 0 {
+		authority = authority[i+1:]
+	}
+	return leadingHost(authority)
+}
+
+// leadingHost returns the host that starts a "host:port" text read
+// leniently: the bracketed part, else the text before the first ':'. A port
+// that is a secret reference holds ':' itself, which net.SplitHostPort
+// rejects.
+func leadingHost(hostPort string) string {
+	if inner, ok := strings.CutPrefix(hostPort, "["); ok {
+		host, _, _ := strings.Cut(inner, "]")
+		return host
+	}
+	host, _, _ := strings.Cut(hostPort, ":")
+	return host
 }
