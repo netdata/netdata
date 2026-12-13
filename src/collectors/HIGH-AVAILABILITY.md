@@ -96,7 +96,8 @@ Agent's own collection plugins.
        key: ${file:/etc/netdata/ha-pollers.key}
    ```
 
-   - `name` is the group name: lowercase letters, digits, `_` and `-`.
+   - `name` is the group name: lowercase letters, digits, `_` and `-`, starting with a letter or digit. Windows device
+     names such as `con` or `nul` are refused.
    - `listen` is the address and port this member listens on. There is no default port.
    - `peers` lists every member, this one included: each member skips its own address, so one file fits all.
    - `advertise` is needed only when the others reach this member at another address than it listens on (a
@@ -111,7 +112,8 @@ including the timing options `hold_down` and `failure_timeout`. Use the same tim
 ## Share jobs
 
 A job joins the group with its `ha` option. It works in collector job files, as a module default at the top of a job
-file, on a virtual node, and in a service discovery template.
+file, on a virtual node, and in a service discovery template. A module default reaches only the jobs of its own file;
+jobs added in Dynamic Configuration or by service discovery need their own `ha`.
 
 ```yaml
 jobs:
@@ -126,17 +128,19 @@ jobs:
 |---|---|
 | `enabled` | `yes` shares the job; an explicit `no` keeps it local even when a module default shares it. |
 | `name` | Optional. Names the unit yourself. Jobs with the same `name` move together. Set it the same on every member. |
-| `group` | Optional. The group to use when this Agent runs more than one. |
+| `group` | Optional. The group to use when this Agent runs more than one. Left empty while several groups run, or naming a group that is not running, the job collects on every member. |
 
 How a job's unit is identified decides which jobs on different members are the same:
 
-- A job that reports into a virtual node belongs to the node's unit. Set `ha` on the virtual node, not on its jobs:
-  every job of a shared virtual node moves with it. A shared virtual node also needs `stale_after`, so the member that
-  stops collecting takes the node offline.
+- A job that reports into a virtual node belongs to the node's unit. Set `ha` on the virtual node; a job that
+  references a virtual node and sets `ha` itself is rejected. Every job of a shared virtual node moves with it. A
+  shared virtual node also needs `stale_after`, so the member that stops collecting takes the node offline.
 - An SNMP job that creates its own device node is identified by that node, derived from its `hostname`. Spell the
   hostname the same way on every member.
+- A `mysql` job is identified by the address in its DSN, and a `windows` job of `wmi.plugin` by its `endpoint`. Write
+  the address the same way on every member: an IP address on one member and a host name on another make two units.
 - Otherwise a job is identified by its collector and job name, so give it the same name on every member.
-- `ha.name` overrides all of these.
+- `ha.name`, on the job or on its virtual node, overrides all of these.
 
 Jobs created by service discovery are shared when the discovery pipeline's template renders an `ha` option into them.
 Every member runs discovery and creates the same jobs; they wait in standby on the members that do not collect them.
@@ -236,8 +240,8 @@ Plan device access lists and rate limits for every member, not only the active o
 - **Size.** A group holds at most 10,000 units.
 - **Trust.** Every holder of the key is a trusted member: it can claim the active role and change what the group
   sees. Protect the key like a password. If a key holder exhausts the takeover epoch (the job error
-  `takeover epoch is exhausted`), stop the group on every member, delete its state files (`ha/` under the Agent's
-  library directory), rotate the key, and start the group again.
+  `takeover epoch is exhausted`), stop the group on every member, delete its state file (`ha/<group>.json` under the
+  Agent's library directory), rotate the key, and start the group again.
 
 ## Alerts
 
@@ -258,7 +262,7 @@ Override an alert as for any stock alert ([alert configuration](/src/health/REFE
 | `ha-status` shows a member alive and an extra `failed` row for the same member | Its `peers` entry names another address than the one the member advertises | Write the `Address` that the member's own `ha-status` row shows, or set `advertise` on that member |
 | Every member is `active` and shows its peers as failed | The port is closed between members, or the members use different keys | Open the port for UDP and TCP; use the same key file on every member |
 | The `Status` column shows `no private IP address found` | `listen` is a wildcard on a host with only public addresses | Set `advertise` to the address the others reach |
-| Two members collect the same target | The jobs differ in their identifying values, so they are two units | Spell the job name, hostname or virtual node the same on every member, or set the same `ha.name` |
+| Two members collect the same target | The jobs differ in their identifying values, so they are two units; or a member has no running `ha.plugin` or no such group, and collects within about 60 s | Write the job name, address or virtual node the same on every member, or set the same `ha.name`; check that each member runs the group the job names |
 | A target has no owner | Every member that has it is held, or no active member is visible | Run `ha-resume` on a held member, or check the members in `ha-status` |
 
 The [integration page](/src/go/plugin/ha/collector/group/integrations/high_availability_group.md) lists the
