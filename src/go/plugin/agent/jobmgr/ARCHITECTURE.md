@@ -994,8 +994,9 @@ collects.
     prepares or starts it, and while a waiting record's work is not the one its wait parked (the record keeps that
     work's token). A woken wait resumes through a commit that gives the work a new attempt, and a Store change gives
     a waiting job a new activation, so a stale claim stays held with its node while either builds, whatever commits
-    in between. The build's outcome decides the claim; one that parks again without resolving the new sharing turns
-    it dormant.
+    in between. The build's outcome decides the claim. A build that parks again without resolving the new sharing
+    parks its own work, so the next commit with no work turns the stale claim dormant; a wait to rebuild a busy, stale
+    or superseded activation keeps it only in its own commit (`rebuilding`).
   - Expiry takes no lane, although a dormant claim can have a build in flight: a changed configuration retrying, or a
     carried claim whose configuration builds in the new run. Expiry before the build's deciding read makes the read
     find no registration, so the build waits in standby and its commit registers the unit again. Expiry after that

@@ -29,7 +29,7 @@ type ownershipResolution struct {
 	epoch ownershipEpoch
 	// rebuilding marks the wait of a busy, stale or superseded activation,
 	// which builds again when the wait ends: that build resolves the claim,
-	// so a stale one is kept until then.
+	// so the wait's commit keeps a stale one. A later commit does not see it.
 	rebuilding bool
 }
 
