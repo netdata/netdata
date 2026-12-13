@@ -54,7 +54,7 @@ func (h *handler) choices(m method, groups []status.Group) []funcapi.ParamOption
 // makes a listed request out of date changes this member too: an applied request, a step-down after another member's
 // takeover, a hold or a resume through another request. The state includes when the member took its role, so the
 // token changes even when the role returns to what it was; peers joining or leaving do not change it. The token is a
-// MAC under the process's key: it shows nothing, and only the token, not the group name before it, makes an ID valid.
+// MAC under the process's key: it shows nothing, and a group name without its token is not a valid ID.
 func (h *handler) choice(m method, g status.Group, window int64) string {
 	mac := hmac.New(sha256.New, []byte(h.key))
 	_, _ = fmt.Fprintf(mac, "%q %q %d\n", m.id, g.Name, window)
