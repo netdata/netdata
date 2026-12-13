@@ -87,12 +87,11 @@ modules:
               Every member needs the same Netdata build.
           - title: Generate the group key
             description: |
-              The members of a group share one key, the base64 encoding of 32 random bytes. Generate it once and copy the same file to every member, readable by the `netdata` user only:
+              The members of a group share one key, the base64 encoding of 32 random bytes. Generate it once and copy the same file to every member, readable by the `netdata` user only. The first command creates the empty file with that owner and mode before the key is written into it:
 
               ```bash
+              sudo install -m 0400 -o netdata -g netdata /dev/null /etc/netdata/ha-pollers.key
               openssl rand -base64 32 | sudo tee /etc/netdata/ha-pollers.key >/dev/null
-              sudo chown netdata:netdata /etc/netdata/ha-pollers.key
-              sudo chmod 0400 /etc/netdata/ha-pollers.key
               ```
 
               Reference the file with `key: ${file:/etc/netdata/ha-pollers.key}` rather than typing the key into the configuration.

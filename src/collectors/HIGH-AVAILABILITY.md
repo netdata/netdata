@@ -75,12 +75,12 @@ Agent's own collection plugins.
 
 ## Set up a group
 
-1. Generate the key once, and copy the same file to every member:
+1. Generate the key once, and copy the same file to every member, readable by the `netdata` user only. The first
+   command creates the empty file with that owner and mode before the key is written into it:
 
    ```bash
+   sudo install -m 0400 -o netdata -g netdata /dev/null /etc/netdata/ha-pollers.key
    openssl rand -base64 32 | sudo tee /etc/netdata/ha-pollers.key >/dev/null
-   sudo chown netdata:netdata /etc/netdata/ha-pollers.key
-   sudo chmod 0400 /etc/netdata/ha-pollers.key
    ```
 
 2. On every member, edit `ha/group.conf` with `sudo ./edit-config ha/group.conf` in the
