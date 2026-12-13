@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
@@ -469,8 +470,7 @@ func TestGroupLogLines(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			// The port is taken until the group has failed to open its listener once.
-			busy, err := net.Listen("tcp", "127.0.0.1:0")
-			require.NoError(t, err)
+			busy := holdPeerPort(t)
 			listen := busy.Addr().String()
 			t.Cleanup(func() { _ = busy.Close() })
 			keyValue, listenValue := key, listen
@@ -504,6 +504,33 @@ func TestGroupLogLines(t *testing.T) {
 			assert.NotContains(t, a.wire.String(), key)
 		})
 	}
+}
+
+// holdPeerPort returns a TCP listener on a loopback port whose UDP port is free too, as a group's peer listener needs
+// both. A port the kernel picks for TCP can be one Windows does not let UDP bind, and the group would then fail on
+// every retry after the listener closes, so explicit ports are probed in random order instead.
+func holdPeerPort(t *testing.T) net.Listener {
+	t.Helper()
+	const firstPort, attempts = 32768, 100
+	var lastErr error
+	for range attempts {
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(firstPort+rand.IntN(65536-firstPort)))
+		tcp, err := net.Listen("tcp4", addr)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		udp, err := net.ListenPacket("udp4", addr)
+		if err != nil {
+			lastErr = err
+			_ = tcp.Close()
+			continue
+		}
+		_ = udp.Close()
+		return tcp
+	}
+	t.Fatalf("no loopback port free for TCP and UDP after %d attempts: %v", attempts, lastErr)
+	return nil
 }
 
 // captureStderr sends what the plugin logs from now on to a file, and returns a function that reads it. The logger
