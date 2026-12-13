@@ -21,9 +21,9 @@ use serde::Serialize;
 
 use crate::{
     ALL_COLUMNS, BitmapValue, CHUNK_DROPPED_ATTRS, CHUNK_DURATION, CHUNK_EVENTS, CHUNK_FLAGS,
-    CHUNK_LINKS, CHUNK_META, CHUNK_OBSERVED_TS, CHUNK_PARENT_SPAN_IDS, CHUNK_PRIMARY,
-    CHUNK_SPAN_IDS, CHUNK_STACK_DICTIONARY, CHUNK_STACK_IDS, CHUNK_SUMMARY, CHUNK_TIMS,
-    CHUNK_TRACE_BLOOM, CHUNK_TRACE_IDS, CHUNK_TRACE_INDEX, CHUNK_TRACE_ROLLUP,
+    CHUNK_FRAME_SOURCES, CHUNK_LINKS, CHUNK_META, CHUNK_OBSERVED_TS, CHUNK_PARENT_SPAN_IDS,
+    CHUNK_PRIMARY, CHUNK_SPAN_IDS, CHUNK_STACK_DICTIONARY, CHUNK_STACK_IDS, CHUNK_SUMMARY,
+    CHUNK_TIMS, CHUNK_TRACE_BLOOM, CHUNK_TRACE_IDS, CHUNK_TRACE_INDEX, CHUNK_TRACE_ROLLUP,
     CHUNK_TRACE_ROLLUP_STATS, CHUNK_VALUES, ColumnSpec, ColumnsTable, DroppedAttributeCounts,
     Durations, Error, Flags, HighField, MAGIC, MAX_STREAM_BATCHES, Metadata, ObservedTimestamps,
     ParentSpanIds, SpanIds, StackDictionary, StackIds, StreamBatch, Summary, TraceIdIndex,
@@ -148,6 +148,10 @@ pub struct ChunkCounts {
     /// (`PDIC`), after the trace chunks. Resolves the `PSTK` column's ids,
     /// so a file that sets this must also carry the stack_id column.
     pub stack_dictionary: bool,
+    /// Whether the file carries the optional source files of the stack
+    /// dictionary's frames (`PSRC`), right after the dictionary they are
+    /// parallel to; requires `stack_dictionary`.
+    pub frame_sources: bool,
     /// Mid-cardinality per-field FST chunks (`MF{i}`).
     pub mid_fields: u16,
     /// High-cardinality per-field sorted-list chunks (`HF{i}`).
@@ -177,6 +181,7 @@ enum Stage {
     TraceRollup,
     TraceRollupStats,
     StackDictionary,
+    FrameSources,
     Secondary,
 }
 
@@ -195,6 +200,7 @@ impl Stage {
             Stage::TraceRollup => "the declared trace rollup chunk",
             Stage::TraceRollupStats => "the declared trace rollup stats chunk",
             Stage::StackDictionary => "the declared stack dictionary chunk",
+            Stage::FrameSources => "the declared frame sources chunk",
             Stage::Secondary => "a mid-field, high-field, or stream-batch chunk",
         }
     }
@@ -281,8 +287,13 @@ impl<W: Write + Seek> ChunkWriter<W> {
                 "stack dictionary declared without the stack_id column it resolves".into(),
             ));
         }
+        if counts.frame_sources && !counts.stack_dictionary {
+            return Err(Error::WriterMisuse(
+                "frame sources declared without the stack dictionary they extend".into(),
+            ));
+        }
         // TOC size: the 4 prefix chunks, one chunk per declared optional
-        // (per-row columns, TIDX/TBLM, EVNB/LNKB, TRSU/TRSS, PDIC), and the
+        // (per-row columns, TIDX/TBLM, EVNB/LNKB, TRSU/TRSS, PDIC/PSRC), and the
         // mid/high-field and stream-batch chunks.
         let num_chunks = 4u32
             + counts.columns.count()
@@ -293,6 +304,7 @@ impl<W: Write + Seek> ChunkWriter<W> {
             + u32::from(counts.trace_rollup)
             + u32::from(counts.trace_rollup_stats)
             + u32::from(counts.stack_dictionary)
+            + u32::from(counts.frame_sources)
             + u32::from(counts.mid_fields)
             + u32::from(counts.high_fields)
             + u32::from(counts.stream_batches);
@@ -672,6 +684,25 @@ impl<W: Write + Seek> ChunkWriter<W> {
         }
         let packed = pack(dictionary, ZSTD_LEVEL_DEFAULT)?;
         self.inner.write_chunk(CHUNK_STACK_DICTIONARY, &packed)?;
+        self.stage = match self.counts.frame_sources {
+            true => Stage::FrameSources,
+            false => Stage::Secondary,
+        };
+        Ok(())
+    }
+
+    /// Write the optional source files of the stack dictionary's frames
+    /// (`PSRC`, declared via [`ChunkCounts::frame_sources`]), right after
+    /// the dictionary: `dictionary` is the one just written.
+    pub fn frame_sources(&mut self, dictionary: &StackDictionary) -> Result<(), Error> {
+        if self.stage != Stage::FrameSources {
+            return Err(Error::WriterMisuse(format!(
+                "frame sources chunk out of order: the writer expects {} next",
+                self.stage.expects(),
+            )));
+        }
+        let packed = pack(dictionary.sources(), ZSTD_LEVEL_DEFAULT)?;
+        self.inner.write_chunk(CHUNK_FRAME_SOURCES, &packed)?;
         self.stage = Stage::Secondary;
         Ok(())
     }

@@ -20,6 +20,11 @@
 //!   that resolves an id names its frames (leaf first, as stored). An id
 //!   no visited file's dictionary holds resolves to the single frame
 //!   [`UNKNOWN_FRAME`]: its value stays in the totals.
+//! - **Frames**: a frame is a function, `(name, kind, source file)`; the
+//!   file is empty when unknown, which is every frame of a file stored
+//!   before source files were. Frames of old and new files therefore meet
+//!   in one frame table, and a function whose file is known in one file
+//!   and not in another is two frames.
 //! - **Timeline**: with a grid, the value per bucket of the rows the
 //!   grid's range holds. A grid covering the window makes the buckets sum
 //!   to the total; rows of the window outside the grid count in the total
@@ -82,13 +87,17 @@ pub const DEFAULT_LIMITS: sfst::ScanLimits = sfst::ScanLimits {
 /// the module docs.
 pub const GROUP_VALUES_MAX: usize = 10_000;
 
-/// One frame of a call stack.
+/// One frame of a call stack: a function. The three fields together are
+/// its identity.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Frame {
     /// The function name.
     pub name: Arc<str>,
     /// The frame's runtime (`native`, `kernel`, `jvm`, ...); may be empty.
     pub kind: Arc<str>,
+    /// The source file that defines the function; empty when unknown (the
+    /// sender named none, or the file was stored before source files were).
+    pub file: Arc<str>,
 }
 
 /// What a selection holds of one profile type.
@@ -187,7 +196,8 @@ impl Groups {
 pub struct Aggregate {
     /// The summed value per stack id.
     pub by_stack: HashMap<u64, i64>,
-    /// The frame table of `stacks`: each distinct `(name, kind)` once.
+    /// The frame table of `stacks`: each distinct `(name, kind, file)`
+    /// once.
     pub frames: Vec<Frame>,
     /// Per stack id in `by_stack`: its frames, leaf first, as indexes
     /// into `frames`.
@@ -753,7 +763,8 @@ fn evaluate(
                                 // well-formed dictionary.
                                 let (name, kind) =
                                     dictionary.frame(local).unwrap_or((UNKNOWN_FRAME, ""));
-                                *slot = fold.frames.intern(name, kind);
+                                let file = dictionary.frame_file(local);
+                                *slot = fold.frames.intern(name, kind, file);
                             }
                             *slot
                         })
@@ -762,7 +773,7 @@ fn evaluate(
                 }
                 // Unresolved here too: say so once.
                 None if !known => {
-                    let unknown = fold.frames.intern(UNKNOWN_FRAME, "");
+                    let unknown = fold.frames.intern(UNKNOWN_FRAME, "", "");
                     shard.resolved.push((id, Box::new([unknown])));
                 }
                 None => {}
@@ -901,13 +912,13 @@ fn values_column(reader: &sfst::IndexReader<'_>, hi: u32) -> Result<Vec<i64>, sf
     Ok(values)
 }
 
-/// The distinct frames of a fold, each `(name, kind)` held once.
+/// The distinct frames of a fold, each `(name, kind, file)` held once.
 #[derive(Default)]
 struct FrameTable {
     frames: Vec<Frame>,
-    /// Every name and kind, shared by the frames that use it.
+    /// Every name, kind and file, shared by the frames that use it.
     strings: FastMap<Arc<str>, u32>,
-    index: FastMap<(u32, u32), u32>,
+    index: FastMap<(u32, u32, u32), u32>,
     /// The index of the [`UNKNOWN_FRAME`] stand-in, once interned.
     unknown: Option<u32>,
 }
@@ -923,18 +934,20 @@ impl FrameTable {
         (id, shared)
     }
 
-    fn intern(&mut self, name: &str, kind: &str) -> u32 {
+    fn intern(&mut self, name: &str, kind: &str, file: &str) -> u32 {
         let (name_id, name) = self.string(name);
         let (kind_id, kind) = self.string(kind);
-        if let Some(&frame) = self.index.get(&(name_id, kind_id)) {
+        let (file_id, file) = self.string(file);
+        let key = (name_id, kind_id, file_id);
+        if let Some(&frame) = self.index.get(&key) {
             return frame;
         }
         let frame = self.frames.len() as u32;
-        if &*name == UNKNOWN_FRAME && kind.is_empty() {
+        if &*name == UNKNOWN_FRAME && kind.is_empty() && file.is_empty() {
             self.unknown = Some(frame);
         }
-        self.frames.push(Frame { name, kind });
-        self.index.insert((name_id, kind_id), frame);
+        self.frames.push(Frame { name, kind, file });
+        self.index.insert(key, frame);
         frame
     }
 

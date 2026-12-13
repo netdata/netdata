@@ -1,5 +1,6 @@
 //! Fixtures for the profiles rpc test suite (`handler/tests.rs`): OTLP
-//! profiles request builders (with span links when asked) and REAL
+//! profiles request builders (with span links and with source files and
+//! line numbers when asked) and REAL
 //! profile-WAL bytes (OTLP → the
 //! production `ng_flatten::prepare_profile_frame` recipe), installed into
 //! registries as a sealed SFST (written by the production range indexing)
@@ -114,6 +115,31 @@ pub(crate) fn profile_req(
             ..Default::default()
         }),
     }
+}
+
+/// `request` with source information on some of its frames: each
+/// `(frame, file, line)` of `sources` gives that frame of the request (by
+/// position in its `frames`) the source file `file` on its function
+/// (`Function.filename_strindex`) and the line number `line` on its
+/// location (`Line.line`), as the eBPF profiler sends them for
+/// interpreted and managed runtimes and for Go. The other frames keep
+/// none, as native and kernel frames do.
+pub(crate) fn with_sources(
+    mut request: ExportProfilesServiceRequest,
+    sources: &[(usize, &str, i64)],
+) -> ExportProfilesServiceRequest {
+    let dictionary = request
+        .dictionary
+        .as_mut()
+        .expect("fixture requests carry a dictionary");
+    for &(frame, file, line) in sources {
+        dictionary.string_table.push(file.to_string());
+        // Past the wire tables' reserved zero entry.
+        dictionary.function_table[frame + 1].filename_strindex =
+            dictionary.string_table.len() as i32 - 1;
+        dictionary.location_table[frame + 1].lines[0].line = line;
+    }
+    request
 }
 
 /// `request` with a link table: each `(sample, trace, span)` of `links`

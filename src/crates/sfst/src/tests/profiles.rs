@@ -12,7 +12,10 @@
 //!   no `PDIC`, and the profile accessors error;
 //! - an empty dictionary writes no `PDIC` chunk;
 //! - a dictionary without the `stack_id` column is refused at write time,
-//!   and a structurally broken `PDIC` is rejected at read time.
+//!   and a structurally broken `PDIC` is rejected at read time;
+//! - the frames' source files round-trip in their own chunk (`PSRC`), which
+//!   is written only when a frame has one, refused without the dictionary
+//!   and rejected at read time when it is not one entry per frame.
 //!
 //! Not pinned here: the dictionary's own invariants and the builder
 //! (`stack_dictionary.rs`), chunk-order enforcement (`writer/tests.rs`).
@@ -125,6 +128,66 @@ fn profile_columns_and_dictionary_round_trip_in_time_order() {
     assert!(dict.frames(99).is_none());
 }
 
+/// [`dictionary`], with a source file on `malloc` and a second `malloc` in
+/// another file under stack 40.
+fn dictionary_with_files() -> StackDictionary {
+    let mut b = StackDictionaryBuilder::default();
+    b.add_with_files(
+        30,
+        [("malloc", "native", "alloc.c"), ("main", "native", "")].into_iter(),
+    );
+    b.add(10, [("read", "kernel"), ("main", "native")].into_iter());
+    b.add(20, [("main", "native")].into_iter());
+    b.add_with_files(
+        40,
+        [("malloc", "native", "other.c"), ("main", "native", "")].into_iter(),
+    );
+    b.finish()
+}
+
+#[test]
+fn the_source_files_of_the_frames_round_trip_in_their_own_chunk() {
+    let arena = Bump::new();
+    let mut ri = profile_rows(&arena);
+    ri.stack_dictionary = Some(dictionary_with_files());
+    let bytes = write(&ri);
+
+    let idx = IndexReader::open(&bytes).unwrap();
+    assert!(idx.has_stack_dictionary() && idx.has_frame_sources());
+    let dict = idx.stack_dictionary().unwrap();
+    assert_eq!(dict, dictionary_with_files());
+    let files = |id| -> Vec<(&str, &str)> {
+        dict.frame_indexes(id)
+            .unwrap()
+            .iter()
+            .map(|&f| (dict.frame(f).unwrap().0, dict.frame_file(f)))
+            .collect()
+    };
+    assert_eq!(files(30), [("malloc", "alloc.c"), ("main", "")]);
+    assert_eq!(files(40), [("malloc", "other.c"), ("main", "")]);
+    assert_eq!(files(10), [("read", ""), ("main", "")]);
+    // By name and kind, the dictionary reads as it did without files.
+    assert_eq!(
+        dict.frames(40).unwrap().collect::<Vec<_>>(),
+        [("malloc", "native"), ("main", "native")]
+    );
+}
+
+#[test]
+fn a_dictionary_without_source_files_writes_the_file_it_wrote_before() {
+    let arena = Bump::new();
+    let mut ri = profile_rows(&arena);
+    ri.stack_dictionary = Some(dictionary());
+    let bytes = write(&ri);
+
+    let idx = IndexReader::open(&bytes).unwrap();
+    assert!(idx.has_stack_dictionary());
+    assert!(!idx.has_frame_sources());
+    let dict = idx.stack_dictionary().unwrap();
+    assert!(dict.sources().is_empty());
+    assert_eq!(dict.frame_file(0), "");
+}
+
 #[test]
 fn a_file_without_profile_columns_reads_as_before() {
     let arena = Bump::new();
@@ -195,6 +258,7 @@ fn file_with_dictionary(dictionary: &StackDictionary) -> Vec<u8> {
         trace_rollup: false,
         trace_rollup_stats: false,
         stack_dictionary: true,
+        frame_sources: !dictionary.sources().is_empty(),
         mid_fields: 0,
         high_fields: 0,
         stream_batches: 1,
@@ -231,6 +295,9 @@ fn file_with_dictionary(dictionary: &StackDictionary) -> Vec<u8> {
     w.primary(Vec::<(String, BitmapValue)>::new()).unwrap();
     w.stack_ids(&stack_ids).unwrap();
     w.stack_dictionary(dictionary).unwrap();
+    if !dictionary.sources().is_empty() {
+        w.frame_sources(dictionary).unwrap();
+    }
     w.add_stream_batch(&StreamBatch::for_write(&[Vec::new()]))
         .unwrap();
     w.finish().unwrap().into_inner()
@@ -253,4 +320,42 @@ fn a_malformed_dictionary_is_rejected_on_read() {
     ));
     // The column itself is sound and still readable.
     assert_eq!(idx.stack_ids().unwrap().len(), 1);
+}
+
+#[test]
+fn malformed_frame_sources_are_rejected_on_read() {
+    let bytes = file_with_dictionary(&dictionary_with_files());
+    let idx = IndexReader::open(&bytes).unwrap();
+    assert_eq!(idx.stack_dictionary().unwrap(), dictionary_with_files());
+
+    // Source files that are not one per frame of the dictionary.
+    let bytes = file_with_dictionary(&dictionary().with_malformed_sources_for_tests());
+    let idx = IndexReader::open(&bytes).unwrap();
+    assert!(idx.has_frame_sources());
+    assert!(matches!(
+        idx.stack_dictionary(),
+        Err(Error::CorruptIndex(_))
+    ));
+}
+
+#[test]
+fn frame_sources_without_the_dictionary_are_refused() {
+    let counts = ChunkCounts {
+        columns: ColumnsPresent::default(),
+        trace_id_index: false,
+        trace_id_bloom: false,
+        event_index: false,
+        link_index: false,
+        trace_rollup: false,
+        trace_rollup_stats: false,
+        stack_dictionary: false,
+        frame_sources: true,
+        mid_fields: 0,
+        high_fields: 0,
+        stream_batches: 1,
+    };
+    assert!(matches!(
+        ChunkWriter::new(Cursor::new(Vec::new()), counts),
+        Err(Error::WriterMisuse(_)),
+    ));
 }

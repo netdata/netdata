@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 
 use sfsq::Source;
 use sfsq::profiles::{
-    DEFAULT_LIMITS, PROFILE_TYPE_FIELD, ProfileSfstCandidate, ProfileSource, ProfileWalTail,
-    Selection, SourceId, TimeWindow, WalCoverage, breakdown, build_focus, build_tree, open,
-    stored_types, view, view_by,
+    DEFAULT_LIMITS, FocusTarget, PROFILE_TYPE_FIELD, ProfileSfstCandidate, ProfileSource,
+    ProfileWalTail, Selection, SourceId, TimeWindow, WalCoverage, breakdown, build_focus,
+    build_tree, open, stored_types, view, view_by,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -268,7 +268,12 @@ fn main() {
             let name = &tree.names[top.name[i] as usize];
             let kind = &tree.names[top.kind[i] as usize];
             phases.time("focus (callers, callees)", || {
-                build_focus(&data, None, name, kind, 4000)
+                let target = FocusTarget {
+                    name,
+                    kind,
+                    file: None,
+                };
+                build_focus(&data, None, target, 4000)
             })
         });
         shape += &format!(

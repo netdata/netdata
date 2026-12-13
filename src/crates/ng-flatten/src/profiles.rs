@@ -15,10 +15,19 @@
 //!   [`StackDictionary`], keyed by a content hash so the same stack has the same
 //!   id in every frame, file and node.
 //!
+//! A frame is a function: its name, its runtime (`kind`) and, when the sender
+//! names one, the source file that defines it (`Function.filename_strindex`).
+//! The three together are its identity, so two functions of one name in two
+//! files are two frames; a frame without a source file is identified, and
+//! hashed, by its name and kind alone. `Line.line` and `Function.start_line`
+//! are not stored.
+//!
 //! [`prepare_profile_frame`] is the single resolve → flatten → encode recipe.
 //! Same frame rule as logs and traces: positional bincode with no inner
 //! version — the WAL header's `payload_format` id
-//! ([`PROFILE_FRAME_PAYLOAD_FORMAT`]) carries the version.
+//! ([`PROFILE_FRAME_PAYLOAD_FORMAT`]) carries the version. The previous
+//! codec ([`PROFILE_FRAME_PAYLOAD_FORMAT_V4`], frames without a source file)
+//! stays readable: [`decode_profile_frame`] takes the id of the WAL it reads.
 
 use std::hash::Hasher;
 
@@ -98,13 +107,15 @@ pub struct StackDictionary {
     pub stacks: Vec<StackRecord>,
 }
 
-/// One frame: its display name and its runtime, as indexes into
-/// [`StackDictionary::strings`]. The name is the function name, or
-/// `file+0xaddress` when the sender had no symbol.
+/// One frame: its display name, its runtime and its source file, as indexes
+/// into [`StackDictionary::strings`]. The name is the function name, or
+/// `file+0xaddress` when the sender had no symbol. The source file is the
+/// empty string when the sender named none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FrameRecord {
     pub name: u32,
     pub kind: u32,
+    pub file: u32,
 }
 
 /// One stack: its content hash and its frames, leaf first, as indexes into
@@ -116,26 +127,41 @@ pub struct StackRecord {
 }
 
 impl StackDictionary {
-    /// The `(name, kind)` strings of one frame.
-    pub fn frame(&self, index: u32) -> Option<(&str, &str)> {
+    /// The `(name, kind, file)` strings of one frame; the file is empty when
+    /// unknown.
+    pub fn frame(&self, index: u32) -> Option<(&str, &str, &str)> {
         let frame = self.frames.get(index as usize)?;
         Some((
             self.strings.get(frame.name as usize)?.as_str(),
             self.strings.get(frame.kind as usize)?.as_str(),
+            self.strings.get(frame.file as usize)?.as_str(),
         ))
     }
 }
 
-/// The content hash of a stack: `xxhash64` over each frame's name and kind,
-/// leaf first. Depends only on what the frames say, never on dictionary
-/// positions, so independent senders and files agree on it.
+/// The content hash of a stack of frames without source files: `xxhash64`
+/// over each frame's name and kind, leaf first. [`stack_id_with_files`] with
+/// every file empty.
 pub fn stack_id<'a>(frames: impl Iterator<Item = (&'a str, &'a str)>) -> u64 {
+    stack_id_with_files(frames.map(|(name, kind)| (name, kind, "")))
+}
+
+/// The content hash of a stack: `xxhash64` over each frame's name, kind and
+/// source file, leaf first. Depends only on what the frames say, never on
+/// dictionary positions, so independent senders and files agree on it. A
+/// frame without a source file (the empty string) adds nothing for it, so a
+/// stack of such frames has the id it had before files were stored.
+pub fn stack_id_with_files<'a>(frames: impl Iterator<Item = (&'a str, &'a str, &'a str)>) -> u64 {
     let mut h = twox_hash::XxHash64::default();
-    for (name, kind) in frames {
+    for (name, kind, file) in frames {
         h.write(name.as_bytes());
         h.write_u8(0);
         h.write(kind.as_bytes());
         h.write_u8(1);
+        if !file.is_empty() {
+            h.write(file.as_bytes());
+            h.write_u8(2);
+        }
     }
     h.finish()
 }
@@ -160,10 +186,11 @@ impl StackBuilder {
         i
     }
 
-    fn frame(&mut self, name: &str, kind: &str) -> u32 {
+    fn frame(&mut self, name: &str, kind: &str, file: &str) -> u32 {
         let record = FrameRecord {
             name: self.string(name),
             kind: self.string(kind),
+            file: self.string(file),
         };
         if let Some(&i) = self.frames.get(&record) {
             return i;
@@ -176,7 +203,7 @@ impl StackBuilder {
 
     /// Intern a stack given its frames (leaf first) and return its id.
     fn stack(&mut self, frames: Vec<u32>) -> u64 {
-        let id = stack_id(frames.iter().filter_map(|&f| self.dict.frame(f)));
+        let id = stack_id_with_files(frames.iter().filter_map(|&f| self.dict.frame(f)));
         if self.stacks.insert(id, ()).is_none() {
             self.dict.stacks.push(StackRecord { id, frames });
         }
@@ -252,10 +279,11 @@ fn location_frames(wire: &Wire<'_>, loc: &Location, stacks: &mut StackBuilder, o
     let kind = wire.string_attribute(&loc.attribute_indices, FRAME_TYPE_ATTRIBUTE);
     let mut named = false;
     for line in &loc.lines {
-        let name = at(&wire.dict.function_table, line.function_index)
-            .map_or("", |f| wire.string(f.name_strindex));
+        let function = at(&wire.dict.function_table, line.function_index);
+        let name = function.map_or("", |f| wire.string(f.name_strindex));
         if !name.is_empty() {
-            out.push(stacks.frame(name, kind));
+            let file = function.map_or("", |f| wire.string(f.filename_strindex));
+            out.push(stacks.frame(name, kind, file));
             named = true;
         }
     }
@@ -272,7 +300,7 @@ fn location_frames(wire: &Wire<'_>, loc: &Location, stacks: &mut StackBuilder, o
         (true, address) => format!("0x{address:x}"),
         (false, address) => format!("{file}+0x{address:x}"),
     };
-    out.push(stacks.frame(&name, kind));
+    out.push(stacks.frame(&name, kind, ""));
 }
 
 /// Resolve the wire stack at `stack_index` and intern it. `None` when the
@@ -283,17 +311,17 @@ fn resolve_stack(wire: &Wire<'_>, stack_index: i32, stacks: &mut StackBuilder) -
     for &loc_index in &stack.location_indices {
         if frames.len() >= MAX_STACK_DEPTH {
             frames.truncate(MAX_STACK_DEPTH - 1);
-            frames.push(stacks.frame(TRUNCATED_FRAME, ""));
+            frames.push(stacks.frame(TRUNCATED_FRAME, "", ""));
             break;
         }
         match at(&wire.dict.location_table, loc_index) {
             Some(loc) => location_frames(wire, loc, stacks, &mut frames),
-            None => frames.push(stacks.frame(UNKNOWN_FRAME, "")),
+            None => frames.push(stacks.frame(UNKNOWN_FRAME, "", "")),
         }
     }
     if frames.len() > MAX_STACK_DEPTH {
         frames.truncate(MAX_STACK_DEPTH - 1);
-        frames.push(stacks.frame(TRUNCATED_FRAME, ""));
+        frames.push(stacks.frame(TRUNCATED_FRAME, "", ""));
     }
     Some(stacks.stack(frames))
 }
@@ -561,8 +589,22 @@ pub fn prepare_profile_frame(
 /// WAL `payload_format` id of the bincode [`FlattenedProfileRequest`] frame
 /// codec — same append-only id space as
 /// [`crate::logs::LOG_FRAME_PAYLOAD_FORMAT`] and
-/// [`crate::traces::TRACE_FRAME_PAYLOAD_FORMAT`].
-pub const PROFILE_FRAME_PAYLOAD_FORMAT: u16 = 4;
+/// [`crate::traces::TRACE_FRAME_PAYLOAD_FORMAT`]. What new WAL files are
+/// written with.
+pub const PROFILE_FRAME_PAYLOAD_FORMAT: u16 = 5;
+
+/// The previous profiles frame codec: the same payload with frames of
+/// `(name, kind)` only (no source file). Never written any more; WAL files
+/// that carry it are still decoded ([`decode_profile_frame`]).
+pub const PROFILE_FRAME_PAYLOAD_FORMAT_V4: u16 = 4;
+
+/// Whether [`decode_profile_frame`] reads frames of this `payload_format`.
+pub fn profile_frame_format_supported(payload_format: u16) -> bool {
+    matches!(
+        payload_format,
+        PROFILE_FRAME_PAYLOAD_FORMAT | PROFILE_FRAME_PAYLOAD_FORMAT_V4
+    )
+}
 
 /// Encode a [`FlattenedProfileRequest`] to the bincode bytes stored in a
 /// profiles WAL frame.
@@ -572,11 +614,81 @@ pub fn encode_profile_frame(
     crate::common::encode(req)
 }
 
-/// Decode a profiles WAL frame's bincode payload.
+/// Decode a profiles WAL frame's bincode payload, written with the codec
+/// `payload_format` names (the WAL header's id). A
+/// [`PROFILE_FRAME_PAYLOAD_FORMAT_V4`] payload decodes to frames without a
+/// source file, which is what it stored. An id that is not
+/// [`profile_frame_format_supported`] is a decode error.
 pub fn decode_profile_frame(
     bytes: &[u8],
+    payload_format: u16,
 ) -> Result<FlattenedProfileRequest, bincode::error::DecodeError> {
-    crate::common::decode(bytes)
+    match payload_format {
+        PROFILE_FRAME_PAYLOAD_FORMAT => crate::common::decode(bytes),
+        PROFILE_FRAME_PAYLOAD_FORMAT_V4 => {
+            crate::common::decode::<v4::FlattenedProfileRequest>(bytes).map(Into::into)
+        }
+        other => Err(bincode::error::DecodeError::OtherString(format!(
+            "profiles frame payload format {other} is not supported"
+        ))),
+    }
+}
+
+/// The frame payload of [`PROFILE_FRAME_PAYLOAD_FORMAT_V4`]: read only.
+mod v4 {
+    use serde::Deserialize;
+
+    use super::{ProfileResourceGroup, SchemaTree, StackRecord};
+
+    #[derive(Deserialize)]
+    pub(super) struct FlattenedProfileRequest {
+        tree: SchemaTree,
+        resources: Vec<ProfileResourceGroup>,
+        stacks: StackDictionary,
+    }
+
+    #[derive(Deserialize)]
+    struct StackDictionary {
+        strings: Vec<String>,
+        frames: Vec<FrameRecord>,
+        stacks: Vec<StackRecord>,
+    }
+
+    #[derive(Deserialize)]
+    struct FrameRecord {
+        name: u32,
+        kind: u32,
+    }
+
+    impl From<FlattenedProfileRequest> for super::FlattenedProfileRequest {
+        fn from(old: FlattenedProfileRequest) -> Self {
+            let mut strings = old.stacks.strings;
+            // Every frame's file is the empty string: unknown.
+            let file = match strings.iter().position(String::is_empty) {
+                Some(at) => at as u32,
+                None => {
+                    strings.push(String::new());
+                    (strings.len() - 1) as u32
+                }
+            };
+            let frames = old.stacks.frames.iter();
+            Self {
+                tree: old.tree,
+                resources: old.resources,
+                stacks: super::StackDictionary {
+                    frames: frames
+                        .map(|f| super::FrameRecord {
+                            name: f.name,
+                            kind: f.kind,
+                            file,
+                        })
+                        .collect(),
+                    strings,
+                    stacks: old.stacks.stacks,
+                },
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -591,6 +703,10 @@ mod tests {
 
     const T0: u64 = 1_700_000_000_000_000_000;
 
+    /// The stack id of `dictionary()`'s stack 1, as the code before source
+    /// files computed it (pinned from that code's output).
+    const OLD_STACK_ID: u64 = 404_881_088_200_728_781;
+
     fn string_value(s: &str) -> Option<AnyValue> {
         Some(AnyValue {
             value: Some(Av::StringValue(s.to_string())),
@@ -598,7 +714,8 @@ mod tests {
     }
 
     /// Strings: 0 "", 1 samples, 2 count, 3 main, 4 work, 5 inlined, 6 /usr/bin/app,
-    /// 7 profile.frame.type, 8 native, 9 thread.name, 10 worker.
+    /// 7 profile.frame.type, 8 native, 9 thread.name, 10 worker, 11 src/a.py,
+    /// 12 src/b.py (the last two unused here: see `with_files`).
     /// Functions: 1 main, 2 work, 3 inlined. Mapping 1: /usr/bin/app.
     /// Locations: 1 main, 2 work (with `inlined` inlined into it), 3 unsymbolized
     /// at 0x1f in mapping 1, all `native`. Stack 1: [3, 2, 1] leaf first.
@@ -615,6 +732,8 @@ mod tests {
             "native",
             "thread.name",
             "worker",
+            "src/a.py",
+            "src/b.py",
         ];
         let function = |name| Function {
             name_strindex: name,
@@ -740,15 +859,191 @@ mod tests {
     }
 
     fn stack_names(dict: &StackDictionary, id: u64) -> Vec<(String, String)> {
+        stack_frames(dict, id)
+            .into_iter()
+            .map(|(name, kind, _)| (name, kind))
+            .collect()
+    }
+
+    fn stack_frames(dict: &StackDictionary, id: u64) -> Vec<(String, String, String)> {
         let stack = dict.stacks.iter().find(|s| s.id == id).expect("stack");
         stack
             .frames
             .iter()
             .map(|&f| {
-                let (name, kind) = dict.frame(f).expect("frame");
-                (name.to_string(), kind.to_string())
+                let (name, kind, file) = dict.frame(f).expect("frame");
+                (name.to_string(), kind.to_string(), file.to_string())
             })
             .collect()
+    }
+
+    /// The request of `dictionary()` with two more functions, both named
+    /// `work`: 4 in `src/a.py`, 5 in `src/b.py`; locations 4 and 5 call them
+    /// (with a line number, which is not stored), and stacks 2 `[4, 1]` and
+    /// 3 `[5, 1]` end in them. One sample per stack 1, 2, 3.
+    fn with_files() -> ExportProfilesServiceRequest {
+        let mut req = request(
+            (1..=3)
+                .map(|stack_index| Sample {
+                    stack_index,
+                    ..sample(vec![T0], vec![])
+                })
+                .collect(),
+        );
+        let dict = req.dictionary.as_mut().unwrap();
+        for (filename_strindex, line) in [(11, 7), (12, 9)] {
+            dict.function_table.push(Function {
+                name_strindex: 4,
+                filename_strindex,
+                start_line: 3,
+                ..Default::default()
+            });
+            dict.location_table.push(Location {
+                lines: vec![Line {
+                    function_index: dict.function_table.len() as i32 - 1,
+                    line,
+                    ..Default::default()
+                }],
+                attribute_indices: vec![1],
+                ..Default::default()
+            });
+            dict.stack_table.push(Stack {
+                location_indices: vec![dict.location_table.len() as i32 - 1, 1],
+            });
+        }
+        req
+    }
+
+    #[test]
+    fn the_source_file_of_a_function_is_kept_and_is_part_of_its_identity() {
+        let (flat, _, _) = flatten_profile_request(with_files(), T0, None);
+        let rows = rows(&flat);
+        let frame =
+            |name: &str, file: &str| (name.to_string(), "native".to_string(), file.to_string());
+        assert_eq!(
+            stack_frames(&flat.stacks, rows[1].stack_id),
+            vec![frame("work", "src/a.py"), frame("main", "")]
+        );
+        assert_eq!(
+            stack_frames(&flat.stacks, rows[2].stack_id),
+            vec![frame("work", "src/b.py"), frame("main", "")]
+        );
+        // Same name and kind, two files: two frames and two stacks.
+        assert_ne!(rows[1].stack_id, rows[2].stack_id);
+        assert_eq!(
+            rows[1].stack_id,
+            stack_id_with_files(
+                [("work", "native", "src/a.py"), ("main", "native", "")].into_iter()
+            )
+        );
+        // And neither is the stack of a `work` without a file.
+        let without = stack_id([("work", "native"), ("main", "native")].into_iter());
+        assert!(rows[1].stack_id != without && rows[2].stack_id != without);
+    }
+
+    #[test]
+    fn a_stack_without_source_files_keeps_the_id_it_had() {
+        let (flat, _, _) = flatten_profile_request(with_files(), T0, None);
+        let frames = [
+            ("app+0x1f", "native"),
+            ("inlined", "native"),
+            ("work", "native"),
+            ("main", "native"),
+        ];
+        // The id frames of `(name, kind)` had before files were stored,
+        // spelled out: the stored ids of that data must not move.
+        let mut h = twox_hash::XxHash64::default();
+        for (name, kind) in frames {
+            h.write(name.as_bytes());
+            h.write_u8(0);
+            h.write(kind.as_bytes());
+            h.write_u8(1);
+        }
+        assert_eq!(rows(&flat)[0].stack_id, h.finish());
+        assert_eq!(stack_id(frames.into_iter()), h.finish());
+        assert_eq!(h.finish(), OLD_STACK_ID);
+    }
+
+    /// The payload of the previous codec, in its field order.
+    mod v4 {
+        use super::super::{ProfileResourceGroup, SchemaTree, StackRecord};
+        use serde::Serialize;
+
+        #[derive(Serialize)]
+        pub struct FlattenedProfileRequest {
+            pub tree: SchemaTree,
+            pub resources: Vec<ProfileResourceGroup>,
+            pub stacks: StackDictionary,
+        }
+        #[derive(Serialize)]
+        pub struct StackDictionary {
+            pub strings: Vec<String>,
+            pub frames: Vec<FrameRecord>,
+            pub stacks: Vec<StackRecord>,
+        }
+        #[derive(Serialize)]
+        pub struct FrameRecord {
+            pub name: u32,
+            pub kind: u32,
+        }
+    }
+
+    #[test]
+    fn a_frame_of_the_previous_codec_decodes_without_source_files() {
+        let req = request(vec![sample(vec![T0], vec![])]);
+        let (new, _, _) = flatten_profile_request(req, T0, None);
+        // The same request as the previous codec stored it. Its string
+        // table has no empty string here, as a stack of named, typed frames
+        // had none.
+        let strings: Vec<String> = new
+            .stacks
+            .strings
+            .iter()
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .collect();
+        let at = |s: &str| strings.iter().position(|have| have == s).unwrap() as u32;
+        let old = v4::FlattenedProfileRequest {
+            tree: new.tree.clone(),
+            resources: new.resources.clone(),
+            stacks: v4::StackDictionary {
+                frames: new
+                    .stacks
+                    .frames
+                    .iter()
+                    .map(|f| v4::FrameRecord {
+                        name: at(&new.stacks.strings[f.name as usize]),
+                        kind: at(&new.stacks.strings[f.kind as usize]),
+                    })
+                    .collect(),
+                strings,
+                stacks: new.stacks.stacks.clone(),
+            },
+        };
+        let bytes = crate::common::encode(&old).unwrap();
+
+        let decoded = decode_profile_frame(&bytes, PROFILE_FRAME_PAYLOAD_FORMAT_V4).unwrap();
+        assert_eq!(rows(&decoded), rows(&new));
+        let id = rows(&new)[0].stack_id;
+        assert_eq!(
+            stack_frames(&decoded.stacks, id),
+            stack_frames(&new.stacks, id)
+        );
+        assert!(
+            stack_frames(&decoded.stacks, id)
+                .iter()
+                .all(|f| f.2.is_empty())
+        );
+
+        // The two codecs do not read each other's bytes as their own, and an
+        // unknown id reads nothing.
+        assert!(decode_profile_frame(&bytes, PROFILE_FRAME_PAYLOAD_FORMAT).is_err());
+        assert!(decode_profile_frame(&bytes, 99).is_err());
+        assert!(profile_frame_format_supported(PROFILE_FRAME_PAYLOAD_FORMAT));
+        assert!(profile_frame_format_supported(
+            PROFILE_FRAME_PAYLOAD_FORMAT_V4
+        ));
+        assert!(!profile_frame_format_supported(3));
     }
 
     #[test]
@@ -923,7 +1218,7 @@ mod tests {
         assert_eq!((prepared.records, prepared.rejected), (2, 0));
         assert_eq!(prepared.ts_range, Some((T0, T0 + 5)));
 
-        let decoded = decode_profile_frame(&prepared.data).unwrap();
+        let decoded = decode_profile_frame(&prepared.data, PROFILE_FRAME_PAYLOAD_FORMAT).unwrap();
         let (expected, _, _) = flatten_profile_request(req, T0, None);
         assert_eq!(rows(&decoded), rows(&expected));
         assert_eq!(decoded.stacks, expected.stacks);

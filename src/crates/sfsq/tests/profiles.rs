@@ -12,8 +12,11 @@
 //! span; the top functions; the suggestions of a selection; the stored
 //! types; the breakdown by a grouping field (its sums against the total
 //! and the timeline, absent fields, a baseline, the cut); the focus of an
-//! engine aggregate; and the partial statuses (failed and unavailable
-//! sources, an unreadable dictionary, the work ceiling, cancellation).
+//! engine aggregate; the source file of a function (two functions of one
+//! name in two files; files written before source files were stored,
+//! alone and with newer ones); and the partial statuses (failed and
+//! unavailable sources, an unreadable dictionary, the work ceiling,
+//! cancellation).
 
 mod common;
 
@@ -35,12 +38,12 @@ use tokio_util::sync::CancellationToken;
 use common::{hide_chunk, rand_suffix, whole_range};
 use sfsq::Source;
 use sfsq::profiles::{
-    Aggregate, Condition, DEFAULT_LIMITS, GroupSum, Groups, Op, Opened, PROFILE_TYPE_FIELD,
-    PROFILE_UNIT_FIELD, PartialReason, ProfileSfstCandidate, ProfileSource, ProfileType,
-    ProfileUnavailable, ProfileWalTail, ProfilesRequestError, QueryStatus, Selection, SourceId,
-    StoredType, SuggestQuery, SuggestedValue, Suggestions, TimeWindow, UNKNOWN_FRAME, WalCoverage,
-    aggregate, aggregate_by, breakdown, build_focus, build_tree, open, stored_types, suggest, view,
-    view_by,
+    Aggregate, Condition, DEFAULT_LIMITS, FocusTarget, GroupSum, Groups, Op, Opened,
+    PROFILE_TYPE_FIELD, PROFILE_UNIT_FIELD, PartialReason, ProfileSfstCandidate, ProfileSource,
+    ProfileType, ProfileUnavailable, ProfileWalTail, ProfilesRequestError, QueryStatus, Selection,
+    SourceId, StoredType, SuggestQuery, SuggestedValue, Suggestions, TimeWindow, UNKNOWN_FRAME,
+    WalCoverage, aggregate, aggregate_by, breakdown, build_focus, build_tree, open, stored_types,
+    suggest, view, view_by,
 };
 
 const NS: i64 = 1_000_000_000;
@@ -142,6 +145,36 @@ fn request(
         }),
     }
 }
+
+/// `request` with a source file on some of its frames: each `(frame,
+/// file)` names the file of that frame's function (by position in the
+/// request's `frames`), and gives its location a line number, which is
+/// not stored.
+fn with_files(
+    mut request: ExportProfilesServiceRequest,
+    files: &[(usize, &str)],
+) -> ExportProfilesServiceRequest {
+    let dictionary = request.dictionary.as_mut().unwrap();
+    for &(frame, file) in files {
+        dictionary.string_table.push(file.to_string());
+        dictionary.function_table[frame + 1].filename_strindex =
+            dictionary.string_table.len() as i32 - 1;
+        dictionary.location_table[frame + 1].lines[0].line = 10 + frame as i64;
+    }
+    request
+}
+
+/// A file of `tests/data/profiles-v4/`: written by the code before
+/// source files were stored (WAL payload format 4; no `PSRC` chunk), from
+/// the first two WALs of [`world_wals`] — `checkout` as its WAL, `cart`
+/// as its sealed file.
+fn v4_file(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/profiles-v4")
+        .join(name)
+}
+
+const V4_CHECKOUT_WAL: &str = "11112222333344445555666677778888-9999aaaabbbbccccddddeeeeffff0000-00001-0000000001-0000000000000000.wal";
 
 /// Write one WAL frame per request into a fresh directory under `dir`
 /// through the production recipe and return the one `.wal` file
@@ -1984,7 +2017,12 @@ fn the_focus_of_an_engine_aggregate_cuts_at_the_function() {
     let dir = tempfile::tempdir().unwrap();
     let opened = opened(world(dir.path()));
     let data = cpu(&opened, &Selection::new(everything()));
-    let focus = build_focus(&data, None, "main", "native", 100);
+    let native = |name| FocusTarget {
+        name,
+        kind: "native",
+        file: None,
+    };
+    let focus = build_focus(&data, None, native("main"), 100);
     // `main` is in six of the seven rows' stacks (three distinct stacks)
     // and the leaf of none.
     assert_eq!(
@@ -2015,7 +2053,7 @@ fn the_focus_of_an_engine_aggregate_cuts_at_the_function() {
     // The outermost frame of every stack: no caller.
     assert_eq!(names(&focus.callers), vec![row("main", 145, 145)]);
 
-    let focus = build_focus(&data, None, "work", "native", 100);
+    let focus = build_focus(&data, None, native("work"), 100);
     assert_eq!(
         (focus.self_value, focus.total_value, focus.occurrences),
         (122, 122, 1)
@@ -2025,4 +2063,250 @@ fn the_focus_of_an_engine_aggregate_cuts_at_the_function() {
         names(&focus.callers),
         vec![row("work", 0, 122), row("main", 122, 122)]
     );
+}
+
+/// The frames of a stack as `(name, kind, file)`, leaf first.
+fn frames_with_files(aggregate: &Aggregate, id: u64) -> Vec<(String, String, String)> {
+    aggregate
+        .frames_of(id)
+        .expect("the aggregate holds the stack")
+        .map(|f| (f.name.to_string(), f.kind.to_string(), f.file.to_string()))
+        .collect()
+}
+
+/// A WAL whose Python-like frames carry source files: `api`, cpu
+/// `[work, main]` 100 @7s (no files: the stack the older files hold too),
+/// `[run@a.py, main]` 30 @8s, `[run@b.py, main]` 8 @9s.
+fn wal_with_files(dir: &Path) -> PathBuf {
+    write_wal(
+        dir,
+        vec![with_files(
+            request(
+                "api",
+                CPU,
+                &[
+                    ("work", "native"),
+                    ("main", "native"),
+                    ("run", "cpython"),
+                    ("run", "cpython"),
+                ],
+                &[&[0, 1], &[2, 1], &[3, 1]],
+                &[(7, 100, 0), (8, 30, 1), (9, 8, 2)],
+            ),
+            &[(2, "a.py"), (3, "b.py")],
+        )],
+    )
+}
+
+fn run_main(file: &str) -> u64 {
+    ng_flatten::stack_id_with_files([("run", "cpython", file), ("main", "native", "")].into_iter())
+}
+
+#[test]
+fn the_source_file_of_a_function_is_stored_and_tells_two_functions_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let wal = wal_with_files(dir.path());
+    let sfst_path = dir.path().join("api.sfst");
+    ng_index::index_profiles_file(&wal, &sfst_path, &ng_index::Metrics::new()).unwrap();
+    let bytes = std::fs::read(&sfst_path).unwrap();
+    assert!(sfst::IndexReader::open(&bytes).unwrap().has_frame_sources());
+
+    // Sealed and as a tail: the same answer.
+    for source in [sealed_at(&sfst_path, "api"), tail(&wal, "api-tail")] {
+        let opened = opened(vec![source]);
+        let data = cpu(&opened, &Selection::new(everything()));
+        assert_eq!((data.rows, data.total), (3, 138));
+        assert_eq!(
+            data.by_stack,
+            HashMap::from([
+                (work_main(), 100),
+                (run_main("a.py"), 30),
+                (run_main("b.py"), 8)
+            ])
+        );
+        let frame = |name: &str, kind: &str, file: &str| {
+            (name.to_string(), kind.to_string(), file.to_string())
+        };
+        assert_eq!(
+            frames_with_files(&data, run_main("a.py")),
+            vec![frame("run", "cpython", "a.py"), frame("main", "native", "")]
+        );
+        assert_eq!(
+            frames_with_files(&data, run_main("b.py")),
+            vec![frame("run", "cpython", "b.py"), frame("main", "native", "")]
+        );
+        // A stack without files has the id and the frames it always had.
+        assert_eq!(
+            frames_with_files(&data, work_main()),
+            vec![frame("work", "native", ""), frame("main", "native", "")]
+        );
+
+        let (tree, top) = build_tree(&data, None, 100, 100);
+        let files = tree.file.as_ref().expect("a file column");
+        let nodes: Vec<(&str, &str, i64)> = (0..tree.len())
+            .map(|i| {
+                (
+                    tree.names[tree.name[i] as usize].as_str(),
+                    tree.names[files[i] as usize].as_str(),
+                    tree.total_value[i],
+                )
+            })
+            .collect();
+        assert_eq!(
+            nodes,
+            [
+                ("all", "", 138),
+                ("main", "", 138),
+                ("work", "", 100),
+                ("run", "a.py", 30),
+                ("run", "b.py", 8),
+            ]
+        );
+        assert_eq!(top.len(), 4);
+        assert!(top.file.is_some());
+    }
+}
+
+/// Files of the code before source files were stored, read by this code:
+/// a sealed file without the `PSRC` chunk, and a WAL of payload format 4
+/// both as a tail and indexed now.
+#[test]
+fn files_written_before_source_files_were_stored_still_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let old_wal = v4_file(V4_CHECKOUT_WAL);
+    let old_sfst = v4_file("cart.sfst");
+    assert_eq!(
+        wal::Reader::open(&old_wal).unwrap().header().payload_format,
+        ng_flatten::PROFILE_FRAME_PAYLOAD_FORMAT_V4
+    );
+    let bytes = std::fs::read(&old_sfst).unwrap();
+    let reader = sfst::IndexReader::open(&bytes).unwrap();
+    assert!(reader.has_stack_dictionary() && !reader.has_frame_sources());
+
+    let as_tail = vec![
+        sealed_at(&old_sfst, "cart"),
+        tail(&old_wal, "checkout-tail"),
+    ];
+    let indexed_now = vec![
+        sealed_at(&old_sfst, "cart"),
+        sealed(dir.path(), &old_wal, "checkout"),
+    ];
+    for sources in [as_tail, indexed_now] {
+        let opened = opened(sources);
+        let data = cpu(&opened, &Selection::new(everything()));
+        assert_eq!(data.status, QueryStatus::Complete);
+        // What `world_wals` says of `checkout` and `cart`.
+        assert_eq!((data.rows, data.total), (5, 45));
+        assert_eq!(
+            data.by_stack,
+            HashMap::from([(work_main(), 22), (read_main(), 20), (gc_main(), 3)])
+        );
+        assert_eq!(
+            frames(&data, work_main()),
+            pairs(&[("work", "native"), ("main", "native")])
+        );
+        assert_eq!(
+            frames(&data, gc_main()),
+            pairs(&[("gc", "jvm"), ("main", "native")])
+        );
+        assert!(data.frames.iter().all(|f| f.file.is_empty()));
+        // And the answer has the shape it had: no file column.
+        let (tree, top) = build_tree(&data, None, 100, 100);
+        assert_eq!((&tree.file, &top.file), (&None, &None));
+        assert_eq!(tree.total_value[0], 45);
+
+        let alloc = aggregate(
+            &opened,
+            &Selection::new(everything()),
+            "alloc_space",
+            None,
+            DEFAULT_LIMITS,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!((alloc.rows, alloc.total), (1, 1000));
+    }
+
+    // The old WAL indexed now is the file the old code sealed from it:
+    // frames without a file add no chunk.
+    let now = dir.path().join("now.sfst");
+    ng_index::index_profiles_file(&old_wal, &now, &ng_index::Metrics::new()).unwrap();
+    let bytes = std::fs::read(&now).unwrap();
+    assert!(!sfst::IndexReader::open(&bytes).unwrap().has_frame_sources());
+}
+
+/// One query over files written before source files were stored and
+/// files written since: the stacks without files merge by id as before,
+/// and the functions with a file stand beside them.
+#[test]
+fn old_and_new_files_answer_one_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let new_wal = wal_with_files(dir.path());
+    let old = [
+        sealed_at(&v4_file("cart.sfst"), "cart"),
+        tail(&v4_file(V4_CHECKOUT_WAL), "checkout-tail"),
+    ];
+    // The newer file first and last: the answer does not depend on which
+    // file names a shared stack.
+    let orders = [
+        vec![
+            sealed(dir.path(), &new_wal, "api"),
+            old[0].clone(),
+            old[1].clone(),
+        ],
+        vec![old[1].clone(), old[0].clone(), tail(&new_wal, "api-tail")],
+    ];
+    for sources in orders {
+        let opened = opened(sources);
+        let data = cpu(&opened, &Selection::new(everything()));
+        assert_eq!(data.status, QueryStatus::Complete);
+        assert_eq!((data.rows, data.total), (8, 183));
+        assert_eq!(
+            data.by_stack,
+            HashMap::from([
+                (work_main(), 122),
+                (read_main(), 20),
+                (gc_main(), 3),
+                (run_main("a.py"), 30),
+                (run_main("b.py"), 8),
+            ])
+        );
+        let (tree, top) = build_tree(&data, None, 100, 100);
+        let files = top.file.as_ref().expect("a file column");
+        let functions: Vec<(&str, &str, i64, i64)> = (0..top.len())
+            .map(|i| {
+                (
+                    tree.names[top.name[i] as usize].as_str(),
+                    tree.names[files[i] as usize].as_str(),
+                    top.self_value[i],
+                    top.total_value[i],
+                )
+            })
+            .collect();
+        assert_eq!(
+            functions,
+            [
+                ("work", "", 122, 122),
+                ("run", "a.py", 30, 30),
+                ("read", "", 20, 20),
+                ("run", "b.py", 8, 8),
+                ("gc", "", 3, 3),
+                ("main", "", 0, 183),
+            ]
+        );
+        let focus = build_focus(
+            &data,
+            None,
+            FocusTarget {
+                name: "run",
+                kind: "cpython",
+                file: None,
+            },
+            100,
+        );
+        assert_eq!(
+            (focus.self_value, focus.total_value, focus.occurrences),
+            (38, 38, 2)
+        );
+    }
 }

@@ -461,7 +461,9 @@ pub(crate) mod tests {
             Some(ServiceStream::new("", "")),
         );
         let frame = reader.next_frame().unwrap().expect("one frame");
-        let decoded = ng_flatten::decode_profile_frame(frame.data).unwrap();
+        let decoded =
+            ng_flatten::decode_profile_frame(frame.data, ng_flatten::PROFILE_FRAME_PAYLOAD_FORMAT)
+                .unwrap();
         assert_eq!(decoded.resources[0].scopes[0].samples.len(), 2);
         assert_eq!(decoded.stacks.stacks.len(), 1);
     }

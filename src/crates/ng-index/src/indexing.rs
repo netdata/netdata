@@ -692,7 +692,15 @@ fn populate_profile_row_index(
     row_index: &mut RowIndex<'_>,
     metrics: &Metrics,
 ) -> Result<SfstStats, Error> {
-    check_payload_format(reader, ng_flatten::PROFILE_FRAME_PAYLOAD_FORMAT)?;
+    // The current codec, or the previous one (frames without a source
+    // file): WAL files written before the upgrade are still indexed.
+    let payload_format = reader.header().payload_format;
+    if !ng_flatten::profile_frame_format_supported(payload_format) {
+        return Err(Error::PayloadFormat {
+            found: payload_format,
+            expected: ng_flatten::PROFILE_FRAME_PAYLOAD_FORMAT,
+        });
+    }
     let mut stats = SfstStats::default();
     let mut kv = String::new();
     let mut flattener = ng_flatten::Flattener::new();
@@ -717,9 +725,11 @@ fn populate_profile_row_index(
 
         let flattened: ng_flatten::FlattenedProfileRequest = {
             let _t = metrics.scope("deserialize");
-            ng_flatten::decode_profile_frame(frame.data).map_err(|err| Error::BincodeDecode {
-                frame: stats.frames,
-                err,
+            ng_flatten::decode_profile_frame(frame.data, payload_format).map_err(|err| {
+                Error::BincodeDecode {
+                    frame: stats.frames,
+                    err,
+                }
             })?
         };
 
@@ -729,12 +739,12 @@ fn populate_profile_row_index(
         let paths: Vec<String> = (0..tree.len() as NodeId).map(|id| tree.path(id)).collect();
 
         // Merge this frame's stacks into the file's dictionary, resolving
-        // each frame index to its `(name, kind)` strings — the positions are
-        // frame-local, the strings and the id are not. A frame index the
+        // each frame index to its `(name, kind, source file)` strings — the
+        // positions are frame-local, the strings and the id are not. A frame index the
         // frame's own dictionary lacks is skipped, as the flattener's id hash
         // skips it. A stack an earlier frame already added is ignored.
         for stack in &flattened.stacks.stacks {
-            stacks.add(
+            stacks.add_with_files(
                 stack.id,
                 stack
                     .frames

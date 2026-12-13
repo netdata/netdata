@@ -50,7 +50,7 @@
 //! - Traces signal: `trace_index`, `trace_bloom`, `span_extras`,
 //!   `trace_rollup` (the TIDX / TBLM / EVNB+LNKB / TRSU chunks),
 //!   `trace_combine` (the one trace assembler, shared with `sfsq`).
-//! - Profiles signal: `stack_dictionary` (the PDIC chunk).
+//! - Profiles signal: `stack_dictionary` (the PDIC and PSRC chunks).
 //!
 //! The re-exports below are the public surface: those entry points plus
 //! the data vocabulary they exchange.
@@ -123,7 +123,7 @@ pub use reader::{read_summary, read_summary_path};
 pub use registry::{Evictions, File, Registry, RetentionPolicy};
 pub use row_index::RowIndex;
 pub use span_extras::{EventIndex, EventRef, EventRows, LinkIndex, LinkRef, LinkRows};
-pub use stack_dictionary::{StackDictionary, StackDictionaryBuilder};
+pub use stack_dictionary::{FrameSources, StackDictionary, StackDictionaryBuilder};
 pub use trace_bloom::{RepeatFilter, TraceIdBloom};
 pub use trace_combine::{CombineOutcome, LoadedSources, SpanRef, SpanSource};
 pub use trace_index::TraceIdIndex;
@@ -235,6 +235,11 @@ const CHUNK_STACK_IDS: chunk_file::ChunkId = *b"PSTK";
 // references, resolved to frame names. Same additive TOC-indexed contract as
 // TIDX (see `stack_dictionary`).
 const CHUNK_STACK_DICTIONARY: chunk_file::ChunkId = *b"PDIC";
+// Optional source file per frame of the stack dictionary, right after it:
+// parallel to PDIC's frame arrays, written only when a frame has a file.
+// Additive: PDIC is unchanged by it, and a reader that does not know PSRC
+// ignores it.
+const CHUNK_FRAME_SOURCES: chunk_file::ChunkId = *b"PSRC";
 
 /// Minimum number of logs in each stream batch. Files with fewer than
 /// `MIN_LOGS_PER_BATCH` total logs use a single batch; otherwise the

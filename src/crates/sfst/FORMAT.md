@@ -128,6 +128,7 @@ within its tier in the trailing bytes.
     "TRSU"      TraceRollup  (per-file trace rollup rows)      No (optional)
     "TRSS"      TraceRollupStats  (per-row rollup stats)      No (optional)
     "PDIC"      StackDictionary  (per-file profile call stacks)  No (optional)
+    "PSRC"      FrameSources  (source file per PDIC frame)     No (optional)
     "MF{hi}{lo}" PrefixMap<BitmapValue>  (mid-card field)     No (one per mid field)
     "HF{hi}{lo}" HighField  (high-card field, columnar SoA)   No (one per high field)
     "SB0{N}"    StreamBatch  (stream-batch N, fixed-width arena)  Yes (at least 1)
@@ -328,11 +329,33 @@ trusted-producer invariant, not validated: a row whose id is missing resolves
 to no frames, never a panic. Same additive TOC-indexed contract as `TIDX`:
 presence needs no format version bump, and pre-profiles readers ignore it.
 
+The optional `PSRC` chunk holds the **source file of each `PDIC` frame**
+(the file that defines the frame's function, as the sender named it):
+`files` (`Vec<String>`, every distinct source file name) and `frame_files`
+(`Vec<u32>`, one entry per frame of `PDIC`, parallel to `frame_names` /
+`frame_kinds`: `0` when the frame's source file is unknown, otherwise one
+more than its index into `files`). The source file is part of a frame's
+identity: two functions of one name and kind in two files are two entries
+of the `PDIC` frame arrays (which may therefore repeat a `(name, kind)`
+pair), and the producer's stack id hashes the file of a frame that has one.
+A frame without a file is stored, and hashed, as before `PSRC` existed.
+
+`PSRC` lives right after `PDIC`, requires it (the writer rejects
+PSRC-without-PDIC at declaration), is written only when at least one frame
+has a source file, and is detected via the TOC
+(`IndexReader::has_frame_sources`). `IndexReader::stack_dictionary` decodes
+it with the dictionary and rejects (`Error::CorruptIndex`) a `frame_files`
+that is not one entry per frame or that points past `files`. Additive in
+both directions: `PDIC` is byte-for-byte what it is without `PSRC`, so a
+file sealed before `PSRC` reads as frames without a source file, and a
+reader that does not know `PSRC` ignores it and still resolves every stack
+by name and kind.
+
 The signal split is producer policy, not format law: the format only fixes
 what each id carries and that everything but `TIMS`/`PRIM`/one `SB{i}` is
 optional. In-tree, `TIDX`/`TBLM`/`EVNB`/`LNKB`/`TRSU`/`TRSS` are written only by
 traces indexing (log trace ids are correlation ids, not a grouping key) and
-`PDIC` only by profiles indexing; logs indexing emits none of them.
+`PDIC`/`PSRC` only by profiles indexing; logs indexing emits none of them.
 
 The rows are listed in the order the canonical producer emits chunk
 bodies. This order is **not** part of the format contract — readers

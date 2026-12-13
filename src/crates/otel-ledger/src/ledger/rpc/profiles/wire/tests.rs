@@ -146,6 +146,19 @@ fn group_by_and_focus_shapes() {
     let focus = view(json!({"focus": {"name": "", "kind": "native"}})).focus;
     let focus = focus.expect("a focus");
     assert_eq!((&*focus.name, &*focus.kind), ("", "native"));
+    // No source file named: the function in any file.
+    assert_eq!(focus.file, None);
+    let file = |file: serde_json::Value| {
+        view(json!({"focus": {"name": "run", "kind": "cpython", "file": file}}))
+            .focus
+            .expect("a focus")
+            .file
+    };
+    assert_eq!(file(json!("app/tasks.py")).as_deref(), Some("app/tasks.py"));
+    // The empty string is the function without a known file; `null` is
+    // no file named.
+    assert_eq!(file(json!("")).as_deref(), Some(""));
+    assert_eq!(file(json!(null)), None);
     for (body, needle) in [
         (json!({"group_by": 7}), "invalid request"),
         (json!({"group_by": ["a"]}), "invalid request"),
@@ -167,6 +180,10 @@ fn group_by_and_focus_shapes() {
         (
             json!({"focus": {"name": "work", "kind": "", "depth": 2}}),
             "unknown field",
+        ),
+        (
+            json!({"focus": {"name": "work", "kind": "", "file": 3}}),
+            "invalid request",
         ),
     ] {
         let message = req_err(body.clone());
@@ -472,6 +489,7 @@ fn the_tree_wire_renames_the_value_columns_and_omits_an_absent_baseline() {
         names: vec!["all".into(), "".into()],
         name: vec![0],
         kind: vec![1],
+        file: None,
         parent: vec![-1],
         self_value: vec![0],
         total_value: vec![i64::MAX],
@@ -498,11 +516,47 @@ fn the_tree_wire_renames_the_value_columns_and_omits_an_absent_baseline() {
     assert_eq!(v["baseline_total"], json!([-5]));
 }
 
+/// The `file` column is on the wire only when the engine has one.
+#[test]
+fn the_file_column_is_on_the_wire_only_when_a_file_is_known() {
+    let tree = sfsq::profiles::Tree {
+        names: vec!["all".into(), "".into(), "run".into(), "a.py".into()],
+        name: vec![0, 2],
+        kind: vec![1, 1],
+        file: Some(vec![1, 3]),
+        parent: vec![-1, 0],
+        self_value: vec![0, 4],
+        total_value: vec![4, 4],
+        baseline_self: None,
+        baseline_total: None,
+    };
+    let v = serde_json::to_value(TreeWire::from(tree)).unwrap();
+    assert_eq!(v["file"], json!([1, 3]));
+    let top = sfsq::profiles::TopFunctions {
+        name: vec![2],
+        kind: vec![1],
+        file: Some(vec![3]),
+        self_value: vec![4],
+        total_value: vec![4],
+        baseline_self: None,
+        baseline_total: None,
+    };
+    let v = serde_json::to_value(TopFunctionsWire::from(top.clone())).unwrap();
+    assert_eq!(
+        v,
+        json!({"name": [2], "kind": [1], "file": [3], "self": [4], "total": [4]})
+    );
+    let without = sfsq::profiles::TopFunctions { file: None, ..top };
+    let v = serde_json::to_value(TopFunctionsWire::from(without)).unwrap();
+    assert!(v.get("file").is_none());
+}
+
 #[test]
 fn the_top_functions_wire_renames_the_value_columns_and_omits_an_absent_baseline() {
     let top = sfsq::profiles::TopFunctions {
         name: vec![2, 4],
         kind: vec![3, 3],
+        file: None,
         self_value: vec![7, 0],
         total_value: vec![7, i64::MAX],
         baseline_self: None,
@@ -571,6 +625,7 @@ fn the_focus_wire_holds_two_trees_and_omits_an_absent_baseline() {
         names: vec!["work".into(), "native".into()],
         name: vec![0],
         kind: vec![1],
+        file: None,
         parent: vec![-1],
         self_value: vec![3],
         total_value: vec![8],

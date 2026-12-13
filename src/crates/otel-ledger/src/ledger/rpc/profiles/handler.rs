@@ -40,10 +40,10 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use sfsq::profiles::{
-    Aggregate, Condition, DEFAULT_LIMITS, Opened, PartialReason, ProfileSource, ProfileType,
-    ProfilesRequestError, QueryStatus, SUGGEST_ITEMS_MAX, Selection, StoredTypes, SuggestData,
-    SuggestQuery, Suggestions, TimeWindow, aggregate_by, breakdown, build_focus, build_tree, open,
-    stored_types, suggest, view_by,
+    Aggregate, Condition, DEFAULT_LIMITS, FocusTarget, Opened, PartialReason, ProfileSource,
+    ProfileType, ProfilesRequestError, QueryStatus, SUGGEST_ITEMS_MAX, Selection, StoredTypes,
+    SuggestData, SuggestQuery, Suggestions, TimeWindow, aggregate_by, breakdown, build_focus,
+    build_tree, open, stored_types, suggest, view_by,
 };
 
 use super::super::grid::grid_for_window_s;
@@ -52,10 +52,11 @@ use super::super::traces::{
     parse_trace_id, resolve_relative_window, resolve_window,
 };
 use super::wire::{
-    BaselineWire, CONDITION_VALUES_MAX, CONDITIONS_MAX, ConditionParams, FocusWire, GroupsWire,
-    InfoResponse, OpWire, OtelProfilesRequest, OtelProfilesResponse, ProfileTypeWire, ProfilesMode,
-    REQUEST_TEXT_MAX_BYTES, SPAN_ID_KEY, SuggestParams, SuggestResponse, TRACE_ID_KEY,
-    TimelineWire, TopFunctionsWire, TreeWire, ViewData, ViewParams, ViewResponse, WindowWire,
+    BaselineWire, CONDITION_VALUES_MAX, CONDITIONS_MAX, ConditionParams, FocusParams, FocusWire,
+    GroupsWire, InfoResponse, OpWire, OtelProfilesRequest, OtelProfilesResponse, ProfileTypeWire,
+    ProfilesMode, REQUEST_TEXT_MAX_BYTES, SPAN_ID_KEY, SuggestParams, SuggestResponse,
+    TRACE_ID_KEY, TimelineWire, TopFunctionsWire, TreeWire, ViewData, ViewParams, ViewResponse,
+    WindowWire,
 };
 use crate::ledger::wal_prefix::WalPrefixes;
 
@@ -364,16 +365,16 @@ impl OtelProfilesHandler {
         if let Some(focus) = &params.focus {
             check_text("focus.name", &focus.name).map_err(client_err)?;
             check_text("focus.kind", &focus.kind).map_err(client_err)?;
+            if let Some(file) = &focus.file {
+                check_text("focus.file", file).map_err(client_err)?;
+            }
         }
         let shape = Shape {
             max_nodes: params.node_budget(),
             max_functions: params.function_budget(),
             group_by: params.group_by.clone(),
             max_groups: params.group_budget(),
-            focus: params
-                .focus
-                .as_ref()
-                .map(|f| (f.name.clone(), f.kind.clone())),
+            focus: params.focus.clone(),
         };
 
         // Admission before capture (which may download); the permit
@@ -635,8 +636,8 @@ struct Shape {
     /// The storage field to break the answer down by.
     group_by: Option<String>,
     max_groups: usize,
-    /// The `(name, kind)` of the function to focus on.
-    focus: Option<(String, String)>,
+    /// The function to focus on.
+    focus: Option<FocusParams>,
 }
 
 /// Shape a view's answer. The tree and the top functions are built here,
@@ -661,8 +662,13 @@ fn view_response(
         shape.max_nodes,
         shape.max_functions,
     );
-    let focus = shape.focus.as_ref().map(|(name, kind)| {
-        let focus = build_focus(&data, baseline_data.as_ref(), name, kind, shape.max_nodes);
+    let focus = shape.focus.as_ref().map(|focus| {
+        let target = FocusTarget {
+            name: &focus.name,
+            kind: &focus.kind,
+            file: focus.file.as_deref(),
+        };
+        let focus = build_focus(&data, baseline_data.as_ref(), target, shape.max_nodes);
         FocusWire::from(focus)
     });
     // An answer that read nothing (busy) still carries the keys asked

@@ -23,13 +23,14 @@ use chunk_file::container::{self, Container};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    BitmapValue, CHUNK_DROPPED_ATTRS, CHUNK_DURATION, CHUNK_FLAGS, CHUNK_META, CHUNK_OBSERVED_TS,
-    CHUNK_PARENT_SPAN_IDS, CHUNK_PRIMARY, CHUNK_SPAN_IDS, CHUNK_STACK_DICTIONARY, CHUNK_STACK_IDS,
-    CHUNK_SUMMARY, CHUNK_TIMS, CHUNK_TRACE_IDS, CHUNK_TRACE_INDEX, CHUNK_VALUES, ColumnType,
-    ColumnsTable, DroppedAttributeCounts, Durations, Error, FieldTable, FieldTier, Flags,
-    HighField, MAGIC, MAX_STREAM_BATCHES, Metadata, ObservedTimestamps, ParentSpanIds, SchemaTree,
-    SpanIds, StackDictionary, StackIds, StreamBatch, Summary, TraceIdIndex, TraceIds, VERSION,
-    Values, high_field_id, mid_field_id, num_stream_batches, stream_batch_id,
+    BitmapValue, CHUNK_DROPPED_ATTRS, CHUNK_DURATION, CHUNK_FLAGS, CHUNK_FRAME_SOURCES, CHUNK_META,
+    CHUNK_OBSERVED_TS, CHUNK_PARENT_SPAN_IDS, CHUNK_PRIMARY, CHUNK_SPAN_IDS,
+    CHUNK_STACK_DICTIONARY, CHUNK_STACK_IDS, CHUNK_SUMMARY, CHUNK_TIMS, CHUNK_TRACE_IDS,
+    CHUNK_TRACE_INDEX, CHUNK_VALUES, ColumnType, ColumnsTable, DroppedAttributeCounts, Durations,
+    Error, FieldTable, FieldTier, Flags, HighField, MAGIC, MAX_STREAM_BATCHES, Metadata,
+    ObservedTimestamps, ParentSpanIds, SchemaTree, SpanIds, StackDictionary, StackIds, StreamBatch,
+    Summary, TraceIdIndex, TraceIds, VERSION, Values, high_field_id, mid_field_id,
+    num_stream_batches, stream_batch_id,
 };
 
 /// Read just the [`Summary`] of an SFST from its bytes.
@@ -626,7 +627,14 @@ impl<'a> ChunkReader<'a> {
         self.container.has_chunk(CHUNK_STACK_DICTIONARY)
     }
 
-    /// Decode and validate the stack dictionary (`PDIC`). Errors with
+    /// Whether this file carries the source files of the stack dictionary's
+    /// frames (`PSRC`); a file written before they were stored does not.
+    pub fn has_frame_sources(&self) -> bool {
+        self.container.has_chunk(CHUNK_FRAME_SOURCES)
+    }
+
+    /// Decode and validate the stack dictionary (`PDIC`), with its frames'
+    /// source files when the file carries them (`PSRC`). Errors with
     /// [`Error::CorruptIndex`] if the decoded dictionary is structurally
     /// inconsistent (see [`StackDictionary::well_formed`]); callers gate on
     /// [`has_stack_dictionary`](Self::has_stack_dictionary).
@@ -639,7 +647,13 @@ impl<'a> ChunkReader<'a> {
         // guarantees PDIC ⟹ stack_id at write time; this is the read-side
         // guard for files produced out-of-band.
         self.require_column(StackIds::NAME, StackIds::COLUMN_TYPE)?;
-        let dictionary: StackDictionary = unpack(self.chunk_raw_by_id(CHUNK_STACK_DICTIONARY)?)?;
+        let mut dictionary: StackDictionary =
+            unpack(self.chunk_raw_by_id(CHUNK_STACK_DICTIONARY)?)?;
+        // The frames' source files, where the file stores them (`PSRC`); a
+        // file written before them has none, and its frames have no file.
+        if self.has_frame_sources() {
+            dictionary.set_sources(unpack(self.chunk_raw_by_id(CHUNK_FRAME_SOURCES)?)?);
+        }
         if !dictionary.well_formed() {
             return Err(Error::CorruptIndex(
                 "stack dictionary is structurally inconsistent".into(),

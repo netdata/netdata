@@ -2,7 +2,8 @@
 //! `on_call`: the view over sealed files and a live WAL (chunk and
 //! tail), the profile type's selection and default, conditions, the
 //! samples linked to a trace or a span, the comparison, the top
-//! functions, the breakdown by a field, the focus on a function,
+//! functions, the breakdown by a field, the focus on a function, the
+//! source file of each function,
 //! suggestions of a selection, the stored profile types, the node budget, an empty window, tenant scoping, admission, and the
 //! transport status boundary (400s).
 //!
@@ -14,7 +15,9 @@
 //! (`sfsq/tests/profiles.rs`) and its tree unit tests, source capture in
 //! the traces `sources/tests.rs`.
 use super::*;
-use crate::ledger::rpc::profiles::fixtures::{install_sealed, install_wal, linked, profile_req};
+use crate::ledger::rpc::profiles::fixtures::{
+    install_sealed, install_wal, linked, profile_req, with_sources,
+};
 use crate::ledger::rpc::profiles::wire::MAX_FUNCTIONS_DEFAULT;
 use crate::ledger::rpc::traces::fixtures::make_registries;
 use otel_bridge::function::ProgressState;
@@ -671,6 +674,223 @@ async fn focus_answers_the_callers_and_callees_of_a_function() {
 }
 
 /// The focus trees are built before the node budget and cut with it.
+/// A Python-like service whose frames carry source files (and line
+/// numbers, which are not stored), under the default tenant:
+///
+/// - sealed 1, `api`: cpu `[run@app/tasks.py, handle@app/views.py,
+///   <module>@app/main.py]` 10 @1s; `[run@lib/pool.py, handle, <module>]`
+///   6 @2s; `[read (kernel, no file), run@lib/pool.py, handle, <module>]`
+///   4 @3s.
+/// - live WAL 2, `api`: the first stack again, 5 @4s and 1 @5s.
+///
+/// Two functions are named `run`: one in `app/tasks.py`, one in
+/// `lib/pool.py`. cpu: 5 rows, 26 in total.
+async fn sources_handler() -> OtelProfilesHandler {
+    let registries = make_registries();
+    let python = |name| (name, "cpython");
+    install_sealed(
+        &registries,
+        "default",
+        1,
+        vec![with_sources(
+            profile_req(
+                "api",
+                CPU,
+                &[
+                    python("<module>"),
+                    python("handle"),
+                    python("run"),
+                    python("run"),
+                    ("read", "kernel"),
+                ],
+                &[&[2, 1, 0], &[3, 1, 0], &[4, 3, 1, 0]],
+                &[(T0 + 1, 10, 0), (T0 + 2, 6, 1), (T0 + 3, 4, 2)],
+            ),
+            &[
+                (0, "app/main.py", 3),
+                (1, "app/views.py", 41),
+                (2, "app/tasks.py", 17),
+                (3, "lib/pool.py", 88),
+            ],
+        )],
+    )
+    .await;
+    install_wal(
+        &registries,
+        "default",
+        2,
+        vec![with_sources(
+            profile_req(
+                "api",
+                CPU,
+                &[python("<module>"), python("handle"), python("run")],
+                &[&[2, 1, 0]],
+                // Another line of the same function: the same frame.
+                &[(T0 + 4, 5, 0), (T0 + 5, 1, 0)],
+            ),
+            &[
+                (0, "app/main.py", 3),
+                (1, "app/views.py", 44),
+                (2, "app/tasks.py", 19),
+            ],
+        )],
+    )
+    .await;
+    make_handler_over(registries)
+}
+
+/// The whole `tree` and `top_functions` of a view over frames with
+/// source files: the `file` column beside `name` and `kind`, all three
+/// indexes into `tree.names`.
+#[tokio::test]
+async fn the_view_names_the_source_file_of_each_function() {
+    let h = sources_handler().await;
+    let data = view_of(&h, json!({})).await;
+    assert_eq!((&data["total"], &data["rows"]), (&json!(26), &json!(5)));
+    assert_eq!(
+        data["tree"],
+        json!({
+            "names": [
+                "all", "", "<module>", "cpython", "app/main.py", "handle", "app/views.py",
+                "run", "app/tasks.py", "lib/pool.py", "read", "kernel"
+            ],
+            // all, <module>, handle, run (tasks.py), run (pool.py), read
+            "name":   [0, 2, 5, 7, 7, 10],
+            "kind":   [1, 3, 3, 3, 3, 11],
+            // `all` and the kernel frame have no source file: the empty
+            // string, `names[1]`.
+            "file":   [1, 4, 6, 8, 9, 1],
+            "parent": [-1, 0, 1, 2, 2, 4],
+            "self":   [0, 0, 0, 16, 6, 4],
+            "total":  [26, 26, 26, 16, 10, 4],
+        })
+    );
+    // The two `run` are two functions.
+    assert_eq!(
+        data["top_functions"],
+        json!({
+            // run (tasks.py), run (pool.py), read, <module>, handle
+            "name":  [7, 7, 10, 2, 5],
+            "kind":  [3, 3, 11, 3, 3],
+            "file":  [8, 9, 1, 4, 6],
+            "self":  [16, 6, 4, 0, 0],
+            "total": [16, 10, 4, 26, 26],
+        })
+    );
+}
+
+/// `focus` with a `file` is one function; without, every function of the
+/// name and kind together.
+#[tokio::test]
+async fn focus_names_a_function_in_one_source_file_or_in_any() {
+    let h = sources_handler().await;
+    let run = |file: Option<&str>| {
+        let mut focus = json!({"name": "run", "kind": "cpython"});
+        if let Some(file) = file {
+            focus["file"] = json!(file);
+        }
+        json!({"focus": focus})
+    };
+
+    let data = view_of(&h, run(Some("lib/pool.py"))).await;
+    assert_eq!(
+        data["focus"],
+        json!({
+            "self": 6,
+            "total": 10,
+            "occurrences": 2,
+            // Who calls it: handle, called by <module>. Every node has a
+            // source file, so the table holds no empty string.
+            "callers": {
+                "names": [
+                    "run", "cpython", "lib/pool.py", "handle", "app/views.py", "<module>",
+                    "app/main.py"
+                ],
+                "name":   [0, 3, 5],
+                "kind":   [1, 1, 1],
+                "file":   [2, 4, 6],
+                "parent": [-1, 0, 1],
+                "self":   [0, 0, 10],
+                "total":  [10, 10, 10],
+            },
+            // What it calls: the kernel's read, which has no source file.
+            "callees": {
+                "names": ["run", "cpython", "lib/pool.py", "read", "kernel", ""],
+                "name":   [0, 3],
+                "kind":   [1, 4],
+                "file":   [2, 5],
+                "parent": [-1, 0],
+                "self":   [6, 4],
+                "total":  [10, 4],
+            },
+        })
+    );
+
+    let data = view_of(&h, run(Some("app/tasks.py"))).await;
+    assert_eq!(
+        (&data["focus"]["self"], &data["focus"]["total"]),
+        (&json!(16), &json!(16))
+    );
+
+    // No file: both `run` as one function, whose own file is unknown.
+    let data = view_of(&h, run(None)).await;
+    let focus = &data["focus"];
+    assert_eq!(
+        (&focus["self"], &focus["total"], &focus["occurrences"]),
+        (&json!(22), &json!(26), &json!(3))
+    );
+    assert_eq!(
+        focus["callees"],
+        json!({
+            "names": ["run", "cpython", "read", "kernel"],
+            "name":   [0, 2],
+            "kind":   [1, 3],
+            "parent": [-1, 0],
+            "self":   [22, 4],
+            "total":  [26, 4],
+        })
+    );
+    assert_eq!(
+        focus["callers"]["names"],
+        json!([
+            "run",
+            "cpython",
+            "handle",
+            "app/views.py",
+            "<module>",
+            "app/main.py",
+            ""
+        ])
+    );
+    assert_eq!(focus["callers"]["file"], json!([6, 3, 5]));
+
+    // A file the function is not in, and the function without a file:
+    // nothing, and no error.
+    for file in ["app/other.py", ""] {
+        let data = view_of(&h, run(Some(file))).await;
+        assert_eq!(
+            (&data["focus"]["total"], &data["focus"]["occurrences"]),
+            (&json!(0), &json!(0)),
+            "{file:?}"
+        );
+    }
+}
+
+/// Samples without source files answer without a `file` column anywhere.
+#[tokio::test]
+async fn a_view_without_source_files_has_no_file_column() {
+    let h = world_handler().await;
+    let data = view_of(&h, json!({"focus": {"name": "main", "kind": "native"}})).await;
+    for object in [
+        &data["tree"],
+        &data["top_functions"],
+        &data["focus"]["callers"],
+        &data["focus"]["callees"],
+    ] {
+        assert!(object.get("name").is_some() && object.get("file").is_none());
+    }
+}
+
 #[tokio::test]
 async fn the_focus_trees_are_cut_to_max_nodes_on_their_own() {
     let registries = make_registries();
@@ -1588,6 +1808,7 @@ async fn requests_the_handler_rejects_are_400s_too() {
     let long_group = format!(r#"{{"group_by": "{long}"}}"#);
     let long_focus_name = format!(r#"{{"focus": {{"name": "{long}", "kind": ""}}}}"#);
     let long_focus_kind = format!(r#"{{"focus": {{"name": "f", "kind": "{long}"}}}}"#);
+    let long_focus_file = format!(r#"{{"focus": {{"name": "f", "kind": "", "file": "{long}"}}}}"#);
     for (payload, needle) in [
         (&br#"{"after": 200, "before": 100}"#[..], "invalid window"),
         (br#"{"before": 99999999999}"#, "'before' is outside"),
@@ -1669,6 +1890,7 @@ async fn requests_the_handler_rejects_are_400s_too() {
         (long_group.as_bytes(), "'group_by' is 1025 bytes"),
         (long_focus_name.as_bytes(), "'focus.name' is 1025 bytes"),
         (long_focus_kind.as_bytes(), "'focus.kind' is 1025 bytes"),
+        (long_focus_file.as_bytes(), "'focus.file' is 1025 bytes"),
         (
             br#"{"suggest": {}, "after": 200, "before": 100}"#,
             "invalid window",

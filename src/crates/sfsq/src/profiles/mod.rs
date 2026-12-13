@@ -15,7 +15,9 @@
 //! timestamp, a signed `value`, a `stack_id`, and facet fields
 //! (`resource.attributes.*`, `scope.*`, `profile.type`, `profile.unit`,
 //! `attributes.*`); each file carries the dictionary resolving its stack
-//! ids to frames, and, when a sample of it links to a span, the trace id
+//! ids to frames — a function name, a runtime kind and, where the sender
+//! named one and the file was written since they are stored, the source
+//! file of the function — and, when a sample of it links to a span, the trace id
 //! and span id columns. Values of different profile types have different
 //! units and are never summed together: every aggregation reads ONE
 //! `profile.type`.
@@ -89,4 +91,6 @@ pub use suggest::{
     SUGGEST_ITEMS_MAX, SUGGEST_SCAN_ROWS, SuggestData, SuggestQuery, SuggestedValue, Suggestions,
     UNCOUNTED_VALUES_MAX, suggest,
 };
-pub use tree::{Focus, OTHER_NODE, ROOT_NODE, TopFunctions, Tree, build_focus, build_tree};
+pub use tree::{
+    Focus, FocusTarget, OTHER_NODE, ROOT_NODE, TopFunctions, Tree, build_focus, build_tree,
+};

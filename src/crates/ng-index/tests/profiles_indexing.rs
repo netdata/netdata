@@ -411,3 +411,85 @@ fn profiles_indexing_refuses_traces_payload_format() {
     let range = wal::FrameRange::new(wal::HEADER_SIZE as u64, len);
     refused(index_profiles_range(&wal_path, range).map(drop));
 }
+
+/// A WAL of the previous profiles frame codec (payload format 4: frames
+/// without a source file), written by the code that had it, still
+/// indexes: `checkout`'s cpu `[work, main]` and `[read, main]` and its
+/// alloc_space `[work, main]` (the first WAL of the `sfsq` profiles
+/// suite's world).
+#[test]
+fn a_wal_of_the_previous_frame_codec_still_indexes() {
+    let wal_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../sfsq/tests/data/profiles-v4/\
+         11112222333344445555666677778888-9999aaaabbbbccccddddeeeeffff0000-00001-0000000001-0000000000000000.wal",
+    );
+    let header_format = wal::Reader::open(&wal_path)
+        .unwrap()
+        .header()
+        .payload_format;
+    assert_eq!(header_format, ng_flatten::PROFILE_FRAME_PAYLOAD_FORMAT_V4);
+    assert_ne!(header_format, ng_flatten::PROFILE_FRAME_PAYLOAD_FORMAT);
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("old.sfst");
+    let (summary, _) = index_profiles_file(&wal_path, &out, &Metrics::new()).unwrap();
+    assert_eq!(summary.record_count, 4);
+    let bytes = std::fs::read(&out).unwrap();
+    let idx = IndexReader::open(&bytes).unwrap();
+    assert_eq!(idx.values().unwrap().0, [10, 20, 1000, 5]);
+    let dict = idx.stack_dictionary().unwrap();
+    assert_eq!(dict.len(), 2);
+    assert_eq!(
+        dict.frames(work_main()).unwrap().collect::<Vec<_>>(),
+        [("work", "native"), ("main", "native")]
+    );
+    assert_eq!(
+        dict.frames(read_main()).unwrap().collect::<Vec<_>>(),
+        [("read", "kernel"), ("main", "native")]
+    );
+    // No frame has a source file: no chunk for them.
+    assert!(!idx.has_frame_sources() && dict.sources().is_empty());
+}
+
+/// The function's source file reaches the file's dictionary, and two
+/// functions of one name in two files are two frames and two stacks.
+#[test]
+fn the_source_file_of_a_function_is_indexed() {
+    let mut req = request(
+        "cpu",
+        &[("main", "native"), ("run", "cpython"), ("run", "cpython")],
+        &[&[1, 0], &[2, 0]],
+        &[(100, 1, 0, false), (200, 2, 1, false)],
+    );
+    let dictionary = req.dictionary.as_mut().unwrap();
+    for (function, file) in [(2, "a.py"), (3, "b.py")] {
+        dictionary.string_table.push(file.to_string());
+        dictionary.function_table[function].filename_strindex =
+            dictionary.string_table.len() as i32 - 1;
+    }
+    let bytes = index_wal(vec![req]);
+    let idx = IndexReader::open(&bytes).unwrap();
+    assert!(idx.has_frame_sources());
+    let dict = idx.stack_dictionary().unwrap();
+    let stacks: Vec<u64> = idx
+        .stack_ids()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_u64())
+        .collect();
+    let id = |file| {
+        ng_flatten::stack_id_with_files(
+            [("run", "cpython", file), ("main", "native", "")].into_iter(),
+        )
+    };
+    assert_eq!(stacks, [id("a.py"), id("b.py")]);
+    let files = |id| -> Vec<(&str, &str)> {
+        dict.frame_indexes(id)
+            .unwrap()
+            .iter()
+            .map(|&f| (dict.frame(f).unwrap().0, dict.frame_file(f)))
+            .collect()
+    };
+    assert_eq!(files(id("a.py")), [("run", "a.py"), ("main", "")]);
+    assert_eq!(files(id("b.py")), [("run", "b.py"), ("main", "")]);
+}

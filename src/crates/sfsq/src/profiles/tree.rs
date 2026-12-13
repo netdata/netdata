@@ -6,8 +6,15 @@
 //!
 //! - **Shape**: a synthetic root named [`ROOT_NODE`] holds every stack.
 //!   Stored stacks are leaf first; the tree walks them from the outermost
-//!   caller down. A node is identified by its path of `(name, kind)` from
-//!   the root, so one function called from two places is two nodes.
+//!   caller down. A node is identified by its path of functions from the
+//!   root, so one function called from two places is two nodes.
+//! - **Functions**: a function is a `(name, kind, source file)`, the
+//!   aggregate's frame. The file is empty when unknown; a function with a
+//!   known file and one of the same name and kind without (or in another
+//!   file) are two functions, in the tree and in the top functions. Each
+//!   output carries a `file` column only when one of its entries has a
+//!   known file, so an answer over stacks without files is the answer of
+//!   before files were stored.
 //! - **Values**: a node's `self` is the value of the stacks ending at it,
 //!   its `total` the value of the stacks passing through it. With a
 //!   baseline, each node carries both pairs; a node only one side holds
@@ -21,23 +28,23 @@
 //!   fold node). Every parent's total still equals its self plus its
 //!   children's totals, and the root total is exact.
 //! - **Order**: parents before children, depth first; children by current
-//!   total descending, then name, then kind (a fold node after a real node
-//!   it ties with). The output is the same for the same aggregates
+//!   total descending, then name, kind and file (a fold node after a real
+//!   node it ties with). The output is the same for the same aggregates
 //!   whatever their map iteration order.
-//! - **Top functions**: a function is a `(name, kind)`, wherever it is
-//!   called from. Its `self` is the value of the stacks it is the leaf
+//! - **Top functions**: a function wherever it is called from. Its `self` is the value of the stacks it is the leaf
 //!   of, its `total` the value of the stacks it is in — a stack counts
 //!   once, however many times the function recurs in it. They are summed
 //!   over every stack, so the node budget never changes them and neither
 //!   [`ROOT_NODE`] nor [`OTHER_NODE`] is one. At most `max_functions` are
 //!   listed: those with the largest `max(current self, baseline self)`,
 //!   ordered by current self descending, then current total descending,
-//!   baseline self descending, name and kind.
+//!   baseline self descending, name, kind and file.
 //!
-//! - **Focus**: [`build_focus`] answers one function — a `(name, kind)`,
-//!   the identity of the top functions — from every stack that holds it,
-//!   as two trees of the shape above whose root is the function instead
-//!   of [`ROOT_NODE`]. A stack is cut at the function's OUTERMOST
+//! - **Focus**: [`build_focus`] answers one function — a
+//!   [`FocusTarget`]: a `(name, kind)` in one source file, or in any when
+//!   no file is named (then every function of that name and kind is the
+//!   target, together) — from every stack that holds it, as two trees of
+//!   the shape above whose root is the function instead of [`ROOT_NODE`]. A stack is cut at the function's OUTERMOST
 //!   occurrence (the one nearest the stack's root), so a stack counts
 //!   once however deep the function recurs. *Callees*: the frames the
 //!   function calls from there, down to the leaf, merged under the root;
@@ -55,10 +62,10 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
-use super::aggregate::{Aggregate, UNKNOWN_FRAME};
+use super::aggregate::{Aggregate, Frame, UNKNOWN_FRAME};
 
-/// A function, as the builder numbers the distinct `(name, kind)` frames
-/// of both sides.
+/// A function, as the builder numbers the distinct `(name, kind, file)`
+/// frames of both sides.
 type FunctionId = u32;
 
 /// The name of the synthetic root node.
@@ -70,12 +77,16 @@ pub const OTHER_NODE: &str = "other";
 /// parents before children (depth-first pre-order), node 0 the root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tree {
-    /// The string table of `name` and `kind`.
+    /// The string table of `name`, `kind` and `file`.
     pub names: Vec<String>,
     /// Per node: its function name, an index into `names`.
     pub name: Vec<u32>,
     /// Per node: its frame kind, an index into `names`.
     pub kind: Vec<u32>,
+    /// Per node: its function's source file, an index into `names` (of
+    /// the empty string for a node whose file is unknown). `None` when no
+    /// node has a known file.
+    pub file: Option<Vec<u32>>,
     /// Per node: its parent's index; `-1` for the root.
     pub parent: Vec<i32>,
     /// Per node: the value of the stacks ending at it.
@@ -96,6 +107,10 @@ pub struct TopFunctions {
     pub name: Vec<u32>,
     /// Per function: its frame kind, an index into the tree's `names`.
     pub kind: Vec<u32>,
+    /// Per function: its source file, an index into the tree's `names`
+    /// (of the empty string when unknown). `None` when no listed function
+    /// has a known file.
+    pub file: Option<Vec<u32>>,
     /// Per function: the value of the stacks it is the leaf of.
     pub self_value: Vec<i64>,
     /// Per function: the value of the stacks it is in.
@@ -199,6 +214,8 @@ impl Node {
 struct Function<'a> {
     name: &'a str,
     kind: &'a str,
+    /// The source file; empty when unknown.
+    file: &'a str,
     current: Values,
     baseline: Values,
 }
@@ -212,23 +229,26 @@ impl Function<'_> {
     }
 }
 
+/// What names a node: `(name, kind, file)`.
+type Label<'a> = (&'a str, &'a str, &'a str);
+
 /// The full tree — nodes found by `(parent, function)` — and the
 /// functions' own sums.
 struct Full<'a> {
-    /// The `(name, kind)` of node 0.
-    root: (&'a str, &'a str),
+    /// The label of node 0.
+    root: Label<'a>,
     nodes: Vec<Node>,
     functions: Vec<Function<'a>>,
 }
 
 impl<'a> Full<'a> {
-    /// The `(name, kind)` of a node.
-    fn label(&self, node: NodeId) -> (&'a str, &'a str) {
+    /// The label of a node.
+    fn label(&self, node: NodeId) -> Label<'a> {
         if node == 0 {
             return self.root;
         }
         let function = &self.functions[self.nodes[node as usize].function as usize];
-        (function.name, function.kind)
+        (function.name, function.kind, function.file)
     }
 
     fn children(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
@@ -244,9 +264,9 @@ impl<'a> Full<'a> {
 struct Builder<'a> {
     full: Full<'a>,
     index: hashbrown::HashMap<(NodeId, FunctionId), NodeId>,
-    /// The functions by `(name, kind)`; filled from the first use of
+    /// The functions by label; filled from the first use of
     /// [`function`](Self::function).
-    function_index: hashbrown::HashMap<(&'a str, &'a str), FunctionId>,
+    function_index: hashbrown::HashMap<Label<'a>, FunctionId>,
     /// Per function: the last stack that counted into its total, so a
     /// stack the function recurs in counts once.
     counted_in: Vec<u32>,
@@ -257,14 +277,14 @@ struct Builder<'a> {
 impl<'a> Builder<'a> {
     /// An empty tree whose root is the synthetic [`ROOT_NODE`].
     fn new() -> Self {
-        Self::rooted_at(ROOT_NODE, "")
+        Self::rooted_at((ROOT_NODE, "", ""))
     }
 
-    /// An empty tree whose root is named `(name, kind)`.
-    fn rooted_at(name: &'a str, kind: &'a str) -> Self {
+    /// An empty tree whose root has the label `root`.
+    fn rooted_at(root: Label<'a>) -> Self {
         Self {
             full: Full {
-                root: (name, kind),
+                root,
                 nodes: vec![Node::new(0, NO_NODE, NO_NODE)],
                 functions: Vec::new(),
             },
@@ -275,8 +295,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The function `(name, kind)`, new or known.
-    fn function(&mut self, name: &'a str, kind: &'a str) -> FunctionId {
+    /// The function of a label, new or known.
+    fn function(&mut self, label: Label<'a>) -> FunctionId {
         let functions = &self.full.functions;
         if self.function_index.len() < functions.len() {
             // Functions were pushed without a lookup: index them now.
@@ -284,22 +304,23 @@ impl<'a> Builder<'a> {
                 functions
                     .iter()
                     .enumerate()
-                    .map(|(at, f)| ((f.name, f.kind), at as FunctionId)),
+                    .map(|(at, f)| ((f.name, f.kind, f.file), at as FunctionId)),
             );
         }
-        if let Some(&function) = self.function_index.get(&(name, kind)) {
+        if let Some(&function) = self.function_index.get(&label) {
             return function;
         }
-        let function = self.push_function(name, kind);
-        self.function_index.insert((name, kind), function);
+        let function = self.push_function(label);
+        self.function_index.insert(label, function);
         function
     }
 
-    fn push_function(&mut self, name: &'a str, kind: &'a str) -> FunctionId {
+    fn push_function(&mut self, (name, kind, file): Label<'a>) -> FunctionId {
         let function = self.full.functions.len() as FunctionId;
         self.full.functions.push(Function {
             name,
             kind,
+            file,
             current: Values::default(),
             baseline: Values::default(),
         });
@@ -332,8 +353,8 @@ impl<'a> Builder<'a> {
             .frames
             .iter()
             .map(|frame| match first {
-                true => self.push_function(&frame.name, &frame.kind),
-                false => self.function(&frame.name, &frame.kind),
+                true => self.push_function(label_of(frame)),
+                false => self.function(label_of(frame)),
             })
             .collect();
         for (id, &value) in &aggregate.by_stack {
@@ -360,7 +381,7 @@ impl<'a> Builder<'a> {
                 // An aggregate resolves every id it sums; one that does
                 // not still keeps its value in the tree.
                 None => {
-                    let unknown = self.function(UNKNOWN_FRAME, "");
+                    let unknown = self.function((UNKNOWN_FRAME, "", ""));
                     step(self, unknown);
                 }
             }
@@ -410,6 +431,11 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// The label of an aggregate's frame.
+fn label_of(frame: &Frame) -> Label<'_> {
+    (&frame.name, &frame.kind, &frame.file)
+}
+
 /// Build the call tree of `current`, compared with `baseline` when given,
 /// of at most `max_nodes` nodes, and the at most `max_functions` top
 /// functions of the same stacks (their names join the tree's string
@@ -430,9 +456,12 @@ pub fn build_tree(
     let mut out = emit(&full, max_nodes, baseline.is_some());
 
     let functions = top(&full.functions, max_functions);
+    // The file column only when a listed function has a known file.
+    let with_files = functions.iter().any(|f| !f.file.is_empty());
     let mut top = TopFunctions {
         name: Vec::with_capacity(functions.len()),
         kind: Vec::with_capacity(functions.len()),
+        file: with_files.then(Vec::new),
         self_value: Vec::with_capacity(functions.len()),
         total_value: Vec::with_capacity(functions.len()),
         baseline_self: baseline.is_some().then(Vec::new),
@@ -441,6 +470,9 @@ pub fn build_tree(
     for function in functions {
         top.name.push(out.intern(function.name));
         top.kind.push(out.intern(function.kind));
+        if let Some(column) = &mut top.file {
+            column.push(out.intern(function.file));
+        }
         top.self_value.push(function.current.own);
         top.total_value.push(function.current.total);
         if let Some(column) = &mut top.baseline_self {
@@ -477,10 +509,29 @@ pub struct Focus {
     pub callees: Tree,
 }
 
+/// The function a focus is on: a `(name, kind)` in one source file, or
+/// in any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusTarget<'a> {
+    pub name: &'a str,
+    pub kind: &'a str,
+    /// `Some`: only the function of this source file (the empty string:
+    /// the function without a known file). `None`: every function of the
+    /// name and kind, whatever its file, together.
+    pub file: Option<&'a str>,
+}
+
+impl FocusTarget<'_> {
+    fn is(&self, frame: &Frame) -> bool {
+        &*frame.name == self.name
+            && &*frame.kind == self.kind
+            && self.file.is_none_or(|file| &*frame.file == file)
+    }
+}
+
 /// The two trees of a focus under construction, and the function's sums.
 struct FocusBuilder<'a> {
-    name: &'a str,
-    kind: &'a str,
+    target: FocusTarget<'a>,
     callers: Builder<'a>,
     callees: Builder<'a>,
     current: Values,
@@ -492,17 +543,16 @@ impl<'a> FocusBuilder<'a> {
     /// Add every stack of `aggregate` that holds the function, on one
     /// side.
     fn add(&mut self, aggregate: &'a Aggregate, side: Side) {
-        // The frames of one aggregate are distinct: at most one is the
-        // function.
-        let target = aggregate
-            .frames
-            .iter()
-            .position(|f| &*f.name == self.name && &*f.kind == self.kind)
-            .map(|at| at as u32);
+        // Which of the aggregate's frames are the function: one, or with
+        // no file named one per file that defines the name.
+        let is_target: Vec<bool> = aggregate.frames.iter().map(|f| self.target.is(f)).collect();
+        let target = |frame: &u32| is_target[*frame as usize];
         // A stack the aggregate does not resolve is the unknown function
         // alone, as it is in the main tree.
-        let unresolved = self.name == UNKNOWN_FRAME && self.kind.is_empty();
-        if target.is_none() && !unresolved {
+        let unresolved = self.target.name == UNKNOWN_FRAME
+            && self.target.kind.is_empty()
+            && self.target.file.is_none_or(str::is_empty);
+        if !is_target.contains(&true) && !unresolved {
             return;
         }
         // The aggregate's frames as each tree's functions, on first use.
@@ -517,8 +567,7 @@ impl<'a> FocusBuilder<'a> {
         ) -> FunctionId {
             let slot = &mut map[frame as usize];
             if *slot == UNMAPPED {
-                let frame = &aggregate.frames[frame as usize];
-                *slot = builder.function(&frame.name, &frame.kind);
+                *slot = builder.function(label_of(&aggregate.frames[frame as usize]));
             }
             *slot
         }
@@ -528,8 +577,7 @@ impl<'a> FocusBuilder<'a> {
             // before its outermost occurrence, its callers after.
             let (below, above): (&[u32], &[u32]) = match aggregate.stacks.get(id) {
                 Some(frames) => {
-                    let outermost = target.and_then(|t| frames.iter().rposition(|&f| f == t));
-                    let Some(at) = outermost else {
+                    let Some(at) = frames.iter().rposition(target) else {
                         continue;
                     };
                     (&frames[..at], &frames[at + 1..])
@@ -548,7 +596,7 @@ impl<'a> FocusBuilder<'a> {
             // The leaf is the function: the innermost occurrence, or the
             // outermost one with nothing below it.
             let leaf = match aggregate.stacks.get(id) {
-                Some(frames) => frames.first().copied() == target,
+                Some(frames) => frames.first().is_some_and(target),
                 None => true,
             };
             if leaf {
@@ -578,23 +626,23 @@ impl<'a> FocusBuilder<'a> {
     }
 }
 
-/// The function `(name, kind)` in the stacks of `current`, compared with
+/// The function `target` in the stacks of `current`, compared with
 /// `baseline` when given: its sums, and its caller and callee trees, each
-/// of at most `max_nodes` nodes with its own string table. One walk over
-/// the stacks of each side, before any cut. See the module docs for the
-/// pinned semantics.
+/// of at most `max_nodes` nodes with its own string table. The root of
+/// both trees is the target as named: its file is the one asked for, or
+/// unknown when none was. One walk over the stacks of each side, before
+/// any cut. See the module docs for the pinned semantics.
 pub fn build_focus(
     current: &Aggregate,
     baseline: Option<&Aggregate>,
-    name: &str,
-    kind: &str,
+    target: FocusTarget<'_>,
     max_nodes: usize,
 ) -> Focus {
+    let root = (target.name, target.kind, target.file.unwrap_or(""));
     let mut builder = FocusBuilder {
-        name,
-        kind,
-        callers: Builder::rooted_at(name, kind),
-        callees: Builder::rooted_at(name, kind),
+        target,
+        callers: Builder::rooted_at(root),
+        callees: Builder::rooted_at(root),
         current: Values::default(),
         baseline: Values::default(),
         occurrences: 0,
@@ -629,15 +677,13 @@ fn emit(full: &Full<'_>, max_nodes: usize, with_baseline: bool) -> Output {
     while let Some((emit, parent)) = pending.pop() {
         let node = match emit {
             Emit::Other(values) => {
-                out.push(OTHER_NODE, "", parent, values.0, values.1);
+                out.push((OTHER_NODE, "", ""), parent, values.0, values.1);
                 continue;
             }
             Emit::Node(node) => node,
         };
-        let (name, kind) = full.label(node);
         let at = out.push(
-            name,
-            kind,
+            full.label(node),
             parent,
             nodes[node as usize].current,
             nodes[node as usize].baseline,
@@ -659,10 +705,16 @@ fn emit(full: &Full<'_>, max_nodes: usize, with_baseline: bool) -> Output {
         children.extend(folded.map(Emit::Other));
         let key = |emit: &Emit| match *emit {
             Emit::Node(n) => {
-                let (name, kind) = full.label(n);
-                (Reverse(nodes[n as usize].current.total), name, kind, false)
+                let (name, kind, file) = full.label(n);
+                (
+                    Reverse(nodes[n as usize].current.total),
+                    name,
+                    kind,
+                    file,
+                    false,
+                )
             }
-            Emit::Other((current, _)) => (Reverse(current.total), OTHER_NODE, "", true),
+            Emit::Other((current, _)) => (Reverse(current.total), OTHER_NODE, "", "", true),
         };
         children.sort_unstable_by(|a, b| key(a).cmp(&key(b)));
         // Pushed in reverse, so the first child is emitted next.
@@ -673,14 +725,13 @@ fn emit(full: &Full<'_>, max_nodes: usize, with_baseline: bool) -> Output {
 
 /// The `max_functions` functions to list, in output order (module docs).
 fn top<'f, 'a>(functions: &'f [Function<'a>], max_functions: usize) -> Vec<&'f Function<'a>> {
-    type Order<'a> = (Reverse<i64>, Reverse<i64>, Reverse<i64>, &'a str, &'a str);
+    type Order<'a> = (Reverse<i64>, Reverse<i64>, Reverse<i64>, Label<'a>);
     fn order<'a>(f: &Function<'a>) -> Order<'a> {
         (
             Reverse(f.current.own),
             Reverse(f.current.total),
             Reverse(f.baseline.own),
-            f.name,
-            f.kind,
+            (f.name, f.kind, f.file),
         )
     }
     let mut functions: Vec<&Function<'a>> = functions.iter().collect();
@@ -707,7 +758,7 @@ enum Emit {
 
 /// Which nodes the budget keeps. Nodes are taken best first from the root
 /// down — a node becomes a candidate only once its parent is kept — by
-/// weight, then name, kind and the order their parent was taken in, which
+/// weight, then name, kind, file and the order their parent was taken in, which
 /// is the same for the same tree however it was built. The longest prefix
 /// of that order that fits `max_nodes` together with its fold nodes is
 /// kept.
@@ -716,19 +767,11 @@ fn keep(full: &Full<'_>, max_nodes: usize) -> Vec<bool> {
     if nodes.len() <= max_nodes {
         return vec![true; nodes.len()];
     }
-    type Candidate<'a> = (
-        i64,
-        Reverse<&'a str>,
-        Reverse<&'a str>,
-        Reverse<usize>,
-        NodeId,
-    );
+    type Candidate<'a> = (i64, Reverse<Label<'a>>, Reverse<usize>, NodeId);
     let candidate = |node: NodeId, parent_taken: usize| -> Candidate<'_> {
-        let (name, kind) = full.label(node);
         (
             nodes[node as usize].weight(),
-            Reverse(name),
-            Reverse(kind),
+            Reverse(full.label(node)),
             Reverse(parent_taken),
             node,
         )
@@ -776,6 +819,10 @@ fn keep(full: &Full<'_>, max_nodes: usize) -> Vec<bool> {
 struct Output {
     strings: HashMap<String, u32>,
     tree: Tree,
+    /// Per node: its file in `tree.names`; `None` when unknown. Becomes
+    /// the tree's `file` column when any node has one, so the string table
+    /// of a tree without files gains nothing.
+    files: Vec<Option<u32>>,
 }
 
 impl Output {
@@ -786,12 +833,14 @@ impl Output {
                 names: Vec::new(),
                 name: Vec::new(),
                 kind: Vec::new(),
+                file: None,
                 parent: Vec::new(),
                 self_value: Vec::new(),
                 total_value: Vec::new(),
                 baseline_self: with_baseline.then(Vec::new),
                 baseline_total: with_baseline.then(Vec::new),
             },
+            files: Vec::new(),
         }
     }
 
@@ -808,16 +857,17 @@ impl Output {
     /// Append a node; returns its index.
     fn push(
         &mut self,
-        name: &str,
-        kind: &str,
+        (name, kind, file): Label<'_>,
         parent: i32,
         current: Values,
         baseline: Values,
     ) -> i32 {
         let at = self.tree.name.len() as i32;
         let (name, kind) = (self.intern(name), self.intern(kind));
+        let file = (!file.is_empty()).then(|| self.intern(file));
         self.tree.name.push(name);
         self.tree.kind.push(kind);
+        self.files.push(file);
         self.tree.parent.push(parent);
         self.tree.self_value.push(current.own);
         self.tree.total_value.push(current.total);
@@ -830,18 +880,35 @@ impl Output {
         at
     }
 
-    fn finish(self) -> Tree {
+    fn finish(mut self) -> Tree {
+        if self.files.iter().any(Option::is_some) {
+            // The empty string joins the table only for a node that
+            // needs it.
+            let unknown = match self.files.iter().any(Option::is_none) {
+                true => self.intern(""),
+                false => 0,
+            };
+            let files = self.files.iter().map(|file| file.unwrap_or(unknown));
+            self.tree.file = Some(files.collect());
+        }
         self.tree
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::aggregate::Frame;
     use super::*;
 
-    /// An aggregate of `stacks`: each a root-first path of `name` or
-    /// `name:kind` frames and its value.
+    /// A test frame's `(name, kind, file)`: `name`, `name:kind` or either
+    /// with `@file`; the kind is `native` and the file unknown by default.
+    fn parse(frame: &str) -> Label<'_> {
+        let (function, file) = frame.split_once('@').unwrap_or((frame, ""));
+        let (name, kind) = function.split_once(':').unwrap_or((function, "native"));
+        (name, kind, file)
+    }
+
+    /// An aggregate of `stacks`: each a root-first path of frames (see
+    /// [`parse`]) and its value.
     fn aggregate(stacks: &[(&[&str], i64)]) -> Aggregate {
         let mut out = Aggregate::empty(None);
         out.rows = stacks.len() as u64;
@@ -851,14 +918,17 @@ mod tests {
                 .iter()
                 .rev()
                 .map(|frame| {
-                    let (name, kind) = frame.split_once(':').unwrap_or((frame, "native"));
+                    let (name, kind, file) = parse(frame);
                     Frame {
                         name: name.into(),
                         kind: kind.into(),
+                        file: file.into(),
                     }
                 })
                 .collect();
-            let id = ng_flatten::stack_id(frames.iter().map(|f| (&*f.name, &*f.kind)));
+            let id = ng_flatten::stack_id_with_files(
+                frames.iter().map(|f| (&*f.name, &*f.kind, &*f.file)),
+            );
             *out.by_stack.entry(id).or_default() += value;
             let indexes = frames
                 .into_iter()
@@ -1276,8 +1346,13 @@ mod tests {
         function: &str,
         max_nodes: usize,
     ) -> (Focus, (i64, i64, u64, i64, i64)) {
-        let (name, kind) = function.split_once(':').unwrap_or((function, "native"));
-        let focus = build_focus(current, baseline, name, kind, max_nodes);
+        let (name, kind, file) = parse(function);
+        let target = FocusTarget {
+            name,
+            kind,
+            file: function.contains('@').then_some(file),
+        };
+        let focus = build_focus(current, baseline, target, max_nodes);
         for tree in [&focus.callers, &focus.callees] {
             assert_consistent(tree);
             assert!(tree.len() <= max_nodes.max(2));
@@ -1475,7 +1550,12 @@ mod tests {
     fn an_unresolved_stack_is_the_unknown_focus() {
         let mut current = aggregate(&[(&["main"], 2)]);
         current.by_stack.insert(42, 5);
-        let focus = build_focus(&current, None, UNKNOWN_FRAME, "", 100);
+        let unknown = FocusTarget {
+            name: UNKNOWN_FRAME,
+            kind: "",
+            file: None,
+        };
+        let focus = build_focus(&current, None, unknown, 100);
         assert_eq!(
             (focus.self_value, focus.total_value, focus.occurrences),
             (5, 5, 1)
@@ -1501,23 +1581,169 @@ mod tests {
             .collect();
         let forward: Vec<(&[&str], i64)> = paths.iter().map(|p| (p.as_slice(), 1)).collect();
         let backward: Vec<(&[&str], i64)> = forward.iter().rev().copied().collect();
+        let hub = FocusTarget {
+            name: "hub",
+            kind: "native",
+            file: None,
+        };
         for max_nodes in [1000, 30, 5] {
             let a = build_focus(
                 &aggregate(&forward),
                 Some(&aggregate(&backward)),
-                "hub",
-                "native",
+                hub,
                 max_nodes,
             );
             let b = build_focus(
                 &aggregate(&backward),
                 Some(&aggregate(&forward)),
-                "hub",
-                "native",
+                hub,
                 max_nodes,
             );
             assert_eq!(a, b);
             assert!(a.callees.len() <= max_nodes && a.callers.len() <= max_nodes);
         }
+    }
+
+    /// Each node as `name@file` (`name` alone without a known file), in
+    /// output order.
+    fn files(tree: &Tree) -> Vec<String> {
+        (0..tree.len())
+            .map(|i| {
+                let name = &tree.names[tree.name[i] as usize];
+                match tree.file.as_ref().map(|c| &tree.names[c[i] as usize]) {
+                    Some(file) if !file.is_empty() => format!("{name}@{file}"),
+                    _ => name.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// Three Python-like stacks: `run` is defined in `a.py` and in `b.py`,
+    /// and there is a `run` whose file is unknown (older data).
+    fn with_files() -> Aggregate {
+        aggregate(&[
+            (&["main", "run:cpython@a.py", "read"], 5),
+            (&["main", "run:cpython@b.py", "read"], 3),
+            (&["main", "run:cpython@a.py"], 2),
+            (&["main", "run:cpython"], 1),
+        ])
+    }
+
+    #[test]
+    fn functions_of_one_name_in_two_files_are_two_nodes_and_two_functions() {
+        let (tree, top) = build_tree(&with_files(), None, 100, 100);
+        assert_consistent(&tree);
+        assert_eq!(
+            rows(&tree),
+            vec![
+                ("all".to_string(), 0, 11, 0, 0),
+                ("all/main".to_string(), 0, 11, 0, 0),
+                ("all/main/run".to_string(), 2, 7, 0, 0),
+                ("all/main/run/read".to_string(), 5, 5, 0, 0),
+                ("all/main/run".to_string(), 0, 3, 0, 0),
+                ("all/main/run/read".to_string(), 3, 3, 0, 0),
+                ("all/main/run".to_string(), 1, 1, 0, 0),
+            ]
+        );
+        assert_eq!(
+            files(&tree),
+            ["all", "main", "run@a.py", "read", "run@b.py", "read", "run"]
+        );
+        // One entry per node, each an index into the string table; a node
+        // without a known file points at the empty string.
+        let column = tree.file.as_ref().unwrap();
+        assert_eq!(column.len(), tree.len());
+        assert_eq!(tree.names[column[0] as usize], "");
+        assert_eq!(tree.names.iter().filter(|n| *n == "a.py").count(), 1);
+
+        let functions: Vec<(String, i64, i64)> = (0..top.len())
+            .map(|i| {
+                let name = &tree.names[top.name[i] as usize];
+                let file = &tree.names[top.file.as_ref().unwrap()[i] as usize];
+                (
+                    format!("{name}@{file}"),
+                    top.self_value[i],
+                    top.total_value[i],
+                )
+            })
+            .collect();
+        assert_eq!(
+            functions,
+            vec![
+                ("read@".to_string(), 8, 8),
+                ("run@a.py".to_string(), 2, 7),
+                ("run@".to_string(), 1, 1),
+                ("main@".to_string(), 0, 11),
+                ("run@b.py".to_string(), 0, 3),
+            ]
+        );
+    }
+
+    #[test]
+    fn stacks_without_files_answer_without_a_file_column() {
+        let plain = aggregate(&[(&["main", "work", "read"], 5), (&["main", "idle"], 1)]);
+        let (tree, top) = build_tree(&plain, None, 100, 100);
+        assert_eq!((&tree.file, &top.file), (&None, &None));
+        // The string table holds what it held before files existed.
+        assert_eq!(
+            tree.names,
+            ["all", "", "main", "native", "work", "read", "idle"]
+        );
+        let (focus, _) = focus_of(&plain, None, "work", 100);
+        assert_eq!((&focus.callers.file, &focus.callees.file), (&None, &None));
+        assert_eq!(focus.callees.names, ["work", "native", "read"]);
+
+        // A tree cut below its only node with a file has no column either,
+        // while the top functions, taken before the cut, keep theirs.
+        let deep = aggregate(&[(&["main", "a", "b", "c"], 9), (&["main", "run@x.py"], 1)]);
+        let (tree, top) = build_tree(&deep, None, 5, 100);
+        assert_eq!(files(&tree), ["all", "main", "a", "other", "other"]);
+        assert_eq!(tree.file, None);
+        assert!(top.file.is_some());
+    }
+
+    #[test]
+    fn a_focus_is_on_one_file_or_on_every_file_of_the_name() {
+        let current = with_files();
+        // No file named: every `run`, whatever its file, as one function.
+        let (any, sums) = focus_of(&current, None, "run:cpython", 100);
+        assert_eq!(sums, (3, 11, 4, 0, 0));
+        assert_eq!(
+            rows(&any.callees),
+            vec![
+                ("run".to_string(), 3, 11, 0, 0),
+                ("run/read".to_string(), 8, 8, 0, 0)
+            ]
+        );
+        // The root is the function as asked: no file.
+        assert_eq!(files(&any.callees), ["run", "read"]);
+
+        let (a, sums) = focus_of(&current, None, "run:cpython@a.py", 100);
+        assert_eq!(sums, (2, 7, 2, 0, 0));
+        assert_eq!(files(&a.callees), ["run@a.py", "read"]);
+        assert_eq!(files(&a.callers), ["run@a.py", "main"]);
+
+        let (b, sums) = focus_of(&current, None, "run:cpython@b.py", 100);
+        assert_eq!(sums, (0, 3, 1, 0, 0));
+        assert_eq!(rows(&b.callers)[1], ("run/main".to_string(), 3, 3, 0, 0));
+
+        // The empty file: only the function whose file is unknown.
+        let (unknown, sums) = focus_of(&current, None, "run:cpython@", 100);
+        assert_eq!(sums, (1, 1, 1, 0, 0));
+        assert_eq!(unknown.callees.file, None);
+
+        // A file no function of the name has: nothing.
+        let (_, sums) = focus_of(&current, None, "run:cpython@c.py", 100);
+        assert_eq!(sums, (0, 0, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_focus_on_every_file_cuts_a_stack_at_the_outermost_of_them() {
+        // `run` of a.py calls `run` of b.py: one stack, counted once.
+        let current = aggregate(&[(&["main", "run@a.py", "step", "run@b.py", "read"], 4)]);
+        let (focus, sums) = focus_of(&current, None, "run", 100);
+        assert_eq!(sums, (0, 4, 1, 0, 0));
+        assert_eq!(files(&focus.callees), ["run", "step", "run@b.py", "read"]);
+        assert_eq!(files(&focus.callers), ["run", "main"]);
     }
 }

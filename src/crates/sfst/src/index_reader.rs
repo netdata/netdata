@@ -543,7 +543,14 @@ impl<'a> IndexReader<'a> {
         self.sfst.has_stack_dictionary()
     }
 
-    /// Decode and validate the per-file stack dictionary (`PDIC`). Gate on
+    /// Whether the file carries the source files of the stack dictionary's
+    /// frames (`PSRC`).
+    pub fn has_frame_sources(&self) -> bool {
+        self.sfst.has_frame_sources()
+    }
+
+    /// Decode and validate the per-file stack dictionary (`PDIC`), with its
+    /// frames' source files when the file carries them (`PSRC`). Gate on
     /// [`has_stack_dictionary`](Self::has_stack_dictionary).
     pub fn stack_dictionary(&self) -> Result<crate::StackDictionary, crate::Error> {
         self.sfst.stack_dictionary()

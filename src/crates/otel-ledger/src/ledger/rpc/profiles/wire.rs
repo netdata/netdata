@@ -52,11 +52,17 @@
 //! - `max_groups`: how many groups to list ([`MAX_GROUPS_DEFAULT`], held
 //!   to [`MAX_GROUPS_MIN`]..=[`MAX_GROUPS_MAX`]). Read with `group_by`;
 //!   without it, it is checked and has no effect.
-//! - `focus`: `{"name", "kind"}`, a strict object of two strings naming
-//!   one function by the `(name, kind)` identity of `top_functions`
-//!   (`kind` may be the empty string; both keys are required, each at
-//!   most [`REQUEST_TEXT_MAX_BYTES`]). The view then also answers `focus`
-//!   (below).
+//! - `focus`: `{"name", "kind", "file"}`, a strict object of strings
+//!   naming one function as `top_functions` lists it (see "Functions and
+//!   source files" below). `name` and `kind` are required (`kind` may be
+//!   the empty string); `file` is optional; each is at most
+//!   [`REQUEST_TEXT_MAX_BYTES`]. With `file`, the focus is the function
+//!   of that name and kind in that source file exactly — the empty
+//!   string `""` is the function whose source file is unknown. Without
+//!   `file` (or with `"file": null`), it is every function of that name
+//!   and kind whatever its source file, taken together as one: what a
+//!   client that does not know source files asks for. The view then also
+//!   answers `focus` (below).
 //! - `suggest`: `{"key", "term", "max_items"}`, read with the top-level
 //!   `after`/`before`, `conditions` and `profile_type`: suggestions come
 //!   from the rows those select. For the values of a key, the conditions
@@ -73,9 +79,36 @@
 //! carries `group_by` and `focus`; a request without them answers exactly
 //! as before they existed.
 //!
-//! - `top_functions`: `{name[], kind[], self[], total[]}`, one entry per
-//!   function, `name` and `kind` indexes into `tree.names`. A function is
-//!   a `(name, kind)` wherever it is called from: `self` is the value of
+//! Functions and source files. A function is a `(name, kind, file)`:
+//! its name, its frame kind (the runtime: `native`, `kernel`, `cpython`,
+//! ...) and the source file that defines it, as the sender named it (a
+//! path or a bare file name; never a line number). The file is known
+//! only where the sender names one — the eBPF profiler does for
+//! interpreted and managed runtimes and for Go, not for native or kernel
+//! frames — and only for samples stored since source files are stored.
+//! Two functions of one name and kind in two files are two functions:
+//! two nodes under one parent, two rows of `top_functions`. A function
+//! whose file is unknown is its own function, distinct from one of the
+//! same name and kind with a known file.
+//!
+//! - `file[]` — in `tree`, in `top_functions` and in the two trees of
+//!   `focus`: per node (per function), an index into the same string
+//!   table as its `name` and `kind` (`tree.names`; in a focus tree, that
+//!   tree's own `names`). The string there is the source file, or the
+//!   empty string `""` when the node's source file is unknown (the root
+//!   `all` and the `other` fold nodes always are).
+//! - The column is OPTIONAL in each of those objects on its own: it is
+//!   present exactly when at least one of that object's entries has a
+//!   known source file, and absent otherwise — an absent `file` means
+//!   every entry's source file is unknown. So an answer over samples
+//!   without source files is exactly the answer of before they were
+//!   stored, and a tree cut by `max_nodes` below its only nodes with a
+//!   file has no column while `top_functions` (taken before the cut) may.
+//!
+//! - `top_functions`: `{name[], kind[], file[]?, self[], total[]}`, one
+//!   entry per function, `name`, `kind` and `file` indexes into
+//!   `tree.names`. A function is
+//!   a `(name, kind, file)` wherever it is called from: `self` is the value of
 //!   the samples it is the leaf of, `total` the value of the samples whose
 //!   stack holds it, each sample once however deep it recurs. Summed over
 //!   every selected sample, so `max_nodes` never changes them and the
@@ -129,10 +162,15 @@
 //!     distinct call stacks of the selection (not of the baseline) that
 //!     hold it.
 //!   - `callees` and `callers` are trees in exactly the shape of `tree`
-//!     (the same columns, parents before children), each with its OWN
-//!     `names` table, and each cut to `max_nodes` on its own with the
-//!     `other` folding of `tree`. Node 0 of both is the function itself
-//!     (its name and kind) instead of `all`, and its `total` is `total`.
+//!     (the same columns, the optional `file[]` included, parents before
+//!     children), each with its OWN `names` table, and each cut to
+//!     `max_nodes` on its own with the `other` folding of `tree`. Node 0
+//!     of both is the function itself as the request named it (its name,
+//!     its kind, and the requested `file`, or an unknown file when the
+//!     request named none) instead of `all`, and its `total` is `total`.
+//!   - Without `file` in the request, a stack is cut at the outermost
+//!     frame of that name and kind in ANY file, and `self`, `total` and
+//!     `occurrences` are sums over all of them (each sample once).
 //!   - A stack is cut at the function's OUTERMOST occurrence (the one
 //!     nearest the stack's root), so recursion does not count a sample
 //!     twice. `callees`: the frames the function calls from there down
@@ -152,7 +190,8 @@
 //!
 //! Info response: the descriptor — its `accepted_params` are
 //! [`ACCEPTED_PARAMS`], so a client detects `group_by`, `max_groups` and
-//! `focus` there — and `profile_types` — every profile
+//! `focus` there; source files add no top-level key (a client detects
+//! them by the `file` columns) — and `profile_types` — every profile
 //! type the tenant's stored data holds, `[{"name", "unit", "rows"}]`,
 //! most rows first — with `query_status` saying whether every local file
 //! was read. The types come from each file's index (no sample is read);
@@ -525,13 +564,17 @@ impl ViewParams {
     }
 }
 
-/// The function a view is focused on: the `(name, kind)` identity of the
-/// top functions. Both keys are required; `kind` may be empty.
+/// The function a view is focused on, as the top functions list it.
+/// `name` and `kind` are required; `kind` may be empty.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FocusParams {
     pub name: String,
     pub kind: String,
+    /// The function's source file; `""` is the function without a known
+    /// one. Absent: every function of the name and kind, together.
+    #[serde(default)]
+    pub file: Option<String>,
 }
 
 /// The baseline selection of a comparison: what the top-level selection
@@ -771,13 +814,18 @@ pub struct WindowWire {
 /// dropped children (the node budget) are one child named `other`.
 #[derive(Debug, Serialize)]
 pub struct TreeWire {
-    /// The string table of `name` and `kind`.
+    /// The string table of `name`, `kind` and `file`.
     pub names: Vec<String>,
     /// Per node: its function name, an index into `names`.
     pub name: Vec<u32>,
     /// Per node: its frame kind (`native`, `kernel`, ...), an index into
     /// `names`.
     pub kind: Vec<u32>,
+    /// Per node: its function's source file, an index into `names` (of
+    /// the empty string when unknown). Present when a node of this tree
+    /// has a known source file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<Vec<u32>>,
     /// Per node: its parent's index; `-1` for the root.
     pub parent: Vec<i32>,
     /// Per node: the value of the stacks ending at it.
@@ -799,6 +847,7 @@ impl From<sfsq::profiles::Tree> for TreeWire {
             names: tree.names,
             name: tree.name,
             kind: tree.kind,
+            file: tree.file,
             parent: tree.parent,
             self_value: tree.self_value,
             total: tree.total_value,
@@ -809,14 +858,19 @@ impl From<sfsq::profiles::Tree> for TreeWire {
 }
 
 /// The top functions, columnar: one entry per function in every array,
-/// ordered by `self` descending. A function is a `(name, kind)` wherever
-/// it is called from.
+/// ordered by `self` descending. A function is a `(name, kind, file)`
+/// wherever it is called from.
 #[derive(Debug, Serialize)]
 pub struct TopFunctionsWire {
     /// Per function: its name, an index into the tree's `names`.
     pub name: Vec<u32>,
     /// Per function: its frame kind, an index into the tree's `names`.
     pub kind: Vec<u32>,
+    /// Per function: its source file, an index into the tree's `names`
+    /// (of the empty string when unknown). Present when a listed function
+    /// has a known source file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<Vec<u32>>,
     /// Per function: the value of the samples it is the leaf of.
     #[serde(rename = "self")]
     pub self_value: Vec<i64>,
@@ -836,6 +890,7 @@ impl From<sfsq::profiles::TopFunctions> for TopFunctionsWire {
         Self {
             name: top.name,
             kind: top.kind,
+            file: top.file,
             self_value: top.self_value,
             total: top.total_value,
             baseline_self: top.baseline_self,

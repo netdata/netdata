@@ -518,6 +518,12 @@ fn write_into<W: Write + Seek>(
             .stack_dictionary
             .as_ref()
             .is_some_and(|d| !d.is_empty()),
+        // Its frames' source files: declared when a frame of a written
+        // dictionary has one.
+        frame_sources: row_index
+            .stack_dictionary
+            .as_ref()
+            .is_some_and(|d| !d.is_empty() && !d.sources().is_empty()),
         mid_fields: u16::try_from(row_index.mid_fields().len())
             .expect("mid-card field count exceeds u16::MAX"),
         high_fields: u16::try_from(row_index.high_fields().len())
@@ -655,6 +661,9 @@ fn write_into<W: Write + Seek>(
             .as_ref()
             .expect("declared only when the dictionary exists");
         w.stack_dictionary(dictionary)?;
+        if counts.frame_sources {
+            w.frame_sources(dictionary)?;
+        }
     }
 
     // Mid-cardinality FSTs, high-cardinality chunks, then the stream
