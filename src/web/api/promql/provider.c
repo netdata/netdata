@@ -872,34 +872,6 @@ static bool gauge_lower_after_point(const PROMQL_CURSOR *cursor, time_t first) {
         (previous - cursor->forward_page.first) % cursor->forward_page.cadence == 0;
 }
 
-// Only a displaced lower bound can need a point scratch slot. The common
-// immediate release already has its exact projection in the forward cursor.
-static NOINLINE uint32_t position_lower(PROMQL_CURSOR *cursor, int64_t from_ms, time_t first,
-                                        const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
-    bool replay = from_ms <= cursor->to_ms;
-    if(replay && gauge_lower_after_point(cursor, first)) {
-        cursor->from = cursor->forward;
-        cursor->from.next = first;
-        cursor->from.ended = false;
-        return NETDATA_PROMQL_OK;
-    }
-
-    // Fold the discarded prefix from the saved anchor or extend through the
-    // last unread predecessor. The point at from remains available.
-    if(replay) start_replay(cursor);
-    PROMQL_PROJECTION *source = replay ? &cursor->replay : &cursor->forward;
-    while(!source->ended) {
-        netdata_promql_point_t point;
-        uint32_t status = project_next(cursor, source, before_timestamp(from_ms), replay, control, &point, error);
-        if(status == NETDATA_PROMQL_OK) continue;
-        if(status == NETDATA_PROMQL_BEFORE_NEXT || status == NETDATA_PROMQL_END) break;
-        return status;
-    }
-    if(!replay) cursor->to_ms = before_timestamp(from_ms);
-    cursor->from = *source;
-    return NETDATA_PROMQL_OK;
-}
-
 static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64_t from_ms,
                                const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     PROMQL_CURSOR *cursor = handle;
@@ -918,11 +890,39 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
         cursor_advance(cursor, &cursor->forward, cursor->pending_marker_next, 1);
     }
     time_t first = promql_ceil_seconds(from_ms);
-    if(empty_window)
+    if(empty_window) {
         cursor->from = cursor->forward;
+    }
+    else if(from_ms > cursor->to_ms) {
+        // Fold up to the first unread successor. The point at from stays in the forward decoder.
+        while(!cursor->forward.ended) {
+            netdata_promql_point_t point;
+            uint32_t status = project_next(cursor, &cursor->forward, before_timestamp(from_ms), false,
+                                           control, &point, error);
+            if(status == NETDATA_PROMQL_OK) continue;
+            if(status == NETDATA_PROMQL_BEFORE_NEXT || status == NETDATA_PROMQL_END) break;
+            return status;
+        }
+        cursor->to_ms = before_timestamp(from_ms);
+        cursor->from = cursor->forward;
+    }
+    else if(gauge_lower_after_point(cursor, first)) {
+        cursor->from = cursor->forward;
+        cursor->from.next = first;
+        cursor->from.ended = false;
+    }
     else {
-        uint32_t status = position_lower(cursor, from_ms, first, control, error);
-        if(status != NETDATA_PROMQL_OK) return status;
+        // Folding the discarded prefix starts a new replay from the saved lower anchor.
+        start_replay(cursor);
+        while(!cursor->replay.ended) {
+            netdata_promql_point_t point;
+            uint32_t status = project_next(cursor, &cursor->replay, before_timestamp(from_ms), true, control,
+                                           &point, error);
+            if(status == NETDATA_PROMQL_OK) continue;
+            if(status == NETDATA_PROMQL_END || status == NETDATA_PROMQL_BEFORE_NEXT) break;
+            return status;
+        }
+        cursor->from = cursor->replay;
     }
     // A coarse slot may end before the release. Never reopen those discarded seconds.
     cursor->from.next = MAX(cursor->from.next, first);

@@ -542,8 +542,7 @@ static void park_page(RRDENG_READER *reader, READER_PAGE *pin) {
     rrdeng_read_lease_release(&pin->backing);
 }
 
-// A lower bound advances on each point. Only a retiring page needs the teardown frame.
-static NOINLINE void release_page(RRDENG_READER *reader, READER_PAGE *pin) {
+static void release_page(RRDENG_READER *reader, READER_PAGE *pin) {
     if(reader->replay && reader->replay->owner == pin) *reader->replay = (READER_VIEW){0};
     park_page(reader, pin);
     // A failed publish may have borrowed resources without establishing geometry.data.
@@ -1367,9 +1366,9 @@ void rrdeng_reader_window_trim(RRDENG_READER *reader, time_t first) {
     while(reader->oldest && reader->oldest->geometry.last < reader->keep_from) {
         READER_PAGE *pin = reader->oldest;
         reader->oldest = pin->next;
-        if(!reader->oldest) reader->newest = NULL;
         release_page(reader, pin);
     }
+    if(!reader->oldest) reader->newest = NULL;
     if(reader->pending_gap_valid && reader->pending_gap.last < reader->keep_from)
         reader->pending_gap_valid = false;
     if(reader->mode == READER_WINDOW && reader->front && reader->front->geometry.entries &&
@@ -1664,7 +1663,7 @@ bool rrdeng_reader_window_begin(RRDENG_READER *reader, time_t first, time_t last
 }
 
 void rrdeng_reader_window_reset(RRDENG_READER *reader) {
-    if(reader->replay && reader->replay->active) {
+    if(reader->replay) {
         READER_PAGE *previous = reader->replay->owner;
         *reader->replay = (READER_VIEW){0};
         park_window_interior(reader, previous);
