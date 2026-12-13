@@ -32,6 +32,9 @@ type Core struct {
 	units map[string]bool
 	// collecting holds the units this member owned by its previous decision: what it advertised as collected.
 	collecting map[string]bool
+	// listMissingSince holds, for every visible peer not in forced standby whose unit list is missing, the first
+	// evaluation that saw it so.
+	listMissingSince map[string]time.Time
 }
 
 // New returns the core of one member that starts at now with its persisted takeover epoch. The member starts
@@ -44,13 +47,14 @@ func New(cfg Config, epoch uint64, now time.Time) (*Core, error) {
 		return nil, errors.New("decision: hold-down must be positive")
 	}
 	return &Core{
-		cfg:           cfg,
-		role:          RolePending,
-		epoch:         epoch,
-		maxSeen:       epoch,
-		noActiveSince: now,
-		units:         make(map[string]bool),
-		collecting:    make(map[string]bool),
+		cfg:              cfg,
+		role:             RolePending,
+		epoch:            epoch,
+		maxSeen:          epoch,
+		noActiveSince:    now,
+		units:            make(map[string]bool),
+		collecting:       make(map[string]bool),
+		listMissingSince: make(map[string]time.Time),
 	}, nil
 }
 
@@ -108,6 +112,7 @@ func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 	}
 
 	c.updateRole(now, view)
+	waiting := c.trackMissingLists(now, view)
 
 	// This member takes part in the decision with the claims of its previous decision, as its peers do. In forced
 	// standby its units are listed but it is never their candidate, and it advertises none of them.
@@ -129,7 +134,7 @@ func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 		Self:           self,
 		PersistEpoch:   c.epochChanged,
 		ActiveMembers:  actives,
-		Units:          decideUnits(members, actives),
+		Units:          decideUnits(members, actives, waiting),
 		NextEvaluation: c.nextEvaluation(now),
 	}
 	if c.role == RoleForcedStandby {
@@ -229,6 +234,29 @@ func (c *Core) takeOver() {
 	c.role = RoleActive
 }
 
+// trackMissingLists updates since when each visible peer not in forced standby has had no unit list, and reports
+// whether any of them is still waited for at now. Such a peer may collect a unit that another member would claim, so
+// no such claim is made until its list arrives or the wait ends: a list that never arrives does not block claims for
+// longer.
+func (c *Core) trackMissingLists(now time.Time, view []Member) bool {
+	missing := make(map[string]bool)
+	for _, p := range view {
+		if p.UnitsMissing && p.Role != RoleForcedStandby {
+			missing[p.ID] = true
+			if _, ok := c.listMissingSince[p.ID]; !ok {
+				c.listMissingSince[p.ID] = now
+			}
+		}
+	}
+	maps.DeleteFunc(c.listMissingSince, func(id string, _ time.Time) bool { return !missing[id] })
+	for _, since := range c.listMissingSince {
+		if now.Sub(since) < c.cfg.UnitListWait {
+			return true
+		}
+	}
+	return false
+}
+
 // candidate is a member that has a unit and is not in forced standby, with its claim on it.
 type candidate struct {
 	member     Member
@@ -237,7 +265,9 @@ type candidate struct {
 
 // decideUnits builds the candidates and owner of every unit known to this member or a visible peer. A member in
 // forced standby, which only this member can be with units listed, lists its units but is never their candidate.
-func decideUnits(members []Member, actives []string) []Unit {
+// While waiting for a peer's unit list, a unit the active member does not have keeps only an owner that already
+// claims it. The active member owns every unit it has whatever the missing list says, so it is not made to wait.
+func decideUnits(members []Member, actives []string, waiting bool) []Unit {
 	byUnit := make(map[string][]candidate)
 	for _, m := range members {
 		for _, u := range m.Units {
@@ -279,6 +309,9 @@ func decideUnits(members []Member, actives []string) []Unit {
 		var owner string
 		if len(cands) > 0 {
 			owner = chooseOwner(active, cands)
+			if waiting && owner != active && !claims(cands, owner) {
+				owner = chooseOwner("", cands)
+			}
 		}
 		units = append(units, Unit{
 			ID:         id,
@@ -312,6 +345,11 @@ func chooseOwner(active string, cands []candidate) string {
 	}
 }
 
+// claims reports whether the member claims the unit of these candidates.
+func claims(cands []candidate, member string) bool {
+	return slices.ContainsFunc(cands, func(c candidate) bool { return c.member.ID == member && c.collecting })
+}
+
 func (c *Core) nextEvaluation(now time.Time) time.Time {
 	var next time.Time
 	earlier := func(t time.Time) {
@@ -322,6 +360,9 @@ func (c *Core) nextEvaluation(now time.Time) time.Time {
 	if c.role == RolePending {
 		earlier(c.noActiveSince.Add(c.cfg.HoldDown))
 		earlier(c.noActiveSince.Add(2 * c.cfg.HoldDown))
+	}
+	for _, since := range c.listMissingSince {
+		earlier(since.Add(c.cfg.UnitListWait))
 	}
 	return next
 }

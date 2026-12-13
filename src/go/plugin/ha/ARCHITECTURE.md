@@ -408,7 +408,7 @@ jobs, but two other paths keep running on every member:
 |---|---|
 | `OWNED` | This member owns the unit. |
 | `STANDBY` | Another member owns it; and every local unit of a member in forced standby. |
-| `PENDING` | No owner is decided. On a member that is not held, this happens only while no active member is visible. |
+| `PENDING` | No owner is decided. On a member that is not held, this happens while no active member is visible, and for at most the failure timeout while a visible peer's unit list has not arrived, for a unit the active member lacks and no member collects. |
 
 - A member in forced standby answers `STANDBY` for every local unit, a new one and one only it has included, so its
   consumers stop at their next renewal. Its peers do not see its units; a unit only it has has no owner.
@@ -432,7 +432,8 @@ jobs, but two other paths keep running on every member:
   exceeds twice `hold_down` plus `failure_timeout`, 25 s at the defaults. The count is taken at each collection.
   - The bound assumes every member of the group uses the same `hold_down` and `failure_timeout`.
   - A member that is not held and sees no active member takes over by its own timer within twice the hold-down. From
-    then on every unit it or a visible peer has gets an owner, except a unit only held members have.
+    then on every unit it or a visible peer has gets an owner, except a unit only held members have. A unit it lacks
+    can wait one failure timeout more while a visible peer's unit list has not arrived.
   - A held member waits for its peers' election instead. A peer can declare a failed active member failed later than
     this member, by less than the failure timeout, then takes over by its own timer within twice the hold-down. Its
     takeover reaches this member after the epoch write and one exchange of advertisements.
@@ -950,6 +951,13 @@ What members send each other:
   - A list from a member memberlist has not reported yet is kept, because memberlist can deliver a member's message
     before the state exchange that reports the member, and that exchange can carry an older list. The list of a member
     that never becomes known is forgotten after the same retention as a departed member's.
+- **A missing list is waited for.** memberlist can report a member, with its role, before its first unit list arrives:
+  the join reports it before the same state exchange delivers the list, and gossip can report it before it sends one.
+  The view marks such a member's list missing, and the decision core makes no new claim of a unit the active member
+  lacks until the list arrives, for at most the failure timeout, which normally covers the send that carries it.
+  Claims that exist continue, and the active member takes the units it has at once, so a takeover is not delayed. So a
+  joining member does not take a unit the active member collects. A failed member is not waited for. The wait is best
+  effort: a list held up longer, for example behind a send to an unresponsive peer, can still arrive after it ends.
 - A held member's unit list is empty.
 - The unit list limit is the design target of units per group, so decoding and evaluating a peer's list stays
   proportional to it.

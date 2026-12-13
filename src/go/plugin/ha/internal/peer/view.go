@@ -43,7 +43,7 @@ type Peer struct {
 	Address string
 	State   MemberState
 	// Advertised is what the member advertises: its decision.Member with the latest unit list this member holds
-	// for it. Meaningful while the member is alive.
+	// for it, or UnitsMissing when it holds none yet. Meaningful while the member is alive.
 	Advertised decision.Member
 	// Nodes maps a unit of Advertised.Units to the node its jobs report into, for the units whose node the member
 	// knows; nil when it knows none.
@@ -108,6 +108,8 @@ func (m *Membership) View() View {
 		if l, ok := m.unitLists[r.id]; ok {
 			p.Advertised.Units = slices.Clone(l.units)
 			p.Nodes = maps.Clone(l.nodes)
+		} else {
+			p.Advertised.UnitsMissing = true
 		}
 		v.Peers = append(v.Peers, p)
 	}

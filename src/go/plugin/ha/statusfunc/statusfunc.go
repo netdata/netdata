@@ -156,8 +156,10 @@ func (h *handler) units() *funcapi.FunctionResponse {
 		Help: "One row per unit that this Agent's member or a peer it sees has in every running group: a target " +
 			"that collection plugins coordinate through the group. The owner collects the unit; the candidates are " +
 			"the members whose plugins have it, except members in forced standby, so with one candidate no other " +
-			"member can take it over. A unit has no owner while no active member is visible, or when only members in " +
-			"forced standby have it; a member in forced standby lists its own units but its peers do not see them. " +
+			"member can take it over. A unit has no owner while no active member is visible; for at most the failure " +
+			"timeout when the active member lacks it, no member collects it and a peer's unit list has not arrived; " +
+			"or when only members in forced standby have it. A member in forced standby lists its own units but its " +
+			"peers do not see them. " +
 			"Module and Job name one of the local jobs that hold the unit: of one plugin's jobs the job with the " +
 			"smallest key, of several plugins' the one that renewed it last. They are empty for a unit only peers have.",
 		Columns:           cols.BuildColumns(),

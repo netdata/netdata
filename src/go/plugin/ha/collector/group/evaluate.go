@@ -129,8 +129,9 @@ func answers(d decision.Decision, units ownersvc.Units) map[string]ownership.Sta
 }
 
 // answer is what the local consumers of a unit are told for its owner. Without an owner, which on a member not held
-// happens only while no active member is visible, they keep their current state: a member that starts claims nothing,
-// and a restarted coordinator does not stop the units its consumers still collect.
+// happens while no active member is visible or briefly while a peer's unit list has not arrived, they keep their
+// current state: a member that starts claims nothing, and a restarted coordinator does not stop the units its
+// consumers still collect.
 func answer(self, owner string) ownership.Status {
 	switch owner {
 	case self:
