@@ -310,18 +310,31 @@ func TestRewriteKeepsProfileTotals(t *testing.T) {
 	assert.Len(t, again.samples(0, 0), 15)
 }
 
-func TestRewriteMovesWorkloadLabelsToTheResource(t *testing.T) {
-	unit := "systemd.unit=example.service"
+func TestRewriteLabelsTheResourceOfACgroup(t *testing.T) {
+	const (
+		service   = "/system.slice/example.service"
+		container = "/system.slice/docker-0a1b.scope"
+		pod       = "/kubepods.slice/kubepods-pod0a1b.slice/cri-containerd-0c1d.scope"
+		unnamed   = "/user.slice/user-1000.slice/session-3.scope"
+	)
+	names := map[string]workload{
+		service:   {unit: "example.service"},
+		container: {container: "example"},
+		pod: {
+			container: "web", namespace: "shop", pod: "web-7d4b9c-x2x4z", k8sContainer: "web",
+			ownerAttr: "k8s.replicaset.name", owner: "web-7d4b9c",
+		},
+	}
 	tests := map[string]struct {
 		samples      []testSample
 		resource     map[string]any // attributes the resource has before
 		wantResource map[string]any
 		wantSamples  []testSample
 	}{
-		"every sample has the label": {
+		"service": {
 			samples: []testSample{
-				{Stack: 1, Attrs: []string{"thread.name=a", unit, "thread.id=1"}, Times: []uint64{100}},
-				{Stack: 2, Attrs: []string{unit, "thread.name=a"}, Times: []uint64{200}},
+				{Stack: 1, Attrs: []string{"thread.name=a", "netdata.cgroup=" + service, "thread.id=1"}, Times: []uint64{100}},
+				{Stack: 2, Attrs: []string{"netdata.cgroup=" + service, "thread.name=a"}, Times: []uint64{200}},
 			},
 			wantResource: map[string]any{"systemd.unit": "example.service"},
 			wantSamples: []testSample{
@@ -329,41 +342,56 @@ func TestRewriteMovesWorkloadLabelsToTheResource(t *testing.T) {
 				{Stack: 2, Attrs: []string{"thread.name=a"}, Times: []uint64{200}},
 			},
 		},
-		"container name": {
-			samples:      []testSample{{Stack: 1, Attrs: []string{"container.name=example"}, Times: []uint64{100}}},
-			resource:     map[string]any{"container.id": "0123"},
-			wantResource: map[string]any{"container.id": "0123", "container.name": "example"},
+		"container": {
+			samples:      []testSample{{Stack: 1, Attrs: []string{"netdata.cgroup=" + container}, Times: []uint64{100}}},
+			resource:     map[string]any{"container.id": "0a1b"},
+			wantResource: map[string]any{"container.id": "0a1b", "container.name": "example"},
 			wantSamples:  []testSample{{Stack: 1, Times: []uint64{100}}},
 		},
+		"pod": {
+			samples:  []testSample{{Stack: 1, Attrs: []string{"netdata.cgroup=" + pod}, Times: []uint64{100}}},
+			resource: map[string]any{"container.id": "0c1d"},
+			wantResource: map[string]any{
+				"container.id":        "0c1d",
+				"container.name":      "web",
+				"k8s.namespace.name":  "shop",
+				"k8s.pod.name":        "web-7d4b9c-x2x4z",
+				"k8s.container.name":  "web",
+				"k8s.replicaset.name": "web-7d4b9c",
+			},
+			wantSamples: []testSample{{Stack: 1, Times: []uint64{100}}},
+		},
 		"the resource's own value wins": {
-			samples:      []testSample{{Stack: 1, Attrs: []string{"container.name=example"}, Times: []uint64{100}}},
+			samples:      []testSample{{Stack: 1, Attrs: []string{"netdata.cgroup=" + container}, Times: []uint64{100}}},
 			resource:     map[string]any{"container.name": "published"},
 			wantResource: map[string]any{"container.name": "published"},
 			wantSamples:  []testSample{{Stack: 1, Times: []uint64{100}}},
 		},
-		"samples disagree: the labels stay on the samples": {
+		"a cgroup without labels": {
+			samples:      []testSample{{Stack: 1, Attrs: []string{"netdata.cgroup=" + unnamed}, Times: []uint64{100}}},
+			wantResource: map[string]any{},
+			wantSamples:  []testSample{{Stack: 1, Times: []uint64{100}}},
+		},
+		"samples disagree: no labels, and the samples become equal": {
 			samples: []testSample{
-				{Stack: 1, Attrs: []string{unit}, Times: []uint64{100}},
-				{Stack: 1, Attrs: []string{"systemd.unit=other.service"}, Times: []uint64{200}},
+				{Stack: 1, Attrs: []string{"netdata.cgroup=" + service}, Times: []uint64{100}},
+				{Stack: 1, Attrs: []string{"netdata.cgroup=" + container}, Times: []uint64{200}},
 			},
 			wantResource: map[string]any{},
-			wantSamples: []testSample{
-				{Stack: 1, Attrs: []string{unit}, Times: []uint64{100}},
-				{Stack: 1, Attrs: []string{"systemd.unit=other.service"}, Times: []uint64{200}},
-			},
+			wantSamples:  []testSample{{Stack: 1, Times: []uint64{100, 200}}},
 		},
-		"a sample without the label: the labels stay on the samples": {
+		"a sample without the cgroup": {
 			samples: []testSample{
-				{Stack: 1, Attrs: []string{unit}, Times: []uint64{100}},
-				{Stack: 1, Times: []uint64{200}},
+				{Stack: 1, Attrs: []string{"netdata.cgroup=" + service}, Times: []uint64{100}},
+				{Stack: 2, Times: []uint64{200}},
 			},
-			wantResource: map[string]any{},
+			wantResource: map[string]any{"systemd.unit": "example.service"},
 			wantSamples: []testSample{
-				{Stack: 1, Attrs: []string{unit}, Times: []uint64{100}},
-				{Stack: 1, Times: []uint64{200}},
+				{Stack: 1, Times: []uint64{100}},
+				{Stack: 2, Times: []uint64{200}},
 			},
 		},
-		"no label": {
+		"no cgroup": {
 			samples:      []testSample{{Stack: 1, Attrs: []string{"thread.name=a"}, Times: []uint64{100}}},
 			wantResource: map[string]any{},
 			wantSamples:  []testSample{{Stack: 1, Attrs: []string{"thread.name=a"}, Times: []uint64{100}}},
@@ -372,15 +400,24 @@ func TestRewriteMovesWorkloadLabelsToTheResource(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			batch := newTestBatch()
-			// Another resource carries the label, so the batch always has it.
-			batch.resource(testSample{Stack: 1, Attrs: []string{unit}, Times: []uint64{1}})
 			resource := batch.resource(tc.samples...)
 			require.NoError(t, resource.Resource().Attributes().FromRaw(tc.resource))
 
-			newRewriter(newSymbolizer(1 << 20)).rewrite(batch.profiles)
+			rw := newRewriter(newSymbolizer(1 << 20))
+			rw.workload = func(cgroup string) workload { return names[cgroup] }
+			rw.rewrite(batch.profiles)
 
 			assert.Equal(t, tc.wantResource, resource.Resource().Attributes().AsRaw())
-			assert.Equal(t, tc.wantSamples, batch.samples(1, 0))
+			assert.Equal(t, tc.wantSamples, batch.samples(0, 0))
+
+			// The paths are not exported.
+			dict := batch.profiles.Dictionary()
+			for i := 0; i < dict.AttributeTable().Len(); i++ {
+				attr := dict.AttributeTable().At(i)
+				if dict.StringTable().At(int(attr.KeyStrindex())) == attrCgroup {
+					assert.Empty(t, attr.Value().Str())
+				}
+			}
 		})
 	}
 }

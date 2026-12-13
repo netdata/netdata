@@ -7,6 +7,7 @@ go 1.27.0
 require (
 	github.com/ianlancetaylor/demangle v0.0.0-20261012173340-cbb8aaea4290
 	github.com/netdata/netdata/go/plugins v0.0.0-00010101000000-000000000000
+	github.com/netdata/plugin-ipc/src/go v0.0.0-20261203213239-34791008fe72
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/collector/component v1.65.0
 	go.opentelemetry.io/collector/component/componenttest v0.159.0

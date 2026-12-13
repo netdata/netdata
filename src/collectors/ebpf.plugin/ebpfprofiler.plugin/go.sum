@@ -74,6 +74,8 @@ github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd/go.mod h1:6dJ
 github.com/modern-go/reflect2 v1.0.2/go.mod h1:yWuevngMOJpCy52FWWMvUC8ws7m/LJsjYzDa0/r8luk=
 github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee h1:W5t00kpgFdJifH4BDsTlE89Zl93FEloxaWZfGcifgq8=
 github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee/go.mod h1:yWuevngMOJpCy52FWWMvUC8ws7m/LJsjYzDa0/r8luk=
+github.com/netdata/plugin-ipc/src/go v0.0.0-20261203213239-34791008fe72 h1:L7CRKceOJbRImOXZ2688lRpkQHfICqRlpdzirOS/lOg=
+github.com/netdata/plugin-ipc/src/go v0.0.0-20261203213239-34791008fe72/go.mod h1:W4Q93dcve0I7of+1EMlldx0Te4NfKw6LglrVia1RPOE=
 github.com/open-telemetry/sig-profiling/profcheck v0.0.0-20260831152329-dc64ae1f88c3 h1:XGjHFpiSTKR3BA01t/m626DnKqtjnvFFh53U+ninDgg=
 github.com/open-telemetry/sig-profiling/profcheck v0.0.0-20260831152329-dc64ae1f88c3/go.mod h1:Yx8X+YSew1eapWwDNomynaAmFL5xG9cjzJKbT21sKGE=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=

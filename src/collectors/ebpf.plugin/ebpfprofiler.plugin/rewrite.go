@@ -37,13 +37,14 @@ const (
 const (
 	attrKeep uint8 = iota
 	attrDrop
-	attrWorkload
+	attrCgroupPath
 )
 
 // rewriter prepares each batch for export:
 //   - it names the native frames the engine left without a function;
 //   - it removes the sample attributes that would only add index entries;
-//   - it moves the workload labels of a process from its samples to its resource;
+//   - it replaces the cgroup that the samples of a process carry with the
+//     workload labels of the cgroup, on the resource of the process;
 //   - it merges the samples that became equal, so the receiver stores one
 //     row per distinct stack and attribute set of a process.
 //
@@ -52,9 +53,11 @@ type rewriter struct {
 	sym *symbolizer
 	mu  sync.Mutex
 
-	class   []uint8  // per attribute: keep, drop or workload label
+	// workload returns the labels of a cgroup; nil means no labels.
+	workload func(cgroup string) workload
+
+	class   []uint8  // per attribute: keep, drop or the cgroup of the process
 	fileIDs []string // per attribute: the file ID it carries, if any
-	hoist   bool     // the resource in work takes the workload labels
 
 	tables   []*symbolTable // per mapping, once resolved
 	resolved []bool
@@ -104,8 +107,7 @@ func newRewriter(sym *symbolizer) *rewriter {
 		if index < 0 || int(index) >= len(rw.class) {
 			return false
 		}
-		class := rw.class[index]
-		return class == attrDrop || (class == attrWorkload && rw.hoist)
+		return rw.class[index] != attrKeep
 	}
 	rw.dropSample = func(pprofile.Sample) bool {
 		remove := rw.remove[rw.removeNext]
@@ -122,7 +124,7 @@ func (rw *rewriter) rewrite(profiles pprofile.Profiles) {
 	rw.sym.startBatch()
 
 	dict := profiles.Dictionary()
-	workload := rw.classifyAttributes(dict)
+	cgroups := rw.classifyAttributes(dict)
 	rw.nameFrames(dict)
 	rw.closeFiles()
 
@@ -130,7 +132,9 @@ func (rw *rewriter) rewrite(profiles pprofile.Profiles) {
 	resources := profiles.ResourceProfiles()
 	for r := 0; r < resources.Len(); r++ {
 		resource := resources.At(r)
-		rw.hoist = workload && rw.hoistWorkload(dict, resource)
+		if cgroups {
+			rw.labelResource(dict, resource)
+		}
 		scopes := resource.ScopeProfiles()
 		for s := 0; s < scopes.Len(); s++ {
 			profs := scopes.At(s).Profiles()
@@ -142,13 +146,16 @@ func (rw *rewriter) rewrite(profiles pprofile.Profiles) {
 			}
 		}
 	}
+	if cgroups {
+		rw.clearCgroups(dict)
+	}
 	statSamplesIn.Add(int64(in))
 	statSamplesOut.Add(int64(out))
 }
 
 // classifyAttributes fills class and fileIDs for the batch. It reports
-// whether the batch has workload labels.
-func (rw *rewriter) classifyAttributes(dict pprofile.ProfilesDictionary) (workload bool) {
+// whether samples of the batch carry the cgroup of their process.
+func (rw *rewriter) classifyAttributes(dict pprofile.ProfilesDictionary) (cgroups bool) {
 	strs := dict.StringTable()
 	attrs := dict.AttributeTable()
 	rw.class = resize(rw.class, attrs.Len())
@@ -162,14 +169,25 @@ func (rw *rewriter) classifyAttributes(dict pprofile.ProfilesDictionary) (worklo
 		switch strs.At(int(key)) {
 		case attrThreadID, attrCPUNumber:
 			rw.class[i] = attrDrop
-		case attrSystemdUnit, attrContainerName:
-			rw.class[i] = attrWorkload
-			workload = true
+		case attrCgroup:
+			rw.class[i] = attrCgroupPath
+			cgroups = true
 		case attrFileID:
 			rw.fileIDs[i] = attr.Value().Str()
 		}
 	}
-	return workload
+	return cgroups
+}
+
+// clearCgroups empties the cgroup attributes, which no sample refers to
+// any more, so the paths are not exported with the batch.
+func (rw *rewriter) clearCgroups(dict pprofile.ProfilesDictionary) {
+	attrs := dict.AttributeTable()
+	for i, class := range rw.class {
+		if class == attrCgroupPath {
+			attrs.At(i).Value().SetStr("")
+		}
+	}
 }
 
 // resize returns s with n zero elements, reusing its memory.
@@ -296,60 +314,50 @@ func (rw *rewriter) closeFiles() {
 	}
 }
 
-// hoistWorkload moves the workload labels to the resource when every sample
-// of the resource carries the same ones, which is the case unless the
-// process changed while the batch was collected. It reports whether it did;
-// the labels are then removed from the samples.
-func (rw *rewriter) hoistWorkload(dict pprofile.ProfilesDictionary, resource pprofile.ResourceProfiles) bool {
-	var want [2]int32
-	wanted, first := 0, true
+// labelResource puts the workload labels of the resource's process on the
+// resource. The samples say which cgroup the process is in; they agree
+// unless the process ID was reused while the batch was collected, and then
+// the resource gets no labels. mergeSamples removes the cgroup from the
+// samples.
+func (rw *rewriter) labelResource(dict pprofile.ProfilesDictionary, resource pprofile.ResourceProfiles) {
+	if rw.workload == nil {
+		return
+	}
+	cgroup := int32(-1)
 	scopes := resource.ScopeProfiles()
 	for s := 0; s < scopes.Len(); s++ {
 		profs := scopes.At(s).Profiles()
 		for p := 0; p < profs.Len(); p++ {
 			samples := profs.At(p).Samples()
 			for i := 0; i < samples.Len(); i++ {
-				var have [2]int32
-				n := 0
 				indices := samples.At(i).AttributeIndices()
 				for a := 0; a < indices.Len(); a++ {
 					index := indices.At(a)
-					if index >= 0 && int(index) < len(rw.class) && rw.class[index] == attrWorkload {
-						if n == len(have) {
-							return false
-						}
-						have[n] = index
-						n++
+					if index < 0 || int(index) >= len(rw.class) || rw.class[index] != attrCgroupPath {
+						continue
 					}
-				}
-				if n == 2 && have[0] > have[1] {
-					have[0], have[1] = have[1], have[0]
-				}
-				if first {
-					want, wanted, first = have, n, false
-				} else if n != wanted || have != want {
-					return false
+					if cgroup >= 0 && cgroup != index {
+						return
+					}
+					cgroup = index
 				}
 			}
 		}
 	}
-	if wanted == 0 {
-		return false
+	if cgroup < 0 {
+		return
 	}
-	attrs := dict.AttributeTable()
-	for _, index := range want[:wanted] {
-		attr := attrs.At(int(index))
-		value := attr.Value()
-		if value.Type() != pcommon.ValueTypeStr {
-			return false
-		}
-		key := dict.StringTable().At(int(attr.KeyStrindex()))
+	value := dict.AttributeTable().At(int(cgroup)).Value()
+	if value.Type() != pcommon.ValueTypeStr {
+		return
+	}
+	attrs := resource.Resource().Attributes()
+	rw.workload(value.Str()).each(func(key, value string) {
 		// A value the process published itself wins.
-		if _, exists := resource.Resource().Attributes().Get(key); !exists {
-			resource.Resource().Attributes().PutStr(key, value.Str())
+		if _, exists := attrs.Get(key); !exists {
+			attrs.PutStr(key, value)
 		}
-	}
-	return true
+	})
 }
 
 // mergeSamples removes the dropped attributes from the samples of one

@@ -5,9 +5,7 @@
 package main
 
 import (
-	"fmt"
-	"net"
-	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -63,107 +61,94 @@ func TestSystemdUnit(t *testing.T) {
 	}
 }
 
-func TestWorkloadLabels(t *testing.T) {
-	const containerID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	type call struct {
-		cgroup, containerID string
-		want                workload
-	}
+func TestPathUnit(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	tests := map[string]struct {
-		daemonUp        bool
-		calls           []call
-		wantDaemonCalls int
+		cgroup string
+		want   string
 	}{
-		"service outside containers": {
-			daemonUp: true,
-			calls: []call{
-				{"/system.slice/example.service", "", workload{unit: "example.service"}},
-				{"/system.slice/example.service", "", workload{unit: "example.service"}},
-			},
-		},
-		"container: the name is asked once per cgroup": {
-			daemonUp: true,
-			calls: []call{
-				{"/system.slice/docker-" + containerID + ".scope", containerID, workload{container: "name-of-" + containerID[:4]}},
-				{"/system.slice/docker-" + containerID + ".scope", containerID, workload{container: "name-of-" + containerID[:4]}},
-			},
-			wantDaemonCalls: 1,
-		},
-		"container inside a service has no unit": {
-			daemonUp: true,
-			calls: []call{
-				{"/system.slice/runtime.service/" + containerID, containerID, workload{container: "name-of-" + containerID[:4]}},
-			},
-			wantDaemonCalls: 1,
-		},
-		"container without a reachable daemon: asked again": {
-			calls: []call{
-				{"/system.slice/docker-" + containerID + ".scope", containerID, workload{}},
-				{"/system.slice/docker-" + containerID + ".scope", containerID, workload{}},
-			},
-			wantDaemonCalls: 2,
-		},
-		"no service and no container": {
-			daemonUp: true,
-			calls:    []call{{"/user.slice/user-1000.slice/session-3.scope", "", workload{}}},
-		},
+		"service":                       {"/system.slice/example.service", "example.service"},
+		"container scope":               {"/system.slice/docker-" + id + ".scope", ""},
+		"container below a runtime":     {"/system.slice/runtime.service/" + id, ""},
+		"pod container":                 {"/kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod0a1b.slice/cri-containerd-" + id + ".scope", ""},
+		"service with a short hex name": {"/system.slice/0123456789abcdef.service", "0123456789abcdef.service"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			labels := newWorkloadLabels()
-			daemonCalls := 0
-			labels.containerName = func(id string) (string, bool) {
-				daemonCalls++
-				if !tc.daemonUp {
-					return "", false
-				}
-				return "name-of-" + id[:4], true
-			}
-			for i, c := range tc.calls {
-				assert.Equal(t, c.want, labels.labels(c.cgroup, c.containerID), "call %d", i)
-			}
-			assert.Equal(t, tc.wantDaemonCalls, daemonCalls)
+			assert.Equal(t, tc.want, pathUnit(tc.cgroup))
 		})
 	}
 }
 
-func TestWorkloadLabelsAreBounded(t *testing.T) {
-	labels := newWorkloadLabels()
-	for i := 0; i < maxWorkloadNames+10; i++ {
-		labels.labels(fmt.Sprintf("/system.slice/unit%d.service", i), "")
+func TestCgroupParent(t *testing.T) {
+	tests := map[string]struct {
+		path string
+		want []string // the ancestors that are asked for, nearest first
+	}{
+		"top level":            {"/example.slice", nil},
+		"nested":               {"/a.slice/b.scope/c.service", []string{"/a.slice/b.scope", "/a.slice"}},
+		"relative to the root": {"/../../a.slice/b.scope", []string{"/../../a.slice"}},
+		"the namespace root":   {"/../..", nil},
 	}
-
-	assert.Len(t, labels.names, maxWorkloadNames)
-	assert.LessOrEqual(t, len(labels.byCgroup), maxCgroupCache)
-	assert.Equal(t, workload{}, labels.labels("/system.slice/one-more.service", ""))
-	// A name given out before the bound stays.
-	assert.Equal(t, workload{unit: "unit0.service"}, labels.labels("/system.slice/unit0.service/sub", ""))
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			for at := cgroupParent(tc.path); at != ""; at = cgroupParent(at) {
+				got = append(got, at)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
-// TestWorkloadLabelsReachSamples follows the labels through the two engine
-// hooks: process metadata in, sample attributes out.
-func TestWorkloadLabelsReachSamples(t *testing.T) {
+func TestWorkloadEach(t *testing.T) {
+	tests := map[string]struct {
+		labels workload
+		want   map[string]string
+	}{
+		"none":    {workload{}, map[string]string{}},
+		"service": {workload{unit: "example.service"}, map[string]string{"systemd.unit": "example.service"}},
+		"pod": {
+			workload{
+				container: "web", namespace: "shop", pod: "web-7d4b9c-x2x4z", k8sContainer: "web",
+				ownerAttr: "k8s.replicaset.name", owner: "web-7d4b9c",
+			},
+			map[string]string{
+				"container.name":      "web",
+				"k8s.namespace.name":  "shop",
+				"k8s.pod.name":        "web-7d4b9c-x2x4z",
+				"k8s.container.name":  "web",
+				"k8s.replicaset.name": "web-7d4b9c",
+			},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := map[string]string{}
+			tc.labels.each(func(key, value string) { got[key] = value })
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// TestCgroupReachesSamples follows the cgroup of a process through the two
+// engine hooks: process metadata in, one sample attribute out.
+func TestCgroupReachesSamples(t *testing.T) {
+	const cgroup = "/system.slice/example.service"
 	tests := map[string]struct {
 		extra map[libpf.String]string
 		want  map[string]string
 	}{
-		"service": {
-			map[libpf.String]string{metaSystemdUnit: "example.service"},
-			map[string]string{attrSystemdUnit: "example.service"},
-		},
-		"container": {
-			map[libpf.String]string{metaContainerName: "example"},
-			map[string]string{attrContainerName: "example"},
-		},
+		"a cgroup":               {map[libpf.String]string{metaCgroup: cgroup}, map[string]string{attrCgroup: cgroup}},
 		"none":                   {nil, map[string]string{}},
 		"other enricher's entry": {map[libpf.String]string{libpf.Intern("other"): "x"}, map[string]string{}},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			labels := newWorkloadLabels()
+			labels := newWorkloadLabels(newCgroupNames(nil))
 			meta := labels.CollectExtraSampleMeta(nil, &samples.TraceEventMeta{ExtraMeta: tc.extra})
 
-			// The engine keys samples by this value: equal labels must be equal keys.
+			// The engine keys samples by this value: the same cgroup must be an equal key.
 			assert.Equal(t, meta, labels.CollectExtraSampleMeta(nil, &samples.TraceEventMeta{ExtraMeta: tc.extra}))
 
 			dict := pprofile.NewProfiles().Dictionary()
@@ -185,71 +170,60 @@ func TestWorkloadLabelsReachSamples(t *testing.T) {
 	}
 }
 
-func TestEnrichMetaOfThisProcess(t *testing.T) {
-	labels := newWorkloadLabels()
-	labels.containerName = func(string) (string, bool) { return "example", true }
-	var meta process.Meta
-
-	// Whatever cgroup the test runs in, the call must not fail, and it must
-	// only add the two label keys.
-	labels.EnrichMeta("/proc/self/", &meta)
-	for key := range meta.ExtraMeta {
-		assert.Contains(t, []libpf.String{metaSystemdUnit, metaContainerName}, key)
+// TestSampleAttrsPerReport checks the attribute of a cgroup in consecutive
+// reports: every report has its own attribute table.
+func TestSampleAttrsPerReport(t *testing.T) {
+	const first, second = "/system.slice/a.service", "/system.slice/b.service"
+	labels := newWorkloadLabels(newCgroupNames(nil))
+	report := func() (*samples.AttrTableManager, pprofile.ProfilesDictionary) {
+		dict := pprofile.NewProfiles().Dictionary()
+		return samples.NewAttrTableManager(map[string]int32{}, dict.AttributeTable()), dict
+	}
+	value := func(dict pprofile.ProfilesDictionary, indices []int32) string {
+		require.Len(t, indices, 1)
+		return dict.AttributeTable().At(int(indices[0])).Value().Str()
 	}
 
-	labels.EnrichMeta(filepath.Join(t.TempDir(), "missing")+"/", &meta)
+	manager, dict := report()
+	assert.Equal(t, first, value(dict, labels.ExtraSampleAttrs(manager, first)))
+	assert.Equal(t, second, value(dict, labels.ExtraSampleAttrs(manager, second)))
+	assert.Equal(t, first, value(dict, labels.ExtraSampleAttrs(manager, first)))
+	assert.Equal(t, 2, dict.AttributeTable().Len(), "one attribute per cgroup")
+
+	// The next report starts with the other cgroup: its index there differs.
+	labels.endReport()
+	manager, dict = report()
+	assert.Equal(t, second, value(dict, labels.ExtraSampleAttrs(manager, second)))
+	assert.Equal(t, first, value(dict, labels.ExtraSampleAttrs(manager, first)))
+
+	// Also when the exporter did not see the report before.
+	manager, dict = report()
+	assert.Equal(t, first, value(dict, labels.ExtraSampleAttrs(manager, first)))
+	assert.Equal(t, second, value(dict, labels.ExtraSampleAttrs(manager, second)))
+	assert.Equal(t, 2, dict.AttributeTable().Len())
 }
 
-func TestDockerNames(t *testing.T) {
-	const known = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	const other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
-	const broken = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-
-	socket := filepath.Join(t.TempDir(), "daemon.sock")
-	listener, err := net.Listen("unix", socket)
-	require.NoError(t, err)
-	requests := 0
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		switch r.URL.Path {
-		case "/containers/" + known + "/json":
-			_, _ = w.Write([]byte(`{"Id":"` + known + `","Name":"/example","Config":{"Labels":{}}}`))
-		case "/containers/" + broken + "/json":
-			w.WriteHeader(http.StatusInternalServerError)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})}
-	go func() { _ = server.Serve(listener) }()
-	defer server.Close()
-
-	type result struct {
-		name  string
-		known bool
-	}
+func TestEnrichMeta(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	tests := map[string]struct {
-		socket       string
-		id           string
-		want         result
-		wantRequests int // over two lookups of the same ID
+		file string // /proc/<pid>/cgroup; "-" means the file is missing
+		want map[libpf.String]string
 	}{
-		"a container of the daemon":      {socket, known, result{"example", true}, 1},
-		"a container of another runtime": {socket, other, result{"", true}, 1},
-		"a daemon error":                 {socket, broken, result{"", false}, 2},
-		"not a container ID":             {socket, "example", result{"", true}, 0},
-		"no daemon":                      {socket + ".missing", known, result{"", false}, 0},
+		"service":          {"0::/system.slice/example.service\n", map[libpf.String]string{metaCgroup: "/system.slice/example.service"}},
+		"container":        {"0::/system.slice/docker-" + id + ".scope\n", map[libpf.String]string{metaCgroup: "/system.slice/docker-" + id + ".scope"}},
+		"root cgroup":      {"0::/\n", nil},
+		"init":             {"0::/init.scope\n", nil},
+		"process has gone": {"-", nil},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			requests = 0
-			names := newDockerNames(tc.socket)
-
-			got, ok := names.lookup(tc.id)
-			again, okAgain := names.lookup(tc.id)
-
-			assert.Equal(t, tc.want, result{got, ok})
-			assert.Equal(t, tc.want, result{again, okAgain})
-			assert.Equal(t, tc.wantRequests, requests)
+			dir := t.TempDir()
+			if tc.file != "-" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "cgroup"), []byte(tc.file), 0o600))
+			}
+			var meta process.Meta
+			newWorkloadLabels(newCgroupNames(nil)).EnrichMeta(dir+"/", &meta)
+			assert.Equal(t, tc.want, meta.ExtraMeta)
 		})
 	}
 }

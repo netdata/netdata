@@ -7,15 +7,10 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"context"
-	"encoding/json"
 	"io"
-	"net"
-	"net/http"
 	"os"
 	"strings"
 	"sync"
-	"time"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
@@ -23,59 +18,92 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
 )
 
-// Workload labels say which service or container a process belongs to. The
-// engine already reports container.id; these add a name a person recognizes.
+// Workload labels say which service, container or pod a process belongs to.
+// The engine already reports container.id; these add the names a person
+// recognizes. They are resource attributes of the exported profiles.
 const (
 	// attrSystemdUnit is the systemd service of a process outside containers.
 	// Instances of a template share the template's name (name@.service).
 	attrSystemdUnit = "systemd.unit"
-	// attrContainerName is the name of the process's Docker container.
+	// attrContainerName is the name of the container: the runtime's name
+	// (Docker, podman, LXC, systemd-nspawn, a virtual machine of libvirt) or,
+	// in a pod, the name of the container in the pod.
 	attrContainerName = "container.name"
 
-	// maxWorkloadNames bounds the distinct label values of one run.
-	maxWorkloadNames = 4096
-	// maxCgroupCache bounds the remembered cgroup paths.
-	maxCgroupCache = 4096
+	attrK8sNamespace = "k8s.namespace.name"
+	attrK8sPod       = "k8s.pod.name"
+	attrK8sContainer = "k8s.container.name"
 
-	dockerSocket      = "/var/run/docker.sock"
-	dockerTimeout     = 300 * time.Millisecond
-	dockerRetryPeriod = time.Minute
+	// attrCgroup carries the cgroup path of a process from the engine's
+	// reporter to the rewriter, which replaces it with the labels above. It
+	// is not exported.
+	attrCgroup = "netdata.cgroup"
 )
 
-var (
-	metaSystemdUnit   = libpf.Intern(attrSystemdUnit)
-	metaContainerName = libpf.Intern(attrContainerName)
-)
+// k8sOwnerAttrs maps the kind of the object that controls a pod to the
+// attribute that takes the object's name.
+var k8sOwnerAttrs = map[string]string{
+	"ReplicaSet":  "k8s.replicaset.name",
+	"DaemonSet":   "k8s.daemonset.name",
+	"StatefulSet": "k8s.statefulset.name",
+	"Job":         "k8s.job.name",
+}
 
-// workload is the label set of a process. It is comparable: the engine uses
-// it as part of the key that separates samples.
+var metaCgroup = libpf.Intern(attrCgroup)
+
+// workload is the label set of the processes of one cgroup.
 type workload struct {
-	unit, container string
+	unit      string // systemd.unit
+	container string // container.name
+
+	namespace    string // k8s.namespace.name
+	pod          string // k8s.pod.name
+	k8sContainer string // k8s.container.name
+	ownerAttr    string // one of k8sOwnerAttrs
+	owner        string // its value
 }
 
-// workloadLabels computes the labels of each process once, when the engine
-// first sees the process (process.MetaEnricher), and puts them on its
-// samples (samples.SampleAttrProducer). The rewriter then moves them to the
-// resource.
-type workloadLabels struct {
-	mu       sync.Mutex
-	byCgroup map[string]workload // cgroup path -> labels
-	names    map[string]struct{} // distinct label values given out
-	capped   bool                // maxWorkloadNames was reached, logged once
-
-	containerName func(id string) (name string, known bool)
-}
-
-func newWorkloadLabels() *workloadLabels {
-	return &workloadLabels{
-		byCgroup:      map[string]workload{},
-		names:         map[string]struct{}{},
-		containerName: newDockerNames(dockerSocket).lookup,
+// each calls fn for every label that is set.
+func (w workload) each(fn func(key, value string)) {
+	for _, label := range [...]struct{ key, value string }{
+		{attrSystemdUnit, w.unit},
+		{attrContainerName, w.container},
+		{attrK8sNamespace, w.namespace},
+		{attrK8sPod, w.pod},
+		{attrK8sContainer, w.k8sContainer},
+		{w.ownerAttr, w.owner},
+	} {
+		if label.key != "" && label.value != "" {
+			fn(label.key, label.value)
+		}
 	}
 }
 
+// workloadLabels gives every sample the cgroup of its process: the engine
+// asks for it once per process (process.MetaEnricher) and puts it on the
+// samples (samples.SampleAttrProducer). The rewriter turns the cgroup of a
+// resource into labels with names, so a name that the Agent learns later
+// reaches the processes that already run.
+type workloadLabels struct {
+	names *cgroupNames
+
+	mu sync.Mutex
+	// report is the attribute table of the report that the engine builds,
+	// and indices the attribute of each cgroup in it. Holding report keeps
+	// its address from being given to the table of another report.
+	report  *samples.AttrTableManager
+	indices map[string][]int32
+}
+
+func newWorkloadLabels(names *cgroupNames) *workloadLabels {
+	return &workloadLabels{names: names, indices: map[string][]int32{}}
+}
+
+// labels returns the labels of the processes in a cgroup.
+func (w *workloadLabels) labels(cgroup string) workload { return w.names.labels(cgroup) }
+
 // EnrichMeta implements process.MetaEnricher. procBase is "/proc/<pid>/".
-func (w *workloadLabels) EnrichMeta(procBase string, meta *process.Meta) {
+func (*workloadLabels) EnrichMeta(procBase string, meta *process.Meta) {
 	file, err := os.Open(procBase + "cgroup")
 	if err != nil {
 		return
@@ -83,87 +111,58 @@ func (w *workloadLabels) EnrichMeta(procBase string, meta *process.Meta) {
 	path := cgroupPath(file)
 	_ = file.Close()
 
-	labels := w.labels(path, meta.ContainerID.String())
-	if labels == (workload{}) {
+	if isRootCgroup(path) {
 		return
 	}
 	if meta.ExtraMeta == nil {
-		meta.ExtraMeta = make(map[libpf.String]string, 2)
+		meta.ExtraMeta = make(map[libpf.String]string, 1)
 	}
-	if labels.unit != "" {
-		meta.ExtraMeta[metaSystemdUnit] = labels.unit
-	}
-	if labels.container != "" {
-		meta.ExtraMeta[metaContainerName] = labels.container
-	}
+	meta.ExtraMeta[metaCgroup] = path
 }
 
-// labels returns the labels of a process in the given cgroup.
-func (w *workloadLabels) labels(cgroup, containerID string) workload {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if labels, ok := w.byCgroup[cgroup]; ok {
-		return labels
-	}
-	var labels workload
-	remember := true
-	if containerID != "" {
-		labels.container, remember = w.containerName(containerID)
-	} else {
-		labels.unit = systemdUnit(cgroup)
-	}
-	labels.unit = w.admit(labels.unit)
-	labels.container = w.admit(labels.container)
-	if remember {
-		if len(w.byCgroup) >= maxCgroupCache {
-			clear(w.byCgroup)
-		}
-		w.byCgroup[cgroup] = labels
-	}
-	return labels
-}
-
-// admit returns name, or "" once the run has given out too many names.
-func (w *workloadLabels) admit(name string) string {
-	if name == "" {
-		return ""
-	}
-	if _, ok := w.names[name]; ok {
-		return name
-	}
-	if len(w.names) >= maxWorkloadNames {
-		if !w.capped {
-			w.capped = true
-			logf("more than %d service and container names; processes of new ones get no workload label", maxWorkloadNames)
-		}
-		return ""
-	}
-	w.names[name] = struct{}{}
-	return name
-}
-
-// CollectExtraSampleMeta implements samples.SampleAttrProducer.
+// CollectExtraSampleMeta implements samples.SampleAttrProducer. The engine
+// calls it for every sample.
 func (*workloadLabels) CollectExtraSampleMeta(_ *libpf.Trace, meta *samples.TraceEventMeta) any {
 	if len(meta.ExtraMeta) == 0 {
 		return nil
 	}
-	labels := workload{unit: meta.ExtraMeta[metaSystemdUnit], container: meta.ExtraMeta[metaContainerName]}
-	if labels == (workload{}) {
-		return nil
+	if cgroup := meta.ExtraMeta[metaCgroup]; cgroup != "" {
+		return cgroup
 	}
-	return labels
+	return nil
 }
 
-// ExtraSampleAttrs implements samples.SampleAttrProducer.
-func (*workloadLabels) ExtraSampleAttrs(attrs *samples.AttrTableManager, meta any) []int32 {
-	labels, ok := meta.(workload)
+// ExtraSampleAttrs implements samples.SampleAttrProducer. The engine calls
+// it for every sample of a report and copies the result, so the samples of
+// one cgroup share it.
+func (w *workloadLabels) ExtraSampleAttrs(attrs *samples.AttrTableManager, meta any) []int32 {
+	cgroup, ok := meta.(string)
 	if !ok {
 		return nil
 	}
-	indices := pcommon.NewInt32Slice()
-	attrs.AppendOptionalString(indices, attrSystemdUnit, labels.unit)
-	attrs.AppendOptionalString(indices, attrContainerName, labels.container)
-	return indices.AsRaw()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.report != attrs {
+		w.report = attrs
+		clear(w.indices)
+	}
+	if indices, ok := w.indices[cgroup]; ok {
+		return indices
+	}
+	added := pcommon.NewInt32Slice()
+	attrs.AppendOptionalString(added, attrCgroup, cgroup)
+	indices := added.AsRaw()
+	w.indices[cgroup] = indices
+	return indices
+}
+
+// endReport releases the report in work. The exporter calls it when the
+// engine has handed a report over.
+func (w *workloadLabels) endReport() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.report = nil
+	clear(w.indices)
 }
 
 // cgroupPath returns the cgroup of a process from its /proc/<pid>/cgroup:
@@ -182,6 +181,35 @@ func cgroupPath(r io.Reader) string {
 		}
 	}
 	return v1
+}
+
+// isRootCgroup reports whether no workload can be named from the path.
+func isRootCgroup(path string) bool {
+	return path == "" || path == "/" || path == "/init.scope"
+}
+
+// cgroupParent returns the parent of a cgroup path, or "" when the parent
+// is the root or the root of the cgroup namespace ("/../..").
+func cgroupParent(path string) string {
+	cut := strings.LastIndexByte(path, '/')
+	if cut <= 0 {
+		return ""
+	}
+	parent := path[:cut]
+	if strings.HasSuffix(parent, "/..") {
+		return ""
+	}
+	return parent
+}
+
+// pathUnit returns the systemd.unit label of a cgroup that is not known as
+// a container. A path with a container ID has none: the unit of the
+// runtime is not the workload.
+func pathUnit(cgroup string) string {
+	if hasContainerID(cgroup) {
+		return ""
+	}
+	return systemdUnit(cgroup)
 }
 
 // systemdUnit returns the innermost systemd service of a cgroup path, or "".
@@ -207,74 +235,18 @@ func systemdUnit(cgroup string) string {
 	return ""
 }
 
-// dockerNames asks the local Docker daemon for container names, once per
-// container. Without a daemon it asks again only after dockerRetryPeriod.
-type dockerNames struct {
-	client    *http.Client
-	names     map[string]string // container ID -> name
-	retryFrom time.Time         // no request before this time
-}
-
-func newDockerNames(socket string) *dockerNames {
-	return &dockerNames{
-		names: map[string]string{},
-		client: &http.Client{
-			Timeout: dockerTimeout,
-			Transport: &http.Transport{
-				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-				},
-				MaxIdleConns:    1,
-				IdleConnTimeout: 10 * time.Second,
-			},
-		},
-	}
-}
-
-// lookup returns the name of a container. known is false when the daemon
-// could not be asked, so the answer must not be remembered.
-func (d *dockerNames) lookup(id string) (name string, known bool) {
-	if name, ok := d.names[id]; ok {
-		return name, true
-	}
-	if !isContainerID(id) {
-		return "", true
-	}
-	if time.Now().Before(d.retryFrom) {
-		return "", false
-	}
-	resp, err := d.client.Get("http://docker/containers/" + id + "/json")
-	if err != nil {
-		d.retryFrom = time.Now().Add(dockerRetryPeriod)
-		return "", false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
-		var container struct{ Name string }
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&container); err != nil {
-			return "", false
-		}
-		name = strings.TrimPrefix(container.Name, "/")
-	} else if resp.StatusCode != http.StatusNotFound {
-		return "", false
-	}
-	// Not found: the container belongs to another runtime.
-	if len(d.names) >= maxCgroupCache {
-		clear(d.names)
-	}
-	d.names[id] = name
-	return name, true
-}
-
-// isContainerID accepts the 64 hexadecimal digits of a container ID.
-func isContainerID(id string) bool {
-	if len(id) != 64 {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		if c := id[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
+// hasContainerID reports whether s contains the 64 hexadecimal digits of a
+// container ID.
+func hasContainerID(s string) bool {
+	run := 0
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+			if run++; run == 64 {
+				return true
+			}
+		} else {
+			run = 0
 		}
 	}
-	return true
+	return false
 }

@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"go.opentelemetry.io/collector/pdata/pprofile"
+	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
 )
 
 // Shape of the synthetic batch: a busy host, one reporting interval.
@@ -26,7 +28,7 @@ func benchFileID(n int) string { return fmt.Sprintf("file%03d", n) }
 
 // benchBatch builds a batch shaped like the engine's output: per sample the
 // attributes thread.name, thread.id and cpu.logical_number, and on two
-// resources of three a workload label; half of the locations have no line.
+// resources of three the cgroup of the process; half of the locations have no line.
 func benchBatch() pprofile.Profiles {
 	profiles := pprofile.NewProfiles()
 	dict := profiles.Dictionary()
@@ -101,7 +103,7 @@ func benchBatch() pprofile.Profiles {
 				attr(attrCPUNumber, "", int64(i%16)),
 			)
 			if r%3 != 0 {
-				sample.AttributeIndices().Append(attr(attrSystemdUnit, fmt.Sprintf("unit%d.service", r%40), 0))
+				sample.AttributeIndices().Append(attr(attrCgroup, fmt.Sprintf("/system.slice/unit%d.service", r%40), 0))
 			}
 			sample.TimestampsUnixNano().Append(uint64(1_000_000_000 + r*1000 + i))
 		}
@@ -129,6 +131,7 @@ func benchSymbolizer() *symbolizer {
 func BenchmarkRewrite(b *testing.B) {
 	template := benchBatch()
 	rw := newRewriter(benchSymbolizer())
+	rw.workload = newCgroupNames(nil).labels
 	warm := pprofile.NewProfiles()
 	template.CopyTo(warm)
 	rw.rewrite(warm)
@@ -140,5 +143,38 @@ func BenchmarkRewrite(b *testing.B) {
 		template.CopyTo(batch)
 		b.StartTimer()
 		rw.rewrite(batch)
+	}
+}
+
+// benchCgroup is the cgroup of a container, the longest kind of path.
+const benchCgroup = "/system.slice/docker-1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988.scope"
+
+// BenchmarkSampleHooks measures what the engine pays per sample for the
+// workload labels: the key of the sample, and its attribute in the report.
+func BenchmarkSampleHooks(b *testing.B) {
+	labels := newWorkloadLabels(newCgroupNames(nil))
+	meta := &samples.TraceEventMeta{ExtraMeta: map[libpf.String]string{metaCgroup: benchCgroup}}
+	dict := pprofile.NewProfiles().Dictionary()
+	manager := samples.NewAttrTableManager(map[string]int32{}, dict.AttributeTable())
+
+	b.ReportAllocs()
+	for b.Loop() {
+		key := labels.CollectExtraSampleMeta(nil, meta)
+		_ = labels.ExtraSampleAttrs(manager, key)
+	}
+}
+
+// BenchmarkCgroupLabels measures the lookup of a cgroup that is in the
+// cache, which the rewriter does once per resource of a batch.
+func BenchmarkCgroupLabels(b *testing.B) {
+	names := newCgroupNames(nil)
+	for i := 0; i < 500; i++ {
+		names.labels(fmt.Sprintf("/system.slice/unit%d.service", i))
+	}
+	names.labels(benchCgroup)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = names.labels(benchCgroup)
 	}
 }

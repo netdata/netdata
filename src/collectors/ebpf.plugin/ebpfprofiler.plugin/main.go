@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"expvar"
 	"fmt"
 	"os"
 	"os/signal"
@@ -55,7 +56,11 @@ func main() {
 			logf("debug listener: %v", err)
 		}
 	}
-	eng, err := startEngine(cfg, sym, exp.consumer(sym))
+	names := newAgentCgroupNames()
+	defer names.close()
+	expvar.Publish("cgroup_names", expvar.Func(names.stats))
+	labels := newWorkloadLabels(names)
+	eng, err := startEngine(cfg, sym, labels, exp.consumer(sym, labels))
 	if err != nil {
 		disable(out, "the eBPF profiler failed to start: %v", err)
 	}

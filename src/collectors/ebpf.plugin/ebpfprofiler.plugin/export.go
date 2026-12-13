@@ -48,9 +48,11 @@ func newExporter(endpoint string) (*exporter, error) {
 func (e *exporter) close() { _ = e.conn.Close() }
 
 // consumer is what the engine hands its profiles to.
-func (e *exporter) consumer(sym *symbolizer) xconsumer.Profiles {
+func (e *exporter) consumer(sym *symbolizer, labels *workloadLabels) xconsumer.Profiles {
 	rw := newRewriter(sym)
+	rw.workload = labels.labels
 	next, _ := xconsumer.NewProfiles(func(ctx context.Context, profiles pprofile.Profiles) error {
+		labels.endReport()
 		rw.rewrite(profiles)
 		e.export(ctx, profiles)
 		return nil

@@ -30,7 +30,7 @@ type engine struct {
 	offCPU   component.Component // nil when off-CPU profiling is off
 }
 
-func startEngine(cfg pluginConfig, executables reporter.ExecutableReporter, next xconsumer.Profiles) (*engine, error) {
+func startEngine(cfg pluginConfig, executables reporter.ExecutableReporter, labels *workloadLabels, next xconsumer.Profiles) (*engine, error) {
 	ctx := context.Background()
 	telemetry := componenttest.NewNopTelemetrySettings()
 	telemetry.Logger = zap.New(newEngineLog(engineLogLevels[cfg.Log.Level]))
@@ -56,11 +56,10 @@ func startEngine(cfg pluginConfig, executables reporter.ExecutableReporter, next
 		engineCfg.Probes = []component.ID{offID}
 	}
 
-	labels := newWorkloadLabels()
 	create := collector.BuildProfilesReceiver(
 		collector.WithExecutableReporter(executables),
 		collector.WithProcessMetaEnricher(labels),
-		// The default reporter, with the hook that puts the labels on samples.
+		// The default reporter, with the hook that puts the cgroup on samples.
 		collector.WithReporterFactory(func(cfg *reporter.Config, next xconsumer.Profiles) (reporter.Reporter, error) {
 			cfg.ExtraSampleAttrProd = labels
 			return reporter.NewCollector(cfg, next)
