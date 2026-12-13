@@ -224,6 +224,34 @@ Matching `uiSchema` entries:
 timeout, in seconds.`; for external commands `Command execution timeout, in seconds.`; for databases `Query timeout, in
 seconds.`.
 
+The high availability option (`ha`, grammar in `src/go/plugin/framework/ownershipunit/README.md`) as the vnode form
+writes it (`src/go/plugin/framework/vnodes/config_schema.json`). A form for another subject rewrites every
+subject-dependent text for it (the section and `enabled` descriptions, and the identity `name` falls back to) and
+keeps the titles, constraints and rules:
+
+```json
+"ha": {
+  "title": "High availability",
+  "description": "Share every job that reports into this virtual node with the other Netdata Agents of a high availability group: one Agent collects them at a time, and they move between Agents together. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+  "type": ["object", "null"],
+  "properties": {
+    "enabled": {"title": "Enabled", "description": "Collect this node's jobs from one Agent of the group at a time. Every Agent of the group needs the same virtual node and jobs.", "type": "boolean"},
+    "name": {"title": "Unit name", "description": "Optional. Set the same name on every Agent. Leave empty to identify the node by its GUID.", "type": "string", "maxLength": 128, "pattern": "^[a-z0-9._-]+$"},
+    "group": {"title": "Group", "description": "Optional. The high availability group to use when this Agent runs more than one.", "type": "string", "maxLength": 64, "pattern": "^[a-z0-9][a-z0-9_-]*$"}
+  },
+  "allOf": [{"if": {"type": "object"}, "then": {"required": ["enabled"]}}]
+}
+```
+
+- `enabled` has no `default` and `ha` no `required`: the form engine writes a required boolean into every form as
+  `false`, which would add `ha` to every saved job and unshare one shared by `name` alone. The `if`/`then` asks for
+  an explicit choice once the section is used, so an empty checkbox never means shared.
+- The patterns mirror `ownershipunit.Option.Validate` and `ownership.ValidateGroupName`; the plugin alone rejects the
+  reserved Windows device names.
+- A shared vnode needs `stale_after`: the vnode form adds a root `if`/`then` rule for it when `ha.enabled` is true.
+- The section description ends with the experimental sentence while the plugin is experimental; drop it from every
+  form together when that label goes.
+
 ## 8. Alignment With metadata.yaml
 
 - Option `description` in `metadata.yaml` (`setup.configuration.options.list[].description`) MUST equal the schema

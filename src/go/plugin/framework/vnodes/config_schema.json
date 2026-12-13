@@ -44,6 +44,47 @@
           "snmp"
         ],
         "default": "static"
+      },
+      "ha": {
+        "title": "High availability",
+        "description": "Share every job that reports into this virtual node with the other Netdata Agents of a high availability group: one Agent collects them at a time, and they move between Agents together. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "description": "Collect this node's jobs from one Agent of the group at a time. Every Agent of the group needs the same virtual node and jobs.",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Unit name",
+            "description": "Optional. Set the same name on every Agent. Leave empty to identify the node by its GUID.",
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9._-]+$"
+          },
+          "group": {
+            "title": "Group",
+            "description": "Optional. The high availability group to use when this Agent runs more than one.",
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "type": "object"
+            },
+            "then": {
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        ]
       }
     },
     "dependencies": {
@@ -303,6 +344,38 @@
             "guid"
           ]
         }
+      },
+      {
+        "if": {
+          "properties": {
+            "ha": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "const": true
+                }
+              },
+              "required": [
+                "enabled"
+              ]
+            }
+          },
+          "required": [
+            "ha"
+          ]
+        },
+        "then": {
+          "properties": {
+            "stale_after": {
+              "title": "Stale after",
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "stale_after"
+          ]
+        }
       }
     ]
   },
@@ -318,7 +391,7 @@
     },
     "stale_after": {
       "ui:placeholder": "300",
-      "ui:help": "In YAML, durations such as `5m` are also accepted. An explicit value overrides `_node_stale_after_seconds` in the host labels. Required when the vnode enables `ha`: set it longer than the slowest `update_every` of the jobs on the vnode."
+      "ui:help": "In YAML, durations such as `5m` are also accepted. An explicit value overrides `_node_stale_after_seconds` in the host labels. Required when High availability is enabled: set it longer than the slowest `update_every` of the jobs on the vnode."
     },
     "ui:order": [
       "mode",
@@ -326,7 +399,8 @@
       "guid",
       "labels",
       "stale_after",
-      "mode_snmp"
+      "mode_snmp",
+      "ha"
     ],
     "mode": {
       "ui:widget": "radio",
@@ -383,6 +457,19 @@
         }
       },
       "ui:help": "Changing protocol or security level discards credentials that no longer apply. Switching back requires entering those credentials again."
+    },
+    "ha": {
+      "ui:order": [
+        "enabled",
+        "name",
+        "group"
+      ],
+      "name": {
+        "ui:placeholder": "core-router"
+      },
+      "group": {
+        "ui:placeholder": "dc1"
+      }
     }
   }
 }
