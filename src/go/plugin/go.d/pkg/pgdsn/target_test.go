@@ -42,7 +42,22 @@ func TestTarget(t *testing.T) {
 		"url several hosts":           {dsn: "postgres://192.0.2.10,192.0.2.11/app"},
 		"url service":                 {dsn: "postgres:///app?service=main"},
 		"url hostaddr":                {dsn: "postgres://db.example/app?hostaddr=192.0.2.10"},
-		"url several empty hosts":     {dsn: "postgres://,/app", wantLocal: true},
+		"url query value with ;": {
+			dsn:  "postgres://192.0.2.10/app?application_name=a;b",
+			want: endpoint("192.0.2.10", "5432"),
+		},
+		"url query + is kept": {
+			dsn:  "postgres:///app?host=192.0.2.10&application_name=a+b",
+			want: endpoint("192.0.2.10", "5432"),
+		},
+		"url host with spaces":      {dsn: "postgres:// 192.0.2.10 /app", want: endpoint("192.0.2.10", "5432")},
+		"url host with inner space": {dsn: "postgres://192.0.2.1 0/app"},
+		"url query pair without =":  {dsn: "postgres://192.0.2.10/app?sslmode=require&host"},
+		"url query pair with two =": {dsn: "postgres://192.0.2.10/app?options=a=b"},
+		"url escaped query host":    {dsn: "postgres:///app?host=%2Fvar%2Frun%2Fpostgresql", wantLocal: true},
+		"url text after IPv6 host":  {dsn: "postgres://[2001:db8::1]x/app"},
+		"NUL byte":                  {dsn: "host=192.0.2.10\x00"},
+		"url several empty hosts":   {dsn: "postgres://,/app", wantLocal: true},
 		// The first '@' ends the user information, as in pgx and libpq.
 		"url unescaped @ in the password": {dsn: "postgres://netdata:p@ss@192.0.2.10/app"},
 		"url unclosed bracket":            {dsn: "postgres://[2001:db8::1/app"},

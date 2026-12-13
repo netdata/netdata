@@ -7,7 +7,7 @@ package pgdsn
 
 import (
 	"net"
-	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
@@ -53,6 +53,9 @@ func Target(dsn string) (ownershipunit.TargetIdentity, error) {
 // parse returns the host and port settings and those that select another
 // server source (service, hostaddr).
 func parse(dsn string) (map[string]string, bool) {
+	if strings.IndexByte(dsn, 0) >= 0 {
+		return nil, false
+	}
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 		return parseURL(dsn)
 	}
@@ -62,7 +65,8 @@ func parse(dsn string) (map[string]string, bool) {
 // parseURL reads a URL DSN as pgx and libpq do: user information up to an '@'
 // before the path, then a comma-separated list of host[:port] entries (an
 // IPv6 host in brackets), then the path, then a query that may set any
-// keyword. Hosts and ports are percent-decoded.
+// keyword. Hosts, ports and query pairs are percent-decoded as uriDecode
+// does.
 func parseURL(dsn string) (map[string]string, bool) {
 	p, ok := strings.CutPrefix(dsn, "postgresql://")
 	if !ok {
@@ -81,6 +85,9 @@ func parseURL(dsn string) (map[string]string, bool) {
 				return nil, false
 			}
 			host, p = p[1:end], p[end+1:]
+			if p != "" && !strings.ContainsRune(":/?,", rune(p[0])) {
+				return nil, false
+			}
 		} else {
 			i := strings.IndexAny(p, ":/?,")
 			if i < 0 {
@@ -105,8 +112,8 @@ func parseURL(dsn string) (map[string]string, bool) {
 
 	settings := map[string]string{}
 	for key, list := range map[string][]string{"host": hosts, "port": ports} {
-		value, err := url.PathUnescape(strings.Join(list, ","))
-		if err != nil {
+		value, ok := uriDecode(strings.Join(list, ","))
+		if !ok {
 			return nil, false
 		}
 		if strings.Trim(value, ",") != "" {
@@ -114,18 +121,55 @@ func parseURL(dsn string) (map[string]string, bool) {
 		}
 	}
 
-	if _, query, found := strings.Cut(p, "?"); found {
-		values, err := url.ParseQuery(query)
-		if err != nil {
+	// The query: '&'-separated pairs with exactly one '=', each half
+	// decoded; the last setting of a key wins.
+	_, query, _ := strings.Cut(p, "?")
+	if query == "" {
+		return settings, true
+	}
+	for pair := range strings.SplitSeq(query, "&") {
+		rawKey, rawValue, found := strings.Cut(pair, "=")
+		if !found || strings.Contains(rawValue, "=") {
 			return nil, false
 		}
-		for _, key := range []string{"host", "port", "service", "hostaddr"} {
-			if v, ok := values[key]; ok {
-				settings[key] = v[len(v)-1]
-			}
+		key, okKey := uriDecode(rawKey)
+		value, okValue := uriDecode(rawValue)
+		if !okKey || !okValue {
+			return nil, false
+		}
+		switch key {
+		case "host", "port", "service", "hostaddr":
+			settings[key] = value
 		}
 	}
 	return settings, true
+}
+
+// uriDecode decodes a URI component as pgx and libpq do: '%' and two hex
+// digits, %00 refused, leading and trailing spaces skipped, inner spaces
+// refused, and '+' kept as is.
+func uriDecode(raw string) (string, bool) {
+	raw = strings.Trim(raw, " ")
+	if strings.Contains(raw, " ") {
+		return "", false
+	}
+	var b strings.Builder
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '%' {
+			b.WriteByte(raw[i])
+			continue
+		}
+		if i+2 >= len(raw) {
+			return "", false
+		}
+		c, err := strconv.ParseUint(raw[i+1:i+3], 16, 8)
+		if err != nil || c == 0 {
+			return "", false
+		}
+		b.WriteByte(byte(c))
+		i += 2
+	}
+	return b.String(), true
 }
 
 // parseKeywords reads a keyword DSN: key = value pairs separated by spaces,

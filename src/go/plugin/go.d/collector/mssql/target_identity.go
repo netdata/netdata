@@ -30,36 +30,34 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	if err := decode(&cfg); err != nil {
 		return ownershipunit.TargetIdentity{}, err
 	}
-	server, port, ok := mssqlServer(strings.TrimSpace(cfg.DSN))
+	endpoint, ok := mssqlServer(strings.TrimSpace(cfg.DSN))
 	if !ok {
 		return ownershipunit.TargetIdentity{}, nil
 	}
+	switch endpoint.protocol {
+	case "", "tcp":
+	case "lpc":
+		return ownershipunit.TargetIdentity{}, ownershipunit.ErrLocalTarget
+	default:
+		return ownershipunit.TargetIdentity{}, nil
+	}
 
-	protocol, rest, hasProtocol := strings.Cut(server, ":")
-	if hasProtocol && !strings.Contains(rest, ":") {
-		switch strings.ToLower(protocol) {
-		case "lpc":
-			return ownershipunit.TargetIdentity{}, ownershipunit.ErrLocalTarget
-		case "tcp":
-			server = rest
-		default:
-			return ownershipunit.TargetIdentity{}, nil
-		}
-	}
-	if host, serverPort, found := strings.Cut(server, ","); found && serverPort != "" {
-		server, port = host, serverPort
-	}
-	host, instance, _ := strings.Cut(server, `\`)
+	host, instance, _ := strings.Cut(endpoint.server, `\`)
 	host = strings.TrimSpace(host)
 	switch strings.ToLower(host) {
 	case ".", "(local)", "":
 		return ownershipunit.TargetIdentity{}, ownershipunit.ErrLocalTarget
 	}
-	if port == "" && instance == "" {
+	// The driver asks the SQL Browser for an instance's port only when the
+	// DSN names no port.
+	port := strings.TrimSpace(endpoint.port)
+	if port != "" {
+		instance = ""
+	} else if instance == "" {
 		port = strconv.Itoa(defaultPort)
 	}
 
-	identity, err := ownershipunit.AddressTarget(net.JoinHostPort(host, strings.TrimSpace(port)), 0)
+	identity, err := ownershipunit.AddressTarget(net.JoinHostPort(host, port), 0)
 	if err != nil || identity.Input == nil {
 		return identity, err
 	}
@@ -69,16 +67,26 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	return identity, nil
 }
 
-// mssqlServer returns the server and port of a sqlserver:// URL or an ADO
-// DSN without quoted values.
-func mssqlServer(dsn string) (server, port string, ok bool) {
+// mssqlEndpoint is the server, port and protocol a DSN names.
+type mssqlEndpoint struct {
+	server   string
+	port     string
+	protocol string
+}
+
+// mssqlServer reads the endpoint of a sqlserver:// URL or an ADO DSN without
+// quoted values, as msdsn does: URL query keys are case-insensitive and a
+// port in both the authority and the query is an error; in an ADO DSN a
+// protocol prefix and ",port" belong to the server value, and a later port
+// keyword overrides them.
+func mssqlServer(dsn string) (endpoint mssqlEndpoint, ok bool) {
 	switch {
 	case dsn == "", strings.HasPrefix(dsn, "odbc:"), strings.Contains(dsn, `"`):
-		return "", "", false
+		return mssqlEndpoint{}, false
 	case strings.HasPrefix(dsn, "sqlserver://"):
 		u, err := url.Parse(dsn)
 		if err != nil {
-			return "", "", false
+			return mssqlEndpoint{}, false
 		}
 		host, port, err := net.SplitHostPort(u.Host)
 		if err != nil {
@@ -87,7 +95,19 @@ func mssqlServer(dsn string) (server, port string, ok bool) {
 		if path := strings.TrimPrefix(u.Path, "/"); path != "" {
 			host += `\` + path
 		}
-		return host, port, true
+		endpoint = mssqlEndpoint{server: host, port: port}
+		for key, values := range u.Query() {
+			switch strings.ToLower(key) {
+			case "port":
+				if endpoint.port != "" || len(values) > 1 {
+					return mssqlEndpoint{}, false
+				}
+				endpoint.port = values[0]
+			case "protocol":
+				endpoint.protocol = values[len(values)-1]
+			}
+		}
+		return endpoint, true
 	}
 
 	for part := range strings.SplitSeq(dsn, ";") {
@@ -95,10 +115,20 @@ func mssqlServer(dsn string) (server, port string, ok bool) {
 		value = strings.TrimSpace(value)
 		switch strings.ToLower(strings.TrimSpace(key)) {
 		case "server", "data source", "address", "network address", "addr":
-			server, ok = value, true
+			for _, protocol := range []string{"tcp", "np", "lpc", "admin"} {
+				if rest, found := strings.CutPrefix(value, protocol+":"); found {
+					endpoint.protocol, value = protocol, rest
+				}
+			}
+			if parts := strings.Split(value, ","); len(parts) == 2 && parts[1] != "" {
+				value, endpoint.port = parts[0], parts[1]
+			}
+			endpoint.server, ok = value, true
 		case "port":
-			port = value
+			endpoint.port = value
+		case "protocol":
+			endpoint.protocol = value
 		}
 	}
-	return server, port, ok
+	return endpoint, ok
 }

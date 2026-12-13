@@ -37,17 +37,28 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 			return ownershipunit.TargetIdentity{}, nil
 		}
 	}
-	// The host list ends at the path or the options; user information ends
-	// at its last '@' before them.
-	if end := strings.IndexAny(rest, "/?"); end >= 0 {
-		rest = rest[:end]
-	}
-	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+	// As the driver reads it: user information ends at the first '@' and
+	// holds no '/', and the host list ends at the path. A later '@', or
+	// options without a path, make the URI invalid.
+	if at := strings.IndexByte(rest, '@'); at >= 0 {
+		if strings.Contains(rest[:at], "/") {
+			return ownershipunit.TargetIdentity{}, nil
+		}
 		rest = rest[at+1:]
+	}
+	if end := strings.IndexAny(rest, "/?@"); end >= 0 {
+		if rest[end] != '/' {
+			return ownershipunit.TargetIdentity{}, nil
+		}
+		rest = rest[:end]
 	}
 
 	if srv {
-		identity, err := ownershipunit.AddressTarget(rest, 0)
+		host, err := url.QueryUnescape(rest)
+		if err != nil {
+			return ownershipunit.TargetIdentity{}, nil
+		}
+		identity, err := ownershipunit.AddressTarget(host, 0)
 		if err != nil || identity.Input == nil {
 			return identity, err
 		}
@@ -57,7 +68,14 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	var hosts []string
 	var last ownershipunit.TargetIdentity
 	for _, host := range strings.Split(rest, ",") {
-		if decoded, err := url.PathUnescape(host); err == nil && strings.HasSuffix(decoded, ".sock") {
+		host, err := url.QueryUnescape(host)
+		if err != nil {
+			return ownershipunit.TargetIdentity{}, nil
+		}
+		if host == "" {
+			continue
+		}
+		if strings.HasSuffix(host, ".sock") {
 			return ownershipunit.TargetIdentity{}, ownershipunit.ErrLocalTarget
 		}
 		identity, err := ownershipunit.AddressTarget(host, defaultPort)
@@ -67,6 +85,9 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 		last = identity
 		input := identity.Input
 		hosts = append(hosts, net.JoinHostPort(input[ownershipunit.InputHost], input[ownershipunit.InputPort]))
+	}
+	if len(hosts) == 0 {
+		return ownershipunit.TargetIdentity{}, nil
 	}
 	slices.Sort(hosts)
 	if hosts = slices.Compact(hosts); len(hosts) == 1 {

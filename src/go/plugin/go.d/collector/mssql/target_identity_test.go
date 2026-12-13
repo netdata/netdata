@@ -51,6 +51,20 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "dsn: 'server=192.0.2.10;port=1533'\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "1533"},
 		},
+		"url port in the query": {
+			config: "dsn: sqlserver://netdata@192.0.2.10?Port=1533\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1533"},
+		},
+		"url port twice": {config: "dsn: sqlserver://netdata@192.0.2.10:1433?port=1533\n"},
+		"url admin":      {config: "dsn: sqlserver://netdata@192.0.2.10?protocol=admin\n"},
+		"ado later port wins": {
+			config: "dsn: 'server=192.0.2.10,1433;port=1533'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1533"},
+		},
+		"a port leaves out the instance": {
+			config: "dsn: sqlserver://netdata@192.0.2.10:1533/SQLEXPRESS\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1533"},
+		},
 		"ado instance": {
 			config: "dsn: 'server=DB.Example\\Reporting'\n",
 			want:   map[string]string{"host": "db.example", "port": "", "instance": "reporting"},
@@ -96,7 +110,7 @@ func TestCollector_TargetIdentityInputs(t *testing.T) {
 	for name, config := range map[string]string{
 		"host":     "dsn: sqlserver://netdata@192.0.2.11:1433\n",
 		"port":     "dsn: sqlserver://netdata@192.0.2.10:1434\n",
-		"instance": "dsn: sqlserver://netdata@192.0.2.10:1433/APP\n",
+		"instance": "dsn: sqlserver://netdata@192.0.2.10/APP\n",
 	} {
 		t.Run("different/"+name, func(t *testing.T) {
 			got, err := mssqlIdentity(t, config)

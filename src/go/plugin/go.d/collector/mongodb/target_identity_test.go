@@ -47,9 +47,18 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "uri: mongodb://[2001:DB8::2],[2001:db8::1]:27018\n",
 			want:   map[string]string{"hosts": "[2001:db8::1]:27018,[2001:db8::2]:27017"},
 		},
-		"password with @": {
-			config: "uri: 'mongodb://netdata:p@ss@192.0.2.10/'\n",
+		// The driver ends user information at the first '@' and rejects a
+		// second one.
+		"unescaped @ in the password": {config: "uri: 'mongodb://netdata:p@ss@192.0.2.10/'\n"},
+		"? in the password": {
+			config: "uri: 'mongodb://netdata:1234?5@192.0.2.10:27017/'\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "27017"},
+		},
+		"@ in the options":       {config: "uri: 'mongodb://192.0.2.10:27017/?authSource=a@b'\n"},
+		"options without a path": {config: "uri: 'mongodb://192.0.2.10?replicaSet=rs0'\n"},
+		"escaped host": {
+			config: "uri: 'mongodb://Target%2EExample:27018/'\n",
+			want:   map[string]string{"host": "target.example", "port": "27018"},
 		},
 		"srv": {
 			config: "uri: mongodb+srv://netdata:sentinel-a@Cluster0.Target.Example/?tls=true\n",
