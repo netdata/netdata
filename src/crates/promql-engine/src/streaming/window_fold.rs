@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
-    window::{InstantTail, LiveSlots, visit_window_member, window_function},
+    window::{InstantTail, LiveSlots, window_function},
     *,
 };
 use crate::{
@@ -652,16 +652,13 @@ fn advance<S: SeriesSource, T: Slot>(
     let kind = fold_kind(operator);
     let capacity = scan.live_capacity(tick);
     let mut allocation_failure = None;
-    scan.advance_live(reader, tick, row, |sample, lower, grid, row| {
-        visit_window_member(sample, lower, grid, row, |member, units| {
-            if allocation_failure.is_none() {
-                let live = scan.live_memberships(member.time_ms, lower, capacity);
-                allocation_failure = receive(state, capacity, kind, member, units, 0, live, row, work).err();
-            }
-        });
-        Ok(Some(sample.time_ms))
+    scan.advance_members(reader, tick, row, false, |member, units, lower, row| {
+        if allocation_failure.is_none() {
+            let live = scan.live_memberships(member.time_ms, lower, capacity);
+            allocation_failure = receive(state, capacity, kind, member, units, 0, live, row, work).err();
+        }
+        true
     })?;
-    row.control.check()?;
     if let Some(error) = allocation_failure {
         return Err(error);
     }
