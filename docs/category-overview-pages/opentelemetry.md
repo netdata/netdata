@@ -32,6 +32,14 @@ explore them in the Traces tab. Sending traces through a Collector is in
 [OTLP Ingestion](/docs/opentelemetry/otlp-ingestion.md#send-traces); storage, retention, offloading, and sizing are in
 [Trace Storage and Retention](/docs/opentelemetry/trace-storage-and-retention.md).
 
+## Profiles
+
+As a preview, the Agent also receives OpenTelemetry profiles and stores them indexed, with their own retention
+settings. `ebpf-profiler.plugin`, an optional plugin of source builds, profiles every process of a Linux host and
+sends the profiles to the same Agent. You explore them in the Profiles view. Start with
+[Whole-Host Profiling with eBPF](/docs/opentelemetry/whole-host-profiling.md); endpoints, storage and retention are in
+[Profiles Ingestion and Storage](/docs/opentelemetry/profiles-ingestion-and-storage.md).
+
 ## Requirements
 
 - Linux native packages install the plugin as a dependency of `netdata`; static builds bundle it (except 32-bit
@@ -55,5 +63,12 @@ explore them in the Traces tab. Sending traces through a Collector is in
 - [Logs-to-Metrics](/docs/opentelemetry/logs-to-metrics.md) — count matching log records and alert on the rate.
 - [Trace Storage and Retention](/docs/opentelemetry/trace-storage-and-retention.md) — how spans are stored, retention,
   offloading, and sizing.
+- [Profiles Ingestion and Storage](/docs/opentelemetry/profiles-ingestion-and-storage.md) — preview: receiving and
+  storing OTLP profiles.
+- [Whole-Host Profiling with eBPF](/docs/opentelemetry/whole-host-profiling.md) — preview: profile every process of a
+  Linux host.
+- [Profiles View](/docs/opentelemetry/profiles-view.md) — preview: flame graph, top functions, comparison.
+- [`otel-profiles` Function Reference](/docs/opentelemetry/otel-profiles-function.md) — preview: query profiles
+  through the API.
 - [Syslog from Network Devices](/docs/npm/syslog/README.md) — device syslog through a Collector receiver.
 - [OpenTelemetry Plugin Reference](/src/crates/otel-plugin/README.md) — every `otel.yaml` option.
