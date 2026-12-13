@@ -32,6 +32,13 @@ func (c *urlCollector) TargetIdentity(decode func(into any) error) (ownershipuni
 	return ownershipunit.URLTarget(cfg.URL, map[string]int{"redis": 6379})
 }
 
+// fromURLKey declares through TargetFromURLKey, as most URL collectors do.
+type fromURLKey struct{ urlConfig }
+
+func (c *fromURLKey) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
+	return ownershipunit.TargetFromURLKey(decode, c.URL, nil)
+}
+
 type addressConfig struct {
 	Options struct {
 		Address string `yaml:"address"`
@@ -66,9 +73,23 @@ func TestAssertURLTarget(t *testing.T) {
 				DefaultPort: defaults[scheme],
 				Default:     testDefaultURL,
 				Credentials: []string{"username", "password"},
+				Unit:        "target:go.d:example:a4c673b33123a8a6f74ec11c20ccb1f1",
 			})
 		})
 	}
+}
+
+func TestAssertURLTargetFromURLKey(t *testing.T) {
+	AssertURLTarget(t, Endpoint{
+		New:         func() Declare { return (&fromURLKey{urlConfig{URL: "https://192.0.2.20/"}}).TargetIdentity },
+		Config:      urlConfig{},
+		Key:         "url",
+		Scheme:      "https",
+		DefaultPort: 443,
+		Default:     "https://192.0.2.20/",
+		Credentials: []string{"username", "password"},
+		Unit:        "target:go.d:example:a4c673b33123a8a6f74ec11c20ccb1f1",
+	})
 }
 
 func TestAssertAddressTarget(t *testing.T) {
@@ -77,5 +98,6 @@ func TestAssertAddressTarget(t *testing.T) {
 		Config:      addressConfig{},
 		Key:         "options.address",
 		Credentials: []string{"options.token"},
+		Unit:        "target:go.d:example:a4c673b33123a8a6f74ec11c20ccb1f1",
 	})
 }

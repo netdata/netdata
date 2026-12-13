@@ -113,13 +113,16 @@ the input `host` and `port`:
 - A value that does not parse, or whose host is not literal (`LiteralHost`) or whose port is not a number, such as a
   secret reference, declares nothing: the job falls back to its name.
 - A local host, an empty host with a port (`http://:8080`, `:8080`), a `unix` or `file` URL, or a socket path address
-  (`/path`, `unix:...`) returns `ErrLocalTarget`, also when its port is a secret reference. Local hosts are `localhost` and `*.localhost`, the loopback names common
-  distributions put in `/etc/hosts` (such as `localhost.localdomain` and `ip6-localhost`), and loopback and unspecified
-  addresses. A per-host private address, such as a container bridge address, looks equal on every member but is not
-  detected: such a job needs `ha.name`.
+  (`/path`, `unix:...`) returns `ErrLocalTarget`, also when its port is a secret reference. Local hosts are
+  `localhost` and `*.localhost`, the loopback names common distributions put in `/etc/hosts` (such as
+  `localhost.localdomain` and `ip6-localhost`), and loopback and unspecified addresses. A per-host private address,
+  such as a container bridge address, looks equal on every member but is not detected: such a job needs `ha.name`.
 
 A URL and an address that name one endpoint declare one target, so a collector that accepts both keeps its unit when
 the user switches.
+
+A collector whose endpoint is the top-level `url` key declares with `TargetFromURLKey`, passing its default URL. It
+decodes only that key.
 
 The target hash is SHA-256 over `netdata-ownership-target-v1`, a NUL byte, then each input key in byte order followed
 by its value, each preceded by its length as an unsigned varint. The first 16 bytes are kept as lowercase hex.
@@ -133,11 +136,13 @@ from the hostname.
 - A collector built on an endpoint helper calls `AssertURLTarget` or `AssertAddressTarget` with its key, default port,
   default endpoint and credential keys. The suite checks job file and DynCfg sources, credentials, user information,
   path and query not changing the target, host and port changing it, the default port, an omitted key declaring the
-  default endpoint, host spellings, local targets, a secret reference and the decoded keys. The collector's own test
-  still pins one golden unit identifier.
+  default endpoint, host spellings, local targets, a secret reference, the decoded and credential keys, and pins the
+  unit identifier the base endpoint resolves to (`Endpoint.Unit`). The plugin and module in that identifier are taken
+  as written: the suite does not check them against the registered module name.
 
 | Collector | Declares |
 |---|---|
 | go.d `snmp` | the node it creates (`create_vnode` without a `vnode` name; a legacy inline `vnode` object counts as `local_vnode`): `local_vnode.guid`, else the hostname-derived GUID when the hostname is literal (`LiteralHost`); otherwise, or when that GUID is not a UUID as written (a reference), `address` (hostname, trimmed) and `port` as written. A job with a referenced GUID or hostname names its node only once it starts. |
 | wmi `windows` | `endpoint`: an IP address or host name (`LiteralHost`), normalized like the generated node's fallback identity; anything else, such as a secret reference, as written |
+| go.d collectors with a `url` endpoint (each `target_identity.go` calls `TargetFromURLKey`) | `host` and `port` of the URL; `openldap` adds the `ldap` and `ldaps` default ports and refuses `ldapi` (a Unix socket) as local |
 | go.d `mysql` | `network` and `address` of the DSN; nothing for `my.cnf`, an empty DSN or a DSN that does not parse |
