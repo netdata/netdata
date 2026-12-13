@@ -564,7 +564,9 @@ The default view is `members`. A plugin sends a unit once, with the labels of on
 the smallest key (`<module>_<job>`, or the job name when it is the module's), whatever order the jobs started in, so
 members running the same configuration show the same job. The view does not list the unit's other jobs. When several
 plugins hold one unit, `Module` and `Job` are those of the latest renewal (of equal renewals, the smaller pair). Peers
-do not send labels, so the job of a unit only a peer has is in that peer's own view.
+do not send labels, so the job of a unit only a peer has is in that peer's own view. A change of only the reported job
+comes with the plugin's next renewal and does not make the group evaluate, so the view shows it at the group's next
+evaluation: in a steady group when its earliest lease would end, within one lease term (30 s).
 
 
 ## Cost
