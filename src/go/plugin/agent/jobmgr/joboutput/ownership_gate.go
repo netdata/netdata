@@ -130,22 +130,22 @@ func (dcjc *DynCfgJobController) publishedStatus(id string, status dyncfg.Status
 }
 
 // restatedStatus is the status a frame restating an unchanged record
-// publishes. A command's preflight suspends the waiting activation until the
-// rejection resumes it; that is no new activation, so a restatement meanwhile
-// still shows standby.
+// publishes. The record still waits for ownership whatever its activation
+// does meanwhile: a command's preflight suspends the parked activation, and
+// the resumed one decides again before it commits. Neither is a new
+// activation, so a restatement shows standby until a commit moves the record.
 func (dcjc *DynCfgJobController) restatedStatus(id string, status dyncfg.Status) dyncfg.Status {
 	return dcjc.ownershipStatus(id, status, true)
 }
 
-func (dcjc *DynCfgJobController) ownershipStatus(id string, status dyncfg.Status, suspended bool) dyncfg.Status {
+func (dcjc *DynCfgJobController) ownershipStatus(id string, status dyncfg.Status, restated bool) dyncfg.Status {
 	if status != dyncfg.StatusAccepted || dcjc.ownershipGate() == nil || dcjc.scheduler == nil {
 		return status
 	}
 	if !dcjc.candidates.ownershipWait(id) {
 		return status
 	}
-	present, waiting := dcjc.scheduler.accepted.parked(id)
-	if waiting || suspended && !present {
+	if restated || dcjc.scheduler.accepted.parked(id) {
 		return dyncfg.StatusStandby
 	}
 	return status

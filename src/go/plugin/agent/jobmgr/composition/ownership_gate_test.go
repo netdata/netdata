@@ -341,6 +341,36 @@ func TestOwnershipGateRejectedUpdateRestatesStandby(t *testing.T) {
 	}
 }
 
+// A command answered while the rejection's resumed activation decides again
+// restates standby: the job never left the ownership wait.
+func TestOwnershipGateRestatesStandbyWhileTheResumedWaitDecides(t *testing.T) {
+	h := newGateHarness(t)
+	h.addShared("")
+	h.standby()
+	mark := len(h.statusFrames())
+
+	entered, release := h.probe.holdCreate()
+	t.Cleanup(release)
+	uid := h.submit([]string{gateExternal, "update"},
+		`{"update_every":1,"vnode":"missing","ha":{"name":"`+gateUnitName+`"}}`)
+	h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+uid+" ")
+	code, body := h.result(uid)
+	require.Equal(t, 503, code, body)
+	gateReached(t, entered)
+
+	enable := h.submit([]string{gateExternal, "enable"}, "")
+	h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+enable+" ")
+	require.Eventually(t, func() bool { return h.frameAfterResult(enable) != "" }, 5*time.Second, time.Millisecond)
+	require.Equal(t, dyncfg.StatusStandby.String(), h.frameAfterResult(enable), "the enable's restatement")
+
+	release()
+	require.Eventually(t, func() bool { return len(h.statusFrames())-mark >= 3 }, 5*time.Second, time.Millisecond)
+	require.Equal(t, slices.Repeat([]string{dyncfg.StatusStandby.String()}, 3), h.statusFrames()[mark:])
+
+	h.consumer.grant(gateUnitID)
+	h.running()
+}
+
 func TestOwnershipGateRestartReachingStandbyAnswers503(t *testing.T) {
 	h := newGateHarness(t)
 	h.addShared("")
