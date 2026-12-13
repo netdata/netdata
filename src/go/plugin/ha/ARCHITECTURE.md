@@ -44,8 +44,8 @@ relative to `src/go/`.
   leases and answers from the decision of the unit's group.
 - A member takes over with a takeover epoch above every epoch it has seen, written durably before anyone hears of it.
 - Members detect each other's failure through memberlist: a silent member is declared failed within
-  `failure_timeout`, and a failed active member is replaced within `failure_timeout + hold_down` and a little
-  ([Timing](#timing)).
+  `failure_timeout`, and a failed active member is replaced within `failure_timeout + hold_down` and a little;
+  a member's hold-down can run up to twice as long while a higher-ranked member also waits ([Timing](#timing)).
 - Operators see every group in `ha-status` and steer this Agent's member with `ha-takeover`, `ha-standby` and
   `ha-resume`.
 
@@ -344,6 +344,7 @@ jobs, but two other paths keep running on every member:
 | The empty group, one group running | The only running group, also within the start window. |
 | The empty group, no group running | The only group that stopped in the last 30 s. |
 | The empty group, more than one group running | Nowhere: answered `NO_GROUP` at once, also within the window. |
+| The empty group, no group running, more than one stopped in the last 30 s | Nowhere: answered `NO_GROUP` at once. |
 
 - The empty group and the explicit name of the only group are therefore one unit, with one lease per spelling.
 - The empty group is routed as soon as exactly one group runs, also within the start window, so the usual host with
@@ -364,6 +365,10 @@ jobs, but two other paths keep running on every member:
 | A group whose runtime stopped | `PENDING` for 30 s, leases kept | `NO_GROUP`, and its leases end |
 
 - A stopped group keeps its leases for those 30 s, so a configuration change does not turn its consumers to collect.
+- A lease sent with the empty group follows the routing instead: it is kept while the empty group still routes to
+  its group. When its group stops while another group runs, or after another group also stopped in the last 30 s,
+  the lease ends at its next renewal, which gets the answer of the group the empty group routes to now, or
+  `NO_GROUP`.
 - Both waits are shorter than the consumer's 60 s no-answer grace.
 
 **The start window**
@@ -431,8 +436,11 @@ jobs, but two other paths keep running on every member:
   - A held member waits for its peers' election instead. A peer can declare a failed active member failed later than
     this member, by less than the failure timeout, then takes over by its own timer within twice the hold-down. Its
     takeover reaches this member after the epoch write and one exchange of advertisements.
-  - So twice the hold-down covers the peer's election; the failure timeout covers its later detection, the write and
-    the exchange.
+  - So twice the hold-down covers the peer's election, and the failure timeout is the margin for its later
+    detection, the write and the exchange. A peer usually learns of the failure from the dead message memberlist
+    gossips, within a few gossip rounds, so the three fit in that margin. A peer that hears neither the suspicion
+    nor the dead message and detects the failure by its own probes nearly a failure timeout later can overrun the
+    bound by about the write and the exchange.
 
 **When the coordinator is down or a group is gone**
 
