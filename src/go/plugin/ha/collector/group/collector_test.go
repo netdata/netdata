@@ -81,6 +81,7 @@ func TestShippedArtifacts(t *testing.T) {
 		states["peer_state"] = append(states["peer_state"], string(membership))
 	}
 	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, charts, states)
+	collecttest.AssertHealthAlertsMatchMetadata(t, healthConfig, metadata)
 	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
 		collecttest.ConfigSchemaCheck{Defaults: true})
 }
