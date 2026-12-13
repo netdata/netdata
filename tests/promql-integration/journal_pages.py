@@ -33,6 +33,9 @@ static bool rrdeng_read_operation_poll(const RRDENG_READ_OPERATION *op) {
     return ++op->context->polls != op->context->cancel_on;
 }
 typedef struct { nd_uuid_t uuid; } RRDENG_READ_PROMISE;
+typedef void PGC_PAGE;
+// This fixture has no PGC hits. Releasing one would be a harness error.
+#define rrdeng_release_observed_page(...) abort()
 typedef struct { const RRDENG_READ_PROMISE *promise;
                  time_t last; uint32_t verified_file, verified_page; } RRDENG_READER;
 struct rrdengine_journalfile {
@@ -103,12 +106,14 @@ def main():
     demand, journal, header, handler, _, fixture, _, _ = [p.read_text() for p in paths]
     magic = re.search(r"^#define JOURVAL_V2_MAGIC\s+\S+", journal, re.M)
     candidate = re.search(r"typedef struct \{\n    time_t first, last;.*?\n\} DEMAND_CANDIDATE;", demand, re.S)
-    if not magic or not candidate:
+    cadence = re.search(r"typedef struct \{\n    uint32_t expected;.*?\n\} CADENCE_CHECK;", demand, re.S)
+    if not magic or not candidate or not cadence:
         raise RuntimeError("missing source declarations")
     names = ["journal_v2_header", "journal_extent_list", "journal_metric_list", "journal_page_header",
              "journal_page_list", "journal_v2_block_trailer"]
     code = TYPES + magic.group(0) + "\n" + "\n".join(declaration(journal, n) for n in names)
-    code += "\n" + candidate.group(0) + "\n"
+    code += "\n" + candidate.group(0) + "\n" + cadence.group(0) + "\n"
+    code += function(demand, "check_page_cadence") + "\n"
     code += function(demand, "journal_copy").replace("journal_copy(", "page_test_copy(", 1) + COPY
     for name in ["journal_metric", "journal_crc", "journal_pages_verified", "journal_directory_verified",
                  "better_candidate", "candidate_release", "journal_metric_overlaps", "journal_candidate"]:

@@ -4,7 +4,13 @@ The demand reader and retention-expiry check search journal page descriptors by
 end timestamp. Each search previously copied the selected descriptor once more
 when its binary search finished. Both now retain the descriptor at the latest
 right-bound update and use that copy. Every original search probe, cancellation
-poll, CRC check, selected-entry validation and file-reference operation remains.
+poll, selected-entry validation and file-reference operation remains.
+
+The reader remembers the verified page list of the winning candidate. A lookup
+in a second journal cannot evict this proof when it finds no better candidate.
+Read-ahead for the same metric and promise starts with the reader's proof and
+changes only its own copy. A different file or offset requires a checksum even
+when the list turns out to be outside the query.
 
 Keeping the last probe would be incorrect: with endpoints 10, 20, 30 and 40,
 searching for 25 probes indices 2 then 1, but must select index 2. The tests
@@ -23,9 +29,10 @@ external in-place modification between probes is not an equivalence claim.
 
 Run `python3 tests/promql-integration/journal_pages.py --cc gcc` (or `--cc clang`).
 The runner extracts actual search/CRC code, journal layouts and mapped-access
-handling. Its 23 cases cover empty/singleton tables, first/middle/gap/last/past-end
+handling. Its cases cover empty/singleton tables, first/middle/gap/last/past-end
 selection, upper bounds, second-probe cancellation, selected versus discarded
-invalid extent indices, and reference/frame cleanup. Surrounding types, locks,
+invalid extent indices, alternating journals, a bad checksum in a third file,
+and reference/frame cleanup. Surrounding types, locks,
 references and control are explicit shims; extent geometry accepts only the
 fixture's 4096-byte extent. `--expect-baseline` selects the previous duplicate-read
 expectation when testing an unchanged baseline checkout.

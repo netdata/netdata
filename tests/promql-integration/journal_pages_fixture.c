@@ -92,7 +92,7 @@ static int check_case(const CASE *c, bool overlap, bool reuse) {
     bool found = false;
     bool ok = overlap ? journal_metric_overlaps(&f.journal, &f.header, &f.metric,
                                                 1000 + c->minimum, 1000 + c->maximum, &found) :
-                        journal_candidate(&f.reader, &f.file, 1000 + c->minimum, &candidate, &operation, &error);
+                        journal_candidate(&f.reader, &f.file, 1000 + c->minimum, &candidate, NULL, &operation, &error);
     bool selected = c->selected >= 0 && 10U * (c->selected + 1) <= c->maximum;
     bool valid = overlap || c->selected != c->invalid_index || c->invalid_index < 0;
     int errors = ok != (!c->cancel && valid);
@@ -103,9 +103,9 @@ static int check_case(const CASE *c, bool overlap, bool reuse) {
         errors += f.file.references != (expected ? 2U : 1U);
         if(expected)
             errors += candidate.first != 1000 + 10 * (c->selected + 1) || candidate.last != candidate.first ||
-                      candidate.cadence != 10 || candidate.block != 1 || candidate.bytes != 4096 || candidate.main;
+                      candidate.cadence != 10 || candidate.block != 1 || candidate.bytes != 4096 || candidate.page;
         if(c->cancel) errors += control.polls != 2;
-        candidate_release(&candidate);
+        candidate_release(&f.reader, &candidate);
     }
     unsigned expected[5], count = 0;
     // A singleton overlap's actual CRC check also copies its sole twenty-byte record.
@@ -117,6 +117,34 @@ static int check_case(const CASE *c, bool overlap, bool reuse) {
     errors += f.file.references != 1 || f.journal.data_spinlock || protected_access_state.depth;
     printf("{\"case\":\"%s\",\"owner\":\"%s\",\"copies\":%u,\"polls\":%u,\"errors\":%d}\n",
            c->name, overlap ? "overlap" : "candidate", trace_count, control.polls, errors);
+    return errors;
+}
+
+static int check_alternating_journals(void) {
+    FIXTURE current, other;
+    initialize(&current, 4, -1);
+    initialize(&other, 1, -1);
+    other.file.fileno = 8;
+    RRDENG_READER *reader = &current.reader;
+    reader->verified_file = 0;
+    RRDENG_READ_ERROR error = {0};
+    DEMAND_CANDIDATE candidate = {0};
+    int errors = 0;
+    // At 1015 and 1025 only file 7 can supply the next page. File 8 ends at 1010.
+    for(time_t t = 1015; t <= 1025; t += 10) {
+        errors += !journal_candidate(reader, &current.file, t, &candidate, NULL, NULL, &error);
+        errors += !journal_candidate(reader, &other.file, t, &candidate, NULL, NULL, &error);
+        errors += candidate.file != &current.file || candidate.first != t + 5;
+        errors += reader->verified_file != current.file.fileno || reader->verified_page != current.metric.page_offset;
+        candidate_release(reader, &candidate);
+    }
+    // A new list with the same offset must still pass CRC, even outside the search range.
+    other.file.fileno = 9;
+    other.bytes[trace_first] ^= 1;
+    errors += journal_candidate(reader, &other.file, 1025, &candidate, NULL, NULL, &error);
+    errors += error.code != RRDENG_READ_CHECKSUM || reader->verified_file != current.file.fileno;
+    errors += current.file.references != 1 || other.file.references != 1;
+    printf("{\"case\":\"alternating-journals\",\"owner\":\"candidate\",\"errors\":%d}\n", errors);
     return errors;
 }
 
@@ -136,7 +164,7 @@ int main(int argc, char **argv) {
         {.name="singleton", .count=1, .minimum=5, .maximum=100, .selected=0, .invalid_index=-1, .probes=2, .indices={0,0}},
         {.name="cancel-second", .count=4, .minimum=25, .maximum=100, .selected=2, .invalid_index=-1, .probes=3, .indices={2,1,2}, .cancel=true},
     };
-    int errors = 0;
+    int errors = check_alternating_journals();
     for(unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
         errors += check_case(&cases[i], false, reuse);
         if(!cases[i].cancel) errors += check_case(&cases[i], true, reuse);

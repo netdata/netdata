@@ -409,8 +409,6 @@ static bool journal_candidate(RRDENG_READER *reader, struct rrdengine_datafile *
                                reader->verified_file != file->fileno || reader->verified_page != metric.page_offset,
                                operation, error, &offset))
         return false;
-    reader->verified_file = file->fileno;
-    reader->verified_page = metric.page_offset;
     time_t base = header.start_time_ut / USEC_PER_SEC;
     uint32_t lo = 0, hi = metric.entries;
     struct journal_page_list page = {0}, probe;
@@ -460,6 +458,10 @@ static bool journal_candidate(RRDENG_READER *reader, struct rrdengine_datafile *
     if(better_candidate(&candidate, best, minimum)) {
         if(!datafile_acquire(file, DATAFILE_ACQUIRE_PAGE_DETAILS))
             return false;
+        // Keep the winning list verified across successive lookups. A journal
+        // for the same metric beyond the requested range must not evict it.
+        reader->verified_file = file->fileno;
+        reader->verified_page = metric.page_offset;
         candidate_release(reader, best);
         *best = candidate;
     }
@@ -1015,6 +1017,10 @@ bool rrdeng_read_ahead_offer(struct rrdeng_read_ahead *ahead, RRDENG_GROUP_RANGE
         .first = MAX(range.first, range.promise->first), .last = MIN(range.last, range.promise->last),
     };
     if(reader_context(&probe) != reader_context(ahead->owner)) return true;
+    if(active && active->promise == range.promise && active->metric == range.metric) {
+        probe.verified_file = active->verified_file;
+        probe.verified_page = active->verified_page;
+    }
     time_t minimum = probe.first, end = MIN(through, probe.last);
     if(active && active->mode == READER_WINDOW) {
         if(active->scanned_to >= end) return true;
