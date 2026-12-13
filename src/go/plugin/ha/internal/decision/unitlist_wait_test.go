@@ -88,13 +88,30 @@ func TestEvaluateWaitsForMissingUnitLists(t *testing.T) {
 			wantOwner: "b",
 			wantNext:  at(2*time.Second + testUnitListWait),
 		},
-		"the active member takes no new unit": {
+		"the active member takes its units at once": {
 			self:    "a",
 			promote: true,
 			steps: []step{
 				{now: at(time.Second), peers: []Member{joining}},
 			},
-			wantNext: at(time.Second + testUnitListWait),
+			wantOwner: "a",
+			wantNext:  at(time.Second + testUnitListWait),
+		},
+		"the active member takes a unit its holder stopped collecting": {
+			self:    "a",
+			promote: true,
+			steps: []step{
+				{now: at(time.Second), peers: []Member{
+					{
+						ID:    "b",
+						Role:  RoleStandby,
+						Units: []AdvertisedUnit{{ID: "u"}},
+					},
+					joining,
+				}},
+			},
+			wantOwner: "a",
+			wantNext:  at(time.Second + testUnitListWait),
 		},
 		"a peer in forced standby is not waited for": {
 			self: "b",

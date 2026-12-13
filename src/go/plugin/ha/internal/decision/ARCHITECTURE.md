@@ -45,7 +45,7 @@ flowchart LR
 |---|---|
 | `Config.Self` | This member's identity, unique in the group. |
 | `Config.HoldDown` | How long a member waits without seeing an active member before it takes over. The caller's configuration owns the value and its bounds. |
-| `Config.UnitListWait` | How long no new claim is made while a visible peer's unit list is missing (units rule 7). The plugin passes its failure timeout; zero means no wait. |
+| `Config.UnitListWait` | How long no new claim of a unit the active member lacks is made while a visible peer's unit list is missing (units rule 7). The plugin passes its failure timeout; zero means no wait. |
 | `New(cfg, epoch, now)` | This member's persisted takeover epoch, and the start time. |
 | `SetUnits(units)` | The units this member has: those its local consumers hold a live lease on. The caller keeps the leases (per consumer, group spelling and unit) and sets the whole list whenever it changes. |
 | `Promote()` | An operator asked this member to take the active role. It also ends a forced standby. |
@@ -150,11 +150,14 @@ runtime's role instead of `pending`.
    one move without a failure or a unit list change: the active member collects every unit it has.
 6. A unit with one candidate is reported as `SingleCandidate`. While an active member is visible, that candidate owns
    it; while none is, it owns it only if it already collects it.
-7. While a visible peer that is not held has `UnitsMissing`, no new claim is made: a unit keeps the owner rule 4
-   chooses only if that member claims it, otherwise the first-ranked candidate that claims it, otherwise nobody. The
-   peer may collect a unit, or have one the active member would take, that this member cannot see yet. The wait ends
-   when the list arrives, when the peer leaves the view, or `UnitListWait` after the first evaluation that saw the
-   peer without a list; a list that never arrives does not block claims for longer.
+7. While a visible peer that is not held has `UnitsMissing`, no new claim of a unit the active member lacks is made:
+   such a unit keeps the owner rule 4 chooses only if that member claims it, otherwise the first-ranked candidate that
+   claims it, otherwise nobody. The peer may collect a unit this member cannot see it has, or be the active member
+   itself, whose units are then unknown. A unit the active member has goes to it at once (rule 4.1): no list can change
+   that, and making it wait would leave the unit uncollected once its previous holder steps down. The wait ends when
+   the list arrives, when the peer leaves the view, or `UnitListWait` after the first evaluation that saw the peer
+   without a list; a list that never arrives does not block claims for longer. A peer that leaves the view and comes
+   back without a list starts a new wait.
 
 ### Inputs
 
@@ -195,7 +198,7 @@ runtime's role instead of `pending`.
 | A paused active member runs again | It trusts its view: it stays active until the view shows the member that took over, then steps down. |
 | Link flaps shorter than the hold-down | Nothing moves: the hold-down restarts each time the active member is seen again. |
 | Link flaps longer than the hold-down | Each flap is a partition and moves the active role; after the last heal one member stays active. |
-| A member joins a running group | It may see the active member's role before its unit list. It claims nothing new until the list arrives, for at most the unit list wait, so it does not take a unit the active member collects. The active member, which may see the joining member before its list too, keeps its claims and takes no new unit meanwhile. |
+| A member joins a running group | It may see the active member's role before its unit list. It claims nothing new until the list arrives, for at most the unit list wait, so it does not take a unit the active member collects. The active member, which may see the joining member before its list too, keeps its claims and takes the units it has at once; only a unit it lacks waits for a new owner. |
 | A unit is added to two members at different times | The member that has it first owns it if it is the only candidate. If the other is the active member the unit moves to it; otherwise it stays. Both may own it until each has seen the other's list. |
 | A unit the active member lacks | Its collector keeps it. When the collector fails, the first-ranked remaining candidate takes it, and keeps it when the first collector returns. |
 | Handover | The promoted member takes over with an epoch above every epoch it has seen; the previous active member steps down when it sees it. Both collect until then. |
@@ -217,7 +220,7 @@ the questions below open. Each is settled as follows; the alternatives were cons
 | Whom a pending member defers to | Only higher-ranked `pending` peers, which is why members advertise `pending` apart from `standby`. | Defer to any higher-ranked peer, which makes a member that sees only a standby peer wait twice the hold-down. |
 | The hold-down value | Configuration of the caller; the core requires a positive duration. | A fixed constant. |
 | Owner of a unit the active member lacks | Sticky: its collector keeps it, as advertised in each member's claims. | The first-ranked candidate recomputed from the view, which moves a unit back when a higher-ranked holder returns: a per-unit failback. |
-| A peer whose unit list has not arrived | No new claim for at most the unit list wait (units rule 7); claims that exist continue. | Treat it as a member with no units, which lets a joining member take a unit the active member collects until the list arrives; or wait without a bound, which lets a peer that never delivers its list block every new claim. |
+| A peer whose unit list has not arrived | No new claim of a unit the active member lacks, for at most the unit list wait (units rule 7); claims that exist continue, and the active member takes its units at once. | Treat it as a member with no units, which lets a joining member take a unit the active member collects until the list arrives; wait without a bound, which lets a peer that never delivers its list block every new claim; or make the active member wait too, which slows every takeover and leaves a unit uncollected once its previous holder steps down. |
 | Units while no active member is visible | Keep collecting what a member collects; claim nothing new, so a member that starts alone waits one hold-down. A unit without an owner tells the member's consumers to keep their state, so a coordinator restart stops nothing. | Own every unit at once, which collects twice at every start. |
 | Handover | The target takes over with a higher epoch; the heal rule moves the old active member to `standby`. Both collect until it sees the target. | A two-phase handover where the old member steps down first, which needs a confirmation message. |
 | Role across a runtime replacement in one process | Continue within half the hold-down (rule 7), so a configuration change does not stop collection. | Start `pending`, which stops the units of the active member for one hold-down on every configuration change. |

@@ -235,9 +235,9 @@ func (c *Core) takeOver() {
 }
 
 // trackMissingLists updates since when each visible peer not in forced standby has had no unit list, and reports
-// whether any of them is still waited for at now. Such a peer may collect a unit or have one the active member is
-// to own, so no new claim is made until its list arrives or the wait ends: a list that never arrives does not
-// block claims for longer.
+// whether any of them is still waited for at now. Such a peer may collect a unit that another member would claim, so
+// no such claim is made until its list arrives or the wait ends: a list that never arrives does not block claims for
+// longer.
 func (c *Core) trackMissingLists(now time.Time, view []Member) bool {
 	missing := make(map[string]bool)
 	for _, p := range view {
@@ -265,7 +265,8 @@ type candidate struct {
 
 // decideUnits builds the candidates and owner of every unit known to this member or a visible peer. A member in
 // forced standby, which only this member can be with units listed, lists its units but is never their candidate.
-// While waiting for a peer's unit list, a unit keeps only an owner that already claims it.
+// While waiting for a peer's unit list, a unit the active member does not have keeps only an owner that already
+// claims it. The active member owns every unit it has whatever the missing list says, so it is not made to wait.
 func decideUnits(members []Member, actives []string, waiting bool) []Unit {
 	byUnit := make(map[string][]candidate)
 	for _, m := range members {
@@ -308,7 +309,7 @@ func decideUnits(members []Member, actives []string, waiting bool) []Unit {
 		var owner string
 		if len(cands) > 0 {
 			owner = chooseOwner(active, cands)
-			if waiting && !claims(cands, owner) {
+			if waiting && owner != active && !claims(cands, owner) {
 				owner = chooseOwner("", cands)
 			}
 		}

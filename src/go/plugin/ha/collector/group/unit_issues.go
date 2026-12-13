@@ -33,7 +33,8 @@ func trackNoOwner(since map[string]time.Time, units []decision.Unit, now time.Ti
 
 // noOwnerBound is the longest a normal election leaves a unit without an owner in this member's decisions. A member
 // that is not held and sees no active member takes over by its own timer within twice the hold-down of losing sight
-// of one, and from then on every unit it or a visible peer has gets an owner, except a unit only held members have.
+// of one, and from then on every unit it or a visible peer has gets an owner, except a unit only held members have;
+// a unit it lacks waits at most one failure timeout more while a visible peer's unit list has not arrived.
 // A held member waits for its peers instead: a peer may declare a failed active member failed later than this member
 // does, by less than the failure timeout, then takes over by its own timer within twice the hold-down, and its
 // takeover reaches this member with the write of its epoch and one exchange of advertisements. Twice the hold-down

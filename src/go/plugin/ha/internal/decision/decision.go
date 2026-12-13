@@ -70,8 +70,8 @@ type Config struct {
 	Self string
 	// HoldDown is how long a member waits without seeing an active member before it takes over.
 	HoldDown time.Duration
-	// UnitListWait is how long no new claim is made while a visible peer's unit list is missing, from the first
-	// evaluation that sees the peer without one. Zero means no wait.
+	// UnitListWait is how long no new claim of a unit the active member does not have is made while a visible peer's
+	// unit list is missing, from the first evaluation that sees the peer without one. Zero means no wait.
 	UnitListWait time.Duration
 }
 
@@ -105,8 +105,8 @@ type Decision struct {
 	// Units lists every unit this member or a visible peer advertises, sorted by ID. In forced standby it also lists
 	// this member's own units.
 	Units []Unit
-	// NextEvaluation is when the decision can change without a new view or unit set: the end of a hold-down. It is
-	// zero when nothing is scheduled.
+	// NextEvaluation is when the decision can change without a new view or unit set: the end of a hold-down or of a
+	// wait for a peer's unit list. It is zero when nothing is scheduled.
 	NextEvaluation time.Time
 }
 
