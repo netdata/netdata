@@ -315,16 +315,16 @@ func (aai *acceptedActivationIndex) waitForOwnership(id string, token acceptedAc
 	return true
 }
 
-// parked reports whether the job has an activation and whether it is parked
-// on a wait rather than running an attempt.
-func (aai *acceptedActivationIndex) parked(id string) (present, waiting bool) {
+// parked reports whether the job's activation is parked on a wait rather than
+// running an attempt.
+func (aai *acceptedActivationIndex) parked(id string) bool {
 	if aai == nil {
-		return false, false
+		return false
 	}
 	aai.mu.Lock()
 	defer aai.mu.Unlock()
 	entry := aai.entries[id]
-	return entry != nil, entry != nil && entry.waiting
+	return entry != nil && entry.waiting
 }
 
 // NotifyDependencyChanged wakes enabled jobs waiting for a named dependency.
