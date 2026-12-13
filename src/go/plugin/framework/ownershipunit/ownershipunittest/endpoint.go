@@ -5,6 +5,8 @@ package ownershipunittest
 import (
 	"encoding/json"
 	"maps"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,8 +41,13 @@ type Endpoint struct {
 	// often ErrLocalTarget.
 	Default string
 	// Credentials are the dotted paths of the keys holding credentials or
-	// tokens, such as "password"; changing them keeps the target.
+	// tokens, such as "password"; changing them keeps the target. Each MUST
+	// be a key of Config.
 	Credentials []string
+	// Unit is the unit identifier a shared job writing the suite's base
+	// endpoint resolves to: "target:<plugin>:<module>:<hash>". It pins the
+	// collector's input as a compatibility contract.
+	Unit string
 }
 
 // AssertURLTarget checks a collector whose target is the URL under e.Key:
@@ -137,6 +144,22 @@ func (e Endpoint) assert(t *testing.T, cases endpointCases) {
 	}
 	baseline := want("192.0.2.10", "8080")
 
+	t.Run("unit", func(t *testing.T) {
+		parts := strings.SplitN(e.Unit, ":", 4)
+		require.Len(t, parts, 4, "Endpoint.Unit is target:<plugin>:<module>:<hash>")
+		require.Equal(t, ownershipunit.TypeTarget, parts[0])
+		identity := e.declare(t, cases.base, nil)
+		unit, shared, err := ownershipunit.Resolve(ownershipunit.Job{
+			Plugin: parts[1],
+			Module: parts[2],
+			Name:   "job",
+			Option: &ownershipunit.Option{Enabled: new(true)},
+		}, func() (ownershipunit.TargetIdentity, error) { return identity, nil })
+		require.NoError(t, err)
+		require.True(t, shared)
+		assert.Equal(t, e.Unit, unit.ID)
+	})
+
 	t.Run("target", func(t *testing.T) {
 		assert.Equal(t, baseline, e.declare(t, cases.base, nil))
 	})
@@ -193,6 +216,10 @@ func (e Endpoint) assert(t *testing.T, cases endpointCases) {
 	t.Run("decoded keys", func(t *testing.T) {
 		require.NotNil(t, e.Config, "Endpoint.Config is required")
 		AssertDecodedKeys(t, e.New(), e.Config)
+		known := yamlKeys(reflect.TypeOf(e.Config), "", true)
+		for _, key := range e.Credentials {
+			assert.Truef(t, slices.Contains(known, key), "credential key %q is not a configuration key", key)
+		}
 	})
 }
 

@@ -121,6 +121,9 @@ the input `host` and `port`:
 A URL and an address that name one endpoint declare one target, so a collector that accepts both keeps its unit when
 the user switches.
 
+A collector whose endpoint is the top-level `url` key declares with `TargetFromURLKey`, passing its default URL. It
+decodes only that key.
+
 The target hash is SHA-256 over `netdata-ownership-target-v1`, a NUL byte, then each input key in byte order followed
 by its value, each preceded by its length as an unsigned varint. The first 16 bytes are kept as lowercase hex.
 The hash is unkeyed so that every Agent computes it alone. It keeps the input out of view, not secret: a guess of the
@@ -133,8 +136,8 @@ from the hostname.
 - A collector built on an endpoint helper calls `AssertURLTarget` or `AssertAddressTarget` with its key, default port,
   default endpoint and credential keys. The suite checks job file and DynCfg sources, credentials, user information,
   path and query not changing the target, host and port changing it, the default port, an omitted key declaring the
-  default endpoint, host spellings, local targets, a secret reference and the decoded keys. The collector's own test
-  still pins one golden unit identifier.
+  default endpoint, host spellings, local targets, a secret reference, the decoded and credential keys, and pins the
+  unit identifier the base endpoint resolves to (`Endpoint.Unit`).
 
 | Collector | Declares |
 |---|---|

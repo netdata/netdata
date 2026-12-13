@@ -86,6 +86,24 @@ func URLTarget(raw string, defaultPorts map[string]int) (TargetIdentity, error) 
 	return endpointTarget(host, port)
 }
 
+// TargetFromURLKey declares the target of a collector whose endpoint is the
+// URL under its top-level "url" key, as URLTarget does. It decodes only that
+// key; defaultURL is the collector's default, which a job that omits the key
+// uses.
+func TargetFromURLKey(
+	decode func(into any) error,
+	defaultURL string,
+	defaultPorts map[string]int,
+) (TargetIdentity, error) {
+	cfg := struct {
+		URL string `yaml:"url"`
+	}{URL: defaultURL}
+	if err := decode(&cfg); err != nil {
+		return TargetIdentity{}, err
+	}
+	return URLTarget(cfg.URL, defaultPorts)
+}
+
 // AddressTarget declares the target of a job configured by a "host:port"
 // address as written. The host is canonical as in URLTarget; an address
 // without a port, such as a host name or an IPv6 address with or without
