@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
+	"github.com/netdata/netdata/go/plugins/plugin/ibm.d/pkg/dbdriver"
 )
 
 // defaultDatabaseServerPort is the IBM i database host server port, which the
@@ -39,13 +40,13 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	}
 	host, port := strings.TrimSpace(cfg.Hostname), strings.TrimSpace(cfg.Port)
 	if strings.TrimSpace(cfg.DSN) != "" {
-		attrs, ok := odbcAttributes(cfg.DSN)
+		attrs, ok := dbdriver.ParseODBCAttributes(cfg.DSN)
 		if !ok {
 			return ownershipunit.TargetIdentity{}, nil
 		}
 		var hostOK, portOK bool
-		host, hostOK = attrs.single("SYSTEM")
-		port, portOK = attrs.single("PORT")
+		host, hostOK = attrs.Single("SYSTEM")
+		port, portOK = attrs.Single("PORT")
 		if !hostOK || !portOK {
 			return ownershipunit.TargetIdentity{}, nil
 		}
@@ -57,68 +58,4 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 		port = ""
 	}
 	return ownershipunit.AddressTarget(net.JoinHostPort(host, port), defaultDatabaseServerPort)
-}
-
-// odbcAttrs are the attributes of an ODBC connection string by upper-case
-// keyword, each with every value it was given.
-type odbcAttrs map[string][]string
-
-// single returns the value of a keyword given at most once, "" when it is
-// absent, and false when it repeats: drivers disagree on which value wins.
-func (a odbcAttrs) single(keyword string) (string, bool) {
-	switch values := a[keyword]; len(values) {
-	case 0:
-		return "", true
-	case 1:
-		return values[0], true
-	default:
-		return "", false
-	}
-}
-
-// odbcAttributes parses an ODBC connection string: "keyword=value" pairs
-// separated by ';', keywords ignoring case and surrounding spaces trimmed, and
-// a value in braces kept as written, holding ';' and "}}" for '}'. It reports
-// false for an unterminated brace.
-func odbcAttributes(dsn string) (odbcAttrs, bool) {
-	attrs := odbcAttrs{}
-	for rest := dsn; rest != ""; {
-		var pair string
-		pair, rest, _ = strings.Cut(rest, ";")
-		keyword, value, ok := strings.Cut(pair, "=")
-		if !ok {
-			continue
-		}
-		if braced, ok := strings.CutPrefix(strings.TrimLeft(value, " \t"), "{"); ok {
-			var closed bool
-			if value, rest, closed = cutBraced(braced + ";" + rest); !closed {
-				return nil, false
-			}
-		} else {
-			value = strings.TrimSpace(value)
-		}
-		keyword = strings.ToUpper(strings.TrimSpace(keyword))
-		attrs[keyword] = append(attrs[keyword], value)
-	}
-	return attrs, true
-}
-
-// cutBraced returns the value of a braced text up to its closing brace and
-// the text after the ';' that follows it.
-func cutBraced(text string) (value, rest string, closed bool) {
-	var b strings.Builder
-	for i := 0; i < len(text); i++ {
-		if text[i] != '}' {
-			b.WriteByte(text[i])
-			continue
-		}
-		if i+1 < len(text) && text[i+1] == '}' {
-			b.WriteByte('}')
-			i++
-			continue
-		}
-		_, rest, _ = strings.Cut(text[i+1:], ";")
-		return b.String(), rest, true
-	}
-	return "", "", false
 }
