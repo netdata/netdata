@@ -70,6 +70,10 @@ func TestURLTarget(t *testing.T) {
 		"unspecified address":           {raw: "http://0.0.0.0:8080/", wantLocal: true},
 		"unix socket":                   {raw: "unix:///run/app.sock", wantLocal: true},
 		"file":                          {raw: "file:///var/lib/app/status.json", wantLocal: true},
+		"unix socket a reference":       {raw: "unix://${env:SOCKET_PATH}", wantLocal: true},
+		"unix socket a file reference":  {raw: "unix://${file:/run/secret}", wantLocal: true},
+		"file a reference":              {raw: "file://${env:STATUS_PATH}", wantLocal: true},
+		"unix socket, any case":         {raw: "UNIX://${env:SOCKET_PATH}", wantLocal: true},
 		"local host name is not a name": {raw: "http://localhost.example/", want: endpoint("localhost.example", "80")},
 	}
 	for name, test := range tests {

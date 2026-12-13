@@ -50,16 +50,18 @@ var urlDefaultPorts = map[string]int{
 // port written as a secret reference.
 func URLTarget(raw string, defaultPorts map[string]int) (TargetIdentity, error) {
 	raw = strings.TrimSpace(raw)
+	// The scheme is read before parsing, so that a socket or file URL whose
+	// path is a reference, which does not parse, is still local.
+	scheme, _, _ := strings.Cut(raw, ":")
+	if strings.EqualFold(scheme, "unix") || strings.EqualFold(scheme, "file") {
+		return TargetIdentity{}, ErrLocalTarget
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		if isLocalHost(authorityHost(raw)) {
 			return TargetIdentity{}, ErrLocalTarget
 		}
 		return TargetIdentity{}, nil
-	}
-	switch u.Scheme {
-	case "unix", "file":
-		return TargetIdentity{}, ErrLocalTarget
 	}
 	host := u.Hostname()
 	if u.Host != "" && host == "" {
