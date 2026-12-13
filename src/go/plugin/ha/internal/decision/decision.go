@@ -51,6 +51,9 @@ type Member struct {
 	Role  Role
 	Epoch uint64
 	Units []AdvertisedUnit
+	// UnitsMissing is set by the caller for a peer whose unit list it has not received yet; Units is then empty. A
+	// member never advertises it.
+	UnitsMissing bool
 }
 
 // AdvertisedUnit is one unit in a member's advertisement.
@@ -67,6 +70,9 @@ type Config struct {
 	Self string
 	// HoldDown is how long a member waits without seeing an active member before it takes over.
 	HoldDown time.Duration
+	// UnitListWait is how long no new claim is made while a visible peer's unit list is missing, from the first
+	// evaluation that sees the peer without one. Zero means no wait.
+	UnitListWait time.Duration
 }
 
 // Unit is the decision about one ownership unit.

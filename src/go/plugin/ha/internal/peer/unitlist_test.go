@@ -73,6 +73,23 @@ func TestUnitListKeepsTheNewest(t *testing.T) {
 	}
 }
 
+// A member reported before its unit list arrives is shown with its list missing, so the decision core does not take it
+// as a member with no units; an empty list that arrives is not missing.
+func TestUnitListMissingUntilItArrives(t *testing.T) {
+	receiver := newUnitsMember(t, "a")
+	d := &delegate{m: receiver}
+	knowMember(t, receiver, "b")
+
+	p, ok := peerByID(receiver.View(), "b")
+	require.True(t, ok)
+	assert.True(t, p.Advertised.UnitsMissing, "before the list")
+
+	d.NotifyMsg(advertiseUnits(t, newUnitsMember(t, "b"), nil))
+	p, _ = peerByID(receiver.View(), "b")
+	assert.False(t, p.Advertised.UnitsMissing, "after an empty list")
+	assert.Empty(t, p.Advertised.Units)
+}
+
 // A restarted member counts its lists from the start again, and its first list still replaces the last list of its
 // previous runtime; within the new runtime, an older list is ignored again.
 func TestUnitListOfARestartedMember(t *testing.T) {

@@ -133,9 +133,11 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 // pending. It also returns what that runtime left when its role continues, so the reported role keeps its start time;
 // empty otherwise. The persisted state decides the forced standby, whatever the previous runtime left.
 func (c *Collector) newCore(persisted persistedState) (*decision.Core, carryOver, error) {
+	// A peer's unit list arrives within one exchange, which the failure timeout bounds.
 	cfg := decision.Config{
-		Self:     c.deps.Member.ID,
-		HoldDown: c.HoldDown.Duration(),
+		Self:         c.deps.Member.ID,
+		HoldDown:     c.HoldDown.Duration(),
+		UnitListWait: c.FailureTimeout.Duration(),
 	}
 	now := c.now()
 	var (
