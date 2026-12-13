@@ -899,7 +899,7 @@ typedef struct {
     const char *dimension;
     netdata_promql_engine_t *engine;
     CURSOR_COST open, front, replay;
-    uint64_t lease_bytes, points, folds, elapsed_us;
+    uint64_t lease_bytes, points, folds, elapsed_us, counter_prefix;
     bool gauge;
     int errors;
 } PREFIX_COST;
@@ -1025,6 +1025,25 @@ close:
     }
     if(series.handle) provider.series_close(provider.context, series.handle, account);
     if(query) provider.query_close(provider.context, query, account);
+    if(!test->errors && !strcmp(test->dimension, "cost_native")) {
+        // A fresh query starting at second 127 needs the first 126 increments
+        // once. Reading second 128 must continue from that decoder position.
+        bounds.start_ms = (int64_t)(PROVIDER_BASE + 127) * 1000;
+        bounds.end_ms = bounds.start_ms + 1000;
+        uint64_t before = stats.counter_prefix, read = context.storage_points[0];
+        query = NULL;
+        series = (netdata_promql_series_open_t){0};
+        cursor = (netdata_promql_cursor_open_t){0};
+        test->errors += provider.query_open(provider.context, bounds, control, &query, error) != NETDATA_PROMQL_OK ||
+            !checkpoint_series(&provider, query, test->dimension, false, bounds, control, &series) ||
+            provider.cursor_open(provider.context, series.handle, bounds, control, &cursor, error) != NETDATA_PROMQL_OK ||
+            checkpoint_verify_points(&provider, cursor.handle, provider.cursor_next, 127, 128, control, error);
+        if(cursor.handle) provider.cursor_close(provider.context, cursor.handle, account);
+        if(series.handle) provider.series_close(provider.context, series.handle, account);
+        if(query) provider.query_close(provider.context, query, account);
+        test->counter_prefix = stats.counter_prefix - before;
+        test->errors += test->counter_prefix != 126 || context.storage_points[0] - read != 2;
+    }
     if(test->errors) { *error = promql_bytes("moving counter window fixture failed"); return NETDATA_PROMQL_OUTPUT_ERROR; }
     return NETDATA_PROMQL_OK;
 }
@@ -1066,13 +1085,16 @@ static int prefix_cost_fixture(netdata_promql_engine_t *engine, RRDSET *chart) {
         test.errors += status != NETDATA_PROMQL_OK || netdata_promql_engine_observations(engine, &remaining) != NETDATA_PROMQL_OK;
         test.errors += remaining.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current != 0 ||
             remaining.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current != 0;
+        // All 255 narrower cursors share the query origin at second 1, so
+        // counters fold 2 + 3 + ... + 256 positions from the common origin.
+        if(!test.gauge) test.errors += test.points != 256 * 257 / 2 - 1 || test.folds != test.points;
         if(test.gauge) test.errors += test.points != 510 || test.folds != 0;
         printf("{\"prefix_cost\":\"%s\",\"repeat\":%u,\"errors\":%d,\"storage_points\":%"PRIu64
-               ",\"provider_folds\":%"PRIu64",\"elapsed_us\":%"PRIu64",\"provider_peak\":%"PRIu64
+               ",\"provider_folds\":%"PRIu64",\"counter_prefix\":%"PRIu64",\"elapsed_us\":%"PRIu64",\"provider_peak\":%"PRIu64
                ",\"lease_bytes\":%"PRIu64",\"open_owned\":%"PRIu64",\"open_accounting\":%"PRIu64
                ",\"front_owned\":%"PRIu64",\"front_accounting\":%"PRIu64",\"front_pinned\":%"PRIu64
                ",\"replay_owned\":%"PRIu64"}\n",
-               names[kind], repeat, test.errors, test.points, test.folds, test.elapsed_us,
+               names[kind], repeat, test.errors, test.points, test.folds, test.counter_prefix, test.elapsed_us,
                observations.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].peak, test.lease_bytes, test.open.owned,
                test.open.accounting, test.front.owned, test.front.accounting, test.front.pinned, test.replay.owned);
         errors += test.errors;

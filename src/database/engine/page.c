@@ -1335,7 +1335,7 @@ static bool pgdc_decode_next_point(PGDC *pgdc, uint32_t expected_position __mayb
     }
 }
 
-bool pgdc_get_next_point(PGDC *pgdc, uint32_t expected_position, STORAGE_POINT *sp) {
+bool pgdc_get_next_point_with_origin(PGDC *pgdc, uint32_t expected_position, STORAGE_POINT *sp, double *origin) {
     sp->counter = NAN;
     bool counter = pgdc->pgd && pgdc->pgd != PGD_EMPTY && rrdeng_page_type_is_counter(pgdc->pgd->type);
     if(counter && pgdc->position >= pgdc->slots) {
@@ -1365,6 +1365,7 @@ bool pgdc_get_next_point(PGDC *pgdc, uint32_t expected_position, STORAGE_POINT *
 
     bool ok = pgdc_decode_next_point(pgdc, expected_position, sp);
     if(ok && counter) {
+        if(origin) *origin = pgdc->counter_value;
         pgdc->counter_position = pgdc->position;
         if(!storage_counter_fold(&pgdc->counter_value, sp, true)) {
             pgdc->counter_value = NAN;
@@ -1376,4 +1377,8 @@ bool pgdc_get_next_point(PGDC *pgdc, uint32_t expected_position, STORAGE_POINT *
         }
     }
     return ok;
+}
+
+bool pgdc_get_next_point(PGDC *pgdc, uint32_t expected_position, STORAGE_POINT *sp) {
+    return pgdc_get_next_point_with_origin(pgdc, expected_position, sp, NULL);
 }

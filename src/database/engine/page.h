@@ -71,6 +71,8 @@ size_t pgd_append_point_with_retained(PGD *pg,
                       STORAGE_POINT *retained);
 
 void pgdc_reset(PGDC *pgdc, PGD *pgd, uint32_t position);
+// For native counters, capture the running origin before this slot, including any prefix gaps.
+bool pgdc_get_next_point_with_origin(PGDC *pgdc, uint32_t expected_position, STORAGE_POINT *sp, double *origin);
 bool pgdc_get_next_point(PGDC *pgdc, uint32_t expected_position, STORAGE_POINT *sp);
 
 void *dbengine_extent_alloc(size_t size);

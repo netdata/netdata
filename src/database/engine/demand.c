@@ -1413,7 +1413,7 @@ RRDENG_DEMAND_STATUS rrdeng_reader_window_next(RRDENG_READER *reader, time_t kee
 }
 
 static bool read_point(RRDENG_READER *reader, const READER_PAGE *pin, PGDC *cursor, uint32_t position,
-                       STORAGE_POINT *point, RRDENG_READ_ERROR *error) {
+                       STORAGE_POINT *point, double *origin, RRDENG_READ_ERROR *error) {
     *error = reader->error;
     if(error->code) return false;
     // Demand acquisition and the root output row own cancellation cadence, not each decoded point.
@@ -1426,7 +1426,7 @@ static bool read_point(RRDENG_READER *reader, const READER_PAGE *pin, PGDC *curs
     if(seek) pgdc_reset(cursor, page->data, position);
     point->end_time_s = page->first + (time_t)position * page->cadence;
     point->start_time_s = point->end_time_s - page->cadence;
-    bool valid = pgdc_get_next_point(cursor, position, point);
+    bool valid = pgdc_get_next_point_with_origin(cursor, position, point, origin);
     if(seek) {
         reader->work.codec_prefix += cursor->codec_prefix;
         reader->work.counter_prefix += cursor->counter_prefix;
@@ -1453,11 +1453,16 @@ failed:
     return false;
 }
 
+bool rrdeng_reader_point_with_origin(RRDENG_READER *reader, uint32_t position, STORAGE_POINT *point,
+                                     double *origin, RRDENG_READ_ERROR *error) {
+    return read_point(reader, reader->front, &reader->cursor, position, point, origin, error);
+}
+
 bool rrdeng_reader_point(RRDENG_READER *reader, uint32_t position, STORAGE_POINT *point,
                         const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     // The legacy demand API retains per-point cancellation; bounded replay polls at operation boundaries.
     if(!operation)
-        return read_point(reader, reader->front, &reader->cursor, position, point, error);
+        return read_point(reader, reader->front, &reader->cursor, position, point, NULL, error);
     *error = reader->error;
     if(error->code) return false;
     if(!rrdeng_read_operation_poll(operation)) {
@@ -1465,7 +1470,7 @@ bool rrdeng_reader_point(RRDENG_READER *reader, uint32_t position, STORAGE_POINT
         reader->error = *error;
         return false;
     }
-    return read_point(reader, reader->front, &reader->cursor, position, point, error);
+    return read_point(reader, reader->front, &reader->cursor, position, point, NULL, error);
 }
 
 static READER_PAGE *published_front(RRDENG_READER *reader) {
@@ -1507,7 +1512,7 @@ bool rrdeng_reader_window_visit(RRDENG_READER *reader, time_t first, time_t last
             PGDC cursor = {0};
             for(uint64_t i = start; i <= end; i++) {
                 STORAGE_POINT point = STORAGE_POINT_UNSET;
-                if(!read_point(reader, pin, &cursor, (uint32_t)i, &point, error)) {
+                if(!read_point(reader, pin, &cursor, (uint32_t)i, &point, NULL, error)) {
                     park_window_interior(reader, pin);
                     return false;
                 }
@@ -1636,7 +1641,7 @@ static bool position_window(RRDENG_READER *reader, time_t first, time_t last, RE
         view->decoder = reader->from.decoder;
         while(view->decoder.position < start) {
             STORAGE_POINT suppressed = STORAGE_POINT_UNSET;
-            if(!read_point(reader, pin, &view->decoder, view->decoder.position, &suppressed, error))
+            if(!read_point(reader, pin, &view->decoder, view->decoder.position, &suppressed, NULL, error))
                 return false;
             reader->work.replay_points++;
         }
@@ -1691,7 +1696,7 @@ bool rrdeng_reader_window_extend(RRDENG_READER *reader, time_t last, RRDENG_READ
     return true;
 }
 
-RRDENG_DEMAND_STATUS rrdeng_reader_window_read(RRDENG_READER *reader, STORAGE_POINT *point,
+RRDENG_DEMAND_STATUS rrdeng_reader_window_read_with_origin(RRDENG_READER *reader, STORAGE_POINT *point, double *origin,
                                                const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     *error = reader->error;
     if(error->code) return RRDENG_DEMAND_ERROR;
@@ -1759,7 +1764,7 @@ RRDENG_DEMAND_STATUS rrdeng_reader_window_read(RRDENG_READER *reader, STORAGE_PO
             break;
         }
         if(!ensure_window_page(reader, view->owner, operation, error) ||
-           !read_point(reader, view->owner, &view->decoder, view->decoder.position, point, error)) {
+           !read_point(reader, view->owner, &view->decoder, view->decoder.position, point, origin, error)) {
             rrdeng_reader_window_reset(reader);
             return RRDENG_DEMAND_ERROR;
         }
@@ -1811,37 +1816,35 @@ bool rrdeng_reader_window_release(RRDENG_READER *reader, time_t first,
     return true;
 }
 
-bool rrdeng_reader_counter_before(RRDENG_READER *reader, uint32_t position, double *counter,
-                                 const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+bool rrdeng_reader_check_origin(RRDENG_READER *reader, uint32_t position, double origin, bool replay,
+                                const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     *error = reader->error;
     if(error->code) return false;
-    if(!rrdeng_read_operation_poll(operation)) {
-        error->code = RRDENG_READ_CANCELLED;
-        goto failed;
+    if(!replay) {
+        // Preserve the interruption and promise checks of the initial origin lookup.
+        if(!rrdeng_read_operation_poll(operation)) {
+            error->code = RRDENG_READ_CANCELLED;
+            goto failed;
+        }
+        if(!rrdeng_read_promise_valid(reader->promise)) {
+            error->code = RRDENG_READ_EXPIRED;
+            goto failed;
+        }
     }
-    if(!rrdeng_read_promise_valid(reader->promise)) {
-        error->code = RRDENG_READ_EXPIRED;
-        goto failed;
-    }
-    const READER_PAGE *pin = published_front(reader);
-    if(!pin || position > pin->geometry.entries || !rrdeng_page_type_is_counter(pgd_type(pin->geometry.data))) {
+    if(!isfinite(origin)) {
+        // A reset may hide a malformed predecessor. Diagnose its exact slot and
+        // page provenance without disturbing the live decoder.
+        if(position) {
+            const READER_PAGE *pin = replay ? reader->replay->owner : published_front(reader);
+            PGDC diagnostic = {0};
+            STORAGE_POINT previous = STORAGE_POINT_UNSET;
+            if(!read_point(reader, pin, &diagnostic, position - 1, &previous, NULL, error))
+                return false;
+        }
         error->code = RRDENG_READ_PAYLOAD;
         error->slot = position;
         goto failed;
     }
-    double value = pgd_counter_anchor(pin->geometry.data);
-    if(position) {
-        STORAGE_POINT prefix = STORAGE_POINT_UNSET;
-        if(!rrdeng_reader_point(reader, position - 1, &prefix, operation, error)) return false;
-        // Missing samples hide their value, but the recurrence still carries resets and the finite origin.
-        value = reader->cursor.counter_value;
-    }
-    if(!isfinite(value)) {
-        error->code = RRDENG_READ_PAYLOAD;
-        error->slot = position;
-        goto failed;
-    }
-    *counter = value;
     return true;
 failed:
     reader->error = *error;
@@ -1858,42 +1861,6 @@ uint32_t rrdeng_reader_window_position(RRDENG_READER *reader) {
 
 bool rrdeng_reader_window_last_gap(RRDENG_READER *reader) {
     return reader->replay && reader->replay->last_gap;
-}
-
-bool rrdeng_reader_window_counter_before(RRDENG_READER *reader, uint32_t position, double *counter,
-                                         const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
-    *error = reader->error;
-    if(error->code) return false;
-    const READER_VIEW *view = reader->replay;
-    if(!view || !view->active || !view->owner) {
-        error->code = RRDENG_READ_DESCRIPTOR;
-        reader->error = *error;
-        return false;
-    }
-    const RRDENG_DEMAND_PAGE *page = &view->owner->geometry;
-    if(position > page->entries || !rrdeng_page_type_is_counter(pgd_type(page->data))) {
-        error->code = RRDENG_READ_PAYLOAD;
-        error->slot = position;
-        reader->error = *error;
-        return false;
-    }
-    double value = pgd_counter_anchor(page->data);
-    if(position) {
-        PGDC prefix = reader->from.valid && reader->from.owner == view->owner ?
-            reader->from.decoder : (PGDC){0};
-        STORAGE_POINT point = STORAGE_POINT_UNSET;
-        if(!read_point(reader, view->owner, &prefix, position - 1, &point, error))
-            return false;
-        value = prefix.counter_value;
-    }
-    if(!isfinite(value)) {
-        error->code = RRDENG_READ_PAYLOAD;
-        error->slot = position;
-        reader->error = *error;
-        return false;
-    }
-    *counter = value;
-    return true;
 }
 
 RRDENG_READER_WORK rrdeng_reader_work(const RRDENG_READER *reader) {
