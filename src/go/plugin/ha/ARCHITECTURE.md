@@ -932,10 +932,23 @@ What members send each other:
 | Message | Content | Sent | Limit |
 |---|---|---|---|
 | Metadata | Format version, role (`pending`, `standby`, `active` or `forced_standby`), takeover epoch and the host name | Gossiped with every alive message | At most 266 bytes, under memberlist's 512 |
-| Unit list | Member ID and, per unit, its ID (1 to 255 bytes), a collecting bit and, when the local consumers reported it, the 16-byte node the unit's jobs report into | By state exchange (on join and push/pull every 30 s) and by a reliable message when it changes or a member becomes alive | At most 10,000 units; the longest such list takes about 2.7 MB, under memberlist's 20 MB limit |
+| Unit list | Member ID, the sender's incarnation and list sequence and, per unit, its ID (1 to 255 bytes), a collecting bit and, when the local consumers reported it, the 16-byte node the unit's jobs report into | By state exchange (on join and push/pull every 30 s) and by a reliable message when it changes or a member becomes alive | At most 10,000 units; the longest such list takes about 2.7 MB, under memberlist's 20 MB limit |
 | Leaving notice | Member ID | Best effort, right before a graceful leave | One packet |
 
 - Metadata says nothing about the unit list, so a change of units alone sends no alive message.
+- **Newest unit list wins.** A member's lists arrive by message and by state exchange over streams handled
+  concurrently, so an older list can arrive after a newer one.
+  - Every runtime of a member picks a random 64-bit incarnation, and each list it makes that differs from its last takes
+    the next sequence.
+  - A receiver ignores a list with the incarnation of the list it holds and a lower sequence.
+  - A list with another incarnation replaces the held one: the member restarted, and its sequence counts from 1 again.
+    A list the previous runtime sent replaces a newer runtime's list only if it arrives after it, which takes a stream
+    held back for a whole restart.
+  - A member that failed or left and comes back with the same runtime continues its sequence, so its next list is
+    newer than the one held.
+  - A list from a member memberlist has not reported yet is kept, because memberlist can deliver a member's message
+    before the state exchange that reports the member, and that exchange can carry an older list. The list of a member
+    that never becomes known is forgotten after the same retention as a departed member's.
 - A held member's unit list is empty.
 - The unit list limit is the design target of units per group, so decoding and evaluating a peer's list stays
   proportional to it.

@@ -76,7 +76,7 @@ func TestDecodeMetaRejects(t *testing.T) {
 	require.NoError(t, err)
 	tests := map[string][]byte{
 		"empty":             nil,
-		"another version":   replaceByte(valid, 0, 2),
+		"another version":   replaceByte(valid, 0, formatVersion+1),
 		"unknown role":      replaceByte(valid, 1, 9),
 		"truncated":         valid[:len(valid)-1],
 		"trailing bytes":    append(clone(valid), 0),
@@ -159,7 +159,7 @@ func TestLargestUnitList(t *testing.T) {
 	}
 	b, err := encodeUnitList(l)
 	require.NoError(t, err)
-	assert.Equal(t, 2+1+maxString+4+units*(1+maxString+1+nodeIDSize), len(b))
+	assert.Equal(t, 2+1+maxString+8+8+4+units*(1+maxString+1+nodeIDSize), len(b))
 	assert.Less(t, len(b), 3<<20)
 	got, err := decodeUnitList(b)
 	require.NoError(t, err)
@@ -195,7 +195,8 @@ func TestEncodeUnitListRejects(t *testing.T) {
 func TestDecodeUnitListRejects(t *testing.T) {
 	valid, err := encodeUnitList(unitList{Member: "a", Units: []decision.AdvertisedUnit{{ID: "u", Collecting: true}}})
 	require.NoError(t, err)
-	// Offsets in valid: version 0, kind 1, member 2-3, count 4-7, unit length 8, unit 9, flags 10.
+	// Offsets in valid: version 0, kind 1, member 2-3, incarnation 4-11, sequence 12-19, count 20-23, unit length 24,
+	// unit 25, flags 26.
 	// Each case names the guard that refuses it, so a case another guard happens to refuse does not hide a gap.
 	tests := map[string]struct {
 		msg     []byte
@@ -206,8 +207,8 @@ func TestDecodeUnitListRejects(t *testing.T) {
 			wantErr: "truncated",
 		},
 		"another version": {
-			msg:     replaceByte(valid, 0, 2),
-			wantErr: "unsupported message version 2",
+			msg:     replaceByte(valid, 0, formatVersion+1),
+			wantErr: fmt.Sprintf("unsupported message version %d", formatVersion+1),
 		},
 		"another kind": {
 			msg:     replaceByte(valid, 1, kindLeaving),
@@ -218,24 +219,24 @@ func TestDecodeUnitListRejects(t *testing.T) {
 			wantErr: "unit list: member ID: empty",
 		},
 		"unknown flags": {
-			msg:     replaceByte(valid, 10, 4),
+			msg:     replaceByte(valid, 26, 4),
 			wantErr: "unit list: unit 0: unknown flags 0x4",
 		},
 		"zero node": {
-			msg:     append(replaceByte(valid, 10, flagNode), make([]byte, nodeIDSize)...),
+			msg:     append(replaceByte(valid, 26, flagNode), make([]byte, nodeIDSize)...),
 			wantErr: "unit list: unit 0: zero node",
 		},
 		"truncated node": {
-			msg:     append(replaceByte(valid, 10, flagNode), 1, 2, 3),
+			msg:     append(replaceByte(valid, 26, flagNode), 1, 2, 3),
 			wantErr: "unit list: unit 0: truncated",
 		},
 		// A byte past the unit keeps the message large enough for the size guard.
 		"empty unit": {
-			msg:     append(clone(valid[:8]), 0, 0, 0),
+			msg:     append(clone(valid[:24]), 0, 0, 0),
 			wantErr: "unit list: unit 0: empty unit ID",
 		},
 		"truncated": {
-			msg:     append(clone(valid[:8]), 5, 'a', 'b'),
+			msg:     append(clone(valid[:24]), 5, 'a', 'b'),
 			wantErr: "unit list: unit 0: truncated",
 		},
 		"trailing bytes": {
@@ -244,17 +245,17 @@ func TestDecodeUnitListRejects(t *testing.T) {
 		},
 		// Within the unit limit, so only the message-size guard refuses it before allocating.
 		"count over the message": {
-			msg:     binary.BigEndian.AppendUint32(clone(valid[:4]), MaxUnits),
+			msg:     binary.BigEndian.AppendUint32(clone(valid[:20]), MaxUnits),
 			wantErr: "unit list: count exceeds the message",
 		},
 		"count under the units": {
-			msg:     append(binary.BigEndian.AppendUint32(clone(valid[:4]), 0), valid[8:]...),
+			msg:     append(binary.BigEndian.AppendUint32(clone(valid[:20]), 0), valid[24:]...),
 			wantErr: "unit list: trailing bytes",
 		},
 		// Valid units, sorted and unique: only the unit limit refuses them.
 		"count over the unit limit": {
 			msg: func() []byte {
-				b := binary.BigEndian.AppendUint32(clone(valid[:4]), MaxUnits+1)
+				b := binary.BigEndian.AppendUint32(clone(valid[:20]), MaxUnits+1)
 				for i := range MaxUnits + 1 {
 					b = append(append(b, 5), fmt.Sprintf("%05d", i)...)
 					b = append(b, 0)
@@ -265,7 +266,7 @@ func TestDecodeUnitListRejects(t *testing.T) {
 		},
 		"unsorted units": {
 			msg: func() []byte {
-				b := binary.BigEndian.AppendUint32(clone(valid[:4]), 2)
+				b := binary.BigEndian.AppendUint32(clone(valid[:20]), 2)
 				b = append(b, 1, 'b', 0, 1, 'a', 0)
 				return b
 			}(),
