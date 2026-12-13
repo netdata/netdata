@@ -35,15 +35,89 @@
         "title": "Vnode",
         "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
+      },
+      "ha": {
+        "title": "High availability",
+        "description": "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "description": "Collect this job from one Agent of the group at a time. Every Agent of the group needs the same job.",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Unit name",
+            "description": "Optional. Jobs with the same unit name move between Agents together. Set the same name on every Agent. Leave empty to identify the job automatically.",
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9._-]+$"
+          },
+          "group": {
+            "title": "Group",
+            "description": "Optional. The high availability group to use when this Agent runs more than one.",
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "type": "object"
+            },
+            "then": {
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        ]
       }
     },
     "required": [
       "address"
+    ],
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "vnode": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "vnode"
+          ]
+        },
+        "then": {
+          "properties": {
+            "ha": {
+              "type": "null"
+            }
+          }
+        }
+      }
     ]
   },
   "uiSchema": {
     "vnode": {
       "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+    },
+    "ha": {
+      "ui:help": "A job that reports into a virtual node is shared through the virtual node: set high availability there and leave this section empty. How this collector identifies a job is on its integration page.",
+      "ui:order": [
+        "enabled",
+        "name",
+        "group"
+      ],
+      "group": {
+        "ui:placeholder": "dc1"
+      }
     },
     "address": {
       "ui:help": "Use `unix://{path_to_socket}` for Unix socket or `{ip}:{port}` for TCP socket."

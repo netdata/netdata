@@ -527,6 +527,47 @@
         "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       },
+      "ha": {
+        "title": "High availability",
+        "description": "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "description": "Collect this job from one Agent of the group at a time. Every Agent of the group needs the same job.",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Unit name",
+            "description": "Optional. Jobs with the same unit name move between Agents together. Set the same name on every Agent. Leave empty to identify the job automatically.",
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9._-]+$"
+          },
+          "group": {
+            "title": "Group",
+            "description": "Optional. The high availability group to use when this Agent runs more than one.",
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "type": "object"
+            },
+            "then": {
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        ]
+      },
       "virtual_nodes": {
         "title": "Virtual Nodes",
         "description": "Creates Azure workload virtual nodes from Azure resource tags.",
@@ -543,6 +584,28 @@
     "required": [
       "subscription_ids",
       "auth"
+    ],
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "vnode": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "vnode"
+          ]
+        },
+        "then": {
+          "properties": {
+            "ha": {
+              "type": "null"
+            }
+          }
+        }
+      }
     ]
   },
   "uiSchema": {
@@ -722,6 +785,17 @@
       "ui:help": "Optional virtual node name used to group charts from this job under a specific Netdata virtual node.",
       "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
     },
+    "ha": {
+      "ui:help": "A job that reports into a virtual node is shared through the virtual node: set high availability there and leave this section empty. How this collector identifies a job is on its integration page.",
+      "ui:order": [
+        "enabled",
+        "name",
+        "group"
+      ],
+      "group": {
+        "ui:placeholder": "dc1"
+      }
+    },
     "virtual_nodes": {
       "by_resource_tag": {
         "ui:help": "Example: `workload` routes resources tagged `workload=api` to a virtual node named `api`.\n\nIn custom query mode, project `tags` in the KQL to enable tag-based virtual nodes; resources with missing or non-object tags stay on the default host scope.",
@@ -770,6 +844,7 @@
           "title": "Virtual Node",
           "fields": [
             "vnode",
+            "ha",
             "virtual_nodes"
           ]
         }

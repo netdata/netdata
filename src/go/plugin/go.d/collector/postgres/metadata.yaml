@@ -310,6 +310,13 @@ modules:
               default_value: ""
               required: false
               group: Base
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Base
+              detailed_description: |
+                A job is identified by the host and port in `dsn` (default port 5432). A DSN that leaves the host or port to `PGHOST`, `PGPORT` or `PGSERVICE` is identified by the job name.
             - name: cloud_auth.provider
               description: "Authentication provider for Azure Database for PostgreSQL. `none` uses the credentials in `dsn`; `azure_ad` signs in with a Microsoft Entra ID token."
               default_value: none

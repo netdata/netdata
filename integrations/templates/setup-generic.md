@@ -91,8 +91,18 @@ No action required.
 ##### [[ item.name ]] {% #[[ item_anchor ]] %}
 [% endif %]
 
+[% if item.name == 'ha' %]
+[% include 'setup/ha-option.md' %]
+
+[% endif %]
 [[ item.detailed_description ]]
 
+[% if item.name == 'ha' %]
+A target on the Agent's own host (`localhost`, a loopback address or a Unix socket) is a different target on every
+Agent, so a shared job with such a target needs `name`. A value that names no target, such as a secret reference,
+leaves the job identified by its name.
+
+[% endif %]
 [% endif %]
 [% endfor %]
 

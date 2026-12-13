@@ -484,6 +484,13 @@ modules:
 
                 Use `local_vnode` to configure a vnode created by this job. Legacy inline `vnode` objects remain
                 accepted; opening them through dynamic configuration returns the same settings under `local_vnode`.
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual node
+              detailed_description: |
+                A job that creates its own device node is identified by that node: `local_vnode.guid`, else the GUID derived from `hostname`. Write the hostname the same way on every Agent.
             - name: local_vnode
               group: Virtual node
               description: Configuration for the Virtual Node created by this job when create_vnode is enabled and no named vnode reference is set.

@@ -469,20 +469,25 @@ func loadConfigSchemas(t *testing.T) []configSchema {
 	assertGlobsCoverEverySchema(t, files)
 	docs := make([]configSchema, 0, len(files))
 	for _, file := range files {
-		data, err := os.ReadFile(file)
-		require.NoError(t, err, file)
-		var raw map[string]any
-		require.NoError(t, json.Unmarshal(data, &raw), file)
-		schema := mapField(raw["jsonSchema"])
-		docs = append(docs, configSchema{
-			file:     filepath.ToSlash(file),
-			raw:      raw,
-			schema:   schema,
-			ui:       mapField(raw["uiSchema"]),
-			resolver: collecttest.NewSchemaResolver(schema),
-		})
+		docs = append(docs, loadConfigSchema(t, file))
 	}
 	return docs
+}
+
+func loadConfigSchema(t *testing.T, file string) configSchema {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	require.NoError(t, err, file)
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(data, &raw), file)
+	schema := mapField(raw["jsonSchema"])
+	return configSchema{
+		file:     filepath.ToSlash(file),
+		raw:      raw,
+		schema:   schema,
+		ui:       mapField(raw["uiSchema"]),
+		resolver: collecttest.NewSchemaResolver(schema),
+	}
 }
 
 // assertGlobsCoverEverySchema fails when a config_schema*.json exists under src/go/plugin that the glob
