@@ -3,9 +3,9 @@
 `ha.plugin` coordinates high availability groups on a Netdata Agent: the members of a group find each other, detect
 failure and agree on which member holds the active role.
 
-- **Status.** It is experimental. Builds include it by default on Linux (`ENABLE_PLUGIN_HA`, installer
+- **Status.** It is experimental. Builds include it by default on Linux and Windows (`ENABLE_PLUGIN_HA`, installer
   `--disable-plugin-ha` to leave it out); native packages ship it as `netdata-plugin-ha`, which `netdata` recommends,
-  and the static and Docker installers include it. Its user-facing pages are `collector/group/metadata.yaml` and
+  and the static, Docker and Windows installers include it. Its user-facing pages are `collector/group/metadata.yaml` and
   `src/collectors/HIGH-AVAILABILITY.md`.
 - **Network.** A group without a `listen` address has one member, the local Agent, and opens no socket. A group with
   one runs a peer listener (UDP and TCP on one port) over `hashicorp/memberlist`, encrypted and authenticated with the
@@ -926,7 +926,8 @@ on, compression on, `UDPBufferSize` (1400 bytes), no `CIDRsAllowed` filter.
   - A member whose port is closed may not be reached.
   - With the port closed on every member, no member joins another, each shows its configured peers as failed, and each
     takes the active role.
-  - The Windows installer adds no firewall rule, so on Windows the port has to be opened by hand.
+  - The Windows installer adds an inbound rule for `ha.plugin.exe` (any port and protocol, every profile) and removes
+    it on uninstall. An Agent installed without that rule needs the port opened by hand.
 - **Same build.** Every member of a group is expected to run the same build.
 
 What members send each other:

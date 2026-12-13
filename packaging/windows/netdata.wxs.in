@@ -1,9 +1,12 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+<?define HAPlugin = @NETDATA_MSI_HA_PLUGIN@ ?>
+
 <Wix
     xmlns="http://wixtoolset.org/schemas/v4/wxs"
     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
-    xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+    xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+    xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall">
 
     <Package Name="Netdata Agent"
              Manufacturer="Netdata Inc."
@@ -67,6 +70,9 @@
                 <ComponentGroupRef Id="WevtComponents" />
                 <FeatureGroupRef Id="NetdataDriver" />
                 <ComponentRef Id="NetdataService" />
+                <?if $(var.HAPlugin) = 1 ?>
+                <ComponentRef Id="NetdataHAPluginFirewall" />
+                <?endif?>
             </Feature>
 
             <StandardDirectory Id="ProgramFiles64Folder">
@@ -250,6 +256,23 @@
             <Component Id="NetdataRoot" Directory="ROOTDIR" Guid="5f0b7def-c4e6-417a-a5ae-b6f9c4aff14e">
                 <CreateFolder />
             </Component>
+
+            <?if $(var.HAPlugin) = 1 ?>
+            <!-- The members of a high availability group reach each other on the port a group sets in `listen`,
+                 UDP and TCP; ha.plugin.exe opens no port until then. The rule names the program, so it allows
+                 any port and protocol, from any address, in every network profile: Windows often places server
+                 networks in the Public profile. The Firewall extension adds it on install and removes it on
+                 uninstall. -->
+            <Component Id="NetdataHAPluginFirewall" Directory="USRLIBEXECNETDATADIR" Guid="cd399b1d-db3a-4961-b4ca-a18f5bf1967a">
+                <CreateFolder />
+                <fw:FirewallException Id="NetdataHAPluginInbound"
+                                      Name="Netdata high availability (ha.plugin)"
+                                      Description="Lets the members of a Netdata high availability group reach this Agent."
+                                      Program="[USRLIBEXECNETDATADIR]plugins.d\ha.plugin.exe"
+                                      Scope="any"
+                                      Profile="all" />
+            </Component>
+            <?endif?>
 
             <!-- Every argument stays quoted: an unquoted empty property collapses on the command line and the
                  next switch is consumed as its value, silently discarding the arguments that follow it.

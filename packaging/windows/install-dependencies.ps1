@@ -105,3 +105,9 @@ wix extension -g add WixToolset.UI.wixext/$wixVersion
 if ($LastExitcode -ne 0) {
     exit 1
 }
+
+wix extension -g add WixToolset.Firewall.wixext/$wixVersion
+
+if ($LastExitcode -ne 0) {
+    exit 1
+}

@@ -6,11 +6,14 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ElementTree
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULES = ROOT / 'packaging/cmake/Modules'
 PLUGIN = 'usr/libexec/netdata/plugins.d/ha.plugin'
 FILELIST = '%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/ha.plugin'
+WIX = '{http://wixtoolset.org/schemas/v4/wxs}'
+FIREWALL = '{http://wixtoolset.org/schemas/v4/wxs/firewall}'
 
 
 def cpack_line(config, key):
@@ -40,10 +43,11 @@ class HADeliveryTests(unittest.TestCase):
             release_file.write_text(os_release)
             options += ('-DOS_LINUX=ON', '-DOS_RELEASE_PATH=' + str(release_file))
         (source / 'src').symlink_to(ROOT / 'src', target_is_directory=True)
+        (source / 'packaging').symlink_to(ROOT / 'packaging', target_is_directory=True)
         for name in ('LICENSE', 'README.md'):
             (source / name).symlink_to(ROOT / name)
         (source / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.20)
-project(HADelivery NONE)
+project(HADelivery VERSION 1.2.3 LANGUAGES NONE)
 list(APPEND CMAKE_MODULE_PATH "''' + str(MODULES) + '''")
 include(NetdataOptions)
 set(NETDATA_PACKAGE_VERSION 1.2.3)
@@ -58,6 +62,7 @@ macro(add_go_target target binary)
 endmacro()
 function(add_custom_command)
 endfunction()
+include(NetdataMSI)
 include(NetdataPluginHA)
 include(Packaging)
 if(ENABLE_PLUGIN_HA)
@@ -83,7 +88,9 @@ endif()
                 ('Linux', ('-DDEFAULT_FEATURE_STATE=OFF',), 'OFF'),
                 ('Linux', ('-DENABLE_PLUGIN_HA=OFF',), 'OFF'),
                 ('Linux', ('-DDEFAULT_FEATURE_STATE=OFF', '-DENABLE_PLUGIN_HA=ON'), 'ON'),
-                ('Windows', (), 'OFF'),
+                ('Windows', (), 'ON'),
+                ('Windows', ('-DDEFAULT_FEATURE_STATE=OFF',), 'OFF'),
+                ('Windows', ('-DENABLE_PLUGIN_HA=OFF',), 'OFF'),
                 ('Darwin', (), 'OFF'),
                 ('FreeBSD', (), 'OFF'),
                 ('Darwin', ('-DENABLE_PLUGIN_HA=ON',), 'ON'),
@@ -138,6 +145,41 @@ endif()
                     self.assertNotIn('netdata-plugin-ha', cpack_line(config, 'CPACK_RPM_NETDATA_PACKAGE_SUGGESTS'))
                     recommends = cpack_line(config, 'CPACK_RPM_NETDATA_PACKAGE_RECOMMENDS')
                     self.assertEqual('netdata-plugin-ha = 1.2.3' in recommends, enabled and weak_deps)
+
+    def test_msi_declares_the_firewall_rule_only_with_the_plugin(self):
+        rendered = {}
+        for options, enabled in (((), True), (('-DENABLE_PLUGIN_HA=OFF',), False)):
+            with self.subTest(options=options):
+                wxs = (self.configure('Windows', *options) / 'netdata.wxs').read_text()
+                # The WiX preprocessor drops the rule and its component reference when HAPlugin is 0.
+                self.assertIn('<?define HAPlugin = ' + ('1' if enabled else '0') + ' ?>', wxs)
+                rendered[enabled] = ElementTree.fromstring(wxs)
+        package = rendered[True]
+        rules = list(package.iter(FIREWALL + 'FirewallException'))
+        self.assertEqual(len(rules), 1)
+        rule = rules[0].attrib
+        # Every protocol and port: the plugin listens on UDP and TCP of the port a group chooses.
+        for attribute in ('Protocol', 'Port', 'Outbound', 'Action', 'Enabled'):
+            self.assertNotIn(attribute, rule)
+        self.assertEqual((rule['Scope'], rule['Profile']), ('any', 'all'))
+        component = next(element for element in package.iter(WIX + 'Component')
+                         if element.find(FIREWALL + 'FirewallException') is not None)
+        self.assertIn(component.get('Id'), [element.get('Id') for element in package.iter(WIX + 'ComponentRef')])
+        # The rule names the installed program: its directory property plus the path the plugin installs to.
+        parents = {child: parent for parent in package.iter() for child in parent}
+        directory = next(element for element in package.iter(WIX + 'Directory')
+                         if element.get('Id') == component.get('Directory'))
+        names = []
+        while directory.tag == WIX + 'Directory':
+            names.insert(0, directory.get('Name'))
+            directory = parents[directory]
+        prefix = '[' + component.get('Directory') + ']'
+        self.assertTrue(rule['Program'].startswith(prefix))
+        program = '/'.join(names[1:]) + '/' + rule['Program'][len(prefix):].replace('\\', '/')
+        self.assertEqual(program, PLUGIN + '.exe')
+        for script in ('install-dependencies.ps1', 'msi-extension.bat', 'wix-installer.sh', 'package.ps1'):
+            with self.subTest(script=script):
+                self.assertIn('WixToolset.Firewall.wixext', (ROOT / 'packaging/windows' / script).read_text())
 
     def test_rpm_payload_waits_for_the_netdata_account(self):
         for distro, version, predep in (('centos', '9', True), ('fedora', '43', False),
