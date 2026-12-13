@@ -811,11 +811,13 @@ static uint32_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms,
             else forward->next++;
             write_point(out, time_ms, bits);
             cursor->to_ms = time_ms;
-            // The float is now independent of the page. The preceding second was
-            // released on this page and its successor remains here, so no pin,
-            // replay owner or reader can retire before the consumer runs.
-            if(position && position + 1 < cursor->page_limit && !cursor->replay_active &&
-               cursor->from_ms == (time_ms - 1000) + 1 && out->sample.value.payload.float_bits != PROMQL_STALE_BITS) {
+            // A peer may inspect the counters before this reader asks for another page.
+            if(position + 1 == cursor->page_limit)
+                flush_page_points(cursor);
+            // The copied float has a successor on this page and the preceding
+            // second was released here, so no pin or reader can retire early.
+            else if(position && !cursor->replay_active && cursor->from_ms == (time_ms - 1000) + 1 &&
+                    bits != PROMQL_STALE_BITS) {
                 int64_t *released;
                 if(netdata_promql_point_release(control, &released) == NETDATA_PROMQL_OK && released) {
                     uint32_t status = cursor_release(NULL, cursor, time_ms + 1, control, error);
