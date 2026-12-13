@@ -39,6 +39,28 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "dsn: oracle://netdata@DB.Example.:1521/xe\n",
 			want:   map[string]string{"host": "db.example", "port": "1521", "service": "xe"},
 		},
+		// go-ora sends the SID instead of the service name when one is set.
+		"sid": {
+			config: "dsn: 'oracle://netdata@192.0.2.10:1521/?SID=ORCL'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1521", "sid": "ORCL"},
+		},
+		"sid wins over the service name": {
+			config: "dsn: 'oracle://netdata@192.0.2.10:1521/xe?sid=ORCL'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1521", "sid": "ORCL"},
+		},
+		// go-ora dials 1521 when the port is empty.
+		"empty port": {
+			config: "dsn: oracle://netdata@192.0.2.10:/xe\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1521", "service": "xe"},
+		},
+		"unix socket": {
+			config:    "dsn: 'oracle://netdata@192.0.2.10:1521/xe?UNIX SOCKET=/run/oracle/listener.sock'\n",
+			wantLocal: true,
+		},
+		"unix socket, any key case": {
+			config:    "dsn: 'oracle://netdata@192.0.2.10:1521/xe?unix socket=/run/oracle/listener.sock'\n",
+			wantLocal: true,
+		},
 		"localhost": {config: "dsn: oracle://netdata@localhost:1521/xe\n", wantLocal: true},
 		"connect descriptor": {
 			config: "dsn: 'oracle://netdata@:0/?connStr=(DESCRIPTION=(ADDRESS=(HOST=192.0.2.10)(PORT=1521)))'\n",
@@ -78,6 +100,7 @@ func TestCollector_TargetIdentityInputs(t *testing.T) {
 	for name, config := range map[string]string{
 		"host":    "dsn: oracle://netdata@192.0.2.11:1521/ORCLPDB1\n",
 		"port":    "dsn: oracle://netdata@192.0.2.10:1522/ORCLPDB1\n",
+		"sid":     "dsn: 'oracle://netdata@192.0.2.10:1521/?SID=ORCLPDB1'\n",
 		"service": "dsn: oracle://netdata@192.0.2.10:1521/ORCLPDB2\n",
 	} {
 		t.Run("different/"+name, func(t *testing.T) {
