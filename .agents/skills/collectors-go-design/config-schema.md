@@ -225,8 +225,9 @@ timeout, in seconds.`; for external commands `Command execution timeout, in seco
 seconds.`.
 
 The high availability option (`ha`, grammar in `src/go/plugin/framework/ownershipunit/README.md`) as the vnode form
-writes it (`src/go/plugin/framework/vnodes/config_schema.json`). A form for another subject rewrites the section and
-`enabled` descriptions for it and keeps the rest:
+writes it (`src/go/plugin/framework/vnodes/config_schema.json`). A form for another subject rewrites every
+subject-dependent text for it (the section and `enabled` descriptions, and the identity `name` falls back to) and
+keeps the titles, constraints and rules:
 
 ```json
 "ha": {

@@ -91,7 +91,7 @@ the provider's credentials are never substituted. The configured vnode owns host
     1 counts as its default.
 - The DynCfg form (`config_schema.json`, both the SNMP and the static variant) offers the `ha` section and refuses
   `enabled` without a non-zero `stale_after`. It is stricter than the plugin in one case: a used section needs an
-  explicit `enabled`, so a `name` without `enabled` must be confirmed before the form saves.
+  explicit `enabled` (true or false), so the form refuses a `name` without `enabled` until one is set.
 - A job's unit is fixed when the job is constructed. An edit that changes the vnode's sharing, unit or GUID while the
   vnode is shared before or after it rebuilds the jobs that use it, in every state: an installed job stops and
   activates again, a waiting job registers the new unit, a job in automatic retry is re-armed at once and still
