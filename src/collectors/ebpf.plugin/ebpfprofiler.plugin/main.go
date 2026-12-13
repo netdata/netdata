@@ -37,6 +37,9 @@ func main() {
 	if err := checkKernel(); err != nil {
 		disable(out, "%v", err)
 	}
+	if err := preflight("/proc", os.Geteuid()); err != nil {
+		disable(out, "%v", err)
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
