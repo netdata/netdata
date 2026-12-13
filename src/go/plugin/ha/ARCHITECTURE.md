@@ -63,6 +63,7 @@ flowchart LR
     Runtime --> StateFile
     Runtime --> Registry --> Functions
     Functions -- "operator requests" --> Registry
+    Registry -- "control hook" --> Runtime
     Runtime --> Charts
 
     classDef input fill:#dbeafe,stroke:#2563eb,color:#0b1021;
@@ -75,8 +76,9 @@ flowchart LR
     class Functions,Charts reader;
 ```
 
-- Every evaluation runs in the group's runtime, one at a time: it reads the units, asks the core, writes a new epoch,
-  advertises to the peers, answers the consumers, then publishes the status rows and the charts' report.
+- Every evaluation runs in the group's runtime, one at a time: it reads the units, asks the core, persists the epoch
+  when it changed, advertises to the peers, answers the consumers, then publishes the status rows and the charts'
+  report.
 - Operator requests reach the runtime through the status registry's control hook and are served between evaluations.
 
 ## Journeys
