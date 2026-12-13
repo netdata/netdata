@@ -19,7 +19,16 @@ pub use crate::{numerical_exponential::exp_dispatch, numerical_math::pow_dispatc
 /// Neumaier's compensation preserves upstream's chronological arithmetic order.
 pub fn compensated_add(increment: f64, sum: f64, mut compensation: f64) -> (f64, f64) {
     let total = source_add(sum, increment);
-    if total.is_infinite() {
+    if total.is_finite() && compensation.is_finite() {
+        // A finite total proves both inputs finite. Subtracting it from the
+        // larger magnitude cannot overflow. Keep Go's exact rounding order.
+        let residual = if sum.abs() >= increment.abs() {
+            (sum - total) + increment
+        } else {
+            sum + (increment - total)
+        };
+        compensation = residual + compensation;
+    } else if total.is_infinite() {
         compensation = 0.0;
     } else if sum.abs() >= increment.abs() {
         compensation = source_add(source_add(source_sub(sum, total), increment), compensation);
@@ -117,6 +126,37 @@ pub fn almost_equal(left: f64, right: f64, epsilon: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compensated_add_preserves_ordered_bits_at_finite_boundaries() {
+        let values = [
+            0.0, -0.0, f64::from_bits(1), -f64::from_bits(1),
+            f64::MIN_POSITIVE, -f64::MIN_POSITIVE, 1.0, -1.0,
+            1e16, -1e16, f64::MAX, -f64::MAX, f64::INFINITY, f64::NEG_INFINITY,
+            f64::from_bits(0xfff0_0000_0000_0012), f64::from_bits(0x7ff8_0000_0000_0042),
+        ];
+        for sum in values {
+            for increment in values {
+                for correction in values {
+                    // Prometheus util/kahansum.Inc, with each operation checked independently.
+                    let total = source_add(sum, increment);
+                    let expected = if total.is_infinite() {
+                        0.0
+                    } else if sum.abs() >= increment.abs() {
+                        source_add(source_add(source_sub(sum, total), increment), correction)
+                    } else {
+                        source_add(source_add(sum, source_sub(increment, total)), correction)
+                    };
+                    let (value, error) = compensated_add(increment, sum, correction);
+                    assert_eq!(
+                        (value.to_bits(), error.to_bits()),
+                        (total.to_bits(), expected.to_bits()),
+                        "sum {sum:?}, increment {increment:?}, correction {correction:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn compensated_nan_provenance_matches_pinned_go_amd64() {
