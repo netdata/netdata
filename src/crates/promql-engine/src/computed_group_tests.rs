@@ -2,7 +2,7 @@
 use super::*;
 use crate::{result::OwnedValue, test_storage::FixtureProvider};
 
-/// Ordered rows, raw float bits, diagnostics and logical counts from pinned Prometheus.
+/// Check the range header against the request and rows, bits, notes and counts against Go.
 fn check_reference(
     query: &CompiledQuery,
     provider: &FixtureProvider,
@@ -10,7 +10,7 @@ fn check_reference(
     control: &Control,
     delayed: bool,
     mode: usize,
-) {
+) -> QueryObservations {
     use serde_json::Value;
     use std::sync::OnceLock;
     static REFERENCE: OnceLock<Value> = OnceLock::new();
@@ -49,6 +49,24 @@ fn check_reference(
         }
         Ok(answer) => {
             assert!(case["error"].is_null());
+            let QueryRequest::Range {
+                start_ms,
+                end_ms,
+                step_ms,
+            } = request
+            else {
+                panic!("expected a range query");
+            };
+            // A range result is a matrix on the requested clock even if the first
+            // productive step is later, or a filter removes every point.
+            let header = answer.header;
+            assert_eq!(header.value_type, ValueType::Matrix, "{expression}");
+            assert_eq!(
+                (header.start_ms, header.end_ms, header.step_ms),
+                (start_ms, end_ms, step_ms),
+                "{expression}"
+            );
+            assert!(answer.scalar.is_none() && answer.string.is_none());
             let expected = case["rows"].as_array().unwrap();
             assert_eq!(answer.series.len(), expected.len(), "{expression}");
             for (row, want) in answer.series.iter().zip(expected) {
@@ -83,6 +101,7 @@ fn check_reference(
         .map(|note| std::str::from_utf8(note.message).unwrap())
         .collect();
     assert_eq!(serde_json::json!(messages), case["notes"], "{expression}");
+    report.observations
 }
 
 #[test]
@@ -117,7 +136,23 @@ fn mapped_subqueries_complete_each_cold_clock_before_reuse() {
                     end_ms: 20000,
                     step_ms: 2000,
                 };
-                check_reference(&query, &provider, request, &control, false, 0);
+                let observed = check_reference(&query, &provider, request, &control, false, 0);
+                // Sixteen sources at 1 Hz, scanned once through 20s. With rate[3s]
+                // every 4s the first window starts strictly after 1s. The four
+                // later gaps (5, 9, 13, 17) are traversed but never participate.
+                let (fetched, read) = if inner == 4 && body.contains("rate(") {
+                    (19, 5 * 3)
+                } else {
+                    (20, 20)
+                };
+                assert_eq!(
+                    (observed.samples_fetched, observed.statistics.samples.samples_read),
+                    (16 * fetched, 16 * read),
+                    "{expression} page {page}"
+                );
+                // All series in this fixture share the same cursor counters.
+                let cursors = &provider.series[0].source.counters;
+                assert_eq!(cursors.opened.load(std::sync::atomic::Ordering::Relaxed), 16);
                 drop(query);
                 provider.assert_closed();
                 engine.accounting.snapshot().assert_memory_released();

@@ -352,6 +352,7 @@ impl CallbackAnnotations {
         let mut index = 0;
         for entry in &self.values.entries {
             control.check()?;
+            account.work(1);
             if entry.kind == AnnotationKind::HistogramQuantileForcedMonotonicity {
                 // With a pre-existing warning, each callback adds its cumulative local
                 // count. With a shared warning, Go doubles it after merging new samples.
@@ -942,6 +943,36 @@ mod tests {
         assert_eq!(result, Err(Interrupted::Cancelled));
         assert!(builder.entries.is_empty());
         drop(builder);
+        account.snapshot().assert_memory_released();
+    }
+
+    #[test]
+    fn deferred_callbacks_charge_each_distinct_warning_on_later_ticks() {
+        let engine = EngineAccounting::default();
+        let account = engine.query();
+        let control = Control::default();
+        let mut callbacks = CallbackAnnotations::deferred(&account);
+        for metric in [b"a", b"b", b"a"] {
+            let mut local = AnnotationBuilder::new(&account);
+            local
+                .add(
+                    AnnotationKind::NativeHistogramNotCounter,
+                    metric,
+                    Span { start: 0, end: 1 },
+                    b"m",
+                    &control,
+                    &account,
+                )
+                .unwrap();
+            callbacks.collect(local, b"m", &control, &account).unwrap();
+        }
+
+        // An empty tick has no incoming merge work. It still visits a and b once each.
+        let empty = AnnotationBuilder::new(&account);
+        let before = account.snapshot().work;
+        callbacks.collect(empty, b"m", &control, &account).unwrap();
+        assert_eq!(account.snapshot().work - before, 2);
+        drop(callbacks);
         account.snapshot().assert_memory_released();
     }
 

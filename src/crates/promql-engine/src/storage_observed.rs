@@ -829,6 +829,7 @@ mod tests {
         fail_seek: bool,
         fail_next: bool,
         mismatched_page: bool,
+        transient_page: bool,
         named: bool,
         cancel_page: bool,
         pool: bool,
@@ -952,7 +953,11 @@ mod tests {
         fn cursor(&self, _: TimeBounds, _: &Control) -> Result<Self::Cursor<'_>, StorageError> {
             Ok(Cursor {
                 query: self.query,
-                held: vec![0; 16],
+                held: if self.query.mode.transient_page {
+                    vec![]
+                } else {
+                    vec![0; 16]
+                },
                 returned: false,
                 samples: [Sample {
                     time_ms: 0,
@@ -1002,7 +1007,14 @@ mod tests {
         fn max_page_samples(&self) -> usize {
             1
         }
+        fn current_page(&self) -> Option<PageSamples<'_>> {
+            (self.query.mode.transient_page && !self.held.is_empty())
+                .then_some(PageSamples::Samples(&self.samples))
+        }
         fn seek(&mut self, _: i64, _: &Control) -> Result<(), StorageError> {
+            if self.query.mode.transient_page {
+                self.held = Vec::new();
+            }
             if self.query.mode.fail_seek {
                 self.query.held.borrow_mut().resize(128, 0);
                 return Err(StorageError::Provider(vec![1].into()));
@@ -1014,6 +1026,9 @@ mod tests {
             control: &Control,
             resources: &mut ProviderResources,
         ) -> Result<Option<SamplePage<'_>>, StorageError> {
+            if self.query.mode.transient_page && !self.returned {
+                self.held = vec![0; 16];
+            }
             if self.query.mode.transfer_next {
                 self.transfer();
             }
@@ -1526,6 +1541,59 @@ mod tests {
                 |_| panic!("invalid or cancelled page must not be delivered"))
         };
         (observed, account.snapshot())
+    }
+
+    #[test]
+    fn observed_vector_charges_the_page_released_inside_a_row() {
+        let engine = EngineAccounting::default();
+        let account = engine.query();
+        let control = Control::default();
+        let bounds = TimeBounds {
+            start_ms: 0,
+            end_ms: 0,
+        };
+        let raw = SourceProvider(Mode {
+            transient_page: true,
+            ..Mode::default()
+        })
+        .open(bounds, &control)
+        .unwrap();
+        let query = ObservedQuery::new(raw, &account);
+        let mut selection = query
+            .select(
+                SelectionRequest {
+                    matchers: &[],
+                    bounds,
+                    hints: SelectionHints::default(),
+                    accounting: Some(&account),
+                },
+                &control,
+            )
+            .unwrap();
+        let series = selection.next(&control).unwrap().unwrap();
+        let mut reader = crate::streaming::open_cursor(&series, bounds, &control, &account).unwrap();
+        let mut row = crate::point::Row::new(&control, &account);
+        assert_eq!(held(&account), 0);
+        reader
+            .visit_until(0, &mut row, |sample, _| {
+                assert!(matches!(
+                    sample.value,
+                    crate::value::SampleValueRef::Float(1.0)
+                ));
+                Ok(Some(sample.time_ms))
+            })
+            .unwrap();
+        // The entire 16-byte page lives between next and release, before the row ends.
+        let lease = account.snapshot().memory[MemoryKind::ProviderHeld as usize];
+        assert_eq!((lease.peak, lease.current, lease.released), (16, 0, 16));
+        reader.close(&row).unwrap();
+        drop((row, reader));
+        drop((series, selection));
+        drop(query);
+        assert_eq!(account.snapshot().samples_fetched, 1);
+        account.snapshot().assert_memory_released();
+        drop(account);
+        engine.snapshot().assert_memory_released();
     }
 
     #[test]
