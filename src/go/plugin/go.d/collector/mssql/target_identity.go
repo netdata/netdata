@@ -49,8 +49,11 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 		return ownershipunit.TargetIdentity{}, ownershipunit.ErrLocalTarget
 	}
 	// The driver asks the SQL Browser for an instance's port only when the
-	// DSN names no port.
+	// DSN names no port; a numeric port of zero counts as none.
 	port := strings.TrimSpace(endpoint.port)
+	if n, err := strconv.ParseUint(port, 10, 16); err == nil && n == 0 {
+		port = ""
+	}
 	if port != "" {
 		instance = ""
 	} else if instance == "" {

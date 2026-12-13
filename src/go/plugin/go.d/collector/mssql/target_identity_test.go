@@ -61,6 +61,24 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "dsn: 'server=192.0.2.10,1433;port=1533'\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "1533"},
 		},
+		// The driver asks the SQL Browser for the instance's port when the
+		// numeric port is zero, as when it is omitted.
+		"ado zero port keeps the instance": {
+			config: "dsn: 'server=192.0.2.10\\A;port=0'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "", "instance": "a"},
+		},
+		"url zero port keeps the instance": {
+			config: "dsn: sqlserver://netdata@192.0.2.10:0/A\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "", "instance": "a"},
+		},
+		"url zero port in the query keeps the instance": {
+			config: "dsn: sqlserver://netdata@192.0.2.10/A?port=00\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "", "instance": "a"},
+		},
+		"zero port without an instance uses the default": {
+			config: "dsn: 'server=192.0.2.10;port=0'\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "1433"},
+		},
 		"a port leaves out the instance": {
 			config: "dsn: sqlserver://netdata@192.0.2.10:1533/SQLEXPRESS\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "1533"},
