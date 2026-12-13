@@ -21,5 +21,6 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.Address)), "npipe:") {
 		return ownershipunit.TargetIdentity{}, ownershipunit.ErrLocalTarget
 	}
-	return ownershipunit.URLTarget(cfg.Address, nil)
+	// The client sends a tcp host over HTTP, so a tcp URL without a port uses 80.
+	return ownershipunit.URLTarget(cfg.Address, map[string]int{"tcp": 80})
 }

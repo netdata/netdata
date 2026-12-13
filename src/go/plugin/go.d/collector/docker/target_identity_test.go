@@ -17,12 +17,13 @@ var _ collectorapi.TargetIdentifier = (*Collector)(nil)
 
 func TestCollector_TargetIdentity(t *testing.T) {
 	ownershipunittest.AssertURLTarget(t, ownershipunittest.Endpoint{
-		New:     func() ownershipunittest.Declare { return New().TargetIdentity },
-		Config:  Config{},
-		Key:     "address",
-		Scheme:  "tcp",
-		Default: New().Address,
-		Unit:    "target:go.d:docker:a4c673b33123a8a6f74ec11c20ccb1f1",
+		New:         func() ownershipunittest.Declare { return New().TargetIdentity },
+		Config:      Config{},
+		Key:         "address",
+		Scheme:      "tcp",
+		DefaultPort: 80,
+		Default:     New().Address,
+		Unit:        "target:go.d:docker:a4c673b33123a8a6f74ec11c20ccb1f1",
 	})
 }
 
@@ -35,6 +36,10 @@ func TestCollector_TargetIdentityHosts(t *testing.T) {
 		"tcp": {
 			config: "address: tcp://192.0.2.10:2375\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "2375"},
+		},
+		"tcp without a port": {
+			config: "address: tcp://192.0.2.10\n",
+			want:   map[string]string{"host": "192.0.2.10", "port": "80"},
 		},
 		"unix socket":          {config: "address: unix:///var/run/docker.sock\n", wantLocal: true},
 		"named pipe":           {config: "address: npipe:////./pipe/docker_engine\n", wantLocal: true},

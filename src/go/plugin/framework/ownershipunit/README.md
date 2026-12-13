@@ -148,8 +148,8 @@ from the hostname.
 | wmi `windows` | `endpoint`: an IP address or host name (`LiteralHost`), normalized like the generated node's fallback identity; anything else, such as a secret reference, as written |
 | go.d collectors with a `url` endpoint (each `target_identity.go` calls `TargetFromURLKey`) | `host` and `port` of the URL; `openldap` adds the `ldap` and `ldaps` default ports and refuses `ldapi` (a Unix socket) as local |
 | go.d collectors with an `address` endpoint (each `target_identity.go` calls `TargetFromAddressKey`) | `host` and `port` of the address |
-| go.d `redis`, `pika` | `host` and `port` of the redis URL in `address` (default port 6379, as `redis.ParseURL`); `unix` is local |
-| go.d `docker` | `host` and `port` of the Docker host URL in `address`; `unix` and `npipe` are local |
+| go.d `redis`, `pika` | `host` and `port` of the redis URL in `address` (default port 6379, as `redis.ParseURL`); `unix` and a URL without a host are local |
+| go.d `docker` | `host` and `port` of the Docker host URL in `address` (tcp default port 80); `unix` and `npipe` are local |
 | go.d `freeradius` | `host` from `address` and `port` from `port` |
 | go.d `portcheck` | `host` alone (empty `port`): the checked ports are what a job collects |
 | go.d `mysql` | `network` and `address` of the DSN; nothing for `my.cnf`, an empty DSN or a DSN that does not parse |

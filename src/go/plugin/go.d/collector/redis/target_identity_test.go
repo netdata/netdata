@@ -42,8 +42,10 @@ func TestCollector_TargetIdentitySchemes(t *testing.T) {
 			config: "address: redis://192.0.2.10:6380/3\n",
 			want:   map[string]string{"host": "192.0.2.10", "port": "6380"},
 		},
-		"unix socket": {config: "address: unix:///run/redis/redis.sock\n", wantLocal: true},
-		"default":     {config: "{}\n", wantLocal: true},
+		"no host":              {config: "address: redis:///0\n", wantLocal: true},
+		"no host, credentials": {config: "address: redis://:sentinel@/0\n", wantLocal: true},
+		"unix socket":          {config: "address: unix:///run/redis/redis.sock\n", wantLocal: true},
+		"default":              {config: "{}\n", wantLocal: true},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
