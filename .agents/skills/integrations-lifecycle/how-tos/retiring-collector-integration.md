@@ -44,17 +44,17 @@ dedicated rule; changing its `module` can create two replacement jobs for one en
 
 Validate the rendered stock configuration for a representative target and require exactly the intended replacement job.
 
-## 4. Clean installed stock artifacts safely
+## 4. Stop shipping; do not clean up upgrades
 
-Stopping shipment of a stock file does not guarantee that overlay/tarball upgrades remove an existing copy. Check every
-packaging path:
+Retiring a plugin removes it from every packaging path (install rules, RPM filelists, DEB scriptlet lists, static
+build jobs, permission loops). It SHOULD NOT add upgrade cleanup: no installer function, package scriptlet, or `%ghost`
+entry that deletes or preserves the retired plugin's files. The fping (`4322b1973d`) and HAProxy (`0b15f38ac5`)
+retirements only removed list entries.
 
-- native package managers normally remove files no longer owned by the new package;
-- overlay/static installers may need an explicit retired-artifact cleanup;
-- cleanup MUST target only the installed stock path;
-- cleanup MUST NOT delete `/etc/netdata` or another user-owned configuration path.
-
-Use the installer's existing traced command wrapper for destructive file operations.
+- Native packages remove the files the new package no longer owns; user copies in `/etc/netdata` stay.
+- Static and source installs overlay the new files and keep the old plugin, which keeps running.
+- The migration text MUST say what each install type leaves behind and which files the operator deletes: the
+  replacement's prerequisite, or the PR's "For users" section when there is no replacement.
 
 ## 5. Handle metadata and generated outputs by ownership
 
@@ -79,6 +79,11 @@ retarget historical redirects. Follow `.agents/skills/docs-learn-site-structure/
 2. choose a live replacement or explicitly accept 404 behavior;
 3. check whether source-PR CI ingests Learn after regenerating pages. If it does, land the cross-repository redirect
    surgery before the source deletion; otherwise land it no later than the deletion.
+4. A replacement integration page published at the same route (same `learn_rel_path` and `sidebar_label`) keeps the
+   tracked redirects to that route valid; ingest reports their catalogue entries as stale until they are repointed.
+   When that page first appears through the post-merge `integrations-regen` PR, the route is empty on `master` until
+   it merges: the learn `ingest.yml` ingests committed `master` without regenerating pages, so its legacy redirect gate
+   fails (exit 3, nothing written) in between. Merge the regeneration PR right after the retirement.
 
 ## 7. Validate the clean end state
 
@@ -101,7 +106,9 @@ Files read: `src/go/plugin/go.d/collector/init.go`, `src/go/plugin/go.d/config/g
 `src/go/plugin/agent/discovery/sd/pipeline/{services.go,promport.go}`, `packaging/makeself/install-or-update.sh`,
 `integrations/gen_integrations.py`, `integrations/gen_docs_integrations.py`, both integration CI workflows, the sensors
 removal commit `aba1472fe81a2c9367e6120e202846ce90adcaa9`, and the Learn redirect ownership documented by the Learn
-structure skill.
+structure skill. For the post-merge window: netdata/learn @ b6dcda8a65c77f57fa1085256153ce3ef516b225
+`.github/workflows/ingest.yml`, `ingest/autogenerateRedirects.py` (`gate_legacy_redirects`) and `ingest/ingest.py`
+(`create_mdx_path_from_metadata`).
 
 Commands run: `rg '<module>|<collector-path>|<integration-id>|<context-prefix>' src integrations packaging`; focused
 registry, replacement, and discovery tests; integration metadata and generated-document validation; `git diff --check`.

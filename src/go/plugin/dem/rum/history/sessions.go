@@ -6,32 +6,37 @@ import (
 	"context"
 	"slices"
 	"sort"
+
+	"github.com/netdata/netdata/go/plugins/plugin/dem/rum/aggregate"
 )
+
+// SessionFilter selects session summaries.
+type SessionFilter struct {
+	Filter
+	UserID string // an exact stored, normalized ID observed in the range; "" selects every session
+	Limit  int    // the newest sessions kept; zero keeps all
+}
 
 // QuerySessions matches an optional exact user ID in the selected receipt-time range
 // before limiting results, while summarizing every selected event in a matching session.
-func (s *Store) QuerySessions(
-	ctx context.Context,
-	site, userID string,
-	after, before int64,
-	limit int,
-) ([]SessionRecord, error) {
+func (s *Store) QuerySessions(ctx context.Context, f SessionFilter) ([]SessionRecord, error) {
 	type summary struct {
 		record      SessionRecord
 		first, last int64
 		userIDs     map[string]struct{}
 	}
-	groups := make(map[[2]string]*summary)
-	err := s.scan(ctx, site, after, before, func(r EventRecord) {
+	groups := make(map[[3]string]*summary)
+	err := s.scan(ctx, f.Filter, func(r EventRecord) {
 		if r.SessionID == "" {
 			return
 		}
-		key := [2]string{r.Site, r.SessionID}
+		key := [3]string{r.Site, r.VnodeGUID, r.SessionID}
 		g := groups[key]
 		if g == nil {
 			g = &summary{
 				record: SessionRecord{
 					Site:      r.Site,
+					VnodeGUID: r.VnodeGUID,
 					SessionID: r.SessionID,
 					EntryPage: r.Page,
 				},
@@ -58,13 +63,13 @@ func (s *Store) QuerySessions(
 			g.userIDs[r.UserID] = struct{}{}
 		}
 		switch r.Type {
-		case "pageview":
+		case aggregate.EventTypePageview:
 			g.record.Pageviews++
-		case "view":
+		case aggregate.EventTypeView:
 			g.record.ApplicationViews++
-		case "error":
+		case aggregate.EventTypeError:
 			g.record.Errors++
-		case "frustration":
+		case aggregate.EventTypeFrustration:
 			g.record.Frustrations++
 		}
 	})
@@ -73,8 +78,8 @@ func (s *Store) QuerySessions(
 	}
 	out := make([]SessionRecord, 0, len(groups))
 	for _, g := range groups {
-		if userID != "" {
-			if _, ok := g.userIDs[userID]; !ok {
+		if f.UserID != "" {
+			if _, ok := g.userIDs[f.UserID]; !ok {
 				continue
 			}
 		}
@@ -94,41 +99,29 @@ func (s *Store) QuerySessions(
 		if out[i].Site != out[j].Site {
 			return out[i].Site < out[j].Site
 		}
+		if out[i].VnodeGUID != out[j].VnodeGUID {
+			return out[i].VnodeGUID < out[j].VnodeGUID
+		}
 		return out[i].SessionID < out[j].SessionID
 	})
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
+	if f.Limit > 0 && len(out) > f.Limit {
+		out = out[:f.Limit]
 	}
 	return out, ctx.Err()
 }
 
 // QuerySessionEvents returns the full retained timeline in Agent receipt-time
 // order. Activity-only presence records contribute to summaries, not timelines.
-func (s *Store) QuerySessionEvents(ctx context.Context, site, sessionID string) ([]SessionEventRecord, error) {
+func (s *Store) QuerySessionEvents(
+	ctx context.Context,
+	site, sessionID, vnodeSelector string,
+) ([]SessionEventRecord, error) {
 	var out []SessionEventRecord
-	err := s.matchSession(ctx, site, sessionID, func(r EventRecord) {
-		if r.Type == "activity" {
+	err := s.matchSession(ctx, site, sessionID, vnodeSelector, func(r EventRecord) {
+		if r.Type == aggregate.EventTypeActivity {
 			return
 		}
-		out = append(
-			out,
-			SessionEventRecord{
-				ExperienceID: r.ExperienceID,
-				View:         r.View,
-				ViewID:       r.ViewID,
-				MetricID:     r.MetricID,
-				Revision:     r.Revision,
-
-				Site:       r.Site,
-				SessionID:  r.SessionID,
-				ObservedUS: r.ObservedUS,
-				Type:       r.Type,
-				Page:       r.Page,
-				Text:       r.Text,
-				TraceID:    r.TraceID,
-				UserID:     r.UserID,
-			},
-		)
+		out = append(out, SessionEventOf(r))
 	})
 	if err != nil {
 		return nil, err

@@ -1,0 +1,251 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Windows (WMI) collector configuration.",
+    "type": "object",
+    "properties": {
+      "host": {
+        "title": "Host",
+        "description": "Hostname or IP address of the Windows host. Kerberos needs the host's DNS name.",
+        "type": "string",
+        "minLength": 1
+      },
+      "transport": {
+        "title": "Transport",
+        "description": "Protocol that carries the WMI queries. DCOM uses TCP 135 and a dynamic RPC port; WinRM uses HTTPS on TCP 5986.",
+        "type": "string",
+        "enum": [
+          "dcom",
+          "winrm"
+        ],
+        "default": "dcom"
+      },
+      "auth": {
+        "title": "Authentication",
+        "description": "Uses NTLMv2 by default. Choose Kerberos for a domain account over DCOM.",
+        "type": "string",
+        "enum": [
+          "ntlm",
+          "kerberos"
+        ],
+        "default": "ntlm"
+      },
+      "username": {
+        "title": "Username",
+        "description": "Windows account that reads WMI on the host, as `DOMAIN\\user`, `user@domain` or a local account name. Kerberos needs `user@domain`, with the Active Directory DNS domain.",
+        "type": "string",
+        "minLength": 1
+      },
+      "password": {
+        "title": "Password",
+        "description": "Password of the Windows account.",
+        "type": "string",
+        "minLength": 1
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 30
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "Time limit for one collection, including the connection and every query, in seconds.",
+        "type": "number",
+        "exclusiveMinimum": 0,
+        "default": 15
+      },
+      "ping": {
+        "title": "Enable ICMP ping",
+        "description": "Measures round-trip time and packet loss from the poller to the Windows host. Disabled by default.",
+        "type": "boolean",
+        "default": false
+      },
+      "vnode": {
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "host",
+      "username",
+      "password"
+    ],
+    "dependencies": {
+      "transport": {
+        "oneOf": [
+          {
+            "properties": {
+              "transport": {
+                "const": "dcom"
+              }
+            }
+          },
+          {
+            "properties": {
+              "transport": {
+                "const": "winrm"
+              },
+              "tls_ca": {
+                "title": "TLS CA file",
+                "description": "Path on the poller to the PEM file of the CA that issued the WinRM listener certificate. Leave empty to use the system trust store.",
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "auth": {
+        "oneOf": [
+          {
+            "properties": {
+              "auth": {
+                "const": "ntlm"
+              }
+            }
+          },
+          {
+            "properties": {
+              "auth": {
+                "const": "kerberos"
+              },
+              "kdc": {
+                "title": "Kerberos KDCs",
+                "description": "Domain controllers that issue the Kerberos tickets, as host names or IP addresses with an optional port. Leave empty to find them in DNS.",
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "title": "KDC",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "auth": {
+              "const": "kerberos"
+            }
+          },
+          "required": [
+            "auth"
+          ]
+        },
+        "then": {
+          "properties": {
+            "transport": {
+              "const": "dcom"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "uiSchema": {
+    "ui:flavour": "tabs",
+    "ui:order": [
+      "host",
+      "transport",
+      "tls_ca",
+      "auth",
+      "username",
+      "password",
+      "kdc",
+      "update_every",
+      "autodetection_retry",
+      "timeout",
+      "ping",
+      "vnode"
+    ],
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Connection",
+          "fields": [
+            "host",
+            "transport",
+            "tls_ca",
+            "auth",
+            "username",
+            "password",
+            "kdc"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry",
+            "timeout",
+            "ping"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode"
+          ]
+        }
+      ]
+    },
+    "host": {
+      "ui:placeholder": "windows.example.com",
+      "ui:help": "Changing it later keeps the job's virtual node when the host reports a system UUID. With WinRM, it must match a name in the listener certificate."
+    },
+    "transport": {
+      "ui:widget": "radio",
+      "ui:options": {
+        "inline": true,
+        "enumNames": [
+          "DCOM",
+          "WinRM (HTTPS)"
+        ]
+      },
+      "ui:help": "DCOM needs no extra Windows service: enable the built-in Windows Management Instrumentation (WMI) firewall rules. The RPC traffic is encrypted.\n\nWinRM needs an HTTPS listener with a certificate the poller trusts. It uses one fixed port, which is easier to allow through firewalls between networks."
+    },
+    "tls_ca": {
+      "ui:placeholder": "/etc/netdata/ssl/windows-ca.pem"
+    },
+    "auth": {
+      "ui:widget": "radio",
+      "ui:options": {
+        "inline": true,
+        "enumNames": [
+          "NTLMv2",
+          "Kerberos"
+        ]
+      },
+      "ui:help": "NTLMv2 works with local and domain accounts, any host name or IP address, and both transports.\n\nKerberos needs a domain account, the host's DNS name as Active Directory knows it, the DCOM transport, TCP port 88 from the poller to the domain controllers, and clocks within five minutes of the domain's. Choose it where the domain refuses NTLM."
+    },
+    "username": {
+      "ui:placeholder": "EXAMPLE\\monitor"
+    },
+    "password": {
+      "ui:widget": "password",
+      "ui:placeholder": "${env:WMI_PASSWORD}"
+    },
+    "kdc": {
+      "ui:help": "Each entry is a host name or IP address with an optional port, such as `dc1.example.com` or `dc1.example.com:88`; the port defaults to 88.\n\nWhen empty, the plugin looks up the `_kerberos._tcp` DNS SRV records that Active Directory publishes for the domain. They name every domain controller of the domain, so the poller needs a DNS server that answers for the domain and TCP 88 to those controllers; list the reachable ones here when a firewall blocks the others."
+    },
+    "vnode": {
+      "ui:placeholder": "windows-server",
+      "ui:help": "Leave empty and the job creates a virtual node for the Windows host, identified by its system UUID and named after its computer name. To use a virtual node you manage instead, define it in `vnodes.conf` first, then enter its name here."
+    }
+  }
+}

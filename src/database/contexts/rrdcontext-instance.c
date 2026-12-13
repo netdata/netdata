@@ -5,58 +5,104 @@
 // ----------------------------------------------------------------------------
 // helper one-liners for RRDINSTANCE
 
-bool rrdinstance_acquired_id_and_name_are_same(RRDINSTANCE_ACQUIRED *ria) {
-    RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
-    return ri->id == ri->name;
-}
-
 inline const char *rrdinstance_acquired_id(RRDINSTANCE_ACQUIRED *ria) {
     RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
     return string2str(ri->id);
 }
 
-inline const char *rrdinstance_acquired_name(RRDINSTANCE_ACQUIRED *ria) {
+// The id never changes, but name, title, units and family are replaced while the instance is in use
+// (rrdinstance_conflict_callback(), rrdinstance_updated_rrdset_name()), and the replaced strings are freed.
+// Holding the instance does not keep its current strings alive: readers take their own reference under
+// the instance spinlock, which the writers hold while they swap them.
+
+STRING *rrdinstance_acquired_name_dup(RRDINSTANCE_ACQUIRED *ria) {
     RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
-    return string2str(ri->name);
+    spinlock_lock(&ri->spinlock);
+    STRING *name = string_dup(ri->name);
+    spinlock_unlock(&ri->spinlock);
+    return name;
 }
 
-inline bool rrdinstance_acquired_has_name(RRDINSTANCE_ACQUIRED *ria) {
+STRING *rrdinstance_acquired_units_dup(RRDINSTANCE_ACQUIRED *ria) {
     RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
-    return (ri->name && ri->name != ri->id);
+    spinlock_lock(&ri->spinlock);
+    STRING *units = string_dup(ri->units);
+    spinlock_unlock(&ri->spinlock);
+    return units;
 }
 
-inline const char *rrdinstance_acquired_units(RRDINSTANCE_ACQUIRED *ria) {
+// An instance's labels are its chart's while it is linked to one, and its own once archived.
+// The chart's labels are destroyed with the chart, so they are handed out with a reference on it.
+// The instance's own set lives as long as the instance, which the caller holds: it is created with the
+// instance and destroyed with it, never swapped, only refilled.
+RRDINSTANCE_LABELS_REF rrdinstance_acquired_labels_acquire(RRDINSTANCE_ACQUIRED *ria) {
     RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
-    return string2str(ri->units);
-}
+    RRDINSTANCE_LABELS_REF ref = { .rsa = NULL, .labels = NULL };
 
-inline STRING *rrdinstance_acquired_units_dup(RRDINSTANCE_ACQUIRED *ria) {
-    RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
-    return string_dup(ri->units);
-}
+    ref.rsa = rrdinstance_rrdset_acquire(ria);
+    if(ref.rsa) {
+        ref.labels = rrdset_acquired_to_rrdset(ref.rsa)->rrdlabels;
+        return ref;
+    }
 
-inline RRDLABELS *rrdinstance_labels(RRDINSTANCE *ri) {
-    RRDSET *st = rrdinstance_rrdset_atomic_load(ri);
-    if(st)
-        return st->rrdlabels;
+    // still linked, but the chart is going away right now: the instance's own set has not been
+    // refilled from it yet, so there are no labels to give
+    if(rrdinstance_rrdset_atomic_load(ri))
+        return ref;
 
     if (rrd_flag_check_all(ri, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS)) {
         rrd_flag_clear(ri, RRD_FLAG_DEMAND_LABELS);
         load_instance_labels_on_demand(uuidmap_uuid_ptr(ri->uuid), ri);
-        rrdinstance_trigger_updates(ri, __FUNCTION__ );
+        rrdinstance_trigger_updates(ri);
     }
 
-    return ri->rrdlabels;
+    ref.labels = ri->rrdlabels;
+    return ref;
 }
 
-inline RRDLABELS *rrdinstance_acquired_labels(RRDINSTANCE_ACQUIRED *ria) {
-    RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
-    return rrdinstance_labels(ri);
+void rrdinstance_labels_release(RRDINSTANCE_LABELS_REF *ref) {
+    rrdset_acquired_release(ref->rsa);
+    ref->rsa = NULL;
+    ref->labels = NULL;
 }
 
-inline RRDSET *rrdinstance_acquired_rrdset(RRDINSTANCE_ACQUIRED *ria) {
+// ri->rrdset is a raw back-pointer that holds no reference on the chart: holding the instance keeps the
+// INSTANCE alive, not the CHART, and the obsolete-chart cleanup frees the chart while such a holder still
+// uses it. So consumers must never dereference ri->rrdset - they acquire the chart by id instead.
+// rrdset_acquire() has no side effects (it does not touch last_accessed), so it never keeps an obsolete
+// chart from being freed. The identity check makes the result authoritative: it succeeds only when the
+// acquired chart and THIS instance are linked to each other. Both sides are needed: when a chart changes
+// context, rrdinstance_from_rrdset() links the new instance to the chart before the chart to it, and points
+// the chart to the new instance before it unlinks the old one, so either side alone briefly accepts an
+// instance the chart is not (or no longer) linked with. The chart side is only compared, never dereferenced.
+RRDSET_ACQUIRED *rrdinstance_rrdset_acquire(RRDINSTANCE_ACQUIRED *ria) {
     RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
-    return rrdinstance_rrdset_atomic_load(ri);
+
+    // archived instance: no chart to look up (only compared, never dereferenced)
+    if(!rrdinstance_rrdset_atomic_load(ri))
+        return NULL;
+
+    RRDSET_ACQUIRED *rsa = rrdset_acquire(ri->rc->rrdhost, string2str(ri->id));
+    if(unlikely(!rsa))
+        return NULL;
+
+    RRDSET *st = rrdset_acquired_to_rrdset(rsa);
+    if(unlikely(rrdinstance_rrdset_atomic_load(ri) != st || st->rrdcontexts.rrdinstance != ria)) {
+        rrdset_acquired_release(rsa);
+        return NULL;
+    }
+
+    return rsa;
+}
+
+RRDSET_ACQUIRED *rrdinstance_acquired_rrdset_acquire(RRDINSTANCE_ACQUIRED *ria) {
+    RRDSET_ACQUIRED *rsa = rrdinstance_rrdset_acquire(ria);
+
+    // these callers are queries: they keep a queried chart from being freed, as they always did
+    if(rsa)
+        rrdset_touch_last_accessed_time_s(rrdset_acquired_to_rrdset(rsa));
+
+    return rsa;
 }
 
 inline RRDHOST *rrdinstance_acquired_rrdhost(RRDINSTANCE_ACQUIRED *ria) {
@@ -80,8 +126,8 @@ inline time_t rrdinstance_acquired_update_every(RRDINSTANCE_ACQUIRED *ria) {
 
 static void rrdinstance_free(RRDINSTANCE *ri) {
 
-    if(rrd_flag_check(ri, RRD_FLAG_OWN_LABELS))
-        rrdlabels_destroy(ri->rrdlabels);
+    // the instance always owns this set, linked to a chart or not
+    rrdlabels_destroy(ri->rrdlabels);
 
     rrdmetrics_destroy_from_rrdinstance(ri);
     string_freez(ri->id);
@@ -172,6 +218,11 @@ static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_un
         rrd_flag_set_updated(ri, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
 
+    // the metadata strings are swapped under the instance spinlock: their readers take their references
+    // under the same lock (rrdinstance_acquired_*_dup(), rrdcontext_update_from_collected_rrdinstance()),
+    // before rrdinstance_free(ri_new) below releases the old strings
+    spinlock_lock(&ri->spinlock);
+
     if(ri->name != ri_new->name) {
         SWAP(ri->name, ri_new->name);
         rrd_flag_set_updated(ri, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
@@ -209,8 +260,6 @@ static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_un
 
     // a chart re-created with the same id takes the instance over, even while the old chart still exists:
     // the old chart's teardown (rrdinstance_rrdset_is_freed()) then finds it is no longer the owner
-    spinlock_lock(&ri->spinlock);
-
     RRDSET *st = rrdinstance_rrdset_atomic_load(ri);
     if(ri_new->rrdset && st != ri_new->rrdset) {
         st = ri_new->rrdset;
@@ -219,8 +268,9 @@ static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_un
     }
 
     if(st) {
-        // our labels are not needed any more
+        // our labels are not needed any more (the set itself stays: readers of the archived instance may hold it)
         rrdlabels_flush(ri->rrdlabels);
+        rrd_flag_clear(ri, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS);
 
         if(unlikely(rrdset_flag_check(st, RRDSET_FLAG_HIDDEN)))
             rrd_flag_set(ri, RRD_FLAG_HIDDEN);
@@ -248,7 +298,7 @@ static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_un
 static void rrdinstance_react_callback(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *rrdcontext __maybe_unused) {
     RRDINSTANCE *ri = value;
 
-    rrdinstance_trigger_updates(ri, __FUNCTION__ );
+    rrdinstance_trigger_updates(ri);
 }
 
 void rrdinstances_create_in_rrdcontext(RRDCONTEXT *rc) {
@@ -270,7 +320,7 @@ void rrdinstances_destroy_from_rrdcontext(RRDCONTEXT *rc) {
     rc->rrdinstances = NULL;
 }
 
-void rrdinstance_trigger_updates(RRDINSTANCE *ri, const char *function) {
+void rrdinstance_trigger_updates(RRDINSTANCE *ri) {
     // the chart cannot be destroyed while we hold the lock and it still owns the instance:
     // its teardown takes the lock to unlink itself first
     spinlock_lock(&ri->spinlock);
@@ -298,7 +348,7 @@ void rrdinstance_trigger_updates(RRDINSTANCE *ri, const char *function) {
 
     if(rrd_flag_is_updated(ri) || !rrd_flag_check(ri, RRD_FLAG_LIVE_RETENTION)) {
         rrd_flag_set_updated(ri->rc, RRD_FLAG_UPDATE_REASON_TRIGGERED);
-        rrdcontext_queue_for_post_processing(ri->rc, function, rrd_flags_get(ri));
+        rrdcontext_add_to_pp_queue(ri->rc);
     }
 }
 
@@ -377,7 +427,6 @@ inline void rrdinstance_from_rrdset(RRDSET *st) {
     if(rca_old && ria_old) {
         // Oops! The chart changed context!
 
-        // RRDCONTEXT *rc_old = rrdcontext_acquired_value(rca_old);
         RRDINSTANCE *ri_old = rrdinstance_acquired_value(ria_old);
 
         // migrate all dimensions to the new metrics
@@ -421,22 +470,8 @@ inline void rrdinstance_from_rrdset(RRDSET *st) {
         spinlock_unlock(&ri_old->spinlock);
 
         if(owned)
-            rrdinstance_trigger_updates(ri_old, __FUNCTION__ );
+            rrdinstance_trigger_updates(ri_old);
         rrdinstance_release(ria_old);
-
-        /*
-        // trigger updates on the old context
-        if(!dictionary_entries(rc_old->rrdinstances) && !dictionary_stats_referenced_items(rc_old->rrdinstances)) {
-            rrdcontext_lock(rc_old);
-            rc_old->flags = ((rc_old->flags & RRD_FLAG_QUEUED)?RRD_FLAG_QUEUED:RRD_FLAG_NONE)|RRD_FLAG_DELETED|RRD_FLAG_UPDATED|RRD_FLAG_LIVE_RETENTION|RRD_FLAG_UPDATE_REASON_UNUSED|RRD_FLAG_UPDATE_REASON_ZERO_RETENTION;
-            rc_old->first_time_s = 0;
-            rc_old->last_time_s = 0;
-            rrdcontext_unlock(rc_old);
-            rrdcontext_trigger_updates(rc_old, __FUNCTION__ );
-        }
-        else
-            rrdcontext_trigger_updates(rc_old, __FUNCTION__ );
-        */
 
         rrdcontext_release(rca_old);
         rca_old = NULL;
@@ -498,7 +533,8 @@ inline void rrdinstance_rrdset_is_freed(RRDSET *st) {
     if(owned) {
         rrdinstance_set_archived(ri);
 
-        SWAP(ri->rrdlabels, st->rrdlabels);
+        // copy, never swap: the instance's set must outlive this chart, readers of the instance may hold it
+        rrdlabels_migrate_to_these(ri->rrdlabels, st->rrdlabels);
         rrd_flag_set(ri, RRD_FLAG_OWN_LABELS);
 
         rrdinstance_rrdset_atomic_store(ri, NULL);
@@ -506,7 +542,7 @@ inline void rrdinstance_rrdset_is_freed(RRDSET *st) {
     spinlock_unlock(&ri->spinlock);
 
     if(owned)
-        rrdinstance_trigger_updates(ri, __FUNCTION__ );
+        rrdinstance_trigger_updates(ri);
 
     rrdinstance_release(st->rrdcontexts.rrdinstance);
     st->rrdcontexts.rrdinstance = NULL;
@@ -522,7 +558,7 @@ ALWAYS_INLINE void rrdinstance_rrdset_has_updated_retention(RRDSET *st) {
     if(unlikely(!ri)) return;
 
     rrd_flag_set_updated(ri, RRD_FLAG_UPDATE_REASON_UPDATE_RETENTION);
-    rrdinstance_trigger_updates(ri, __FUNCTION__ );
+    rrdinstance_trigger_updates(ri);
 }
 
 inline void rrdinstance_updated_rrdset_name(RRDSET *st) {
@@ -534,13 +570,19 @@ inline void rrdinstance_updated_rrdset_name(RRDSET *st) {
     RRDINSTANCE *ri = rrdset_get_rrdinstance(st);
     if(unlikely(!ri)) return;
 
+    // readers take their references to the name under the instance spinlock
+    spinlock_lock(&ri->spinlock);
+    STRING *old = NULL;
     if(st->name != ri->name) {
-        STRING *old = ri->name;
+        old = ri->name;
         ri->name = string_dup(st->name);
-        string_freez(old);
-
         rrd_flag_set_updated(ri, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
-        rrdinstance_trigger_updates(ri, __FUNCTION__ );
+    }
+    spinlock_unlock(&ri->spinlock);
+
+    if(old) {
+        string_freez(old);
+        rrdinstance_trigger_updates(ri);
     }
 }
 
@@ -574,7 +616,7 @@ inline void rrdinstance_updated_rrdset_flags(RRDSET *st) {
 
     rrdinstance_updated_rrdset_flags_no_action(ri, st);
 
-    rrdinstance_trigger_updates(ri, __FUNCTION__ );
+    rrdinstance_trigger_updates(ri);
 }
 
 ALWAYS_INLINE void rrdinstance_collected_rrdset(RRDSET *st) {
@@ -599,5 +641,5 @@ ALWAYS_INLINE void rrdinstance_collected_rrdset(RRDSET *st) {
     // we use this variable to detect BEGIN/END without SET
     ri->internal.collected_metrics_count = 0;
 
-    rrdinstance_trigger_updates(ri, __FUNCTION__ );
+    rrdinstance_trigger_updates(ri);
 }

@@ -39,8 +39,7 @@ static bool inicfg_windows_is_quoted_path_list_dir_var(const struct config_secti
 
 static bool inicfg_windows_is_log_path_setting(const struct config_section *sect, const struct config_option *opt) {
     return ((!string_strcmp(sect->name, CONFIG_SECTION_LOGS) &&
-             (!string_strcmp(opt->name, "debug") ||
-              !string_strcmp(opt->name, "daemon") ||
+             (!string_strcmp(opt->name, "daemon") ||
               !string_strcmp(opt->name, "collector") ||
               !string_strcmp(opt->name, "access") ||
               !string_strcmp(opt->name, "health"))) ||
@@ -172,7 +171,6 @@ int inicfg_load(struct config *root, char *filename, int overwrite_used, const c
 
     if(!filename) filename = CONFIG_DIR "/" CONFIG_FILENAME;
 
-    netdata_log_debug(D_CONFIG, "CONFIG: opening config file '%s'", filename);
 
     FILE *fp = fopen(filename, "r");
     if(!fp) {
@@ -203,7 +201,6 @@ int inicfg_load(struct config *root, char *filename, int overwrite_used, const c
 
         s = trim(buffer);
         if(!s || !*s || *s == '#') {
-            netdata_log_debug(D_CONFIG, "CONFIG: ignoring line %d of file '%s', it is empty.", line, filename);
             continue;
         }
 
@@ -341,7 +338,7 @@ void inicfg_generate(struct config *root, BUFFER *wb, int only_changed, bool net
                       "\n# global netdata configuration\n");
     }
 
-    for(i = 0; i <= 17 ;i++) {
+    for(i = 0; i <= 16 ;i++) {
         APPCONFIG_LOCK(root);
         for(sect = root->sections; sect; sect = sect->next) {
             if(!string_strcmp(sect->name, CONFIG_SECTION_GLOBAL))                 pri = 0;
@@ -355,14 +352,13 @@ void inicfg_generate(struct config *root, BUFFER *wb, int only_changed, bool net
             else if(!string_strcmp(sect->name, CONFIG_SECTION_ML))                pri = 8;
             else if(!string_strcmp(sect->name, CONFIG_SECTION_HEALTH))            pri = 9;
             else if(!string_strcmp(sect->name, CONFIG_SECTION_WEB))               pri = 10;
-            else if(!string_strcmp(sect->name, CONFIG_SECTION_WEBRTC))            pri = 11;
-            // by default, new sections will get pri = 12 (set at the end, below)
-            else if(!string_strcmp(sect->name, CONFIG_SECTION_REGISTRY))          pri = 13;
-            else if(!string_strcmp(sect->name, CONFIG_SECTION_PULSE)) pri = 14;
-            else if(!string_strcmp(sect->name, CONFIG_SECTION_PLUGINS))           pri = 15;
-            else if(!string_strcmp(sect->name, CONFIG_SECTION_STATSD))            pri = 16;
-            else if(!string_strncmp(sect->name, "plugin:", 7))                    pri = 17; // << change the loop too if you change this
-            else pri = 12; // this is used for any new (currently unknown) sections
+            // by default, new sections will get pri = 11 (set at the end, below)
+            else if(!string_strcmp(sect->name, CONFIG_SECTION_REGISTRY))          pri = 12;
+            else if(!string_strcmp(sect->name, CONFIG_SECTION_PULSE)) pri = 13;
+            else if(!string_strcmp(sect->name, CONFIG_SECTION_PLUGINS))           pri = 14;
+            else if(!string_strcmp(sect->name, CONFIG_SECTION_STATSD))            pri = 15;
+            else if(!string_strncmp(sect->name, "plugin:", 7))                    pri = 16; // << change the loop too if you change this
+            else pri = 11; // this is used for any new (currently unknown) sections
 
             if(i == pri) {
                 int loaded = 0;

@@ -158,8 +158,7 @@ Netdata decodes **713 trap definitions** from General Instrument across **32 MIB
 
 ### Coverage by MIB
 
-<details>
-<summary>32 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>32 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

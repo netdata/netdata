@@ -183,23 +183,23 @@ On top of the **generic SNMP baseline** (the *Generic SNMP Device* integration â
 
 | Metric (chart context) | Unit | Scope | Description |
 |---|---|---|---|
-| `snmp.device_prof_fgLinkMonitorJitter` | `ms` | per link_monitor | Average jitter of link monitor probe |
-| `snmp.device_prof_fgLinkMonitorLatency` | `ms` | per link_monitor | Average latency of link monitor probe |
-| `snmp.device_prof_fgLinkMonitorPacketLoss` | `%` | per link_monitor | Packet loss percentage of link monitor probe |
-| `snmp.device_prof_fgLinkMonitorPacketRecv` | `{packet}/s` | per link_monitor | Packets received by link monitor probe |
-| `snmp.device_prof_fgLinkMonitorPacketSend` | `{packet}/s` | per link_monitor | Packets sent by link monitor probe |
-| `snmp.device_prof_fgLinkMonitorState` | `{status}` | per link_monitor | Link monitor gateway probe state |
+| `snmp.device_prof_fgLinkMonitorJitter` | `ms` | per link_monitor, link_monitor_vdom | Average jitter of link monitor probe |
+| `snmp.device_prof_fgLinkMonitorLatency` | `ms` | per link_monitor, link_monitor_vdom | Average latency of link monitor probe |
+| `snmp.device_prof_fgLinkMonitorPacketLoss` | `%` | per link_monitor, link_monitor_vdom | Packet loss percentage of link monitor probe |
+| `snmp.device_prof_fgLinkMonitorPacketRecv` | `{packet}/s` | per link_monitor, link_monitor_vdom | Packets received by link monitor probe |
+| `snmp.device_prof_fgLinkMonitorPacketSend` | `{packet}/s` | per link_monitor, link_monitor_vdom | Packets sent by link monitor probe |
+| `snmp.device_prof_fgLinkMonitorState` | `{status}` | per link_monitor, link_monitor_vdom | Link monitor gateway probe state |
 
 ### Network / SD-WAN
 
 | Metric (chart context) | Unit | Scope | Description |
 |---|---|---|---|
-| `snmp.device_prof_fgVWLHealthCheckLinkJitter` | `ms` | per sdwan_healthcheck | Average jitter of SD-WAN health-check link within last 30 probes |
-| `snmp.device_prof_fgVWLHealthCheckLinkLatency` | `ms` | per sdwan_healthcheck | Average latency of SD-WAN health-check link within last 30 probes |
-| `snmp.device_prof_fgVWLHealthCheckLinkPacketLoss` | `%` | per sdwan_healthcheck | Packet loss percentage of SD-WAN health-check link within last 30 probes |
-| `snmp.device_prof_fgVWLHealthCheckLinkPacketRecv` | `{packet}/s` | per sdwan_healthcheck | Packets received per second by SD-WAN health-check on this link |
-| `snmp.device_prof_fgVWLHealthCheckLinkPacketSend` | `{packet}/s` | per sdwan_healthcheck | Packets sent per second by SD-WAN health-check on this link |
-| `snmp.device_prof_fgVWLHealthCheckLinkState` | `{status}` | per sdwan_healthcheck | SD-WAN health-check link state |
+| `snmp.device_prof_fgVWLHealthCheckLinkJitter` | `ms` | per sdwan_healthcheck, sdwan_member, sdwan_vdom | Average jitter of SD-WAN health-check link within last 30 probes |
+| `snmp.device_prof_fgVWLHealthCheckLinkLatency` | `ms` | per sdwan_healthcheck, sdwan_member, sdwan_vdom | Average latency of SD-WAN health-check link within last 30 probes |
+| `snmp.device_prof_fgVWLHealthCheckLinkPacketLoss` | `%` | per sdwan_healthcheck, sdwan_member, sdwan_vdom | Packet loss percentage of SD-WAN health-check link within last 30 probes |
+| `snmp.device_prof_fgVWLHealthCheckLinkPacketRecv` | `{packet}/s` | per sdwan_healthcheck, sdwan_member, sdwan_vdom | Packets received per second by SD-WAN health-check on this link |
+| `snmp.device_prof_fgVWLHealthCheckLinkPacketSend` | `{packet}/s` | per sdwan_healthcheck, sdwan_member, sdwan_vdom | Packets sent per second by SD-WAN health-check on this link |
+| `snmp.device_prof_fgVWLHealthCheckLinkState` | `{status}` | per sdwan_healthcheck, sdwan_member, sdwan_vdom | SD-WAN health-check link state |
 
 ### Network / VPN
 

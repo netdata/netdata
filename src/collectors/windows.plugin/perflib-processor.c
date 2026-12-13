@@ -4,21 +4,16 @@
 #include "windows-internals.h"
 
 #define _COMMON_PLUGIN_NAME "windows.plugin"
-#define _COMMON_PLUGIN_MODULE_NAME "PerflibProcesses"
+#define _COMMON_PLUGIN_MODULE_NAME "PerflibProcessor"
 #include "../common-contexts/common-contexts.h"
 
 struct processor {
-    bool collected_metadata;
-
     RRDSET *st;
     RRDDIM *rd_user;
     RRDDIM *rd_system;
     RRDDIM *rd_irq;
     RRDDIM *rd_dpc;
     RRDDIM *rd_idle;
-
-    //    RRDSET *st2;
-    //    RRDDIM *rd2_busy;
 
     COUNTER_DATA percentProcessorTime;
     COUNTER_DATA percentUserTime;
@@ -399,11 +394,6 @@ do_processors(PERF_DATA_BLOCK *pDataBlock, const char *object_name, bool process
             cores_found++;
         }
 
-        if (!is_total && !p->collected_metadata) {
-            // TODO collect processor metadata
-            p->collected_metadata = true;
-        }
-
         perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentProcessorTime);
         perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentUserTime);
         perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentPrivilegedTime);
@@ -455,32 +445,6 @@ do_processors(PERF_DATA_BLOCK *pDataBlock, const char *object_name, bool process
         rrddim_set_by_pointer(p->st, p->rd_dpc, (collected_number)dpc);
         rrddim_set_by_pointer(p->st, p->rd_idle, (collected_number)idle);
         rrdset_done(p->st);
-
-        //        if(!p->st2) {
-        //            p->st2 = rrdset_create_localhost(
-        //                is_total ? "system" : "cpu2"
-        //                , is_total ? "cpu3" : buffer
-        //                , NULL
-        //                , is_total ? "utilization" : buffer
-        //                , is_total ? "system.cpu3" : "cpu2.cpu"
-        //                , is_total ? "Total CPU Utilization" : "Core Utilization"
-        //                , "percentage"
-        //                , PLUGIN_WINDOWS_NAME
-        //                , "PerflibProcessor"
-        //                , is_total ? NETDATA_CHART_PRIO_SYSTEM_CPU : NETDATA_CHART_PRIO_CPU_PER_CORE
-        //                , update_every
-        //                , RRDSET_TYPE_STACKED
-        //            );
-        //
-        //            p->rd2_busy = perflib_rrddim_add(p->st2, "busy", NULL, 1, 1, &p->percentProcessorTime);
-        //            rrddim_hide(p->st2, "idle");
-        //
-        //            if(!is_total)
-        //                rrdlabels_add(p->st->rrdlabels, "cpu", buffer, RRDLABEL_SRC_AUTO);
-        //        }
-        //
-        //        perflib_rrddim_set_by_pointer(p->st2, p->rd2_busy, &p->percentProcessorTime);
-        //        rrdset_done(p->st2);
     }
 
     if (topology_mapping_failed) {

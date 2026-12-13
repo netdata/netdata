@@ -5,6 +5,10 @@
 
 #include "ml_worker.h"
 
+#include <atomic>
+#include <string>
+#include <vector>
+
 typedef struct {
     int enable_anomaly_detection;
 
@@ -65,6 +69,8 @@ typedef struct {
 } ml_config_t;
 
 void ml_config_load(ml_config_t *cfg);
+
+double ml_config_dimension_anomaly_score_threshold(double configured);
 
 extern ml_config_t Cfg;
 

@@ -175,7 +175,9 @@ flowchart TD
 
 1. **Submit** (off-loop) — an adapter validates a `Request`, attaches a prepared Job Manager plan or submits an
    unresolved Function request, pushes it onto a submission queue, and wakes the loop. `command_ports.go`,
-   `kernel_ingress.go`.
+   `kernel_ingress.go`. If shutdown completes before the caller observes admission, an already-published admission
+   result takes precedence over a stopping rejection. An accepted prepared-command waiter then observes its terminal
+   result; shutdown cannot relabel that accepted work as an admission failure.
 2. **Admit** (on-loop) — the loop dedupes the command's UID, resolves the route, derives the lane key, and installs
    the operation on its lane. Duplicate UIDs and invalid routes are rejected here. `kernel_admission.go`,
    `lifecycle/uid.go`.
@@ -255,7 +257,7 @@ Which mechanism each command surface uses:
 | Collector ADD, disabled UPDATE, ENABLE, DISABLE and REMOVE | Short transaction; ENABLE arms accepted activation | `joboutput/dyncfg_prepare.go` |
 | Collector source inventory and candidate outcomes | Short controller transactions; probes run outside the resource lane and graph claim | `composition/discovery.go`, `joboutput/candidate_execution.go` |
 | Autodetection deadline | Short transaction asks the controller to choose eligible work | `joboutput/candidate_execution.go` |
-| Dependent pause/resume children of a Store change | Short acknowledged transactions | `joboutput/secret_restart.go` |
+| Dependent pause/resume children of a Store change | Short acknowledged transactions | `joboutput/dependent_restart.go` |
 
 ### Who owns what
 
@@ -311,6 +313,10 @@ ignore its context. Job Manager therefore separates **logical settlement** (the 
 release** (the goroutine actually returns).
 
 `process_attempt.go` declares the contract; `containment/authority.go` implements it.
+
+`Cut` and `CutProcessAttempt` publish logical settlement before returning. A caller awaiting that settlement can resume
+before the worker records the cut result. Tests that assert such worker observations must wait for an explicit signal
+from the worker.
 
 - `StartProcessAttempt` checks caller cancellation while holding the identity-registry mutex. A successful claim
   linearizes at that snapshot: later cancellation follows the caller's normal post-start lifecycle. The caller context
@@ -439,6 +445,11 @@ Attempt keys are built so a long or hostile name cannot exceed containment's int
 A **job identity** is a module plus a job name. Its controller admits one configuration at a time, and at most one
 installed runtime may collect for it. Stock/user files, discovery and DynCfg commands supply configurations; the
 controller owns activation and recovery.
+
+The controller announces collector templates and jobs to the Agent as `<plugin>:collector:<module>[:<job>]` under the
+DynCfg path `/collectors/<plugin>/Jobs`, which the Dynamic Configuration UI shows as Collectors. A plugin whose jobs
+are not collectors names another last part with `composition.Config.DynCfgSection` (`ha.plugin`: `HighAvailability`);
+the IDs stay the same (`joboutput/dyncfg_jobs.go`).
 
 ### The config validation boundary
 
@@ -595,6 +606,12 @@ Inner RESTART selects and pins the exposed stored config in its resource lane; i
 independent invocation lane. SCHEMA comes from the module registry. USERCONFIG and TEST use caller payloads. Tentative
 proposals, rejected edits and late old outcomes cannot acquire exposure.
 
+Collector TEST resolves the submitted configuration and secrets, checks named dependencies, and initializes a
+throwaway V1 or V2 collector. It invokes `dyncfg.Testable.Test(ctx)` when implemented, otherwise `Check(ctx)`.
+The selected operation's error is returned without falling back to another operation, and cleanup follows the
+existing contained config-operation lifetime. Secret redaction applies to either operation. TEST never starts Run
+or collection; candidate activation remains Init/Check and does not invoke the optional Test capability.
+
 `joboutput/{dyncfg_jobs,dyncfg_prepare,dyncfg_restart,candidate_execution}.go` and `composition/dyncfg.go` own these
 command and projection boundaries.
 
@@ -606,8 +623,9 @@ Two different guarantees apply during replacement:
 - **For persistent sources, the selected desired state wins once a valid candidate settles.** Success installs it; a
   transient construction failure or probe failure retires the incumbent and commits the source-specific `Failed` or
   removed outcome.
-- **Interactive UPDATE rejects every failed preflight.** Retry policy cannot authorize adoption of a failed edit;
-  see [DynCfg reply contract](#dyncfg-reply-contract).
+- **Interactive UPDATE rejects every failed preflight except an ownership wait.** Retry policy cannot authorize
+  adoption of a failed edit; a shared job that waits for its member to collect its unit is not a failure (see
+  [The ownership gate](#the-ownership-gate)). See [DynCfg reply contract](#dyncfg-reply-contract).
 
 A proposal rejected before it establishes desired state leaves the incumbent unchanged. Preflight identity contention
 rejects interactive UPDATE; contention after its accepted retirement becomes an activation wait. Unaccepted discovery
@@ -682,9 +700,9 @@ flowchart TD
      already matches. A runtime is passed only when readiness commits Running; failed candidates leave no runtime reference behind. Replacement/removal reconciles
      the prior incarnation from the graph preimage. Hook panic is fail-open and cannot change candidate, graph, or
      cleanup behavior. This is a latest-state projection, not an event bus or retry history.
-4. **Accept and retire** — after every admission step that yields graph claims (including configuration-intent
-   reservation), revalidate the candidate's process ownership, Store snapshot and vnode lifetime before preparing
-   graph adoption. A stale candidate aborts its unused reservation and follows the same source-specific failure
+4. **Accept and retire** — after every admission step that yields graph claims (including structural
+   configuration validation), revalidate the candidate's process ownership, Store snapshot and vnode lifetime before preparing
+   graph adoption. A stale candidate is released and follows the same source-specific failure
    policy as preflight: interactive rejection preserves the incumbent; discovery retains its dependency wait or
    pending rebuild policy. A successful preflight candidate remains process-owned while a short transaction commits
    Accepted and transfers it to accepted activation. Replacement fences the incumbent's ordinary output and detaches
@@ -770,8 +788,9 @@ in the error tree. Startup does not delay the earlier UPDATE/ENABLE acceptance r
 accepted-job activation, and SecretStore-dependent restarts. Candidate preparation returns that classification with
 the original error. Config-only validation and runtime activation fallbacks use the same classifier.
 
-The classification distinguishes invalid proposals, transient dependencies, busy physical identities, stale Store
-snapshots, superseded attempts, containment deadlines, quarantine, and other operational failures. These are failure
+The classification distinguishes invalid proposals, transient dependencies, busy physical identities, stale
+preparation (a Store snapshot, or a configured vnode edited since the build), superseded attempts, containment
+deadlines, quarantine, and other operational failures. These are failure
 facts, not a universal retry policy: synchronous UPDATE preserves its incumbent on busy/stale preparation, while an
 already-applied ENABLE retains activation authority through named dependency and physical-release waits. External
 provider failures retain configured timed recovery or manual retry. Runtime fallback handles busy
@@ -798,18 +817,19 @@ the plugin restarts. Echo replies update status or record rejection without repl
   authority, and reference syntax without vnode, Store, or provider lookup. They retain the original raw configuration;
   active secret-reference field types are checked when the reference resolves. ADD remains passive until ENABLE.
 - **Interactive UPDATE.** Every failed preflight rejects regardless of `autodetection_retry`: invalid configuration is
-  `400`, permanent/unclassified collector failure `422`, and temporary or unavailable work `503`. Successful preflight
-  permits replacement and returns `202` with `accepted`; predecessor physical cleanup and new runtime readiness do not
-  hold the reply. The accepted replacement has no incumbent fallback. An identical running DynCfg payload retains its
-  current runtime and returns `200`.
+  `400`, permanent/unclassified collector failure `422`, and temporary or unavailable work `503`. A preflight that
+  ends in an ownership wait is not a failure: the edit is adopted with `202` and the job waits in standby. Successful
+  preflight permits replacement and returns `202` with `accepted`; predecessor physical cleanup and new runtime
+  readiness do not hold the reply. The accepted replacement has no incumbent fallback. An identical running DynCfg
+  payload retains its current runtime and returns `200`.
 - **ENABLE.** An already-enabled job preserves its intent independently of health and caller provenance, returning
   `202` while health is Accepted and `200` otherwise, including Failed. Repeated policy notifications preserve its
   public configuration, active work, finite pass, retry deadlines and exact/source scope. Passive or disabled
   configurations accept enabled intent (`202`) through a short transaction. That actual transition starts a fresh
   same-tier alternative search for source-owned jobs; DynCfg-owned config remains exact.
-  Changed enabled identities with a configuration-intent resource owner first require pure raw validation and a
-  resource reservation. Construction, readiness and health settle afterward. Explicit RESTART targets the stored
-  configuration when an immediate recovery attempt is needed.
+  Changed enabled identities with named activation dependencies first require pure raw validation. Construction,
+  readiness and health settle afterward. Explicit RESTART targets the stored configuration when an immediate
+  recovery attempt is needed.
 - **Other mutations.** Disabled UPDATE, DISABLE and REMOVE return `200` when applied. Runtime quarantine discovered
   after an accepted UPDATE is reported through later failed status and diagnostics; the mutation reply remains `202`.
 - **Informative commands.** TEST preserves its validation/error codes and never adopts its payload. RESTART probes
@@ -818,11 +838,17 @@ the plugin restarts. Echo replies update status or record rejection without repl
   returns `200` only after readiness/publication commits, or the classified failure. Stop/replacement invalidates the
   receipt; a later retry cannot satisfy it. Caller timeout/cancellation detaches observation without undoing adoption.
 - **Restart observation ownership.** Pending observation follows `{run, intent, candidate}` across fresh physical
-  attempts. Executor replacement, dependency waits and preflight interruption do not settle it. Committed controller
+  attempts. Executor replacement, dependency waits and preflight interruption do not settle it; the ownership waits
+  do (standby, and a refusal by [the node rule](#the-node-rule)). Committed controller
   transitions complete classified terminal outcomes before retry effects, or retire observation when its semantic
   authority disappears. Successful installation moves the receipt to the exact runtime identity. Run stop drains both
   pending and installed observations, including interrupted continuations with no executor.
 - **Retirement.** A mutation rolled back before graph commit returns `503`; unapplied work cannot claim acceptance.
+- **Standby.** A shared job that waits for ownership is `accepted` in the graph and published as `standby`. ENABLE of
+  an enabled standby job returns `202`, then the status resend shows `standby`. RESTART of a standby job returns `405`;
+  a RESTART whose rebuilt job reaches standby returns `503`. UPDATE returns `202` as above, also when the edit moves the
+  job to another unit. TEST keeps its codes and does not register. DISABLE and REMOVE return `200` and release the
+  job's registration.
 
 Health is reported through CONFIG status and lifecycle diagnostics. `TestDynCfgJobMutationAdoptionAndRestartPreflight`
 covers plugin mutation outcomes; composition RESTART tests exercise the outer reply, blocked startup, concurrent disable,
@@ -835,29 +861,20 @@ replies through real Function ingress; candidate-only tests cannot detect a CREA
 owns enablement; the graph and executor registry are projections. A passive registration never starts merely because
 a dependency appears.
 
-Collectors with `JobConfigIntentOwner` reserve resources only after structural validation of each changed enabled
-identity. This admission gate covers discovery, Enable and failure adoption, independently of missing dependencies
-or a quarantined candidate. Pure configuration validation and owner reservation run in the same separate contained
-operation outside the graph claim, so neither supersedes a candidate awaiting handoff. The stage owns its reservation
-until graph claims are reacquired and the result is taken. Taking a reservation does not authorize a stale
-preflight candidate: candidate validity is checked again before any graph or incumbent change. Cancellation,
-rejection and failed claim reacquisition abort a late or untaken reservation inside the physical attempt; process
-shutdown joins that cleanup. Same-job
-mutations remain serialized while unrelated graph work can proceed. Unchanged identity and retirement do not
-repeat validation callbacks. Retirement calls the intent owner's Prepare with a zero next identity, then Commit to
-release intent. Retirement preparation, Commit and Abort perform bounded in-memory ownership changes. The owner may
-queue physical cleanup on its maintenance worker; cleanup failures remain visible through owner health and final
-joined close. Operational failure/retry retains valid intent. An owning discovery pipeline's trust withdrawal
-retires the trusted binding and acquisition intent during inventory commit, even when replacement metadata is invalid.
+Collectors with named activation dependencies require structural validation of each changed enabled binding.
+This admission gate covers discovery, Enable and failure adoption, independently of missing dependencies
+or a quarantined candidate. Pure configuration validation runs in a separate contained operation outside the graph
+claim, so it does not supersede a candidate awaiting handoff. Candidate validity is checked again after admission
+before any graph or incumbent change. Cancellation and failed claim reacquisition reject the result; process
+containment retains late validation and cleanup until they physically return. Same-job mutations remain serialized
+while unrelated graph work can proceed. Unchanged enabled bindings and retirement do not repeat validation callbacks.
+An owning discovery pipeline's trust withdrawal retires the trusted binding during inventory commit, even when
+replacement metadata is invalid.
 
-If admission validation or reservation is busy or times out, the controller retains unaccepted work until that
+If admission validation is busy or times out, the controller retains unaccepted work until that
 exact admission attempt releases, preserving the incumbent. A quarantined admission identity rejects that revision.
-Interactive commands reject unavailable admission without changing state. Neither path grants acquisition before
+Interactive commands reject unavailable admission without changing state. Neither path adopts a changed binding before
 validation completes. No dependency lookup, reference resolution, Init or Check is part of this admission proof.
-
-Resource intent follows the admitted raw binding independently of public listing. Hidden Failed stock retains enabled
-resource demand; admitted replacement transfers it, while disable, removal and trust revocation retire it. The resource
-index retains identities and owners only and cannot select candidates or schedule retries.
 
 - Controller work carries `{run epoch, intent generation, attempt sequence, candidate incarnation}`. A tentative
   proposal also pins its predecessor intent. Short lane transactions commit the controller and graph together before
@@ -891,7 +908,7 @@ There is no independent desired-config pending queue. The controller retains sou
 recovery facts; the executor retains physical handles and exact completion ownership. Unexpected current delivery,
 application or cleanup failure fails the run closed. Pure retired/stopped outcomes settle quietly.
 
-`joboutput/{candidate_controller,candidate_execution,accepted_activation,candidate_resume,secret_restart}.go` own
+`joboutput/{candidate_controller,candidate_execution,accepted_activation,candidate_resume,dependent_restart}.go` own
 these transitions.
 
 
@@ -906,6 +923,191 @@ and run epoch. Three fences enforce that:
 - **The accepted-cleanup capability** is process-owned rather than run-owned, because physical cleanup may outlive a
   rotation. Process termination fences it terminally before finalizing the output service, suppressing cleanup that
   arrives after the bounded shutdown budget.
+
+### Ownership units
+
+A job marked for high availability (the `ha` option on the job, its file's module default, or its configured vnode)
+gets an ownership unit when the factory constructs it, from configuration alone:
+
+- `Factory.ValidateConfig` checks the option grammar and rejects a job-level option on a job that references a vnode.
+- `Factory.build` resolves the unit right after the vnode lookup. A collector that implements
+  `collectorapi.TargetIdentifier` is asked on a fresh instance that holds only its defaults; it decodes just its
+  identifying fields from the configuration as written. Secret references are not resolved on this path.
+- The unit is fixed per constructed job (`ConstructedJob.OwnershipUnit`) and carried through candidate attachment.
+  Resolution errors fail construction as public invalid-configuration errors.
+- A job without the option, reporting into no shared vnode, makes no new collector call. Without a vnode it also
+  takes no new allocation; a job of a vnode carries a holding for [the node rule](#the-node-rule), whose cost that
+  section states.
+
+Grammar, resolution order and the target hash are owned by
+[ownership units](../../framework/ownershipunit/README.md).
+
+### The ownership gate
+
+A job with an ownership unit (a shared job) collects only while this plugin's member of the high availability group
+collects the unit. The gate (`ownershipgate`) owns the plugin's `pkg/ownership` consumer; the job manager sees it as
+`joboutput.OwnershipGate` through `FactoryConfig.Ownership`. A plugin built without modules has no gate and every job
+collects.
+
+- **Ownership is only an activation dependency.** Every shared job (one with an ownership unit) has the reserved
+  activation dependency kind `ownership`, named by its job ID. Collectors cannot declare that kind. A job
+  that does not collect parks its accepted activation on it; every way back to collecting is the activation wake
+  from the gate's `OnChange`.
+- **Standby is published, never stored.** The graph keeps `accepted`; status publication shows `standby` while the
+  committed activation waits for ownership. Any new activation clears the wait. A command's preflight only suspends
+  it, and a rejected change resumes it. A frame that restates the job while the wait is committed shows `standby`:
+  the rejected change, and any command answered before the wait resumes.
+- **The deciding read is lane-serialized.** The candidate stage reads the decision after construction, before Init
+  and Check, as a hint that keeps standby jobs off their targets. The read that decides installation is made while
+  preparing the installing transaction, on the job's lane. A loss after that read makes the gate submit an ownership
+  check on the same lane: it stops the installed runtime, keeps the job enabled and re-arms accepted activation in one
+  transaction, without `Failed` or a retry.
+- **A commit applies the ownership it read last.** A changed binding admits its configuration, which can yield the
+  job graph claim, before it decides ownership: the decision follows the last yield. Every ownership read a commit
+  applies (that admission, or otherwise the claim derivation) records the node index epoch, which every vnode
+  ownership change and every holding change advances. The commit verifies the epoch after its last yield; on a
+  mismatch it commits nothing, and the job builds again and decides anew (`stale_ownership`).
+- **Registration follows the claim.** A job's candidate record holds its claim on a unit, and the gate holds a
+  registration while that claim is held, and while it is dormant until its deadline. One place derives and stores
+  the claim (`prepareOwnershipClaim`, through `nextClaim`) for every committed record change in
+  `prepareCandidateCommit`, including changes that leave the job graph untouched, and the commit hook makes the gate
+  equal it (`Reconcile`, which sets state). Sharing is known only to a build: the standby wait, the install
+  and a failed probe resolve it; installation and stop only report `SetCollecting`.
+  - A claimant that needs no operator action keeps its unit, held with no deadline: installed, building, waiting
+    for ownership or any other dependency, in automatic retry (also a stock job hidden after a failure). A failed
+    job does not fail over. The claimant is the record's executing work, or its binding when nothing executes, so a
+    recovery candidate keeps the unit when the public job's binding is withdrawn.
+  - DISABLE, REMOVE, a failure needing operator action, a quarantined block, a public job removed with nothing left
+    to pursue and a build that resolves the job as unshared release at once; a build that resolves another unit
+    moves the claim.
+  - A claim that no known claimant collects is dormant and ends `DormantClaimGrace` (30 s, equal to the default
+    lease and below the consumer's no-answer grace) after its first dormant moment: a Passive record, a changed
+    configuration that has not resolved yet and is not building, and a claim carried across a reload. A changed
+    configuration's build in flight keeps the claim as it was, so a build that never resolves cannot restart the
+    bound. The gate keeps the deadline and releases the registration when it passes; a dormant claim never
+    registers a unit again, so a commit prepared before the deadline cannot extend it. The record keeps the dormant
+    claim until its next commit, which finds no registration and derives the claim as if there had been none: no
+    claim, unless that commit resolves the job as shared.
+  - Expiry takes no lane, although a dormant claim can have a build in flight: a changed configuration retrying, or a
+    carried claim whose configuration builds in the new run. Expiry before the build's deciding read makes the read
+    find no registration, so the build waits in standby and its commit registers the unit again. Expiry after that
+    read and before the installation applies lets the installing commit register the unit afresh, undecided, and
+    report it collecting; the first answer that does not grant it makes the gate check the job on its lane, which
+    stops it. Double collection lasts at most until that answer, one renewal. When another job of this Agent keeps
+    the unit registered, the unit keeps its answer and a change reaches only that job; the installation's report
+    then makes the gate check the job at once if that answer does not grant it.
+  - An unshared job makes no consumer call and has no per-cycle cost: its construction allocates nothing more, and
+    its commits read the gate once per run, for a carried claim.
+- **Reload carries claims.** The gate outlives run generations. A new run clears every `collecting` report and makes
+  every registration dormant, keeping a deadline it already has. The new run's first commit for the job re-derives
+  the claim: the same configuration holds it again, so an unchanged job keeps its unit; a job the reload drops is
+  released at its own deadline, which a later reload does not extend. The Agent replays saved configurations without
+  an end marker, so a fixed bound decides.
+- **Uncoordinated decisions collect.** With no provider, a unit past the no-answer grace, an invalid unit or an
+  unknown group collects. The consumer logs each unit's change to one of the last two answers, and the start of
+  collection after the no-answer grace, naming the unit and its job; the gate warns when a job registers on a unit
+  that already has one, with the reason for a unit the consumer cannot send.
+- **No I/O under the gate's locks.** The consumer's change callback takes only the change bookkeeping lock, the
+  worker that submits ownership checks writes no warnings, and the registration warning is written after the gate
+  mutex is released, so a stalled log sink cannot hold back the gate's loss checks. The consumer writes its own
+  reports on its renewal goroutine, outside its locks: a sink stalled there delays its renewals and the answers they
+  bring, as an unreachable provider does.
+
+`composition/ownership_gate_test.go` drives these rules through the real kernel; `ownershipgate/gate_provider_test.go`
+runs the gate's consumer against a provider over the platform transport.
+
+### The node rule
+
+Within one plugin, jobs whose node GUID is known from configuration and equal have the same unit and the same sharing.
+Two jobs of one vnode always agree, so conflicts come from a collector-declared node: declared against a vnode GUID,
+or declared against declared.
+
+- **Who holds a node.** Every job that reports into a configured vnode, and every shared job whose collector declares
+  its node (`ownershipunit.Unit.Node`). An unshared job without a vnode holds nothing and makes no collector call, so
+  a shared job and an unshared twin that write one node are not detected (the same happens without high
+  availability).
+- **The node rides on the claim.** The job's claim (see [the ownership gate](#the-ownership-gate)) carries the node,
+  and the index (`joboutput/ownership_node.go`, per run) holds exactly the nodes of held claims: the commit hook that
+  reconciles the gate also moves the index from the record's node to the claim's node. An unshared vnode job has a
+  node-only claim, which never reaches the gate and ends where a unit claim would turn dormant.
+  - Only a build that passed the rule sets the node: the install and the standby commit.
+  - The node is cleared by dormancy, by a refusal (below), and by a failed build that resolves another node. A
+    failure never sets it; any other held commit keeps it, so a job in automatic retry whose failed build resolved
+    the same node, or nothing, keeps its node, and a job that conflicts with it keeps waiting.
+  - A claim that turns held again, for example on ENABLE after a Passive re-add, holds no node until its next build
+    passes the rule.
+  - The node is named by its source (the vnode, or the node a shared job's collector declares), never by a resolved
+    vnode GUID, so a vnode edit rewrites no claim.
+- **The vnode cache.** Vnode jobs are indexed by vnode, and the index caches each held vnode's node (its identity
+  GUID: `guid`, or for an SNMP vnode without one the GUID derived from its address) and sharing, keyed by that node.
+  The first job of a vnode seeds the entry from the vnode's configuration; the vnode route's apply re-keys it when an
+  edit commits, under `dyncfg:jobs`, because a GUID edit of a vnode without `ha` moves its jobs without a rebuild. The
+  entry goes when the vnode's last job leaves.
+- **Reshared jobs.** A job of a vnode that an edit reshared keeps writing the vnode it last followed until its rebuild
+  commits (see Vnode edits below), so the index keeps it under the vnode's node and sharing before the edit as well,
+  besides the vnode's entry under its new ownership. The old entry goes with the job's holding (the rebuild commits, the
+  claim turns dormant, the job is refused, disabled or removed), or when a later edit makes the job current again. A job
+  refused on the old node is woken by the edit, refused again, and admitted when that holding goes. Jobs of the edited
+  vnode are never compared with each other, so a sibling that rebuilds first is not refused for one that still writes
+  the old ownership. A tracked vnode is never removed: the job's committed configuration names it, so the removal
+  answers `409`.
+- **Limit: unshared GUID edits.** A job of a vnode without `ha` applies a GUID edit at its next collection, but the
+  edit moves its index entry at the commit. A shared job refused on the old GUID can therefore be admitted up to one
+  collection of that job before it stops writing the old GUID. When a second edit reshares the vnode before the job
+  applied the first, the job keeps writing the GUID it last applied while the index keeps it at the GUID of the first
+  edit; the GUID it writes is unprotected until the ownership check the reshare queued stops the job, which runs in
+  the job's lane after the work already queued there.
+- **Cost.** A check reads the holdings that write the job's node: declared jobs on it, jobs of vnodes cached on it,
+  and reshared jobs that still write it. It copies no vnode snapshot; only the first job of a vnode reads the
+  vnode's GUID and `ha` from configuration. A vnode job costs one holding, and each held vnode one cache entry.
+  Admitting jobs that each have their own vnode is linear in the number of jobs (`BenchmarkNodeRuleUnsharedVnodeJobs`).
+- **First claim wins, per member.** Activations run concurrently, and the first build to commit holds the node.
+  Equal conflicting configuration can therefore pick different winners on different members; nothing arbitrates
+  across members. Conflicting configuration is an operator error, surfaced by the refusal warning naming the other
+  job and by the high availability group's shared-node warning.
+- **Where it is checked.** Before the standby commit and before the deciding read of an installation. A job that breaks
+  the rule is not admitted: its activation waits on its `ownership` dependency, accepted, with a warning naming the
+  other job. The refused job keeps its unit held while it waits; only its node is dropped, which wakes the jobs
+  refused on that node. The index keeps a job as waiting exactly while its committed claim is a refusal: a commit
+  that leaves the refused activation parked (a new source of the job, for example) keeps the refusal, and the job
+  leaves with its next commit that ends the wait (admitted, disabled, removed or superseded). Every holding change
+  and every vnode commit, a removal included, wakes the waiting jobs. A refusal resolves nothing, so a refused changed
+  configuration leaves the claim dormant, as any changed configuration that has not resolved does. Interactive UPDATE
+  and RESTART also check their preflight and reply `400` naming the other job; a RESTART whose activation meets a
+  conflict after its preflight is answered the same way while the job waits. The authoritative check is the one a
+  commit applies, at the standby commit and at installation, after the last yield. The `400` of an interactive UPDATE
+  is a preflight: when another job takes the node after it, the UPDATE is accepted and the job waits with the warning.
+  ENABLE keeps its contract: it accepts enabled intent, and the activation waits.
+- **Vnode edits.** A vnode `add` or `update` that would make its jobs break the rule is rejected with `400`. A committed
+  edit that changes the vnode's sharing, unit or GUID while it is shared on either side rebuilds every job whose claim
+  was resolved from the vnode, whatever its state: the node the claim holds, or, while it holds its unit and no node
+  yet, the claimant's vnode. Every vnode commit, acquisition included, re-keys the index when it changes the vnode's
+  ownership, and reconciles the vnode's jobs:
+  - an installed job: the gate queues its ownership check, which stops it and re-arms activation;
+  - a job waiting in standby or on another dependency wakes on its `vnode` dependency; a wait that resolves nothing
+    turns the stale claim dormant;
+  - a job in automatic retry whose claim was resolved from the vnode is re-armed at once through the normal
+    activation path: quarantine, the containment fuse, a framework block and the provider's retry floor still decide,
+    and only the retry deadline moves. A failing job that holds nothing from the vnode (no claim, or a build that
+    failed before it constructed its job) reads the vnode again at its next retry;
+  - a build that started before the edit, also one kept for activation while the old runtime stops, is neither
+    installed, parked in standby nor committed as a failure: the job builds again at once, so it never registers the
+    old unit or GUID (`stale_vnode`).
+
+  Until its rebuild commits, an installed job keeps the vnode snapshot it last applied (the build's, or one a live edit
+  applied while the vnode stayed unshared): its live vnode lookup reports no snapshot while the vnode is shared
+  differently from the build, so it writes neither the new GUID nor the new host metadata under a grant it does not
+  hold. One remainder is accepted: after an unshared vnode becomes shared with the
+  same GUID, the job keeps collecting unshared, with no grant, until its rebuild. The wait is bounded by the job's
+  lane, up to the preparation fuse when an interactive operation holds it. The registration keeps the old unit and
+  `NodeID` until the rebuilt job commits. The rebuilt job registers the vnode's new GUID as its `NodeID`, also when its
+  unit keeps a manual name. Edits of a vnode shared on neither side rebuild nothing and reach the jobs live. Without
+  an ownership gate every edit reaches the jobs live.
+- **Across plugins.** The rule is per plugin. Jobs of one node in two plugins of one member get the same answer from
+  the provider; a node shared in one plugin and unshared in another is not detected.
+
+`composition/ownership_node_test.go` and `composition/ownership_node_reshare_test.go` drive these rules through the
+real kernel.
 
 ### V1 vs V2
 
@@ -925,14 +1127,49 @@ and newly due work wait for the next finite pass rather than extending the activ
 failure is not permanent proposal rejection. Zero cadence, permanent failures, and unclassified Init failures prevent automatic
 retry of that candidate, while eligible siblings may still receive their initial attempts.
 
+An optional `collectorapi.WithRetryNotBefore` error annotation supplies an absolute minimum for the next automatic
+startup activation of the same retained candidate. Failure metadata keeps the latest annotated deadline through
+redaction and collector disposal. The candidate owns this outstanding minimum independently of its ordinary retry
+permission, logical cadence, initial-pass state and admission grants. Zero cadence or permanent classification grants
+no ordinary retry, but does not erase metadata that constrains a separately permitted automatic source promotion.
+
+All new automatic activations check the same provider predicate: initial/retry passes, tentative source selection and
+failure-triggered framework recovery. Ordinary retries additionally require their configured logical cadence. A
+satisfied minimum is consumed at admission; physical resumption of that already-admitted activation renews execution
+fencing without reopening the provider wait. Automatic search reopening preserves other retained candidates' minima.
+Accepted exact UPDATE/RESTART resets only the selected candidate; a fresh ENABLE resets its reopened scope, while an
+already-enabled ENABLE preserves state. DISABLE cancels capabilities and deferred work; identity metadata survives
+until reset or candidate removal. Run retirement discards the ledger.
+
+A provider-blocked source transition retains only its unconsumed source observation as `DeferredSource`.
+It owns no executable Proposal or physical executor and retains the predecessor's public binding until admission.
+A pure membership/source/lifetime/authorization check makes a valid pending observation the effective cursor for
+source selection, ahead of historical admitted `Cursor`. Admission or rejection of an older proposal can change
+executable intent and history without consuming the newer observation. An actually observed equal/higher-priority
+admitted binding may supersede it; explicit reset and source invalidation still cancel it.
+
+Ordinary recovery keeps the predecessor tier/exact scope while selection is deferred, so an eligible sibling can
+proceed. A source wake validates its execution capability and reruns current source arbitration before creating work.
+Genuine source replacement can still proceed when ordinary recovery is closed or disabled; an explicit DISABLE
+cancels an already-deferred transition. The bounded transaction finalizer combines ordinary/blocked and deferred-source
+wake estimates under the current executable intent. Even an already-due observation schedules a wake rather than
+releasing another candidate while the current admission hands off its checked stage. A provenance bit distinguishes
+source hints that may be discarded when selection changes. Readiness settlement retains an existing deferred hint
+without scanning candidate populations.
+
+The heap carries wake estimates, never authority to bypass the absolute timestamp. Early wakes rearm without
+constructing a collector, including when logical ticks arrive in a burst. Elapsed cleanup consumes the original wait.
+Expired/absent minima preserve cadence behavior; logical arithmetic saturates at int64. This is candidate-owned
+startup metadata, not an endpoint quota or persistence across explicit reload/restart.
+
 `joboutput/autodetection_retry.go` retains one earliest wake per job in the existing per-run map, heap and dispatcher:
 
 - The process's one-second tick advances a logical clock.
 - Heap entries carry job identity, due time and `{run epoch, intent generation, schedule generation}` only; they store
   no config and cannot select a candidate.
 - A due wake submits a short lane transaction in `joboutput/candidate_execution.go`. The controller checks the capability and
-  enabled/open search, chooses eligible work, and commits its state before releasing an executor effect. Waiting for
-  a collector's Check never blocks deadline delivery for an unrelated job.
+  the appropriate source-transition or enabled/open recovery authority, chooses eligible work, and commits its state
+  before releasing an executor effect. Waiting for a collector's Check never blocks deadline delivery for an unrelated job.
 - Identical inventory, sibling changes and rejected proposals do not reset another candidate's cooldown. An actual
   enablement transition resets attempt facts; disable/removal/supersession/run retirement revokes old deadline capabilities.
 - Exact DynCfg recovery uses its admitted binding; source alternatives use the admitted continuation's tier. While
@@ -1035,11 +1272,15 @@ Once a configuration containing secret references has been applied to a collecto
 - **At the Job Manager boundary** — lifecycle failures are replaced with a generic redacted error before they are
   logged or published.
 - **Inside the collector's own logger** — messages and newly attached attributes are sanitized, so an internally
-  logged request error cannot bypass the runtime boundary.
+  logged request error cannot bypass the runtime boundary. Both layers use one policy (`redactResolvedLifecycleError`);
+  the logger reaches it through `jobruntime.LifecycleLogMessageSanitizer`.
 
-What survives redaction: cancellation, the collector's lifecycle error class, panic classification, and
-retained-ownership state.
-What does not: the raw collector cause.
+What survives redaction: the classifications `redactResolvedLifecycleError` re-applies (process control,
+cancellation and deadline, panic, activation dependency, resolver failure kind, lifecycle error class, retry deadline,
+construction and preparation failures, runtime startup failure, retained ownership), and the first `dyncfg.PublicError`
+message the collector attached to an error. A log line keeps the public message of its first argument that carries
+one, and each `With` attribute value keeps its own. The collector guarantees those messages are secret-free.
+What does not: the raw collector cause, and any text wrapped around a public message.
 
 ### Changing a store restarts its jobs
 
@@ -1109,7 +1350,7 @@ fresh Store epoch, but the process owns that epoch's preparations, generations, 
    that depend on the Store key are logically stopped and given an exact paused activation token. The parent
    retains `dyncfg:dependency-graph` across pause → Store commit → resume. Resume is a short acknowledged command;
    construction and startup run later under the accepted activation owner. Physical retirement can finish after
-   the Store command returns. `secrets/restart.go`, `secrets/transaction.go`, `joboutput/secret_restart.go`.
+   the Store command returns. `secrets/restart.go`, `secrets/transaction.go`, `joboutput/dependent_restart.go`.
 3. **Retire the old generation last.** The superseded generation is retired only after its last reader scope drains,
    so an in-flight resolution never sees credentials vanish mid-read. Accepted acquisition waits on that key's
    mutation-readiness signal before retrying; rejection-capable commands return busy without retaining the proposal.
@@ -1150,7 +1391,7 @@ The change remains committed if a later activation fails. Missing named dependen
 leave the job `Accepted` until their event wakes its exact activation token. Operational construction or startup
 failure publishes `Failed` and follows the collector's retry policy. A later disable, removal, replacement, or run stop
 revokes the token and retry. A resume captured before that revocation cannot resurrect the job. Invalid proposals and
-quarantine do not gain a timed retry. `joboutput/secret_restart.go`, `joboutput/accepted_activation.go`,
+quarantine do not gain a timed retry. `joboutput/dependent_restart.go`, `joboutput/accepted_activation.go`,
 `joboutput/autodetection_retry.go`.
 
 Two rules that surprise people:
@@ -1179,6 +1420,9 @@ reports a metric it wears a badge, so the dashboard files it under that identity
   resolved snapshot is attached to the job so its runtime emits under that virtual host.
 - A vnode cannot be removed while a job references it (`409`), and only runtime (DynCfg-sourced) vnodes are removable
   (`405`).
+- A plugin without vnodes (`composition.Config.DisableVnodes`) builds no vnode binding or route: no vnode template,
+  entries, commands or identity acquisition. The empty vnode authority still answers lookups, and the job factory
+  (`FactoryConfig.NoVnodes`) rejects a job that names a vnode as an invalid configuration instead of waiting for it.
 
 ## Jobs With Dependencies
 
@@ -1388,6 +1632,19 @@ agent-level module) stages one stable process-owned handler bundle outside contr
 `functions/bundle.go`, `functions/module_stage.go`, `functions/controller.go`, `containment/authority.go`,
 `process_attempt.go`.
 
+An attached job reserves the public names of its declared Functions. For collectors implementing
+`FunctionAvailability`, the catalog publishes each shared method and its aliases once any attached job reports it
+ready. It withdraws them when the last ready job loses readiness. An instance method follows its owning job.
+Each gated method has its own catalog lifetime so changes to the live job selector leave serving siblings and aliases
+in place. Gated job methods become eligible for first publication on a successful poll after runtime startup.
+A module polls its attached bundles concurrently. After their contained attempts settle, the controller applies
+successful observations from still-attached running jobs as one update for job selectors. An exited job cannot
+establish readiness while its detach is pending. The controller reconciles publication once if readiness changed.
+Failed or busy polls of live jobs keep their previous capability. Ticks during an active pass skip
+that owner. A contained callback can delay its pass until the attempt deadline, even if the physical callback
+continues running afterward. Temporary callback quarantine controls dispatch and clears when the retained
+callbacks finish. Agent and process Functions retain their existing first-publication policy.
+
 Availability callback, contained-attempt, and asynchronous reconciliation failures emit separate fixed diagnostic
 categories through the process observer. Events contain the run generation, sanitized bundle identity, and a safe
 failure/panic classification; callback error text and recovered values are omitted. The production logger limits
@@ -1483,6 +1740,8 @@ The rotation is an acknowledged sequence (`composition/process.go`, `retireForSu
    paused ingress. A process-owned worker that ignores cancellation remains in the process census, not the retired run
    census.
 5. **Require a fully drained run authority census** and finish the run finalizer.
+   - A failure observed during task dispatch restarts the loop in shutdown mode before it waits for another event.
+     Otherwise an idle run could miss cancellation and finalization until its shutdown deadline.
    - Live run-owned leftovers still make the terminal state dirty.
    - Process-owned retained work does not fabricate run ownership.
    - If an ordinary frame write is the only remaining owner, the kernel arms one shutdown-only idle notification
@@ -1562,6 +1821,7 @@ attempt until it releases.
 | `jobmgr/joboutput` | Per-job candidate policy and exposed bindings, contained execution, installed runtimes, output fencing, deadline dispatch and vnodes |
 | `jobmgr/secrets` | Secret dependency index, store command adapter, Store materialization, pending retries, dependent-restart transaction |
 | `jobmgr/discovery` | Versioned source inventories with membership lifetimes, ordered delivery, and configured-vnode authority |
+| `jobmgr/ownershipgate` | High availability gate: the process-owned ownership consumer, shared-job registrations and their claim deadlines, and ownership checks |
 | `jobmgr/composition` | The only assembler; process construction and run-generation rotation |
 | `plugin/framework/functions` | Passive Function values and the stdin input capsule |
 | `plugin/framework/dyncfg` | The dynamic-configuration `Graph` |
@@ -1577,8 +1837,8 @@ The layering is enforced by `architecture_test.go`, not just convention:
 
 - **`lifecycle` is neutral.** It imports no sibling, no adapter, and no Agent or collector package — only the standard
   library. Domain policy (which frame is a keepalive, when to go dirty) is supplied by the caller.
-- **Adapters do not import each other.** `containment`, `functions`, `joboutput`, `secrets`, and `discovery` may
-  import the root command ports and `lifecycle`, but never a sibling adapter.
+- **Adapters do not import each other.** `containment`, `functions`, `joboutput`, `secrets`, `discovery`, and
+  `ownershipgate` may import the root command ports and `lifecycle`, but never a sibling adapter.
 - **`composition` is the only assembler.** It is the single package allowed to join adapters, break construction
   cycles, and own the process/run-generation split. It is also the only package that imports `containment`.
 
@@ -1595,6 +1855,7 @@ black-box tests rather than an exact private-type or source-file manifest.
 | Change collector execution, lifecycle or deadline transport | `joboutput/` (factory, generation, transaction, accepted_activation, candidate_resume, autodetection_retry) |
 | Change secret reference syntax or resolution | `plugin/agent/secrets/resolver` |
 | Change how a secret store commits or restarts dependents | `plugin/agent/secrets/secretstore`, `secrets/` (store_stage, restart, transaction, dependency, pending) |
+| Change how a shared job's ownership unit is resolved | `plugin/framework/ownershipunit`, `joboutput/ownership_unit.go` |
 | Change source observations or configured vnodes | `discovery/` (inventory, vnode), `composition/{discovery,vnodes}.go`; collector selection belongs to the job controller |
 | Change the ordering model (lanes, claims, staging, acceptance, deadlines) | `kernel*.go`, `claim_authority.go`, `lifecycle/` |
 | Change process-lifetime containment, same-identity exclusion, or retained-work accounting | `containment/authority.go`, `process_attempt.go` |

@@ -22,33 +22,14 @@ static int exporting_tls_is_enabled(EXPORTING_CONNECTOR_TYPE type __maybe_unused
 /**
  * Discard response
  *
- * Discards a response received by an exporting connector instance after logging a sample of it to error.log
+ * Discards a response received by an exporting connector instance
  *
  * @param buffer buffer with response data.
  * @param instance an instance data structure.
  * @return Always returns 0.
  */
 int exporting_discard_response(BUFFER *buffer, struct instance *instance) {
-#ifdef NETDATA_INTERNAL_CHECKS
-    char sample[1024];
-    const char *s = buffer_tostring(buffer);
-    char *d = sample, *e = &sample[sizeof(sample) - 1];
-
-    for(; *s && d < e ;s++) {
-        char c = *s;
-        if(unlikely(!isprint((uint8_t)c))) c = ' ';
-        *d++ = c;
-    }
-    *d = '\0';
-
-    netdata_log_debug(D_EXPORTING,
-                      "EXPORTING: received %zu bytes from %s connector instance. Ignoring them. Sample: '%s'",
-                      buffer_strlen(buffer),
-                      instance->config.name,
-                      sample);
-#else
     UNUSED(instance);
-#endif /* NETDATA_INTERNAL_CHECKS */
 
     buffer_flush(buffer);
     return 0;
@@ -73,7 +54,7 @@ void simple_connector_receive_response(int *sock, struct instance *instance)
     errno_clear();
 
     // loop through to collect all data
-    while (*sock != -1 && errno != EWOULDBLOCK) {
+    while (*sock >= 0 && errno != EWOULDBLOCK) {
         ssize_t r;
         buffer_need_bytes(response, 1);
 
@@ -281,13 +262,13 @@ void simple_connector_worker(void *instance_p)
         // ------------------------------------------------------------------------
         // if we are connected, receive a response, without blocking
 
-        if (likely(sock != -1))
+        if (likely(sock >= 0))
             simple_connector_receive_response(&sock, instance);
 
         // ------------------------------------------------------------------------
         // if we are not connected, connect to a data collecting server
 
-        if (unlikely(sock == -1)) {
+        if (unlikely(sock < 0)) {
             size_t reconnects = 0;
 
             sock = connect_to_one_of_urls(
@@ -298,7 +279,7 @@ void simple_connector_worker(void *instance_p)
                 connector_specific_data->connected_to,
                 CONNECTED_TO_MAX);
 
-            if (exporting_tls_is_enabled(instance->config.type, options) && sock != -1) {
+            if (exporting_tls_is_enabled(instance->config.type, options) && sock >= 0) {
                 if (netdata_ssl_exporting_ctx) {
                     if (sock_setnonblock(sock, false) != 0)
                         netdata_log_error("Exporting cannot remove the non-blocking flag from socket %d", sock);
@@ -332,7 +313,7 @@ void simple_connector_worker(void *instance_p)
 
         failures = 0;
 
-        if (likely(sock != -1)) {
+        if (likely(sock >= 0)) {
             simple_connector_send_buffer(
                 &sock,
                 &failures,

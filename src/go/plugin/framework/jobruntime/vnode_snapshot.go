@@ -4,6 +4,7 @@ package jobruntime
 
 import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
 
@@ -15,8 +16,11 @@ type VnodeLookup func(name string) (VnodeSnapshot, bool)
 // when runtime-visible HOSTINFO/HOST_DEFINE metadata changes.
 // Incarnation identifies the record's lifetime within its configuration owner;
 // edits preserve it, while removal and re-creation allocate a new value.
+// HA is the vnode's authored high availability option, nil when not set; it
+// is not host metadata and does not change MetadataRevision.
 type VnodeSnapshot struct {
 	Vnode            *vnodes.VirtualNode
+	HA               *ownershipunit.Option
 	Incarnation      uint64
 	Revision         uint64
 	MetadataRevision uint64
@@ -29,6 +33,7 @@ func (s VnodeSnapshot) Copy() VnodeSnapshot {
 	}
 	return VnodeSnapshot{
 		Vnode:            vnode,
+		HA:               s.HA.Copy(),
 		Incarnation:      s.Incarnation,
 		Revision:         s.Revision,
 		MetadataRevision: s.MetadataRevision,

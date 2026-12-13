@@ -1024,7 +1024,7 @@ void netdata_adfs_oauth_password_grant_requests(
                 "authentications/s",
                 PLUGIN_WINDOWS_NAME,
                 "PerflibADFS",
-                PRIO_ADFS_OAUTH_TOKEN_REQUESTS_SUCCESS,
+                PRIO_ADFS_OAUTH_PASSWORD_GRANT_REQUESTS,
                 update_every,
                 RRDSET_TYPE_LINE);
 
@@ -1068,7 +1068,7 @@ void netdata_adfs_oauth_token_requests_success(
             "requests/s",
             PLUGIN_WINDOWS_NAME,
             "PerflibADFS",
-            PRIO_ADFS_OAUTH_CLIENT_CREDENTIAL_REQUEST,
+            PRIO_ADFS_OAUTH_TOKEN_REQUESTS_SUCCESS,
             update_every,
             RRDSET_TYPE_LINE);
 

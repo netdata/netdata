@@ -1,0 +1,17 @@
+Aggregate
+  ->  Nested Loop
+        ->  Nested Loop
+              ->  Nested Loop
+                    ->  Nested Loop
+                          ->  Nested Loop
+                                ->  Nested Loop
+                                      ->  Nested Loop
+                                            ->  Nested Loop
+                                                  ->  Nested Loop
+                                                        ->  Index Scan using p3_orders_customer on p3_orders a
+                                                              Index Cond: (customer = 700)
+                                                        ->  Index Only Scan using p3_orders_pkey on p3_orders b
+                                                              Index Cond: (id = a.id)
+                                                  ->  Index Only Scan using p3_orders_pkey on p3_orders c
+                                                        Index Cond: (id = b.id)
+                                            ->  I

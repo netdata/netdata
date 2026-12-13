@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.check-run.outputs.run }}
+      ebpf-dev: ${{ steps.ebpf-dev.outputs.any_modified == 'true' || steps.ebpf-dev.outputs.type_changed_files_count > 0 }}
     steps:
       - name: Checkout
         id: checkout
@@ -28,6 +29,7 @@ jobs:
         uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
+          output_renamed_files_as_deleted_and_added: true
           files: |
             **/*.c
             **/*.cc
@@ -36,15 +38,16 @@ jobs:
             **/*.in
             **/*.patch
             src/aclk/aclk-schemas/
-            src/ml/dlib/
           files_ignore: |
             src/go/otel-collector/release-config.yaml.in
+            src/go/plugin/ebpf/**/*.{c,cc,h,hh}
             **/*.md
       - name: Check build files
         id: check-build-files
         uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
+          output_renamed_files_as_deleted_and_added: true
           files: |
             **/*.cmake
             CMakeLists.txt
@@ -58,6 +61,29 @@ jobs:
           files_ignore: |
             **/*.md
             packaging/repoconfig/
+      - name: Check development eBPF plugin files
+        id: ebpf-dev
+        uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
+        with:
+          since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
+          output_renamed_files_as_deleted_and_added: true
+          files: |
+            src/go/plugin/ebpf/**
+            src/go/cmd/ebpfplugin/**
+            src/go/go.mod
+            src/go/go.sum
+            CMakeLists.txt
+            packaging/cmake/Modules/FindGo.cmake
+            packaging/cmake/Modules/NetdataDependencies.cmake
+            packaging/cmake/Modules/NetdataPluginEBPF.cmake
+            packaging/cmake/Modules/NetdataLibBPF.cmake
+            packaging/cmake/Modules/NetdataOptions.cmake
+            packaging/cmake/Modules/NetdataGo*.cmake
+            packaging/cmake/Modules/NetdataTests.cmake
+            packaging/cmake/build-ebpf-dev.cmake.in
+            .github/workflows/checks.yml
+          files_ignore: |
+            **/*.md
       - name: List all changed files in pattern
         continue-on-error: true
         env:
@@ -75,31 +101,6 @@ jobs:
           else
             echo 'run=false' >> "${GITHUB_OUTPUT}"
           fi
-
-  libressl-checks:
-    name: LibreSSL
-    needs:
-      - file-check
-    runs-on: ubuntu-latest
-    steps:
-      - name: Skip Check
-        id: skip
-        if: needs.file-check.outputs.run != 'true'
-        run: echo "SKIPPED"
-      - name: Checkout
-        if: needs.file-check.outputs.run == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: recursive
-      - name: Build
-        if: needs.file-check.outputs.run == 'true'
-        run: >
-          docker run -v "$PWD":/netdata -w /netdata alpine:latest /bin/sh -c
-          'apk add bash;
-          ./packaging/installer/install-required-packages.sh --dont-wait --non-interactive netdata;
-          apk del openssl openssl-dev;
-          apk add libressl libressl-dev protobuf-dev;
-          ./netdata-installer.sh --disable-telemetry --dont-start-it --dont-wait --one-time-build --disable-go;'
 
   clang-checks:
     name: Clang
@@ -119,3 +120,47 @@ jobs:
       - name: Build
         if: needs.file-check.outputs.run == 'true'
         run: docker build -f .github/dockerfiles/Dockerfile.clang .
+
+  ebpf-dev:
+    name: Build and test Go eBPF development plugin
+    needs: file-check
+    if: needs.file-check.outputs.ebpf-dev == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/go/go.mod
+          cache-dependency-path: src/go/go.sum
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake ninja-build pkg-config \
+            libcurl4-openssl-dev libelf-dev libjson-c-dev liblz4-dev \
+            libprotobuf-dev libssl-dev libuv1-dev libyaml-dev libzstd-dev \
+            protobuf-compiler uuid-dev zlib1g-dev
+      - name: Build native probes and plugin
+        run: |
+          cmake -S . -B build -G Ninja -DDEFAULT_FEATURE_STATE=OFF -DENABLE_DASHBOARD=OFF -DENABLE_LIBBACKTRACE=OFF \
+            -DENABLE_PLUGIN_EBPF_DEV=ON -DEBPF_DEV_CLANG=/usr/bin/clang
+          cmake --build build --target ebpf-dev-plugin ebpf-percpu-array-test ebpf-reader-cleanup-test
+          build/ebpf-dev.plugin --version
+      - name: Test native plugin
+        working-directory: src/go
+        env:
+          CGO_ENABLED: '1'
+          # cgo's build cache does not track the generated headers and static libbpf outside the Go packages.
+          GOCACHE: ${{ runner.temp }}/ebpf-dev-test-cache
+          CGO_CFLAGS: >-
+            -I${{ github.workspace }}/build/ebpf-dev-probes
+            -I${{ github.workspace }}/build/libbpf/usr/include
+            -I${{ github.workspace }}/build/libbpf/include
+          CGO_LDFLAGS: ${{ github.workspace }}/build/libbpf/usr/lib64/libbpf.a -lelf -lz -lrt
+        run: go test -race -count=1 -tags netdata_ebpf_libbpf ./plugin/ebpf/... ./cmd/ebpfplugin

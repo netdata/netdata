@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+
+// dem.plugin runs the DEM collectors and Functions under the Netdata Agent. Its runtime subcommand installs,
+// updates, repairs, preloads, qualifies and reports the browser runtime.
 package main
 
 import (
@@ -6,8 +9,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/netdata/netdata/go/plugins/cmd/internal/agenthost"
 	"github.com/netdata/netdata/go/plugins/cmd/internal/discoveryproviders"
@@ -21,14 +25,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/terminal"
 	"github.com/netdata/netdata/go/plugins/plugin/agent"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
-	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/composition"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
 	"github.com/netdata/netdata/go/plugins/plugin/dem"
-	demjournal "github.com/netdata/netdata/go/plugins/plugin/dem/journal"
 	"github.com/netdata/netdata/go/plugins/plugin/dem/rum/geoip"
-	"github.com/netdata/netdata/go/plugins/plugin/dem/synthetic/artifacts"
-	synthetichistory "github.com/netdata/netdata/go/plugins/plugin/dem/synthetic/history"
-	"github.com/netdata/netdata/go/plugins/plugin/dem/synthetic/runner"
 	"go.uber.org/automaxprocs/maxprocs"
 )
 
@@ -38,9 +37,13 @@ func init() {
 		_ = os.Unsetenv("TZ")
 	}
 }
+
 func main() {
 	_, _ = maxprocs.Set(maxprocs.Logger(func(string, ...any) {}))
-	if handled, err := runRuntimeCommand(context.Background(), os.Args[1:], os.Stdout, os.Stderr); handled {
+	if len(os.Args) > 1 && os.Args[1] == "runtime" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := runRuntimeCommand(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		stop()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -80,54 +83,17 @@ func main() {
 		fmt.Fprintf(os.Stderr, "initializing secrets: %v\n", err)
 		os.Exit(1)
 	}
-	path, err := historyPath(pluginconfig.VarLibDir(), debug)
+	process, err := dem.Open(dem.Options{
+		Config:       cfg,
+		ReloadConfig: func() (dem.Config, error) { return dem.LoadConfig(pluginconfig.ConfigDir()) },
+		VarLibDir:    pluginconfig.VarLibDir(),
+		HostPrefix:   pluginconfig.HostPrefix(),
+		Private:      debug,
+		GeoIPPaths:   geoip.AgentPaths(pluginconfig.CacheDir(), pluginconfig.StockDataDir()),
+	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "initializing DEM history: %v\n", err)
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
-	}
-	history, err := demjournal.Open(context.Background(), path)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "opening DEM history: %v\n", err)
-		os.Exit(1)
-	}
-	// Apply the configured budget before any producer can append.
-	if err := history.EnforceHistoryRetention(context.Background(), cfg.History.Days, cfg.History.MaxBytes); err != nil {
-		_ = history.Close()
-		fmt.Fprintf(os.Stderr, "initializing DEM history policy: %v\n", err)
-		os.Exit(1)
-	}
-	artifactPath := ""
-	if !debug {
-		artifactPath = filepath.Join(pluginconfig.VarLibDir(), "dem", "artifacts")
-	}
-	captures, err := artifacts.Open(artifactPath)
-	if err != nil {
-		_ = history.Close()
-		fmt.Fprintf(os.Stderr, "opening DEM artifacts: %v\n", err)
-		os.Exit(1)
-	}
-	if _, err = captures.Enforce(context.Background(), cfg.Artifacts.Days, cfg.Artifacts.MaxBytes); err != nil {
-		// Inventory/cleanup failure does not invalidate the owned store or stop runs.
-		// Process maintenance retries it, and the catalogue exposes its status.
-		fmt.Fprintf(os.Stderr, "initial DEM artifact cleanup failed: %v\n", err)
-	}
-	assetsPath := filepath.Join(executable.Directory, "dem")
-	runtimeHandle := dem.OpenRuntime(cfg.Runtime, assetsPath, pluginconfig.VarLibDir())
-	executor := runner.New(assetsPath, runtimeHandle.Source, synthetichistory.NewStore(history), captures)
-	components := dem.New(
-		dem.Dependencies{
-			History:        history,
-			GeoIPPaths:     geoip.AgentPaths(pluginconfig.CacheDir(), pluginconfig.StockDataDir()),
-			Artifacts:      captures,
-			Executor:       executor,
-			Runtime:        runtimeHandle.Host,
-			ConfigProvider: func() (dem.Config, error) { return dem.LoadConfig(pluginconfig.ConfigDir()) },
-		},
-		cfg,
-	)
-	services := []composition.ProcessService{components.Retention}
-	if runtimeHandle.Host != nil {
-		services = append(services, runtimeHandle.Host)
 	}
 	a := agent.New(agent.Config{
 		Name:                      executable.Name,
@@ -135,9 +101,9 @@ func main() {
 		CollectorsConfigDir:       pluginconfig.CollectorsDir(),
 		CollectorsConfigWatchPath: pluginconfig.CollectorsConfigWatchPaths(),
 		VarLibDir:                 pluginconfig.VarLibDir(),
-		ModuleRegistry:            components.Collectors,
-		ProcessFunctions:          components.Functions,
-		Services:                  services,
+		ModuleRegistry:            process.Collectors,
+		ProcessFunctions:          process.Functions,
+		Services:                  process.Services,
 		Secrets:                   secrets,
 		IsInsideK8s:               hostinfo.IsInsideK8sCluster(),
 		RunModePolicy:             policy.Agent(isTerminal),
@@ -153,13 +119,13 @@ func main() {
 	var result agenthost.Result
 	select {
 	case result = <-completed:
-	case err := <-executor.Fatal():
+	case err := <-process.Fatal():
 		a.Errorf("plugin exiting with retained unverified synthetic work: %v", err)
 		os.Exit(1)
 	}
 	// A completed Agent and a simultaneous poison must still fail-stop.
 	select {
-	case err := <-executor.Fatal():
+	case err := <-process.Fatal():
 		a.Errorf("unverified synthetic completion: %v", err)
 		os.Exit(1)
 	default:
@@ -173,25 +139,8 @@ func main() {
 	if result.ExitRequired {
 		os.Exit(0)
 	}
-	if err := runtimeHandle.Close(); err != nil {
-		a.Errorf("closing DEM runtime: %v", err)
+	if err := process.Close(); err != nil {
+		a.Errorf("%v", err)
 		os.Exit(1)
 	}
-	if err := captures.Close(); err != nil {
-		a.Errorf("closing DEM artifacts: %v", err)
-		os.Exit(1)
-	}
-	if err := history.Close(); err != nil {
-		a.Errorf("closing DEM history: %v", err)
-		os.Exit(1)
-	}
-}
-func historyPath(varLib string, debug bool) (string, error) {
-	if debug {
-		return "", nil
-	}
-	if strings.TrimSpace(varLib) == "" {
-		return "", fmt.Errorf("NETDATA_LIB_DIR is required outside terminal/debug mode")
-	}
-	return filepath.Join(varLib, "dem", "journal"), nil
 }

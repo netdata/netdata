@@ -56,6 +56,7 @@ func (cs ColumnSet[T]) BuildColumns() map[string]any {
 			Wrap:                  meta.Wrap,
 			DefaultExpandedFilter: meta.ExpandFilter,
 			UniqueKey:             meta.UniqueKey,
+			TreeParent:            meta.TreeParent,
 			Visible:               meta.Visible,
 			ValueOptions: ValueOptions{
 				Transform:     meta.Transform,

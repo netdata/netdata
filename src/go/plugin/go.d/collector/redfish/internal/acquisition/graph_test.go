@@ -72,7 +72,6 @@ func TestDuplicateEmbeddedComponentMakesGraphAndSliceIncomplete(t *testing.T) {
 	graph := &resourceGraph{
 		ByIdentity: make(map[string]*graphNode),
 		KeySources: make(map[string]string),
-		Complete:   true,
 	}
 	parent := fixtureParent()
 	rel := graphRelationship{
@@ -101,7 +100,7 @@ func TestDuplicateEmbeddedComponentMakesGraphAndSliceIncomplete(t *testing.T) {
 		true,
 		&queue,
 	))
-	require.False(t, graph.Complete)
+	require.Equal(t, coveragePartial, graph.coverage)
 	require.Len(t, graph.Slices, 1)
 	assert.Len(t, queue, 1)
 	require.Len(t, graph.diagnostics.Values(), 1)
@@ -242,7 +241,7 @@ func TestPartialGraphRestoresUnvisitedMembershipRecursively(t *testing.T) {
 	graph := &resourceGraph{
 		ByIdentity: make(map[string]*graphNode),
 		KeySources: make(map[string]string),
-		Complete:   false,
+		coverage:   coveragePartial,
 	}
 	service := &graphNode{
 		Kind:             "service",
@@ -326,7 +325,7 @@ func TestPartialGraphRestoresReverseOrderedRetainedChainInOneWorklistPass(t *tes
 	graph := &resourceGraph{
 		ByIdentity: make(map[string]*graphNode),
 		KeySources: make(map[string]string),
-		Complete:   false,
+		coverage:   coveragePartial,
 	}
 	root := graphTestNode("service", "root", "/redfish/v1/", nil)
 	require.NoError(t, graph.add(root))
@@ -361,7 +360,7 @@ func TestPartialGraphRetainedCycleWithoutRootTerminatesWithoutRestoration(t *tes
 	graph := &resourceGraph{
 		ByIdentity: make(map[string]*graphNode),
 		KeySources: make(map[string]string),
-		Complete:   false,
+		coverage:   coveragePartial,
 	}
 	root := graphTestNode("service", "root", "/redfish/v1/", nil)
 	require.NoError(t, graph.add(root))
@@ -402,9 +401,7 @@ func TestCompleteGraphPrunesUnseenRetainedMembership(t *testing.T) {
 			},
 		},
 	}
-	graph := &resourceGraph{
-		Complete: true,
-	}
+	graph := &resourceGraph{}
 	require.NoError(t, client.finalizeGraphMembership(graph, true))
 	assert.Empty(t, client.graphMembership)
 }
@@ -451,7 +448,7 @@ func TestEarlyGraphIntegrityFailureStillFinalizesRetainedState(t *testing.T) {
 		Kind: "system", URI: baseURI, AcquisitionState: "readable",
 	}}, nil)
 	require.ErrorIs(t, err, identity.ErrIntegrity)
-	require.False(t, graph.Complete)
+	require.Equal(t, coveragePartial, graph.coverage)
 	restored := graph.findKey(retained.Key)
 	require.NotNil(t, restored)
 	assert.Equal(t, "unknown", restored.AcquisitionState)

@@ -48,6 +48,10 @@ if(ENABLE_PLUGIN_APPS)
         )
     endif()
 
+    if(ENABLE_PLUGIN_EBPF_DEV)
+        list(APPEND APPS_PLUGIN_FILES src/collectors/apps.plugin/apps-process-scopes.c)
+    endif()
+
     add_executable(apps.plugin ${APPS_PLUGIN_FILES})
 
     target_link_libraries(apps.plugin libnetdata

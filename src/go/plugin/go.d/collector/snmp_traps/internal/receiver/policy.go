@@ -20,6 +20,8 @@ const (
 	MaxReceiveBuffer        = 256 * 1024 * 1024
 	defaultDynamicEngineMax = 4096
 	minSNMPv3PassphraseLen  = 8
+	// RFC 3414 section 2.4: msgUserName is an SnmpAdminString of up to 32 octets.
+	maxSNMPv3UserNameLen    = 32
 	defaultRateLimitPPS     = 1000
 	defaultRateLimitMode    = "drop"
 	defaultRateLimitSources = 10000
@@ -52,6 +54,17 @@ type ListenConfig struct {
 	ReceiveBuffer int
 }
 
+// ListenPlan keeps the ordered addresses resolved during candidate validation.
+type ListenPlan struct {
+	endpoints     []plannedEndpoint
+	receiveBuffer int
+}
+
+type plannedEndpoint struct {
+	config Endpoint
+	addr   *net.UDPAddr
+}
+
 type USMUser struct {
 	Username  string
 	EngineID  string
@@ -68,7 +81,7 @@ type RateLimitConfig struct {
 }
 
 type PolicyConfig struct {
-	Listen             ListenConfig
+	Listen             ListenPlan
 	Versions           []string
 	Communities        []string
 	USMUsers           []USMUser
@@ -82,7 +95,7 @@ type PolicyConfig struct {
 }
 
 type Policy struct {
-	listen             ListenConfig
+	listen             ListenPlan
 	versions           map[model.SnmpVersion]struct{}
 	communities        []string
 	users              []USMUser
@@ -105,7 +118,7 @@ func NewPolicy(cfg PolicyConfig) Policy {
 		versions[model.SnmpVersion(version)] = struct{}{}
 	}
 	return Policy{
-		listen:             cloneListenConfig(cfg.Listen),
+		listen:             cfg.Listen,
 		versions:           versions,
 		communities:        slices.Clone(cfg.Communities),
 		users:              slices.Clone(cfg.USMUsers),
@@ -124,11 +137,6 @@ func (p Policy) V3Enabled() bool {
 	return ok
 }
 
-func cloneListenConfig(cfg ListenConfig) ListenConfig {
-	cfg.Endpoints = slices.Clone(cfg.Endpoints)
-	return cfg
-}
-
 func cloneCanonicalPrefixes(prefixes []netip.Prefix) []netip.Prefix {
 	if prefixes == nil {
 		return nil
@@ -140,42 +148,91 @@ func cloneCanonicalPrefixes(prefixes []netip.Prefix) []netip.Prefix {
 	return cloned
 }
 
-func ValidateListen(cfg ListenConfig) error {
+func PlanListen(cfg ListenConfig) (ListenPlan, error) {
 	if len(cfg.Endpoints) == 0 {
-		return errors.New("at least one endpoint is required")
+		return ListenPlan{}, errors.New("at least one endpoint is required")
 	}
 
-	seen := make(map[string]struct{}, len(cfg.Endpoints))
+	type bindFamily struct {
+		port uint16
+		ipv4 bool
+	}
+	type firstBind struct {
+		index    int
+		wildcard bool
+	}
+	families := make(map[bindFamily]firstBind)
+	seen := make(map[netip.AddrPort]int, len(cfg.Endpoints))
+	plan := ListenPlan{
+		endpoints:     make([]plannedEndpoint, 0, len(cfg.Endpoints)),
+		receiveBuffer: cfg.ReceiveBuffer,
+	}
 	for i, ep := range cfg.Endpoints {
-		proto := strings.ToLower(ep.Protocol)
-		if proto != "udp" {
-			return fmt.Errorf("endpoint %d: unsupported protocol %q (only udp is supported)", i, proto)
+		if !strings.EqualFold(ep.Protocol, "udp") {
+			return ListenPlan{}, fmt.Errorf("endpoint %d: unsupported protocol %q (only udp is supported)", i, ep.Protocol)
 		}
 		if ep.Address == "" {
-			return fmt.Errorf("endpoint %d: address is required", i)
+			return ListenPlan{}, fmt.Errorf("endpoint %d: address is required", i)
 		}
 		if ep.Port < 1 || ep.Port > 65535 {
-			return fmt.Errorf("endpoint %d: port must be between 1 and 65535, got %d", i, ep.Port)
+			return ListenPlan{}, fmt.Errorf("endpoint %d: port must be between 1 and 65535, got %d", i, ep.Port)
 		}
 
-		addr := net.JoinHostPort(ep.Address, strconv.Itoa(ep.Port))
-		udpAddr, err := net.ResolveUDPAddr("udp", addr)
+		resolved, err := resolveListenEndpoint(ep)
 		if err != nil {
-			return fmt.Errorf("endpoint %d: invalid address/port %q: %v", i, addr, err)
+			return ListenPlan{}, fmt.Errorf("endpoint %d: %w", i, err)
 		}
-		key := proto + "/" + udpAddr.String()
-		if _, ok := seen[key]; ok {
-			return fmt.Errorf("endpoint %d: duplicate endpoint %q", i, key)
+		addrPort := resolved.addr.AddrPort()
+		addr := canonicalListenIP(addrPort.Addr())
+		key := netip.AddrPortFrom(addr, addrPort.Port())
+		if first, ok := seen[key]; ok {
+			return ListenPlan{}, fmt.Errorf("endpoint %d: duplicate endpoint %s (endpoint %d)", i, key, first)
 		}
-		seen[key] = struct{}{}
+		seen[key] = i
+
+		// Native binding decides multicast reuse, IPv6 scope, and cross-family
+		// wildcard coverage. Reject overlaps that are portable for ordinary unicast.
+		ordinaryUnicast := addr.IsLoopback() || addr.IsGlobalUnicast() || addr.Is4() && addr.IsLinkLocalUnicast()
+		if addr.Zone() == "" && (addr.IsUnspecified() || ordinaryUnicast) {
+			family := bindFamily{port: key.Port(), ipv4: addr.Is4()}
+			wildcard := addr.IsUnspecified()
+			if first, ok := families[family]; ok {
+				if first.wildcard || wildcard {
+					return ListenPlan{}, fmt.Errorf("endpoint %d: wildcard listen overlap with endpoint %d on port %d",
+						i, first.index, family.port)
+				}
+			} else {
+				families[family] = firstBind{index: i, wildcard: wildcard}
+			}
+		}
+		plan.endpoints = append(plan.endpoints, resolved)
 	}
 	if cfg.ReceiveBuffer < 0 {
-		return fmt.Errorf("listen.receive_buffer must be zero or positive, got %d", cfg.ReceiveBuffer)
+		return ListenPlan{}, errors.New("listen.receive_buffer must be zero or positive")
 	}
 	if cfg.ReceiveBuffer > MaxReceiveBuffer {
-		return fmt.Errorf("listen.receive_buffer must be <= %d, got %d", MaxReceiveBuffer, cfg.ReceiveBuffer)
+		return ListenPlan{}, fmt.Errorf("listen.receive_buffer must be <= %d, got %d", MaxReceiveBuffer, cfg.ReceiveBuffer)
 	}
-	return nil
+	return plan, nil
+}
+
+func resolveListenEndpoint(ep Endpoint) (plannedEndpoint, error) {
+	address := net.JoinHostPort(ep.Address, strconv.Itoa(ep.Port))
+	addr, err := net.ResolveUDPAddr(strings.ToLower(ep.Protocol), address)
+	if err != nil {
+		return plannedEndpoint{}, fmt.Errorf("invalid address/port %q: %w", address, err)
+	}
+	return plannedEndpoint{config: ep, addr: addr}, nil
+}
+
+func canonicalListenIP(addr netip.Addr) netip.Addr {
+	addr = addr.Unmap()
+	if zone := addr.Zone(); zone != "" && !addr.IsMulticast() {
+		if iface, err := net.InterfaceByName(zone); err == nil {
+			return addr.WithZone(strconv.Itoa(iface.Index))
+		}
+	}
+	return addr
 }
 
 func NormalizeVersions(versions []string) ([]string, error) {
@@ -211,6 +268,9 @@ func ValidateUSMUsers(users []USMUser, dynamic bool) error {
 	for i, user := range users {
 		if user.Username == "" {
 			return fmt.Errorf("usm_users[%d]: username is required", i)
+		}
+		if len(user.Username) > maxSNMPv3UserNameLen {
+			return fmt.Errorf("usm_users[%d]: username must be at most %d octets", i, maxSNMPv3UserNameLen)
 		}
 		if user.EngineID == "" {
 			if !dynamic {

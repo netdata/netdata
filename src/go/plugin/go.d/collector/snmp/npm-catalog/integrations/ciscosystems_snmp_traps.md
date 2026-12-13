@@ -158,8 +158,7 @@ Netdata decodes **1860 trap definitions** from Ciscosystems across **416 MIBs** 
 
 ### Coverage by MIB
 
-<details>
-<summary>416 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>416 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

@@ -5,7 +5,6 @@ package receiver
 import (
 	"fmt"
 	"net"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,43 +28,36 @@ type listener struct {
 	wg        sync.WaitGroup
 }
 
-func newListener(cfg ListenConfig, report Reporter) (*listener, []Event, error) {
-	return newListenerWithReadBuffer(cfg, report, func(conn *net.UDPConn, bytes int) error {
+func newListener(plan ListenPlan, report Reporter) (*listener, []Event, error) {
+	return newListenerWithReadBuffer(plan, report, func(conn *net.UDPConn, bytes int) error {
 		return conn.SetReadBuffer(bytes)
 	})
 }
 
-func newListenerWithReadBuffer(cfg ListenConfig, report Reporter, setReadBuffer func(*net.UDPConn, int) error) (*listener, []Event, error) {
+func newListenerWithReadBuffer(plan ListenPlan, report Reporter, setReadBuffer func(*net.UDPConn, int) error) (*listener, []Event, error) {
 	l := &listener{report: report}
 	var bindEvents []Event
 
 	var bound []*net.UDPConn
 
-	for i, ep := range cfg.Endpoints {
-		protocol := strings.ToLower(ep.Protocol)
-		addr := net.JoinHostPort(ep.Address, strconv.Itoa(ep.Port))
-		udpAddr, err := net.ResolveUDPAddr(protocol, addr)
+	for i, endpoint := range plan.endpoints {
+		ep := endpoint.config
+		conn, err := net.ListenUDP(strings.ToLower(ep.Protocol), endpoint.addr)
 		if err != nil {
 			closeConns(bound)
-			return nil, nil, fmt.Errorf("endpoint %d: resolve %s: %w", i, addr, err)
+			return nil, nil, fmt.Errorf("endpoint %d: bind %s: %w", i, ep.LogName(), err)
 		}
-
-		conn, err := net.ListenUDP(protocol, udpAddr)
-		if err != nil {
-			closeConns(bound)
-			return nil, nil, fmt.Errorf("endpoint %d: bind %s: %w", i, addr, err)
-		}
-		if cfg.ReceiveBuffer > 0 {
-			if err := setReadBuffer(conn, cfg.ReceiveBuffer); err != nil {
-				if cfg.ReceiveBuffer != DefaultReceiveBuffer {
+		if plan.receiveBuffer > 0 {
+			if err := setReadBuffer(conn, plan.receiveBuffer); err != nil {
+				if plan.receiveBuffer != DefaultReceiveBuffer {
 					conn.Close()
 					closeConns(bound)
-					return nil, nil, fmt.Errorf("endpoint %d: set receive buffer for %s to %d bytes: %w", i, addr, cfg.ReceiveBuffer, err)
+					return nil, nil, fmt.Errorf("endpoint %d: set receive buffer for %s to %d bytes: %w", i, ep.LogName(), plan.receiveBuffer, err)
 				}
 				bindEvents = append(bindEvents, Event{
 					Type:      EventListenerBufferDegraded,
 					Endpoint:  ep,
-					Requested: cfg.ReceiveBuffer,
+					Requested: plan.receiveBuffer,
 					Err:       err,
 				})
 			}

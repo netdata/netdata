@@ -1,0 +1,10 @@
+name: "ok"
+update_every: 123
+autodetection_retry: 123
+listen: "ok"
+advertise: "ok"
+peers:
+  - "ok"
+key: "ok"
+hold_down: 123.123
+failure_timeout: 123.123

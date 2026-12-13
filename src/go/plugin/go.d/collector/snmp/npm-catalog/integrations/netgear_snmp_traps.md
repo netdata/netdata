@@ -158,8 +158,7 @@ Netdata decodes **338 trap definitions** from Netgear across **36 MIBs** into st
 
 ### Coverage by MIB
 
-<details>
-<summary>36 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>36 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

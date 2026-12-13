@@ -77,6 +77,72 @@ func (svnl *stagedVNodeLookup) close() {
 	svnl.mu.Unlock()
 }
 
+// pinnedVnodeLookup is the live vnode lookup of an installed job whose run
+// has an ownership gate. A vnode job is shared by its vnode's ha, so the
+// vnode alone decides the job's sharing. While the vnode is shared
+// differently from how the job was built, it reports no snapshot: the job
+// keeps writing the snapshot it last applied until its rebuild. That is the
+// build's snapshot, or one a live edit applied while the vnode stayed
+// unshared. The commit that reshared the vnode queued the job's ownership
+// check, which rebuilds it.
+type pinnedVnodeLookup struct {
+	live    func(string) (jobruntime.VnodeSnapshot, bool)
+	holding *nodeHolding
+
+	mu       sync.Mutex
+	seen     bool
+	revision vnodeRevision // of the last snapshot compared with the holding
+	reshared bool
+}
+
+// vnodeRevision identifies a vnode snapshot: every committed edit, metadata
+// included, changes its revision.
+type vnodeRevision struct {
+	incarnation uint64
+	revision    uint64
+}
+
+// pinVnodeLookup returns live, pinned to the vnode ownership the holding was
+// built with when the run has an ownership gate. Without a gate nothing is
+// shared, and the job follows every edit live.
+func pinVnodeLookup(
+	live func(string) (jobruntime.VnodeSnapshot, bool),
+	holding *nodeHolding,
+	gated bool,
+) func(string) (jobruntime.VnodeSnapshot, bool) {
+	if !gated || live == nil || holding == nil || holding.vnode == "" {
+		return live
+	}
+	return (&pinnedVnodeLookup{
+		live:    live,
+		holding: holding,
+	}).lookup
+}
+
+func (pvl *pinnedVnodeLookup) lookup(name string) (jobruntime.VnodeSnapshot, bool) {
+	snapshot, ok := pvl.live(name)
+	// A vnode shared neither when the job was built nor now keeps the live
+	// path: its edits move the job without a rebuild.
+	if !ok || snapshot.Vnode == nil || !pvl.holding.pin.shared && snapshot.HA == nil {
+		return snapshot, ok
+	}
+	revision := vnodeRevision{
+		incarnation: snapshot.Incarnation,
+		revision:    snapshot.Revision,
+	}
+	pvl.mu.Lock()
+	if !pvl.seen || pvl.revision != revision {
+		pvl.seen, pvl.revision = true, revision
+		pvl.reshared = pvl.holding.reshared(vnodeOwnershipOf(snapshot))
+	}
+	reshared := pvl.reshared
+	pvl.mu.Unlock()
+	if reshared {
+		return jobruntime.VnodeSnapshot{}, false
+	}
+	return snapshot, true
+}
+
 // stagedRuntimeService gives V2 Init/Check a private runtime capability.
 // Registrations become live only when attachment succeeds.
 type stagedRuntimeService struct {

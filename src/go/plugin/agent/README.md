@@ -47,6 +47,11 @@ Empty provider/catalog selections remain explicitly enabled. The go.d, ibm.d and
 existing defaults through `cmd/internal/secretproviders`. StatsD omits the capability. Shared Agent/job-manager
 packages do not select concrete backends. See [Job Manager secrets](jobmgr/ARCHITECTURE.md#secrets).
 
+`agent.Config.DisableVnodes` is for a plugin whose jobs report into no virtual node. The Agent does not load
+`vnodes/`, ignores `SNMPVnodeAcquirer`, and registers no vnode DynCfg template, entries or commands, so the dashboard
+shows no entry for the plugin under Virtual nodes. A job that names a vnode is an invalid configuration: a DynCfg add
+or update answers 400, and a file job fails. The default keeps vnodes. `ha.plugin` sets it.
+
 `agent.Config.ProcessFunctions` opts into collector-independent process Functions, including operation with no
 enabled collectors. See [process Function providers](../../pkg/funcapi/README.md#process-function-providers) for
 provider declarations, generation ownership, shutdown and availability contracts.

@@ -1,0 +1,18 @@
+Aggregate
+  Filter: (max(a.status) <> 'x'::text)
+  ->  Nested Loop
+        ->  Nested Loop
+              ->  Nested Loop
+                    ->  Nested Loop
+                          ->  Nested Loop
+                                ->  Nested Loop
+                                      ->  Nested Loop
+                                            ->  Nested Loop
+                                                  ->  Nested Loop
+                                                        ->  Bitmap Heap Scan on p3_orders a
+                                                              Recheck Cond: (customer = 700)
+                                                              ->  Bitmap Index Scan on p3_orders_customer
+                                                                    Index Cond: (customer = 700)
+                                                        ->  Index Only Scan using p3_orders_pkey on p3_orders b
+                                                              Index Cond: (id = a.id)
+          

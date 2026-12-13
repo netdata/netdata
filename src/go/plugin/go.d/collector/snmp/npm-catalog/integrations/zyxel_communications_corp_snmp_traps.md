@@ -158,8 +158,7 @@ Netdata decodes **1128 trap definitions** from Zyxel Communications Corp across 
 
 ### Coverage by MIB
 
-<details>
-<summary>73 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>73 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

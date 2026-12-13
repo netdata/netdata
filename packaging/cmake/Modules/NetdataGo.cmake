@@ -7,18 +7,18 @@
 include_guard()
 
 set(ENABLE_PLUGIN_EBPF_GO OFF)
-# ENABLE_CGROUP_NAME needs no term of its own: it is dependent on ENABLE_PLUGIN_GO.
-if(ENABLE_PLUGIN_GO OR ENABLE_PLUGIN_EBPF OR ENABLE_PLUGIN_IBM OR ENABLE_PLUGIN_SCRIPTS OR ENABLE_PLUGIN_STATSD OR ENABLE_PLUGIN_IPMI OR ENABLE_PLUGIN_DEM OR ENABLE_PLUGIN_NETFLOW)
+# The shipped C eBPF plugin can build without its optional Go companion.
+set(_netdata_find_go QUIET)
+if(ENABLE_PLUGIN_GO OR ENABLE_PLUGIN_IBM OR ENABLE_PLUGIN_SCRIPTS OR ENABLE_PLUGIN_STATSD OR ENABLE_PLUGIN_HA
+        OR ENABLE_PLUGIN_WMI OR ENABLE_PLUGIN_IPMI OR ENABLE_PLUGIN_DEM OR ENABLE_PLUGIN_NETFLOW
+        OR ENABLE_PLUGIN_EBPF_DEV)
+    set(_netdata_find_go REQUIRED)
+endif()
+
+if(ENABLE_PLUGIN_EBPF OR _netdata_find_go STREQUAL "REQUIRED")
     include(NetdataGoTools)
-
     find_min_go_version("${CMAKE_SOURCE_DIR}/src/go")
-
-    find_package(Go "${MIN_GO_VERSION}" QUIET)
-    if(NOT GO_FOUND)
-        if(ENABLE_PLUGIN_GO OR ENABLE_PLUGIN_IBM OR ENABLE_PLUGIN_SCRIPTS OR ENABLE_PLUGIN_STATSD OR ENABLE_PLUGIN_IPMI OR ENABLE_PLUGIN_DEM OR ENABLE_PLUGIN_NETFLOW)
-            find_package(Go "${MIN_GO_VERSION}" REQUIRED)
-        endif()
-    endif()
+    find_package(Go "${MIN_GO_VERSION}" ${_netdata_find_go})
 
     if(GO_FOUND)
         # The BPF side is always LP64, and the loader shares struct layouts with it,
@@ -30,3 +30,4 @@ if(ENABLE_PLUGIN_GO OR ENABLE_PLUGIN_EBPF OR ENABLE_PLUGIN_IBM OR ENABLE_PLUGIN_
         endif()
     endif()
 endif()
+unset(_netdata_find_go)

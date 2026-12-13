@@ -9,19 +9,22 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
-	"time"
 )
 
-func configureCommandCancellation(cmd *exec.Cmd) {
-	if cmd == nil {
-		return
+func startCommand(cmd *exec.Cmd) (func() error, error) {
+	configureCommandCancellation(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, err
 	}
+	return cmd.Wait, nil
+}
 
+func configureCommandCancellation(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.Setpgid = true
-	cmd.WaitDelay = 250 * time.Millisecond
+	cmd.WaitDelay = commandWaitDelay
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil

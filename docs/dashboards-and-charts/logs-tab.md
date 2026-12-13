@@ -136,8 +136,9 @@ The OS-native sources and the OpenTelemetry log store use different query engine
 
 ## Prerequisites
 
-- Sign in with Netdata Cloud, which is free for community use. Log content is transmitted encrypted to your browser
-  and is not stored in Netdata Cloud; for full data sovereignty, run
+- Sign in with Netdata Cloud, which is free for community use. The `otel-logs` and `snmp:traps` sources require a
+  signed-in member of the node's Space with permission to view sensitive data, on a paid plan or an active trial. Log
+  content is transmitted encrypted to your browser and is not stored in Netdata Cloud; for full data sovereignty, run
   [Netdata Cloud On-Prem](https://github.com/netdata/netdata-cloud-onprem/blob/master/docs/learn.netdata.cloud/README.md).
 - Platform requirements, packages, and container settings are documented in each plugin's reference:
   [systemd journal](/src/collectors/systemd-journal.plugin/README.md#prerequisites),
@@ -148,7 +149,7 @@ The OS-native sources and the OpenTelemetry log store use different query engine
 ## Querying logs programmatically
 
 The Logs tab is built on the same function API that Netdata AI assistants and MCP clients use to query logs across
-your infrastructure. See [Netdata AI](/docs/category-overview-pages/machine-learning-and-assisted-troubleshooting.md).
+all your nodes. See [Netdata AI](/docs/category-overview-pages/machine-learning-and-assisted-troubleshooting.md).
 
 ## Where to next
 

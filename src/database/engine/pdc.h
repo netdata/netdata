@@ -5,8 +5,6 @@
 
 #include "../engine/rrdengine.h"
 
-struct rrdeng_cmd;
-
 #define PDCJudyLIns             JudyLIns
 #define PDCJudyLGet             JudyLGet
 #define PDCJudyLFirst           JudyLFirst
@@ -36,9 +34,6 @@ void epdl_init(void);
 void deol_init(void);
 void epdl_extent_init(void);
 void extent_buffer_cleanup1(void);
-
-void epdl_cmd_dequeued(void *epdl_ptr);
-void epdl_cmd_queued(void *epdl_ptr, struct rrdeng_cmd *cmd);
 
 struct extent_buffer {
     size_t bytes;

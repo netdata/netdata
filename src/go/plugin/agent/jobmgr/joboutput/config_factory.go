@@ -16,6 +16,9 @@ import (
 	secretresolver "github.com/netdata/netdata/go/plugins/plugin/agent/secrets/resolver"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"gopkg.in/yaml.v2"
 )
 
@@ -75,7 +78,77 @@ func (cmf *ConfigModuleFactory) Configuration(
 	if err != nil {
 		return nil, fmt.Errorf("job output: marshaling configuration: %w", err)
 	}
-	return payload, nil
+	return withCarriedKeys(payload, config), nil
+}
+
+// CarriedKeys returns the job configuration keys that DynCfg get returns from
+// the job's own configuration rather than the collector's: framework options
+// that no collector configuration has a field for. A configuration form
+// property under one of these keys needs no collector field.
+func CarriedKeys() []string { return []string{ownershipunit.OptionKey} }
+
+// withCarriedKeys adds the job's carried keys (CarriedKeys), with the values
+// the job has after module defaults, to the configuration a collector
+// returns. Without them a DynCfg form that saves what get returned would drop
+// them; for ha, the job would stop being shared. A key the collector's
+// configuration already has, or a value JSON cannot hold (such as NaN, which
+// the option rejects anyway), is left out. A payload that is not an object
+// is returned unchanged.
+func withCarriedKeys(payload []byte, config confgroup.Config) []byte {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil || fields == nil {
+		return payload
+	}
+	added := false
+	for _, key := range CarriedKeys() {
+		option := config.Get(key)
+		if _, ok := fields[key]; ok || option == nil {
+			continue
+		}
+		value, err := json.Marshal(jsonCompatible(option))
+		if err != nil {
+			continue
+		}
+		fields[key] = value
+		added = true
+	}
+	if !added {
+		return payload
+	}
+	// The collector's values are kept as encoded; the form orders fields by
+	// its schema, not by the payload.
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return payload
+	}
+	return out
+}
+
+// jsonCompatible turns the mappings YAML decodes (map[any]any) into
+// map[string]any, recursively, so that the value marshals as JSON.
+func jsonCompatible(v any) any {
+	switch v := v.(type) {
+	case map[any]any:
+		m := make(map[string]any, len(v))
+		for k, e := range v {
+			m[fmt.Sprint(k)] = jsonCompatible(e)
+		}
+		return m
+	case map[string]any:
+		m := make(map[string]any, len(v))
+		for k, e := range v {
+			m[k] = jsonCompatible(e)
+		}
+		return m
+	case []any:
+		s := make([]any, len(v))
+		for i, e := range v {
+			s[i] = jsonCompatible(e)
+		}
+		return s
+	default:
+		return v
+	}
 }
 
 func (cmf *ConfigModuleFactory) Test(ctx context.Context, config confgroup.Config) (err error) {
@@ -104,11 +177,17 @@ func (cmf *ConfigModuleFactory) Test(ctx context.Context, config confgroup.Confi
 		}
 		return fmt.Errorf("job output: collector initialization: %w", err)
 	}
-	if err := probe.module.Check(ctx); err != nil {
+	operation := probe.module.Check
+	phase := "check"
+	if testable, ok := probe.module.(dyncfg.Testable); ok {
+		operation = testable.Test
+		phase = "test"
+	}
+	if err := operation(ctx); err != nil {
 		if redactLifecycle {
 			err = redactResolvedLifecycleError(err)
 		}
-		return fmt.Errorf("job output: collector check: %w", err)
+		return fmt.Errorf("job output: collector %s: %w", phase, err)
 	}
 	return nil
 }
@@ -287,9 +366,7 @@ func (cmf *ConfigModuleFactory) moduleLogger(config confgroup.Config, redact boo
 	if !redact {
 		return log
 	}
-	return log.WithMessageSanitizer(func(message string) string {
-		return redactResolvedLifecycleError(errors.New(message)).Error()
-	})
+	return log.WithMessageSanitizer(jobruntime.LifecycleLogMessageSanitizer(redactResolvedLifecycleError))
 }
 
 type constructedConfigModule struct {

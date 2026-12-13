@@ -181,7 +181,7 @@ func emitCachestatGlobalChart(api *netdataapi.API, chart cachestatGlobalChart, u
 	})
 }
 
-func (p cachestatGlobalPublish) write(api *netdataapi.API, usecSince int) {
+func (p cachestatGlobalPublish) write(api *netdataapi.API, sample netdataapi.SampleTime) {
 	if api == nil {
 		return
 	}
@@ -199,9 +199,9 @@ func (p cachestatGlobalPublish) write(api *netdataapi.API, usecSince int) {
 		{chart: "cachestat_hits", dim: "hit", value: p.Hit},
 		{chart: "cachestat_misses", dim: "miss", value: p.Miss},
 	} {
-		api.BEGIN(cachestatGlobalGroup, item.chart, usecSince)
+		api.BEGIN(cachestatGlobalGroup, item.chart)
 		api.SET(item.dim, item.value)
-		api.END()
+		api.ENDTimed(sample)
 	}
 }
 
@@ -219,10 +219,15 @@ func runCachestatGlobalCollector(api *netdataapi.API, handle *CachestatLegacyHan
 	}
 
 	createCachestatGlobalCharts(api, updateEvery)
+	if handle.Plan.Flavor == ObjectFlavorArena {
+		createArenaDropsChart(api, cachestatGlobalModule, updateEvery)
+	}
 
 	state := &cachestatGlobalState{}
-	lastCollection := time.Now()
-	collectAndPublish := func(usecSince int) {
+	collectAndPublish := func(sample netdataapi.SampleTime) {
+		if handle.Plan.Flavor == ObjectFlavorArena {
+			publishArenaDrops(api, cachestatGlobalModule, handle.Runtime.ArenaDropped(), sample)
+		}
 		// Global snapshot — one CGO call.
 		snapshot, err := handle.Runtime.Snapshot(handle.MapsPerCore)
 		if err != nil {
@@ -235,7 +240,7 @@ func runCachestatGlobalCollector(api *netdataapi.API, handle *CachestatLegacyHan
 				AccountPageDirtied: snapshot.AccountPageDirtied,
 			})
 			if ok {
-				publish.write(api, usecSince)
+				publish.write(api, sample)
 			}
 		}
 
@@ -295,8 +300,7 @@ func runCachestatGlobalCollector(api *netdataapi.API, handle *CachestatLegacyHan
 		}
 	}
 
-	collectAndPublish(0)
-	lastCollection = time.Now()
+	collectAndPublish(netdataapi.NewSampleTime(time.Now()))
 
 	ticker := time.NewTicker(time.Duration(updateEvery) * time.Second)
 	defer ticker.Stop()
@@ -308,9 +312,6 @@ func runCachestatGlobalCollector(api *netdataapi.API, handle *CachestatLegacyHan
 		case <-ticker.C:
 		}
 
-		now := time.Now()
-		usecSince := max(int(now.Sub(lastCollection).Microseconds()), 0)
-		lastCollection = now
-		collectAndPublish(usecSince)
+		collectAndPublish(netdataapi.NewSampleTime(time.Now()))
 	}
 }

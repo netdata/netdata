@@ -17,6 +17,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/runtimecomp"
 )
 
@@ -32,7 +33,7 @@ type RuntimeJob interface {
 	AutoDetectionEvery() int
 	RetryAutoDetection() bool
 	CleanupRejected()
-	Tick(int)
+	TickAt(int, time.Time)
 }
 
 type ProcessHandlerLifecycle interface {
@@ -61,20 +62,29 @@ type JobHandlerAttacher interface {
 }
 
 type FactoryConfig struct {
-	Epoch           uint64                                        // target run generation
-	PluginName      string                                        // owning plugin name stamped into job config
-	Attempts        jobmgr.ProcessAttemptAuthority                // process-owned candidate authority
-	Modules         ModuleCatalog                                 // collector creator registry
-	Frames          *lifecycle.FrameOwner                         // frame owner used as the collector output sink
-	CleanupOutput   *CleanupOutputGate                            // process-lifetime accepted-cleanup output
-	ConfigModules   *ConfigModuleFactory                          // resolved config application and short-lived probes
-	Runtime         runtimecomp.Service                           // V2 runtime service dependency
-	Publication     *hostoutput.Publisher                         // shared host metadata publisher for V1 and V2 jobs
-	Vnode           func(string) (jobruntime.VnodeSnapshot, bool) // vnode snapshot lookup by name
-	HandlerStager   JobHandlerStager                              // run-detached Function-handler staging
-	HandlerAttacher JobHandlerAttacher                            // run-owned Function publication attachment
-	Scheduler       *Scheduler                                    // tick/registration scheduler
-	Observer        lifecycle.RuntimeObserver                     // runtime gauge sink
+	Epoch         uint64                                        // target run generation
+	PluginName    string                                        // owning plugin name stamped into job config
+	Attempts      jobmgr.ProcessAttemptAuthority                // process-owned candidate authority
+	Modules       ModuleCatalog                                 // collector creator registry
+	Frames        *lifecycle.FrameOwner                         // frame owner used as the collector output sink
+	CleanupOutput *CleanupOutputGate                            // process-lifetime accepted-cleanup output
+	ConfigModules *ConfigModuleFactory                          // resolved config application and short-lived probes
+	Runtime       runtimecomp.Service                           // V2 runtime service dependency
+	Publication   *hostoutput.Publisher                         // shared host metadata publisher for V1 and V2 jobs
+	Vnode         func(string) (jobruntime.VnodeSnapshot, bool) // vnode snapshot lookup by name
+	// NoVnodes says the plugin has no virtual nodes: a job that names one is
+	// an invalid configuration instead of waiting for the vnode.
+	NoVnodes bool
+
+	CollectionOffset func(jobName string, updateEvery int) time.Duration // optional periodic start offset
+
+	// VnodeOwnership reads a configured vnode's identity GUID and ha option.
+	VnodeOwnership  func(string) (guid string, ha *ownershipunit.Option, ok bool)
+	HandlerStager   JobHandlerStager          // run-detached Function-handler staging
+	HandlerAttacher JobHandlerAttacher        // run-owned Function publication attachment
+	Scheduler       *Scheduler                // tick/registration scheduler
+	Observer        lifecycle.RuntimeObserver // runtime gauge sink
+	Ownership       OwnershipGate             // high availability gate; nil: every job collects
 }
 
 // Factory owns collector construction, validation, and transfer. It does not
@@ -91,6 +101,7 @@ type Factory struct {
 type factoryAttachment struct {
 	runtime          runtimecomp.Service
 	vnode            func(string) (jobruntime.VnodeSnapshot, bool)
+	gated            bool // the run has an ownership gate
 	handlerAttacher  JobHandlerAttacher
 	scheduler        *Scheduler
 	observer         lifecycle.RuntimeObserver
@@ -105,6 +116,7 @@ func (f *Factory) attachment() factoryAttachment {
 	return factoryAttachment{
 		runtime:          f.config.Runtime,
 		vnode:            f.config.Vnode,
+		gated:            f.config.Ownership != nil,
 		handlerAttacher:  f.config.HandlerAttacher,
 		scheduler:        f.config.Scheduler,
 		observer:         f.config.Observer,
@@ -157,6 +169,8 @@ func (fa factoryAttachment) attach(
 	attached.jobConfigIdentity = candidate.jobConfigIdentity
 	attached.jobConfigLifecycle = candidate.jobConfigLifecycle
 	attached.jobConfigSnapshot = candidate.jobConfigSnapshot
+	attached.ownershipUnit = candidate.ownershipUnit
+	attached.nodeHolding = candidate.nodeHolding
 	if candidate.runtimeStage != nil || candidate.vnodeStage != nil {
 		attached.attachProjections = func() error {
 			var runtimeErr error
@@ -167,7 +181,8 @@ func (fa factoryAttachment) attach(
 				return runtimeErr
 			}
 			if candidate.vnodeStage != nil {
-				if err := candidate.vnodeStage.attach(fa.vnode); err != nil {
+				live := pinVnodeLookup(fa.vnode, candidate.nodeHolding, fa.gated)
+				if err := candidate.vnodeStage.attach(live); err != nil {
 					return err
 				}
 			}
@@ -237,6 +252,12 @@ func (f *Factory) ValidateConfig(ctx context.Context, config confgroup.Config) e
 			fmt.Errorf("job output: function_only is set but module %q declares no Functions", config.Module()),
 		)
 	}
+	if err := checkOwnershipOption(config); err != nil {
+		return err
+	}
+	if err := f.checkVnodeAvailable(config); err != nil {
+		return err
+	}
 	return f.config.ConfigModules.Validate(ctx, config)
 }
 
@@ -269,6 +290,10 @@ func (f *Factory) build(
 		return ConstructedJob{}, err
 	}
 	vnode, err := f.lookupVNode(config)
+	if err != nil {
+		return ConstructedJob{}, err
+	}
+	ownershipUnit, err := f.resolveOwnershipUnit(ctx, config, vnode)
 	if err != nil {
 		return ConstructedJob{}, err
 	}
@@ -347,6 +372,8 @@ func (f *Factory) build(
 		storeSnapshot:      storeSnapshot,
 		jobConfigIdentity:  jobConfigIdentity,
 		jobConfigLifecycle: jobConfigLifecycle,
+		ownershipUnit:      ownershipUnit,
+		nodeHolding:        holdingOf(config, ownershipUnit, vnodeOwnershipOf(vnode)),
 	}
 	if hasFunctions && f.config.HandlerStager == nil {
 		return constructed, errors.New("job output: function-bearing job has no handler lifecycle")
@@ -521,21 +548,22 @@ func (f *Factory) buildV1(
 		return nil, nil, redactLifecycle, err
 	}
 	jobConfig := jobruntime.JobConfig{
-		Publication:     f.config.Publication,
-		PluginName:      f.config.PluginName,
-		Name:            config.Name(),
-		ModuleName:      config.Module(),
-		FullName:        config.FullName(),
-		Source:          factoryLogSource(config),
-		Module:          module,
-		Labels:          factoryLabels(config),
-		Out:             outputGate,
-		CleanupOut:      f.config.CleanupOutput,
-		UpdateEvery:     config.UpdateEvery(),
-		AutoDetectEvery: config.AutoDetectionRetry(),
-		Priority:        config.Priority(),
-		IsStock:         config.SourceType() == confgroup.TypeStock,
-		FunctionOnly:    functionOnly,
+		Publication:      f.config.Publication,
+		PluginName:       f.config.PluginName,
+		Name:             config.Name(),
+		ModuleName:       config.Module(),
+		FullName:         config.FullName(),
+		Source:           factoryLogSource(config),
+		Module:           module,
+		Labels:           factoryLabels(config),
+		Out:              outputGate,
+		CleanupOut:       f.config.CleanupOutput,
+		UpdateEvery:      config.UpdateEvery(),
+		CollectionOffset: f.collectionOffset(config, functionOnly),
+		AutoDetectEvery:  config.AutoDetectionRetry(),
+		Priority:         config.Priority(),
+		IsStock:          config.SourceType() == confgroup.TypeStock,
+		FunctionOnly:     functionOnly,
 	}
 	if redactLifecycle {
 		jobConfig.LifecycleErrorSanitizer = redactResolvedLifecycleError
@@ -548,6 +576,13 @@ func (f *Factory) buildV1(
 		jobConfig.VnodeLookup = vnodeStage.Lookup
 	}
 	return jobruntime.NewJob(jobConfig), storeSnapshot, redactLifecycle, nil
+}
+
+func (f *Factory) collectionOffset(config confgroup.Config, functionOnly bool) time.Duration {
+	if functionOnly || f.config.CollectionOffset == nil {
+		return 0
+	}
+	return f.config.CollectionOffset(config.FullName(), config.UpdateEvery())
 }
 
 func (f *Factory) buildV2(
@@ -599,26 +634,29 @@ func (f *Factory) buildV2(
 	if err != nil {
 		return nil, nil, nil, redactLifecycle, err
 	}
-	if f.config.Runtime != nil || f.runtimeStaging {
-		runtimeStage = newStagedRuntimeService()
-	}
 	jobConfig := jobruntime.JobV2Config{
-		PluginName:      f.config.PluginName,
-		Name:            config.Name(),
-		ModuleName:      config.Module(),
-		FullName:        config.FullName(),
-		Source:          factoryLogSource(config),
-		Module:          module,
-		Labels:          factoryLabels(config),
-		Out:             outputGate,
-		CleanupOut:      f.config.CleanupOutput,
-		UpdateEvery:     config.UpdateEvery(),
-		AutoDetectEvery: config.AutoDetectionRetry(),
-		IsStock:         config.SourceType() == confgroup.TypeStock,
-		FunctionOnly:    functionOnly,
-		StoreFirst:      creator.StoreFirst,
-		RuntimeService:  runtimeStage,
-		Publication:     f.config.Publication,
+		PluginName:       f.config.PluginName,
+		Name:             config.Name(),
+		ModuleName:       config.Module(),
+		FullName:         config.FullName(),
+		Source:           factoryLogSource(config),
+		Module:           module,
+		Labels:           factoryLabels(config),
+		Out:              outputGate,
+		CleanupOut:       f.config.CleanupOutput,
+		UpdateEvery:      config.UpdateEvery(),
+		CollectionOffset: f.collectionOffset(config, functionOnly),
+		AutoDetectEvery:  config.AutoDetectionRetry(),
+		IsStock:          config.SourceType() == confgroup.TypeStock,
+		FunctionOnly:     functionOnly,
+		StoreFirst:       creator.StoreFirst,
+		Publication:      f.config.Publication,
+	}
+	if f.runtimeStaging {
+		// Assigned only when staged: a nil *stagedRuntimeService would be a
+		// non-nil RuntimeService interface.
+		runtimeStage = newStagedRuntimeService()
+		jobConfig.RuntimeService = runtimeStage
 	}
 	if redactLifecycle {
 		jobConfig.LifecycleErrorSanitizer = redactResolvedLifecycleError
@@ -652,6 +690,9 @@ func (f *Factory) lookupVNode(config confgroup.Config) (jobruntime.VnodeSnapshot
 	if config.Vnode() == "" {
 		return jobruntime.VnodeSnapshot{}, nil
 	}
+	if err := f.checkVnodeAvailable(config); err != nil {
+		return jobruntime.VnodeSnapshot{}, err
+	}
 	if f.config.Vnode == nil {
 		return jobruntime.VnodeSnapshot{}, transientJobConstruction(
 			withJobConfigFailure(
@@ -675,6 +716,21 @@ func (f *Factory) lookupVNode(config confgroup.Config) (jobruntime.VnodeSnapshot
 		)
 	}
 	return vnode, nil
+}
+
+// checkVnodeAvailable rejects a job that names a vnode in a plugin that has
+// no virtual nodes.
+func (f *Factory) checkVnodeAvailable(config confgroup.Config) error {
+	if !f.config.NoVnodes || config.Vnode() == "" {
+		return nil
+	}
+	return invalidJobConfiguration(
+		withJobConfigFailure(
+			fmt.Errorf("job output: vnode %q: plugin %q has no virtual nodes", config.Vnode(), f.config.PluginName),
+			"vnode",
+			"no_vnodes",
+		),
+	)
 }
 
 func validateFactoryConfigIdentity(config confgroup.Config, creator collectorapi.Creator) error {

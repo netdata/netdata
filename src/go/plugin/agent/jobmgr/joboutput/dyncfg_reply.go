@@ -73,7 +73,7 @@ type jobFailure struct {
 // which the caller returns so the command fails without a state change.
 func preparationFailure(activation activationFailure, busy, deadline, quarantined string) (jobFailure, bool) {
 	switch activation.kind {
-	case activationFailureBusy, activationFailureStaleStore, activationFailureSuperseded:
+	case activationFailureBusy, activationFailureStale, activationFailureSuperseded:
 		return jobFailure{class: failureUnavailable, message: busy}, true
 	case activationFailureDeadline:
 		return jobFailure{class: failureUnavailable, message: deadline}, true
@@ -106,7 +106,7 @@ func testFailure(err error) jobFailure {
 	failure := jobFailure{message: err.Error()}
 	switch classifyActivationError(err).kind {
 	case activationFailureBusy,
-		activationFailureStaleStore,
+		activationFailureStale,
 		activationFailureSuperseded,
 		activationFailureDeadline,
 		activationFailureQuarantined:
@@ -287,7 +287,7 @@ func (dcjc *DynCfgJobController) rejectKeeping(
 		current,
 		permit,
 		rejectedResult(failure),
-		dcjc.configStatusCleanup(scope.ID, status),
+		dcjc.configRestatementCleanup(scope.ID, status),
 	)
 }
 
@@ -305,6 +305,6 @@ func (dcjc *DynCfgJobController) satisfy(
 		permit,
 		satisfiedResult(status),
 		afterApply,
-		dcjc.configStatusCleanup(scope.ID, status),
+		dcjc.configRestatementCleanup(scope.ID, status),
 	)
 }

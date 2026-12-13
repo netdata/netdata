@@ -2,7 +2,10 @@
 
 package funcapi
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"slices"
+)
 
 // ParamSelection defines whether a required param allows single or multiple selections.
 type ParamSelection uint8
@@ -36,12 +39,14 @@ type ParamOption struct {
 	ID string
 	// Name is the label shown in the UI.
 	Name string
-	// Default marks the option as the default selection (if none are set, the first option is used).
+	// Default selects an enabled option by default. Without an enabled default, the first enabled option is used.
 	Default bool
 	// Disabled prevents selection in the UI.
 	Disabled bool
 	// Sort includes a sort directive with the option.
 	Sort *FieldSort
+	// Aliases advertises alternate IDs accepted by the producer's parser.
+	Aliases []string
 	// Column is not serialized and can be used for safe SQL mapping.
 	Column string
 }
@@ -60,7 +65,24 @@ type ParamConfig struct {
 	Options []ParamOption
 	// UniqueView requests unique view behavior for the param in the UI.
 	UniqueView bool
+	// ValueSeparator advertises a joined-value encoding accepted by the producer.
+	ValueSeparator string
+	// Focus declares aggregate-first graph controls; absence retains ordinary source-side semantics.
+	Focus *FocusConfig
+	// DependsOn lists other selectors whose current values this selector's choices belong to; JobParamID may be
+	// listed. When one of them changes, the dashboard unsets this selector and the producer applies its default.
+	DependsOn []string
+	// UnsetOnNotFound declares that the producer answers 404 when a value it received for this selector no longer
+	// exists, and returns its current selectors in successful data responses. The dashboard then unsets the value.
+	// RawRequest methods only: structured requests are validated against Options before Handle runs.
+	UnsetOnNotFound bool
+	// AcceptsUnlisted declares that the producer also accepts values the options do not list. RawRequest methods
+	// only: structured requests are validated against Options before Handle runs.
+	AcceptsUnlisted bool
 }
+
+// JobParamID is the ID of the job selector the framework adds to shared Functions of per-job modules.
+const JobParamID = "__job"
 
 // RequiredParam converts ParamConfig to the wire format used by required_params.
 func (p ParamConfig) RequiredParam() map[string]any {
@@ -68,7 +90,7 @@ func (p ParamConfig) RequiredParam() map[string]any {
 		"id":      p.ID,
 		"name":    p.Name,
 		"type":    p.Selection.String(),
-		"options": buildParamOptions(p.Options),
+		"options": p.buildParamOptions(),
 	}
 	if p.Help != "" {
 		out["help"] = p.Help
@@ -76,24 +98,27 @@ func (p ParamConfig) RequiredParam() map[string]any {
 	if p.UniqueView {
 		out["unique_view"] = true
 	}
+	if p.ValueSeparator != "" {
+		out["value_separator"] = p.ValueSeparator
+	}
+	if p.Focus != nil {
+		out["focus"] = p.Focus.clone()
+	}
+	if len(p.DependsOn) > 0 {
+		out["depends_on"] = slices.Clone(p.DependsOn)
+	}
+	if p.UnsetOnNotFound {
+		out["unset_on_not_found"] = true
+	}
+	if p.AcceptsUnlisted {
+		out["accepts_unlisted"] = true
+	}
 	return out
 }
 
-func buildParamOptions(opts []ParamOption) []map[string]any {
-	if len(opts) == 0 {
-		return []map[string]any{}
-	}
-
-	hasDefault := false
-	for _, opt := range opts {
-		if opt.Default {
-			hasDefault = true
-			break
-		}
-	}
-
-	options := make([]map[string]any, 0, len(opts))
-	for i, opt := range opts {
+func (p ParamConfig) buildParamOptions() []map[string]any {
+	options := make([]map[string]any, 0, len(p.Options))
+	for _, opt := range p.Options {
 		o := map[string]any{
 			"id":   opt.ID,
 			"name": opt.Name,
@@ -104,10 +129,13 @@ func buildParamOptions(opts []ParamOption) []map[string]any {
 		if opt.Sort != nil {
 			o["sort"] = opt.Sort.String()
 		}
-		if opt.Default || (!hasDefault && i == 0) {
-			o["defaultSelected"] = true
+		if len(opt.Aliases) > 0 {
+			o["aliases"] = slices.Clone(opt.Aliases)
 		}
 		options = append(options, o)
+	}
+	for _, i := range p.defaultIndexes() {
+		options[i]["defaultSelected"] = true
 	}
 	return options
 }
@@ -174,7 +202,7 @@ func (p ResolvedParams) Column(id string) string {
 	return opt.ID
 }
 
-// ResolveParam resolves user values against a ParamConfig, applying defaults or the first option when needed.
+// ResolveParam resolves explicit option IDs. If none match, it uses enabled defaults or the first enabled option.
 func ResolveParam(cfg ParamConfig, values []string) ResolvedParam {
 	byID := make(map[string]ParamOption, len(cfg.Options))
 	for _, opt := range cfg.Options {
@@ -199,7 +227,9 @@ func ResolveParam(cfg ParamConfig, values []string) ResolvedParam {
 	}
 
 	if len(selected) == 0 {
-		selected = defaultOptions(cfg)
+		for _, i := range cfg.defaultIndexes() {
+			selected = append(selected, cfg.Options[i])
+		}
 	}
 
 	resolved := ResolvedParam{}
@@ -222,23 +252,28 @@ func ResolveParams(cfgs []ParamConfig, values map[string][]string) ResolvedParam
 	return resolved
 }
 
-func defaultOptions(cfg ParamConfig) []ParamOption {
-	var defaults []ParamOption
-	for _, opt := range cfg.Options {
+// defaultIndexes selects enabled defaults in producer order for both metadata and request resolution.
+func (p ParamConfig) defaultIndexes() []int {
+	var defaults []int
+	firstEnabled := -1
+	for i, opt := range p.Options {
+		if opt.Disabled {
+			continue
+		}
+		if firstEnabled < 0 {
+			firstEnabled = i
+		}
 		if opt.Default {
-			defaults = append(defaults, opt)
+			defaults = append(defaults, i)
+			if p.Selection != ParamMultiSelect {
+				break
+			}
 		}
 	}
-	if len(defaults) > 0 {
-		if cfg.Selection == ParamMultiSelect {
-			return defaults
-		}
-		return []ParamOption{defaults[0]}
+	if len(defaults) == 0 && firstEnabled >= 0 {
+		return []int{firstEnabled}
 	}
-	if len(cfg.Options) == 0 {
-		return nil
-	}
-	return []ParamOption{cfg.Options[0]}
+	return defaults
 }
 
 // MergeParamConfigs replaces base configs with overrides by ID, preserving base order.

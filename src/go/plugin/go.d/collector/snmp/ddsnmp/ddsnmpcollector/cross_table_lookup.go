@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"strings"
 
-	"github.com/gosnmp/gosnmp"
+	"github.com/netdata/gosnmp"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/ddsnmp/ddprofiledefinition"
 )
@@ -21,12 +21,19 @@ func (r *crossTableResolver) resolveLookupIndexByValue(
 	tagCfg ddprofiledefinition.MetricTagConfig,
 	lookupValue string,
 	refTableOID string,
-	refTablePDUs map[string]gosnmp.SnmpPDU,
+	refTablePDUs map[string]gosnmp.VarBind,
 	ctx *crossTableContext,
 ) (string, error) {
-	normalizedLookupValue, ok := r.normalizeLookupValue(ddprofiledefinition.SymbolConfig(tagCfg.LookupSymbol), lookupValue)
+	normalizedLookupValue, ok := r.normalizeLookupValue(
+		ddprofiledefinition.SymbolConfig(tagCfg.LookupSymbol),
+		lookupValue,
+	)
 	if !ok {
-		return "", fmt.Errorf("value '%s' could not be normalized for lookup column %s", lookupValue, tagCfg.LookupSymbol.OID)
+		return "", fmt.Errorf(
+			"value '%s' could not be normalized for lookup column %s",
+			lookupValue,
+			tagCfg.LookupSymbol.OID,
+		)
 	}
 
 	valueIndex := r.lookupValueIndex(tagCfg, refTableOID, refTablePDUs, ctx)
@@ -37,7 +44,7 @@ func (r *crossTableResolver) findRowIndexByLookupValue(
 	tagCfg ddprofiledefinition.MetricTagConfig,
 	lookupValue string,
 	rowsByValue map[string][]string,
-	refTablePDUs map[string]gosnmp.SnmpPDU,
+	refTablePDUs map[string]gosnmp.VarBind,
 ) (string, error) {
 	lookupSym := tagCfg.LookupSymbol
 	matchedIndexes := rowsByValue[lookupValue]
@@ -65,7 +72,7 @@ func (r *crossTableResolver) findRowIndexByLookupValue(
 func (r *crossTableResolver) lookupValueIndex(
 	tagCfg ddprofiledefinition.MetricTagConfig,
 	refTableOID string,
-	refTablePDUs map[string]gosnmp.SnmpPDU,
+	refTablePDUs map[string]gosnmp.VarBind,
 	ctx *crossTableContext,
 ) *crossTableLookupValueIndex {
 	lookupSym := ddprofiledefinition.SymbolConfig(tagCfg.LookupSymbol)
@@ -121,7 +128,10 @@ func lookupMappingsEqual(a, b ddprofiledefinition.MappingConfig) bool {
 	return a.EffectiveMode() == b.EffectiveMode() && maps.Equal(a.Items, b.Items)
 }
 
-func (r *crossTableResolver) processLookupSymbolValue(sym ddprofiledefinition.SymbolConfig, pdu gosnmp.SnmpPDU) (string, bool) {
+func (r *crossTableResolver) processLookupSymbolValue(
+	sym ddprofiledefinition.SymbolConfig,
+	pdu gosnmp.VarBind,
+) (string, bool) {
 	val, err := convPduToStringf(pdu, sym.Format)
 	if err != nil {
 		return "", false
@@ -134,14 +144,25 @@ func (r *crossTableResolver) normalizeLookupValue(sym ddprofiledefinition.Symbol
 	return r.normalizeLookupText(sym, raw, true)
 }
 
-func (r *crossTableResolver) normalizeLookupText(sym ddprofiledefinition.SymbolConfig, val string, applyFormat bool) (string, bool) {
+func (r *crossTableResolver) normalizeLookupText(
+	sym ddprofiledefinition.SymbolConfig,
+	val string,
+	applyFormat bool,
+) (string, bool) {
 	if sym.ExtractValueCompiled != nil {
 		sm := sym.ExtractValueCompiled.FindStringSubmatch(val)
 		if len(sm) > 1 {
 			val = sm[1]
 		}
 	}
+	return r.finishLookupText(sym, val, applyFormat)
+}
 
+func (r *crossTableResolver) finishLookupText(
+	sym ddprofiledefinition.SymbolConfig,
+	val string,
+	applyFormat bool,
+) (string, bool) {
 	if sym.MatchPatternCompiled != nil {
 		sm := sym.MatchPatternCompiled.FindStringSubmatch(val)
 		if len(sm) == 0 {
@@ -174,7 +195,7 @@ func (r *crossTableResolver) normalizeLookupText(sym ddprofiledefinition.SymbolC
 func (r *crossTableResolver) resolveAmbiguousLookupRows(
 	tagCfg ddprofiledefinition.MetricTagConfig,
 	rowIndexes []string,
-	refTablePDUs map[string]gosnmp.SnmpPDU,
+	refTablePDUs map[string]gosnmp.VarBind,
 ) (string, bool) {
 	wantValue := ""
 
@@ -198,15 +219,17 @@ func (r *crossTableResolver) resolveAmbiguousLookupRows(
 func (r *crossTableResolver) resolveLookupTargetTagValue(
 	tagCfg ddprofiledefinition.MetricTagConfig,
 	rowIndex string,
-	refTablePDUs map[string]gosnmp.SnmpPDU,
+	refTablePDUs map[string]gosnmp.VarBind,
 ) (string, bool) {
-	pdu, err := r.lookupValue(tagCfg, rowIndex, refTablePDUs)
-	if err != nil {
+	pdu, failure := lookupTableColumn(tagCfg.Symbol.OID, rowIndex, refTablePDUs)
+	if failure != nil {
 		return "", false
 	}
 
 	tags := make(map[string]string, 1)
-	if err := r.tagProcessor.processTag(tagCfg, pdu, tagAdder{tags: tags}); err != nil {
+	if err := r.tagProcessor.processTag(tagCfg, pdu, tagAdder{
+		tags: tags,
+	}); err != nil {
 		return "", false
 	}
 

@@ -609,6 +609,55 @@ func TestDynCfgProtocolIDsMatchDeclaredConfigType(t *testing.T) {
 	}
 }
 
+func TestDynCfgJobPathSection(t *testing.T) {
+	tests := map[string]struct {
+		section  string
+		wantPath string
+	}{
+		"default": {
+			wantPath: "/collectors/go.d/Jobs",
+		},
+		"named by the plugin": {
+			section:  "HighAvailability",
+			wantPath: "/collectors/go.d/HighAvailability",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			harness, _, _, output, _ := newDynCfgJobTestHarness(t)
+			controller, err := NewDynCfgJobController(
+				DynCfgJobControllerConfig{
+					PluginName:    "go.d",
+					Section:       test.section,
+					Modules:       harness.modules,
+					Defaults:      harness.defaults,
+					Factory:       harness.factory,
+					ConfigModules: harness.configModules,
+					Graph:         harness.graph,
+					Frames:        harness.frames,
+				},
+			)
+			require.NoError(t, err)
+
+			require.NoError(t, controller.templatePublicationCleanup()())
+			require.NoError(t, controller.configCreateCleanup(
+				dyncfg.GraphConfig{
+					Module: "module",
+					Name:   "job",
+					Status: dyncfg.StatusAccepted.String(),
+				},
+				confgroup.TypeDyncfg,
+				"user",
+				dyncfg.ConfigTypeJob,
+			)())
+
+			wire := output.String()
+			require.Contains(t, wire, "CONFIG go.d:collector:module create accepted template "+test.wantPath+" ")
+			require.Contains(t, wire, "CONFIG go.d:collector:module:job create accepted job "+test.wantPath+" ")
+		})
+	}
+}
+
 func TestManualDynCfgPreflightRejectionAndAcceptedEnableFailure(t *testing.T) {
 	tests := map[string]struct {
 		command         dyncfg.Command
@@ -1231,6 +1280,17 @@ func TestV2DynCfgTestCommandReportsCheckErrorClasses(t *testing.T) {
 		"permanent error": {checkErr: collectorapi.PermanentError(errors.New("unknown profile")), wantCode: 422},
 		"temporary error": {checkErr: collectorapi.TemporaryError(errors.New("dependency not ready")), wantCode: 503},
 		"unclassified":    {checkErr: errors.New("endpoint unreachable"), wantCode: 422},
+		"delayed temporary": {
+			checkErr: collectorapi.WithRetryNotBefore(
+				collectorapi.TemporaryError(errors.New("provider wait")),
+				time.Now().Add(time.Hour),
+			),
+			wantCode: 503,
+		},
+		"delay without classification": {
+			checkErr: collectorapi.WithRetryNotBefore(errors.New("provider wait"), time.Now().Add(time.Hour)),
+			wantCode: 422,
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -1250,6 +1310,7 @@ func TestV2DynCfgTestCommandReportsCheckErrorClasses(t *testing.T) {
 				mustDynCfgMessage(test.wantCode, "job output: collector check: "+test.checkErr.Error()),
 				result,
 			)
+			require.False(t, runtimeTestHasRetry(controller, "module_job"), "manual test must not schedule recovery")
 		})
 	}
 }
@@ -2558,7 +2619,9 @@ func TestEnablePreservesFailedFrameworkBlockedBinding(t *testing.T) {
 	prepared, err := controller.Prepare(t.Context(), DynCfgJobRequest{
 		Args:         []string{controller.externalID(config.FullName()), "enable"},
 		CallerSource: "user=test",
-	}, nil, lifecycle.ResourceTransactionScope{ID: config.FullName()}, lifecycle.LongLivedPermit{})
+	}, nil, lifecycle.ResourceTransactionScope{
+		ID: config.FullName(),
+	}, lifecycle.LongLivedPermit{})
 	require.NoError(t, err)
 	applied, err := prepared.Apply(t.Context())
 	require.NoError(t, err)

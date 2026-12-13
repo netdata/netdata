@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Test executables. None is installed or registered with CTest - the project
 # defines no add_test() - but they are NOT all orphans: the topology container
-# tests workflow (.github/workflows/topology-container-tests.yml) builds nine of
-# these targets by name (plus four more that live beside their plugins, in
-# NetdataPluginLocalListeners.cmake and NetdataPluginNetworkViewer.cmake).
+# tests workflow (.github/workflows/topology-container-tests.yml) builds selected
+# targets by name, including tests defined beside their plugins.
 #
 # include()d from the root file, so paths resolve against the repository and
 # build roots; nothing here may use CMAKE_CURRENT_LIST_DIR.
@@ -18,12 +17,64 @@ if(ENABLE_CGROUPS_LOOKUP_TEST_CLIENT)
 endif()
 
 if(OS_LINUX)
+    if(ENABLE_PLUGIN_EBPF_DEV AND (CPU_X86_64 OR CPU_ARM64))
+        add_executable(ebpf-percpu-array-test EXCLUDE_FROM_ALL
+                src/go/plugin/ebpf/tests/test_percpu_array.c)
+        target_include_directories(ebpf-percpu-array-test PRIVATE "${EBPF_DEV_PROBE_DIR}")
+        netdata_add_libbpf_to_target(ebpf-percpu-array-test)
+        add_dependencies(ebpf-percpu-array-test ebpf-dev-plugin)
+
+        add_executable(ebpf-reader-cleanup-test EXCLUDE_FROM_ALL
+                src/go/plugin/ebpf/tests/test_reader_cleanup.c
+                src/go/plugin/ebpf/internal/cachestat/reader_libbpf.c
+                src/go/plugin/ebpf/internal/dcstat/reader_libbpf.c
+                src/go/plugin/ebpf/internal/fd/reader_libbpf.c)
+        target_include_directories(ebpf-reader-cleanup-test PRIVATE "${EBPF_DEV_PROBE_DIR}")
+        target_link_options(ebpf-reader-cleanup-test PRIVATE -Wl,--wrap=bpf_object__open_mem -Wl,--wrap=bpf_program__attach_kprobe)
+        netdata_add_libbpf_to_target(ebpf-reader-cleanup-test)
+        add_dependencies(ebpf-reader-cleanup-test ebpf-dev-plugin)
+    endif()
+
+    foreach(apps_test IN ITEMS stat identity ebpfgo-fd)
+        string(REPLACE "-" "_" apps_source "${apps_test}")
+        add_executable(apps-${apps_test}-test EXCLUDE_FROM_ALL
+                src/collectors/apps.plugin/tests/test_apps_${apps_source}.c)
+        target_compile_options(apps-${apps_test}-test PRIVATE -ffunction-sections -fdata-sections)
+        target_link_options(apps-${apps_test}-test PRIVATE -Wl,--no-export-dynamic -Wl,--gc-sections)
+        # apps_plugin.c (included by the identity test) calls libcap when HAVE_CAPABILITY is set.
+        target_link_libraries(apps-${apps_test}-test libnetdata "$<$<BOOL:${CAP_FOUND}>:PkgConfig::CAP>")
+    endforeach()
+
     add_executable(cgroup-name-config-test EXCLUDE_FROM_ALL
             src/collectors/cgroups.plugin/tests/test_cgroup_name_config.c
             src/collectors/cgroups.plugin/cgroup-name-config.c)
 
     add_executable(cgroup-ebpfgo-fd-rate-test EXCLUDE_FROM_ALL
             src/collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_fd_rate.c)
+    target_link_libraries(cgroup-ebpfgo-fd-rate-test libnetdata)
+
+    add_executable(cgroup-ebpfgo-socket-bandwidth-test EXCLUDE_FROM_ALL
+            src/collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c
+            src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c
+            src/collectors/cgroups.plugin/cgroup_ebpfgo_shared_memory.c
+            src/collectors/collectors-ipc/ebpfgo_shared_memory.c)
+    # Preserve the calls the fixture wraps for private IPC and a controlled clock.
+    set_property(TARGET cgroup-ebpfgo-socket-bandwidth-test PROPERTY INTERPROCEDURAL_OPTIMIZATION FALSE)
+    target_compile_options(cgroup-ebpfgo-socket-bandwidth-test PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(cgroup-ebpfgo-socket-bandwidth-test PRIVATE
+            -Wl,--no-export-dynamic -Wl,--gc-sections
+            -Wl,--wrap=netdata_ebpfgo_shared_pid_memory_refresh -Wl,--wrap=now_monotonic_high_precision_usec)
+    target_link_libraries(cgroup-ebpfgo-socket-bandwidth-test libnetdata)
+
+    add_executable(cgroup-ebpfgo-cachestat-test EXCLUDE_FROM_ALL
+            src/collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_cachestat.c
+            src/collectors/cgroups.plugin/cgroup_ebpfgo_cachestat.c)
+    target_link_libraries(cgroup-ebpfgo-cachestat-test libnetdata)
+
+    add_executable(cgroup-ebpfgo-dcstat-test EXCLUDE_FROM_ALL
+            src/collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_dcstat.c
+            src/collectors/cgroups.plugin/cgroup_ebpfgo_dcstat.c)
+    target_link_libraries(cgroup-ebpfgo-dcstat-test libnetdata)
 
     add_executable(cgroup-orchestrator-test EXCLUDE_FROM_ALL
             src/collectors/cgroups.plugin/tests/test_cgroup_orchestrator.c
@@ -70,6 +121,15 @@ if(OS_LINUX)
             src/collectors/apps.plugin/tests/test_apps_lookup_netipc_lock.c)
     target_link_libraries(apps-lookup-netipc-lock-test libnetdata)
 
+    add_executable(apps-cachestat-test EXCLUDE_FROM_ALL
+            src/collectors/apps.plugin/tests/test_apps_cachestat.c
+            src/collectors/apps.plugin/apps_ebpf_shared_memory.c)
+    target_link_libraries(apps-cachestat-test libnetdata)
+
+    add_executable(apps-target-lifecycle-test EXCLUDE_FROM_ALL
+            src/collectors/apps.plugin/tests/test_apps_target_lifecycle.c)
+    target_link_libraries(apps-target-lifecycle-test libnetdata)
+
     add_executable(apps-cgroups-lookup-client-abort-test EXCLUDE_FROM_ALL
             src/collectors/apps.plugin/tests/test_apps_cgroups_lookup_client_abort.c)
     target_link_libraries(apps-cgroups-lookup-client-abort-test libnetdata)
@@ -89,6 +149,18 @@ if(OS_LINUX)
         target_compile_options(http-auth-bearer-test PRIVATE -ffunction-sections -fdata-sections)
         target_link_options(http-auth-bearer-test PRIVATE -Wl,--no-export-dynamic -Wl,--gc-sections)
         target_link_libraries(http-auth-bearer-test libnetdata)
+
+        add_executable(api-v2-bearer-protection-test EXCLUDE_FROM_ALL
+                src/web/api/tests/api-v2-bearer-protection-test.c)
+        target_compile_options(api-v2-bearer-protection-test PRIVATE -ffunction-sections -fdata-sections)
+        target_link_options(api-v2-bearer-protection-test PRIVATE -Wl,--no-export-dynamic -Wl,--gc-sections)
+        target_link_libraries(api-v2-bearer-protection-test libnetdata)
+
+        add_executable(api-v3-settings-test EXCLUDE_FROM_ALL
+                src/web/api/tests/api-v3-settings-test.c)
+        target_compile_options(api-v3-settings-test PRIVATE -ffunction-sections -fdata-sections)
+        target_link_options(api-v3-settings-test PRIVATE -Wl,--no-export-dynamic -Wl,--gc-sections)
+        target_link_libraries(api-v3-settings-test libnetdata)
 endif()
 
 if(ENABLE_CGROUPS_LOOKUP_SERVER)

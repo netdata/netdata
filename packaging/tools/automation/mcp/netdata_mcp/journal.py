@@ -57,10 +57,10 @@ def usable() -> bool:
 READ_TIMEOUT = 30.0
 
 # Log sources, in process-tree order: the netdata daemon, the otel-plugin
-# supervisor, then its three workers. The worker name matches both the
+# supervisor, then its two workers. The worker name matches both the
 # SYSLOG_IDENTIFIER suffix and the `worker <name>` spawn arg (otel-plugin
 # supervisor.rs / main.rs).
-WORKER_COMPONENTS = ("ledger", "ingestor", "legacy-logs")
+WORKER_COMPONENTS = ("ledger", "ingestor")
 SOURCES = ("daemon", "supervisor", *WORKER_COMPONENTS)
 
 
@@ -174,11 +174,13 @@ async def read_logs(
     lines: int,
     grep: str | None,
     priority: str | None,
+    since: float | None = None,
 ) -> str:
     """Run ``journalctl`` read-only and return its combined output.
 
     Scopes to ``SYSLOG_IDENTIFIER=<identifier>`` and, when ``pid`` is given, to
-    that process. Field matches and options may be freely mixed.
+    that process, and when ``since`` (unix seconds) is given, to entries from
+    then on. Field matches and options may be freely mixed.
     """
     cmd = [
         "journalctl",
@@ -190,6 +192,8 @@ async def read_logs(
         cmd += ["-p", priority]
     if grep:
         cmd += ["--grep", grep]
+    if since is not None:
+        cmd += ["--since", f"@{int(since)}"]
     cmd.append(f"SYSLOG_IDENTIFIER={identifier}")
     if pid is not None:
         cmd.append(f"_PID={pid}")

@@ -100,6 +100,14 @@ class SequenceTests(unittest.TestCase):
     def test_branch_in_optional_slot(self):
         self.assertEqual(self.hits(0xff8, [ADRP_X12, STR_X1_SP, B_SELF, LDR_X0_X12]), [])
 
+    def test_adrp_in_optional_slot(self):
+        # The static Agent's libstdc++ ctype initializer uses adrp x0, ldr q26, adrp x0, ldr q25.
+        adrp_x0, ldr_q26, second_adrp_x0, ldr_q25 = (0x900010a0, 0x3dc0901a, 0xf0001080, 0x3dc09419)
+        self.assertEqual(self.hits(0xffc, [adrp_x0, ldr_q26, second_adrp_x0, ldr_q25]), [])
+
+        second_adrp_x1 = 0xf0001081
+        self.assertEqual(self.hits(0xffc, [adrp_x0, ldr_q26, second_adrp_x1, ldr_q25]), [TEXT_ADDR + 0xffc])
+
     def test_second_instruction_overwrites_adrp_register(self):
         self.assertEqual(self.hits(0xff8, [ADRP_X12, LDR_X12_SP, LDR_X0_X12]), [])
 

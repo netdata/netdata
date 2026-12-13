@@ -43,7 +43,8 @@ PLATFORMS = ('linux', 'freebsd', 'macos', 'windows')
 
 # Plugins the build compiles for some platforms only: the daemon's built-in plugins per OS in
 # packaging/cmake/Modules/NetdataDaemon.cmake, the external ones in NetdataOptions.cmake (eBPF and the Go IPMI and
-# IBM plugins are Linux-only). A plugin not listed here runs on every platform.
+# IBM plugins are Linux-only). A plugin not listed here runs on every platform. wmi.plugin runs on the poller but
+# charts remote Windows hosts on nodes it labels `_os=windows`, so that is the platform its alerts see.
 PLUGIN_PLATFORMS = {
     'cgroups.plugin': ('linux',),
     'charts.d.plugin': ('linux', 'freebsd', 'macos'),
@@ -66,6 +67,7 @@ PLUGIN_PLATFORMS = {
     'tc.plugin': ('linux',),
     'timex.plugin': ('linux', 'freebsd', 'macos'),
     'windows.plugin': ('windows',),
+    'wmi.plugin': ('windows',),
     'xenstat.plugin': ('linux',),
 }
 
@@ -100,8 +102,8 @@ HOST_VARIABLES = {
     'tcp_mem_pressure': _PROC_NET_SOCKSTAT,
 }
 
-# Chart variables stock alerts read (C VARIABLE lines, go.d chart Vars), by the context of the chart that defines
-# them, each with the files that define it.
+# Chart variables stock alerts read, keyed by chart context and variable name. Each path points to the source
+# or chart template that declares the variable.
 _CGROUP_MEMORY = {'memory_limit': ('src/collectors/cgroups.plugin/sys_fs_cgroup.c',)}
 CHART_VARIABLES = {
     'cgroup.mem_usage': _CGROUP_MEMORY,
@@ -116,8 +118,8 @@ CHART_VARIABLES = {
     'cockroachdb.process_file_descriptors': {
         'sys_fd_softlimit': ('src/go/plugin/go.d/collector/cockroachdb/metrics.go',),
     },
-    'postgres.table_bloat_size_perc': {'table_size': ('src/go/plugin/go.d/collector/postgres/charts.go',)},
-    'postgres.index_bloat_size_perc': {'index_size': ('src/go/plugin/go.d/collector/postgres/charts.go',)},
+    'postgres.table_bloat_size_perc': {'table_size': ('src/go/plugin/go.d/collector/postgres/charts.yaml',)},
+    'postgres.index_bloat_size_perc': {'index_size': ('src/go/plugin/go.d/collector/postgres/charts.yaml',)},
     'whoisquery.time_until_expiration': {
         'days_until_expiration_warning': ('src/go/plugin/go.d/collector/whoisquery/charts.go',),
         'days_until_expiration_critical': ('src/go/plugin/go.d/collector/whoisquery/charts.go',),

@@ -302,6 +302,31 @@ func (aai *acceptedActivationIndex) waitForController(id string, token acceptedA
 	}
 }
 
+// waitForOwnership parks the activation on the ownership dependency. It
+// reports whether the exact activation is still current.
+func (aai *acceptedActivationIndex) waitForOwnership(id string, token acceptedActivationToken) bool {
+	aai.mu.Lock()
+	defer aai.mu.Unlock()
+	entry := aai.entries[id]
+	if entry == nil || entry.token != token {
+		return false
+	}
+	entry.waiting, entry.release, entry.controllerResume = true, nil, true
+	return true
+}
+
+// parked reports whether the job has an activation and whether it is parked
+// on a wait rather than running an attempt.
+func (aai *acceptedActivationIndex) parked(id string) (present, waiting bool) {
+	if aai == nil {
+		return false, false
+	}
+	aai.mu.Lock()
+	defer aai.mu.Unlock()
+	entry := aai.entries[id]
+	return entry != nil, entry != nil && entry.waiting
+}
+
 // NotifyDependencyChanged wakes enabled jobs waiting for a named dependency.
 func (dcjc *DynCfgJobController) NotifyDependencyChanged(kind, name string) {
 	if dcjc != nil && dcjc.scheduler != nil && dcjc.scheduler.accepted != nil {

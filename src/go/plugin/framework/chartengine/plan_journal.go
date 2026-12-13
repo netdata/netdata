@@ -14,14 +14,18 @@ import "slices"
 //
 // A nil journal mutates without recording (direct state setup in tests).
 type planJournal struct {
-	token     uint64
-	chartMaps []chartMapUndo
-	dimMaps   []dimMapUndo
-	entryMaps []entryMapUndo
-	charts    []chartUndo
-	dims      []dimUndo
-	entries   []entryUndo
-	seqs      []seqUndo
+	// Context counts are attempt-local facts, installed only at commit.
+	contextCounts map[string]int
+	token         uint64
+	chartMaps     []chartMapUndo
+	dimMaps       []dimMapUndo
+	entryMaps     []entryMapUndo
+	charts        []chartUndo
+	dims          []dimUndo
+	entries       []entryUndo
+	seqs          []seqUndo
+	// scratch takes entries and seqs back once the journal commits or rolls back.
+	scratch *buildScratch
 
 	// byChart indexes chart and dimension-map records by chart for committedChart. It
 	// is built on first use and extended with the records appended since.
@@ -93,16 +97,35 @@ type journalSizing struct {
 }
 
 func newPlanJournal(token uint64, sizing journalSizing) planJournal {
+	return newScratchPlanJournal(token, sizing, nil)
+}
+
+// newScratchPlanJournal records into slices taken from scratch when they fit the
+// previous build's record counts.
+func newScratchPlanJournal(token uint64, sizing journalSizing, scratch *buildScratch) planJournal {
 	j := planJournal{
-		token: token,
+		token:   token,
+		scratch: scratch,
 	}
-	if sizing.entries > 0 {
+	entries, seqs := scratch.takeJournal()
+	if cap(entries) >= sizing.entries {
+		j.entries = entries
+	} else {
 		j.entries = make([]entryUndo, 0, sizing.entries)
 	}
-	if sizing.seqs > 0 {
+	if cap(seqs) >= sizing.seqs {
+		j.seqs = seqs
+	} else {
 		j.seqs = make([]seqUndo, 0, sizing.seqs)
 	}
 	return j
+}
+
+// releaseRecords gives the record slices back to scratch. The journal must not record
+// or roll back afterwards.
+func (j *planJournal) releaseRecords() {
+	j.scratch.releaseJournal(j.entries, j.seqs)
+	j.entries, j.seqs, j.scratch = nil, nil, nil
 }
 
 func (j *planJournal) sizing() journalSizing {
@@ -417,5 +440,6 @@ func (j *planJournal) rollback() {
 	for i := len(j.seqs) - 1; i >= 0; i-- {
 		*j.seqs[i].seq = j.seqs[i].old
 	}
+	j.releaseRecords()
 	*j = planJournal{token: j.token}
 }

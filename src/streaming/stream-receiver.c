@@ -1473,6 +1473,15 @@ void rrdhost_clear_receiver(struct receiver_state *rpt, STREAM_HANDSHAKE reason)
         // Make sure that we detach this thread and don't kill a freshly arriving receiver
 
         if (host->receiver == rpt) {
+            // labels this connection committed and no node info has copied yet stay publishable for a
+            // while after the child goes offline. Set before the online flag is cleared, so the ACLK scan
+            // never sees the child offline with the labels still marked attached. Fails when there are no
+            // such labels: a connection that committed none never extends an earlier deadline.
+            time_t attached = ACLK_STREAMED_LABELS_ATTACHED;
+            __atomic_compare_exchange_n(
+                &host->aclk_streamed_labels_state, &attached, now_boottime_sec() + ACLK_OFFLINE_NODE_INFO_WINDOW_S,
+                false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+
             rrdhost_flag_clear(host, RRDHOST_FLAG_COLLECTOR_ONLINE);
 
             rrdhost_receiver_unlock(host);

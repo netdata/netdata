@@ -4,183 +4,20 @@
 //
 // These tests cover public functions / types that shipped without direct unit
 // coverage on the ebpf_nv branch:
-//   - parseMinimalFunctionLine
-//   - handleNetworkProtocols (via netdataapi buffer)
-//   - buildNetworkProtocolsJSON JSON schema (golden output)
 //   - rebuildEntriesLocked and the SHM flag round-trip
 //   - UpdateSocketApps flag semantics (nil vs non-nil, per-cycle clear)
-//   - runSocketGlobalCollector and runDNSGlobalCollector start-time guards
+//   - runSocketPIDCollector and runDNSGlobalCollector start-time guards
 //   - DNS fallback loader sequencing (plan builder / flavor selection)
 //   - Per-PID socket aggregation API shape (CGO-required)
 
 package main
 
 import (
-	"bytes"
-	"encoding/json"
-	"strconv"
-	"strings"
-	"sync"
 	"testing"
 	"unsafe"
 
-	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 	"github.com/netdata/netdata/src/collectors/ebpf.plugin/ebpfgo.plugin/libbpfloader"
 )
-
-// ---- M10: parseMinimalFunctionLine ----------------------------------------
-
-func TestParseMinimalFunctionLine(t *testing.T) {
-	tests := map[string]struct {
-		line     string
-		wantUID  string
-		wantName string
-	}{
-		"basic FUNCTION line": {
-			line:     `FUNCTION 12345 10 "network-protocols" 3 pluginsd`,
-			wantUID:  "12345",
-			wantName: "network-protocols",
-		},
-		"with args after the name": {
-			line:     `FUNCTION 99 5 "network-protocols some-arg" 3 pluginsd`,
-			wantUID:  "99",
-			wantName: "network-protocols",
-		},
-		"too few fields": {
-			line: `FUNCTION 99 10 "network-protocols"`,
-		},
-		"empty line":          {line: ""},
-		"not a FUNCTION line": {line: `CHART '' '' 'cpu' 'percentage' 'cpu' 'cpu.cpu0' 'line' 100 1 '' 'netdata' 'cpu'`},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			uid, fname := parseMinimalFunctionLine(tc.line)
-			if uid != tc.wantUID {
-				t.Errorf("uid = %q, want %q", uid, tc.wantUID)
-			}
-			if fname != tc.wantName {
-				t.Errorf("name = %q, want %q", fname, tc.wantName)
-			}
-		})
-	}
-}
-
-// ---- M10: handleNetworkProtocols (netdataapi buffer) -----------------------
-
-// runWithBuffer is a small helper that builds a netdataapi API over a bytes.Buffer
-// so handleNetworkProtocols can write to it without a real pluginsd stdout.
-func runWithBuffer(fn func(api *netdataapi.API)) string {
-	var buf bytes.Buffer
-	api := netdataapi.New(&buf)
-	fn(api)
-	return buf.String()
-}
-
-func TestHandleNetworkProtocols_NoDataYet(t *testing.T) {
-	store := newSocketFunctionStore(5)
-	got := runWithBuffer(func(api *netdataapi.API) {
-		handleNetworkProtocols(api, store, "uid-no-data")
-	})
-	if !strings.Contains(got, "503") {
-		t.Fatalf("expected 503 status in response, got: %s", got)
-	}
-	if !strings.Contains(got, "data not yet available") {
-		t.Fatalf("expected 'data not yet available' message, got: %s", got)
-	}
-}
-
-func TestHandleNetworkProtocols_WithData(t *testing.T) {
-	store := newSocketFunctionStore(5)
-	store.update(socketGlobalPublish{
-		tcpDimReceivedCalls: 7,
-		tcpDimSentCalls:     11,
-		udpRecvCalls:        13,
-		udpSendCalls:        17,
-	})
-
-	got := runWithBuffer(func(api *netdataapi.API) {
-		handleNetworkProtocols(api, store, "uid-with-data")
-	})
-
-	if !strings.Contains(got, "200") {
-		t.Fatalf("expected 200 status in response, got: %s", got)
-	}
-	if !strings.Contains(got, `"status":200`) {
-		t.Fatalf("expected JSON status=200 in payload, got: %s", got)
-	}
-	// The data table must carry the published counters.
-	if !strings.Contains(got, "TCP") || !strings.Contains(got, "UDP") {
-		t.Fatalf("expected TCP and UDP rows in payload, got: %s", got)
-	}
-}
-
-// ---- M10: JSON function payload schema (golden) ---------------------------
-
-func TestJSONFunctionPayloadSchema_GoldenKeys(t *testing.T) {
-	// Build a small but complete payload and assert the JSON has the schema
-	// the network-viewer plugin expects. This is the schema pin: a column
-	// rename or row reorder breaks this test.
-	p := socketGlobalPublish{
-		tcpDimReceivedCalls: 1,
-		tcpDimSentCalls:     2,
-		udpRecvCalls:        3,
-		udpSendCalls:        4,
-	}
-	payload, err := buildNetworkProtocolsJSON(p, 5, 1_700_000_000)
-	if err != nil {
-		t.Fatalf("buildNetworkProtocolsJSON: %v", err)
-	}
-
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(payload), &raw); err != nil {
-		t.Fatalf("unmarshal: %v\npayload: %s", err, payload)
-	}
-
-	requiredKeys := []string{
-		"status", "type", "update_every", "has_history", "help",
-		"data", "columns", "default_sort_column", "charts",
-		"default_charts", "group_by", "expires",
-	}
-	for _, k := range requiredKeys {
-		if _, ok := raw[k]; !ok {
-			t.Errorf("missing top-level key %q in payload: %s", k, payload)
-		}
-	}
-
-	requiredColumns := []string{
-		"Transport", "Family", "Received", "Sent", "Errors",
-		"ConnActive", "ConnEstablished", "ConnPassive", "ConnReset",
-		"SegsTotal", "SegsRetransmitted", "DatagramsNoPort",
-	}
-	cols, ok := raw["columns"].(map[string]any)
-	if !ok {
-		t.Fatalf("columns is not an object: %s", payload)
-	}
-	for _, c := range requiredColumns {
-		if _, ok := cols[c]; !ok {
-			t.Errorf("missing column %q in payload: %s", c, payload)
-		}
-	}
-
-	// Sent must come after Received in the column order — the chart
-	// definition ("Traffic") sorts by the column order.
-	if got := mustIndexString(cols["Received"].(map[string]any)["index"]); got != "2" {
-		t.Errorf("Received index = %s, want 2", got)
-	}
-	if got := mustIndexString(cols["Sent"].(map[string]any)["index"]); got != "3" {
-		t.Errorf("Sent index = %s, want 3", got)
-	}
-}
-
-func mustIndexString(v any) string {
-	switch x := v.(type) {
-	case string:
-		return x
-	case float64:
-		return strconv.FormatInt(int64(x), 10)
-	}
-	return ""
-}
 
 // ---- M10: UpdateSocketApps flag semantics / SHM flag round-trip -----------
 
@@ -309,25 +146,25 @@ func TestRebuildEntries_AppendsSocketOnlyPIDs(t *testing.T) {
 	}
 }
 
-// ---- M10: runSocketGlobalCollector / runDNSGlobalCollector guards ---------
+// ---- M10: runSocketPIDCollector / runDNSGlobalCollector guards ---------
 
-func TestRunSocketGlobalCollector_NilHandleIsNoOp(t *testing.T) {
+func TestRunSocketPIDCollector_NilHandleIsNoOp(t *testing.T) {
 	// A nil handle must not panic. The function returns immediately.
 	defer func() {
 		if r := recover(); r != nil {
 			t.Fatalf("nil handle panicked: %v", r)
 		}
 	}()
-	runSocketGlobalCollector(nil, nil, make(chan struct{}), 5, nil, nil, false)
+	runSocketPIDCollector(nil, nil, make(chan struct{}), 5, nil, false)
 }
 
-func TestRunSocketGlobalCollector_NilRuntimeIsNoOp(t *testing.T) {
+func TestRunSocketPIDCollector_NilRuntimeIsNoOp(t *testing.T) {
 	defer func() {
 		if r := recover(); r != nil {
 			t.Fatalf("nil runtime panicked: %v", r)
 		}
 	}()
-	runSocketGlobalCollector(nil, &SocketLegacyHandle{}, make(chan struct{}), 5, nil, nil, false)
+	runSocketPIDCollector(nil, &SocketLegacyHandle{}, make(chan struct{}), 5, nil, false)
 }
 
 // runDNSGlobalCollector is harder to exercise without a real DNS runtime;
@@ -413,73 +250,4 @@ func TestSocketPIDEntryLayout(t *testing.T) {
 	if got, want := unsafe.Offsetof(libbpfloader.SocketPIDEntry{}.BytesSent), uintptr(8); got != want {
 		t.Fatalf("unsafe.Offsetof(SocketPIDEntry.BytesSent) = %d, want %d", got, want)
 	}
-}
-
-// ---- M10: cgroups/network-viewer consumer smoke ---------------------------
-
-// TestNetworkProtocolsFunctionTableResponseShape pins the column ordering
-// netdataapi consumers (network-viewer, Cloud) rely on: Transport at index 0,
-// Family at 1, Received at 2, Sent at 3. Changing the order breaks dashboards.
-func TestNetworkProtocolsFunctionTableResponseShape(t *testing.T) {
-	payload, err := buildNetworkProtocolsJSON(socketGlobalPublish{}, 5, 1)
-	if err != nil {
-		t.Fatalf("buildNetworkProtocolsJSON: %v", err)
-	}
-	var resp fnTableResponse
-	if err := json.Unmarshal([]byte(payload), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if len(resp.Data) != 2 {
-		t.Fatalf("Data len = %d, want 2", len(resp.Data))
-	}
-	if got, _ := resp.Data[0][0].(string); got != "TCP" {
-		t.Errorf("Data[0][0] = %q, want \"TCP\"", got)
-	}
-	if got, _ := resp.Data[1][0].(string); got != "UDP" {
-		t.Errorf("Data[1][0] = %q, want \"UDP\"", got)
-	}
-	if _, ok := resp.Columns["Transport"]; !ok {
-		t.Error("Columns missing Transport")
-	}
-	if _, ok := resp.Columns["Received"]; !ok {
-		t.Error("Columns missing Received")
-	}
-	if _, ok := resp.Columns["Sent"]; !ok {
-		t.Error("Columns missing Sent")
-	}
-}
-
-// TestSocketFunctionStore_ConcurrentUpdateSnapshot is a smoke test that the
-// RWMutex guards active updates against concurrent snapshots. The assertion
-// is structural — wg.Wait() must complete without panic or data race — and
-// the race detector (when enabled) is the actual gate.
-func TestSocketFunctionStore_ConcurrentUpdateSnapshot(t *testing.T) {
-	store := newSocketFunctionStore(5)
-
-	const writers = 4
-	const writes = 200
-
-	var wg sync.WaitGroup
-	wg.Add(writers + 1)
-
-	for i := range writers {
-		go func(seed int) {
-			defer wg.Done()
-			for j := range writes {
-				store.update(socketGlobalPublish{
-					tcpDimReceivedCalls: uint64(seed*writes + j),
-					tcpDimSentCalls:     uint64(j),
-				})
-			}
-		}(i)
-	}
-
-	go func() {
-		defer wg.Done()
-		for range writers * writes {
-			_, _ = store.snapshot()
-		}
-	}()
-
-	wg.Wait()
 }

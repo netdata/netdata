@@ -3,7 +3,8 @@
 #include "commands.h"
 #include "../stream-sender-internals.h"
 
-void stream_send_rrdset_metrics_v1(RRDSET_STREAM_BUFFER *rsb, RRDSET *st) {
+// no_duration: send BEGIN without the time since the last sample, so the parent measures it itself
+void stream_send_rrdset_metrics_v1(RRDSET_STREAM_BUFFER *rsb, RRDSET *st, bool no_duration) {
     RRDHOST *host = st->rrdhost; (void)host;
     BUFFER *wb = rsb->wb;
     struct sender_state *s = host->sender; (void)s;
@@ -13,7 +14,7 @@ void stream_send_rrdset_metrics_v1(RRDSET_STREAM_BUFFER *rsb, RRDSET *st) {
     buffer_fast_strcat(wb, rrdset_id(st), string_strlen(st->id));
     buffer_fast_strcat(wb, "\" ", 2);
 
-    if(st->last_collected_time.tv_sec > st->stream.snd.resync_time_s)
+    if(!no_duration && st->last_collected_time.tv_sec > st->stream.snd.resync_time_s)
         buffer_print_uint64(wb, st->usec_since_last_update);
     else
         buffer_fast_strcat(wb, "0", 1);

@@ -3,7 +3,6 @@
 package snmp_traps
 
 import (
-	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -58,80 +57,11 @@ func withTestBuildinfoVarLibDir(t *testing.T, dir string) {
 	})
 }
 
-func TestNetdataJournalHostStateDirUsesNetdataLibDir(t *testing.T) {
-	if pluginconfig.VarLibDir() != "" {
-		t.Skip("pluginconfig VarLibDir is already initialized")
-	}
-
-	libDir := filepath.Join(t.TempDir(), "varlib")
-	t.Setenv(netdataLibDirEnv, libDir)
-	withTestBuildinfoVarLibDir(t, "/opt/netdata/var/lib/netdata")
-
-	want := filepath.Join(libDir, journalHostStateDirName)
-	if got := netdataJournalHostStateDir(); got != want {
-		t.Fatalf("netdataJournalHostStateDir() = %q, want %q", got, want)
-	}
-}
-
-func TestNetdataJournalHostStateDirUsesBuildinfoVarLibDir(t *testing.T) {
-	if pluginconfig.VarLibDir() != "" {
-		t.Skip("pluginconfig VarLibDir is already initialized")
-	}
-
-	t.Setenv(netdataLibDirEnv, "")
-	libDir := filepath.Join(t.TempDir(), "opt", "netdata", "var", "lib", "netdata")
-	withTestBuildinfoVarLibDir(t, libDir)
-
-	want := filepath.Join(libDir, journalHostStateDirName)
-	if got := netdataJournalHostStateDir(); got != want {
-		t.Fatalf("netdataJournalHostStateDir() = %q, want %q", got, want)
-	}
-}
-
-func TestNetdataHostFilesystemPrefixUsesNetdataHostPrefix(t *testing.T) {
-	prefix := filepath.Join(t.TempDir(), "host", "..", "host")
-	t.Setenv("NETDATA_HOST_PREFIX", prefix)
-
-	want := filepath.Clean(os.Getenv("NETDATA_HOST_PREFIX"))
-	if got := netdataHostFilesystemPrefix(); got != want {
-		t.Fatalf("netdataHostFilesystemPrefix() = %q, want %q", got, want)
-	}
-}
-
-func TestNetdataHostFilesystemPrefixIgnoresEmptyNetdataHostPrefix(t *testing.T) {
-	t.Setenv("NETDATA_HOST_PREFIX", "  ")
-
-	if got := netdataHostFilesystemPrefix(); got != "" {
-		t.Fatalf("netdataHostFilesystemPrefix() = %q, want empty", got)
-	}
-}
-
-func TestJournalHostLoadConfigIncludesHostFilesystemPrefix(t *testing.T) {
-	if pluginconfig.VarLibDir() != "" {
-		t.Skip("pluginconfig VarLibDir is already initialized")
-	}
-
-	t.Setenv("NETDATA_HOST_PREFIX", "/host")
-	t.Setenv(netdataLibDirEnv, "")
-	libDir := filepath.Join(t.TempDir(), "opt", "netdata", "var", "lib", "netdata")
-	withTestBuildinfoVarLibDir(t, libDir)
-
-	cfg := journalHostLoadConfig()
-
-	if got, want := cfg.StateDir, filepath.Join(libDir, journalHostStateDirName); got != want {
-		t.Fatalf("StateDir = %q, want %q", got, want)
-	}
-	if got, want := cfg.HostFilesystemPrefix, "/host"; got != want {
-		t.Fatalf("HostFilesystemPrefix = %q, want %q", got, want)
-	}
-}
-
 func TestNetdataEngineStateRootUsesNetdataLibDir(t *testing.T) {
 	if pluginconfig.VarLibDir() != "" {
 		t.Skip("pluginconfig VarLibDir is already initialized")
 	}
 
-	t.Setenv(netdataLibDirEnv, "")
 	libDir := filepath.Join(t.TempDir(), "opt", "netdata", "var", "lib", "netdata")
 	withTestBuildinfoVarLibDir(t, libDir)
 

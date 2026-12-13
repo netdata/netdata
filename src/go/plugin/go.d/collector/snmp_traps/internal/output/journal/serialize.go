@@ -5,6 +5,7 @@ package journal
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -13,6 +14,15 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/model"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
+)
+
+var (
+	errNilEntry          = errors.New("nil trap entry")
+	errMissingJobName    = errors.New("missing job name")
+	errMissingSourceIP   = errors.New("missing source IP")
+	errNegativeTimestamp = errors.New("negative timestamp")
+	errMissingTrapOID    = errors.New("missing trap OID for trap report")
 )
 
 var severityToPriority = map[model.Severity]string{
@@ -275,40 +285,45 @@ func buildTrapEnrichmentJSON(entry *model.TrapEntry) ([]byte, error) {
 	return json.Marshal(entry.Enrichment)
 }
 
+// hotSerializer encodes trap entries as journal fields. The journal writer calls it from one worker goroutine.
 type hotSerializer struct {
-	payloads            [][]byte
-	buf                 []byte
-	labelKeys           []string
-	trapVarFieldNames   map[string]struct{}
-	jsonEntries         []output.ProjectedVarbind
-	varbindProjector    output.VarbindProjector
-	binaryEncodedFields int
+	fields *eventjournal.Fields
+	// buf is the value buffer of the field being built between fields.Begin and fields.End.
+	buf               []byte
+	labelKeys         []string
+	trapVarFieldNames map[string]struct{}
+	jsonEntries       []output.ProjectedVarbind
+	varbindProjector  output.VarbindProjector
 }
 
-func (s *hotSerializer) serialize(entry *model.TrapEntry) ([][]byte, int, error) {
-	s.reset()
+var _ eventjournal.Encoder[*model.TrapEntry] = (*hotSerializer)(nil)
+
+func (s *hotSerializer) Encode(entry *model.TrapEntry, fields *eventjournal.Fields) error {
+	s.fields = fields
+	s.labelKeys = s.labelKeys[:0]
 
 	if entry == nil {
-		return nil, 0, errNilEntry
+		return errNilEntry
 	}
 	if entry.JobName == "" {
-		return nil, 0, errMissingJobName
+		return errMissingJobName
 	}
 	if entry.ReceivedRealtimeUsec < 0 || entry.ReceivedMonotonicUsec < 0 {
-		return nil, 0, errNegativeTimestamp
+		return errNegativeTimestamp
 	}
+	fields.SetTimestamp(entry.ReceivedRealtimeUsec, entry.ReceivedMonotonicUsec)
 
 	isDedupSummary := entry.ReportType == model.ReportTypeDedupSummary
 	isDecodeError := entry.ReportType == model.ReportTypeDecodeError
 
 	if !isDedupSummary && !isDecodeError {
 		if entry.TrapOID == "" {
-			return nil, 0, errMissingTrapOID
+			return errMissingTrapOID
 		}
 	}
 	if !isDedupSummary {
 		if entry.SourceIP == "" && entry.SourceUDPPeer == "" && entry.DeviceHostname == "" {
-			return nil, 0, errMissingSourceIP
+			return errMissingSourceIP
 		}
 	}
 
@@ -395,7 +410,7 @@ func (s *hotSerializer) serialize(entry *model.TrapEntry) ([][]byte, int, error)
 		val := entry.Labels[key]
 		upperKey := strings.ToUpper(key)
 		if !isValidTrapTagKey(upperKey) {
-			return nil, 0, fmt.Errorf("invalid label key for TRAP_TAG: %q", key)
+			return fmt.Errorf("invalid label key for TRAP_TAG: %q", key)
 		}
 		s.addStringField(trapTagJournalFieldNameFor(upperKey), val)
 	}
@@ -406,40 +421,23 @@ func (s *hotSerializer) serialize(entry *model.TrapEntry) ([][]byte, int, error)
 
 	if entry.Enrichment != nil {
 		if err := s.addTrapEnrichmentField(entry); err != nil {
-			return nil, 0, fmt.Errorf("TRAP_ENRICHMENT: %w", err)
+			return fmt.Errorf("TRAP_ENRICHMENT: %w", err)
 		}
 	}
 
 	if err := s.addTrapJSONField(entry); err != nil {
-		return nil, 0, fmt.Errorf("TRAP_JSON: %w", err)
+		return fmt.Errorf("TRAP_JSON: %w", err)
 	}
 
-	return s.payloads, s.binaryEncodedFields, nil
-}
-
-func (s *hotSerializer) reset() {
-	s.payloads = s.payloads[:0]
-	s.buf = s.buf[:0]
-	s.labelKeys = s.labelKeys[:0]
-	s.binaryEncodedFields = 0
+	return nil
 }
 
 func (s *hotSerializer) addStringField(name, value string) {
-	start := len(s.buf)
-	s.buf = append(s.buf, name...)
-	s.buf = append(s.buf, '=')
-	valueStart := len(s.buf)
-	s.buf = append(s.buf, value...)
-	s.addPayload(start, valueStart, name != "MESSAGE")
+	s.fields.AddString(name, value)
 }
 
 func (s *hotSerializer) addIntField(name string, value int64) {
-	start := len(s.buf)
-	s.buf = append(s.buf, name...)
-	s.buf = append(s.buf, '=')
-	valueStart := len(s.buf)
-	s.buf = strconv.AppendInt(s.buf, value, 10)
-	s.addPayload(start, valueStart, true)
+	s.fields.AddInt(name, value)
 }
 
 func (s *hotSerializer) addDecodeErrorFields(info *model.DecodeErrorInfo) {
@@ -462,13 +460,6 @@ func (s *hotSerializer) addDecodeErrorFields(info *model.DecodeErrorInfo) {
 	if info.EngineID != "" {
 		s.addStringField("TRAP_ENGINE_ID", info.EngineID)
 	}
-}
-
-func (s *hotSerializer) addPayload(start, valueStart int, countBinary bool) {
-	if countBinary && journalFieldNeedsBinary(s.buf[valueStart:]) {
-		s.binaryEncodedFields++
-	}
-	s.payloads = append(s.payloads, s.buf[start:])
 }
 
 func (s *hotSerializer) sortedLabelKeys(labels map[string]string) []string {
@@ -503,10 +494,7 @@ func (s *hotSerializer) trapVarbindFieldState(size int) *trapVarbindFieldState {
 }
 
 func (s *hotSerializer) addTrapJSONField(entry *model.TrapEntry) error {
-	start := len(s.buf)
-	s.buf = append(s.buf, "TRAP_JSON"...)
-	s.buf = append(s.buf, '=')
-	valueStart := len(s.buf)
+	s.buf = s.fields.Begin("TRAP_JSON")
 
 	if entry.SummaryCounts != nil || entry.DecodeError != nil {
 		trapJSON, err := buildTrapJSON(entry)
@@ -514,14 +502,14 @@ func (s *hotSerializer) addTrapJSONField(entry *model.TrapEntry) error {
 			return err
 		}
 		s.buf = append(s.buf, trapJSON...)
-		s.addPayload(start, valueStart, true)
+		s.fields.End(s.buf)
 		return nil
 	}
 
 	if err := s.appendTrapJSONObject(entry); err != nil {
 		return err
 	}
-	s.addPayload(start, valueStart, true)
+	s.fields.End(s.buf)
 	return nil
 }
 
@@ -531,12 +519,9 @@ func (s *hotSerializer) addTrapEnrichmentField(entry *model.TrapEntry) error {
 		return err
 	}
 
-	start := len(s.buf)
-	s.buf = append(s.buf, "TRAP_ENRICHMENT"...)
-	s.buf = append(s.buf, '=')
-	valueStart := len(s.buf)
+	s.buf = s.fields.Begin("TRAP_ENRICHMENT")
 	s.buf = append(s.buf, enrichmentJSON...)
-	s.addPayload(start, valueStart, true)
+	s.fields.End(s.buf)
 	return nil
 }
 

@@ -147,7 +147,7 @@ func (vb *vnodeBinding) publishAcquisition(ctx context.Context, commands jobmgr.
 				return nil, agentdiscovery.ErrVNodeRevision
 			}
 			cleanup := vb.configCreateCleanup(entry.Config)
-			return newPreparedVNodeTransaction(scope, prepared, result, func() error {
+			return vb.newPreparedVNodeTransaction(scope, prepared, result, func() error {
 				if err := prepared.MetadataError(); err != nil {
 					jobmgr.ObserveDiagnostic(vb.diagnostics, jobmgr.DiagnosticEvent{
 						Level: jobmgr.DiagnosticWarning, Name: "vnode acquired metadata rejected",

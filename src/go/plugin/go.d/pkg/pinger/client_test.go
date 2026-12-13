@@ -4,6 +4,7 @@ package pinger
 
 import (
 	"context"
+	"runtime"
 	"sync"
 	"syscall"
 	"testing"
@@ -23,17 +24,19 @@ type fakeResult struct {
 }
 
 type fakeRunner struct {
-	mu      sync.Mutex
-	byHost  map[string][]fakeResult
-	called  []string
-	lastCfg ProbeConfig
-	lastCtx context.Context
+	mu       sync.Mutex
+	byHost   map[string][]fakeResult
+	called   []string
+	lastCfg  ProbeConfig
+	lastEcho *EchoConfig
+	lastCtx  context.Context
 }
 
-func (r *fakeRunner) probe(ctx context.Context, host string, cfg ProbeConfig) (*probing.Statistics, error) {
+func (r *fakeRunner) probe(ctx context.Context, host string, cfg ProbeConfig, echo *EchoConfig) (*probeStats, error) {
 	r.mu.Lock()
 	r.called = append(r.called, host)
 	r.lastCfg = cfg
+	r.lastEcho = echo
 	r.lastCtx = ctx
 
 	queue := r.byHost[host]
@@ -63,7 +66,10 @@ func (r *fakeRunner) probe(ctx context.Context, host string, cfg ProbeConfig) (*
 	default:
 	}
 
-	return res.stats, res.err
+	if res.err != nil || res.stats == nil {
+		return nil, res.err
+	}
+	return &probeStats{Statistics: res.stats}, nil
 }
 
 func TestClient_ProbeDoesNotMutateState(t *testing.T) {
@@ -202,13 +208,16 @@ func TestClient_ProbeUsesFakeRunnerSeam(t *testing.T) {
 		},
 	}
 
-	c, err := newClient(testConfig(), logger.NewWithWriter(nil), runner)
+	cfg := testConfig()
+	cfg.Echo = &EchoConfig{PayloadSize: 8972, DoNotFragment: runtime.GOOS == "linux"}
+	c, err := newClient(cfg, logger.NewWithWriter(nil), runner)
 	require.NoError(t, err)
 
 	_, err = c.Probe(context.Background(), "host")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"host"}, runner.called)
-	assert.Equal(t, testConfig().Probe.Timeout, runner.lastCfg.Timeout)
+	assert.Equal(t, cfg.Probe, runner.lastCfg)
+	assert.Equal(t, cfg.Echo, runner.lastEcho)
 }
 
 func TestClient_ProbePassesContextToRunner(t *testing.T) {

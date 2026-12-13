@@ -28,55 +28,87 @@ func socketIntervalDelta(curr, prev ebpfSocketPublishApps) ebpfSocketPublishApps
 	}
 }
 
-// UpdateSocketApps stores the latest per-PID socket snapshot and rebuilds the
-// merged entry set.  Called by the socket collector each cycle.
-//
-// On the success path (entries != nil) this function computes per-interval
-// deltas (raw BPF counter - previous raw BPF counter) before writing to
-// socketData.  New PIDs emit zero on their first cycle to suppress the initial
-// spike that would otherwise appear when they first enter the BPF map.  Exited
-// PIDs are absent from entries and therefore absent from socketData, so the
-// rebuild drops their socket contribution automatically.
-//
-// entries == nil signals a failed collection cycle: the socket contribution is
-// cleared but the SOCKET flag is left untouched (the caller clears it via
-// MarkSocketInactive).
+// configureSocketPublication is called before the socket collector starts.
+// Only a slower SHM owner needs to combine socket samples between publishes.
+func (s *ebpfSharedMemoryStore) configureSocketPublication(socketEvery, publishEvery uint32) {
+	if publishEvery > socketEvery {
+		s.mu.Lock()
+		s.socketPublishEvery = publishEvery
+		s.mu.Unlock()
+	}
+}
+
+// UpdateSocketApps computes deltas from consecutive raw readings. A first
+// observation establishes a baseline and an absent PID loses its baseline.
 func (s *ebpfSharedMemoryStore) UpdateSocketApps(entries []libbpfloader.SocketPIDEntry, updateEverySec uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	clear(s.socketData)
-
-	// Set the SOCKET flag only on the success path (entries != nil).
-	// clearSocketApps() passes nil to signal a failed collection cycle; the
-	// caller clears the flag via MarkSocketInactive() before calling here.
-	if entries != nil {
-		s.activeModules |= ebpfgoSHMFlagSocket
-		clear(s.nextPrevSocketData)
-		for _, e := range entries {
-			raw := ebpfSocketPublishApps{
-				BytesSent:           e.BytesSent,
-				BytesReceived:       e.BytesReceived,
-				CallTCPSent:         e.CallTCPSent,
-				CallTCPReceived:     e.CallTCPReceived,
-				Retransmit:          e.Retransmit,
-				CallUDPSent:         e.CallUDPSent,
-				CallUDPReceived:     e.CallUDPReceived,
-				CallClose:           e.CallClose,
-				CallTCPV4Connection: e.CallTCPV4Connection,
-				CallTCPV6Connection: e.CallTCPV6Connection,
-				UpdateEverySec:      updateEverySec,
-			}
-			s.nextPrevSocketData[e.PID] = raw
-			if prev, ok := s.prevSocketData[e.PID]; ok {
-				s.socketData[e.PID] = socketIntervalDelta(raw, prev)
-			} else {
-				// New PID: emit zero this cycle; first-cycle spike suppressed.
-				s.socketData[e.PID] = ebpfSocketPublishApps{}
-			}
+	// A successful empty native snapshot can be nil. Only a failed cycle
+	// has no interval and must preserve the previous PID baselines.
+	failed := entries == nil && updateEverySec == 0
+	if s.socketPublishEvery == 0 {
+		clear(s.socketData)
+		if failed {
+			s.rebuildEntriesLocked()
+			return
 		}
-		s.prevSocketData, s.nextPrevSocketData = s.nextPrevSocketData, s.prevSocketData
+	} else if failed {
+		// MarkSocketInactive hid the pending deltas from the slower publisher.
+		return
 	}
 
+	s.activeModules |= ebpfgoSHMFlagSocket
+	clear(s.nextPrevSocketData)
+	for _, e := range entries {
+		raw := ebpfSocketPublishApps{
+			BytesSent:           e.BytesSent,
+			BytesReceived:       e.BytesReceived,
+			CallTCPSent:         e.CallTCPSent,
+			CallTCPReceived:     e.CallTCPReceived,
+			Retransmit:          e.Retransmit,
+			CallUDPSent:         e.CallUDPSent,
+			CallUDPReceived:     e.CallUDPReceived,
+			CallClose:           e.CallClose,
+			CallTCPV4Connection: e.CallTCPV4Connection,
+			CallTCPV6Connection: e.CallTCPV6Connection,
+			UpdateEverySec:      updateEverySec,
+		}
+		s.nextPrevSocketData[e.PID] = raw
+
+		var delta ebpfSocketPublishApps
+		if prev, ok := s.prevSocketData[e.PID]; ok {
+			delta = socketIntervalDelta(raw, prev)
+		}
+		if s.socketPublishEvery != 0 {
+			delta.add(s.socketData[e.PID])
+			// Even when the cadences do not divide evenly, the reader
+			// displays this entire delta over one nominal SHM interval.
+			delta.UpdateEverySec = s.socketPublishEvery
+		}
+		s.socketData[e.PID] = delta
+	}
+
+	if s.socketPublishEvery != 0 && len(s.socketData) > len(s.nextPrevSocketData) {
+		for pid := range s.socketData {
+			if _, present := s.nextPrevSocketData[pid]; !present {
+				delete(s.socketData, pid)
+			}
+		}
+	}
+	s.prevSocketData, s.nextPrevSocketData = s.nextPrevSocketData, s.prevSocketData
 	s.rebuildEntriesLocked()
+}
+
+func (p *ebpfSocketPublishApps) add(delta ebpfSocketPublishApps) {
+	p.BytesSent += delta.BytesSent
+	p.BytesReceived += delta.BytesReceived
+	p.CallTCPSent += delta.CallTCPSent
+	p.CallTCPReceived += delta.CallTCPReceived
+	p.Retransmit += delta.Retransmit
+	p.CallUDPSent += delta.CallUDPSent
+	p.CallUDPReceived += delta.CallUDPReceived
+	p.CallClose += delta.CallClose
+	p.CallTCPV4Connection += delta.CallTCPV4Connection
+	p.CallTCPV6Connection += delta.CallTCPV6Connection
 }

@@ -5,8 +5,11 @@ package discovery
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 	"github.com/stretchr/testify/require"
 )
@@ -27,6 +30,23 @@ func commitConfig(t *testing.T, vc *VNodeConfiguration, c *vnodes.Config) {
 	require.NoError(t, err)
 	_, err = p.Commit()
 	require.NoError(t, err)
+}
+
+func TestLookupGUIDBeforeMetadataAcquisition(t *testing.T) {
+	vc, err := NewVNodeConfigurationWithInitial(nil)
+	require.NoError(t, err)
+	c := snmpConfig(t, "router", "test-device")
+	commitConfig(t, vc, c)
+	snapshot, ok := vc.Lookup("router")
+	require.True(t, ok)
+	require.Nil(t, snapshot.Vnode)
+	guid, ok := vc.LookupGUID("router")
+	require.True(t, ok)
+	want, err := vnodes.ConfiguredGUIDKey(c.IdentityGUID())
+	require.NoError(t, err)
+	require.Equal(t, want, guid)
+	_, ok = vc.LookupGUID("unknown")
+	require.False(t, ok)
 }
 func publishMetadata(t *testing.T, vc *VNodeConfiguration, token *AcquisitionToken, m *vnodes.Metadata, failed bool) {
 	t.Helper()
@@ -123,4 +143,32 @@ func TestSNMPReservesIdentityBeforeReadinessAndRejectsHostnameCollision(t *testi
 	ready, _ := vc.Authored("b")
 	require.NotNil(t, ready.Snapshot.Vnode)
 	require.False(t, ready.Failed)
+}
+
+// An acquisition commits a new vnode revision with the authored configuration
+// unchanged: the identity GUID and ha the node rule reads stay as they were,
+// and the snapshot's GUID is the identity GUID, derived for SNMP.
+func TestAcquisitionKeepsVnodeOwnership(t *testing.T) {
+	vc := newTestVNodeConfiguration(t)
+	c := snmpConfig(t, "router", "device")
+	c.HA = &ownershipunit.Option{Name: "router"}
+	staleAfter := confopt.Duration(time.Minute)
+	c.StaleAfter = &staleAfter
+	require.NoError(t, c.Validate())
+	commitConfig(t, vc, c)
+	token, _ := vc.Acquisition("router")
+
+	prepared, err := vc.PrepareMetadata(token, &vnodes.Metadata{Hostname: "device-name"}, false)
+	require.NoError(t, err)
+	id, before, after := prepared.Change()
+	require.Equal(t, "router", id)
+	require.NotNil(t, before)
+	require.NotNil(t, after)
+	require.Equal(t, before.IdentityGUID(), after.IdentityGUID())
+	require.Equal(t, before.HA, after.HA)
+
+	snapshot, err := prepared.Commit()
+	require.NoError(t, err)
+	require.NotNil(t, snapshot.Vnode)
+	require.Equal(t, c.IdentityGUID(), snapshot.Vnode.GUID)
 }

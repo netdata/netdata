@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/logger"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/dem/synthetic/browserruntime"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,47 +19,43 @@ type healthLog struct {
 	data bytes.Buffer
 }
 
+func TestMissingNativePackageHasPackageGuidanceAndSafeClose(t *testing.T) {
+	h := newUnavailable(ModeNative, browserruntime.ErrUnavailable)
+	require.ErrorContains(t, h.Ready(), "netdata-dem-runtime package")
+	require.ErrorIs(t, h.Ready(), browserruntime.ErrUnavailable)
+	require.NoError(t, h.Close())
+}
+
 func (l *healthLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.data.Write(p)
 }
+
 func (l *healthLog) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.data.String() }
 
-func TestSetupLoggingRequiresDemandAndChangedError(t *testing.T) {
-	unavailable := errors.New("installed manifest missing")
-	h := New(Config{Unavailable: unavailable})
-	var logs healthLog
-	h.log = logger.NewWithWriter(&logs)
-	h.setState(StateUnavailable, unavailable)
-	require.Empty(t, logs.String())
-	intent, err := h.Prepare(collectorapi.JobConfigIdentity{}, collectorapi.JobConfigIdentity{1}, nil)
+func TestUnavailableSetupKeepsDependenciesUsable(t *testing.T) {
+	h := newUnavailable(ModeManaged, errors.New("runtime unavailable"))
+	defer h.Close()
+	dependencies, err := h.Dependencies(nil)
 	require.NoError(t, err)
-	intent.Commit()
-	for range 3 {
-		h.setState(StateUnavailable, unavailable)
-	}
-	require.Equal(t, 1, strings.Count(logs.String(), "DEM runtime setup unavailable"))
-	h.setState(StateUnavailable, errors.New("runtime downloads disabled"))
-	require.Equal(t, 2, strings.Count(logs.String(), "DEM runtime setup unavailable"))
-	h.setState(StateReady, nil)
-	require.Equal(t, 2, strings.Count(logs.String(), "DEM runtime"))
-	require.NoError(t, h.Close())
+	require.Len(t, dependencies, 1)
+	require.ErrorContains(t, dependencies[0].Ready(), "runtime unavailable")
+	_, err = h.BeginUse()
+	require.Error(t, err)
 }
 
 func TestMaintenanceLoggingAndRecoveryAreOperationSpecific(t *testing.T) {
-	h := New(Config{})
+	h := newUnavailable(ModeManaged, browserruntime.ErrUnavailable)
 	var logs healthLog
 	h.log = logger.NewWithWriter(&logs)
 	h.setMaintenance("cleanup", errors.New("trash blocked"))
 	h.setMaintenance("cleanup", errors.New("trash blocked"))
 	require.Equal(t, 1, strings.Count(logs.String(), "cleanup failed"))
-	h.setMaintenance("demand commit", errors.New("claim metadata blocked"))
+	h.setMaintenance("execution completion", errors.New("execution metadata blocked"))
 	h.setMaintenance("cleanup", nil)
-	require.Contains(t, h.Status().MaintenanceError, "claim metadata blocked")
-	require.NotContains(t, h.Status().MaintenanceError, "trash blocked")
 	require.Equal(t, 1, strings.Count(logs.String(), "cleanup recovered"))
-	h.setMaintenance("demand commit", nil)
-	require.Empty(t, h.Status().MaintenanceError)
-	require.Equal(t, 1, strings.Count(logs.String(), "demand commit recovered"))
+	require.NotContains(t, logs.String(), "execution completion recovered", "cleanup cannot clear another operation")
+	h.setMaintenance("execution completion", nil)
+	require.Equal(t, 1, strings.Count(logs.String(), "execution completion recovered"))
 }

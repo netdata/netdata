@@ -32,8 +32,6 @@ func (w *cleanupOrderWriter) Write(entry *model.TrapEntry) error {
 	return nil
 }
 
-func (*cleanupOrderWriter) Flush() error { return nil }
-
 func (w *cleanupOrderWriter) Close() error {
 	w.order = append(w.order, "close")
 	return nil

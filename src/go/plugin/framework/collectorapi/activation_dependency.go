@@ -8,7 +8,8 @@ import "fmt"
 // bounded read-only availability lookup: it must not acquire resources or start
 // preparation. A non-nil error keeps accepted enabled jobs waiting for a named
 // notification. Names must be stable, non-secret and bounded in cardinality.
-// Kinds vnode and secretstore are reserved for framework dependencies.
+// Kinds vnode, secretstore and ownership are reserved for framework
+// dependencies.
 type ActivationDependency struct {
 	Kind  string
 	Name  string

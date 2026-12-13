@@ -17,7 +17,7 @@ static void __attribute__((destructor)) destroy_lock(void) {
 // ----------------------------------------------------------------------------
 // metrics groups
 
-STORAGE_METRICS_GROUP *rrddim_metrics_group_get(STORAGE_INSTANCE *si __maybe_unused, nd_uuid_t *uuid __maybe_unused) {
+STORAGE_METRICS_GROUP *rrddim_metrics_group_get(STORAGE_INSTANCE *si __maybe_unused, uint64_t seed __maybe_unused) {
     return NULL;
 }
 
@@ -359,7 +359,7 @@ void rrddim_retention_delete_by_id(STORAGE_INSTANCE *si __maybe_unused, UUIDMAP_
     ;
 }
 
-void rrddim_store_metric_change_collection_frequency(STORAGE_COLLECT_HANDLE *sch, int update_every) {
+void rrddim_store_metric_change_collection_frequency(STORAGE_COLLECT_HANDLE *sch, uint32_t update_every) {
     struct mem_collect_handle *ch = (struct mem_collect_handle *)sch;
     struct mem_metric_handle *mh = (struct mem_metric_handle *)ch->smh;
 
@@ -419,9 +419,9 @@ static inline void rrddim_fill_the_gap(STORAGE_COLLECT_HANDLE *sch, time_t now_c
         size_t current_entry = rrddim_metric_handle_current_entry_load(mh);
         time_t now_store_s = last_stored_s + update_every_s;
 
-        // fill the dimension
+        // fill only the missed intervals; the caller stores the sample at now_collect_s
         size_t c;
-        for(c = 0; c < entries && now_store_s <= now_collect_s ; now_store_s += update_every_s, c++) {
+        for(c = 0; c < entries && now_store_s < now_collect_s ; now_store_s += update_every_s, c++) {
             rrddim_metric_handle_slot_store(mh, current_entry++, empty);
 
             if(unlikely(current_entry >= entries))

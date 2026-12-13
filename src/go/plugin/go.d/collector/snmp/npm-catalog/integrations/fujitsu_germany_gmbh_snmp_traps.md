@@ -158,8 +158,7 @@ Netdata decodes **2629 trap definitions** from Fujitsu Germany GmbH across **56 
 
 ### Coverage by MIB
 
-<details>
-<summary>56 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>56 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

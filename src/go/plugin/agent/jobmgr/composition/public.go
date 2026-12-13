@@ -7,17 +7,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/pkg/netipcenv"
 	agentdiscovery "github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	functionadapter "github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/functions"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/joboutput"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/ownershipgate"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/secrets"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/secrets/secretstore"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -77,6 +81,11 @@ type Config struct {
 	Modules    collectorapi.Registry // enabled collector module registry
 	Defaults   confgroup.Registry    // per-module config defaults
 
+	// DynCfgSection is the last part of the DynCfg path of the collector
+	// templates and jobs, /collectors/<plugin>/<section>. Empty means "Jobs",
+	// which the Dynamic Configuration UI shows as Collectors.
+	DynCfgSection string
+
 	DiscoveryBuildContext agentdiscovery.BuildContext      // discovery build context (paths, defaults)
 	DiscoveryProviders    []agentdiscovery.ProviderFactory // discovery provider factories
 	RunJob                []string                         // allow-list filter of job names (empty = allow all)
@@ -85,10 +94,20 @@ type Config struct {
 	Secrets       *SecretsConfig            // nil disables all secret services
 	InitialVnodes map[string]*vnodes.Config // file-configured vnodes
 
+	// DisableVnodes leaves out virtual nodes: no vnode DynCfg template,
+	// entries or commands, and a job that names a vnode is an invalid
+	// configuration. It excludes InitialVnodes and SNMPVnodeAcquirer.
+	DisableVnodes bool
+
 	Services         []ProcessService                  // optional process-owned background services
 	ProcessFunctions []funcapi.ProcessFunctionProvider // independent of collector selection
 
 	Runtime RuntimeService // runtime service (charts/host-scope; nil disables runtime charts)
+
+	// Ownership is the high availability gate of the plugin's shared jobs.
+	// Nil builds one for a plugin with collector modules, connected to the
+	// provider of the Agent run (see package netipcenv).
+	Ownership *ownershipgate.Gate
 
 	ShutdownTimeout time.Duration // per-run shutdown budget
 	KeepAlive       bool          // emit keepalive frames (long-lived agent mode)
@@ -151,6 +170,9 @@ func NewProcess(config Config) (*Process, error) {
 	if err := config.Secrets.validate(); err != nil {
 		return nil, err
 	}
+	if config.DisableVnodes && (len(config.InitialVnodes) != 0 || config.SNMPVnodeAcquirer != nil) {
+		return nil, errors.New("jobmgr composition: vnodes are disabled but vnode inputs are set")
+	}
 	initialVnodes := make(map[string]*vnodes.Config, len(config.InitialVnodes))
 	for id, vnode := range config.InitialVnodes {
 		if vnode == nil {
@@ -172,7 +194,9 @@ func NewProcess(config Config) (*Process, error) {
 		return nil, errors.New("jobmgr composition: discovery identity differs from plugin")
 	}
 	if len(modules) == 0 {
-		build = agentdiscovery.BuildContext{Identity: build.Identity}
+		build = agentdiscovery.BuildContext{
+			Identity: build.Identity,
+		}
 	}
 	build.Registry = defaults
 	build.DyncfgOutput = nil
@@ -192,6 +216,17 @@ func NewProcess(config Config) (*Process, error) {
 			Initial:   initial,
 		}
 	}
+	services := slices.Clone(config.Services)
+	gate := config.Ownership
+	if gate == nil && len(modules) != 0 {
+		var err error
+		if gate, err = newOwnershipGate(config.PluginName); err != nil {
+			return nil, err
+		}
+	}
+	if gate != nil {
+		services = append(services, gate)
+	}
 	var finalizeOutput func()
 	if config.Runtime != nil {
 		finalizeOutput = config.Runtime.Stop
@@ -205,10 +240,13 @@ func NewProcess(config Config) (*Process, error) {
 		ProcessFunctions: slices.Clone(config.ProcessFunctions),
 		Jobs: runJobServices{
 			PluginName:        config.PluginName,
+			DynCfgSection:     config.DynCfgSection,
 			Defaults:          defaults,
 			Runtime:           config.Runtime,
 			InitialVnodes:     initialVnodes,
 			SNMPVnodeAcquirer: config.SNMPVnodeAcquirer,
+			DisableVnodes:     config.DisableVnodes,
+			Ownership:         gate,
 		},
 		Secrets: secretConfig,
 		Discovery: runDiscoveryServices{
@@ -218,7 +256,7 @@ func NewProcess(config Config) (*Process, error) {
 			RunJob:       slices.Clone(config.RunJob),
 			AutoEnable:   config.AutoEnable,
 		},
-		DependencySources: processDependencySources(config.Services),
+		DependencySources: processDependencySources(services),
 		FinalizeOutput:    finalizeOutput,
 		Diagnostics:       newProcessDiagnosticLogger(),
 	})
@@ -231,9 +269,26 @@ func NewProcess(config Config) (*Process, error) {
 		started:    make(chan struct{}),
 		done:       make(chan struct{}),
 		runtime:    config.Runtime,
-		services:   slices.Clone(config.Services),
+		services:   services,
 		pluginName: config.PluginName,
 	}, nil
+}
+
+// newOwnershipGate builds the gate of a plugin from the Agent environment.
+// Without an Agent invocation ID no provider can authenticate the plugin;
+// the consumer then gets no answer and applies its no-answer rule.
+func newOwnershipGate(pluginName string) (*ownershipgate.Gate, error) {
+	log := logger.New().With(slog.String("component", "collection ownership"))
+	token, err := netipcenv.AuthToken()
+	if err != nil {
+		log.Debugf("no Agent invocation ID: %v", err)
+	}
+	return ownershipgate.New(ownershipgate.Config{
+		PluginName: pluginName,
+		RunDir:     netipcenv.RunDir(),
+		AuthToken:  token,
+		Log:        log,
+	})
 }
 
 func (p *Process) Run(ctx context.Context) error {

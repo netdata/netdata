@@ -158,8 +158,7 @@ Netdata decodes **287 trap definitions** from Synoptics across **32 MIBs** into 
 
 ### Coverage by MIB
 
-<details>
-<summary>32 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>32 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

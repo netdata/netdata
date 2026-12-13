@@ -46,6 +46,8 @@ _RELATED_RESOURCE_RE = re.compile(
     re.DOTALL,
 )
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?])(?:\s+|$)")
+# A line holding only a Markdoc tag, such as the `{% details %}` folding markers, is markup, never prose.
+_MARKDOC_TAG_LINE_RE = re.compile(r"[ \t]*\{%(?:[^%]|%(?!\}))*%\}[ \t]*")
 _CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
 _COMMONMARK = MarkdownIt("commonmark")
 
@@ -80,6 +82,10 @@ def _remove_admonition_blocks(markdown: str) -> str:
             lines.append(line)
 
     return "\n".join(lines)
+
+
+def _blank_markdoc_tag_lines(markdown: str) -> str:
+    return "\n".join("" if _MARKDOC_TAG_LINE_RE.fullmatch(line) else line for line in markdown.splitlines())
 
 
 def markdown_to_plain_text(markdown: str) -> str:
@@ -117,7 +123,7 @@ def _first_prose_paragraph(markdown: str) -> Optional[str]:
     if not markdown or not markdown.strip():
         return None
 
-    text = _remove_admonition_blocks(markdown)
+    text = _blank_markdoc_tag_lines(_remove_admonition_blocks(markdown))
     tokens = _COMMONMARK.parse(text)
     content_start = 0
     for index, token in enumerate(tokens[:-1]):
@@ -188,7 +194,7 @@ def _legacy_overview_paragraph(overview: str) -> Optional[str]:
     paragraph = []
     for raw_line in body.strip().splitlines():
         line = raw_line.strip()
-        if not line:
+        if not line or _MARKDOC_TAG_LINE_RE.fullmatch(line):
             if paragraph:
                 break
             continue

@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dnshistory
+
+import (
+	"errors"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
+)
+
+const (
+	ownerLockName = "dns-history"
+	workerTick    = 5 * time.Second
+	retryInterval = 5 * time.Second
+	openBudget    = 5 * time.Second
+)
+
+type worker struct {
+	store *Store
+	run   *Run
+
+	absent        bool
+	storageFailed bool
+	writeFault    bool
+	policy        eventjournal.Policy
+	stored        storedPolicy
+	lease         *filelock.Locker
+	retryAt       time.Time
+	writer        streamWriter
+
+	retained          *eventjournal.Retained
+	wrote             uint64
+	latestWrite       int64
+	retentionBaseline bool
+
+	proof           Proof
+	epoch           uint64
+	checkedRevision uint64
+	lastAt          int64
+	safeAfter       int64
+	gapReason       string
+	gapAfter        int64
+}
+
+func (s *Store) work() {
+	w := worker{store: s}
+	defer close(s.done)
+	ticker := time.NewTicker(workerTick)
+	defer ticker.Stop()
+
+	w.ensureWriter(false)
+	for {
+		select {
+		case m := <-s.queue:
+			w.handle(m)
+		case <-s.changed:
+			w.reconcile()
+		case q := <-s.queries:
+			w.reconcile()
+			q.reply <- w.coverage(q)
+		case <-ticker.C:
+			w.reconcile()
+			if !w.run.recording() || w.writer == nil {
+				w.ensureWriter(w.run != nil)
+				w.refresh()
+			}
+		case <-s.stop:
+			w.reconcile()
+			w.refresh()
+			w.closeWriter()
+			if w.lease != nil {
+				_ = w.lease.Unlock(ownerLockName)
+			}
+			return
+		}
+	}
+}
+
+// Snapshot the admitted prefix and desired generation together. Release the
+// admission gate before processing any work or doing I/O.
+func (w *worker) reconcile() {
+	s := w.store
+	s.gate.Lock()
+	count, desired, policy := len(s.queue), s.current.Load(), s.policy
+	if desired == nil {
+		s.sampleOff(s.now().UnixMicro())
+	}
+	s.gate.Unlock()
+	for range count {
+		w.handle(<-s.queue)
+	}
+	if w.run != desired {
+		w.transition(desired)
+	}
+	w.setPolicy(policy)
+	w.ensureWriter(desired != nil || finitePolicy(policy))
+}
+
+func (w *worker) handle(m message) {
+	if w.run != m.run {
+		w.transition(m.run)
+	}
+	if p := m.checkpoint; p != nil {
+		w.checkpoint(*p)
+	} else {
+		w.write(m.event)
+	}
+}
+
+func (w *worker) transition(next *Run) {
+	w.run = next
+	w.latestWrite = 0
+	w.proof = Proof{}
+	w.checkedRevision = 0
+	w.writeFault = false
+	w.gapReason = ReasonNoCheckpoint
+	w.gapAfter = 0
+	w.lastAt, w.safeAfter = 0, 0
+	if next == nil {
+		return
+	}
+	w.lastAt = next.start
+	w.safeAfter = next.safeAfter
+	w.setPolicy(next.policy)
+	w.ensureWriter(true)
+}
+
+func (w *worker) setPolicy(policy eventjournal.Policy) {
+	if !finitePolicy(policy) || policy == w.policy {
+		return
+	}
+	w.policy = policy
+	if policy != w.stored.Policy {
+		// If closing a writer applies retention, the next inventory starts a
+		// baseline. A generation transition has already discarded its proof.
+		w.closeWriter()
+		w.retryAt = time.Time{}
+	}
+}
+
+func (w *worker) checkpoint(p checkpoint) {
+	priorAt := w.lastAt
+	w.lastAt = max(w.lastAt, p.at)
+	w.checkedRevision = p.revision
+	if reason := p.gap.why(); reason != "" {
+		gapStart := priorAt
+		recoverAt := max(p.at, p.gap.recoverAt)
+		if p.gap.clockThrough > 0 {
+			recoverAt = max(recoverAt, afterUsec(p.gap.clockThrough))
+		} else if p.gap.firstRejectedDeadline > 0 {
+			// A pending timeout can be due before the previous wall sample.
+			gapStart = min(gapStart, p.gap.firstRejectedDeadline)
+		}
+		w.breakWindow(reason, gapStart, recoverAt)
+	}
+	w.ensureWriter(true)
+	w.refresh()
+	if w.storageFailed || w.writer == nil || !w.run.recording() {
+		return
+	}
+	if w.writeFault {
+		// The first clean flush establishes a new baseline. A rejected or
+		// uncertain write can belong anywhere in the preceding batch.
+		w.breakWindow(ReasonUncertainWrites, priorAt, max(w.lastAt, afterUsec(w.latestWrite)))
+		w.writeFault = false
+		return
+	}
+	if p.verifiedThrough > w.safeAfter {
+		w.proof = Proof{
+			generation: w.run.generation,
+			revision:   p.revision,
+			epoch:      w.epoch,
+			after:      w.safeAfter,
+			before:     p.verifiedThrough,
+		}
+		w.publishProof()
+	}
+}
+
+func (w *worker) breakWindow(reason string, gapAfter, safeAfter int64) {
+	w.resetWindow(reason, gapAfter, safeAfter)
+	w.publishProof()
+}
+
+func (w *worker) resetWindow(reason string, gapAfter, safeAfter int64) {
+	w.epoch++
+	w.safeAfter = max(w.safeAfter, safeAfter)
+	w.gapReason, w.gapAfter = reason, gapAfter
+	w.proof = Proof{}
+}
+
+func (w *worker) publishProof() {
+	s := w.store
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.current.Load() == w.run {
+		s.proof = w.proof
+	}
+}
+
+func (w *worker) write(e dns.Event) {
+	if e.TimestampUsec <= 0 {
+		return // Admission records the rejection in the next checkpoint.
+	}
+	w.latestWrite = max(w.latestWrite, e.TimestampUsec)
+	w.ensureWriter(true)
+	if w.writer == nil {
+		w.writeFault = true
+		return
+	}
+	err := w.writer.Write(e)
+	if errors.Is(err, eventjournal.ErrQueueFull) {
+		err = w.writer.Flush()
+		if err == nil {
+			err = w.writer.Write(e)
+		}
+	}
+	if err != nil {
+		w.writerFailed()
+		return
+	}
+	w.wrote++
+}

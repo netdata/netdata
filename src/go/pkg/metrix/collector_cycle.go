@@ -18,8 +18,21 @@ func (c *storeCycleController) BeginCycle() {
 	}
 
 	c.core.sequence++
-	c.core.active = &cycleFrame{
-		seq: c.core.sequence,
+	frame := c.core.spareFrame
+	c.core.spareFrame = nil
+	if frame == nil {
+		frame = &cycleFrame{}
+	}
+	frame.seq = c.core.sequence
+	c.core.active = frame
+}
+
+// endCycleLocked closes the active frame and keeps it for the next cycle when it is worth reusing.
+func (c *storeCore) endCycleLocked() {
+	frame := c.active
+	c.active = nil
+	if frame.recycle() {
+		c.spareFrame = frame
 	}
 }
 
@@ -30,11 +43,11 @@ func (c *storeCycleController) abortWithError(oldSnap *readSnapshot, err error) 
 	abortSnap := attachCollectorSnapshot(&readSnapshot{
 		collectMeta: oldSnap.collectMeta,
 		series:      oldSnap.series,
-	})
+	}, oldSnap)
 	abortSnap.collectMeta.LastAttemptSeq = c.core.active.seq
 	abortSnap.collectMeta.LastAttemptStatus = CollectStatusFailed
 	c.core.snapshot.Store(abortSnap)
-	c.core.active = nil
+	c.core.endCycleLocked()
 	return err
 }
 
@@ -42,6 +55,8 @@ func (c *storeCycleController) abortWithError(oldSnap *readSnapshot, err error) 
 // of names from the frame in a single pass per staged map, so ambiguous multi-kind names
 // are ignored for the cycle without failing the commit - O(touched), not O(dropped*touched).
 func (f *cycleFrame) dropStagedNames(names map[string]struct{}) {
+	// Deleting entries does not shrink the staging maps.
+	f.stagedBeforeDrop = f.stagedCount()
 	in := func(name string) bool { _, ok := names[name]; return ok }
 	maps.DeleteFunc(f.gauges, func(_ string, s *stagedGauge) bool { return in(s.name) })
 	maps.DeleteFunc(f.counters, func(_ string, s *stagedCounter) bool { return in(s.name) })
@@ -63,6 +78,15 @@ func (f *cycleFrame) observedNamesHint(registered int) int {
 	return min(staged, registered+len(f.pendingInstruments))
 }
 
+func (c *storeCore) copySeriesForCommit(series map[string]*committedSeries) map[string]*committedSeries {
+	if !c.rebuildSeries && len(series) != 0 {
+		return maps.Clone(series)
+	}
+	next := make(map[string]*committedSeries, len(series))
+	maps.Copy(next, series)
+	return next
+}
+
 // CommitCycleSuccess publishes staged writes into a new committed snapshot.
 func (c *storeCycleController) CommitCycleSuccess() error {
 	c.core.mu.Lock()
@@ -77,22 +101,33 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		return c.abortWithError(oldSnap, c.core.active.err)
 	}
 
+	next := &readSnapshot{collectMeta: oldSnap.collectMeta}
+	next.collectMeta.LastSuccessSeq++
+	next.collectMeta.LastAttemptSeq = c.core.active.seq
+	next.collectMeta.LastAttemptStatus = CollectStatusSuccess
+
+	if index := c.core.matchingScalarIndex(oldSnap); index != nil {
+		c.core.applyIndexedScalars(next, index)
+	} else if err := c.applyStagedWrites(oldSnap, next); err != nil {
+		return c.abortWithError(oldSnap, err)
+	}
+	c.core.snapshot.Store(next)
+	c.core.endCycleLocked()
+	return nil
+}
+
+func (c *storeCycleController) applyStagedWrites(oldSnap, next *readSnapshot) error {
 	// Reconcile this cycle's observed descriptors against the committed registry
 	// before publishing anything. Two incompatible kinds observed for one name in
 	// the same cycle is unresolvable and fails the whole commit; because no committed
 	// state has been mutated yet, that failure is transactional.
 	resolution := c.core.resolveObservedDescriptors()
 	if resolution.failErr != nil {
-		return c.abortWithError(oldSnap, resolution.failErr)
+		return resolution.failErr
 	}
-	successSeq := c.core.successSeq + 1
-	next := &readSnapshot{
-		collectMeta: oldSnap.collectMeta,
-		series:      make(map[string]*committedSeries, len(oldSnap.series)),
-	}
+	successSeq := next.collectMeta.LastSuccessSeq
+	next.series = c.core.copySeriesForCommit(oldSnap.series)
 	commitHostScopes := make(map[string]HostScope)
-
-	maps.Copy(next.series, oldSnap.series)
 
 	// Apply supersessions: a name whose committed kind was not observed this cycle is
 	// replaced by the newly observed kind. Drop its carried-forward series and its
@@ -131,28 +166,15 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
 		series.value = staged.value
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		markSeriesSeen(series, successSeq)
 	}
 
 	for key, staged := range c.core.active.counters {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
 
-		hadCurrent := series.desc != nil && series.desc.kind == kindCounter && series.counterCurrentSeq > 0
-		if hadCurrent {
-			series.counterPrevious = series.counterCurrent
-			series.counterPreviousSeq = series.counterCurrentSeq
-			series.counterHasPrev = true
-		} else {
-			series.counterPrevious = 0
-			series.counterPreviousSeq = 0
-			series.counterHasPrev = false
-		}
-
-		series.counterCurrent = staged.current
-		series.counterCurrentSeq = c.core.active.seq
-		series.value = staged.current // Value() for counters returns current total.
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		setCounterTotal(series, staged.current, c.core.active.seq)
+		markSeriesSeen(series, successSeq)
 	}
 
 	for key, staged := range c.core.active.histograms {
@@ -162,16 +184,18 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		// writes by effective bounds, so every staged write of an accepted name shares the
 		// canonical bounds - no per-series schema capture or drift check is needed here.
 		series := getOrCreateCommitHistogramSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
+		series.ownAggregates()
 		series.histogramCount = staged.count
 		series.histogramSum = staged.sum
 		series.histogramCumulative = append(series.histogramCumulative[:0], staged.cumulative...)
 		series.histogramCurrentSeq = c.core.active.seq
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		markSeriesSeen(series, successSeq)
 	}
 
 	for key, staged := range c.core.active.summaries {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
+		series.ownAggregates()
 
 		if staged.desc.mode == modeStateful && len(staged.desc.summaryQuantiles()) > 0 {
 			if staged.sketch != nil {
@@ -196,27 +220,29 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		} else {
 			series.summarySketch = nil
 		}
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		markSeriesSeen(series, successSeq)
 	}
 
 	for key, staged := range c.core.active.stateSet {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
-
-		series.stateSetValues = cloneStateMap(staged.states)
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		series.ownAggregates()
+		series.stateSetValues = staged.states
+		markSeriesSeen(series, successSeq)
 	}
 
 	for key, staged := range c.core.active.measureSetGauges {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
+		series.ownAggregates()
 		series.measureSetValues = append(series.measureSetValues[:0], staged.values...)
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		markSeriesSeen(series, successSeq)
 	}
 
 	for key, staged := range c.core.active.measureSetCounters {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
+		series.ownAggregates()
 
 		if series.desc != nil && series.desc.kind == kindMeasureSet && series.desc.measureSet != nil && series.desc.measureSet.semantics == MeasureSetSemanticsCounter && series.measureSetCurrentSeq > 0 {
 			series.measureSetPreviousValues = append(series.measureSetPreviousValues[:0], series.measureSetValues...)
@@ -230,10 +256,11 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 
 		series.measureSetValues = append(series.measureSetValues[:0], staged.values...)
 		series.measureSetCurrentSeq = c.core.active.seq
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		markSeriesSeen(series, successSeq)
 	}
 
-	refreshCommittedHostScopes(oldSnap, next, commitHostScopes)
+	settledHostScopes := c.core.refreshCommittedHostScopes(oldSnap, next, commitHostScopes)
+	beforeRetention := len(next.series)
 	applyCollectorRetention(next.series, c.core.retention, successSeq)
 
 	// Canonicalize the published snapshot in one pass, after retention: every surviving
@@ -247,45 +274,63 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	// liveNames is collected here (folded into the existing scan) and consumed by the
 	// descriptor-universe sweep below, so the sweep needs no separate pass over next.series.
 	liveNames := make(map[string]struct{}, len(c.core.instruments))
-	for key := range next.series {
-		series := next.series[key]
+	// settledDescs holds the descriptors whose name work is done: the name is live, and a
+	// series holding the descriptor already has the one its name publishes. The per-name work
+	// therefore runs once per descriptor; every other series costs one pointer-keyed lookup.
+	// This relies on a descriptor belonging to one name: desc.name is set when a descriptor is
+	// built, copies and merges keep it, and a series of name N is only ever given a descriptor
+	// of name N (its staged desc, canonicalFor(N), or instruments[N]).
+	settledDescs := c.core.settledDescs
+	if settledDescs == nil {
+		settledDescs = make(map[*instrumentDescriptor]struct{}, len(c.core.instruments))
+		c.core.settledDescs = settledDescs
+	}
+	// Deferred so a pass that does not finish cannot leave descriptors settled for the next commit.
+	defer clear(settledDescs)
+	for key, series := range next.series {
+		if _, ok := settledDescs[series.desc]; ok {
+			continue
+		}
 		liveNames[series.name] = struct{}{}
 		canonical, ok := resolution.canonicalFor(series.name)
 		if !ok {
 			if _, exists := c.core.instruments[series.name]; !exists {
 				c.core.instruments[series.name] = series.desc
 			}
+			if series.desc != nil {
+				settledDescs[series.desc] = struct{}{}
+			}
 			continue
 		}
-		// This pass scans every live series (O(live-series)), but only clones/rewrites a
-		// series whose descriptor actually changes. With a no-op merge canonical == the
-		// committed descriptor, so unchanged retained series are skipped: the clone/allocation
-		// work stays O(touched), not O(retained).
+		// Only a series whose descriptor actually changes is cloned. With a no-op merge
+		// canonical == the committed descriptor, so unchanged retained series are skipped:
+		// the clone/allocation work stays O(touched), not O(retained).
 		if series.desc != canonical {
 			ensureCommitSeriesMutable(oldSnap, next, key).desc = canonical
 		}
 		if c.core.instruments[series.name] != canonical {
 			c.core.instruments[series.name] = canonical
 		}
+		if canonical != nil {
+			settledDescs[canonical] = struct{}{}
+		}
 	}
 
 	// Bound descriptor growth: evict descriptors whose series are gone and whose grace has
 	// elapsed. Runs after canonicalization so the live-name set is final.
-	evicted := c.core.sweepDescriptorUniverse(liveNames, successSeq)
-
-	next.collectMeta.LastAttemptSeq = c.core.active.seq
-	next.collectMeta.LastAttemptStatus = CollectStatusSuccess
-	next.collectMeta.LastSuccessSeq = c.core.active.seq
-	next.collectMeta.EvictedDescriptors += evicted
+	next.collectMeta.EvictedDescriptors += c.core.sweepDescriptorUniverse(liveNames, successSeq)
 	next.collectMeta.DroppedNames += uint64(len(resolution.drop))
 
-	c.core.snapshot.Store(attachCollectorSnapshot(next))
-	c.core.successSeq = successSeq
-	c.core.active = nil
+	c.core.rebuildSeries = len(next.series) < beforeRetention || len(resolution.supersede) > 0
+	attachCollectorSnapshot(next, oldSnap)
+	if settledHostScopes != nil {
+		c.core.settledHostScopes = settledHostScopes
+	}
 	return nil
 }
 
 func rememberHistogramPreviousFrom(series, previous *committedSeries, nextDesc *instrumentDescriptor) {
+	series.ownAggregates()
 	if previous != nil &&
 		previous.desc != nil &&
 		previous.desc.kind == kindHistogram &&
@@ -307,6 +352,7 @@ func rememberHistogramPreviousFrom(series, previous *committedSeries, nextDesc *
 }
 
 func rememberSummaryPrevious(series *committedSeries, nextDesc *instrumentDescriptor) {
+	series.ownAggregates()
 	if series.desc != nil &&
 		series.desc.kind == kindSummary &&
 		series.summaryCurrentSeq > 0 &&
@@ -339,13 +385,13 @@ func (c *storeCycleController) AbortCycle() {
 	abortSnap := attachCollectorSnapshot(&readSnapshot{
 		collectMeta: oldSnap.collectMeta,
 		series:      oldSnap.series,
-	})
+	}, oldSnap)
 
 	abortSnap.collectMeta.LastAttemptSeq = c.core.active.seq
 	abortSnap.collectMeta.LastAttemptStatus = CollectStatusFailed
 	c.core.snapshot.Store(abortSnap)
 
-	c.core.active = nil
+	c.core.endCycleLocked()
 }
 
 func (c *storeCore) prepareHostScopeForWriteLocked(scope HostScope) (HostScope, bool) {
@@ -353,6 +399,16 @@ func (c *storeCore) prepareHostScopeForWriteLocked(scope HostScope) (HostScope, 
 	if c.active == nil {
 		return scope, true
 	}
+	// The common case, a scope already staged this cycle, is resolved here without a call.
+	if existing, ok := c.active.hostScopes[scope.ScopeKey]; ok && hostScopeEqual(existing, scope) {
+		return existing, true
+	}
+	return c.stageHostScopeLocked(scope)
+}
+
+// stageHostScopeLocked is prepareHostScopeForWriteLocked for an already normalized scope and
+// an active cycle.
+func (c *storeCore) stageHostScopeLocked(scope HostScope) (HostScope, bool) {
 	if existing, ok := c.active.hostScopes[scope.ScopeKey]; ok {
 		if hostScopeEqual(existing, scope) {
 			return existing, true

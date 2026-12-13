@@ -265,17 +265,20 @@ plugins.d/cups.plugin
 plugins.d/debugfs.plugin
 plugins.d/ebpf.plugin
 plugins.d/freeipmi.plugin
+plugins.d/ipmi.plugin
 plugins.d/go.d.plugin
 plugins.d/snmp-trap-profile-gen
-plugins.d/ioping.plugin
 plugins.d/local-listeners
 plugins.d/ndsudo
 plugins.d/network-viewer.plugin
 plugins.d/nfacct.plugin
 plugins.d/otel-plugin
+plugins.d/otelcol.plugin
+plugins.d/netdata-otelcol
 plugins.d/perf.plugin
 plugins.d/python.d.plugin
 plugins.d/slabinfo.plugin
+plugins.d/wmi.plugin
 plugins.d/xenstat.plugin
 "
 
@@ -304,6 +307,33 @@ if [ -d "${NETDATA_LIBEXEC_PREFIX}" ]; then
         fi
     elif [ -f "${ebpf_plugin}" ] && [ ! -e "${ebpf_go_plugin}" ]; then
         :
+    fi
+
+    ipmi_plugin="${NETDATA_LIBEXEC_PREFIX}/plugins.d/ipmi.plugin"
+    if [ -f "${ipmi_plugin}" ]; then
+        ipmi_mode="$(stat -c '%a' "${ipmi_plugin}")"
+        ipmi_owner="$(stat -c '%U:%G' "${ipmi_plugin}")"
+        case "${ipmi_mode}:${ipmi_owner}" in
+            4750:root:netdata) ;;
+            *)
+                success=0
+                echo "!!! ${ipmi_plugin} has ${ipmi_mode} ${ipmi_owner}, expected setuid root:netdata"
+                ;;
+        esac
+    fi
+
+    # wmi.plugin may carry CAP_NET_RAW, so only root and the netdata group may run it.
+    wmi_plugin="${NETDATA_LIBEXEC_PREFIX}/plugins.d/wmi.plugin"
+    if [ -f "${wmi_plugin}" ]; then
+        wmi_mode="$(stat -c '%a' "${wmi_plugin}")"
+        wmi_owner="$(stat -c '%U:%G' "${wmi_plugin}")"
+        case "${wmi_mode}:${wmi_owner}" in
+            750:root:netdata) ;;
+            *)
+                success=0
+                echo "!!! ${wmi_plugin} has ${wmi_mode} ${wmi_owner}, expected 750 root:netdata"
+                ;;
+        esac
     fi
 
     if ! check_systemd_capability_bounding_set; then

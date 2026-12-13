@@ -16,7 +16,7 @@ type Descriptor struct {
 	Type            string
 	Schema          string
 	ParseJSONConfig func(raw json.RawMessage) (any, error)
-	NewDiscoverers  func(cfg any, source string) ([]model.Discoverer, error)
+	NewDiscoverers  func(cfg any, info model.PipelineInfo) ([]model.Discoverer, error)
 }
 
 type Registry interface {
@@ -58,7 +58,7 @@ func (r *mapRegistry) Get(typ string) (Descriptor, bool) {
 func NewDescriptor[T any](
 	typ, schema string,
 	parseJSON func(raw json.RawMessage) (T, error),
-	newDiscs func(cfg T, source string) ([]model.Discoverer, error),
+	newDiscs func(cfg T, info model.PipelineInfo) ([]model.Discoverer, error),
 ) Descriptor {
 	return Descriptor{
 		Type:   typ,
@@ -66,12 +66,12 @@ func NewDescriptor[T any](
 		ParseJSONConfig: func(raw json.RawMessage) (any, error) {
 			return parseJSON(raw)
 		},
-		NewDiscoverers: func(cfg any, source string) ([]model.Discoverer, error) {
+		NewDiscoverers: func(cfg any, info model.PipelineInfo) ([]model.Discoverer, error) {
 			v, ok := cfg.(T)
 			if !ok {
 				return nil, &typedConfigError{typ: typ}
 			}
-			return newDiscs(v, source)
+			return newDiscs(v, info)
 		},
 	}
 }

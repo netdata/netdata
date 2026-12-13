@@ -385,7 +385,7 @@ var (
 	}
 	powerStates       = []string{"on", "off", "powering_on", "powering_off", "paused", "unknown"}
 	failureStates     = []string{"clear", "predicted", "unknown"}
-	acquisitionStates = []string{"readable", "unreadable", "unknown"}
+	acquisitionStates = []string{"readable", "unreadable", "unknown", "license_required"}
 	alarmStates       = []string{"clear", "warning", "critical"}
 )
 

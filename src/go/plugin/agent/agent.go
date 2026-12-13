@@ -37,6 +37,10 @@ type Config struct {
 	Name              string
 	PluginConfigDir   []string
 
+	// DynCfgSection is the last part of the DynCfg path of the collector
+	// templates and jobs, /collectors/<Name>/<section>; empty means "Jobs".
+	DynCfgSection string
+
 	CollectorsConfigDir       []string
 	CollectorsConfigWatchPath []string
 	ServiceDiscoveryConfigDir []string
@@ -51,6 +55,12 @@ type Config struct {
 	ShutdownTimeout  time.Duration
 
 	DisableServiceDiscovery bool
+
+	// DisableVnodes leaves out virtual nodes, for a plugin whose jobs report
+	// none: 'vnodes/' is not loaded, no vnode DynCfg template, entries or
+	// commands are registered, SNMPVnodeAcquirer is ignored, and a job that
+	// names a vnode is an invalid configuration.
+	DisableVnodes bool
 
 	IsInsideK8s bool
 
@@ -80,10 +90,12 @@ type Agent struct {
 	ShutdownTimeout time.Duration
 
 	DisableServiceDiscovery bool
+	DisableVnodes           bool
 
 	IsInsideK8s bool
 
 	runModePolicy policy.RunModePolicy
+	dynCfgSection string
 
 	DiscoveryProviders []discovery.ProviderFactory
 	Secrets            *secrets.Config // nil disables secret loading, resolution and SecretStore DynCfg
@@ -110,6 +122,7 @@ func New(cfg Config) *Agent {
 			slog.String("component", "agent"),
 		),
 		Name:                      cfg.Name,
+		dynCfgSection:             cfg.DynCfgSection,
 		ConfigDir:                 cfg.PluginConfigDir,
 		CollectorsConfDir:         cfg.CollectorsConfigDir,
 		ServiceDiscoveryConfigDir: cfg.ServiceDiscoveryConfigDir,
@@ -129,6 +142,7 @@ func New(cfg Config) *Agent {
 		In:                        os.Stdin,
 		Out:                       safewriter.Stdout,
 		DisableServiceDiscovery:   cfg.DisableServiceDiscovery,
+		DisableVnodes:             cfg.DisableVnodes,
 		processReady:              make(chan struct{}),
 		loadSecretStores:          secretstore.LoadFileConfigs,
 	}
@@ -205,10 +219,18 @@ func (a *Agent) run(ctx context.Context) error {
 			Initial:   a.setupSecretStoreConfigs(),
 		}
 	}
+	var initialVnodes map[string]*vnodes.Config
+	snmpVnodeAcquirer := a.SNMPVnodeAcquirer
+	if a.DisableVnodes {
+		snmpVnodeAcquirer = nil
+	} else {
+		initialVnodes = a.setupVnodeRegistry()
+	}
 	process, err := composition.NewProcess(composition.Config{
 		Input:                 a.In,
 		Output:                a.Out,
 		PluginName:            a.Name,
+		DynCfgSection:         a.dynCfgSection,
 		Modules:               enabledModules,
 		ProcessFunctions:      a.ProcessFunctions,
 		Defaults:              discCfg.Defaults,
@@ -217,8 +239,9 @@ func (a *Agent) run(ctx context.Context) error {
 		RunJob:                runJob,
 		AutoEnable:            a.runModePolicy.AutoEnableDiscovered,
 		Secrets:               secretConfig,
-		InitialVnodes:         a.setupVnodeRegistry(),
-		SNMPVnodeAcquirer:     a.SNMPVnodeAcquirer,
+		InitialVnodes:         initialVnodes,
+		SNMPVnodeAcquirer:     snmpVnodeAcquirer,
+		DisableVnodes:         a.DisableVnodes,
 		Runtime:               a.setupRuntimeService(),
 		Services:              a.Services,
 		KeepAlive:             !a.runModePolicy.IsTerminal,
@@ -250,9 +273,7 @@ func (a *Agent) setupRuntimeService() composition.RuntimeService {
 		return nil
 	}
 
-	return runtimechartemit.New(
-		a.Logger.With(slog.String("component", "runtime metrics service")),
-	)
+	return runtimechartemit.New(a.Logger.With(slog.String("component", "runtime metrics service")))
 }
 
 func (a *Agent) markProcessReady() {

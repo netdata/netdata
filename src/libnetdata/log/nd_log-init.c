@@ -320,7 +320,6 @@ void nd_log_reopen_log_files_for_spawn_server(const char *name) {
     gettid_uncached();
 #ifdef HAVE_STACKTRACE
     stacktrace_flush();
-    stacktrace_forked();
 #endif
 
     if(nd_log.syslog.initialized) {

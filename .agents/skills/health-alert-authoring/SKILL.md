@@ -222,6 +222,11 @@ Important rules:
 - **Do not duplicate freshness ownership.** Use `$now - $last_collected_t` for an explicit collection/staleness alert only
   when no existing generic collection-failure alert already owns the incident. A data-state alert normally owns the
   measured condition, not the collector outage.
+- **`$last_collected_t` follows the sample time the producer reports.** A sample with a collection time
+  (`END <seconds> <microseconds> 1`, every Go plugin chart) sets it to that time. A `BEGIN` interval advances it
+  instead: `rrdset_timed_next` (`src/database/rrdset-collection.c`) trusts that interval up to five update intervals,
+  so a producer that reports less than the time since the chart's previous sample leaves it behind. Test a freshness
+  alert with an outage shorter than five intervals too; a longer one resyncs the clock and hides that drift.
 
 For a data-state alert that MUST become `UNDEFINED` when its lookup is non-finite, use and test this condition shape:
 
@@ -237,8 +242,16 @@ collection-failure alert or replace a known-obsolete chart's `REMOVED` lifecycle
 ### Current State
 
 Use `calc` when the source's current value is the full condition. Test start-up, missing input, normal recovery, and chart
-obsoletion separately. `delay:` controls notification hysteresis, not the evaluated alert state; it is not a substitute
-for a Prometheus `for:` duration.
+obsoletion separately.
+
+### Event Counts
+
+Use `sum` for the event count over the lookup window and `average` for the per-second rate when the dimension
+uses the incremental algorithm. The sum lookup accounts for each stored rate's duration
+(`TIER_QUERY_FETCH_SUM` in `src/web/api/queries/query-execute.c`). A complete ten-second interval at 0.1 errors/s
+contributes one error. Multiplying that result by `$update_every` would report ten errors. A gauge reporting events
+since the previous sample can also be summed directly. Collection interpolation or a window covering only part of
+a sample interval can produce fractional counts, so use `$this > 0` to detect any new event.
 
 ## Control Flapping With Three Combinable Layers
 
@@ -335,6 +348,13 @@ state space, set an explicit `every:`, and disclose the differences:
 - A new chart may become runnable with up to one chart update interval less history than the requested lookup window.
   Therefore an already-active condition can raise up to roughly one source beat before `D` after chart creation. Do not
   conceal this with a hand-authored "window complete" flag.
+- A restart does not make a lookup wait for a window of new samples. `rrdcalc_isrunnable`
+  (`src/health/health_event_loop.c`) needs two collections since the chart's collection state started (reset by an
+  Agent restart or by a collection gap long enough for `rrdset_timed_done` to reset the chart; a shorter collector
+  restart keeps it), then checks only that the oldest stored entry is no newer, and the newest no older, than the
+  window start (within one update interval). The stopped period is a gap, so a `min` or `countif` persistence check
+  can decide on the few samples around it and raise at the first evaluations after a start. When that false raise
+  matters, let the source report the duration as a source-owned derived dimension.
 - A missing sample does not reset an observation window. Values before and after a partial gap may contribute to the same
   lookup. Collection-failure ownership remains separate unless the alert contract explicitly owns freshness.
 - One health rule has one historical database lookup. A predicate combining multiple dimensions cannot gain exact
@@ -344,10 +364,10 @@ state space, set an explicit `every:`, and disclose the differences:
 - Do not lengthen the window mechanically by one assumed collector interval. Collector cadence is configurable, and that
   does not repair partial gaps or create a source-engine pending state.
 
-For every persistence adaptation, prove: chart startup, observed active history, each recovery state, each higher/lower
-enumerated state, a partial source gap, a stale non-runnable lookup, collection resumption, chart obsoletion, and the
-configured evaluation cadence. Never invent a `pending` state that Netdata does not expose, and never declare fidelity
-from the look of an expression alone.
+For every persistence adaptation, prove: chart startup, a restart with stored history, observed active history, each
+recovery state, each higher/lower enumerated state, a partial source gap, a stale non-runnable lookup, collection
+resumption, chart obsoletion, and the configured evaluation cadence. Never invent a `pending` state that Netdata does
+not expose, and never declare fidelity from the look of an expression alone.
 
 ## Keep Ownership And Identity Non-Duplicating
 
@@ -369,7 +389,18 @@ from the look of an expression alone.
 Run the smallest relevant tests first, then the full affected suite. A complete alert change normally needs all applicable
 items below:
 
-1. Run `/usr/sbin/netdata -W healthconfigtest` for the built-in health parser and lookup suite.
+1. Run the rebuilt binary's built-in health parser and lookup suite with private state:
+
+   Set `AGENT_BIN` to the rebuilt executable and `CASE_DIR` to an owned scratch directory containing `netdata.conf`.
+
+   ```sh
+   NETDATA_RUN_DIR="$CASE_DIR/run" TMPDIR="$CASE_DIR/tmp" \
+       "$AGENT_BIN" -c "$CASE_DIR/netdata.conf" -W healthconfigtest
+   ```
+
+   Pre-create private run/temp directories and configure private cache, lib, log and registry paths, including DynCfg's
+   `lib/config`. `-c` MUST precede `-W`: `main` in `src/daemon/main.c` returns during option parsing for this selector.
+   The tests can create GUID/lock and DynCfg files, so MUST NOT use production state directories.
 2. Verify the shipped alert against an independent oracle: exercise the signal's behavior, or compare independently
    owned artifacts with the `collecttest` health checks named in
    `.agents/skills/collectors-go-framework-v2/chart-template.md#tests`. A test MUST NOT copy the definition's lookup,
@@ -380,6 +411,12 @@ items below:
    `windowComplete` flag or label skipped NULLs as continuous evaluation. Cover startup, active transition, normal zero
    recovery, a true all-null query, partial-null behavior, stale non-runnable behavior, collection resumption, known
    disappearance/`REMOVED`, and label identity.
+   A scripted producer gives that runtime controlled inputs: an Agent with the private state of item 1, `db = ram`,
+   `stock health config` pointing at the changed `health.d`, and `enable running new plugins = no` plus one script
+   that speaks `src/plugins.d/README.md` (`HOST_DEFINE`/`HOST_LABEL` for host-label filters, real or job-prefixed
+   chart IDs, `BEGIN`/`SET`/`END` in timed phases). `/host/<node>/api/v1/alarm_log` records status changes only; a
+   hysteresis hold writes no entry. Confirm a hold by sampling `/host/<node>/api/v1/alarms?all` during its phase:
+   `value` in the hold band, the same `status` and `last_status_change`, and an advancing `last_updated`.
 4. For an expression that relies on `NaN`, test the evaluator result directly. Check both direct `NaN` propagation and any
    comparison/conditional branch; do not infer the result from ordinary floating-point intuition.
 5. Run collector/profile validation when the alert depends on a collector or profile change. Include source absence and

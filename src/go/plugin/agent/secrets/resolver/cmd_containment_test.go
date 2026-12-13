@@ -3,9 +3,13 @@
 package secretresolver
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,25 +23,48 @@ type resolverResult struct {
 	err      error
 }
 
-func TestDefaultAtomicResolverCancellationContainsCommandProcessGroup(t *testing.T) {
-	if !resolverContainmentSupported() {
-		t.Skip("process-group containment requires a Unix process model")
+// TestResolverCommandHelper makes the test binary a secret command; the role and its argument follow "--".
+func TestResolverCommandHelper(t *testing.T) {
+	sep := slices.Index(os.Args, "--")
+	if sep < 0 || len(os.Args) < sep+2 {
+		return
 	}
+	switch os.Args[sep+1] {
+	case "descendant":
+		time.Sleep(30 * time.Second)
+	case "parent":
+		if len(os.Args) < sep+3 {
+			os.Exit(2)
+		}
+		child := exec.Command(os.Args[0], "-test.run=TestResolverCommandHelper", "--", "descendant")
+		// The descendant holds the command's output, as a shell's background job does.
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if err := child.Start(); err != nil {
+			os.Exit(3)
+		}
+		pids := fmt.Sprintf("%d %d\n", os.Getpid(), child.Process.Pid)
+		if err := os.WriteFile(os.Args[sep+2], []byte(pids), 0o600); err != nil {
+			os.Exit(4)
+		}
+		_ = child.Wait()
+	}
+	os.Exit(0)
+}
+
+func TestDefaultAtomicResolverCancellationEndsCommandProcessTree(t *testing.T) {
 	useTestLocalHelper(t)
-	directory := t.TempDir()
-	helper := filepath.Join(directory, "resolver-helper")
-	pidFile := filepath.Join(directory, "resolver-pids")
-	script := "#!/bin/sh\n" +
-		"sleep 30 &\n" +
-		"child=$!\n" +
-		"printf '%s %s\\n' \"$$\" \"$child\" > \"$1\"\n" +
-		"wait \"$child\"\n"
-	require.NoError(t, os.WriteFile(helper, []byte(script), 0o700))
+	self, err := os.Executable()
+	require.NoError(t, err)
+	pidFile := filepath.Join(t.TempDir(), "resolver-pids")
+	command := self + " -test.run=TestResolverCommandHelper -- parent " + pidFile
+	if len(strings.Fields(command)) != 5 {
+		t.Skip("a secret command cannot have whitespace in its paths")
+	}
 
 	resolver, err := NewDefaultAtomicResolver()
 	require.NoError(t, err)
 	input := map[string]any{
-		"secret": "${cmd:" + helper + " " + pidFile + "}",
+		"secret": "${cmd:" + command + "}",
 	}
 	resolveCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -50,7 +77,7 @@ func TestDefaultAtomicResolverCancellationContainsCommandProcessGroup(t *testing
 	var pidData []byte
 	require.Eventually(t, func() bool {
 		pidData, err = os.ReadFile(pidFile)
-		return err == nil && len(pidData) != 0
+		return err == nil && bytes.HasSuffix(pidData, []byte("\n"))
 	}, 5*time.Second, 10*time.Millisecond)
 
 	cancel()
@@ -62,7 +89,7 @@ func TestDefaultAtomicResolverCancellationContainsCommandProcessGroup(t *testing
 	}
 	require.Error(t, outcome.err)
 	require.Nil(t, outcome.resolved)
-	require.Equal(t, "${cmd:"+helper+" "+pidFile+"}", input["secret"])
+	require.Equal(t, "${cmd:"+command+"}", input["secret"])
 
 	fields := strings.Fields(string(pidData))
 	require.Len(t, fields, 2)

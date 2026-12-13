@@ -3,6 +3,7 @@
 package ddsnmpcollector
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gosnmp/gosnmp"
+	"github.com/netdata/gosnmp"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/ddsnmp"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/ddsnmp/ddprofiledefinition"
@@ -28,18 +29,20 @@ const (
 type licenseValueContext struct {
 	rowIndex   string
 	processing *processingObserver
-	rowPDUs    map[string]gosnmp.SnmpPDU
-	pdus       map[string]gosnmp.SnmpPDU
+	rowPDUs    map[string]gosnmp.VarBind
+	pdus       map[string]gosnmp.VarBind
 }
 
 func (c *Collector) collectLicenseRows(
+	ctx context.Context,
 	prof *ddsnmp.Profile,
 	stats *ddsnmp.CollectionStats,
 ) ([]ddsnmp.LicenseRow, error) {
-	return c.collectLicenseRowsObserved(prof, stats, nil)
+	return c.collectLicenseRowsObserved(ctx, prof, stats, nil)
 }
 
 func (c *Collector) collectLicenseRowsObserved(
+	ctx context.Context,
 	prof *ddsnmp.Profile,
 	stats *ddsnmp.CollectionStats,
 	acquisition *acquisitionProfileCollection,
@@ -51,13 +54,13 @@ func (c *Collector) collectLicenseRowsObserved(
 	var rows []ddsnmp.LicenseRow
 	var errs []error
 
-	scalarRows, err := c.collectScalarLicenseRows(prof.Definition.Licensing, stats, acquisition)
+	scalarRows, err := c.collectScalarLicenseRows(ctx, prof.Definition.Licensing, stats, acquisition)
 	if err != nil {
 		errs = append(errs, err)
 	}
 	rows = append(rows, scalarRows...)
 
-	tableRows, err := c.collectTableLicenseRows(prof.Definition.Licensing, stats, acquisition)
+	tableRows, err := c.collectTableLicenseRows(ctx, prof.Definition.Licensing, stats, acquisition)
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -67,7 +70,7 @@ func (c *Collector) collectLicenseRowsObserved(
 		return nil, errors.Join(errs...)
 	}
 	if len(errs) > 0 {
-		c.log.Limit(licenseRowsPartialErrorLogKey+prof.SourceFile, 1, licenseRowsErrorLogEvery).
+		c.log.Limit(c.logKeyPrefix+licenseRowsPartialErrorLogKey+prof.SourceFile, 1, licenseRowsErrorLogEvery).
 			Warningf("collecting licensing rows for profile %q partially failed: %v", prof.SourceFile, errors.Join(errs...))
 	}
 
@@ -75,6 +78,7 @@ func (c *Collector) collectLicenseRowsObserved(
 }
 
 func (c *Collector) collectScalarLicenseRows(
+	ctx context.Context,
 	configs []ddprofiledefinition.LicensingConfig,
 	stats *ddsnmp.CollectionStats,
 	acquisition *acquisitionProfileCollection,
@@ -95,12 +99,12 @@ func (c *Collector) collectScalarLicenseRows(
 			stats.Errors.MissingOIDs += int64(len(missingOIDs))
 		}
 
-		var pdus map[string]gosnmp.SnmpPDU
+		var pdus map[string]gosnmp.VarBind
 		var err error
 		if len(oids) > 0 {
 			source := sourceRecorder(c.scalarCollector.snmpClient)
 			cursor := source.Cursor()
-			pdus, err = c.scalarCollector.getScalarValues(oids, stats)
+			pdus, err = c.scalarCollector.getScalarValues(ctx, oids, stats)
 			if source != nil && route != nil {
 				requests := source.requestsSince(cursor)
 				for _, oid := range oids {
@@ -137,6 +141,7 @@ func (c *Collector) collectScalarLicenseRows(
 }
 
 func (c *Collector) collectTableLicenseRows(
+	ctx context.Context,
 	configs []ddprofiledefinition.LicensingConfig,
 	stats *ddsnmp.CollectionStats,
 	acquisition *acquisitionProfileCollection,
@@ -156,13 +161,19 @@ func (c *Collector) collectTableLicenseRows(
 		}
 		metricsCfg := licensingConfigAsMetricsConfig(cfg)
 
-		outcome := walkPass.walk(c.tableCollector, cfg.Table.OID, stats)
+		outcome := walkPass.walk(ctx, c.tableCollector, cfg.Table.OID, stats)
 		bindSourceWalk(route, outcome.sourceOperation, cfg.Table.OID, "primary")
+		// A walk an error-status ended is the table as far as the agent
+		// returned it: its failure is recorded, and its rows (none included)
+		// are collected.
+		partial := outcome.err != nil && isPartialWalk(outcome.err)
 		if outcome.err != nil {
-			failAcquisitionRoute(route, AcquisitionFailureClassTransport)
 			recordCollectionFailure(&c.failures.Licensing, outcome.err, "licensing", "")
-			errs = append(errs, fmt.Errorf("licensing table %q: %w", licensingConfigDisplayName(cfg), outcome.err))
-			continue
+			if !partial {
+				errs = append(errs, fmt.Errorf("licensing table %q: %w", licensingConfigDisplayName(cfg), outcome.err))
+				failAcquisitionRoute(route, AcquisitionFailureClassTransport)
+				continue
+			}
 		}
 		pdus := outcome.pdus
 		if len(pdus) == 0 {
@@ -172,39 +183,37 @@ func (c *Collector) collectTableLicenseRows(
 			continue
 		}
 
-		if err := c.walkLicenseTableDependencies(metricsCfg, tableNameToOID, walkPass, stats, route); err != nil {
+		if err := c.walkLicenseTableDependencies(ctx, metricsCfg, tableNameToOID, walkPass, stats, route); err != nil {
 			failAcquisitionRoute(route, AcquisitionFailureClassDependency)
 			recordCollectionFailure(&c.failures.Licensing, err, "licensing", "dependency")
 			errs = append(errs, fmt.Errorf("licensing table %q dependencies: %w", licensingConfigDisplayName(cfg), err))
 			continue
 		}
 
-		ctx := &tableProcessingContext{
+		tableCtx := &tableProcessingContext{
 			processingRoute: route,
 			config:          metricsCfg,
 			pdus:            pdus,
 			walkedData:      walkPass.walkedData,
 			tableNameToOID:  tableNameToOID,
 		}
-		ctx.columnOIDs = buildColumnOIDs(metricsCfg)
-		ctx.orderedTags = buildOrderedTags(metricsCfg)
-		ctx.rows, _, _ = c.tableCollector.organizePDUsByRow(ctx)
-		crossTableCtx := newCrossTableContext(ctx.walkedData, ctx.tableNameToOID)
+		tableCtx.columnOIDs = buildColumnOIDs(metricsCfg)
+		tableCtx.orderedTags = buildOrderedTags(metricsCfg)
+		tableCtx.rows, _, _ = c.tableCollector.organizePDUsByRow(tableCtx)
+		crossTableCtx := newCrossTableContext(tableCtx.walkedData, tableCtx.tableNameToOID)
 		staticTags := parseStaticTags(cfg.StaticTags)
 
 		if route != nil {
-			route.Rows = uint64(len(ctx.rows))
+			route.Rows = uint64(len(tableCtx.rows))
 		}
-		for rowIndex, rowPDUs := range ctx.rows {
-			row, ok, err := c.buildTableLicenseRow(cfg, rowIndex, rowPDUs, ctx, crossTableCtx, staticTags)
+		var rowErrors tableProcessingErrors
+		for rowIndex, rowPDUs := range tableCtx.rows {
+			row, ok, err := c.buildTableLicenseRow(cfg, rowIndex, rowPDUs, tableCtx, crossTableCtx, staticTags)
 			if err != nil {
 				rejectAcquisitionRoute(route)
 				stats.Errors.Processing.Licensing++
 				recordCollectionFailure(&c.failures.Licensing, err, "licensing", "processing")
-				errs = append(
-					errs,
-					fmt.Errorf("licensing table %q row %q: %w", licensingConfigDisplayName(cfg), rowIndex, err),
-				)
+				rowErrors.add(rowIndex, err)
 				continue
 			}
 			if ok {
@@ -212,8 +221,14 @@ func (c *Collector) collectTableLicenseRows(
 				acquisition.addLicenseReference(route, rowIndex)
 			}
 		}
+		if err := rowErrors.err(); err != nil {
+			errs = append(errs, fmt.Errorf("licensing table %q: %w", licensingConfigDisplayName(cfg), err))
+		}
 		if route != nil {
 			setAcquisitionRouteCounts(route, route.Rows, route.Values, route.Rejected)
+			if partial && route.Outcome == AcquisitionRouteOutcomeValues {
+				route.Outcome = AcquisitionRouteOutcomePartial
+			}
 		}
 	}
 
@@ -224,6 +239,7 @@ func (c *Collector) collectTableLicenseRows(
 }
 
 func (c *Collector) walkLicenseTableDependencies(
+	ctx context.Context,
 	cfg ddprofiledefinition.MetricsConfig,
 	tableNameToOID map[string]string,
 	walkPass *tableWalkPass,
@@ -232,9 +248,12 @@ func (c *Collector) walkLicenseTableDependencies(
 ) error {
 	var errs []error
 	for _, depOID := range extractTableDependencies(cfg, tableNameToOID) {
-		outcome := walkPass.walk(c.tableCollector, depOID, stats)
+		outcome := walkPass.walk(ctx, c.tableCollector, depOID, stats)
 		bindSourceWalk(route, outcome.sourceOperation, depOID, "dependency")
-		if outcome.err != nil {
+		if outcome.err != nil && isPartialWalk(outcome.err) {
+			// The rows before the error-status feed the table's tags.
+			recordCollectionFailure(&c.failures.Licensing, outcome.err, "licensing", "dependency")
+		} else if outcome.err != nil {
 			errs = append(errs, fmt.Errorf("table OID %q: %w", trimOID(depOID), outcome.err))
 		}
 	}
@@ -243,14 +262,14 @@ func (c *Collector) walkLicenseTableDependencies(
 
 func (c *Collector) buildScalarLicenseRow(
 	cfg ddprofiledefinition.LicensingConfig,
-	pdus map[string]gosnmp.SnmpPDU,
+	pdus map[string]gosnmp.VarBind,
 ) (ddsnmp.LicenseRow, bool, error) {
 	return c.buildScalarLicenseRowObserved(cfg, pdus, nil)
 }
 
 func (c *Collector) buildScalarLicenseRowObserved(
 	cfg ddprofiledefinition.LicensingConfig,
-	pdus map[string]gosnmp.SnmpPDU,
+	pdus map[string]gosnmp.VarBind,
 	route *AcquisitionRouteReport,
 ) (ddsnmp.LicenseRow, bool, error) {
 	rowKey := scalarLicenseRowKey(cfg)
@@ -299,7 +318,7 @@ func (c *Collector) buildScalarLicenseRowObserved(
 func (c *Collector) buildTableLicenseRow(
 	cfg ddprofiledefinition.LicensingConfig,
 	rowIndex string,
-	rowPDUs map[string]gosnmp.SnmpPDU,
+	rowPDUs map[string]gosnmp.VarBind,
 	ctx *tableProcessingContext,
 	crossTableCtx *crossTableContext,
 	staticTags map[string]string,
@@ -320,7 +339,9 @@ func (c *Collector) buildTableLicenseRow(
 		crossTableCtx: crossTableCtx,
 		orderedTags:   ctx.orderedTags,
 	}
-	c.tableCollector.rowProcessor.processRowTags(rowData, rowCtx)
+	if err := c.tableCollector.rowProcessor.processRowTags(rowData, rowCtx); err != nil {
+		return ddsnmp.LicenseRow{}, false, err
+	}
 
 	rowKey := rowIndex
 	row := ddsnmp.LicenseRow{
@@ -492,7 +513,7 @@ func (c *Collector) populateLicenseTimerTimestamp(
 ) error {
 	if sourceOID, ok := licenseTimerZeroDateAndTimePlaceholder(cfg, ctx); ok {
 		ctx.record(cfg, sourceOID, "empty_date")
-		c.log.Limit(licenseTimerNoValueLogKey+sourceOID, 1, licenseRowsErrorLogEvery).
+		c.log.Limit(c.logKeyPrefix+licenseTimerNoValueLogKey+sourceOID, 1, licenseRowsErrorLogEvery).
 			Warningf("license timer %q returned zero DateAndTime placeholder; treating timer as absent", sourceOID)
 		return nil
 	}
@@ -501,7 +522,7 @@ func (c *Collector) populateLicenseTimerTimestamp(
 	if err != nil {
 		source := licenseTimerSource(cfg, name)
 		ctx.record(cfg, source, "conversion")
-		c.log.Limit(licenseTimerMalformedLogKey+source, 1, licenseRowsErrorLogEvery).
+		c.log.Limit(c.logKeyPrefix+licenseTimerMalformedLogKey+source, 1, licenseRowsErrorLogEvery).
 			Warningf("license timer %q is malformed: %v; treating timer as absent", source, err)
 		return nil
 	}
@@ -529,7 +550,7 @@ func (c *Collector) populateLicenseTimerRemaining(
 	if err != nil {
 		source := licenseTimerSource(cfg, name)
 		ctx.record(cfg, source, "conversion")
-		c.log.Limit(licenseTimerMalformedLogKey+source, 1, licenseRowsErrorLogEvery).
+		c.log.Limit(c.logKeyPrefix+licenseTimerMalformedLogKey+source, 1, licenseRowsErrorLogEvery).
 			Warningf("license timer %q is malformed: %v; treating timer as absent", source, err)
 		return nil
 	}
@@ -569,15 +590,9 @@ func licenseTimerSource(cfg ddprofiledefinition.LicenseValueConfig, fallback str
 	return fallback
 }
 
-func isZeroDateAndTimePlaceholderPDU(pdu gosnmp.SnmpPDU) bool {
-	switch v := pdu.Value.(type) {
-	case []byte:
-		return string(v) == "0" || (len(v) == 1 && v[0] == 0)
-	case string:
-		return v == "0"
-	default:
-		return false
-	}
+func isZeroDateAndTimePlaceholderPDU(pdu gosnmp.VarBind) bool {
+	v, ok := pdu.Value.Bytes()
+	return ok && (string(v) == "0" || (len(v) == 1 && v[0] == 0))
 }
 
 func (c *Collector) populateLicenseUsage(
@@ -767,7 +782,7 @@ func (c *Collector) licenseIndexValue(cfg ddprofiledefinition.LicenseValueConfig
 	return value, err
 }
 
-func (ctx licenseValueContext) lookupPDU(oid string) (gosnmp.SnmpPDU, bool) {
+func (ctx licenseValueContext) lookupPDU(oid string) (gosnmp.VarBind, bool) {
 	oid = trimOID(oid)
 	if ctx.rowPDUs != nil {
 		pdu, ok := ctx.rowPDUs[oid]
@@ -787,11 +802,7 @@ func licensingConfigAsMetricsConfig(cfg ddprofiledefinition.LicensingConfig) ddp
 	}
 
 	forEachLicenseValue(cfg, addColumn)
-	for _, tagCfg := range cfg.MetricTags {
-		if tagCfg.Symbol.OID != "" {
-			columns[trimOID(tagCfg.Symbol.OID)] = ddprofiledefinition.SymbolConfig(tagCfg.Symbol)
-		}
-	}
+	addTypedRowTagColumns(columns, cfg.MetricTags)
 
 	symbols := make([]ddprofiledefinition.SymbolConfig, 0, len(columns))
 	for _, sym := range columns {
@@ -830,58 +841,17 @@ func licensingTableNameToOID(configs []ddprofiledefinition.LicensingConfig) map[
 		}
 		metricsCfg := licensingConfigAsMetricsConfig(cfg)
 		for _, tagCfg := range metricsCfg.MetricTags {
-			if tagCfg.Table == "" || tagCfg.Table == cfg.Table.Name {
-				continue
-			}
-			if _, ok := tableNameToOID[tagCfg.Table]; ok {
-				continue
-			}
-			if tagCfg.Symbol.OID != "" {
-				crossTableOIDs[tagCfg.Table] = append(crossTableOIDs[tagCfg.Table], tagCfg.Symbol.OID)
-			}
-			if tagCfg.LookupSymbol.OID != "" {
-				crossTableOIDs[tagCfg.Table] = append(crossTableOIDs[tagCfg.Table], tagCfg.LookupSymbol.OID)
-			}
+			addReferencedTableOIDs(tagCfg, tableNameToOID, crossTableOIDs)
 		}
 	}
 
 	for tableName, oids := range crossTableOIDs {
-		if oid := longestCommonOIDPrefix(oids); oid != "" {
+		if oid := ddprofiledefinition.CommonOIDPrefix(oids); oid != "" {
 			tableNameToOID[tableName] = oid
 		}
 	}
 
 	return tableNameToOID
-}
-
-func longestCommonOIDPrefix(oids []string) string {
-	if len(oids) == 0 {
-		return ""
-	}
-	slices.Sort(oids)
-	oids = slices.Compact(oids)
-	prefixParts := splitOIDParts(oids[0])
-	for _, oid := range oids[1:] {
-		parts := splitOIDParts(oid)
-		n := min(len(parts), len(prefixParts))
-		i := 0
-		for i < n && prefixParts[i] == parts[i] {
-			i++
-		}
-		prefixParts = prefixParts[:i]
-		if len(prefixParts) == 0 {
-			return ""
-		}
-	}
-	return strings.Join(prefixParts, ".")
-}
-
-func splitOIDParts(oid string) []string {
-	parts := strings.Split(strings.Trim(oid, "."), ".")
-	if len(parts) == 1 && parts[0] == "" {
-		return nil
-	}
-	return parts
 }
 
 func (c *Collector) licensingScalarOIDs(cfg ddprofiledefinition.LicensingConfig) ([]string, []string) {

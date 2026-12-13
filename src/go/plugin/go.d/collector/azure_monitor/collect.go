@@ -10,6 +10,9 @@ import (
 )
 
 func (c *Collector) collect(ctx context.Context) error {
+	// Reserve the closing part of the interval for publishing and the next scheduled tick.
+	interval := secondsToDuration(c.UpdateEvery)
+	recoveryDeadline := time.Now().Add(interval - interval/10)
 	hasResources, err := c.refreshCollectResources(ctx)
 	if err != nil {
 		return err
@@ -22,13 +25,28 @@ func (c *Collector) collect(ctx context.Context) error {
 	queryBatches := c.buildQueryBatches(now)
 
 	dueInstruments := dueInstrumentsForBatches(queryBatches)
-	samples, err := c.collectQuerySamples(ctx, queryBatches, now)
-	if err != nil {
+	queries, metricsErr := c.collectQuerySamples(ctx, queryBatches, now, recoveryDeadline)
+	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var files fileShareCollectResult
+	if c.fileShares != nil {
+		files = c.collectFileShares(ctx, recoveryDeadline)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	statesObserved := c.observeResourceStates(c.now())
+	cachedObserved := c.observations.reobserveCachedObservations(dueInstruments)
+	// Current evidence from any source keeps the frame. A frame with none is
+	// aborted when a source failed, so the outage stays visible and charts wait.
+	if !queries.succeeded && !statesObserved && !cachedObserved && !files.useful {
+		if err := errors.Join(metricsErr, files.err); err != nil {
+			return err
+		}
+	}
 
-	observedThisCycle := c.observations.observeSamples(samples)
-	c.observations.reobserveCachedObservations(dueInstruments, observedThisCycle)
+	c.observations.observeSamples(queries.samples)
 
 	return nil
 }
@@ -44,38 +62,18 @@ func (c *Collector) refreshCollectResources(ctx context.Context) (bool, error) {
 		if c.discovery.FetchedAt.IsZero() {
 			return false, fmt.Errorf("resource discovery: %w", err)
 		}
-		c.Warningf("resource discovery refresh failed, continuing with last known discovery snapshot: %v", err)
+		c.Limit("discovery:refresh", 1, time.Hour).Warningf("resource discovery refresh failed, retaining inventory without stale resource states: %v", err)
 		resources = c.discovery.Resources
 	}
-	if c.discovery.FetchCounter != prevFetchCounter {
-		c.observations.pruneStaleResources(c.discovery.ByProfile)
+	if c.discovery.FetchCounter != prevFetchCounter || c.observations.resources == nil {
+		c.reconcileObservations()
 	}
 	return len(resources) > 0, nil
 }
 
-func (c *Collector) collectQuerySamples(ctx context.Context, batches []queryBatch, queryNow time.Time) ([]metricSample, error) {
-	if len(batches) == 0 {
-		return nil, nil
+func (c *Collector) reconcileObservations() {
+	c.observations.reconcileResources(c.discovery.ByProfile)
+	if c.fileShares != nil {
+		c.fileShares.reconcile(c)
 	}
-
-	results := c.queryExecutor.runQueryBatches(ctx, batches, queryNow, c.QueryOffset)
-
-	var (
-		allSamples []metricSample
-		errCount   int
-	)
-	for _, res := range results {
-		if res.Err != nil {
-			errCount++
-			c.Warningf("collection batch failed: %v", res.Err)
-			continue
-		}
-		allSamples = append(allSamples, res.Samples...)
-	}
-
-	if errCount == len(results) {
-		return nil, errors.New("all Azure Monitor batch queries failed")
-	}
-
-	return allSamples, nil
 }

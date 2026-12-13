@@ -5,6 +5,7 @@ package funcapi
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -83,4 +84,60 @@ func TestInternalErrorResponse(t *testing.T) {
 
 	assert.Equal(t, 500, resp.Status)
 	assert.Equal(t, "failed: connection refused", resp.Message)
+}
+
+func TestWithMethodTimeout(t *testing.T) {
+	for name, test := range map[string]struct {
+		handler      MethodHandler
+		wantDeadline time.Duration // from now; 0: the parent deadline
+	}{
+		"handler without the extension": {handler: &mockHandler{}},
+		"zero timeout":                  {handler: timeoutHandler{mockHandler: &mockHandler{}, timeout: 0}},
+		"negative timeout":              {handler: timeoutHandler{mockHandler: &mockHandler{}, timeout: -time.Second}},
+		"shorter than the parent":       {handler: timeoutHandler{mockHandler: &mockHandler{}, timeout: time.Second}, wantDeadline: time.Second},
+		"longer than the parent":        {handler: timeoutHandler{mockHandler: &mockHandler{}, timeout: time.Hour}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parentDeadline := time.Now().Add(10 * time.Second)
+			parent, cancelParent := context.WithDeadline(context.Background(), parentDeadline)
+			defer cancelParent()
+
+			before := time.Now()
+			ctx, cancel := WithMethodTimeout(parent, test.handler, "events")
+			after := time.Now()
+			defer cancel()
+
+			deadline, ok := ctx.Deadline()
+			assert.True(t, ok)
+			if test.wantDeadline == 0 {
+				assert.Equal(t, parentDeadline, deadline)
+			} else {
+				assert.False(t, deadline.Before(before.Add(test.wantDeadline)), "deadline %s", deadline)
+				assert.False(t, deadline.After(after.Add(test.wantDeadline)), "deadline %s", deadline)
+			}
+			cancel()
+			assert.NoError(t, parent.Err(), "cancel does not end the parent request")
+		})
+	}
+}
+
+func TestWithMethodTimeoutPassesMethod(t *testing.T) {
+	var got string
+	h := timeoutHandler{mockHandler: &mockHandler{}, timeout: time.Second, seen: &got}
+	_, cancel := WithMethodTimeout(context.Background(), h, "events")
+	defer cancel()
+	assert.Equal(t, "events", got)
+}
+
+type timeoutHandler struct {
+	*mockHandler
+	timeout time.Duration
+	seen    *string
+}
+
+func (h timeoutHandler) MethodTimeout(method string) time.Duration {
+	if h.seen != nil {
+		*h.seen = method
+	}
+	return h.timeout
 }

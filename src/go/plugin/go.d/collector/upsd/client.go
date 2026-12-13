@@ -35,10 +35,12 @@ type upsUnit struct {
 }
 
 func newUpsdConn(conf Config) upsdConn {
-	return &upsdClient{conn: socket.New(socket.Config{
-		Timeout: conf.Timeout.Duration(),
-		Address: conf.Address,
-	})}
+	return &upsdClient{
+		conn: socket.New(socket.Config{
+			Timeout: conf.Timeout.Duration(),
+			Address: conf.Address,
+		}),
+	}
 }
 
 type upsdClient struct {
@@ -82,25 +84,19 @@ func (c *upsdClient) upsUnits() ([]upsUnit, error) {
 		return nil, err
 	}
 
-	var upsNames []string
-
-	for _, v := range resp {
-		if !strings.HasPrefix(v, "UPS ") {
-			continue
+	// sendCommand verified the BEGIN and END lines, so every line between them must name a UPS.
+	var names []string
+	for _, line := range resp[1 : len(resp)-1] {
+		parts := splitLine(line)
+		if len(parts) < 2 || parts[0] != "UPS" || parts[1] == "" {
+			return nil, errors.New("invalid UPS entry in LIST UPS response")
 		}
-		parts := splitLine(v)
-		if len(parts) < 2 {
-			continue
-		}
-		name := parts[1]
-		upsNames = append(upsNames, name)
+		names = append(names, parts[1])
 	}
 
-	var upsUnits []upsUnit
-
-	for _, name := range upsNames {
-		cmd := fmt.Sprintf(commandListVar, name)
-		resp, err := c.sendCommand(cmd)
+	var units []upsUnit
+	for _, name := range names {
+		lines, err := c.sendCommand(fmt.Sprintf(commandListVar, name))
 		if err != nil {
 			return nil, err
 		}
@@ -109,23 +105,19 @@ func (c *upsdClient) upsUnits() ([]upsUnit, error) {
 			name: name,
 			vars: make(map[string]string),
 		}
-
-		upsUnits = append(upsUnits, ups)
-
-		for _, v := range resp {
-			if !strings.HasPrefix(v, "VAR ") {
+		for _, line := range lines {
+			if !strings.HasPrefix(line, "VAR ") {
 				continue
 			}
-			parts := splitLine(v)
-			if len(parts) < 4 {
-				continue
+			// VAR <ups> <variable> "<value>"
+			if parts := splitLine(line); len(parts) >= 4 {
+				ups.vars[parts[2]] = parts[3]
 			}
-			n, v := parts[2], parts[3]
-			ups.vars[n] = v
 		}
+		units = append(units, ups)
 	}
 
-	return upsUnits, nil
+	return units, nil
 }
 
 func (c *upsdClient) sendCommand(cmd string) ([]string, error) {
@@ -155,6 +147,10 @@ func (c *upsdClient) sendCommand(cmd string) ([]string, error) {
 		return nil, fmt.Errorf("no response to command '%s'", redactCommand(cmd))
 	}
 
+	// The socket reader also returns nil on EOF. A partial list cannot establish device removal.
+	if strings.HasPrefix(cmd, "LIST ") && (resp[0] != "BEGIN "+cmd || resp[len(resp)-1] != endLine) {
+		return nil, fmt.Errorf("incomplete response to command '%s'", cmd)
+	}
 	return resp, nil
 }
 

@@ -8,7 +8,7 @@ import (
 
 // PlanInspection contains the chart and dimension definitions ApplyPlan would
 // emit after production normalization and type-ID budget validation. Value
-// updates and host-selection commands are intentionally omitted.
+// updates, chart variables and host-selection commands are intentionally omitted.
 type PlanInspection struct {
 	Charts     []ChartInspection
 	Dimensions []DimensionInspection
@@ -50,16 +50,19 @@ func (v inspectionDefinitionVisitor) visitDimension(chartID string, dim dimensio
 	v.out.addDimension(v.env, chartID, dim)
 }
 
+// Chart variable presets are values, not chart or dimension definitions.
+func (inspectionDefinitionVisitor) visitVariablePresets(string, []string) {}
+
 // InspectPlan returns structured definition facts from the same normalization,
 // sanitization, ordering, and type-ID budget used by ApplyPlan.
 func InspectPlan(plan Plan, env EmitEnv) (PlanInspection, error) {
 	if err := validateEmitEnv(env); err != nil {
 		return PlanInspection{}, err
 	}
-	actions := normalizeActions(plan.Actions)
-	if err := validateTypeIDBudget(env.TypeID, actions); err != nil {
+	if err := validateTypeIDBudget(env.TypeID, plan.Actions); err != nil {
 		return PlanInspection{}, err
 	}
+	actions := normalizeActions(plan.Actions)
 
 	var out PlanInspection
 	visitor := inspectionDefinitionVisitor{out: &out, env: env}

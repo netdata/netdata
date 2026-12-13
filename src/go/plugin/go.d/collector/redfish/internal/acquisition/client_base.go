@@ -137,7 +137,7 @@ func (c *Client) fetchBaseMembers(
 		resource, err := c.fetchBaseResource(ctx, kind, member.Ref, stats)
 		if err != nil {
 			failures.Add(fmt.Errorf("%s resource: %w", kind, err))
-			resource = c.unreadableBaseResource(kind, member.Ref.ODataID)
+			resource = c.unavailableBaseResource(kind, member.Ref.ODataID, "unreadable")
 			if isCallerContextError(err) {
 				completed = false
 			}
@@ -152,12 +152,7 @@ func (c *Client) fetchBaseMembers(
 			if current[index].URI != "" {
 				continue
 			}
-			resource := c.unreadableBaseResource(
-				kind,
-				members[index].Ref.ODataID,
-			)
-			resource.AcquisitionState = "unknown"
-			current[index] = resource
+			current[index] = c.unavailableBaseResource(kind, members[index].Ref.ODataID, "unknown")
 		}
 	}
 	return current, failures.Err()
@@ -175,6 +170,9 @@ func (c *Client) fetchBaseResource(
 	}
 	response, err := c.get(ctx, target, stats)
 	if err != nil {
+		if uri, denied := licenseRequiredURI(err); denied {
+			return c.unavailableBaseResource(kind, uri, licenseRequired), nil
+		}
 		return baseResource{}, err
 	}
 	defer func() { response.finish(err) }()
@@ -224,11 +222,11 @@ func (c *Client) incompleteBaseMembership(kind string, current []baseResource) [
 	return resources
 }
 
-func (c *Client) unreadableBaseResource(kind, uri string) baseResource {
+func (c *Client) unavailableBaseResource(kind, uri, state string) baseResource {
 	resource := baseResource{
 		Kind:             kind,
 		URI:              uri,
-		AcquisitionState: "unreadable",
+		AcquisitionState: state,
 	}
 	c.baseMu.Lock()
 	defer c.baseMu.Unlock()

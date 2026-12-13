@@ -38,7 +38,7 @@ You can use packaged [Nagios plugins](https://www.nagios-plugins.org/) or write 
 
 :::
 
-<details open><summary><strong>Nagios Plugin Output Format</strong></summary>
+<details open><summary>Nagios Plugin Output Format</summary>
 
 A Nagios-compatible plugin communicates through two channels: the **process exit code** and **standard output**. For the full specification, see the [Nagios Plugin Development Guidelines](https://nagios-plugins.org/doc/guidelines.html).
 
@@ -246,11 +246,11 @@ Add jobs under `jobs:`. Each job runs one Nagios-compatible check command.
 |:------|:-----|:------------|:--------|:---------:|
 | **Collection** | update_every | Minimum resolution of the collector's scheduler, in seconds. `check_interval` and `retry_interval` are rounded up to the nearest multiple of this value. For example, if `update_every` is 10 and `check_interval` is 25s, the check actually runs every 30s. In most cases the default is fine — just set `check_interval`. | 10 | no |
 | **Target** | check_name | Name that identifies this check type for chart grouping and metric naming. If omitted, Netdata derives it from the basename of `plugin` (removing any file extension). Use this when the plugin filename is generic and you want a more descriptive chart section — for example, when multiple jobs run `check_nrpe` against different remote checks, set `check_name` to distinguish them (`check_disk`, `check_load`, etc.). In the dashboard, charts appear under `Synthetic > Nagios > Perfdata > <check_name>`. For example, with `check_name: check_memory` and a script that outputs `caches=2380912KB`, Netdata creates: - `nagios.perfdata.check_memory.job.execution_state` — check state (ok, warning, critical, unknown, timeout, paused, retry) - `nagios.perfdata.check_memory.bytes_caches` — perfdata value chart - `nagios.perfdata.check_memory.bytes_caches_threshold_state` — threshold state (if warn/crit thresholds are present) |  | no |
-|  | plugin | Absolute path to the Nagios-compatible check command to run. This can be a packaged Nagios plugin or your own executable script. The executable must be root-owned and not writable by group or others (see prerequisites). The command should return exit code `0`, `1`, `2`, or `3` and may print performance data after <code>&#124;</code>. |  | yes |
+|  | plugin | Absolute path to the Nagios-compatible check command to run. This can be a packaged Nagios plugin or your own executable script. The executable must be root-owned and not writable by group or others (see prerequisites). The command should return exit code `0`, `1`, `2`, or `3` and may print performance data after a pipe separator. |  | yes |
 |  | args | Arguments passed to the command. |  | no |
 |  | arg_values | Values exposed to `$ARG1$` through `$ARG32$` for macro expansion. The first value maps to `$ARG1$`, the second to `$ARG2$`, and so on. |  | no |
 |  | working_directory | Working directory used when running the command. |  | no |
-| **Scheduling** | timeout | Maximum time allowed for one command run. If the check exceeds this limit, the job state becomes `timeout`. | 5s | no |
+| **Scheduling** | timeout | Maximum time allowed for one command run. If the check exceeds this limit, Netdata ends the check and every process it started, and the job state becomes `timeout`. | 5s | no |
 |  | check_interval | Interval between regular checks. | 5m | no |
 |  | retry_interval | Interval between retries while a check remains in a non-OK soft state. | 1m | no |
 |  | max_check_attempts | Number of attempts before a non-OK result becomes a hard state. | 3 | no |

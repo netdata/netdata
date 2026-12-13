@@ -52,7 +52,7 @@ func TestDescriptorParsingIsContainedPerConfigurationIdentity(t *testing.T) {
 				}
 				return config, nil
 			},
-			NewDiscoverers: func(any, string) ([]model.Discoverer, error) {
+			NewDiscoverers: func(any, model.PipelineInfo) ([]model.Discoverer, error) {
 				return []model.Discoverer{containedTestDiscoverer{}}, nil
 			},
 		}),
@@ -144,7 +144,7 @@ func TestPipelineConstructionIsContainedPerPipelineIdentity(t *testing.T) {
 				}
 				return config, nil
 			},
-			NewDiscoverers: func(config any, _ string) ([]model.Discoverer, error) {
+			NewDiscoverers: func(config any, _ model.PipelineInfo) ([]model.Discoverer, error) {
 				parsed, ok := config.(struct {
 					Block bool `json:"block"`
 				})

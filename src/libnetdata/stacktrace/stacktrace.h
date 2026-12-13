@@ -8,7 +8,7 @@
 #define STACK_TRACE_INFO_PREFIX "info: "
 
 // Maximum length of a stack trace formatted by stacktrace_capture() with libbacktrace, the only backend used from
-// signal handlers (it also caps the stack traces attached to logs). Frames beyond it are dropped.
+// signal handlers. Frames beyond it are dropped.
 #define STACKTRACE_MAX_TEXT_LENGTH 4096
 
 // Appended to a stack trace when frames were dropped to stay within STACKTRACE_MAX_TEXT_LENGTH
@@ -53,9 +53,6 @@ STACKTRACE stacktrace_get(int skip_frames);
 
 // Convert a stacktrace to a buffer
 void stacktrace_to_buffer(STACKTRACE trace, struct web_buffer *wb);
-
-void stacktrace_forked(void);
-bool stack_trace_formatter(struct web_buffer *wb, void *data);
 
 // Unit testing
 int stacktrace_unittest(void);

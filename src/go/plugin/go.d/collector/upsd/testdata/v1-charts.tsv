@@ -1,0 +1,35 @@
+context	family	title	type	units	priority	dimension	algorithm	multiplier	divisor	hidden	float	raw_value
+upsd.ups_load	ups	UPS load	area	percentage	70000	load	absolute	1	100	false	false	1234
+upsd.ups_load_usage	ups	UPS load usage (power output)	line	Watts	70001	load_usage	absolute	1	100	false	false	12575
+upsd.ups_status	ups	UPS status	line	status	70002	on_line	absolute	1	1	false	false	1
+upsd.ups_status	ups	UPS status	line	status	70002	on_battery	absolute	1	1	false	false	0
+upsd.ups_status	ups	UPS status	line	status	70002	low_battery	absolute	1	1	false	false	0
+upsd.ups_status	ups	UPS status	line	status	70002	high_battery	absolute	1	1	false	false	0
+upsd.ups_status	ups	UPS status	line	status	70002	replace_battery	absolute	1	1	false	false	0
+upsd.ups_status	ups	UPS status	line	status	70002	charging	absolute	1	1	false	false	1
+upsd.ups_status	ups	UPS status	line	status	70002	discharging	absolute	1	1	false	false	0
+upsd.ups_status	ups	UPS status	line	status	70002	bypass	absolute	1	1	false	false	0
+upsd.ups_status	ups	UPS status	line	status	70002	calibration	absolute	1	1	false	false	0
+upsd.ups_status	ups	UPS status	line	status	70002	offline	absolute	1	1	false	false	0
+upsd.ups_status	ups	UPS status	line	status	70002	overloaded	absolute	1	1	false	false	0
+upsd.ups_status	ups	UPS status	line	status	70002	trim_input_voltage	absolute	1	1	false	false	0
+upsd.ups_status	ups	UPS status	line	status	70002	boost_input_voltage	absolute	1	1	false	false	0
+upsd.ups_status	ups	UPS status	line	status	70002	forced_shutdown	absolute	1	1	false	false	0
+upsd.ups_status	ups	UPS status	line	status	70002	other	absolute	1	1	false	false	1
+upsd.ups_temperature	ups	UPS temperature	line	Celsius	70003	temperature	absolute	1	100	false	false	2750
+upsd.ups_battery_charge	battery	UPS Battery charge	area	percentage	70004	charge	absolute	1	100	false	false	8975
+upsd.ups_battery_estimated_runtime	battery	UPS Battery estimated runtime	line	seconds	70005	runtime	absolute	1	100	false	false	30100
+upsd.ups_battery_voltage	battery	UPS Battery voltage	line	Volts	70006	voltage	absolute	1	100	false	false	2541
+upsd.ups_battery_voltage_nominal	battery	UPS Battery voltage nominal	line	Volts	70007	nominal_voltage	absolute	1	100	false	false	2400
+upsd.ups_input_voltage	input	UPS Input voltage	line	Volts	70008	voltage	absolute	1	100	false	false	23056
+upsd.ups_input_voltage_nominal	input	UPS Input voltage nominal	line	Volts	70009	nominal_voltage	absolute	1	100	false	false	23000
+upsd.ups_input_current	input	UPS Input current	line	Ampere	70010	current	absolute	1	100	false	false	375
+upsd.ups_input_current_nominal	input	UPS Input current nominal	line	Ampere	70011	nominal_current	absolute	1	100	false	false	500
+upsd.ups_input_frequency	input	UPS Input frequency	line	Hz	70012	frequency	absolute	1	100	false	false	4997
+upsd.ups_input_frequency_nominal	input	UPS Input frequency nominal	line	Hz	70013	nominal_frequency	absolute	1	100	false	false	5000
+upsd.ups_output_voltage	output	UPS Output voltage	line	Volts	70014	voltage	absolute	1	100	false	false	22812
+upsd.ups_output_voltage_nominal	output	UPS Output voltage nominal	line	Volts	70015	nominal_voltage	absolute	1	100	false	false	22000
+upsd.ups_output_current	output	UPS Output current	line	Ampere	70016	current	absolute	1	100	false	false	225
+upsd.ups_output_current_nominal	output	UPS Output current nominal	line	Ampere	70017	nominal_current	absolute	1	100	false	false	400
+upsd.ups_output_frequency	output	UPS Output frequency	line	Hz	70018	frequency	absolute	1	100	false	false	5995
+upsd.ups_output_frequency_nominal	output	UPS Output frequency nominal	line	Hz	70019	nominal_frequency	absolute	1	100	false	false	6000

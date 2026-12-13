@@ -32,13 +32,14 @@ type packageRule struct {
 }
 
 var activePackageRules = map[string]packageRule{
-	"lifecycle":   {neutral: true},
-	"containment": {},
-	"functions":   {},
-	"joboutput":   {},
-	"secrets":     {},
-	"discovery":   {},
-	"composition": {mayImportSiblings: true},
+	"lifecycle":     {neutral: true},
+	"containment":   {},
+	"functions":     {},
+	"joboutput":     {},
+	"secrets":       {},
+	"discovery":     {},
+	"ownershipgate": {},
+	"composition":   {mayImportSiblings: true},
 }
 
 func TestActivePackageLayering(t *testing.T) {
@@ -59,6 +60,24 @@ func TestActivePackageLayering(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The ownership gate is control plane only: the per-cycle job runtime does
+// not import the consumer or the gate. The check covers direct imports;
+// ownershipunit, which the runtime uses for unit types, imports the
+// consumer package itself.
+func TestJobRuntimeDoesNotImportOwnership(t *testing.T) {
+	files, err := productionGoFiles(filepath.Join(jobmgrSourceRoot(t), "..", "..", "framework", "jobruntime"))
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	for _, path := range files {
+		for _, imported := range parseGoFile(t, path).Imports {
+			importPath, err := strconv.Unquote(imported.Path.Value)
+			require.NoError(t, err)
+			assert.NotEqual(t, pluginsImportRoot+"pkg/ownership", importPath, path)
+			assert.NotEqual(t, jobmgrImportPath+"/ownershipgate", importPath, path)
+		}
 	}
 }
 

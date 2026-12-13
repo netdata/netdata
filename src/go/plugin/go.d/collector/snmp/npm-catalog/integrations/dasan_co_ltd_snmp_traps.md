@@ -158,8 +158,7 @@ Netdata decodes **3538 trap definitions** from Dasan Co Ltd across **48 MIBs** i
 
 ### Coverage by MIB
 
-<details>
-<summary>48 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>48 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

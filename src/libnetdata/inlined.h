@@ -584,8 +584,7 @@ static bool sanitize_command_argument_string(char *dst, const char *src, size_t 
     return true;
 }
 
-ALWAYS_INLINE
-static int read_txt_file(const char *filename, char *buffer, size_t size) {
+static inline int read_txt_file(const char *filename, char *buffer, size_t size) {
     if(unlikely(!size)) return 3;
 
     int fd = open(filename, O_RDONLY | O_CLOEXEC, 0666);
@@ -606,8 +605,7 @@ static int read_txt_file(const char *filename, char *buffer, size_t size) {
     return 0;
 }
 
-ALWAYS_INLINE
-static bool read_txt_file_to_buffer(const char *filename, BUFFER *wb, size_t max_size) {
+static inline bool read_txt_file_to_buffer(const char *filename, BUFFER *wb, size_t max_size) {
     struct stat st;
     if (stat(filename, &st) == -1 || !S_ISREG(st.st_mode))
         return false;
@@ -623,13 +621,13 @@ static bool read_txt_file_to_buffer(const char *filename, BUFFER *wb, size_t max
         return false;
     }
 
-    size_t file_size = st.st_size;
-
-    // Check if the file size exceeds the maximum allowed size
-    if (file_size > max_size) {
+    // Check the size before narrowing it: off_t can be wider than size_t on 32-bit builds
+    if (st.st_size < 0 || (uintmax_t)st.st_size > (uintmax_t)max_size) {
         close(fd);
         return false; // File size too large
     }
+
+    size_t file_size = (size_t)st.st_size;
 
     buffer_need_bytes(wb, file_size + 1);
 
@@ -658,8 +656,7 @@ static bool read_txt_file_to_buffer(const char *filename, BUFFER *wb, size_t max
     return true; // Success
 }
 
-ALWAYS_INLINE
-static int read_proc_cmdline(const char *filename, char *buffer, size_t size) {
+static inline int read_proc_cmdline(const char *filename, char *buffer, size_t size) {
     if (unlikely(!size)) return 3;
 
     // O_NOFOLLOW closes a symlink-based arbitrary-file-read primitive: a real
@@ -699,8 +696,7 @@ static int read_proc_cmdline(const char *filename, char *buffer, size_t size) {
     return 0;
 }
 
-ALWAYS_INLINE
-static int read_single_number_file(const char *filename, unsigned long long *result) {
+static inline int read_single_number_file(const char *filename, unsigned long long *result) {
     char buffer[30 + 1];
 
     int ret = read_txt_file(filename, buffer, sizeof(buffer));
@@ -714,8 +710,7 @@ static int read_single_number_file(const char *filename, unsigned long long *res
     return 0;
 }
 
-ALWAYS_INLINE
-static int read_single_signed_number_file(const char *filename, long long *result) {
+static inline int read_single_signed_number_file(const char *filename, long long *result) {
     char buffer[30 + 1];
 
     int ret = read_txt_file(filename, buffer, sizeof(buffer));
@@ -729,8 +724,7 @@ static int read_single_signed_number_file(const char *filename, long long *resul
     return 0;
 }
 
-ALWAYS_INLINE
-static int read_single_base64_or_hex_number_file(const char *filename, unsigned long long *result) {
+static inline int read_single_base64_or_hex_number_file(const char *filename, unsigned long long *result) {
     char buffer[30 + 1];
 
     int ret = read_txt_file(filename, buffer, sizeof(buffer));
@@ -869,6 +863,21 @@ static bool strendswith_lengths(const char *string, size_t string_len, const cha
         return false;
 
     return strcmp(string + string_len - suffix_len, suffix) == 0;
+}
+
+// compare a secret (api key, token) without leaking how many leading bytes match
+ALWAYS_INLINE
+static bool streq_constant_time(const char *a, const char *b) {
+    if (a == NULL || b == NULL)
+        return false;
+
+    size_t a_len = strlen(a);
+    size_t b_len = strlen(b);
+
+    if (a_len != b_len)
+        return false;
+
+    return CRYPTO_memcmp(a, b, a_len) == 0;
 }
 
 #endif //NETDATA_INLINED_H

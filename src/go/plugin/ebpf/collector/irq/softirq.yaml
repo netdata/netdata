@@ -1,0 +1,16 @@
+version: v1
+context_namespace: system
+groups:
+  - family: softirqs
+    metrics: [handler_time_nanoseconds]
+    charts:
+      - title: Time spent handling software interrupts
+        context: softirq_time
+        units: milliseconds/s
+        type: stacked
+        priority: 951
+        dimensions:
+          - selector: handler_time_nanoseconds
+            name_from_label: irq
+            options:
+              divisor: 1000000

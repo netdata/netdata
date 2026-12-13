@@ -7,8 +7,8 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/catalog"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/enrichment"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/hostidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
 type JournalActivity interface {
@@ -16,8 +16,8 @@ type JournalActivity interface {
 }
 
 type HostIdentity interface {
-	FreshJournal() (hostidentity.Provider, error)
-	CachedFallback() (hostidentity.Provider, error)
+	Fresh() (eventjournal.Host, error)
+	CachedFallback() (eventjournal.Host, error)
 }
 
 type JournalActivityLease interface {

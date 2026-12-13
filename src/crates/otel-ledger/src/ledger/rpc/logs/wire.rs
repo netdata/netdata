@@ -53,7 +53,7 @@ pub const ACCEPTED_PARAMS: &[&str] = &[
 ];
 
 /// Request payload. The field set follows the netdata function wire
-/// contract (mirrors the legacy `JournalRequest`), so the agent's
+/// contract (the systemd-journal request shape), so the agent's
 /// existing wiring works unchanged. [`Self::into_query`] (defined in
 /// `super::adapter`) maps it onto the engine's
 /// [`sfsq::logs::LogsQuery`].
@@ -217,7 +217,7 @@ pub struct TenantFiles {
 #[derive(Debug, Serialize)]
 pub struct WalFileEntry {
     pub seq: u64,
-    /// Stream-identity hash, 16-hex (matches the `{part_key:016x}` in the filename).
+    /// Stream-identity hash, 16-hex (matches the `{partition_key:016x}` in the filename).
     pub ns_hash: String,
     pub stream: StreamId,
     /// `active` (being written) or `archived` (sealed, awaiting indexing).
@@ -233,7 +233,7 @@ pub struct WalFileEntry {
 #[derive(Debug, Serialize)]
 pub struct SfstFileEntry {
     pub seq: u64,
-    /// Stream-identity hash, 16-hex (matches the `{part_key:016x}` in the filename).
+    /// Stream-identity hash, 16-hex (matches the `{partition_key:016x}` in the filename).
     pub ns_hash: String,
     pub stream: StreamId,
     pub size: u64,

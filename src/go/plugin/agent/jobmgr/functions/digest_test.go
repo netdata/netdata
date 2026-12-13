@@ -18,11 +18,10 @@ func TestControllerGroupSignatureLayoutGolden(t *testing.T) {
 			Tags: "top", ResponseType: "table", RawRequest: true,
 			Aliases: []string{"method-alias"},
 		}},
-		nil,
 	)
 	require.NoError(t, err)
 
-	require.EqualValues(t, "8a1dd1efb56c362f31e92db60f18704a8794fc58d06fab80fec03ed535bcb966", controller)
+	require.EqualValues(t, "4fcf6dc5784dac48b9cf5edb2ca147b48dd567cd50918301487eff127e922120", controller)
 }
 
 func TestControllerGroupSignatureManagedMetadata(t *testing.T) {
@@ -30,19 +29,53 @@ func TestControllerGroupSignatureManagedMetadata(t *testing.T) {
 		ID:         "events",
 		RawRequest: true,
 	}
-	before, err := controllerGroupSignature(methodGenerationShared, []funcapi.FunctionConfig{base}, nil)
+	before, err := controllerGroupSignature(methodGenerationShared, []funcapi.FunctionConfig{base})
 	require.NoError(t, err)
 	for name, change := range map[string]func(*funcapi.FunctionConfig){
 		"managed info":    func(method *funcapi.FunctionConfig) { method.ManagedInfo = true },
 		"history":         func(method *funcapi.FunctionConfig) { method.HasHistory = true },
 		"accepted inputs": func(method *funcapi.FunctionConfig) { method.AcceptedParams = []string{"after"} },
+		"commercial":      func(method *funcapi.FunctionConfig) { method.RequireCommercial = true },
+		"same Space":      func(method *funcapi.FunctionConfig) { method.RequireSameSpace = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			method := base
 			change(&method)
-			after, err := controllerGroupSignature(methodGenerationShared, []funcapi.FunctionConfig{method}, nil)
+			after, err := controllerGroupSignature(methodGenerationShared, []funcapi.FunctionConfig{method})
 			require.NoError(t, err)
 			require.NotEqual(t, before, after, "changed metadata must replace the published generation")
+		})
+	}
+}
+
+func TestControllerGroupSignatureDynamicInfo(t *testing.T) {
+	method := funcapi.FunctionConfig{ID: "events"}
+	before, err := controllerGroupSignature(methodGenerationShared, []funcapi.FunctionConfig{method})
+	require.NoError(t, err)
+	method.DynamicInfo = true
+	after, err := controllerGroupSignature(methodGenerationShared, []funcapi.FunctionConfig{method})
+	require.NoError(t, err)
+	require.NotEqual(t, before, after)
+}
+
+func TestControllerGroupSignatureAcceptedForms(t *testing.T) {
+	for name, change := range map[string]func(*funcapi.ParamConfig){
+		"separator": func(param *funcapi.ParamConfig) { param.ValueSeparator = "," },
+		"aliases":   func(param *funcapi.ParamConfig) { param.Options[0].Aliases = []string{"alternate"} },
+		"alias boundaries": func(param *funcapi.ParamConfig) {
+			param.Options[0].Aliases = []string{"a", "bc"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			method := funcapi.FunctionConfig{ID: "events", RequiredParams: []funcapi.ParamConfig{
+				{ID: "source", Options: []funcapi.ParamOption{{ID: "canonical", Aliases: []string{"ab", "c"}}}},
+			}}
+			before, err := controllerGroupSignature(methodGenerationShared, []funcapi.FunctionConfig{method})
+			require.NoError(t, err)
+			change(&method.RequiredParams[0])
+			after, err := controllerGroupSignature(methodGenerationShared, []funcapi.FunctionConfig{method})
+			require.NoError(t, err)
+			require.NotEqual(t, before, after)
 		})
 	}
 }

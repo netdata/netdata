@@ -158,8 +158,7 @@ Netdata decodes **216 trap definitions** from Oid 1 across **47 MIBs** into stru
 
 ### Coverage by MIB
 
-<details>
-<summary>47 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>47 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

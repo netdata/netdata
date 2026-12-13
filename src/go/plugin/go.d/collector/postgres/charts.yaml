@@ -1,0 +1,1126 @@
+version: v1
+context_namespace: postgres
+groups:
+  - metrics:
+      - server_connections_utilization
+      - server_connections_available
+      - server_connections_used
+      - server_connections_state_active
+      - server_connections_state_idle
+      - server_connections_state_idle_in_transaction
+      - server_connections_state_idle_in_transaction_aborted
+      - server_connections_state_fastpath_function_call
+      - server_connections_state_disabled
+      - active_sessions_cpu
+      - active_sessions_io
+      - active_sessions_lock
+      - active_sessions_lwlock
+      - active_sessions_buffer
+      - active_sessions_ipc
+      - active_sessions_client
+      - active_sessions_timeout
+      - active_sessions_extension
+      - active_sessions_other
+      - transaction_running_time_hist_bucket
+      - query_running_time_hist_bucket
+      - locks_utilization
+      - autovacuum_analyze
+      - autovacuum_vacuum_analyze
+      - autovacuum_vacuum
+      - autovacuum_vacuum_freeze
+      - autovacuum_brin_summarize
+      - checkpoints_timed
+      - checkpoints_req
+      - checkpoint_write_time
+      - checkpoint_sync_time
+      - maxwritten_clean
+      - buffers_checkpoint
+      - buffers_backend
+      - buffers_clean
+      - buffers_backend_fsync
+      - buffers_alloc
+      - percent_towards_emergency_autovacuum
+      - percent_towards_wraparound
+      - oldest_current_xid
+      - wal_writes
+      - wal_written_files
+      - wal_recycled_files
+      - wal_archive_files_ready_count
+      - wal_archive_files_done_count
+      - databases_count
+      - catalog_relkind_r_count
+      - catalog_relkind_i_count
+      - catalog_relkind_S_count
+      - catalog_relkind_t_count
+      - catalog_relkind_v_count
+      - catalog_relkind_m_count
+      - catalog_relkind_c_count
+      - catalog_relkind_f_count
+      - catalog_relkind_p_count
+      - catalog_relkind_I_count
+      - catalog_relkind_r_size
+      - catalog_relkind_i_size
+      - catalog_relkind_S_size
+      - catalog_relkind_t_size
+      - catalog_relkind_v_size
+      - catalog_relkind_m_size
+      - catalog_relkind_c_size
+      - catalog_relkind_f_size
+      - catalog_relkind_p_size
+      - catalog_relkind_I_size
+      - server_uptime
+    charts:
+      - title: Connections utilization
+        family: connections
+        context: connections_utilization
+        units: percentage
+        priority: 70000
+        dimensions:
+          - selector: server_connections_utilization
+            name: used
+      - title: Connections usage
+        family: connections
+        context: connections_usage
+        units: connections
+        type: stacked
+        priority: 70001
+        dimensions:
+          - selector: server_connections_available
+            name: available
+          - selector: server_connections_used
+            name: used
+      - title: Connections in each state
+        family: connections
+        context: connections_state_count
+        units: connections
+        type: stacked
+        priority: 70002
+        dimensions:
+          - selector: server_connections_state_active
+            name: active
+          - selector: server_connections_state_idle
+            name: idle
+          - selector: server_connections_state_idle_in_transaction
+            name: idle_in_transaction
+          - selector: server_connections_state_idle_in_transaction_aborted
+            name: idle_in_transaction_aborted
+          - selector: server_connections_state_fastpath_function_call
+            name: fastpath_function_call
+          - selector: server_connections_state_disabled
+            name: disabled
+      # Equal priorities order charts by name: after the connection states, before the database charts.
+      - title: Active sessions by wait event type
+        family: connections
+        context: active_sessions
+        units: sessions
+        type: stacked
+        priority: 70003
+        dimensions:
+          - selector: active_sessions_cpu
+            name: cpu
+          - selector: active_sessions_io
+            name: io
+          - selector: active_sessions_lock
+            name: lock
+          - selector: active_sessions_lwlock
+            name: lwlock
+          - selector: active_sessions_buffer
+            name: buffer
+          - selector: active_sessions_ipc
+            name: ipc
+          - selector: active_sessions_client
+            name: client
+          - selector: active_sessions_timeout
+            name: timeout
+          - selector: active_sessions_extension
+            name: extension
+          - selector: active_sessions_other
+            name: other
+      - title: Observed transactions time
+        family: transactions
+        context: transactions_duration
+        units: transactions/s
+        type: heatmap
+        priority: 70005
+        dimensions:
+          - selector: transaction_running_time_hist_bucket
+      - title: Observed active queries time
+        family: queries
+        context: queries_duration
+        units: queries/s
+        type: heatmap
+        priority: 70008
+        dimensions:
+          - selector: query_running_time_hist_bucket
+      - title: Acquired locks utilization
+        family: locks
+        context: locks_utilization
+        units: percentage
+        priority: 70036
+        dimensions:
+          - selector: locks_utilization
+            name: used
+      - title: Autovacuum workers
+        family: vacuum and analyze
+        context: autovacuum_workers_count
+        units: workers
+        priority: 70040
+        dimensions:
+          - selector: autovacuum_analyze
+            name: analyze
+          - selector: autovacuum_vacuum_analyze
+            name: vacuum_analyze
+          - selector: autovacuum_vacuum
+            name: vacuum
+          - selector: autovacuum_vacuum_freeze
+            name: vacuum_freeze
+          - selector: autovacuum_brin_summarize
+            name: brin_summarize
+      - title: Checkpoints
+        family: maintenance
+        context: checkpoints_rate
+        units: checkpoints/s
+        type: stacked
+        priority: 70045
+        dimensions:
+          - selector: checkpoints_timed
+            name: scheduled
+          - selector: checkpoints_req
+            name: requested
+      - title: Checkpoint time
+        family: maintenance
+        context: checkpoints_time
+        units: milliseconds
+        type: stacked
+        priority: 70046
+        dimensions:
+          - selector: checkpoint_write_time
+            name: write
+          - selector: checkpoint_sync_time
+            name: sync
+      - title: Background writer scan halts
+        family: maintenance
+        context: bgwriter_halts_rate
+        units: halts/s
+        priority: 70047
+        dimensions:
+          - selector: maxwritten_clean
+            name: maxwritten
+      - title: Buffers written rate
+        family: maintenance
+        context: buffers_io_rate
+        units: B/s
+        type: area
+        priority: 70048
+        dimensions:
+          - selector: buffers_checkpoint
+            name: checkpoint
+          - selector: buffers_backend
+            name: backend
+          - selector: buffers_clean
+            name: bgwriter
+      - title: Backend fsync calls
+        family: maintenance
+        context: buffers_backend_fsync_rate
+        units: calls/s
+        priority: 70049
+        dimensions:
+          - selector: buffers_backend_fsync
+            name: fsync
+      - title: Buffers allocated
+        family: maintenance
+        context: buffers_allocated_rate
+        units: B/s
+        priority: 70050
+        dimensions:
+          - selector: buffers_alloc
+            name: allocated
+      - title: Percent towards emergency autovacuum
+        family: maintenance
+        context: txid_exhaustion_towards_autovacuum_perc
+        units: percentage
+        priority: 70051
+        dimensions:
+          - selector: percent_towards_emergency_autovacuum
+            name: emergency_autovacuum
+      - title: Percent towards transaction ID wraparound
+        family: maintenance
+        context: txid_exhaustion_perc
+        units: percentage
+        priority: 70052
+        dimensions:
+          - selector: percent_towards_wraparound
+            name: txid_exhaustion
+      - title: Oldest transaction XID
+        family: maintenance
+        context: txid_exhaustion_oldest_txid_num
+        units: xid
+        priority: 70053
+        dimensions:
+          - selector: oldest_current_xid
+            name: xid
+      - title: Write-Ahead Log writes
+        family: wal
+        context: wal_io_rate
+        units: B/s
+        priority: 70063
+        dimensions:
+          - selector: wal_writes
+            name: written
+      - title: Write-Ahead Log files
+        family: wal
+        context: wal_files_count
+        units: files
+        type: stacked
+        priority: 70064
+        dimensions:
+          - selector: wal_written_files
+            name: written
+          - selector: wal_recycled_files
+            name: recycled
+      - title: Write-Ahead Log archived files
+        family: wal
+        context: wal_archiving_files_count
+        units: files/s
+        type: stacked
+        priority: 70065
+        dimensions:
+          - selector: wal_archive_files_ready_count
+            name: ready
+          - selector: wal_archive_files_done_count
+            name: done
+      - title: Number of databases
+        family: catalog
+        context: databases_count
+        units: databases
+        priority: 70066
+        dimensions:
+          - selector: databases_count
+            name: databases
+      - title: Relation count
+        family: catalog
+        context: catalog_relations_count
+        units: relations
+        type: stacked
+        priority: 70067
+        dimensions:
+          - selector: catalog_relkind_r_count
+            name: ordinary_table
+          - selector: catalog_relkind_i_count
+            name: index
+          - selector: catalog_relkind_S_count
+            name: sequence
+          - selector: catalog_relkind_t_count
+            name: toast_table
+          - selector: catalog_relkind_v_count
+            name: view
+          - selector: catalog_relkind_m_count
+            name: materialized_view
+          - selector: catalog_relkind_c_count
+            name: composite_type
+          - selector: catalog_relkind_f_count
+            name: foreign_table
+          - selector: catalog_relkind_p_count
+            name: partitioned_table
+          - selector: catalog_relkind_I_count
+            name: partitioned_index
+      - title: Relation size
+        family: catalog
+        context: catalog_relations_size
+        units: B
+        type: stacked
+        priority: 70068
+        dimensions:
+          - selector: catalog_relkind_r_size
+            name: ordinary_table
+          - selector: catalog_relkind_i_size
+            name: index
+          - selector: catalog_relkind_S_size
+            name: sequence
+          - selector: catalog_relkind_t_size
+            name: toast_table
+          - selector: catalog_relkind_v_size
+            name: view
+          - selector: catalog_relkind_m_size
+            name: materialized_view
+          - selector: catalog_relkind_c_size
+            name: composite_type
+          - selector: catalog_relkind_f_size
+            name: foreign_table
+          - selector: catalog_relkind_p_size
+            name: partitioned_table
+          - selector: catalog_relkind_I_size
+            name: partitioned_index
+      - title: Uptime
+        family: uptime
+        context: uptime
+        units: seconds
+        priority: 70069
+        dimensions:
+          - selector: server_uptime
+            name: uptime
+  - metrics:
+      - db_numbackends_utilization
+      - db_numbackends
+      - db_active_sessions_cpu
+      - db_active_sessions_io
+      - db_active_sessions_lock
+      - db_active_sessions_lwlock
+      - db_active_sessions_buffer
+      - db_active_sessions_ipc
+      - db_active_sessions_client
+      - db_active_sessions_timeout
+      - db_active_sessions_extension
+      - db_active_sessions_other
+      - db_xact_commit_perc
+      - db_xact_rollback_perc
+      - db_xact_commit
+      - db_xact_rollback
+      - db_tup_fetched_perc
+      - db_tup_returned
+      - db_tup_fetched
+      - db_tup_inserted
+      - db_tup_deleted
+      - db_tup_updated
+      - db_temp_files
+      - db_temp_bytes
+      - db_blks_read_perc
+      - db_blks_hit
+      - db_blks_read
+      - db_size
+      - db_lock_mode_AccessShareLock_held
+      - db_lock_mode_RowShareLock_held
+      - db_lock_mode_RowExclusiveLock_held
+      - db_lock_mode_ShareUpdateExclusiveLock_held
+      - db_lock_mode_ShareLock_held
+      - db_lock_mode_ShareRowExclusiveLock_held
+      - db_lock_mode_ExclusiveLock_held
+      - db_lock_mode_AccessExclusiveLock_held
+      - db_lock_mode_AccessShareLock_awaited
+      - db_lock_mode_RowShareLock_awaited
+      - db_lock_mode_RowExclusiveLock_awaited
+      - db_lock_mode_ShareUpdateExclusiveLock_awaited
+      - db_lock_mode_ShareLock_awaited
+      - db_lock_mode_ShareRowExclusiveLock_awaited
+      - db_lock_mode_ExclusiveLock_awaited
+      - db_lock_mode_AccessExclusiveLock_awaited
+      - db_deadlocks
+      - db_conflicts
+      - db_confl_tablespace
+      - db_confl_lock
+      - db_confl_snapshot
+      - db_confl_bufferpin
+      - db_confl_deadlock
+    chart_defaults:
+      instances:
+        by_labels: [database]
+    charts:
+      - title: Database connections utilization
+        family: connections
+        context: db_connections_utilization
+        units: percentage
+        priority: 70003
+        dimensions:
+          - selector: db_numbackends_utilization
+            name: used
+      - title: Database connections
+        family: connections
+        context: db_connections_count
+        units: connections
+        priority: 70004
+        dimensions:
+          - selector: db_numbackends
+            name: connections
+      # After the database connection charts; the next priority belongs to another family.
+      - title: Database active sessions by wait event type
+        family: connections
+        context: db_active_sessions
+        units: sessions
+        type: stacked
+        priority: 70005
+        dimensions:
+          - selector: db_active_sessions_cpu
+            name: cpu
+          - selector: db_active_sessions_io
+            name: io
+          - selector: db_active_sessions_lock
+            name: lock
+          - selector: db_active_sessions_lwlock
+            name: lwlock
+          - selector: db_active_sessions_buffer
+            name: buffer
+          - selector: db_active_sessions_ipc
+            name: ipc
+          - selector: db_active_sessions_client
+            name: client
+          - selector: db_active_sessions_timeout
+            name: timeout
+          - selector: db_active_sessions_extension
+            name: extension
+          - selector: db_active_sessions_other
+            name: other
+      - title: Database transactions ratio
+        family: transactions
+        context: db_transactions_ratio
+        units: percentage
+        type: stacked
+        priority: 70006
+        dimensions:
+          - selector: db_xact_commit_perc
+            name: committed
+          - selector: db_xact_rollback_perc
+            name: rollback
+      - title: Database transactions
+        family: transactions
+        context: db_transactions_rate
+        units: transactions/s
+        priority: 70007
+        dimensions:
+          - selector: db_xact_commit
+            name: committed
+          - selector: db_xact_rollback
+            name: rollback
+      - title: Database rows fetched ratio
+        family: throughput
+        context: db_ops_fetched_rows_ratio
+        units: percentage
+        priority: 70009
+        dimensions:
+          - selector: db_tup_fetched_perc
+            name: fetched
+      - title: Database rows read
+        family: throughput
+        context: db_ops_read_rows_rate
+        units: rows/s
+        priority: 70010
+        dimensions:
+          - selector: db_tup_returned
+            name: returned
+          - selector: db_tup_fetched
+            name: fetched
+      - title: Database rows written
+        family: throughput
+        context: db_ops_write_rows_rate
+        units: rows/s
+        priority: 70011
+        dimensions:
+          - selector: db_tup_inserted
+            name: inserted
+          - selector: db_tup_deleted
+            name: deleted
+          - selector: db_tup_updated
+            name: updated
+      - title: Database created temporary files
+        family: throughput
+        context: db_temp_files_created_rate
+        units: files/s
+        priority: 70012
+        dimensions:
+          - selector: db_temp_files
+            name: created
+      - title: Database temporary files data written to disk
+        family: throughput
+        context: db_temp_files_io_rate
+        units: B/s
+        priority: 70013
+        dimensions:
+          - selector: db_temp_bytes
+            name: written
+      - title: Database buffer cache miss ratio
+        family: cache
+        context: db_cache_io_ratio
+        units: percentage
+        priority: 70019
+        dimensions:
+          - selector: db_blks_read_perc
+            name: miss
+      - title: Database reads
+        family: cache
+        context: db_io_rate
+        units: B/s
+        type: area
+        priority: 70020
+        dimensions:
+          - selector: db_blks_hit
+            name: memory
+          - selector: db_blks_read
+            name: disk
+      - title: Database size
+        family: size
+        context: db_size
+        units: B
+        priority: 70029
+        dimensions:
+          - selector: db_size
+            name: size
+      - title: Database locks held
+        family: locks
+        context: db_locks_held_count
+        units: locks
+        type: stacked
+        priority: 70037
+        dimensions:
+          - selector: db_lock_mode_AccessShareLock_held
+            name: access_share
+          - selector: db_lock_mode_RowShareLock_held
+            name: row_share
+          - selector: db_lock_mode_RowExclusiveLock_held
+            name: row_exclusive
+          - selector: db_lock_mode_ShareUpdateExclusiveLock_held
+            name: share_update
+          - selector: db_lock_mode_ShareLock_held
+            name: share
+          - selector: db_lock_mode_ShareRowExclusiveLock_held
+            name: share_row_exclusive
+          - selector: db_lock_mode_ExclusiveLock_held
+            name: exclusive
+          - selector: db_lock_mode_AccessExclusiveLock_held
+            name: access_exclusive
+      - title: Database locks awaited
+        family: locks
+        context: db_locks_awaited_count
+        units: locks
+        type: stacked
+        priority: 70038
+        dimensions:
+          - selector: db_lock_mode_AccessShareLock_awaited
+            name: access_share
+          - selector: db_lock_mode_RowShareLock_awaited
+            name: row_share
+          - selector: db_lock_mode_RowExclusiveLock_awaited
+            name: row_exclusive
+          - selector: db_lock_mode_ShareUpdateExclusiveLock_awaited
+            name: share_update
+          - selector: db_lock_mode_ShareLock_awaited
+            name: share
+          - selector: db_lock_mode_ShareRowExclusiveLock_awaited
+            name: share_row_exclusive
+          - selector: db_lock_mode_ExclusiveLock_awaited
+            name: exclusive
+          - selector: db_lock_mode_AccessExclusiveLock_awaited
+            name: access_exclusive
+      - title: Database deadlocks
+        family: locks
+        context: db_deadlocks_rate
+        units: deadlocks/s
+        priority: 70039
+        dimensions:
+          - selector: db_deadlocks
+            name: deadlocks
+      - title: Database canceled queries
+        family: replication
+        context: db_conflicts_rate
+        units: queries/s
+        priority: 70061
+        dimensions:
+          - selector: db_conflicts
+            name: conflicts
+      - title: Database canceled queries by reason
+        family: replication
+        context: db_conflicts_reason_rate
+        units: queries/s
+        priority: 70062
+        dimensions:
+          - selector: db_confl_tablespace
+            name: tablespace
+          - selector: db_confl_lock
+            name: lock
+          - selector: db_confl_snapshot
+            name: snapshot
+          - selector: db_confl_bufferpin
+            name: bufferpin
+          - selector: db_confl_deadlock
+            name: deadlock
+  - metrics:
+      - table_n_tup_ins
+      - table_n_tup_del
+      - table_n_tup_upd
+      - table_n_tup_hot_upd_perc
+      - table_n_tup_hot_upd
+      - table_idx_scan
+      - table_seq_scan
+      - table_idx_tup_fetch
+      - table_seq_tup_read
+      - table_heap_blks_read_perc
+      - table_heap_blks_hit
+      - table_heap_blks_read
+      - table_idx_blks_read_perc
+      - table_idx_blks_hit
+      - table_idx_blks_read
+      - table_toast_blks_read_perc
+      - table_toast_blks_hit
+      - table_toast_blks_read
+      - table_tidx_blks_read_perc
+      - table_tidx_blks_hit
+      - table_tidx_blks_read
+      - table_total_size
+      - table_bloat_size_perc
+      - table_bloat_size
+      - table_last_autovacuum_ago
+      - table_last_vacuum_ago
+      - table_last_autoanalyze_ago
+      - table_last_analyze_ago
+      - table_n_dead_tup_perc
+      - table_n_live_tup
+      - table_n_dead_tup
+      - table_null_columns
+    chart_defaults:
+      instances:
+        by_labels: [database, schema, table]
+    charts:
+      - title: Table throughput
+        family: throughput
+        context: table_ops_rows_rate
+        units: rows/s
+        type: stacked
+        priority: 70014
+        dimensions:
+          - selector: table_n_tup_ins
+            name: inserted
+          - selector: table_n_tup_del
+            name: deleted
+          - selector: table_n_tup_upd
+            name: updated
+      - title: Table HOT updates ratio
+        family: throughput
+        context: table_ops_rows_hot_ratio
+        units: percentage
+        priority: 70015
+        dimensions:
+          - selector: table_n_tup_hot_upd_perc
+            name: hot
+      - title: Table HOT updates
+        family: throughput
+        context: table_ops_rows_hot_rate
+        units: rows/s
+        priority: 70016
+        dimensions:
+          - selector: table_n_tup_hot_upd
+            name: hot
+      - title: Table scans
+        family: throughput
+        context: table_scans_rate
+        units: scans/s
+        priority: 70017
+        dimensions:
+          - selector: table_idx_scan
+            name: index
+          - selector: table_seq_scan
+            name: sequential
+      - title: Table live rows fetched by scans
+        family: throughput
+        context: table_scans_rows_rate
+        units: rows/s
+        priority: 70018
+        dimensions:
+          - selector: table_idx_tup_fetch
+            name: index
+          - selector: table_seq_tup_read
+            name: sequential
+      - title: Table I/O cache miss ratio
+        family: cache
+        context: table_cache_io_ratio
+        units: percentage
+        priority: 70021
+        dimensions:
+          - selector: table_heap_blks_read_perc
+            name: miss
+      - title: Table I/O
+        family: cache
+        context: table_io_rate
+        units: B/s
+        priority: 70022
+        dimensions:
+          - selector: table_heap_blks_hit
+            name: memory
+          - selector: table_heap_blks_read
+            name: disk
+      - title: Table index I/O cache miss ratio
+        family: cache
+        context: table_index_cache_io_ratio
+        units: percentage
+        priority: 70023
+        dimensions:
+          - selector: table_idx_blks_read_perc
+            name: miss
+      - title: Table index I/O
+        family: cache
+        context: table_index_io_rate
+        units: B/s
+        priority: 70024
+        dimensions:
+          - selector: table_idx_blks_hit
+            name: memory
+          - selector: table_idx_blks_read
+            name: disk
+      - title: Table TOAST I/O cache miss ratio
+        family: cache
+        context: table_toast_cache_io_ratio
+        units: percentage
+        priority: 70025
+        dimensions:
+          - selector: table_toast_blks_read_perc
+            name: miss
+      - title: Table TOAST I/O
+        family: cache
+        context: table_toast_io_rate
+        units: B/s
+        priority: 70026
+        dimensions:
+          - selector: table_toast_blks_hit
+            name: memory
+          - selector: table_toast_blks_read
+            name: disk
+      - title: Table TOAST index I/O cache miss ratio
+        family: cache
+        context: table_toast_index_cache_io_ratio
+        units: percentage
+        priority: 70027
+        dimensions:
+          - selector: table_tidx_blks_read_perc
+            name: miss
+      - title: Table TOAST index I/O
+        family: cache
+        context: table_toast_index_io_rate
+        units: B/s
+        priority: 70028
+        dimensions:
+          - selector: table_tidx_blks_hit
+            name: memory
+          - selector: table_tidx_blks_read
+            name: disk
+      - title: Table total size
+        family: size
+        context: table_total_size
+        units: B
+        priority: 70030
+        dimensions:
+          - selector: table_total_size
+            name: size
+      - title: Table bloat size percentage
+        family: bloat
+        context: table_bloat_size_perc
+        units: percentage
+        priority: 70032
+        dimensions:
+          - selector: table_bloat_size_perc
+            name: bloat
+        variables:
+          - name: table_size
+            selector: table_total_size
+      - title: Table bloat size
+        id: postgres_table_bloat_bytes
+        family: bloat
+        context: table_bloat_size
+        units: B
+        priority: 70033
+        dimensions:
+          - selector: table_bloat_size
+            name: bloat
+      - title: Table time since last auto VACUUM
+        family: vacuum and analyze
+        context: table_autovacuum_since_time
+        units: seconds
+        priority: 70041
+        dimensions:
+          - selector: table_last_autovacuum_ago
+            name: time
+      - title: Table time since last manual VACUUM
+        family: vacuum and analyze
+        context: table_vacuum_since_time
+        units: seconds
+        priority: 70042
+        dimensions:
+          - selector: table_last_vacuum_ago
+            name: time
+      - title: Table time since last auto ANALYZE
+        family: vacuum and analyze
+        context: table_autoanalyze_since_time
+        units: seconds
+        priority: 70043
+        dimensions:
+          - selector: table_last_autoanalyze_ago
+            name: time
+      - title: Table time since last manual ANALYZE
+        family: vacuum and analyze
+        context: table_analyze_since_time
+        units: seconds
+        priority: 70044
+        dimensions:
+          - selector: table_last_analyze_ago
+            name: time
+      - title: Table dead rows
+        family: maintenance
+        context: table_rows_dead_ratio
+        units: "%"
+        priority: 70054
+        dimensions:
+          - selector: table_n_dead_tup_perc
+            name: dead
+      - title: Table total rows
+        family: maintenance
+        context: table_rows_count
+        units: rows
+        type: stacked
+        priority: 70055
+        dimensions:
+          - selector: table_n_live_tup
+            name: live
+          - selector: table_n_dead_tup
+            name: dead
+      - title: Table null columns
+        family: maintenance
+        context: table_null_columns_count
+        units: columns
+        priority: 70056
+        dimensions:
+          - selector: table_null_columns
+            name: "null"
+  - metrics:
+      - index_size
+      - index_bloat_size_perc
+      - index_bloat_size
+      - index_usage_status
+    chart_defaults:
+      instances:
+        by_labels: [database, schema, table, index]
+    charts:
+      - title: Index size
+        family: size
+        context: index_size
+        units: B
+        priority: 70031
+        dimensions:
+          - selector: index_size
+            name: size
+      - title: Index bloat size percentage
+        family: bloat
+        context: index_bloat_size_perc
+        units: percentage
+        priority: 70034
+        dimensions:
+          - selector: index_bloat_size_perc
+            name: bloat
+        variables:
+          - name: index_size
+            selector: index_size
+      - title: Index bloat size
+        id: postgres_index_bloat_bytes
+        family: bloat
+        context: index_bloat_size
+        units: B
+        priority: 70035
+        dimensions:
+          - selector: index_bloat_size
+            name: bloat
+      - title: Index usage status
+        family: maintenance
+        context: index_usage_status
+        units: status
+        priority: 70057
+        dimensions:
+          - selector: 'index_usage_status{index_usage_status="used"}'
+            name: used
+          - selector: 'index_usage_status{index_usage_status="unused"}'
+            name: unused
+  - metrics:
+      - repl_standby_app_wal_sent_lag_size
+      - repl_standby_app_wal_write_lag_size
+      - repl_standby_app_wal_flush_lag_size
+      - repl_standby_app_wal_replay_lag_size
+      - repl_standby_app_wal_write_lag_time
+      - repl_standby_app_wal_flush_lag_time
+      - repl_standby_app_wal_replay_lag_time
+    chart_defaults:
+      instances:
+        by_labels: [application]
+    charts:
+      - title: Standby application WAL lag size
+        family: replication
+        context: replication_app_wal_lag_size
+        units: B
+        priority: 70058
+        dimensions:
+          - selector: repl_standby_app_wal_sent_lag_size
+            name: sent_lag
+          - selector: repl_standby_app_wal_write_lag_size
+            name: write_lag
+          - selector: repl_standby_app_wal_flush_lag_size
+            name: flush_lag
+          - selector: repl_standby_app_wal_replay_lag_size
+            name: replay_lag
+      - title: Standby application WAL lag time
+        family: replication
+        context: replication_app_wal_lag_time
+        units: seconds
+        priority: 70059
+        dimensions:
+          - selector: repl_standby_app_wal_write_lag_time
+            name: write_lag
+          - selector: repl_standby_app_wal_flush_lag_time
+            name: flush_lag
+          - selector: repl_standby_app_wal_replay_lag_time
+            name: replay_lag
+  - metrics:
+      - repl_slot_replslot_wal_keep
+      - repl_slot_replslot_files
+    chart_defaults:
+      instances:
+        by_labels: [slot]
+    charts:
+      - title: Replication slot files
+        family: replication
+        context: replication_slot_files_count
+        units: files
+        priority: 70060
+        dimensions:
+          - selector: repl_slot_replslot_wal_keep
+            name: wal_keep
+          - selector: repl_slot_replslot_files
+            name: pg_replslot_files
+  # pg_stat_statements: per-second averages over each snapshot window. label_promotion is empty because measure-set
+  # fields carry a measure_field label that is not chart metadata.
+  - metrics:
+      - queries_calls
+      - queries_exec_time
+      - queries_plan_time
+      - queries_exec_latency
+      - queries_plan_latency
+      - queries_rows
+      - statements_entries_used
+      - statements_entries_available
+      - statements_dealloc_evictions
+    chart_defaults:
+      label_promotion: []
+    charts:
+      - title: Completed queries
+        family: queries
+        context: queries_rate
+        units: queries/s
+        priority: 70070
+        dimensions:
+          - selector: queries_calls
+            name: completed
+      - title: Query time
+        family: queries
+        context: queries_time
+        units: milliseconds
+        type: stacked
+        priority: 70071
+        dimensions:
+          - selector: queries_exec_time
+            name: execution
+          - selector: queries_plan_time
+            name: planning
+      - title: Query latency
+        family: queries
+        context: queries_latency
+        units: milliseconds
+        priority: 70072
+        dimensions:
+          - selector: queries_exec_latency
+            name: execution
+          - selector: queries_plan_latency
+            name: planning
+      - title: Query rows
+        family: queries
+        context: queries_rows_rate
+        units: rows/s
+        priority: 70073
+        dimensions:
+          - selector: queries_rows
+            name: rows
+      - title: Statement statistics entries
+        family: queries
+        context: statements_entries_count
+        units: entries
+        type: stacked
+        priority: 70074
+        dimensions:
+          - selector: statements_entries_used
+            name: used
+          - selector: statements_entries_available
+            name: available
+      - title: Statement statistics evictions
+        family: queries
+        context: statements_evictions_rate
+        units: evictions/s
+        priority: 70075
+        dimensions:
+          - selector: statements_dealloc_evictions
+            name: evictions
+  - metrics:
+      - statement_calls
+      - statement_exec_time
+      - statement_plan_time
+      - statement_exec_latency
+      - statement_plan_latency
+      - statement_rows
+      - statement_shared_hit
+      - statement_shared_read
+      - statement_temp_read
+      - statement_temp_written
+    chart_defaults:
+      label_promotion: [database, user]
+      instances:
+        by_labels: [database_oid, user_oid, queryid]
+    charts:
+      - title: Statement calls
+        family: queries
+        context: statement_calls_rate
+        units: calls/s
+        priority: 70076
+        dimensions:
+          - selector: statement_calls
+            name: calls
+      - title: Statement time
+        family: queries
+        context: statement_time
+        units: milliseconds
+        type: stacked
+        priority: 70077
+        dimensions:
+          - selector: statement_exec_time
+            name: execution
+          - selector: statement_plan_time
+            name: planning
+      - title: Statement latency
+        family: queries
+        context: statement_latency
+        units: milliseconds
+        priority: 70078
+        dimensions:
+          - selector: statement_exec_latency
+            name: execution
+          - selector: statement_plan_latency
+            name: planning
+      - title: Statement rows
+        family: queries
+        context: statement_rows_rate
+        units: rows/s
+        priority: 70079
+        dimensions:
+          - selector: statement_rows
+            name: rows
+      - title: Statement shared buffer I/O
+        family: queries
+        context: statement_shared_io_rate
+        units: B/s
+        type: area
+        priority: 70080
+        dimensions:
+          - selector: statement_shared_hit
+            name: hit
+          - selector: statement_shared_read
+            name: read
+      - title: Statement temporary file I/O
+        family: queries
+        context: statement_temp_io_rate
+        units: B/s
+        type: area
+        priority: 70081
+        dimensions:
+          - selector: statement_temp_read
+            name: read
+          - selector: statement_temp_written
+            name: written

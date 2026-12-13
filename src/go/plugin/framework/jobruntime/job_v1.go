@@ -34,6 +34,7 @@ type JobConfig struct {
 	Out                     io.Writer
 	CleanupOut              io.Writer // terminal cleanup sink; defaults to Out
 	UpdateEvery             int
+	CollectionOffset        time.Duration
 	AutoDetectEvery         int
 	Priority                int
 	IsStock                 bool
@@ -87,7 +88,7 @@ func NewJob(cfg JobConfig) *Job {
 			cfg.Labels,
 		),
 		stopCtrl:                newStopController(),
-		tick:                    make(chan int),
+		ticks:                   newCollectionTicks(cfg.CollectionOffset),
 		buf:                     &buf,
 		api:                     netdataapi.New(&buf),
 		vnode:                   cfg.Vnode,
@@ -103,7 +104,7 @@ func NewJob(cfg JobConfig) *Job {
 	j.Logger = log
 	if j.module != nil {
 		moduleLog := log
-		if sanitize := lifecycleLogMessageSanitizer(cfg.LifecycleErrorSanitizer); sanitize != nil {
+		if sanitize := LifecycleLogMessageSanitizer(cfg.LifecycleErrorSanitizer); sanitize != nil {
 			moduleLog = moduleLog.WithMessageSanitizer(sanitize)
 		}
 		j.module.GetBase().Logger = moduleLog
@@ -142,7 +143,7 @@ type Job struct {
 
 	selfMetrics jobSelfMetrics
 	charts      *collectorapi.Charts
-	tick        chan int
+	ticks       collectionTicks
 	out         io.Writer
 	cleanupOut  io.Writer
 	buf         *bytes.Buffer
@@ -157,13 +158,13 @@ type Job struct {
 	// vnodeMu covers current vnode state while collection refreshes it.
 	vnodeMu               sync.RWMutex
 	vnode                 vnodes.VirtualNode
+	generatedVnode        bool // adopted from the collector, rather than supplied configuration
 	vnodeName             string
 	vnodeRevision         uint64
 	vnodeMetadataRevision uint64
 	vnodeLookup           VnodeLookup
 
 	retries atomic.Int64
-	prevRun time.Time
 
 	stopCtrl stopController
 
@@ -268,6 +269,42 @@ func (j *Job) autoDetection(ctx context.Context) (err error) {
 	return nil
 }
 
+func (j *Job) refreshGeneratedVnode() {
+	if j.vnodeName != "" || j.vnode.GUID != "" && !j.generatedVnode {
+		return
+	}
+	vnode := j.module.VirtualNode()
+	if vnode == nil || vnode.GUID == "" || vnode.Hostname == "" {
+		return
+	}
+	next := *vnode
+	if j.generatedVnode {
+		if next.GUID != j.vnode.GUID && hostoutput.GUIDKey(next.GUID) != hostoutput.GUIDKey(j.vnode.GUID) {
+			return
+		}
+		// Metadata refresh must not change the adopted routing identity or its spelling.
+		next.GUID = j.vnode.GUID
+	}
+	if j.vnode.Equal(&next) {
+		return
+	}
+	if j.generatedVnode {
+		// An unusable refresh must not interrupt collection on the adopted target.
+		if _, err := hostoutput.NewDefinition(netdataapi.HostInfo{
+			GUID:     next.GUID,
+			Hostname: next.Hostname,
+			Labels:   next.HostLabels(),
+		}); err != nil {
+			return
+		}
+	}
+	snapshot := next.Copy()
+	j.vnodeMu.Lock()
+	j.vnode = *snapshot
+	j.generatedVnode = true
+	j.vnodeMu.Unlock()
+}
+
 func (j *Job) refreshVnodeSnapshot() {
 	if j.vnodeName == "" || j.vnodeLookup == nil {
 		return
@@ -313,9 +350,15 @@ func (j *Job) applyVnodeSnapshot(snapshot VnodeSnapshot) {
 
 // Tick Tick.
 func (j *Job) Tick(clock int) {
-	enqueueTickWithSkipLog(
-		j.tick,
-		clock,
+	j.TickAt(clock, time.Now())
+}
+
+func (j *Job) TickAt(clock int, at time.Time) {
+	j.ticks.send(
+		collectionTick{
+			clock: clock,
+			at:    at,
+		},
 		j.functionOnly,
 		j.updateEvery,
 		int(j.retries.Load()),
@@ -353,23 +396,31 @@ func (j *Job) StartManaged(run *ManagedRun) {
 		j.stopCtrl.markStopped()
 		j.Info("stopped")
 	}()
-
-LOOP:
+	var delay collectionDelay
+	var lastRunStopped time.Time
+	defer delay.stop()
+	runCtx := run.Context()
 	for {
-		select {
-		case <-j.stopCtrl.stopCh:
-			break LOOP
-		case <-run.Context().Done():
-			break LOOP
-		case t := <-j.tick:
-			if !j.functionOnly && j.shouldCollect(t) {
-				markRunStartWithResumeLog(&j.skipTracker, j.Logger)
-
-				j.runOnce()
-
-				j.skipTracker.MarkRunStop(time.Now())
-			}
+		tick, ok := j.ticks.wait(runCtx, j.stopCtrl.stopCh)
+		if !ok {
+			return
 		}
+		if j.functionOnly {
+			continue
+		}
+		if j.ticks.hasOffset() && j.ticks.skipOverlapping(tick, lastRunStopped, j.updateEvery, &j.skipTracker, j.Logger) {
+			continue
+		}
+		if !j.shouldCollect(tick.clock) {
+			continue
+		}
+		if j.ticks.hasOffset() && !delay.wait(runCtx, j.stopCtrl.stopCh, tick.at) {
+			return
+		}
+		markRunStartWithResumeLog(&j.skipTracker, j.Logger)
+		j.runOnce()
+		lastRunStopped = time.Now()
+		j.skipTracker.MarkRunStop(lastRunStopped)
 	}
 }
 
@@ -379,7 +430,7 @@ func (j *Job) Stop() {
 }
 
 func (j *Job) shouldCollect(clock int) bool {
-	return shouldCollectWithPenalty(clock, j.updateEvery, int(j.retries.Load()))
+	return j.ticks.due(clock, j.updateEvery, int(j.retries.Load()))
 }
 
 func (j *Job) disableAutoDetection() {
@@ -463,20 +514,14 @@ func (j *Job) postCheck() error {
 func (j *Job) runOnce() {
 	defer j.ResetAllOnce()
 	curTime := time.Now()
-	sinceLastRun := calcSinceLastRun(curTime, j.prevRun)
+	sample := netdataapi.NewSampleTime(curTime)
 	j.refreshVnodeSnapshot()
 	metrics := j.collect()
 	if j.panicked.Load() {
 		return
 	}
-	if j.vnodeName == "" && j.vnode.GUID == "" {
-		if v := j.module.VirtualNode(); v != nil && v.GUID != "" && v.Hostname != "" {
-			j.vnodeMu.Lock()
-			j.vnode = *v.Copy()
-			j.vnodeMu.Unlock()
-		}
-	}
-	tx, err := j.prepareEmission(curTime)
+	j.refreshGeneratedVnode()
+	tx, err := j.prepareEmission(curTime, sample)
 	if err != nil {
 		j.retries.Add(1)
 		j.Warningf("prepare vnode host info failed: %v", err)
@@ -487,7 +532,7 @@ func (j *Job) runOnce() {
 		_ = tx.Abort()
 		j.buf.Reset()
 	}()
-	if tx.processMetrics(metrics, sinceLastRun) {
+	if tx.processMetrics(metrics) {
 		j.retries.Store(0)
 	} else {
 		j.retries.Add(1)
@@ -556,13 +601,6 @@ func getChartID(chart *collectorapi.Chart) string {
 	return chart.ID
 }
 
-func calcSinceLastRun(curTime, prevRun time.Time) int {
-	if prevRun.IsZero() {
-		return 0
-	}
-	return int((curTime.UnixNano() - prevRun.UnixNano()) / 1000)
-}
-
 func durationTo(duration time.Duration, to time.Duration) int {
 	return int(int64(duration) / (int64(to) / int64(time.Nanosecond)))
 }
@@ -585,10 +623,3 @@ func cleanPluginName(name string) string {
 	r := strings.NewReplacer(" ", "_", ".", "_")
 	return r.Replace(name)
 }
-
-var lblValueReplacer = strings.NewReplacer(
-	"'", "",
-	"\n", " ",
-	"\r", " ",
-	"\x00", "",
-)

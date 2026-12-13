@@ -37,12 +37,6 @@
         "description": "If set, the client will not follow HTTP redirects automatically.",
         "type": "boolean"
       },
-      "setup_vars_path": {
-        "title": "Path to setupVars.conf",
-        "description": "This file is used to get the web password.",
-        "type": "string",
-        "default": "/etc/pihole/setupVars.conf"
-      },
       "vnode": {
         "title": "Vnode",
         "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
@@ -142,7 +136,6 @@
             "url",
             "timeout",
             "not_follow_redirects",
-            "setup_vars_path",
             "vnode"
           ]
         },

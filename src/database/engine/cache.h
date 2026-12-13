@@ -6,7 +6,6 @@
 #include "../rrd.h"
 
 // CACHE COMPILE TIME CONFIGURATION
-// #define PGC_COUNT_POINTS_COLLECTED 1
 
 typedef struct pgc PGC;
 typedef struct pgc_page PGC_PAGE;
@@ -53,7 +52,6 @@ struct pgc_queue_statistics {
     PAD64(size_t) entries;
     PAD64(int64_t) size;
 
-    PAD64(size_t) max_entries;
     PAD64(int64_t) max_size;
 
     PAD64(size_t) added_entries;
@@ -80,26 +78,16 @@ struct pgc_statistics {
     PAD64(int64_t) added_size;
 
     PAD64(size_t) removed_entries;
-    PAD64(int64_t) removed_size;
-
-#ifdef PGC_COUNT_POINTS_COLLECTED
-    PAD64(size_t) points_collected;
-#endif
 
     // ----------------------------------------------------------------------------------------------------------------
     // migrations
 
-    PAD64(size_t) evicting_entries;
     PAD64(int64_t) evicting_size;
 
     PAD64(size_t) flushing_entries;
     PAD64(int64_t) flushing_size;
 
     PAD64(size_t) hot2dirty_entries;
-    PAD64(int64_t) hot2dirty_size;
-
-    PAD64(size_t) hot_empty_pages_evicted_immediately;
-    PAD64(size_t) hot_empty_pages_evicted_later;
 
     // ----------------------------------------------------------------------------------------------------------------
     // workload
@@ -111,15 +99,11 @@ struct pgc_statistics {
 
     PAD64(size_t) searches_exact;
     PAD64(size_t) searches_exact_hits;
-    PAD64(size_t) searches_exact_misses;
 
     PAD64(size_t) searches_closest;
     PAD64(size_t) searches_closest_hits;
-    PAD64(size_t) searches_closest_misses;
 
     PAD64(size_t) flushes_completed;
-    PAD64(int64_t) flushes_completed_size;
-    PAD64(int64_t) flushes_cancelled_size;
 
     // ----------------------------------------------------------------------------------------------------------------
     // critical events

@@ -522,6 +522,11 @@ static int test_parser_fixed_width_conversions(void) {
         { "18446744073709549568B", "B", true, UINT64_C(18446744073709549568), "large size succeeds" },
         { "1536B", "KiB", true, 2, "size half rounds up" },
         { "1535B", "KiB", true, 1, "size below half rounds down" },
+        { "10KiB", "B", true, 10240, "size KiB unit succeeds" },
+        { "10KiBs", "B", true, 10240, "size unit with extra suffix is accepted (backwards compatibility)" },
+        { "10 KiBytes", "B", true, 10240, "size long unit starting with KiB is accepted (backwards compatibility)" },
+        { "1 GiBxyz", "B", true, UINT64_C(1073741824), "size unit with garbage suffix is accepted (backwards compatibility)" },
+        { "10 Bytes", "B", false, 0, "size long unit truncating to an unknown unit fails" },
     };
 
     for(size_t i = 0; i < sizeof(size_tests) / sizeof(size_tests[0]); i++) {

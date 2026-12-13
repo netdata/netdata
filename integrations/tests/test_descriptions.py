@@ -321,7 +321,6 @@ MAP_DESCRIPTION_TARGETS = {
     "docs/learn.netdata.cloud/ecr-mirror.md",
     "docs/learn.netdata.cloud/installation.md",
     "docs/netdata-agent/configuration/dynamic-configuration.md",
-    "docs/netdata-enterprise-evaluation.md",
     (
         "docs/observability-centralization-points/metrics-centralization-points/"
         "clustering-and-high-availability-of-netdata-parents.md"
@@ -503,7 +502,8 @@ REVIEWED_DESCRIPTION_TARGETS = {
         "Monitor the current FreeBSD CPU scaling frequency through sysctl."
     ),
     "freebsd.plugin-getifaddrs-getifaddrs": (
-        "Monitor FreeBSD network interface traffic, packets, errors, drops, and collision events."
+        "Monitor FreeBSD network interface traffic, packets, errors, drops, collision events, link state, speed, "
+        "duplex, and MTU."
     ),
     "freebsd.plugin-kern.ipc.sem-kern.ipc.sem": (
         "Monitor FreeBSD System V IPC semaphore set and semaphore counts."
@@ -650,6 +650,25 @@ Monitor service latency, request rates, and availability across reliable product
             extract_description_from_overview(overview, for_meta=True),
             "Monitor service latency, request rates, and availability across reliable production systems.",
         )
+
+    def test_overview_markdoc_tag_lines_are_not_prose(self):
+        # A short first sentence makes the summarizer read on, into whatever the paragraph holds next.
+        short = "Monitor service latency."
+        long = "Monitor service latency, request rates, and availability across reliable production systems."
+        cases = {
+            "folding right after the first paragraph": (
+                short,
+                f"## Overview\n\n{short}\n{{% details summary=\"More\" %}}\nCollapsed detail.\n\n{{% /details %}}\n",
+            ),
+            "folding before the first paragraph": (
+                long,
+                f"## Overview\n\n{{% details open=true summary=\"More\" %}}\n{long}\n\n{{% /details %}}\n",
+            ),
+        }
+        for label, (expected, overview) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(extract_description_from_overview(f"# Example\n\n{overview}", for_meta=True), expected)
+                self.assertEqual(extract_description_from_overview(overview), expected)
 
     def test_overview_rejects_an_unterminated_fence_without_prose(self):
         overview = """# Example

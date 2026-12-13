@@ -36,7 +36,7 @@ func (dcjc *DynCfgJobController) configCreateCleanup(
 		return api.TryCONFIGCREATE(
 			netdataapi.ConfigOpts{
 				ID:                id,
-				Status:            config.Status,
+				Status:            dcjc.publishedStatus(config.ID, dyncfg.Status(config.Status)).String(),
 				ConfigType:        configType.String(),
 				Path:              dcjc.path,
 				SourceType:        sourceType,
@@ -49,7 +49,15 @@ func (dcjc *DynCfgJobController) configCreateCleanup(
 
 func (dcjc *DynCfgJobController) configStatusCleanup(id string, status dyncfg.Status) lifecycle.TaskCleanup {
 	return dcjc.protocolCleanup(func(api *netdataapi.API) error {
-		return api.TryCONFIGSTATUS(dcjc.externalID(id), status.String())
+		return api.TryCONFIGSTATUS(dcjc.externalID(id), dcjc.publishedStatus(id, status).String())
+	})
+}
+
+// configRestatementCleanup resends the status of a record the command left
+// unchanged.
+func (dcjc *DynCfgJobController) configRestatementCleanup(id string, status dyncfg.Status) lifecycle.TaskCleanup {
+	return dcjc.protocolCleanup(func(api *netdataapi.API) error {
+		return api.TryCONFIGSTATUS(dcjc.externalID(id), dcjc.restatedStatus(id, status).String())
 	})
 }
 

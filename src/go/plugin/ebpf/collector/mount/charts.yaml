@@ -1,0 +1,28 @@
+version: v1
+context_namespace: mount_points
+groups:
+  - family: mount (eBPF)
+    metrics:
+      - mount_calls
+      - umount_calls
+      - mount_errors
+      - umount_errors
+    charts:
+      - title: Calls to mount and umount syscalls
+        context: call
+        units: calls/s
+        priority: 2190
+        dimensions:
+          - selector: mount_calls
+            name: mount
+          - selector: umount_calls
+            name: umount
+      - title: Errors to mount and umount file systems
+        context: error
+        units: calls/s
+        priority: 2191
+        dimensions:
+          - selector: mount_errors
+            name: mount
+          - selector: umount_errors
+            name: umount

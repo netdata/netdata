@@ -26,7 +26,7 @@ func TestCollectorReplayPcapThroughListenerToJournal(t *testing.T) {
 	c.Communities = []string{"public"}
 
 	require.NoError(t, c.Init(t.Context()))
-	t.Cleanup(func() { c.Cleanup(t.Context()) })
+	startTestCollector(t, c)
 
 	packets := traptest.ReadPcapUDPPackets(t, "testdata/v2c_coldstart.pcap.hex")
 	require.Len(t, packets, 1)

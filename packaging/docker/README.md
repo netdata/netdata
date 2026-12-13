@@ -50,6 +50,8 @@ Both methods create a [volume](https://docs.docker.com/storage/volumes/) for Net
 _within the container_ at `/etc/netdata`.
 See the [configure section](#configure-agent-containers) for details. If you want to access the configuration files from your _host_ machine, see [host-editable configuration](#with-host-editable-configuration).
 
+To run Real User Monitoring (RUM), browser journeys or Lighthouse, choose a [DEM image](#enable-dem-in-docker).
+
 :::info If you remove `pid: host`
 If you choose **not** to use `pid: host`, you **must** add [`--init`](https://docs.docker.com/reference/cli/docker/container/run/#init) (or [`init: true`](https://docs.docker.com/reference/compose-file/services/#init) in Compose).
 
@@ -473,6 +475,7 @@ The following components won't work:
 - disk I/O and file descriptors of applications and processes (apps.plugin)
 - debugfs.plugin
 - freeipmi.plugin
+- local hardware access for ipmi.plugin
 - perf.plugin
 - slabinfo.plugin
 - systemd-journal.plugin
@@ -535,9 +538,37 @@ The official `netdata/netdata` Docker image provides the following named tags:
 
 Minor and major version tags update with each matching release. For example, if `v1.40.1` is published, the `v1.40` tag moves from `v1.40.0` to `v1.40.1`.
 
+## Enable DEM in Docker
+
+Use a `-dem` image on Linux amd64 or arm64 to run Real User Monitoring (RUM), browser journeys and Lighthouse.
+For example, use `netdata/netdata:stable-dem` with `docker run` or set it as the Compose service's `image`.
+`edge-dem`, `latest-dem` and version tags such as `vX.Y.Z-dem` follow the tag rules above. Regular tags omit
+DEM, including its plugin and browser runtime.
+
+The DEM image includes the Agent, DEM plugin, matching browser runtime and the stock GeoIP database.
+Use the [recommended container configuration](#recommended-way) and preserve the ordinary configuration, state and
+cache volumes. Mount the host's machine ID at `/host/etc/machine-id` to preserve host identity for DEM history.
+Check that the source file exists before adding the mount:
+
+```text
+/etc/machine-id:/host/etc/machine-id:ro
+```
+
+For browser jobs on a local rootful Docker daemon, use the recommended network, PID and capability settings and
+Docker's default seccomp profile. Use `apparmor=unconfined` on AppArmor hosts and prepare a launcher allowance on
+hosts that restrict unprivileged user namespaces. Keep Chromium's sandbox enabled.
+[Prepare the Docker host for browser jobs](/packaging/installer/DEM-RUNTIME.md#docker-host-preparation).
+
+If you already run DEM in Docker, [pull the DEM image and recreate the container](#update-your-netdata-docker-container).
+The image provides a preloaded runtime. Remove the old `runtime` configuration from `dem.conf` if you want
+the image defaults. For RUM, continue with [receiver setup](/src/go/plugin/dem/collector/receiver/integrations/rum_receiver.md).
+
 ## Update your Netdata Docker container
 
-Docker containers do not auto-update. To update, you pull a new image and recreate the container.
+Docker containers do not auto-update. To update, pull a new image and recreate the container.
+For DEM, use the corresponding `-dem` tag throughout. Pulling and recreating updates the Agent and bundled
+browser runtime together. To restore that pair, recreate with the previous pinned DEM image. Check that your
+saved configuration and data are compatible with the previous Agent before downgrading.
 
 :::important
 
@@ -703,7 +734,7 @@ You can also point it at a different endpoint or host when your setup requires i
 
 The system user the Agent runs as. The default is `netdata`.
 
-The entrypoint uses this user when assigning supplemental group memberships (the Docker group, the Proxmox configuration group, and the NVIDIA device group), so collectors that need those groups keep working. In normal operation you do not need to change this value.
+The entrypoint adds this user to the groups needed to access the Docker socket, Proxmox configuration, NVIDIA devices, the IPMI plugin, and the bundled OpenTelemetry Collector when they are present. In normal operation you do not need to change this value.
 
 ### DOCKER_HOST and PGID
 
@@ -769,12 +800,11 @@ docker run -e DO_NOT_TRACK=1 netdata/netdata
 
 ### Build-time variables
 
-A few environment variables are baked into the image at build time and are **not** meant to be set with `docker run -e`:
+One environment variable is baked into the image at build time and is **not** meant to be set with `docker run -e`:
 
-- `NETDATA_OFFICIAL_IMAGE` — marks whether the image is an official Netdata build. It is set during the image build and feeds the anonymous telemetry beacon. You do not need to set it.
 - `DOCKER_GRP` — the group name created in the image at build time.
 
-These are documented here for completeness. Changing them at runtime has no supported effect on the entrypoint behavior.
+It is documented here for completeness. Changing it at runtime has no supported effect on the entrypoint behavior.
 
 ## Publish a test image to your own repository
 

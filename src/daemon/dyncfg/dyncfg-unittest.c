@@ -34,6 +34,7 @@ typedef struct {
     DYNCFG_TYPE type;
     DYNCFG_CMDS cmds;
     DYNCFG_SOURCE_TYPE source_type;
+    DYNCFG_STATUS status;           // the status the plugin registers it with
 
     TEST_CFG current;
     TEST_CFG expected;
@@ -579,7 +580,7 @@ static TEST *dyncfg_unittest_add(TEST t) {
         .host = localhost,
         .id = t.id,
         .path = "/unittests",
-        .status = DYNCFG_STATUS_RUNNING,
+        .status = t.status,
         .type = t.type,
         .source_type = t.source_type,
         .source = t.source,
@@ -820,6 +821,164 @@ static void dyncfg_file_unittest(void) {
 #endif
 }
 
+// ----------------------------------------------------------------------------
+// status vocabulary and the standby status
+
+static void dyncfg_status_unittest_check(bool condition, const char *id, const char *test) {
+    if(condition)
+        return;
+
+    dyncfg_unittest_register_error(id, test);
+}
+
+static void dyncfg_status_unittest(void) {
+    for(int s = DYNCFG_STATUS_NONE; s <= DYNCFG_STATUS_STANDBY; s++)
+        dyncfg_status_unittest_check(
+            dyncfg_status2id(dyncfg_id2status((DYNCFG_STATUS)s)) == (DYNCFG_STATUS)s,
+            dyncfg_id2status((DYNCFG_STATUS)s), "status word does not parse back to its value");
+
+    dyncfg_status_unittest_check(
+        strcmp(dyncfg_id2status(DYNCFG_STATUS_STANDBY), "standby") == 0, NULL, "standby has its word");
+    dyncfg_status_unittest_check(
+        dyncfg_status2id("standby") == DYNCFG_STATUS_STANDBY, NULL, "standby word parses");
+    dyncfg_status_unittest_check(
+        dyncfg_status2id("not-a-status") == DYNCFG_STATUS_NONE, NULL, "an unknown word parses to none");
+}
+
+// reads one entry of the /unittests tree as the API serves it
+static bool dyncfg_unittest_tree_entry(const char *id, DYNCFG_STATUS *status, bool *user_disabled, bool *degraded) {
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    char cmd[1024];
+    snprintfz(cmd, sizeof(cmd), PLUGINSD_FUNCTION_CONFIG " tree /unittests %s", id);
+
+    int rc = nrpc_call(&(struct nrpc_call_spec) {
+        .owner = rrdhost_nrpc_owner(localhost),
+        .result_wb = wb,
+        .cmd = cmd,
+        .source = LINE_FILE_STR,
+        .user_access = HTTP_ACCESS_ALL,
+        .timeout_s = 10,
+        .wait = true,
+        .allow_restricted = false,
+        .payload = NULL,
+    });
+    if(rc != HTTP_RESP_OK)
+        return false;
+
+    CLEAN_JSON_OBJECT *jobj = json_tokener_parse(buffer_tostring(wb));
+    struct json_object *tree, *path, *node, *value, *attention;
+    if(!jobj ||
+       !json_object_object_get_ex(jobj, "tree", &tree) ||
+       !json_object_object_get_ex(tree, "/unittests", &path) ||
+       !json_object_object_get_ex(path, id, &node) ||
+       !json_object_object_get_ex(jobj, "attention", &attention))
+        return false;
+
+    if(!json_object_object_get_ex(node, "status", &value))
+        return false;
+    *status = dyncfg_status2id(json_object_get_string(value));
+
+    if(!json_object_object_get_ex(node, "user_disabled", &value))
+        return false;
+    *user_disabled = json_object_get_boolean(value);
+
+    if(!json_object_object_get_ex(attention, "degraded", &value))
+        return false;
+    *degraded = json_object_get_boolean(value);
+
+    return true;
+}
+
+static void dyncfg_unittest_tree_is_standby(const char *id, const char *when) {
+    DYNCFG_STATUS status = DYNCFG_STATUS_NONE;
+    bool user_disabled = true, degraded = true;
+
+    if(!dyncfg_unittest_tree_entry(id, &status, &user_disabled, &degraded)) {
+        dyncfg_status_unittest_check(false, id, when);
+        return;
+    }
+
+    fprintf(stderr, "CHECK '%s' tree %s: status '%s', user_disabled %s, degraded %s\n",
+            id, when, dyncfg_id2status(status), user_disabled ? "true" : "false", degraded ? "true" : "false");
+
+    dyncfg_status_unittest_check(status == DYNCFG_STATUS_STANDBY, id, "the tree lists the job as standby");
+    dyncfg_status_unittest_check(!user_disabled, id, "the tree does not list a standby job as user-disabled");
+    dyncfg_status_unittest_check(!degraded, id, "a standby job does not degrade the tree");
+}
+
+// A plugin reports a job it holds enabled but does not run by design. The
+// daemon lists that status, never turns it into a user-disabled state, and
+// replays the job as enabled after a restart.
+static void dyncfg_standby_unittest(void) {
+    const char *id = "unittest:sync:template1:standby1";
+
+    // registered as standby: the daemon enables it, it does not disable it
+    dyncfg_unittest_add((TEST){
+        .id = strdupz(id),
+        .source = strdupz(LINE_FILE_STR),
+        .type = DYNCFG_TYPE_JOB,
+        .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
+        .source_type = DYNCFG_SOURCE_TYPE_USER,
+        .status = DYNCFG_STATUS_STANDBY,
+        .sync = true,
+        .expected = {
+            .enabled = true,
+        }
+    });
+
+    DYNCFG *df = dictionary_get(dyncfg_globals.nodes, id);
+    dyncfg_status_unittest_check(df != NULL, id, "the standby job is registered");
+    if(!df)
+        return;
+
+    dyncfg_status_unittest_check(!df->dyncfg.user_disabled, id, "a job registered as standby is not user-disabled");
+
+    // the reply to ENABLE implies running; the plugin corrects it with a status frame
+    uint32_t saves = df->dyncfg.saves;
+    dyncfg_status_low_level(localhost, id, DYNCFG_STATUS_STANDBY);
+    dyncfg_status_unittest_check(df->current.status == DYNCFG_STATUS_STANDBY, id, "the status frame stores standby");
+    dyncfg_status_unittest_check(
+        !df->dyncfg.user_disabled && df->dyncfg.saves == saves, id, "a standby status frame changes no saved state");
+    dyncfg_unittest_tree_is_standby(id, "after the status frame");
+
+    // restart: only the saved file survives the process, and it carries no status
+    dyncfg_file_save(id, df);
+    dyncfg_del_low_level(localhost, id);
+    dictionary_del(dyncfg_globals.nodes, id);
+    dictionary_garbage_collect(dyncfg_globals.nodes);
+
+    CLEAN_CHAR_P *escaped_id = dyncfg_escape_id_for_filename(id);
+    char d_name[FILENAME_MAX];
+    snprintfz(d_name, sizeof(d_name), "%s.dyncfg", escaped_id);
+    dyncfg_file_load(d_name);
+
+    DYNCFG *loaded = dictionary_get(dyncfg_globals.nodes, id);
+    dyncfg_status_unittest_check(loaded != NULL, id, "the saved standby job loads");
+    if(!loaded)
+        return;
+
+    dyncfg_status_unittest_check(loaded->current.status == DYNCFG_STATUS_ORPHAN, id, "a loaded job waits as orphan");
+    dyncfg_status_unittest_check(!loaded->dyncfg.user_disabled, id, "a saved standby job is not user-disabled");
+
+    // the plugin registers it as standby again: the daemon replays it as enabled
+    dyncfg_unittest_add((TEST){
+        .id = strdupz(id),
+        .source = strdupz(LINE_FILE_STR),
+        .type = DYNCFG_TYPE_JOB,
+        .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
+        .source_type = DYNCFG_SOURCE_TYPE_USER,
+        .status = DYNCFG_STATUS_STANDBY,
+        .sync = true,
+        .expected = {
+            .enabled = true,
+        },
+        .last_saves = loaded->dyncfg.saves,
+    });
+
+    dyncfg_status_low_level(localhost, id, DYNCFG_STATUS_STANDBY);
+    dyncfg_unittest_tree_is_standby(id, "after the replay");
+}
+
 int dyncfg_unittest(void) {
     dyncfg_unittest_data.nodes = dictionary_create(DICT_OPTION_NONE);
     dictionary_register_delete_callback(dyncfg_unittest_data.nodes, dyncfg_unittest_delete_cb, NULL);
@@ -828,6 +987,7 @@ int dyncfg_unittest(void) {
     nrpc_inflight_calls_create();
     dyncfg_init(false);
     dyncfg_file_unittest();
+    dyncfg_status_unittest();
 
     // ------------------------------------------------------------------------
     // create the thread for testing async communication
@@ -843,6 +1003,7 @@ int dyncfg_unittest(void) {
         .type = DYNCFG_TYPE_SINGLE,
         .cmds = DYNCFG_CMD_GET | DYNCFG_CMD_SCHEMA | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
         .source_type = DYNCFG_SOURCE_TYPE_INTERNAL,
+        .status = DYNCFG_STATUS_RUNNING,
         .sync = true,
         .current = {
             .enabled = true,
@@ -858,6 +1019,7 @@ int dyncfg_unittest(void) {
         .type = DYNCFG_TYPE_SINGLE,
         .cmds = DYNCFG_CMD_GET | DYNCFG_CMD_SCHEMA | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
         .source_type = DYNCFG_SOURCE_TYPE_INTERNAL,
+        .status = DYNCFG_STATUS_RUNNING,
         .sync = false,
         .current = {
             .enabled = true,
@@ -876,6 +1038,7 @@ int dyncfg_unittest(void) {
         .type = DYNCFG_TYPE_TEMPLATE,
         .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_ADD | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
         .source_type = DYNCFG_SOURCE_TYPE_INTERNAL,
+        .status = DYNCFG_STATUS_RUNNING,
         .sync = true,
     }); (void)template1;
 
@@ -885,6 +1048,7 @@ int dyncfg_unittest(void) {
         .type = DYNCFG_TYPE_TEMPLATE,
         .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_ADD | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
         .source_type = DYNCFG_SOURCE_TYPE_INTERNAL,
+        .status = DYNCFG_STATUS_RUNNING,
         .sync = false,
     }); (void)template2;
 
@@ -897,6 +1061,7 @@ int dyncfg_unittest(void) {
         .type = DYNCFG_TYPE_JOB,
         .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
         .source_type = DYNCFG_SOURCE_TYPE_USER,
+        .status = DYNCFG_STATUS_RUNNING,
         .sync = true,
         .current = {
             .enabled = true,
@@ -912,6 +1077,7 @@ int dyncfg_unittest(void) {
         .type = DYNCFG_TYPE_JOB,
         .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
         .source_type = DYNCFG_SOURCE_TYPE_USER,
+        .status = DYNCFG_STATUS_RUNNING,
         .sync = false,
         .expected = {
             .enabled = true,
@@ -978,6 +1144,11 @@ int dyncfg_unittest(void) {
     dyncfg_unittest_run(PLUGINSD_FUNCTION_CONFIG " unittest:async:template2:dyn4 enable", wb, NULL, LINE_FILE_STR);
 
     // ------------------------------------------------------------------------
+    // standby
+
+    dyncfg_standby_unittest();
+
+    // ------------------------------------------------------------------------
     // disabling template
 
     dyncfg_unittest_run(PLUGINSD_FUNCTION_CONFIG " unittest:sync:template1 disable", wb, NULL, LINE_FILE_STR);
@@ -1001,6 +1172,7 @@ int dyncfg_unittest(void) {
         .type = DYNCFG_TYPE_JOB,
         .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
         .source_type = DYNCFG_SOURCE_TYPE_USER,
+        .status = DYNCFG_STATUS_RUNNING,
         .sync = true,
         .expected = {
             .enabled = false,
@@ -1013,6 +1185,7 @@ int dyncfg_unittest(void) {
         .type = DYNCFG_TYPE_JOB,
         .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
         .source_type = DYNCFG_SOURCE_TYPE_USER,
+        .status = DYNCFG_STATUS_RUNNING,
         .sync = false,
         .expected = {
             .enabled = false,
@@ -1025,6 +1198,7 @@ int dyncfg_unittest(void) {
         .type = DYNCFG_TYPE_JOB,
         .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
         .source_type = DYNCFG_SOURCE_TYPE_USER,
+        .status = DYNCFG_STATUS_RUNNING,
         .sync = true,
         .expected = {
             .enabled = false,
@@ -1037,6 +1211,7 @@ int dyncfg_unittest(void) {
         .type = DYNCFG_TYPE_JOB,
         .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE,
         .source_type = DYNCFG_SOURCE_TYPE_USER,
+        .status = DYNCFG_STATUS_RUNNING,
         .sync = false,
         .expected = {
             .enabled = false,

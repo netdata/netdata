@@ -3,6 +3,7 @@
 package nagios
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -22,16 +23,19 @@ func TestJobConfigSetDefaults(t *testing.T) {
 }
 
 func TestJobConfigValidate(t *testing.T) {
+	// Validation needs an absolute path; a temporary directory gives one on every OS (Windows needs a volume).
+	plugin := filepath.Join(t.TempDir(), "true")
+
 	tests := map[string]struct {
 		cfg     JobConfig
 		wantErr bool
 	}{
 		"valid": {
-			cfg: JobConfig{Name: "sample", Plugin: "/bin/true"},
+			cfg: JobConfig{Name: "sample", Plugin: plugin},
 		},
 		"arg_values over limit": {
 			cfg: func() JobConfig {
-				cfg := JobConfig{Name: "sample", Plugin: "/bin/true"}
+				cfg := JobConfig{Name: "sample", Plugin: plugin}
 				for range maxArgMacros + 1 {
 					cfg.ArgValues = append(cfg.ArgValues, "value")
 				}
@@ -60,20 +64,23 @@ func TestJobConfigValidate(t *testing.T) {
 }
 
 func TestJobConfigNormalizedCheckName(t *testing.T) {
+	// Validation needs an absolute path; a temporary directory gives one on every OS (Windows needs a volume).
+	dir := t.TempDir()
+
 	tests := map[string]struct {
 		cfg           JobConfig
 		wantCheckName string
 	}{
 		"derives from plugin basename when omitted": {
-			cfg:           JobConfig{Name: "sample", Plugin: "/usr/lib/nagios/plugins/check_ping.pl"},
+			cfg:           JobConfig{Name: "sample", Plugin: filepath.Join(dir, "check_ping.pl")},
 			wantCheckName: "check_ping",
 		},
 		"sanitizes explicit check name": {
-			cfg:           JobConfig{Name: "sample", Plugin: "/bin/bash", CheckName: "Database Health Check"},
+			cfg:           JobConfig{Name: "sample", Plugin: filepath.Join(dir, "bash"), CheckName: "Database Health Check"},
 			wantCheckName: "database_health_check",
 		},
 		"explicit check name does not strip suffixes as file extensions": {
-			cfg:           JobConfig{Name: "sample", Plugin: "/bin/bash", CheckName: "check_service.ps1"},
+			cfg:           JobConfig{Name: "sample", Plugin: filepath.Join(dir, "bash"), CheckName: "check_service.ps1"},
 			wantCheckName: "check_service_ps1",
 		},
 	}

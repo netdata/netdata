@@ -5,18 +5,22 @@ package jobruntime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/catalog"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/dedup"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/hostidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output/journal"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output/otlp"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/profilemetrics"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/receiver"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
 const (
@@ -30,7 +34,7 @@ type Job struct {
 
 	receiver         *receiver.Receiver
 	writer           output.Writer
-	journalHost      hostidentity.Provider
+	journalHost      eventjournal.Host
 	profileLease     *catalog.Lease
 	profileIndex     *catalog.Epoch
 	telemetry        *telemetry.Job
@@ -40,6 +44,7 @@ type Job struct {
 	profileMetrics   *profilemetrics.Runtime
 	writeFailureDim  telemetry.ErrorKind
 	journalActivity  JournalActivityLease
+	otlpWriter       *otlp.Writer
 
 	cleanupOnce sync.Once
 }
@@ -63,132 +68,154 @@ func New(policy Policy, deps Dependencies) *Job {
 	return &Job{policy: policy, deps: deps}
 }
 
-// Start performs the complete initialization transaction. onCommit runs after
-// fallible output startup and before dedup and receiver goroutines start.
-func (j *Job) Start(ctx context.Context, onCommit func()) error {
-	if j.receiver != nil {
-		return nil
-	}
-
-	profileLease, err := j.deps.Catalog.Acquire()
+// Prepare compiles the candidate's charts and probes OTLP without opening a
+// journal, binding sockets or writing SNMP engine state.
+func (j *Job) Prepare(ctx context.Context) error {
+	lease, err := j.deps.Catalog.Acquire()
 	if err != nil {
 		return configError(err)
 	}
-	releaseProfiles := true
-	releaseProfileLease := func() {
-		if releaseProfiles {
-			profileLease.Close()
-			releaseProfiles = false
+	prepared := false
+	defer func() {
+		if !prepared {
+			lease.Close()
 		}
-	}
+	}()
 
-	idx := profileLease.Epoch()
+	idx := lease.Epoch()
 	if idx == nil {
-		releaseProfileLease()
 		return configError(errors.New("profile index not available"))
 	}
-
-	var metricRuntime *profilemetrics.Runtime
-	if j.policy.profileMetrics.Enabled() {
-		metricRuntime, err = profilemetrics.New(j.policy.profileMetrics, idx, profilemetrics.Options{
-			BaseChartTemplateYAML: j.policy.baseChartTemplateYAML,
-			SourceHashSalt:        j.sourceHashSalt(),
-		})
-		if err != nil {
-			releaseProfileLease()
-			return configError(err)
+	metricRuntime, err := profilemetrics.New(j.policy.profileMetrics, idx, profilemetrics.Options{
+		BaseChartTemplateYAML: j.policy.baseChartTemplateYAML,
+	})
+	if err != nil {
+		return configError(err)
+	}
+	if err := j.policy.receiver.ValidateV3Credentials(); err != nil {
+		return configError(err)
+	}
+	if j.policy.journalEnabled {
+		if err := journal.ValidateLogRoot(); err != nil {
+			return startupError(err)
 		}
 	}
+	if j.policy.otlpEnabled {
+		j.warnPlaintextOTLP()
+		writer, err := otlp.Prepare(ctx, j.policy.jobName, j.policy.otlp, otlp.Options{
+			Authoritative:    !j.policy.journalEnabled,
+			Report:           j.reportOutput,
+			ReportShutdown:   j.reportOTLPShutdown,
+			ReportDiagnostic: j.reportOTLPDiagnostic,
+		})
+		if err != nil {
+			return startupError(err)
+		}
+		j.otlpWriter = writer
+	}
 
-	var jobTelemetry *telemetry.Job
-	reportReceiver := receiver.Reporter(func(event receiver.Event) {
-		j.handleReceiverEvent(jobTelemetry, event)
-	})
-	reportOutput := output.OutcomeReporter(func(outcome output.Outcome) {
-		j.handleOutputOutcome(jobTelemetry, outcome)
-	})
+	j.profileLease = lease
+	j.profileIndex = idx
+	j.profileMetrics = metricRuntime
+	prepared = true
+	return nil
+}
 
-	prepared, err := j.prepareOutputs(reportOutput)
-	if err != nil {
-		releaseProfileLease()
+// Start acquires the active resources after the predecessor has finished cleanup.
+func (j *Job) Start(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
+	prepared := preparedOutputs{otlp: j.otlpWriter}
+	recv := receiver.New(j.policy.receiver, func(event receiver.Event) {
+		j.handleReceiverEvent(j.telemetry, event)
+	})
+	activated := false
+	defer func() {
+		if !activated {
+			recv.Close()
+			recv.RollbackPreparedState()
+			prepared.close()
+			j.otlpWriter = nil
+			if j.telemetry != nil {
+				j.telemetry.Detach()
+				j.telemetry = nil
+			}
+		}
+	}()
 
-	recv := receiver.New(j.policy.receiver, reportReceiver)
 	bindEvents, err := recv.Bind()
 	if err != nil {
-		releaseProfileLease()
-		prepared.close()
 		return startupError(err)
 	}
-	cleanupPreflight := func() {
-		releaseProfileLease()
-		prepared.close()
-		recv.Close()
+	if err := j.openJournal(ctx, &prepared); err != nil {
+		return startupError(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	if j.policy.receiver.V3Enabled() {
 		if j.deps.EngineStateRoot == nil {
-			cleanupPreflight()
 			return startupError(errors.New("SNMP engine state root is not configured"))
 		}
 		if err := recv.PrepareV3(j.deps.EngineStateRoot(), j.policy.jobName); err != nil {
-			cleanupPreflight()
 			if receiver.IsConfigPreparationError(err) {
 				return configError(err)
 			}
 			return startupError(err)
 		}
 	}
-
-	jobTelemetry = j.attachTelemetry(bindEvents)
-
-	if j.policy.otlpEnabled {
-		j.warnPlaintextOTLP()
-		if err := prepared.prepareOTLP(ctx, j.policy.jobName, j.policy.otlp, reportOutput); err != nil {
-			jobTelemetry.Detach()
-			recv.RollbackPreparedState()
-			cleanupPreflight()
-			return startupError(err)
-		}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
-	writer, writeFailureDim := prepared.coordinator(reportOutput)
-	deduper := newDeduper(j.policy.jobName, j.policy.dedup, idx, writer, jobTelemetry, writeFailureDim, func() int64 {
-		return j.monotonicUsecWith(prepared.journalHost)
-	})
-
+	if j.profileMetrics != nil {
+		j.profileMetrics.SetSourceHashSalt(j.sourceHashSalt())
+	}
+	j.telemetry = j.attachTelemetry(bindEvents)
 	if err := prepared.start(); err != nil {
-		jobTelemetry.Detach()
-		recv.RollbackPreparedState()
-		cleanupPreflight()
 		return startupError(err)
 	}
+	writer, writeFailureDim := prepared.coordinator(j.reportOutput)
+	deduper := newDeduper(j.policy.jobName, j.policy.dedup, j.profileIndex, writer, j.telemetry, writeFailureDim, func() int64 {
+		return j.monotonicUsecWith(prepared.journalHost)
+	})
 
 	j.receiver = recv
 	j.writer = writer
 	j.journalHost = prepared.journalHost
-	j.profileLease = profileLease
-	j.profileIndex = idx
-	j.telemetry = jobTelemetry
 	j.deduper = deduper
 	j.dedupKeyVarbinds = j.policy.dedup.KeyVarbinds()
-	j.profileMetrics = metricRuntime
 	j.writeFailureDim = writeFailureDim
-	releaseProfiles = false
 	if prepared.journal != nil {
 		j.journalActivity = j.deps.JournalActivity.Acquire()
 	}
-
-	if onCommit != nil {
-		onCommit()
-	}
+	recv.CommitPreparedState()
+	activated = true // Cleanup owns the active resources from here.
 	if deduper != nil {
 		deduper.Start()
 	}
-	recv.CommitPreparedState()
 	recv.Start(j.handleDatagram)
 	return nil
+}
+
+func (j *Job) reportOTLPShutdown(summary otlp.ShutdownSummary) {
+	// Keep the counters visible when the job uses secret references. Job
+	// identity is already a structured attribute on the collector logger.
+	loss := fmt.Errorf("SNMP trap OTLP shutdown rejected=%d unsent=%d unconfirmed=%d",
+		summary.Rejected, summary.Unsent, summary.Unconfirmed)
+	j.deps.Log.warningf("%v", dyncfg.NewPublicError(loss.Error(), loss))
+}
+
+func (j *Job) reportOutput(outcome output.Outcome) {
+	j.handleOutputOutcome(j.telemetry, outcome)
+}
+
+func (j *Job) reportOTLPDiagnostic(rejected uint64) {
+	diagnostic := fmt.Errorf("SNMP trap OTLP collector supplied a diagnostic (rejected %d log records). See collector logs for details", rejected)
+	j.deps.Log.warnLimited("snmp_traps:otlp_diagnostic:"+j.policy.jobName, time.Minute,
+		"%v", dyncfg.NewPublicError(diagnostic.Error(), diagnostic))
 }
 
 func (j *Job) Collect(store metrix.CollectorStore) error {
@@ -229,10 +256,16 @@ func (j *Job) Cleanup() {
 			j.deduper = nil
 		}
 		j.dedupKeyVarbinds = nil
+		if j.otlpWriter != nil {
+			j.otlpWriter.BeginShutdown()
+		}
 		if j.writer != nil {
 			_ = j.writer.Close()
 			j.writer = nil
+		} else if j.otlpWriter != nil {
+			_ = j.otlpWriter.Close()
 		}
+		j.otlpWriter = nil
 		j.journalHost = nil
 		if j.profileLease != nil {
 			j.profileLease.Close()
@@ -259,7 +292,7 @@ func (j *Job) sourceHashSalt() string {
 	return "netdata-agent"
 }
 
-func (j *Job) monotonicUsecWith(provider hostidentity.Provider) int64 {
+func (j *Job) monotonicUsecWith(provider eventjournal.Host) int64 {
 	if provider != nil {
 		return int64(provider.MonotonicUsec())
 	}

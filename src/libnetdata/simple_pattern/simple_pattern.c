@@ -340,26 +340,6 @@ void simple_pattern_free(SIMPLE_PATTERN *list) {
     free_pattern(((struct simple_pattern *)list));
 }
 
-/* Debugging patterns
-
-   This code should be dead - it is useful for debugging but should not be called by production code.
-   Feel free to comment it out, but please leave it in the file.
-*/
-extern void simple_pattern_dump(uint64_t debug_type, SIMPLE_PATTERN *p)
-{
-    struct simple_pattern *root = (struct simple_pattern *)p;
-    if(root==NULL) {
-        netdata_log_debug(debug_type,"dump_pattern(NULL)");
-        return;
-    }
-    netdata_log_debug(debug_type,"dump_pattern(%p) child=%p next=%p mode=%u match=%s", root, root->child, root->next, root->mode,
-          root->match);
-    if(root->child!=NULL)
-        simple_pattern_dump(debug_type, (SIMPLE_PATTERN*)root->child);
-    if(root->next!=NULL)
-        simple_pattern_dump(debug_type, (SIMPLE_PATTERN*)root->next);
-}
-
 /* Heuristic: decide if the pattern could match a DNS name.
 
    Although this functionality is used directly by socket.c:connection_allowed() it must be in this file
@@ -409,6 +389,23 @@ extern int simple_pattern_is_potential_name(SIMPLE_PATTERN *p)
         root = root->next;
     }
     return (alpha || wildcards) && !colon;
+}
+
+// Returns the number of entries when every entry is a plain string matched exactly: no wildcard, not negative,
+// case sensitive, at most max_len bytes long. Such a pattern matches a string only when it equals one of the entries
+// (simple_pattern_iterate() lists them), so callers can look them up in a hash. Returns 0 for any other pattern.
+size_t simple_pattern_exact_entries(SIMPLE_PATTERN *p, size_t max_len) {
+    size_t entries = 0;
+
+    for(struct simple_pattern *m = (struct simple_pattern *)p; m ; m = m->next) {
+        if(m->mode != SIMPLE_PATTERN_EXACT || m->child || m->negative || !m->case_sensitive || !m->match || !*m->match ||
+           m->len > max_len)
+            return 0;
+
+        entries++;
+    }
+
+    return entries;
 }
 
 char *simple_pattern_iterate(SIMPLE_PATTERN **p)

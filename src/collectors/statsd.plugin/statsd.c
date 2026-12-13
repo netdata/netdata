@@ -140,6 +140,10 @@ typedef struct statsd_metric {
     RRDSET *st;                     // the private chart of this metric
     RRDDIM *rd_value;               // the dimension of this metric value
     RRDDIM *rd_count;               // the dimension for the number of events received
+    bool private_chart_counted;     // counted in statsd.private_charts, until the metric is deleted
+    bool linked_to_app;             // app chart dimensions point into this metric, it is never deleted
+
+    // the two above are written only by the flush thread, receivers update 'options' without atomics
 
     // linking, used for walking through all metrics
     struct statsd_metric *next_useful;
@@ -373,7 +377,6 @@ static void dictionary_metric_insert_callback(const DICTIONARY_ITEM *item, void 
     STATSD_METRIC *m = (STATSD_METRIC *)value;
     const char *name = dictionary_acquired_item_name(item);
 
-    netdata_log_debug(D_STATSD, "Creating new %s metric '%s'", index->name, name);
 
     m->name = name;
     m->hash = simple_hash(name);
@@ -394,8 +397,20 @@ static void dictionary_metric_delete_callback(const DICTIONARY_ITEM *item, void 
     STATSD_METRIC *m = (STATSD_METRIC *)value;
 
     if(m->type == STATSD_METRIC_TYPE_HISTOGRAM || m->type == STATSD_METRIC_TYPE_TIMER) {
-        freez(m->histogram.ext);
-        m->histogram.ext = NULL;
+        if(m->histogram.ext) {
+            freez(m->histogram.ext->values);
+            netdata_mutex_destroy(&m->histogram.ext->mutex);
+            freez(m->histogram.ext);
+            m->histogram.ext = NULL;
+        }
+    }
+    else if(m->type == STATSD_METRIC_TYPE_SET) {
+        dictionary_destroy(m->set.dict);
+        m->set.dict = NULL;
+    }
+    else if(m->type == STATSD_METRIC_TYPE_DICTIONARY) {
+        dictionary_destroy(m->dictionary.dict);
+        m->dictionary.dict = NULL;
     }
 
     freez(m->units);
@@ -403,23 +418,19 @@ static void dictionary_metric_delete_callback(const DICTIONARY_ITEM *item, void 
     freez(m->dimname);
 }
 
-static inline STATSD_METRIC *statsd_find_or_add_metric(STATSD_INDEX *index, const char *name) {
-    netdata_log_debug(D_STATSD, "searching for metric '%s' under '%s'", name, index->name);
+static inline STATSD_METRIC *statsd_find_or_add_metric(STATSD_INDEX *index, const char *name, const DICTIONARY_ITEM **item) {
 
-#ifdef STATSD_MULTITHREADED
-    // avoid the write lock of dictionary_set() for existing metrics
-    STATSD_METRIC *m = dictionary_get(index->dict, name);
-    if(!m) m = dictionary_set(index->dict, name, NULL, sizeof(STATSD_METRIC));
-#else
-    // no locks here, go faster
     // this will call the dictionary_metric_insert_callback() if an item
     // is inserted, otherwise it will return the existing one.
     // We used the flag DICT_OPTION_DONT_OVERWRITE_VALUE to support this.
-    STATSD_METRIC *m = dictionary_set(index->dict, name, NULL, sizeof(STATSD_METRIC));
-#endif
+    // The caller holds the item until it is done with the metric: the flush thread
+    // may delete an idle metric meanwhile, and a held item is freed on its release.
+    *item = dictionary_set_and_acquire_item(index->dict, name, NULL, sizeof(STATSD_METRIC));
+    if(unlikely(!*item))
+        return NULL;
 
     index->events++;
-    return m;
+    return dictionary_acquired_item_value(*item);
 }
 
 
@@ -685,57 +696,71 @@ static inline const char *statsd_parse_field_trim(const char *start, char *end) 
 }
 
 static void statsd_process_metric(const char *name, const char *value, const char *type, const char *sampling, const char *tags) {
-    netdata_log_debug(D_STATSD, "STATSD: raw metric '%s', value '%s', type '%s', sampling '%s', tags '%s'", name?name:"(null)", value?value:"(null)", type?type:"(null)", sampling?sampling:"(null)", tags?tags:"(null)");
 
     if(unlikely(!name || !*name)) return;
     if(unlikely(!type || !*type)) type = "m";
 
-    STATSD_METRIC *m = NULL;
+    STATSD_INDEX *index;
 
     char t0 = type[0], t1 = type[1];
-    if(unlikely(t0 == 'g' && t1 == '\0')) {
-        statsd_process_gauge(
-            m = statsd_find_or_add_metric(&statsd.gauges, name),
-            value, sampling);
-    }
-    else if(unlikely((t0 == 'c' || t0 == 'C') && t1 == '\0')) {
+    if(unlikely(t0 == 'g' && t1 == '\0'))
+        index = &statsd.gauges;
+    else if(unlikely((t0 == 'c' || t0 == 'C') && t1 == '\0'))
         // etsy/statsd uses 'c'
         // brubeck     uses 'C'
-        statsd_process_counter(
-            m = statsd_find_or_add_metric(&statsd.counters, name),
-            value, sampling);
-    }
-    else if(unlikely(t0 == 'm' && t1 == '\0')) {
-        statsd_process_meter(
-            m = statsd_find_or_add_metric(&statsd.meters, name),
-            value, sampling);
-    }
-    else if(unlikely(t0 == 'h' && t1 == '\0')) {
-        statsd_process_histogram(
-            m = statsd_find_or_add_metric(&statsd.histograms, name),
-            value, sampling);
-    }
-    else if(unlikely(t0 == 's' && t1 == '\0')) {
-        statsd_process_set(
-            m = statsd_find_or_add_metric(&statsd.sets, name),
-            value);
-    }
-    else if(unlikely(t0 == 'd' && t1 == '\0')) {
-        statsd_process_dictionary(
-            m = statsd_find_or_add_metric(&statsd.dictionaries, name),
-            value);
-    }
-    else if(unlikely(t0 == 'm' && t1 == 's' && type[2] == '\0')) {
-        statsd_process_timer(
-            m = statsd_find_or_add_metric(&statsd.timers, name),
-            value, sampling);
-    }
+        index = &statsd.counters;
+    else if(unlikely(t0 == 'm' && t1 == '\0'))
+        index = &statsd.meters;
+    else if(unlikely(t0 == 'h' && t1 == '\0'))
+        index = &statsd.histograms;
+    else if(unlikely(t0 == 's' && t1 == '\0'))
+        index = &statsd.sets;
+    else if(unlikely(t0 == 'd' && t1 == '\0'))
+        index = &statsd.dictionaries;
+    else if(unlikely(t0 == 'm' && t1 == 's' && type[2] == '\0'))
+        index = &statsd.timers;
     else {
         statsd.unknown_types++;
         netdata_log_error("STATSD: metric '%s' with value '%s' is sent with unknown metric type '%s'", name, value?value:"", type);
+        return;
     }
 
-    if(m && tags && *tags) {
+    const DICTIONARY_ITEM *item;
+    STATSD_METRIC *m = statsd_find_or_add_metric(index, name, &item);
+    if(unlikely(!m))
+        return;
+
+    switch(index->type) {
+        case STATSD_METRIC_TYPE_GAUGE:
+            statsd_process_gauge(m, value, sampling);
+            break;
+
+        case STATSD_METRIC_TYPE_COUNTER:
+            statsd_process_counter(m, value, sampling);
+            break;
+
+        case STATSD_METRIC_TYPE_METER:
+            statsd_process_meter(m, value, sampling);
+            break;
+
+        case STATSD_METRIC_TYPE_HISTOGRAM:
+            statsd_process_histogram(m, value, sampling);
+            break;
+
+        case STATSD_METRIC_TYPE_SET:
+            statsd_process_set(m, value);
+            break;
+
+        case STATSD_METRIC_TYPE_DICTIONARY:
+            statsd_process_dictionary(m, value);
+            break;
+
+        case STATSD_METRIC_TYPE_TIMER:
+            statsd_process_timer(m, value, sampling);
+            break;
+    }
+
+    if(tags && *tags) {
         const char *s = tags;
         while(*s) {
             const char *tagkey = NULL, *tagvalue = NULL;
@@ -776,11 +801,12 @@ static void statsd_process_metric(const char *name, const char *value, const cha
             }
         }
     }
+
+    dictionary_acquired_item_release(index->dict, item);
 }
 
 static inline size_t statsd_process(char *buffer, size_t size, int require_newlines) {
     buffer[size] = '\0';
-    netdata_log_debug(D_STATSD, "RECEIVED: %zu bytes: '%s'", size, buffer);
 
     const char *s = buffer;
     while(*s) {
@@ -961,7 +987,6 @@ static int statsd_rcv_callback(POLLINFO *pi, nd_poll_event_t *events) {
                 }
                 else if (!rc) {
                     // connection closed
-                    netdata_log_debug(D_STATSD, "STATSD: client disconnected.");
                     ret = -1;
                 }
                 else {
@@ -1240,14 +1265,11 @@ static STATSD_APP_CHART_DIM *add_dimension_to_app_chart(
     }
     chart->dimensions_count++;
 
-    netdata_log_debug(D_STATSD, "Added dimension '%s' to chart '%s' of app '%s', for metric '%s', with type %u, multiplier %d, divisor %d",
-            dim->name, chart->id, app->name, dim->metric, dim->value_type, dim->multiplier, dim->divisor);
 
     return dim;
 }
 
 static int statsd_readfile(const char *filename, STATSD_APP *app, STATSD_APP_CHART *chart, DICTIONARY *dict) {
-    netdata_log_debug(D_STATSD, "STATSD configuration reading file '%s'", filename);
 
     char *buffer = mallocz(STATSD_CONF_LINE_MAX + 1);
 
@@ -1266,11 +1288,9 @@ static int statsd_readfile(const char *filename, STATSD_APP *app, STATSD_APP_CHA
 
         s = trim(buffer);
         if (!s || *s == '#') {
-            netdata_log_debug(D_STATSD, "STATSD: ignoring line %zu of file '%s', it is empty.", line, filename);
             continue;
         }
 
-        netdata_log_debug(D_STATSD, "STATSD: processing line %zu of file '%s': %s", line, filename, buffer);
 
         if(*s == 'i' && strncmp(s, "include", 7) == 0) {
             s = trim(&s[7]);
@@ -1384,7 +1404,6 @@ static int statsd_readfile(const char *filename, STATSD_APP *app, STATSD_APP_CHA
             continue;
         }
         if(!value) {
-            netdata_log_debug(D_CONFIG, "STATSD: ignoring line %zu of file '%s', value is empty.", line, filename);
             continue;
         }
 
@@ -1606,8 +1625,10 @@ static inline RRDSET *statsd_private_rrdset_create(
         , int update_every
         , RRDSET_TYPE chart_type
 ) {
-    if(!m->st)
+    if(!m->private_chart_counted) {
+        m->private_chart_counted = true;
         statsd.private_charts++;
+    }
 
     RRDSET *st = rrdset_create_custom(
             localhost         // host
@@ -1631,12 +1652,10 @@ static inline RRDSET *statsd_private_rrdset_create(
     if(statsd.private_charts_hidden)
         rrdset_flag_set(st, RRDSET_FLAG_HIDDEN);
 
-    // rrdset_flag_set(st, RRDSET_FLAG_DEBUG);
     return st;
 }
 
 static inline void statsd_private_chart_gauge(STATSD_METRIC *m) {
-    netdata_log_debug(D_STATSD, "updating private chart for gauge metric '%s'", m->name);
 
     if(m->options & STATSD_METRIC_OPTION_OBSOLETE)
         return;
@@ -1679,7 +1698,6 @@ static inline void statsd_private_chart_gauge(STATSD_METRIC *m) {
 }
 
 static inline void statsd_private_chart_counter_or_meter(STATSD_METRIC *m, const char *dim, const char *family) {
-    netdata_log_debug(D_STATSD, "updating private chart for %s metric '%s'", dim, m->name);
 
     if(m->options & STATSD_METRIC_OPTION_OBSOLETE)
        return;
@@ -1722,7 +1740,6 @@ static inline void statsd_private_chart_counter_or_meter(STATSD_METRIC *m, const
 }
 
 static inline void statsd_private_chart_set(STATSD_METRIC *m) {
-    netdata_log_debug(D_STATSD, "updating private chart for set metric '%s'", m->name);
 
     if(m->options & STATSD_METRIC_OPTION_OBSOLETE)
         return;
@@ -1765,7 +1782,6 @@ static inline void statsd_private_chart_set(STATSD_METRIC *m) {
 }
 
 static inline void statsd_private_chart_dictionary(STATSD_METRIC *m) {
-    netdata_log_debug(D_STATSD, "updating private chart for dictionary metric '%s'", m->name);
 
     if(m->options & STATSD_METRIC_OPTION_OBSOLETE)
         return;
@@ -1811,7 +1827,6 @@ static inline void statsd_private_chart_dictionary(STATSD_METRIC *m) {
 }
 
 static inline void statsd_private_chart_timer_or_histogram(STATSD_METRIC *m, const char *dim, const char *family, const char *units) {
-    netdata_log_debug(D_STATSD, "updating private chart for %s metric '%s'", dim, m->name);
 
     if(m->options & STATSD_METRIC_OPTION_OBSOLETE)
         return;
@@ -1868,23 +1883,44 @@ static inline void statsd_private_chart_timer_or_histogram(STATSD_METRIC *m, con
 // --------------------------------------------------------------------------------------------------------------------
 // statsd flush metrics
 
+static inline void statsd_private_chart_release(STATSD_METRIC *m) {
+    rrdset_is_obsolete___safe_from_collector_thread(m->st);
+    m->st = NULL;
+
+    // the obsolete chart and its dimensions are freed later, a revived metric creates them again
+    m->rd_value = NULL;
+    m->rd_count = NULL;
+
+    if(m->type == STATSD_METRIC_TYPE_HISTOGRAM || m->type == STATSD_METRIC_TYPE_TIMER) {
+        m->histogram.ext->rd_min = NULL;
+        m->histogram.ext->rd_max = NULL;
+        m->histogram.ext->rd_percentile = NULL;
+        m->histogram.ext->rd_median = NULL;
+        m->histogram.ext->rd_stddev = NULL;
+    }
+    else if(m->type == STATSD_METRIC_TYPE_DICTIONARY && m->dictionary.dict) {
+        STATSD_METRIC_DICTIONARY_ITEM *t;
+        dfe_start_read(m->dictionary.dict, t) {
+            t->rd = NULL;
+        }
+        dfe_done(t);
+    }
+}
+
 static inline void metric_check_obsoletion(STATSD_METRIC *m) {
     if(!(m->options & STATSD_METRIC_OPTION_OBSOLETE) &&
         statsd.set_obsolete_after &&
         (m->options & STATSD_METRIC_OPTION_PRIVATE_CHART_ENABLED) &&
         m->last_collected + (time_t)statsd.set_obsolete_after < now_realtime_sec()) {
 
-        if(m->st) {
-            rrdset_is_obsolete___safe_from_collector_thread(m->st);
-            m->st = NULL;
-        }
+        if(m->st)
+            statsd_private_chart_release(m);
 
         m->options |= STATSD_METRIC_OPTION_OBSOLETE;
     }
 }
 
 static inline void statsd_flush_gauge(STATSD_METRIC *m) {
-    netdata_log_debug(D_STATSD, "flushing gauge metric '%s'", m->name);
 
     int updated = 0;
     if(unlikely(!m->reset && m->count)) {
@@ -1901,7 +1937,6 @@ static inline void statsd_flush_gauge(STATSD_METRIC *m) {
 }
 
 static inline void statsd_flush_counter_or_meter(STATSD_METRIC *m, const char *dim, const char *family) {
-    netdata_log_debug(D_STATSD, "flushing %s metric '%s'", dim, m->name);
 
     int updated = 0;
     if(unlikely(!m->reset && m->count)) {
@@ -1926,7 +1961,6 @@ static inline void statsd_flush_meter(STATSD_METRIC *m) {
 }
 
 static inline void statsd_flush_set(STATSD_METRIC *m) {
-    netdata_log_debug(D_STATSD, "flushing set metric '%s'", m->name);
 
     int updated = 0;
     if(unlikely(!m->reset && m->count)) {
@@ -1946,7 +1980,6 @@ static inline void statsd_flush_set(STATSD_METRIC *m) {
 }
 
 static inline void statsd_flush_dictionary(STATSD_METRIC *m) {
-    netdata_log_debug(D_STATSD, "flushing dictionary metric '%s'", m->name);
 
     int updated = 0;
     if(unlikely(!m->reset && m->count)) {
@@ -1976,7 +2009,6 @@ static inline void statsd_flush_dictionary(STATSD_METRIC *m) {
 }
 
 static inline void statsd_flush_timer_or_histogram(STATSD_METRIC *m, const char *dim, const char *family, const char *units) {
-    netdata_log_debug(D_STATSD, "flushing %s metric '%s'", dim, m->name);
 
     int updated = 0;
     if(unlikely(!m->reset && m->count)) {
@@ -2002,9 +2034,6 @@ static inline void statsd_flush_timer_or_histogram(STATSD_METRIC *m, const char 
 
         netdata_mutex_unlock(&m->histogram.ext->mutex);
 
-        if(updated)
-            netdata_log_debug(D_STATSD, "STATSD %s metric %s: min " COLLECTED_NUMBER_FORMAT ", max " COLLECTED_NUMBER_FORMAT ", last " COLLECTED_NUMBER_FORMAT ", pcent " COLLECTED_NUMBER_FORMAT ", median " COLLECTED_NUMBER_FORMAT ", stddev " COLLECTED_NUMBER_FORMAT ", sum " COLLECTED_NUMBER_FORMAT,
-                  dim, m->name, m->histogram.ext->last_min, m->histogram.ext->last_max, m->last, m->histogram.ext->last_percentile, m->histogram.ext->last_median, m->histogram.ext->last_stddev, m->histogram.ext->last_sum);
     }
     else if(unlikely(!m->histogram.ext->zeroed)) {
         // reset the metrics
@@ -2115,7 +2144,7 @@ static inline void link_metric_to_app_dimension(STATSD_APP *app, STATSD_METRIC *
 
     chart->dimensions_linked_count++;
     m->options |= STATSD_METRIC_OPTION_USED_IN_APPS;
-    netdata_log_debug(D_STATSD, "metric '%s' of type %u linked with app '%s', chart '%s', dimension '%s', algorithm '%s'", m->name, m->type, app->name, chart->id, dim->name, rrd_algorithm_name(dim->algorithm));
+    m->linked_to_app = true;
 }
 
 static inline void check_if_metric_is_for_app(STATSD_INDEX *index, STATSD_METRIC *m) {
@@ -2124,7 +2153,6 @@ static inline void check_if_metric_is_for_app(STATSD_INDEX *index, STATSD_METRIC
     STATSD_APP *app;
     for(app = statsd.apps; app ;app = app->next) {
         if(unlikely(simple_pattern_matches(app->metrics, m->name))) {
-            netdata_log_debug(D_STATSD, "metric '%s' matches app '%s'", m->name, app->name);
 
             // the metric should get the options from the app
 
@@ -2252,7 +2280,6 @@ static inline RRDDIM *statsd_add_dim_to_app_chart(STATSD_APP *app, STATSD_APP_CH
 }
 
 static inline void statsd_update_app_chart(STATSD_APP *app, STATSD_APP_CHART *chart) {
-    netdata_log_debug(D_STATSD, "updating chart '%s' for app '%s'", chart->id, app->name);
 
     if(!chart->st) {
         chart->st = rrdset_create_custom(
@@ -2274,7 +2301,6 @@ static inline void statsd_update_app_chart(STATSD_APP *app, STATSD_APP_CHART *ch
         );
 
         rrdset_flag_set(chart->st, RRDSET_FLAG_STORE_FIRST);
-        // rrdset_flag_set(chart->st, RRDSET_FLAG_DEBUG);
     }
 
     STATSD_APP_CHART_DIM *dim;
@@ -2284,22 +2310,18 @@ static inline void statsd_update_app_chart(STATSD_APP *app, STATSD_APP_CHART *ch
                 statsd_add_dim_to_app_chart(app, chart, dim);
 
             if (unlikely(dim->value_ptr)) {
-                netdata_log_debug(D_STATSD, "updating dimension '%s' (%s) of chart '%s' (%s) for app '%s' with value " COLLECTED_NUMBER_FORMAT, dim->name, rrddim_id(dim->rd), chart->id, rrdset_id(chart->st), app->name, *dim->value_ptr);
                 rrddim_set_by_pointer(chart->st, dim->rd, *dim->value_ptr);
             }
         }
     }
 
     rrdset_done(chart->st);
-    netdata_log_debug(D_STATSD, "completed update of chart '%s' for app '%s'", chart->id, app->name);
 }
 
 static inline void statsd_update_all_app_charts(void) {
-    // netdata_log_debug(D_STATSD, "updating app charts");
 
     STATSD_APP *app;
     for(app = statsd.apps; app ;app = app->next) {
-        // netdata_log_debug(D_STATSD, "updating charts for app '%s'", app->name);
 
         STATSD_APP_CHART *chart;
         for(chart = app->charts; chart ;chart = chart->next) {
@@ -2309,7 +2331,6 @@ static inline void statsd_update_all_app_charts(void) {
         }
     }
 
-    // netdata_log_debug(D_STATSD, "completed update of app charts");
 }
 
 const char *statsd_metric_type_string(STATSD_METRIC_TYPE type) {
@@ -2342,8 +2363,6 @@ static inline void statsd_flush_index_metrics(STATSD_INDEX *index, void (*flush_
 
         if(unlikely(!(m->options & STATSD_METRIC_OPTION_PRIVATE_CHART_CHECKED))) {
             if(unlikely(statsd.private_charts >= statsd.max_private_charts_hard)) {
-                netdata_log_debug(D_STATSD, "STATSD: metric '%s' will not be charted, because the hard limit of the maximum number "
-                                "of charts has been reached.", m->name);
 
                 collector_info("STATSD: metric '%s' will not be charted, because the hard limit of the maximum number "
                                "of charts (%u) has been reached. Increase the number of charts by editing netdata.conf, "
@@ -2353,10 +2372,8 @@ static inline void statsd_flush_index_metrics(STATSD_INDEX *index, void (*flush_
             }
             else {
                 if (simple_pattern_matches(statsd.charts_for, m->name)) {
-                    netdata_log_debug(D_STATSD, "STATSD: metric '%s' will be charted.", m->name);
                     m->options |= STATSD_METRIC_OPTION_PRIVATE_CHART_ENABLED;
                 } else {
-                    netdata_log_debug(D_STATSD, "STATSD: metric '%s' will not be charted.", m->name);
                     m->options &= ~STATSD_METRIC_OPTION_PRIVATE_CHART_ENABLED;
                 }
             }
@@ -2377,20 +2394,28 @@ static inline void statsd_flush_index_metrics(STATSD_INDEX *index, void (*flush_
     }
     dfe_done(m);
 
-    // flush all the unuseful metrics
-    STATSD_METRIC *m_prev;
-    for(m_prev = m = index->first_useful; m ; m = m->next_useful) {
+    // flush all the useful metrics, and delete the obsolete ones
+    STATSD_METRIC *m_prev = NULL, *m_next;
+    for(m = index->first_useful; m ; m = m_next) {
+        m_next = m->next_useful;
         flush_metric(m);
-        if (m->options & STATSD_METRIC_OPTION_OBSOLETE) {
-            if (m == index->first_useful)
-                index->first_useful = m->next_useful;
+
+        // metrics used in app charts are kept, the app chart dimensions point into them
+        if((m->options & STATSD_METRIC_OPTION_OBSOLETE) && !m->linked_to_app) {
+            if(m_prev)
+                m_prev->next_useful = m_next;
             else
-                m_prev->next_useful = m->next_useful;
-            dictionary_del(index->dict, m->name);
+                index->first_useful = m_next;
+
             index->useful--;
-            index->metrics--;
-            statsd.private_charts--;
-        } else
+
+            if(m->private_chart_counted)
+                statsd.private_charts--;
+
+            if(dictionary_del(index->dict, m->name))
+                __atomic_fetch_sub(&index->metrics, 1, __ATOMIC_RELAXED);
+        }
+        else
             m_prev = m;
     }
 }

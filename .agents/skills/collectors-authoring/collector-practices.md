@@ -28,13 +28,24 @@ Labels — is the model. Every dashboard-shaping mechanism (§3) feeds into it.
 
 Chart `context`, chart IDs, dimension IDs, instance labels — once shipped, they bind health alerts, dashboards, exports,
 anomaly detection, ML jobs, streaming consumers, and Netdata Cloud. Renaming silently breaks all of them. Treat them as
-permanent.
+permanent outside an approved change. The explicit V1-to-V2 migration exception is owned by
+`src/go/plugin/go.d/docs/migrate-v1-to-v2.md#chart-and-dimension-ids`: normal V2 IDs are allowed while contexts and
+dimension names remain stable.
 
 ### 1.4 Gaps are data
 
 When you cannot measure a value this iteration, emit nothing for that dimension. The dashboard renders the gap; the user
 knows collection is broken. Defaulting to `0` fabricates a working state and hides the bug. Past pain in
 `src/collectors/proc.plugin/proc_net_dev.c` (search `shouldn't use 0 value, but NULL`).
+
+Sources that keep cumulative counters per entry and evict or reset entries independently (`pg_stat_statements`,
+statement-digest tables, plan caches) can lose entries between reads. Compute deltas per entry. A lower counter
+signals a whole-entry reset only when the source resets the counters together and wrapping is excluded. If a separate
+query supplies reset or visibility metadata, verify that it applies to the scanned rows before publishing deltas
+or updating rankings. Discard a read that fails mid-rows. When the
+previous snapshot is not comparable (another server instance, changed row visibility, a window much longer than the
+read interval), start a new baseline and publish a gap for that window. Example:
+`src/go/plugin/go.d/collector/postgres/statements.go`.
 
 ### 1.5 Obsolete what's gone
 
@@ -56,6 +67,20 @@ Mechanisms:
   Use the V2 authoring or migration guide for the applicable collector contract.
 - Avoid lifecycle churn when absence can be transient. Choose the source-appropriate successful-observation/expiry
   policy instead of a universal one-minute timer; do not delay a known permanent removal solely to satisfy that timer.
+
+Rotating V1 selections (a TOP-N set that changes between refreshes):
+
+- Identity: tie chart identity to the source object. Key per-entity state by its identity fields (a struct), not a
+  joined string: `name + "_" + table` keys collide even where the chart IDs differ (`pk` + `order_items` versus
+  `pk_order` + `items`), and evicting on a key mismatch turns that collision into chart loss or churn.
+- Retirement: keep chart references per selected entity, so retirement is identity-exact and linear in its charts.
+- Re-entry: verify runtime emission and stored Agent rates. Go jobs end every sample with its collection time
+  (`src/go/plugin/framework/jobruntime/README.md#chart-sample-times`), so the Agent measures the elapsed time across an
+  absence. Clearing obsolete alone does not reset incremental counters (`src/database/rrdset.c`); collection-gap
+  handling lives in `src/database/rrdset-collection.c`.
+- Derived ratios: seed collector-computed ratios from two complete observations.
+- Example: `src/go/plugin/go.d/collector/postgres/relations_emission_test.go` demonstrates retirement, pruning and
+  stable-identity return; its captured frames can be replayed through an isolated Agent.
 
 ### 1.6 Verify The Supported Source Contract
 
@@ -97,6 +122,9 @@ resource) is a product decision, not an automatic consequence of having N target
 Cloud cost, and it needs stable identity per node. For Go V2 collectors the mechanism is `metrix.HostScope`; the
 decision and its bounds are owned by `.agents/skills/collectors-go-framework-v2/go-v2-host-scope.md`, and
 `.agents/skills/collectors-go-design/SKILL.md` records it in the design note.
+
+Generated vnode metadata adoption for existing Go V1 collectors follows
+`src/go/plugin/framework/jobruntime/README.md#v1-generated-vnode-metadata`.
 
 ### 1.10 Cardinality discipline
 
@@ -161,7 +189,11 @@ schema checks). Go test shape (table-driven, `map[string]struct{}`) is the root 
   force persistent connections onto a stateless or short-lived transport contract.
 - Reuse what is stable between iterations (schema, capabilities, parsed profile selections, instrument handles) only
   when staleness is safe. Cache scope and its evidence are design decisions, not a default; for values that authorize a
-  dangerous operation, `.agents/skills/collectors-go-design/mutating-collectors.md` §5 owns the rule.
+  dangerous operation, `.agents/skills/collectors-go-design/mutating-collectors.md` §5 owns the rule. Facts about the
+  server behind an address (version, role privileges, primary or standby) can change within a job: a standby can be
+  promoted under an open connection, and a pooled client such as `database/sql` reconnects on its own after a failover
+  or an in-place upgrade. `src/go/plugin/go.d/collector/postgres/server_info.go` re-reads them in one query each cycle;
+  a failed read keeps the last facts and is retried with backoff.
 - Bound its work per call: a per-request timeout, honored context cancellation, and bounded fan-out. The scheduling
   interval is not a completion guarantee; if the collector promises a whole-cycle deadline, that promise is an
   explicit design decision with its own test.
@@ -174,9 +206,9 @@ persistent result maps. V2 instrument reuse and expensive parser/client reuse re
 
 ### 2.3 Error handling
 
-Every error log answers three questions: **what operation, what target, what was expected vs observed**. Wrap errors
-with context (Go: `fmt.Errorf("...: %w", err)`); preserve the cause; check return codes from system calls and library
-functions.
+Every error log identifies the operation, target and failure reason using safe context. Wrap errors and preserve
+causes only when their messages are safe to expose; configured-file errors follow
+`./collector-practices.md#file-content-diagnostics`. Check return codes from system calls and library functions.
 
 Don't return a bare `err` with no context. Don't log `"failed"`. Don't ignore syscall returns or library NULLs.
 
@@ -193,6 +225,36 @@ milestones, reserve error logs for actionable failures, and preserve contextual 
 runtime. A transient partial condition may warrant a limited warning. Do not suppress the failure signal merely to
 avoid logs, and never log raw credentials. The repeated per-PID logging failure class matters; a blanket ban on every
 per-cycle diagnostic does not express it correctly.
+
+Go jobs with secret references redact every collector log line and lifecycle error except text wrapped in
+`dyncfg.NewPublicError`; its content rules are in `src/go/plugin/go.d/docs/how-to-write-a-collector.md`
+(secret-reference redaction).
+
+#### File-content diagnostics
+
+Contents of files selected through collector configuration, including DynCfg, MUST be treated as potentially
+sensitive. Trust in the configuration author or permission to read the file does not authorize disclosing its contents.
+
+- Collectors and parsers MUST NOT echo raw file contents, sampled lines, rejected source values or whole parsed-config
+  dumps through diagnostics. This includes debug logs, returned errors and their cause chains, rejected chart/dimension
+  identifiers, and errors serialized into Function or DynCfg responses. Derived values such as a file-built DSN need
+  the same treatment.
+- Replace input-bearing library errors at the parser or collector that owns the read. Use a safe reason, known field
+  name, line/sample number and configured path where useful. Do not retain unsafe text through wrapping (Go: `%w`),
+  cause chaining or a later debug statement. Preserve safe sentinels and error classifications needed by callers.
+  Secret-reference redaction MUST NOT be the only protection: ordinary file-path jobs may have no secret references.
+- Preserve output explicitly required by the collector's documented contract, such as parsed metrics, labels or
+  intentional log forwarding, and its existing file-access and privilege model. Reading a file for monitoring does
+  not make its unrelated contents or rejected values suitable diagnostic context.
+- When adding or changing these reads or diagnostics, regression tests MUST cover reachable disclosures using
+  synthetic markers: malformed input, and unused fields of valid samples where the format permits. Check captured
+  logs at debug level, returned error chains and reachable serialized Init/Check or Function failures without relying
+  on secret-reference substitution. Also verify successful parsing and caller-visible error classification. A fix's
+  tests SHOULD fail against the original disclosure path.
+
+For Go examples, see `src/go/plugin/go.d/pkg/logs/collector_diagnostics_test.go` for sampled/parsed logs and rejected
+identifiers, `src/go/plugin/agent/jobmgr/joboutput/content_errors_test.go` for real DynCfg serialization, and
+`src/go/plugin/go.d/pkg/collecttest/diagnostics.go` for reusable error-chain and parser assertions.
 
 ### 2.5 Cardinality bounding
 
@@ -211,7 +273,9 @@ concern; see §1.5.) The bound is a per-domain decision, recorded in the design 
   so totals stay truthful; for percentiles, temperatures, timestamps, or states, do not invent an aggregate: disclose
   the excluded coverage explicitly (for example a charted-versus-reported count). A cap alone silently truncates
   whatever lands in the first N entries, so pair it with a selector that lets the operator choose which entities
-  survive.
+  survive. Worked example: apps.plugin (`src/collectors/apps.plugin/apps_targets.c`) - per-family `max-targets` cap,
+  an `other` target aggregated from per-process values, idle retirement (§1.5); `apps_groups.conf` selects permanent
+  application groups only, so the user, group, SID and service families have no selector.
 
 A public `max_*` option or selector is a config option like any other: it MUST name the operator decision it enables
 (`.agents/skills/collectors-go-design/operator-surface.md`). A bounded, low-cardinality entity set needs no knob.
@@ -256,7 +320,6 @@ Generated outputs are not editing sources. Identify the actual input before corr
   context Go code, `config_schema.json`, metadata and README content. Use
   `src/go/plugin/ibm.d/AGENTS.md#auto-generated-files` and `.agents/skills/integrations-lifecycle/ibm-d.md` for the
   producer chain and safe preview; do not treat `config.go` as generated or ignore the runtime schema output.
-- Rust chart definitions may be derived at compile time through `charts-derive`; edit its input.
 
 Use `.agents/skills/integrations-lifecycle/consistency.md#delivery-boundary-source-pr-versus-post-merge-pr` for which
 runtime outputs ship with the source change and which generated documentation follows after merge. Preserve existing
@@ -277,15 +340,19 @@ relevant Function schema, such as `src/plugins.d/FUNCTION_UI_SCHEMA.json` or
 ### 2.9 Cross-plugin enrichment via netipc
 
 When one collector needs data from another, use **netipc** — never shell out, open private sockets, poll log files, or
-reinvent IPC. In-tree libraries:
+reinvent IPC. Libraries:
 
 - C: `src/libnetdata/netipc/`
-- Go: `src/go/pkg/netipc/`
+- Go: module `github.com/netdata/plugin-ipc/src/go`, packages under `pkg/netipc/` (a module dependency, not vendored)
 - Rust: `src/crates/netipc/`
 
 Both clients (consume) and servers (offer) exist in all three languages. Real example:
 `src/collectors/cgroups.plugin/cgroup-netipc.c` is a netipc server offering cgroup metadata to other plugins. Upstream
 spec, tests, fuzz suite: <https://github.com/netdata/plugin-ipc>.
+
+- Go endpoints MUST take the run directory and auth token from `src/go/pkg/netipcenv`, which matches the C helpers.
+- A job whose unit several hosts can collect registers the unit with its plugin's `Consumer` from
+  `src/go/pkg/ownership`, which asks the ownership provider; the rules are in the package's `ARCHITECTURE.md`.
 
 ## 3. Structuring dashboards
 
@@ -296,8 +363,11 @@ mechanism that matches your collector and *learn how it shapes the result*.
 
 **N**odes, **I**nstances, **D**imensions, **L**abels. This is the conceptual model every other mechanism feeds into.
 Read `docs/NIDL-Framework.md` before designing metrics. Group dimensions into charts that answer *one operational
-question*. Use labels for instance and context annotations. Pick the right chart type (`line`, `area`, `stacked`,
-`heatmap` — see `src/database/rrdset-type.h`) and dimension algorithm (`absolute`, `incremental`,
+question*. Use labels for instance and context annotations. Free-text label values (descriptions, aliases) need no
+collector-side content sanitization: the Agent normalizes every chart label value on ingest (`rrdlabels_sanitize_value`
+in `src/libnetdata/sanitizers/sanitizers-labels.c`), replacing control characters, quotes and several symbols, mapping
+`\` to `/`, capping the length, and storing an empty value as `[none]`. Pick the right chart type (`line`, `area`,
+`stacked`, `heatmap` — see `src/database/rrdset-type.h`) and dimension algorithm (`absolute`, `incremental`,
 `percentage-of-incremental-row`, `percentage-of-absolute-row` — see `src/database/rrd-algorithm.h`, documented in
 `src/plugins.d/README.md`).
 
@@ -350,7 +420,8 @@ A collector is *production-quality* when it satisfies all of:
 4. Are gaps preserved (no zero defaults for missing values)?
 5. Does the cycle rebuild expensive stable state, incur material avoidable cost, flood logs, or reconnect needlessly?
    Are legitimate snapshots preserved, and values authorizing dangerous operations re-checked at that operation?
-6. Do error logs answer *what operation, what target, what was expected vs observed*?
+6. Do errors retain useful safe context, and do configured-file reads satisfy
+   `./collector-practices.md#file-content-diagnostics`?
 7. Did I run the collector consistency checklist in `.agents/skills/integrations-lifecycle/consistency.md`, including
    the rule that generated integration pages are not hand-authored sources?
 8. For remote targets: is the vnode decision recorded (job-level `vnode` option, or a product decision for generated
@@ -438,7 +509,7 @@ than copying go.d wiring or applying the new-go.d V2 mandate to it.
 | Topology Function schema & guide | topology actors, links, evidence, overlays | `src/plugins.d/FUNCTION_TOPOLOGY_SCHEMA.json`, `src/plugins.d/FUNCTION_TOPOLOGY_DEVELOPER_GUIDE.md`, `src/plugins.d/FUNCTION_TOPOLOGY_IMPLEMENTATION_SCOPE.md` |
 | Functions validator | E2E + schema validation | `src/go/tools/functions-validation/README.md` |
 | ibm.d framework | starting `ibm.d` work | `src/go/plugin/ibm.d/AGENTS.md`, `src/go/plugin/ibm.d/framework/README.md` |
-| Rust plugin SDK | new Rust plugin | `src/crates/netdata-plugin/` (`rt/`, `protocol/`, `bridge/`, `charts-derive/`, `schema/`, `types/`, `error/`) |
+| Rust plugin SDK | new Rust plugin | `src/crates/netdata-plugin/` (`rt/`, `protocol/`, `metrics/`, `schema/`, `types/`, `error/`) |
 | Rust NetFlow plugin | NetFlow / sFlow / IPFIX work | `src/crates/netflow-plugin/` |
 | OTEL ingestion mappings | per-metric YAML routing | `src/crates/otel-ingestor/` (configs under `configs/otel.d/v1/metrics/`) |
 | SNMP profiles | adding/extending an SNMP profile or trap profile | `.agents/skills/collectors-snmp-profiles/SKILL.md`, `.agents/skills/collectors-snmp-trap-profiles/SKILL.md`; format spec: `src/go/plugin/go.d/collector/snmp/profile-format.md` |
@@ -450,7 +521,7 @@ than copying go.d wiring or applying the new-go.d V2 mandate to it.
 | log2journal | parsing application logs into the journal | `src/collectors/log2journal/log2journal.d/` |
 | Auto-discovery rules | adding service-detection rules | `src/go/plugin/go.d/config/go.d/sd/{net_listeners,docker,snmp,http}.conf` |
 | Topology library | topology producers in Go | `src/go/pkg/topology/v1` |
-| netipc cross-plugin enrichment | C / Go / Rust | `src/libnetdata/netipc/`, `src/go/pkg/netipc/`, `src/crates/netipc/` |
+| netipc cross-plugin enrichment | C / Go / Rust | `src/libnetdata/netipc/`, Go module `github.com/netdata/plugin-ipc/src/go`, `src/crates/netipc/` |
 | DYNCFG protocol | dynamic configuration | `src/plugins.d/DYNCFG.md`, `docs/developer-and-contributor-corner/dyncfg.md` |
 | Health alerts | adding, changing, or reviewing an alert/template | `.agents/skills/health-alert-authoring/SKILL.md` |
 | Integration page content | what each `metadata.yaml` field says and how it reads | `.agents/skills/collectors-metadata-yaml/SKILL.md` |

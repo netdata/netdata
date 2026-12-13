@@ -32,7 +32,6 @@ static RW_SPINLOCK silencers_rw_spinlock = RW_SPINLOCK_INITIALIZER;
  */
 SILENCER *create_silencer(void) {
     SILENCER *t = callocz(1, sizeof(SILENCER));
-    netdata_log_debug(D_HEALTH, "HEALTH command API: Created empty silencer");
 
     return t;
 }
@@ -48,13 +47,6 @@ static void health_silencers_add_unsafe(SILENCER *silencer) {
     // Add the created instance to the linked list in silencers
     silencer->next = silencers->silencers;
     silencers->silencers = silencer;
-    netdata_log_debug(
-        D_HEALTH,
-        "HEALTH command API: Added silencer %s:%s:%s:%s",
-        silencer->alarms,
-        silencer->charts,
-        silencer->contexts,
-        silencer->hosts);
 }
 
 void health_silencers_add(SILENCER *silencer) {
@@ -125,42 +117,27 @@ static int health_silencers_json_read_callback(JSON_ENTRY *e)
 {
     switch(e->type) {
         case JSON_OBJECT:
-#ifndef ENABLE_JSONC
-            e->callback_function = health_silencers_json_read_callback;
-            if(strcmp(e->name,"")) {
-                // init silencer
-                netdata_log_debug(D_HEALTH, "JSON: Got object with a name, initializing new silencer for %s",e->name);
-#endif
-                e->callback_data = create_silencer();
-                if(e->callback_data) {
-                    health_silencers_add_unsafe(e->callback_data);
-                }
-#ifndef ENABLE_JSONC
+            e->callback_data = create_silencer();
+            if(e->callback_data) {
+                health_silencers_add_unsafe(e->callback_data);
             }
-#endif
-            break;
-
-        case JSON_ARRAY:
-            e->callback_function = health_silencers_json_read_callback;
             break;
 
         case JSON_STRING:
             if(!strcmp(e->name,"type")) {
-                netdata_log_debug(D_HEALTH, "JSON: Processing type=%s",e->data.string);
                 if (!strcmp(e->data.string,"SILENCE")) silencers->stype = STYPE_SILENCE_NOTIFICATIONS;
                 else if (!strcmp(e->data.string,"DISABLE")) silencers->stype = STYPE_DISABLE_ALARMS;
             } else {
-                netdata_log_debug(D_HEALTH, "JSON: Adding %s=%s", e->name, e->data.string);
                 if (e->callback_data)
                     (void)health_silencers_addparam(e->callback_data, e->name, e->data.string);
             }
             break;
 
         case JSON_BOOLEAN:
-            netdata_log_debug(D_HEALTH, "JSON: Processing all_alarms");
             silencers->all_alarms=e->data.boolean?1:0;
             break;
 
+        case JSON_ARRAY:
         case JSON_NUMBER:
         case JSON_NULL:
             break;
@@ -223,27 +200,6 @@ void free_silencers(SILENCER *t) {
 }
 
 /**
- * Silencers to JSON Entry
- *
- * Fill the buffer with the other values given.
- *
- * @param wb a pointer to the output buffer
- * @param var the json variable
- * @param val the json value
- * @param hasprev has it a previous value?
- *
- * @return
- */
-int health_silencers2json_entry(BUFFER *wb, char* var, char* val, int hasprev) {
-    if (val) {
-        buffer_sprintf(wb, "%s\n\t\t\t\"%s\": \"%s\"", (hasprev)?",":"", var, val);
-        return 1;
-    } else {
-        return hasprev;
-    }
-}
-
-/**
  * Silencer to JSON
  *
  * Write the silencer values using JSON format inside a buffer.
@@ -251,27 +207,28 @@ int health_silencers2json_entry(BUFFER *wb, char* var, char* val, int hasprev) {
  * @param wb is the buffer to write the silencers.
  */
 static void health_silencers2json_unsafe(BUFFER *wb) {
-    buffer_sprintf(wb, "{\n\t\"all\": %s,"
-                       "\n\t\"type\": \"%s\","
-                       "\n\t\"silencers\": [",
-                   (silencers->all_alarms)?"true":"false",
-                   (silencers->stype == STYPE_NONE)?"None":((silencers->stype == STYPE_DISABLE_ALARMS)?"DISABLE":"SILENCE"));
+    buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
+    buffer_json_member_add_boolean(wb, "all", silencers->all_alarms);
+    buffer_json_member_add_string(wb, "type",
+        (silencers->stype == STYPE_NONE) ? "None" : ((silencers->stype == STYPE_DISABLE_ALARMS) ? "DISABLE" : "SILENCE"));
 
-    SILENCER *silencer;
-    int i = 0, j = 0;
-    for(silencer = silencers->silencers; silencer ; silencer = silencer->next) {
-        if(likely(i)) buffer_strcat(wb, ",");
-        buffer_strcat(wb, "\n\t\t{");
-        j=health_silencers2json_entry(wb, HEALTH_ALARM_KEY, silencer->alarms, j);
-        j=health_silencers2json_entry(wb, HEALTH_CHART_KEY, silencer->charts, j);
-        j=health_silencers2json_entry(wb, HEALTH_CONTEXT_KEY, silencer->contexts, j);
-        j=health_silencers2json_entry(wb, HEALTH_HOST_KEY, silencer->hosts, j);
-        j=0;
-        buffer_strcat(wb, "\n\t\t}");
-        i++;
+    buffer_json_member_add_array(wb, "silencers");
+    for(SILENCER *silencer = silencers->silencers; silencer ; silencer = silencer->next) {
+        // a selector that is set is written even when empty: on reload, a missing one matches everything
+        buffer_json_add_array_item_object(wb);
+        if(silencer->alarms)
+            buffer_json_member_add_string(wb, HEALTH_ALARM_KEY, silencer->alarms);
+        if(silencer->charts)
+            buffer_json_member_add_string(wb, HEALTH_CHART_KEY, silencer->charts);
+        if(silencer->contexts)
+            buffer_json_member_add_string(wb, HEALTH_CONTEXT_KEY, silencer->contexts);
+        if(silencer->hosts)
+            buffer_json_member_add_string(wb, HEALTH_HOST_KEY, silencer->hosts);
+        buffer_json_object_close(wb);
     }
-    if(likely(i)) buffer_strcat(wb, "\n\t");
-    buffer_strcat(wb, "]\n}\n");
+    buffer_json_array_close(wb);
+
+    buffer_json_finalize(wb);
 }
 
 void health_silencers2json(BUFFER *wb) {
@@ -332,8 +289,7 @@ int web_client_api_request_v1_mgmt_health(RRDHOST *host, struct web_client *w, c
         buffer_strcat(wb, HEALTH_CMDAPI_MSG_AUTHERROR);
         ret = HTTP_RESP_FORBIDDEN;
     } else {
-        netdata_log_debug(D_HEALTH, "HEALTH command API: Comparing secret '%s' to '%s'", w->auth_bearer_token, api_secret);
-        if (strcmp(w->auth_bearer_token, api_secret) != 0) {
+        if (!streq_constant_time(w->auth_bearer_token, api_secret)) {
             buffer_strcat(wb, HEALTH_CMDAPI_MSG_AUTHERROR);
             ret = HTTP_RESP_FORBIDDEN;
         } else {
@@ -346,7 +302,6 @@ int web_client_api_request_v1_mgmt_health(RRDHOST *host, struct web_client *w, c
                 if (!key || !*key) continue;
                 if (!value || !*value) continue;
 
-                netdata_log_debug(D_WEB_CLIENT, "%llu: API v1 health query param '%s' with value '%s'", w->id, key, value);
 
                 // name and value are now the parameters
                 if (!strcmp(key, "cmd")) {
@@ -423,39 +378,28 @@ void health_set_silencers_filename(void) {
 }
 
 void health_silencers_init(void) {
-    FILE *fd = fopen(health_silencers_filename(), "r");
-    if (fd) {
-        fseek(fd, 0 , SEEK_END);
-        off_t length = (off_t) ftell(fd);
-        fseek(fd, 0 , SEEK_SET);
+    const char *filename = health_silencers_filename();
 
-        if (length > 0 && length < HEALTH_SILENCERS_MAX_FILE_LEN) {
-            char *str = mallocz((length+1)* sizeof(char));
-            if(str) {
-                size_t copied;
-                copied = fread(str, sizeof(char), length, fd);
-                if (copied == (length* sizeof(char))) {
-                    str[length] = 0x00;
-                    rw_spinlock_write_lock(&silencers_rw_spinlock);
-                    json_parse(str, NULL, health_silencers_json_read_callback);
-                    rw_spinlock_write_unlock(&silencers_rw_spinlock);
-                    netdata_log_info("Parsed health silencers file %s", health_silencers_filename());
-                } else {
-                    netdata_log_error("Cannot read the data from health silencers file %s", health_silencers_filename());
-                }
-                freez(str);
-            }
-        } else {
-            netdata_log_error("Health silencers file %s has the size %" PRId64 " that is out of range[ 1 , %d ]. Aborting read.",
-                              health_silencers_filename(),
-                              (int64_t)length,
-                              HEALTH_SILENCERS_MAX_FILE_LEN);
-        }
-        fclose(fd);
-    } else {
-        netdata_log_info("Cannot open the file %s, so Netdata will work with the default health configuration.",
-                         health_silencers_filename());
+    if (access(filename, F_OK) != 0 && errno == ENOENT) {
+        netdata_log_info("Cannot open the file %s, so Netdata will work with the default health configuration.", filename);
+        return;
     }
+
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    if (!read_txt_file_to_buffer(filename, wb, HEALTH_SILENCERS_MAX_FILE_LEN - 1)) {
+        netdata_log_error("Cannot read health silencers file %s, or it is larger than %d bytes.",
+                          filename, HEALTH_SILENCERS_MAX_FILE_LEN - 1);
+        return;
+    }
+
+    rw_spinlock_write_lock(&silencers_rw_spinlock);
+    int rc = json_parse(wb->buffer, NULL, health_silencers_json_read_callback);
+    rw_spinlock_write_unlock(&silencers_rw_spinlock);
+
+    if (rc == JSON_OK)
+        netdata_log_info("Parsed health silencers file %s", filename);
+    else
+        netdata_log_error("Cannot parse health silencers file %s", filename);
 }
 
 static SILENCE_TYPE health_silencers_check_silenced_unsafe(RRDCALC *rc, const char *host) {
@@ -468,18 +412,6 @@ static SILENCE_TYPE health_silencers_check_silenced_unsafe(RRDCALC *rc, const ch
             (!s->hosts_pattern || (host && s->hosts_pattern && simple_pattern_matches(s->hosts_pattern, host))) &&
             (!s->charts_pattern || (rc->chart && s->charts_pattern && simple_pattern_matches_string(s->charts_pattern, rc->chart)))
         ) {
-            netdata_log_debug(D_HEALTH, "Alarm matches command API silence entry %s:%s:%s:%s", s->alarms,s->charts, s->contexts, s->hosts);
-            if (unlikely(silencers->stype == STYPE_NONE)) {
-                netdata_log_debug(D_HEALTH, "Alarm %s matched a silence entry, but no SILENCE or DISABLE command was issued via the command API. The match has no effect.", rrdcalc_name(rc));
-            } else {
-                netdata_log_debug(D_HEALTH, "Alarm %s via the command API - name:%s context:%s chart:%s host:%s"
-                                  , (silencers->stype == STYPE_DISABLE_ALARMS)?"Disabled":"Silenced"
-                                  , rrdcalc_name(rc)
-                                      , (rc->rrdset)?rrdset_context(rc->rrdset):""
-                                  , rrdcalc_chart_name(rc)
-                                      , host
-                );
-            }
             return silencers->stype;
         }
     }

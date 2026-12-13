@@ -19,16 +19,8 @@ func init() {
 		return
 	}
 
-	_, Name = filepath.Split(path)
-	Name = strings.TrimSuffix(Name, ".exe")
-	Name = strings.TrimSuffix(Name, ".plugin")
-
-	if strings.HasSuffix(Name, ".test") {
-		Name = "test"
-	}
-	if Name == "godplugin" {
-		Name = "go.d"
-	}
+	_, file := filepath.Split(path)
+	Name = pluginName(file)
 
 	fi, err := os.Lstat(path)
 	if err != nil {
@@ -44,4 +36,20 @@ func init() {
 	} else {
 		Directory = filepath.Dir(path)
 	}
+}
+
+// pluginName derives the plugin name from the executable's file name. The
+// name is part of identifiers that MUST be equal on every platform, so the
+// Windows ".exe" suffix is dropped before ".plugin".
+func pluginName(file string) string {
+	name := strings.TrimSuffix(file, ".exe")
+	name = strings.TrimSuffix(name, ".plugin")
+
+	if strings.HasSuffix(name, ".test") {
+		return "test"
+	}
+	if name == "godplugin" {
+		return "go.d"
+	}
+	return name
 }

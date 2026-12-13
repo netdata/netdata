@@ -23,6 +23,7 @@ const (
 	keyLabels       = "labels"
 	keyVnode        = "vnode"
 	keyFunctionOnly = "function_only"
+	keyHA           = "ha"
 
 	ikeySource                 = "__source__"
 	ikeySourceType             = "__source_type__"
@@ -67,6 +68,10 @@ func (c Config) Labels() map[any]any     { v, _ := c.Get(keyLabels).(map[any]any
 func (c Config) Hash() uint64            { return calcHash(c) }
 func (c Config) Vnode() string           { v, _ := c.Get(keyVnode).(string); return v }
 func (c Config) FunctionOnly() bool      { v, _ := c.Get(keyFunctionOnly).(bool); return v }
+
+// HA returns the high availability option as decoded, nil when not set. Its
+// grammar is owned by the ownershipunit package.
+func (c Config) HA() any { return c.Get(keyHA) }
 
 func (c Config) SetName(v string) Config   { return c.Set(keyName, v) }
 func (c Config) SetModule(v string) Config { return c.Set(keyModule, v) }
@@ -155,6 +160,11 @@ func (c Config) ApplyDefaults(def Default) {
 	if c.UpdateEvery() < def.MinUpdateEvery && def.MinUpdateEvery > 0 {
 		c.Set("update_every", def.MinUpdateEvery)
 	}
+	// A job that reports into a configured vnode is shared through the vnode
+	// definition only, so the module default does not reach it.
+	if def.HA != nil && c.HA() == nil && c.Vnode() == "" {
+		c.Set(keyHA, copyValue(def.HA))
+	}
 	if c.Name() == "" {
 		c.Set("name", c.Module())
 	} else {
@@ -173,6 +183,33 @@ func fullName(name, module string) string {
 		return name
 	}
 	return module + "_" + name
+}
+
+// copyValue copies decoded YAML containers, so that jobs inheriting one
+// module default do not share its maps.
+func copyValue(v any) any {
+	switch v := v.(type) {
+	case map[any]any:
+		c := make(map[any]any, len(v))
+		for k, e := range v {
+			c[k] = copyValue(e)
+		}
+		return c
+	case map[string]any:
+		c := make(map[string]any, len(v))
+		for k, e := range v {
+			c[k] = copyValue(e)
+		}
+		return c
+	case []any:
+		c := make([]any, len(v))
+		for i, e := range v {
+			c[i] = copyValue(e)
+		}
+		return c
+	default:
+		return v
+	}
 }
 
 func calcHash(obj any) uint64 {

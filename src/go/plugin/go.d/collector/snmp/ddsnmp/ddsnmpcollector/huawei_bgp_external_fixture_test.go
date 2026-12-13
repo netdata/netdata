@@ -3,9 +3,10 @@
 package ddsnmpcollector
 
 import (
+	"context"
 	"testing"
 
-	"github.com/gosnmp/gosnmp"
+	"github.com/netdata/gosnmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -18,7 +19,7 @@ func TestCollector_Collect_HuaweiBGP_FromLibreNMSFixture(t *testing.T) {
 	profile := matchedBGPProjectionByFile(t, "1.3.6.1.4.1.2011.2.224.279", "huawei-routers.yaml")
 	pdus := loadSnmprecPDUs(t, "librenms/huawei_vrp_ne8000_bgp_peer_table.snmprec")
 
-	ctrl, mockHandler := setupMockHandler(t)
+	ctrl, mockHandler := setupMockSession(t)
 	defer ctrl.Finish()
 
 	expectSNMPGet(mockHandler, []string{
@@ -26,7 +27,7 @@ func TestCollector_Collect_HuaweiBGP_FromLibreNMSFixture(t *testing.T) {
 		"1.3.6.1.2.1.1.2.0",
 		"1.3.6.1.2.1.1.5.0",
 		"1.3.6.1.2.1.1.6.0",
-	}, []gosnmp.SnmpPDU{
+	}, []gosnmp.VarBind{
 		createStringPDU("1.3.6.1.2.1.1.1.0", "Huawei VRP"),
 		createPDU("1.3.6.1.2.1.1.2.0", gosnmp.ObjectIdentifier, "1.3.6.1.4.1.2011.2.224.279"),
 		createStringPDU("1.3.6.1.2.1.1.5.0", "huawei"),
@@ -35,29 +36,31 @@ func TestCollector_Collect_HuaweiBGP_FromLibreNMSFixture(t *testing.T) {
 	expectSNMPGet(mockHandler, []string{
 		"1.3.6.1.2.1.1.5.0",
 		"1.3.6.1.4.1.2011.5.25.31.6.5.0",
-	}, []gosnmp.SnmpPDU{
+	}, []gosnmp.VarBind{
 		createStringPDU("1.3.6.1.2.1.1.5.0", "huawei"),
 		createStringPDU("1.3.6.1.4.1.2011.5.25.31.6.5.0", "NetEngine"),
 	})
 	expectSNMPGet(mockHandler, []string{
-		"1.3.6.1.4.1.2011.5.25.177.1.4.1",
-		"1.3.6.1.4.1.2011.5.25.177.1.4.2",
-		"1.3.6.1.4.1.2011.5.25.177.1.4.3",
-	}, []gosnmp.SnmpPDU{
-		createGauge32PDU("1.3.6.1.4.1.2011.5.25.177.1.4.1", 12),
-		createGauge32PDU("1.3.6.1.4.1.2011.5.25.177.1.4.2", 4),
-		createGauge32PDU("1.3.6.1.4.1.2011.5.25.177.1.4.3", 8),
+		"1.3.6.1.4.1.2011.5.25.177.1.4.1.0",
+		"1.3.6.1.4.1.2011.5.25.177.1.4.2.0",
+		"1.3.6.1.4.1.2011.5.25.177.1.4.3.0",
+	}, []gosnmp.VarBind{
+		createGauge32PDU("1.3.6.1.4.1.2011.5.25.177.1.4.1.0", 12),
+		createGauge32PDU("1.3.6.1.4.1.2011.5.25.177.1.4.2.0", 4),
+		createGauge32PDU("1.3.6.1.4.1.2011.5.25.177.1.4.3.0", 8),
 	})
 	expectBGPTableWalksFromFixture(mockHandler, profile, pdus)
 
 	collector := New(Config{
+		Version:     gosnmp.Version2c,
+		MaxOIDs:     10,
 		SnmpClient:  mockHandler,
 		Profiles:    []*ddsnmp.Profile{profile},
 		Log:         logger.New(),
 		SysObjectID: "1.3.6.1.4.1.2011.2.224.279",
 	})
 
-	results, err := collector.Collect()
+	results, err := collector.Collect(context.Background())
 	require.NoError(t, err)
 	require.Len(t, results, 1)
 	require.Empty(t, results[0].Metrics)
@@ -157,7 +160,6 @@ func TestCollector_Collect_HuaweiBGP_FromLibreNMSFixture(t *testing.T) {
 
 	peers := map[string]struct {
 		neighbor         string
-		remoteAS         string
 		peerType         string
 		establishedTrans int64
 		downTrans        int64
@@ -169,7 +171,6 @@ func TestCollector_Collect_HuaweiBGP_FromLibreNMSFixture(t *testing.T) {
 	}{
 		"IPv4 peer": {
 			neighbor:         "10.45.2.2",
-			remoteAS:         "26479",
 			peerType:         "ipv4",
 			establishedTrans: 2,
 			downTrans:        1,
@@ -181,7 +182,6 @@ func TestCollector_Collect_HuaweiBGP_FromLibreNMSFixture(t *testing.T) {
 		},
 		"IPv6 peer": {
 			neighbor:         "2001:12f8::223:253",
-			remoteAS:         "26162",
 			peerType:         "ipv6",
 			updatesReceived:  3318661,
 			updatesSent:      6,
@@ -193,8 +193,11 @@ func TestCollector_Collect_HuaweiBGP_FromLibreNMSFixture(t *testing.T) {
 	for name, tc := range peers {
 		t.Run(name, func(t *testing.T) {
 			row := requireHuaweiPeerRow(t, results[0].BGPRows, tc.neighbor)
+			assert.Equal(t, "0", row.Identity.ProcessID)
 			assert.Equal(t, "0", row.Identity.RoutingInstance)
-			assert.Equal(t, tc.remoteAS, row.Identity.RemoteAS)
+			assert.Empty(t, row.Identity.RemoteAS)
+			assert.Empty(t, row.Descriptors.BGPVersion)
+			assert.Empty(t, row.Descriptors.Description)
 			assert.Equal(t, tc.peerType, row.Descriptors.PeerType)
 			if tc.wantTransitions {
 				assert.EqualValues(t, tc.establishedTrans, row.Transitions.Established.Value)

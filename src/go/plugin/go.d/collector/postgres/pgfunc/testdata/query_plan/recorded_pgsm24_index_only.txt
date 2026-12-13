@@ -1,0 +1,3 @@
+Aggregate
+  ->  Index Only Scan using p3_orders_customer on p3_orders
+        Index Cond: (customer = 700)

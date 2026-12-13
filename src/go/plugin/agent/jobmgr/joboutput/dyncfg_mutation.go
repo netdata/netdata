@@ -35,7 +35,7 @@ func (dcjc *DynCfgJobController) prepareMutation(
 		postimage,
 		reply,
 		cleanup,
-		nil, jobConfigIntentDisable,
+		nil,
 	)
 }
 
@@ -50,7 +50,6 @@ func (dcjc *DynCfgJobController) prepareMutationAfterApply(
 	reply jobReply,
 	cleanup lifecycle.TaskCleanup,
 	afterApply func(),
-	intent jobConfigIntentTransition,
 	failures ...collectorapi.JobConfigFailure,
 ) (lifecycle.PreparedResourceTransaction, error) {
 	jobConfig := preparedJobConfigLifecycleState(successor)
@@ -70,7 +69,7 @@ func (dcjc *DynCfgJobController) prepareMutationAfterApply(
 		reply,
 		cleanup,
 		afterApply,
-		jobConfig, intent,
+		jobConfig,
 		nil,
 		nil,
 		nil,
@@ -89,11 +88,10 @@ func (dcjc *DynCfgJobController) prepareMutationAfterApplyAndFallback(
 	cleanup lifecycle.TaskCleanup,
 	afterApply func(),
 	jobConfig preparedJobConfigLifecycle,
-	intent jobConfigIntentTransition,
 	busyFallback *ResourceActivationFallback,
 	quarantinedFallback *ResourceActivationFallback,
 	candidate *preparedJobCandidate,
-) (prepared lifecycle.PreparedResourceTransaction, resultErr error) {
+) (lifecycle.PreparedResourceTransaction, error) {
 	delta, err := dcjc.prepareControlCandidate(scope.ID, postimage, reply)
 	if err != nil {
 		return nil, err
@@ -122,42 +120,27 @@ func (dcjc *DynCfgJobController) prepareMutationAfterApplyAndFallback(
 		}
 	}
 	dependencyCommit = composeAfterApply(dependencyCommit, jobConfigReconcile)
-	configIntent, err := dcjc.prepareMutationJobConfigIntent(ctx, scope.ID, postimage, reply, intent)
-	if err != nil {
+	if err := dcjc.validateCandidateAdmission(ctx, reply.candidate); err != nil {
 		if successor != nil {
 			err = rollbackSuccessorMutation(successor, err)
 		}
 		return nil, err
 	}
-	transferred := false
-	defer func() {
-		if !transferred {
-			resultErr = errors.Join(resultErr, configIntent.abort())
-			for _, fallback := range []*ResourceActivationFallback{busyFallback, quarantinedFallback} {
-				if fallback != nil {
-					resultErr = errors.Join(resultErr, fallback.configIntent.abort())
-				}
-			}
-		}
-	}()
-	for _, fallback := range []*ResourceActivationFallback{busyFallback, quarantinedFallback} {
-		if fallback == nil {
-			continue
-		}
-		fallback.configIntent, err = dcjc.prepareMutationJobConfigIntent(ctx, scope.ID, fallback.Change.Config, reply, intent)
-		if err != nil {
-			if successor != nil {
-				err = rollbackSuccessorMutation(successor, err)
-			}
-			return nil, err
-		}
-	}
 	// Admission can yield the graph claim after Check. Validate every captured
-	// dependency and candidate ownership only after all yielding work has finished.
+	// dependency and the ownership the commit applies only after all yielding
+	// work has finished.
 	if candidate != nil {
 		if _, err := candidate.inspect(); err != nil {
-			return nil, &candidatePreflightError{cause: err}
+			return nil, &candidatePreflightError{
+				cause: err,
+			}
 		}
+	}
+	if err := dcjc.verifyOwnership(reply.candidate); err != nil {
+		if successor != nil {
+			err = rollbackSuccessorMutation(successor, err)
+		}
+		return nil, err
 	}
 	mutation, err := dcjc.graph.PrepareMutation([]dyncfg.GraphChange{{ID: scope.ID, Config: postimage}})
 	if errors.Is(err, dyncfg.ErrGraphNoChange) {
@@ -169,14 +152,12 @@ func (dcjc *DynCfgJobController) prepareMutationAfterApplyAndFallback(
 			Successor:                     successor,
 			UnusedPermit:                  unusedPermit,
 			Graph:                         dcjc.graph,
-			configIntent:                  configIntent,
 			AfterApply:                    afterApply,
 			ActivationBusyFallback:        busyFallback,
 			ActivationQuarantinedFallback: quarantinedFallback,
 			Cleanup:                       cleanup,
 			reply:                         &reply,
 		})
-		transferred = err == nil
 		return transaction, err
 	}
 	if err != nil {
@@ -196,7 +177,6 @@ func (dcjc *DynCfgJobController) prepareMutationAfterApplyAndFallback(
 			Mutation:                      mutation,
 			MutationPrepared:              true,
 			AfterGraphCommit:              dependencyCommit,
-			configIntent:                  configIntent,
 			AfterApply:                    afterApply,
 			ActivationBusyFallback:        busyFallback,
 			ActivationQuarantinedFallback: quarantinedFallback,
@@ -204,7 +184,6 @@ func (dcjc *DynCfgJobController) prepareMutationAfterApplyAndFallback(
 			reply:                         &reply,
 		},
 	)
-	transferred = prepareErr == nil
 	return transaction, prepareErr
 }
 
@@ -280,7 +259,11 @@ func (dcjc *DynCfgJobController) prepareMutationWithActivationFallbacks(
 		}
 		busy.afterApply = composeAfterApply(commit, busy.afterApply)
 		if work := reply.candidate.after.Active; work != nil {
-			blocked, err := dcjc.candidates.prepareOutcome(scope.ID, work.Token, candidateOutcome{Kind: candidateFrameworkBlocked, Block: candidateBlockQuarantined, Listed: true}, dcjc.scheduler.retries.now())
+			blocked, err := dcjc.candidates.prepareOutcome(scope.ID, work.Token, candidateOutcome{
+				Kind:   candidateFrameworkBlocked,
+				Block:  candidateBlockQuarantined,
+				Listed: true,
+			}, dcjc.scheduler.retries.now())
 			if err != nil {
 				return nil, rollbackSuccessorMutation(successor, err)
 			}
@@ -290,7 +273,8 @@ func (dcjc *DynCfgJobController) prepareMutationWithActivationFallbacks(
 			}
 			commit, err := dcjc.prepareCandidateCommit(blocked, false, restartObservationTransition{
 				settlement: &activationRestartSettlement{
-					work: work.Token, result: rejectedResult(testFailure(jobmgr.ErrProcessAttemptQuarantined)),
+					work:   work.Token,
+					result: rejectedResult(testFailure(jobmgr.ErrProcessAttemptQuarantined)),
 				},
 			})
 			if err != nil {
@@ -339,7 +323,7 @@ func (dcjc *DynCfgJobController) prepareMutationWithActivationFallbacks(
 		reply,
 		cleanup,
 		afterApply,
-		jobConfig, jobConfigIntentPreserve,
+		jobConfig,
 		busyFallback,
 		quarantinedFallback,
 		nil,
@@ -352,7 +336,7 @@ func (dcjc *DynCfgJobController) prepareResourceTransaction(
 	if spec.Current != nil &&
 		(spec.Disposition == lifecycle.ResourceTransactionRemoved || spec.Disposition == lifecycle.ResourceTransactionReplaced) {
 		identity := spec.Current.Identity()
-		retire := func() { dcjc.retireRestart(identity) }
+		retire := composeAfterApply(func() { dcjc.retireRestart(identity) }, dcjc.ownershipStopped(identity.ID))
 		spec.AfterApply = composeAfterApply(spec.AfterApply, retire)
 		if fallback := spec.ActivationBusyFallback; fallback != nil {
 			fallback.AfterApply = composeAfterApply(fallback.AfterApply, retire)
@@ -392,10 +376,7 @@ func (dcjc *DynCfgJobController) prepareTransientConstructionFailure(
 ) (lifecycle.PreparedResourceTransaction, error) {
 	failure := transientActivationFailure(config, err)
 	if reply.command != "" && reply.candidate == nil {
-		after := 0
-		if failure.retry {
-			after = failure.retryAfter
-		}
+		after := failure.retryPolicy()
 		delta, policyErr := dcjc.candidates.prepareAdoptExact(config, true, dyncfg.StatusFailed, true, after, dcjc.scheduler.retries.now())
 		if policyErr != nil {
 			return nil, policyErr
@@ -412,7 +393,7 @@ func (dcjc *DynCfgJobController) prepareTransientConstructionFailure(
 		&postimage,
 		reply,
 		cleanup,
-		nil, jobConfigIntentEnable,
+		nil,
 		jobConfigFailure(err, "construction"),
 	)
 }
@@ -443,14 +424,19 @@ func (dcjc *DynCfgJobController) prepareProbeFailure(
 		if err := yaml.Unmarshal(plan.postimage.Payload, &config); err != nil {
 			return nil, err
 		}
-		after := 0
-		if failure.retry {
-			after = failure.retryAfter
-		}
+		after := failure.retryPolicy()
 		delta, err := dcjc.candidates.prepareAdoptExact(config, true, dyncfg.StatusFailed, !removed, after, dcjc.scheduler.retries.now())
 		if err != nil {
 			return nil, err
 		}
+		admission, err := dcjc.admitOwnership(scope.ID, builtOutcome{
+			config:  config,
+			failure: failure,
+		})
+		if err != nil {
+			return nil, &candidatePreflightError{cause: err}
+		}
+		delta.resolution = admission.resolution
 		reply.candidate = delta
 	}
 	var afterApply func()
@@ -474,7 +460,7 @@ func (dcjc *DynCfgJobController) prepareProbeFailure(
 			identity: dcjc.postimageJobConfigLifecycleGraphState(postimage).identity,
 			snapshot: failure.jobConfigLifecycle,
 			failure:  failure.diagnosticFailure,
-		}, jobConfigIntentEnable,
+		},
 		nil,
 		nil,
 		nil,

@@ -36,6 +36,7 @@ type ColumnMeta struct {
 	// Special Flags
 	UniqueKey    bool
 	ExpandFilter bool
+	TreeParent   string // Column holding each row's parent UniqueKey value; the UI shows this column as a tree
 
 	// Chart configuration (nil = column is not a chart metric)
 	// Used by BuildCharts() and BuildDefaultCharts()

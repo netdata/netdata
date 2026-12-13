@@ -42,11 +42,23 @@ func BenchmarkApplyPlanChartUpdateLabels(b *testing.B) {
 	}
 }
 
+func BenchmarkApplyPlanChartLabelsAndValues(b *testing.B) {
+	const charts, labels = 1000, 4
+	values := benchmarkChartValuePlan(charts)
+	labelUpdates := benchmarkChartLabelUpdatePlan(charts, labels)
+	plan := Plan{Actions: make([]EngineAction, 0, 2*charts)}
+	for i, value := range values.Actions {
+		plan.Actions = append(plan.Actions, value, labelUpdates.Actions[i])
+	}
+	benchmarkApplyChartLabels(b, plan, charts, labels)
+}
+
 func benchmarkApplyChartLabels(b *testing.B, plan Plan, chartCount, labelCount int) {
 	b.Helper()
 	writer := &benchmarkByteCounter{}
 	api := netdataapi.New(writer)
 	env := EmitEnv{
+		CollectedAt: testSample,
 		TypeID:      "benchmark.job",
 		UpdateEvery: 1,
 		Plugin:      "go.d.plugin",
@@ -86,7 +98,7 @@ func BenchmarkApplyPlanChartValueUpdates(b *testing.B) {
 			plan := benchmarkChartValuePlan(chartCount)
 			writer := &benchmarkByteCounter{}
 			api := netdataapi.New(writer)
-			env := EmitEnv{TypeID: "benchmark.job", UpdateEvery: 1}
+			env := EmitEnv{TypeID: "benchmark.job", UpdateEvery: 1, CollectedAt: testSample}
 			if err := ApplyPlan(api, plan, env); err != nil {
 				b.Fatalf("warm value plan: %v", err)
 			}

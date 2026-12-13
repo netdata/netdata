@@ -158,8 +158,7 @@ Netdata decodes **1372 trap definitions** from Adtran across **87 MIBs** into st
 
 ### Coverage by MIB
 
-<details>
-<summary>87 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>87 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

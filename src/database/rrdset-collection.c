@@ -20,8 +20,12 @@ static void rrdset_observe_receiver_update_every(RRDSET *st) {
         ;
 }
 
+bool rrdset_update_every_is_valid(time_t update_every_s) {
+    return update_every_s >= 1 && update_every_s <= INT32_MAX;
+}
+
 time_t rrdset_set_update_every_s(RRDSET *st, time_t update_every_s) {
-    if(unlikely(update_every_s <= 0 || update_every_s > INT32_MAX)) {
+    if(unlikely(!rrdset_update_every_is_valid(update_every_s))) {
         internal_error(
             true,
             "RRDSET '%s' ignoring invalid update every %lld; keeping %d",
@@ -44,10 +48,12 @@ time_t rrdset_set_update_every_s(RRDSET *st, time_t update_every_s) {
     RRDDIM *rd;
     rrddim_foreach_read(rd, st) {
         for (size_t tier = 0; tier < nd_profile.storage_tiers; tier++) {
-            if (rd->tiers[tier].sch)
-                storage_engine_store_change_collection_frequency(
-                    rd->tiers[tier].sch,
-                    (int)(st->rrdhost->db[tier].tier_grouping * st->update_every));
+            // a tier whose update every does not fit keeps its handle, flushed, and stores nothing
+            uint32_t tier_update_every = rrdset_tier_update_every_s(st, tier);
+            if (tier_update_every)
+                storage_engine_store_change_collection_frequency(rd->tiers[tier].sch, tier_update_every);
+            else
+                storage_engine_store_flush(rd->tiers[tier].sch);
         }
     }
     rrddim_foreach_done(rd);
@@ -93,8 +99,10 @@ void rrdset_finalize_collection(RRDSET *st, bool dimensions_too) {
 // ----------------------------------------------------------------------------
 // RRDSET - reset a chart
 
-static void rrdset_collection_reset(RRDSET *st) {
-    netdata_log_debug(D_RRD_CALLS, "rrdset_collection_reset() %s", rrdset_name(st));
+// Called by rrdset_timed_done() after the sample that found the chart too old was set: that sample is kept as the
+// first one of the new collection (its values become the baselines and store no rate), while everything carried
+// from before the gap is dropped. A dimension the sample did not set starts with its next value.
+static void rrdset_collection_reset(RRDSET *st, struct timeval now) {
 
     st->last_collected_time.tv_sec = 0;
     st->last_collected_time.tv_usec = 0;
@@ -104,16 +112,32 @@ static void rrdset_collection_reset(RRDSET *st) {
     st->counter = 0;
     st->counter_done = 0;
 
+    // the ML notices below are one update of the chart's ML statistics, as each stored slot is
+    ml_chart_update_begin(st);
+
     RRDDIM *rd;
     rrddim_foreach_read(rd, st) {
-        rd->collector.last_collected_time.tv_sec = 0;
-        rd->collector.last_collected_time.tv_usec = 0;
-        rd->collector.counter = 0;
+        if(rrddim_check_updated(rd))
+            rd->collector.counter = 1;
+        else {
+            rd->collector.last_collected_time.tv_sec = 0;
+            rd->collector.last_collected_time.tv_usec = 0;
+            rd->collector.counter = 0;
+        }
+
+        // the part of the last increase not yet stored, and the last stored value, belong before the gap
+        rd->collector.last_calculated_value = 0;
+        rd->collector.last_stored_value = NAN;
+
+        // the gap stores no points, so tell ML about it: its prediction window must not span the gap
+        (void) ml_dimension_is_anomalous(rd, now.tv_sec, 0, false);
 
         for(size_t tier = 0; tier < nd_profile.storage_tiers;tier++)
             storage_engine_store_flush(rd->tiers[tier].sch);
     }
     rrddim_foreach_done(rd);
+
+    ml_chart_update_end(st);
 }
 
 // ----------------------------------------------------------------------------
@@ -159,10 +183,14 @@ void rrdset_timed_next(RRDSET *st, struct timeval now, usec_t duration_since_las
 #endif
     }
     else if(unlikely(!duration_since_last_update)) {
-        // no dt given by the plugin
-        duration_since_last_update = dt_usec(&now, &st->last_collected_time);
+        // no dt given by the plugin: measure it from the chart's clock. A time that is not after the clock holds
+        // the clock (0), as below when the database is in the future; read as a distance, it would push the
+        // clock forward by as much as it is behind.
+        susec_t since_last_usec = dt_usec_signed(&now, &st->last_collected_time);
+        duration_since_last_update = (since_last_usec > 0) ? (usec_t)since_last_usec : 0;
 #ifdef NETDATA_INTERNAL_CHECKS
-        if(!discard_reason) discard_reason = "NO USEC GIVEN BY COLLECTOR";
+        if(!discard_reason)
+            discard_reason = (since_last_usec > 0) ? "NO USEC GIVEN BY COLLECTOR" : "COLLECTION TIME NOT AFTER THE CHART";
 #endif
     }
     else {
@@ -188,7 +216,7 @@ void rrdset_timed_next(RRDSET *st, struct timeval now, usec_t duration_since_las
             if(!discard_reason) discard_reason = "COLLECTION TIME IN FUTURE";
 #endif
         }
-        else if(unlikely((usec_t)since_last_usec > (usec_t)(st->update_every * 5 * USEC_PER_SEC))) {
+        else if(unlikely((usec_t)since_last_usec > (usec_t)st->update_every * 5 * USEC_PER_SEC)) {
 // oops! the database is too far behind
 #ifdef NETDATA_INTERNAL_CHECKS
             netdata_log_info("RRD database for chart '%s' on host '%s' is %0.5" NETDATA_DOUBLE_MODIFIER
@@ -229,8 +257,6 @@ void rrdset_timed_next(RRDSET *st, struct timeval now, usec_t duration_since_las
 #endif
     }
 
-    netdata_log_debug(D_RRD_CALLS, "rrdset_timed_next() for chart %s with duration since last update %"PRIu64" usec", rrdset_name(st), duration_since_last_update);
-    rrdset_debug(st, "NEXT: %"PRIu64" microseconds", duration_since_last_update);
 
     internal_error(discarded && discarded != duration_since_last_update,
                    "host '%s', chart '%s': discarded data collection time of %"PRIu64" usec, "
@@ -271,7 +297,6 @@ static inline usec_t rrdset_init_last_collected_time(RRDSET *st, struct timeval 
 
     usec_t last_collect_ut = st->last_collected_time.tv_sec * USEC_PER_SEC + st->last_collected_time.tv_usec;
 
-    rrdset_debug(st, "initialized last collected time to %0.3" NETDATA_DOUBLE_MODIFIER, (NETDATA_DOUBLE)last_collect_ut / USEC_PER_SEC);
 
     return last_collect_ut;
 }
@@ -282,7 +307,6 @@ static inline usec_t rrdset_update_last_collected_time(RRDSET *st) {
     st->last_collected_time.tv_sec = (time_t) (ut / USEC_PER_SEC);
     st->last_collected_time.tv_usec = (suseconds_t) (ut % USEC_PER_SEC);
 
-    rrdset_debug(st, "updated last collected time to %0.3" NETDATA_DOUBLE_MODIFIER, (NETDATA_DOUBLE)last_collect_ut / USEC_PER_SEC);
 
     return last_collect_ut;
 }
@@ -374,8 +398,6 @@ static inline size_t rrdset_done_interpolate(
                        , now_collect_ut
         );
 
-        rrdset_debug(st, "last_stored_ut = %0.3" NETDATA_DOUBLE_MODIFIER " (last updated time)", (NETDATA_DOUBLE)last_stored_ut/USEC_PER_SEC);
-        rrdset_debug(st, "next_store_ut  = %0.3" NETDATA_DOUBLE_MODIFIER " (next interpolation point)", (NETDATA_DOUBLE)next_store_ut/USEC_PER_SEC);
 
         last_ut = next_store_ut;
 
@@ -402,16 +424,6 @@ static inline size_t rrdset_done_interpolate(
                          / (NETDATA_DOUBLE)(now_collect_ut - last_collect_ut)
                         );
 
-                    rrdset_debug(st, "%s: CALC2 INC " NETDATA_DOUBLE_FORMAT " = "
-                                 NETDATA_DOUBLE_FORMAT
-                                     " * (%"PRIu64" - %"PRIu64")"
-                                     " / (%"PRIu64" - %"PRIu64""
-                                 , rrddim_name(rd)
-                                     , new_value
-                                 , rd->collector.calculated_value
-                                 , next_store_ut, last_collect_ut
-                                 , now_collect_ut, last_collect_ut
-                    );
 
                     rd->collector.calculated_value -= new_value;
                     new_value += rd->collector.last_calculated_value;
@@ -420,10 +432,6 @@ static inline size_t rrdset_done_interpolate(
 
                     if(unlikely(next_store_ut - last_stored_ut < update_every_ut)) {
 
-                        rrdset_debug(st, "%s: COLLECTION POINT IS SHORT " NETDATA_DOUBLE_FORMAT " - EXTRAPOLATING",
-                                     rrddim_name(rd)
-                                         , (NETDATA_DOUBLE)(next_store_ut - last_stored_ut)
-                        );
 
                         new_value = new_value * (NETDATA_DOUBLE)(st->update_every * USEC_PER_SEC) / (NETDATA_DOUBLE)(next_store_ut - last_stored_ut);
                     }
@@ -452,15 +460,6 @@ static inline size_t rrdset_done_interpolate(
                              +  rd->collector.last_calculated_value
                             );
 
-                        rrdset_debug(st, "%s: CALC2 DEF " NETDATA_DOUBLE_FORMAT " = ((("
-                                         "(" NETDATA_DOUBLE_FORMAT " - " NETDATA_DOUBLE_FORMAT ")"
-                                         " * %"PRIu64""
-                                         " / %"PRIu64") + " NETDATA_DOUBLE_FORMAT, rrddim_name(rd)
-                                         , new_value
-                                     , rd->collector.calculated_value, rd->collector.last_calculated_value
-                                     , (next_store_ut - first_ut)
-                                         , (now_collect_ut - first_ut), rd->collector.last_calculated_value
-                        );
                     }
                     break;
             }
@@ -494,7 +493,6 @@ static inline size_t rrdset_done_interpolate(
             else {
                 (void) ml_dimension_is_anomalous(rd, current_time_s, 0, false);
 
-                rrdset_debug(st, "%s: STORE[%ld] = NON EXISTING ", rrddim_name(rd), current_entry);
 
                 if(rsb->wb && rsb->v2)
                     stream_send_rrddim_metrics_v2(rsb, rd, next_store_ut, NAN, SN_FLAG_NONE);
@@ -537,6 +535,48 @@ void rrdset_done(RRDSET *st) {
     rrdset_timed_done(st, now, /* pending_rrdset_next = */ st->counter_done != 0);
 }
 
+// A sample that carries its own collection time is a new observation only when that time is after the chart's last
+// collection time. Anything else is older than what the chart already holds: a frame delivered out of order, a
+// producer whose clock is behind the chart (a plugin restarted while the wall clock stepped back, the first sample
+// aligned forward to its slot), or a repeated time.
+static inline bool rrdset_sample_time_is_stale(RRDSET *st, struct timeval *sample_time) {
+    return st->last_collected_time.tv_sec && dt_usec_signed(sample_time, &st->last_collected_time) <= 0;
+}
+
+// Forgets the values set for a sample the chart does not accept, as if it had not been sent: each dimension keeps its
+// last collected value (the counter baseline) and its collection count.
+static void rrdset_discard_collected_values(RRDSET *st) {
+    RRDDIM *rd;
+    rrddim_foreach_read(rd, st) {
+        if(!rrddim_check_updated(rd))
+            continue;
+
+        if(rrddim_is_float(rd))
+            rrddim_set_collected_float(rd, 0.0);
+        else
+            rrddim_set_collected_int(rd, 0);
+
+        // undo the count the SET added: a dimension never collected before must still have no baseline
+        if(rd->collector.counter)
+            rd->collector.counter--;
+
+        rrddim_clear_updated(rd);
+    }
+    rrddim_foreach_done(rd);
+}
+
+// Restarts the rates of the dimensions computed from the difference between samples: the values of this sample become
+// their baselines and store no rate, as for a dimension's first value; a dimension this sample did not set starts with
+// its next value.
+static void rrdset_restart_rates(RRDSET *st) {
+    RRDDIM *rd;
+    rrddim_foreach_read(rd, st) {
+        if(rd->algorithm == RRD_ALGORITHM_INCREMENTAL || rd->algorithm == RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL)
+            rd->collector.counter = rrddim_check_updated(rd) ? 1 : 0;
+    }
+    rrddim_foreach_done(rd);
+}
+
 void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next) {
     if(unlikely(!service_running(SERVICE_COLLECTORS))) return;
 
@@ -546,16 +586,45 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
 
     spinlock_lock(&st->data_collection_lock);
 
-    if (pending_rrdset_next)
-        rrdset_timed_next(st, now, 0ULL);
+    if (pending_rrdset_next) {
+        // `now` is the sample's collection time: a sample not newer than the chart changes nothing, so the next
+        // newer one is placed at its own time and measured against the last accepted values
+        if(unlikely(rrdset_sample_time_is_stale(st, &now))) {
+            internal_error(true,
+                           "host '%s', chart '%s': ignored a sample collected %" PRId64 " usec before the chart's "
+                           "last collection time",
+                           rrdhost_hostname(st->rrdhost), rrdset_id(st),
+                           (int64_t)-dt_usec_signed(&now, &st->last_collected_time));
 
-    netdata_log_debug(D_RRD_CALLS, "rrdset_done() for chart '%s'", rrdset_name(st));
+            // When the Agent's own clock is not after the chart either, the wall clock stepped back: counters keep
+            // growing while the times stay behind, so the first accepted sample would carry all of that growth into
+            // one point. A frame delivered out of order arrives at the current time and keeps its rate.
+            struct timeval arrival;
+            now_realtime_timeval(&arrival);
+            if(dt_usec_signed(&arrival, &st->last_collected_time) <= 0)
+                st->restart_rates = true;
+
+            rrdset_discard_collected_values(st);
+            spinlock_unlock(&st->data_collection_lock);
+            stream_send_rrdset_metrics_finished(&stream_buffer, st);
+            return;
+        }
+
+        rrdset_timed_next(st, now, 0ULL);
+    }
+
+    if(unlikely(st->restart_rates)) {
+        st->restart_rates = false;
+        rrdset_restart_rates(st);
+    }
+
 
     RRDDIM *rd;
 
     char
         store_this_entry = 1,   // boolean: 1 = store this entry, 0 = don't store this entry
         first_entry = 0;        // boolean: 1 = this is the first entry seen for this chart, 0 = all other entries
+    bool reset = false;         // the chart was reset by this sample
 
     usec_t
         last_collect_ut = 0,    // the timestamp in microseconds, of the last collected value
@@ -569,6 +638,8 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
     RRDSET_FLAGS rrdset_flags = rrdset_flag_check(st, ~0);
     if(unlikely(rrdset_flags & RRDSET_FLAG_COLLECTION_FINISHED)) {
         spinlock_unlock(&st->data_collection_lock);
+        // release the sender's commit buffer: left in use, the next stream_send_metrics_init() on this thread fatal()s
+        stream_send_rrdset_metrics_finished(&stream_buffer, st);
         return;
     }
 
@@ -586,13 +657,13 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
         nd_log_daemon(NDLP_DEBUG, "host '%s', chart '%s': took too long to be updated (counter #%u, update #%u, %0.3" NETDATA_DOUBLE_MODIFIER
                                   " secs). Resetting it.", rrdhost_hostname(st->rrdhost), rrdset_id(st), st->counter, st->counter_done,
                       (NETDATA_DOUBLE)st->usec_since_last_update / USEC_PER_SEC);
-        rrdset_collection_reset(st);
+        rrdset_collection_reset(st, now);
+        reset = true;
         st->usec_since_last_update = update_every_ut;
         store_this_entry = 0;
         first_entry = 1;
     }
 
-    rrdset_debug(st, "microseconds since last update: %"PRIu64"", st->usec_since_last_update);
 
     // set last_collected_time
     if(unlikely(!st->last_collected_time.tv_sec)) {
@@ -635,7 +706,11 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
                       (int64_t)st->last_updated.tv_usec,
                       (int64_t)st->last_collected_time.tv_sec,
                       (int64_t)st->last_collected_time.tv_usec);
-        rrdset_collection_reset(st);
+        rrdset_collection_reset(st, now);
+        reset = true;
+
+        // the reset cleared the clock this sample had already set: start it again at this sample, as for a first one
+        last_collect_ut = rrdset_init_last_collected_time(st, now) - update_every_ut;
         rrdset_init_last_updated_time(st);
 
         st->usec_since_last_update = update_every_ut;
@@ -664,19 +739,18 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
             store_this_entry = 1;
             last_collect_ut = next_store_ut - update_every_ut;
 
-            rrdset_debug(st, "Fixed first entry.");
         }
         else {
             store_this_entry = 0;
 
-            rrdset_debug(st, "Will not store the next entry.");
         }
     }
 
     st->counter_done++;
 
+    // after a reset, a v1 parent gets no duration with this sample (BEGIN ... 0), so it measures the gap itself
     if(stream_buffer.wb && !stream_buffer.v2)
-        stream_send_rrdset_metrics_v1(&stream_buffer, st);
+        stream_send_rrdset_metrics_v1(&stream_buffer, st, reset);
 
     size_t rda_slots = dictionary_entries(st->rrddim_root_index);
     struct rda_item *rda_base = rrdset_thread_rda_get(&rda_slots);
@@ -685,7 +759,9 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
     size_t dimensions = 0;
     struct rda_item *rda = rda_base;
     NETDATA_DOUBLE collected_total = 0.0;
-    NETDATA_DOUBLE last_collected_total = 0.0;
+    // the dimensions past their first value: one at its first value (new, or the first after a gap) has no increment
+    NETDATA_DOUBLE incremental_collected_total = 0.0;
+    NETDATA_DOUBLE incremental_last_collected_total = 0.0;
     rrddim_foreach_read(rd, st) {
         if(rd_dfe.counter >= rda_slots)
             break;
@@ -702,12 +778,6 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
             // if the new is smaller than the old (an overflow, or reset), set the old equal to the new
             // to reset the calculation (it will give zero as the calculation for this second)
             if(unlikely(rd->algorithm == RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL && rrddim_last_collected_as_double(rd) > rrddim_collected_as_double(rd))) {
-                netdata_log_debug(D_RRD_STATS, "'%s' / '%s': RESET or OVERFLOW. Last collected value = " NETDATA_DOUBLE_FORMAT ", current = " NETDATA_DOUBLE_FORMAT
-                                  , rrdset_id(st)
-                                      , rrddim_name(rd)
-                                      , rrddim_last_collected_as_double(rd)
-                                  , rrddim_collected_as_double(rd)
-                );
 
                 if(!(rrddim_option_check(rd, RRDDIM_OPTION_DONT_DETECT_RESETS_OR_OVERFLOWS)))
                     rda->reset_or_overflow = true;
@@ -718,8 +788,11 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
                     rrddim_set_last_collected_int(rd, rd->collector.collected.i.collected_value);
             }
 
-            last_collected_total += rrddim_last_collected_as_double(rd);
             collected_total += rrddim_collected_as_double(rd);
+            if(rd->collector.counter > 1) {
+                incremental_collected_total += rrddim_collected_as_double(rd);
+                incremental_last_collected_total += rrddim_last_collected_as_double(rd);
+            }
 
             if(unlikely(rrddim_flag_check(rd, RRDDIM_FLAG_OBSOLETE))) {
                 netdata_log_error("Dimension %s in chart '%s' has the OBSOLETE flag set, but it is collected.", rrddim_name(rd), rrdset_id(st));
@@ -734,10 +807,6 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
     rrddim_foreach_done(rd);
     rda_slots = dimensions;
 
-    rrdset_debug(st, "last_collect_ut = %0.3" NETDATA_DOUBLE_MODIFIER " (last collection time)", (NETDATA_DOUBLE)last_collect_ut/USEC_PER_SEC);
-    rrdset_debug(st, "now_collect_ut  = %0.3" NETDATA_DOUBLE_MODIFIER " (current collection time)", (NETDATA_DOUBLE)now_collect_ut/USEC_PER_SEC);
-    rrdset_debug(st, "last_stored_ut  = %0.3" NETDATA_DOUBLE_MODIFIER " (last updated time)", (NETDATA_DOUBLE)last_stored_ut/USEC_PER_SEC);
-    rrdset_debug(st, "next_store_ut   = %0.3" NETDATA_DOUBLE_MODIFIER " (next interpolation point)", (NETDATA_DOUBLE)next_store_ut/USEC_PER_SEC);
 
     // process all dimensions to calculate their values
     // based on the collected figures only
@@ -751,17 +820,6 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
             continue;
         }
 
-        rrdset_debug(st, "%s: START "
-                         " last_collected_value = " NETDATA_DOUBLE_FORMAT
-                         " collected_value = " NETDATA_DOUBLE_FORMAT
-                         " last_calculated_value = " NETDATA_DOUBLE_FORMAT
-                         " calculated_value = " NETDATA_DOUBLE_FORMAT
-                     , rrddim_name(rd)
-                         , rrddim_last_collected_as_double(rd)
-                     , rrddim_collected_as_double(rd)
-                     , rd->collector.last_calculated_value
-                     , rd->collector.calculated_value
-        );
 
         switch(rd->algorithm) {
             case RRD_ALGORITHM_ABSOLUTE:
@@ -769,16 +827,6 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
                                                  * (NETDATA_DOUBLE)rd->multiplier
                                                  / (NETDATA_DOUBLE)rd->divisor;
 
-                rrdset_debug(st, "%s: CALC ABS/ABS-NO-IN " NETDATA_DOUBLE_FORMAT " = "
-                             NETDATA_DOUBLE_FORMAT
-                                 " * " NETDATA_DOUBLE_FORMAT
-                                 " / " NETDATA_DOUBLE_FORMAT
-                             , rrddim_name(rd)
-                             , rd->collector.calculated_value
-                             , rrddim_collected_as_double(rd)
-                             , (NETDATA_DOUBLE)rd->multiplier
-                             , (NETDATA_DOUBLE)rd->divisor
-                );
                 break;
 
             case RRD_ALGORITHM_PCENT_OVER_ROW_TOTAL:
@@ -792,14 +840,6 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
                         * rrddim_collected_as_double(rd)
                         / (NETDATA_DOUBLE)collected_total;
 
-                rrdset_debug(st, "%s: CALC PCENT-ROW " NETDATA_DOUBLE_FORMAT " = 100"
-                                 " * " NETDATA_DOUBLE_FORMAT
-                                 " / " NETDATA_DOUBLE_FORMAT
-                             , rrddim_name(rd)
-                                 , rd->collector.calculated_value
-                             , rrddim_collected_as_double(rd)
-                             , (NETDATA_DOUBLE)collected_total
-                );
                 break;
 
             case RRD_ALGORITHM_INCREMENTAL:
@@ -815,11 +855,6 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
 
                     // If the new is smaller than the old (overflow/reset), handle wrap
                     if(unlikely(last > new)) {
-                        netdata_log_debug(D_RRD_STATS, "'%s' / '%s': RESET or OVERFLOW. Last collected value = " NETDATA_DOUBLE_FORMAT ", current = " NETDATA_DOUBLE_FORMAT
-                                          , rrdset_id(st)
-                                              , rrddim_name(rd)
-                                          , rrddim_last_collected_as_double(rd)
-                                          , rrddim_collected_as_double(rd));
 
                         if(!(rrddim_option_check(rd, RRDDIM_OPTION_DONT_DETECT_RESETS_OR_OVERFLOWS)))
                             rda->reset_or_overflow = true;
@@ -858,17 +893,6 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
                     }
                 }
 
-                rrdset_debug(st, "%s: CALC INC PRE " NETDATA_DOUBLE_FORMAT " = ("
-                             NETDATA_DOUBLE_FORMAT " - " NETDATA_DOUBLE_FORMAT
-                                 ")"
-                                 " * " NETDATA_DOUBLE_FORMAT
-                                 " / " NETDATA_DOUBLE_FORMAT
-                             , rrddim_name(rd)
-                                 , rd->collector.calculated_value
-                             , rrddim_collected_as_double(rd), rrddim_last_collected_as_double(rd)
-                             , (NETDATA_DOUBLE)rd->multiplier
-                             , (NETDATA_DOUBLE)rd->divisor
-                );
                 break;
 
             case RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL:
@@ -879,22 +903,14 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
 
                 // the percentage of the current increment
                 // over the increment of all dimensions together
-                if(unlikely(collected_total == last_collected_total))
+                if(unlikely(incremental_collected_total == incremental_last_collected_total))
                     rd->collector.calculated_value = 0;
                 else
                     rd->collector.calculated_value =
                         (NETDATA_DOUBLE)100
                         * (NETDATA_DOUBLE)(rrddim_collected_as_double(rd) - rrddim_last_collected_as_double(rd))
-                        / (NETDATA_DOUBLE)(collected_total - last_collected_total);
+                        / (NETDATA_DOUBLE)(incremental_collected_total - incremental_last_collected_total);
 
-                rrdset_debug(st, "%s: CALC PCENT-DIFF " NETDATA_DOUBLE_FORMAT " = 100"
-                                 " * (" NETDATA_DOUBLE_FORMAT " - " NETDATA_DOUBLE_FORMAT ")"
-                                 " / (" NETDATA_DOUBLE_FORMAT " - " NETDATA_DOUBLE_FORMAT ")"
-                             , rrddim_name(rd)
-                                 , rd->collector.calculated_value
-                             , rrddim_collected_as_double(rd), rrddim_last_collected_as_double(rd)
-                             , (NETDATA_DOUBLE)collected_total, (NETDATA_DOUBLE)last_collected_total
-                );
                 break;
 
             default:
@@ -902,24 +918,9 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
                 // it gets noticed when we add new types
                 rd->collector.calculated_value = 0;
 
-                rrdset_debug(st, "%s: CALC " NETDATA_DOUBLE_FORMAT " = 0"
-                             , rrddim_name(rd)
-                                 , rd->collector.calculated_value
-                );
                 break;
         }
 
-        rrdset_debug(st, "%s: PHASE2 "
-                         " last_collected_value = " NETDATA_DOUBLE_FORMAT
-                         " collected_value = " NETDATA_DOUBLE_FORMAT
-                         " last_calculated_value = " NETDATA_DOUBLE_FORMAT
-                         " calculated_value = " NETDATA_DOUBLE_FORMAT
-                     , rrddim_name(rd)
-                         , rrddim_last_collected_as_double(rd)
-                     , rrddim_collected_as_double(rd)
-                     , rd->collector.last_calculated_value
-                     , rd->collector.calculated_value
-        );
     }
 
     // at this point we have all the calculated values ready
@@ -928,7 +929,6 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
     // #ifdef NETDATA_INTERNAL_CHECKS
     //     if(unlikely(now_collect_ut < next_store_ut && st->counter_done > 1)) {
     //         // this is collected in the same interpolation point
-    //         rrdset_debug(st, "THIS IS IN THE SAME INTERPOLATION POINT");
     //         netdata_log_info("INTERNAL CHECK: host '%s', chart '%s' collection %zu is in the same interpolation point: short by %llu microseconds", st->rrdhost->hostname, rrdset_name(st), st->counter_done, next_store_ut - now_collect_ut);
     //     }
     // #endif
@@ -953,7 +953,6 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
         if(unlikely(!rrddim_check_updated(rd)))
             continue;
 
-        rrdset_debug(st, "%s: setting last_collected_value (old: " NETDATA_DOUBLE_FORMAT ") to last_collected_value (new: " NETDATA_DOUBLE_FORMAT ")", rrddim_name(rd), rrddim_last_collected_as_double(rd), rrddim_collected_as_double(rd));
 
         if(rrddim_is_float(rd))
             rrddim_set_last_collected_float(rd, rrddim_collected_as_double(rd));
@@ -963,27 +962,14 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
         switch(rd->algorithm) {
             case RRD_ALGORITHM_INCREMENTAL:
                 if(unlikely(!first_entry)) {
-                    rrdset_debug(st, "%s: setting last_calculated_value (old: " NETDATA_DOUBLE_FORMAT ") to "
-                                     "last_calculated_value (new: " NETDATA_DOUBLE_FORMAT ")"
-                                 , rrddim_name(rd)
-                                     , rd->collector.last_calculated_value + rd->collector.calculated_value
-                                 , rd->collector.calculated_value);
 
                     rd->collector.last_calculated_value += rd->collector.calculated_value;
-                }
-                else {
-                    rrdset_debug(st, "THIS IS THE FIRST POINT");
                 }
                 break;
 
             case RRD_ALGORITHM_ABSOLUTE:
             case RRD_ALGORITHM_PCENT_OVER_ROW_TOTAL:
             case RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL:
-                rrdset_debug(st, "%s: setting last_calculated_value (old: " NETDATA_DOUBLE_FORMAT ") to "
-                                 "last_calculated_value (new: " NETDATA_DOUBLE_FORMAT ")"
-                             , rrddim_name(rd)
-                                 , rd->collector.last_calculated_value
-                             , rd->collector.calculated_value);
 
                 rd->collector.last_calculated_value = rd->collector.calculated_value;
                 break;
@@ -996,17 +982,6 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
             rrddim_set_collected_int(rd, 0);
         rrddim_clear_updated(rd);
 
-        rrdset_debug(st, "%s: END "
-                         " last_collected_value = " NETDATA_DOUBLE_FORMAT
-                         " collected_value = " NETDATA_DOUBLE_FORMAT
-                         " last_calculated_value = " NETDATA_DOUBLE_FORMAT
-                         " calculated_value = " NETDATA_DOUBLE_FORMAT
-                     , rrddim_name(rd)
-                         , rrddim_last_collected_as_double(rd)
-                     , rrddim_collected_as_double(rd)
-                     , rd->collector.last_calculated_value
-                     , rd->collector.calculated_value
-        );
     }
 
     spinlock_unlock(&st->data_collection_lock);

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
@@ -120,8 +121,9 @@ func (s *Scheduler) Tick(ctx context.Context, clock int) error {
 	s.mu.Lock()
 	// Keep registration stable until every selected job has been ticked. A
 	// successful Unregister is the caller's authority to clean up the job.
+	tickTime := time.Now()
 	for _, job := range s.jobs {
-		job.Tick(clock)
+		job.TickAt(clock, tickTime)
 	}
 	modules := make([]string, 0, len(s.modules))
 	for module := range s.modules {

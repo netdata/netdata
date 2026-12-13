@@ -39,6 +39,7 @@ func New() *Collector {
 			ConcurrentScans:  0, // Default to sequential
 		},
 		charts:          &collectorapi.Charts{},
+		now:             time.Now,
 		forceScan:       true,
 		deviceSr:        matcher.TRUE(),
 		attachedDevices: make(map[string]attachedDevice),
@@ -72,6 +73,7 @@ type Collector struct {
 
 	deviceSr matcher.Matcher
 
+	now            func() time.Time
 	lastScanTime   time.Time
 	forceScan      bool
 	scannedDevices map[string]*scanDevice

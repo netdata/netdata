@@ -6,7 +6,6 @@
 #include "stdbool.h"
 
 int unit_test_storage(void);
-int unit_test(long delay, long shift);
 int run_all_mockup_tests(void);
 int unit_test_str2ld(void);
 int unit_test_buffer(void);
@@ -22,10 +21,11 @@ void dbengine_stress_test(unsigned TEST_DURATION_SEC, unsigned DSET_CHARTS, unsi
 
 #endif
 
-bool command_argument_sanitization_tests();
+int command_argument_sanitization_tests(void);
 
 #ifdef OS_WINDOWS
 int perflibnamestest_main(void);
+int cached_sid_username_unittest(void);
 int unit_test_windows_virt_normalize(void);
 int unit_test_windows_virt_resolution(void);
 int unit_test_windows_container(void);

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 	"github.com/stretchr/testify/require"
 )
@@ -269,4 +270,28 @@ func TestVNodeIncarnationTracksLifetime(t *testing.T) {
 	require.Equal(t, first.Vnode, recreated.Vnode)
 	require.Equal(t, first.Revision, recreated.Revision)
 	require.NotEqual(t, first.Incarnation, recreated.Incarnation)
+}
+
+// The authored high availability option reaches the snapshot without
+// counting as host metadata.
+func TestVNodeConfigSnapshotCarriesHA(t *testing.T) {
+	configuration := newTestVNodeConfiguration(t)
+	first := commitVNode(t, configuration, "node", 0, testVNode("host", "source"))
+	require.Nil(t, first.HA)
+
+	shared := &vnodes.Config{VirtualNode: *testVNode("host", "source"), HA: &ownershipunit.Option{Enabled: new(true)}}
+	prepared, err := configuration.PrepareUpsert("node", first.Revision, shared)
+	require.NoError(t, err)
+	second, err := prepared.Commit()
+	require.NoError(t, err)
+
+	assert.Equal(t, &ownershipunit.Option{Enabled: new(true)}, second.HA)
+	assert.Equal(t, first.Revision+1, second.Revision)
+	assert.Equal(t, first.MetadataRevision, second.MetadataRevision)
+
+	*shared.HA.Enabled = false
+	second.HA.Group = "changed"
+	current, ok := configuration.Lookup("node")
+	require.True(t, ok)
+	assert.Equal(t, &ownershipunit.Option{Enabled: new(true)}, current.HA)
 }

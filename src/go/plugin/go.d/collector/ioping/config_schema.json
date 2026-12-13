@@ -1,0 +1,63 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "title": "IOPing collector configuration.",
+    "properties": {
+      "destination": {
+        "title": "Destination",
+        "description": "Absolute path to the directory, regular file, or disk device to probe on this host.",
+        "type": "string",
+        "pattern": "^/"
+      },
+      "mode": {
+        "title": "Probe mode",
+        "description": "Operations to measure: read, write, or both. Write and both require a directory.",
+        "type": "string",
+        "enum": ["read", "write", "both"],
+        "default": "read"
+      },
+      "request_size": {
+        "title": "Request size",
+        "description": "Bytes transferred by each request, as a byte count or with a unit such as KiB. The maximum is 1 MiB.",
+        "type": "string",
+        "pattern": "^\\s*\\+?[0-9]+(?:\\.[0-9]+)?\\s*(?:[kKmMgGtTpPeE][iI]?[bB]|[bB])?\\s*$",
+        "default": "4 KiB"
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 1
+      },
+      "vnode": {
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "type": "string"
+      }
+    },
+    "required": ["destination"]
+  },
+  "uiSchema": {
+    "destination": {
+      "ui:placeholder": "/mnt/data",
+      "ui:help": "A directory works in every mode: Netdata writes a private 1 MiB file there for each operation and removes its name right away, so the Agent must be able to create and delete files in it.\n\nA regular file or a disk device works only in read mode and is opened read-only. On macOS, use the raw disk path, such as `/dev/rdisk2`."
+    },
+    "mode": {
+      "ui:widget": "radio",
+      "ui:options": {
+        "inline": true,
+        "enumNames": ["Read", "Write", "Both"]
+      },
+      "ui:help": "Read times one read at a random offset. Write times one write together with its sync. Both does one of each every interval, on separate private files, and charts them separately."
+    },
+    "request_size": {
+      "ui:help": "For an existing file, use a size no larger than the file. For a disk device on macOS or FreeBSD, use a multiple of the device's sector size; the default works for 512-byte and 4 KiB sectors."
+    },
+    "vnode": {
+      "ui:placeholder": "example-vnode",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
+    }
+  }
+}

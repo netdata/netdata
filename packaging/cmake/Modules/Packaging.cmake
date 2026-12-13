@@ -52,6 +52,12 @@ set(CPACK_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS
 #
 # Debian options
 #
+# Every DEB is built for the native architecture of its build lane, including
+# packages without binaries. All lanes of a distribution upload into one
+# repository directory, so an "Architecture: all" package would arrive from
+# each lane under the same filename with different bytes, and APT could
+# download a copy that does not match the signed index.
+#
 
 set(CPACK_DEB_COMPONENT_INSTALL YES)
 set(CPACK_DEBIAN_ENABLE_COMPONENT_DEPENDS YES)
@@ -149,9 +155,9 @@ endif()
 # Scriptlets. openSUSE uses the %service_* macro family, everything else the
 # %systemd_* one; the choice happens at spec-generation time because the
 # macros expand when rpmbuild parses the generated spec. On distros where RPM
-# handles the shipped sysusers file natively (EL >= 10, Fedora >= 43) the
+# handles the shipped sysusers file natively (Fedora >= 43) the
 # netdata-user %post only manages supplemental groups; elsewhere it also
-# creates the user and group.
+# creates the user and group. EL disables RPM's native sysusers hook.
 #
 # CPack generates one spec per component whose Name: is the subpackage's
 # own, so the scriptlet files spell values out instead of using %{name}.
@@ -162,8 +168,7 @@ else()
 endif()
 
 if(NOT NETDATA_DISTRO_SUSE AND
-   ((NETDATA_DISTRO_EL AND NETDATA_DISTRO_VERSION_MAJOR GREATER_EQUAL 10) OR
-    (NETDATA_DISTRO_FEDORA AND NETDATA_DISTRO_VERSION_MAJOR GREATER_EQUAL 43)))
+   NETDATA_DISTRO_FEDORA AND NETDATA_DISTRO_VERSION_MAJOR GREATER_EQUAL 43)
   set(NETDATA_RPM_USER_POST "post.groups-only")
 else()
   set(NETDATA_RPM_USER_POST "post.create-user")
@@ -184,7 +189,6 @@ set(CPACK_RPM_USER_POST_INSTALL_SCRIPT_FILE
 # comes from the shipped sysusers file, elsewhere every payload package needs
 # netdata-user installed first.
 if(NETDATA_DISTRO_SUSE OR
-   (NETDATA_DISTRO_EL AND NETDATA_DISTRO_VERSION_MAJOR GREATER_EQUAL 10) OR
    (NETDATA_DISTRO_FEDORA AND NETDATA_DISTRO_VERSION_MAJOR GREATER_EQUAL 43))
   set(NETDATA_RPM_HAVE_SYSUSER TRUE)
 else()
@@ -231,7 +235,7 @@ set(CPACK_DEBIAN_NETDATA_PACKAGE_NAME "netdata")
 set(CPACK_DEBIAN_NETDATA_PACKAGE_SECTION "net")
 set(CPACK_DEBIAN_NETDATA_PACKAGE_PREDEPENDS "netdata-user, libcap2-bin")
 set(CPACK_DEBIAN_NETDATA_PACKAGE_SUGGESTS
-		"netdata-plugin-cups, netdata-plugin-freeipmi, netdata-plugin-ibm")
+		"netdata-plugin-cups, netdata-plugin-freeipmi, netdata-plugin-ipmi, netdata-plugin-ibm")
 set(CPACK_DEBIAN_NETDATA_PACKAGE_RECOMMENDS
 		"netdata-plugin-systemd-journal, netdata-plugin-systemd-units, \
 netdata-plugin-network-viewer, netdata-plugin-scripts")
@@ -260,6 +264,18 @@ endif()
 
 if(ENABLE_PLUGIN_GO)
         list(APPEND _main_deps "netdata-plugin-go")
+endif()
+
+if(OS_LINUX AND ENABLE_PLUGIN_GO)
+  string(APPEND CPACK_DEBIAN_NETDATA_PACKAGE_RECOMMENDS ", netdata-plugin-otelcol")
+endif()
+
+if(ENABLE_PLUGIN_DEM)
+  string(APPEND CPACK_DEBIAN_NETDATA_PACKAGE_RECOMMENDS ", netdata-plugin-dem")
+endif()
+
+if(ENABLE_PLUGIN_WMI)
+  string(APPEND CPACK_DEBIAN_NETDATA_PACKAGE_RECOMMENDS ", netdata-plugin-wmi")
 endif()
 
 if(ENABLE_PLUGIN_DEBUGFS)
@@ -293,7 +309,7 @@ set(CPACK_DEBIAN_NETDATA_PACKAGE_CONTROL_EXTRA
 set(CPACK_DEBIAN_NETDATA_DEBUGINFO_PACKAGE Off)
 
 set(CPACK_RPM_NETDATA_PACKAGE_NAME "netdata")
-set(CPACK_RPM_NETDATA_PACKAGE_SUMMARY "Netdata - X-Ray Vision for your infrastructure!")
+set(CPACK_RPM_NETDATA_PACKAGE_SUMMARY "Netdata, full-stack observability: the AI SRE that learns your stack!")
 set(CPACK_RPM_NETDATA_PACKAGE_OBSOLETES "netdata-conf, netdata-data, netdata-plugin-logs-management")
 if(NETDATA_RPM_USER_PREDEP)
   set(CPACK_RPM_NETDATA_PACKAGE_REQUIRES_PRE "${NETDATA_RPM_USER_PREDEP}")
@@ -340,11 +356,23 @@ if(ENABLE_PLUGIN_NFACCT)
 endif()
 
 if(NETDATA_RPM_HAVE_WEAK_DEPS)
+  if(OS_LINUX AND ENABLE_PLUGIN_GO)
+    list(APPEND _rpm_main_recommends "netdata-plugin-otelcol = ${CPACK_PACKAGE_VERSION}")
+  endif()
+  if(ENABLE_PLUGIN_DEM)
+    list(APPEND _rpm_main_recommends "netdata-plugin-dem = ${CPACK_PACKAGE_VERSION}")
+  endif()
+  if(ENABLE_PLUGIN_WMI)
+    list(APPEND _rpm_main_recommends "netdata-plugin-wmi = ${CPACK_PACKAGE_VERSION}")
+  endif()
   if(ENABLE_PLUGIN_IBM)
     list(APPEND _rpm_main_suggests "netdata-plugin-ibm = ${CPACK_PACKAGE_VERSION}")
   endif()
   if(ENABLE_PLUGIN_FREEIPMI)
     list(APPEND _rpm_main_suggests "netdata-plugin-freeipmi = ${CPACK_PACKAGE_VERSION}")
+  endif()
+  if(ENABLE_PLUGIN_IPMI)
+    list(APPEND _rpm_main_suggests "netdata-plugin-ipmi = ${CPACK_PACKAGE_VERSION}")
   endif()
   if(ENABLE_PLUGIN_CUPS)
     list(APPEND _rpm_main_suggests "netdata-plugin-cups = ${CPACK_PACKAGE_VERSION}")
@@ -394,11 +422,9 @@ set(CPACK_RPM_NETDATA_USER_FILELIST
     "%attr(0750,root,netdata) /usr/libexec/netdata/netdata-uninstaller.sh"
     "%attr(0750,root,netdata) /usr/libexec/netdata/netdata-updater.sh"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/alarm-notify.sh"
-    "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/anonymous-statistics.sh"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/cgroup-name"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/cgroup-network-helper.sh"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/get-kubernetes-labels.sh"
-    "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/ioping.plugin"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/loopsleepms.sh.inc"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/system-info.sh"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/tc-qos-helper.sh"
@@ -518,7 +544,6 @@ set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_SECTION "net")
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_CONFLICTS "netdata (<< 1.40)")
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_PREDEPENDS "netdata-user")
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_DEPENDS "bash")
-set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_ARCHITECTURE "all")
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_SUGGESTS "apcupsd, iw, sudo")
 
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_CONTROL_EXTRA
@@ -717,6 +742,62 @@ set(CPACK_RPM_PLUGIN-FREEIPMI_USER_FILELIST
     "%attr(4750,root,netdata) /usr/libexec/netdata/plugins.d/freeipmi.plugin")
 
 #
+# ipmi.plugin
+#
+
+set(CPACK_COMPONENT_PLUGIN-IPMI_DEPENDS "netdata")
+set(CPACK_COMPONENT_PLUGIN-IPMI_DESCRIPTION
+    "The Go IPMI metrics collection plugin for the Netdata Agent
+ This plugin collects local and remote hardware sensor metrics using IPMI.")
+
+set(CPACK_DEBIAN_PLUGIN-IPMI_PACKAGE_NAME "netdata-plugin-ipmi")
+set(CPACK_DEBIAN_PLUGIN-IPMI_PACKAGE_SECTION "net")
+set(CPACK_DEBIAN_PLUGIN-IPMI_PACKAGE_PREDEPENDS "netdata-user")
+set(CPACK_DEBIAN_PLUGIN-IPMI_PACKAGE_CONTROL_EXTRA
+    "${PKG_FILES_PATH}/deb/plugin-ipmi/postinst")
+set(CPACK_DEBIAN_PLUGIN-IPMI_DEBUGINFO_PACKAGE Off)
+
+set(CPACK_RPM_PLUGIN-IPMI_PACKAGE_NAME "netdata-plugin-ipmi")
+set(CPACK_RPM_PLUGIN-IPMI_PACKAGE_SUMMARY "The Go IPMI metrics collection plugin for the Netdata Agent")
+set(CPACK_RPM_PLUGIN-IPMI_PACKAGE_REQUIRES "netdata = ${CPACK_PACKAGE_VERSION}")
+if(NETDATA_RPM_USER_PREDEP)
+  set(CPACK_RPM_PLUGIN-IPMI_PACKAGE_REQUIRES_PRE "${NETDATA_RPM_USER_PREDEP}")
+endif()
+set(CPACK_RPM_PLUGIN-IPMI_DEFAULT_USER "root")
+set(CPACK_RPM_PLUGIN-IPMI_DEFAULT_GROUP "netdata")
+set(CPACK_RPM_PLUGIN-IPMI_USER_FILELIST
+    "%attr(4750,root,netdata) /usr/libexec/netdata/plugins.d/ipmi.plugin")
+
+#
+# wmi.plugin
+#
+
+set(CPACK_COMPONENT_PLUGIN-WMI_DEPENDS "netdata")
+set(CPACK_COMPONENT_PLUGIN-WMI_DESCRIPTION
+    "The remote Windows WMI metrics collection plugin for the Netdata Agent
+ This plugin monitors Windows hosts without installing anything on them: it
+ reads their metrics over WMI, using DCOM or WinRM, and pings each host.")
+
+set(CPACK_DEBIAN_PLUGIN-WMI_PACKAGE_NAME "netdata-plugin-wmi")
+set(CPACK_DEBIAN_PLUGIN-WMI_PACKAGE_SECTION "net")
+set(CPACK_DEBIAN_PLUGIN-WMI_PACKAGE_PREDEPENDS "netdata-user, libcap2-bin")
+set(CPACK_DEBIAN_PLUGIN-WMI_PACKAGE_CONTROL_EXTRA
+    "${PKG_FILES_PATH}/deb/plugin-wmi/postinst")
+set(CPACK_DEBIAN_PLUGIN-WMI_DEBUGINFO_PACKAGE Off)
+
+set(CPACK_RPM_PLUGIN-WMI_PACKAGE_NAME "netdata-plugin-wmi")
+set(CPACK_RPM_PLUGIN-WMI_PACKAGE_SUMMARY "The remote Windows WMI metrics collection plugin for the Netdata Agent")
+set(CPACK_RPM_PLUGIN-WMI_PACKAGE_REQUIRES "netdata = ${CPACK_PACKAGE_VERSION}")
+if(NETDATA_RPM_USER_PREDEP)
+  set(CPACK_RPM_PLUGIN-WMI_PACKAGE_REQUIRES_PRE "${NETDATA_RPM_USER_PREDEP}")
+endif()
+set(CPACK_RPM_PLUGIN-WMI_DEFAULT_USER "root")
+set(CPACK_RPM_PLUGIN-WMI_DEFAULT_GROUP "netdata")
+# CAP_NET_RAW lets the plugin ping the monitored hosts; there is no setuid fallback.
+set(CPACK_RPM_PLUGIN-WMI_USER_FILELIST
+    "%attr(0750,root,netdata) %caps(cap_net_raw=ep) /usr/libexec/netdata/plugins.d/wmi.plugin")
+
+#
 # go.plugin
 #
 
@@ -754,6 +835,34 @@ set(CPACK_RPM_PLUGIN-GO_DEFAULT_GROUP "netdata")
 set(CPACK_RPM_PLUGIN-GO_USER_FILELIST
     "%attr(0750,root,netdata) %caps(cap_dac_read_search,cap_net_admin,cap_net_raw,cap_net_bind_service=eip) /usr/libexec/netdata/plugins.d/go.d.plugin"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/snmp-trap-profile-gen")
+
+#
+# otelcol.plugin and its OpenTelemetry Collector worker
+#
+
+set(CPACK_COMPONENT_PLUGIN-OTELCOL_DEPENDS "netdata")
+set(CPACK_COMPONENT_PLUGIN-OTELCOL_DESCRIPTION
+    "Managed OpenTelemetry Collector pipelines for the Netdata Agent
+ This plugin runs a bundled OpenTelemetry Collector for each enabled pipeline job.")
+
+set(CPACK_DEBIAN_PLUGIN-OTELCOL_PACKAGE_NAME "netdata-plugin-otelcol")
+set(CPACK_DEBIAN_PLUGIN-OTELCOL_PACKAGE_SECTION "net")
+set(CPACK_DEBIAN_PLUGIN-OTELCOL_PACKAGE_PREDEPENDS "netdata-user, libcap2-bin")
+set(CPACK_DEBIAN_PLUGIN-OTELCOL_PACKAGE_CONTROL_EXTRA
+    "${PKG_FILES_PATH}/deb/plugin-otelcol/postinst")
+set(CPACK_DEBIAN_PLUGIN-OTELCOL_DEBUGINFO_PACKAGE Off)
+
+set(CPACK_RPM_PLUGIN-OTELCOL_PACKAGE_NAME "netdata-plugin-otelcol")
+set(CPACK_RPM_PLUGIN-OTELCOL_PACKAGE_SUMMARY "Managed OpenTelemetry Collector pipelines for the Netdata Agent")
+set(CPACK_RPM_PLUGIN-OTELCOL_PACKAGE_REQUIRES "netdata = ${CPACK_PACKAGE_VERSION}")
+if(NETDATA_RPM_USER_PREDEP)
+  set(CPACK_RPM_PLUGIN-OTELCOL_PACKAGE_REQUIRES_PRE "${NETDATA_RPM_USER_PREDEP}")
+endif()
+set(CPACK_RPM_PLUGIN-OTELCOL_DEFAULT_USER "root")
+set(CPACK_RPM_PLUGIN-OTELCOL_DEFAULT_GROUP "netdata")
+set(CPACK_RPM_PLUGIN-OTELCOL_USER_FILELIST
+    "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/otelcol.plugin"
+    "%attr(0750,root,netdata) %caps(cap_net_bind_service=p) /usr/libexec/netdata/plugins.d/netdata-otelcol")
 
 #
 # scripts.d.plugin
@@ -794,11 +903,16 @@ set(CPACK_RPM_PLUGIN-SCRIPTS_USER_FILELIST
 #
 
 if(ENABLE_PLUGIN_DEM)
-  set(CPACK_COMPONENT_PLUGIN-DEM_DEPENDS "netdata")
+  set(CPACK_COMPONENT_PLUGIN-DEM_DEPENDS "netdata;ip-intel-data")
   set(CPACK_COMPONENT_PLUGIN-DEM_DESCRIPTION "Experimental digital experience monitoring for the Netdata Agent")
   set(CPACK_DEBIAN_PLUGIN-DEM_PACKAGE_NAME "netdata-plugin-dem")
   set(CPACK_DEBIAN_PLUGIN-DEM_PACKAGE_SECTION "net")
   set(CPACK_DEBIAN_PLUGIN-DEM_PACKAGE_PREDEPENDS "netdata-user")
+  set(CPACK_DEBIAN_PLUGIN-DEM_PACKAGE_SUGGESTS "netdata-dem-runtime")
+  # Calendar-version runtimes require only API1, so their own dependencies cannot
+  # force migration to the exact Agent pair. Keep the runtime optional.
+  set(CPACK_DEBIAN_PLUGIN-DEM_PACKAGE_BREAKS "netdata-dem-runtime (<< 1:0)")
+  set(CPACK_DEBIAN_PLUGIN-DEM_PACKAGE_PROVIDES "netdata-dem-runtime-api (= 1)")
   set(CPACK_DEBIAN_PLUGIN-DEM_DEBUGINFO_PACKAGE Off)
   configure_file("${PKG_FILES_PATH}/deb/plugin-dem/postinst.in"
                  "${CMAKE_BINARY_DIR}/packaging/plugin-dem/postinst" @ONLY)
@@ -807,7 +921,13 @@ if(ENABLE_PLUGIN_DEM)
 
   set(CPACK_RPM_PLUGIN-DEM_PACKAGE_NAME "netdata-plugin-dem")
   set(CPACK_RPM_PLUGIN-DEM_PACKAGE_SUMMARY "Experimental digital experience monitoring for the Netdata Agent")
-  set(CPACK_RPM_PLUGIN-DEM_PACKAGE_REQUIRES "netdata = ${CPACK_PACKAGE_VERSION}")
+  set(CPACK_RPM_PLUGIN-DEM_PACKAGE_REQUIRES
+      "netdata = ${CPACK_PACKAGE_VERSION}, netdata-ip-intel-data = ${CPACK_RPM_PACKAGE_VERSION}")
+  set(CPACK_RPM_PLUGIN-DEM_PACKAGE_PROVIDES "netdata-dem-runtime-api = 1")
+  set(CPACK_RPM_PLUGIN-DEM_PACKAGE_CONFLICTS "netdata-dem-runtime < 1:0")
+  if(NETDATA_RPM_PLUGIN_SUGGESTS)
+    set(CPACK_RPM_PLUGIN-DEM_PACKAGE_SUGGESTS "netdata-dem-runtime")
+  endif()
   if(NETDATA_RPM_USER_PREDEP)
     set(CPACK_RPM_PLUGIN-DEM_PACKAGE_REQUIRES_PRE "${NETDATA_RPM_USER_PREDEP}")
   endif()
@@ -971,7 +1091,7 @@ set(CPACK_RPM_PLUGIN-OTEL_USER_FILELIST
 # netflow.plugin
 #
 
-set(CPACK_COMPONENT_PLUGIN-NETFLOW_DEPENDS "netdata")
+set(CPACK_COMPONENT_PLUGIN-NETFLOW_DEPENDS "netdata;ip-intel-data")
 set(CPACK_COMPONENT_PLUGIN-NETFLOW_DESCRIPTION
 		"The NetFlow/IPFIX/sFlow flow analysis plugin for the Netdata Agent
  This plugin ingests, stores, and serves NetFlow/IPFIX/sFlow flow data for
@@ -982,14 +1102,17 @@ set(CPACK_DEBIAN_PLUGIN-NETFLOW_PACKAGE_SECTION "net")
 set(CPACK_DEBIAN_PLUGIN-NETFLOW_PACKAGE_PREDEPENDS "netdata-user")
 
 set(CPACK_DEBIAN_PLUGIN-NETFLOW_PACKAGE_CONTROL_EXTRA
-	  "${PKG_FILES_PATH}/deb/plugin-netflow/postinst")
+	  "${PKG_FILES_PATH}/deb/plugin-netflow/postinst"
+	  "${PKG_FILES_PATH}/deb/plugin-netflow/postrm")
 
 set(CPACK_DEBIAN_PLUGIN-NETFLOW_DEBUGINFO_PACKAGE Off)
 
 set(CPACK_RPM_PLUGIN-NETFLOW_PACKAGE_NAME "netdata-plugin-netflow")
 set(CPACK_RPM_PLUGIN-NETFLOW_PACKAGE_SUMMARY "The NetFlow/IPFIX/sFlow flow analysis plugin for the Netdata Agent")
-set(CPACK_RPM_PLUGIN-NETFLOW_PACKAGE_REQUIRES "netdata = ${CPACK_PACKAGE_VERSION}")
+set(CPACK_RPM_PLUGIN-NETFLOW_PACKAGE_REQUIRES
+    "netdata = ${CPACK_PACKAGE_VERSION}, netdata-ip-intel-data = ${CPACK_RPM_PACKAGE_VERSION}")
 set(CPACK_RPM_PLUGIN-NETFLOW_PACKAGE_CONFLICTS "netdata < ${CPACK_PACKAGE_VERSION}")
+set(CPACK_RPM_PLUGIN-NETFLOW_POST_UNINSTALL_SCRIPT_FILE "${PKG_FILES_PATH}/rpm/plugin-netflow/postun")
 if(NETDATA_RPM_USER_PREDEP)
   set(CPACK_RPM_PLUGIN-NETFLOW_PACKAGE_REQUIRES_PRE "${NETDATA_RPM_USER_PREDEP}")
 endif()
@@ -998,6 +1121,34 @@ set(CPACK_RPM_PLUGIN-NETFLOW_DEFAULT_GROUP "netdata")
 set(CPACK_RPM_PLUGIN-NETFLOW_USER_FILELIST
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/netflow-plugin"
     "%attr(0750,root,netdata) /usr/sbin/topology-ip-intel-downloader")
+
+#
+# Shared stock ASN/GEO databases for NetFlow and DEM/RUM.
+# Keep per-architecture artifacts like the native build lanes; all/noarch would
+# publish duplicate package identities from independently built/signed lanes.
+#
+
+set(CPACK_COMPONENT_IP-INTEL-DATA_DESCRIPTION
+    "Stock IP intelligence databases for Netdata NetFlow and real user monitoring")
+set(CPACK_DEBIAN_IP-INTEL-DATA_PACKAGE_NAME "netdata-ip-intel-data")
+set(CPACK_DEBIAN_IP-INTEL-DATA_PACKAGE_SECTION "net")
+set(CPACK_DEBIAN_IP-INTEL-DATA_PACKAGE_SHLIBDEPS OFF)
+set(CPACK_DEBIAN_IP-INTEL-DATA_DEBUGINFO_PACKAGE Off)
+# Both consumers require this release's data package. Coordinate older NetFlow
+# owners using the same release boundary, including stable-branch backports.
+set(CPACK_DEBIAN_IP-INTEL-DATA_PACKAGE_BREAKS "netdata-plugin-netflow (<< ${CPACK_PACKAGE_VERSION})")
+set(CPACK_DEBIAN_IP-INTEL-DATA_PACKAGE_REPLACES "netdata-plugin-netflow (<< ${CPACK_PACKAGE_VERSION})")
+
+set(CPACK_RPM_IP-INTEL-DATA_PACKAGE_NAME "netdata-ip-intel-data")
+set(CPACK_RPM_IP-INTEL-DATA_PACKAGE_SUMMARY "Stock IP intelligence databases for Netdata")
+# CPack has no per-component License setting. This data-only template retains
+# CPack's generated identity, conflict and file list with the payload's license.
+set(CPACK_RPM_IP-INTEL-DATA_USER_BINARY_SPECFILE "${PKG_FILES_PATH}/rpm/ip-intel-data.spec.in")
+set(CPACK_RPM_IP-INTEL-DATA_PACKAGE_CONFLICTS "netdata-plugin-netflow < ${CPACK_RPM_PACKAGE_VERSION}")
+set(CPACK_RPM_IP-INTEL-DATA_DEBUGINFO_PACKAGE Off)
+set(CPACK_RPM_IP-INTEL-DATA_DEFAULT_USER "root")
+set(CPACK_RPM_IP-INTEL-DATA_DEFAULT_GROUP "root")
+set(CPACK_RPM_IP-INTEL-DATA_USER_FILELIST "%license /usr/share/doc/netdata-ip-intel-data/copyright")
 
 #
 # nfacct.plugin
@@ -1088,7 +1239,6 @@ set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_CONFLICTS "netdata (<< 1.40)")
 set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_PREDEPENDS "netdata-user")
 set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_SUGGESTS "sudo")
 set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_DEPENDS "python3")
-set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_ARCHITECTURE "all")
 
 set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_CONTROL_EXTRA
 	  "${PKG_FILES_PATH}/deb/plugin-pythond/postinst")
@@ -1306,8 +1456,17 @@ endif()
 if(ENABLE_PLUGIN_FREEIPMI)
         list(APPEND CPACK_COMPONENTS_ALL "plugin-freeipmi")
 endif()
+if(ENABLE_PLUGIN_IPMI)
+  list(APPEND CPACK_COMPONENTS_ALL "plugin-ipmi")
+endif()
+if(ENABLE_PLUGIN_WMI)
+  list(APPEND CPACK_COMPONENTS_ALL "plugin-wmi")
+endif()
 if(ENABLE_PLUGIN_GO)
         list(APPEND CPACK_COMPONENTS_ALL "plugin-go")
+endif()
+if(OS_LINUX AND ENABLE_PLUGIN_GO)
+  list(APPEND CPACK_COMPONENTS_ALL "plugin-otelcol")
 endif()
 if(ENABLE_PLUGIN_IBM)
   list(APPEND CPACK_COMPONENTS_ALL "plugin-ibm")
@@ -1327,6 +1486,9 @@ if(ENABLE_PLUGIN_NFACCT)
 endif()
 if(ENABLE_PLUGIN_NETFLOW)
         list(APPEND CPACK_COMPONENTS_ALL "plugin-netflow")
+endif()
+if((ENABLE_PLUGIN_NETFLOW OR ENABLE_PLUGIN_DEM) AND NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR)
+  list(APPEND CPACK_COMPONENTS_ALL "ip-intel-data")
 endif()
 if(ENABLE_PLUGIN_PERF)
         list(APPEND CPACK_COMPONENTS_ALL "plugin-perf")
@@ -1369,4 +1531,5 @@ if(OS_WINDOWS)
         list(APPEND CPACK_COMPONENTS_ALL "netdata_driver" "netdata_driver_inf" "wevt_netdata_dll")
 endif()
 
+include("${PKG_FILES_PATH}/../../dem-runtime/native/CMakeLists.txt")
 include(CPack)

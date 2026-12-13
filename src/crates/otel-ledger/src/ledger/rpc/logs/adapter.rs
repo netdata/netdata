@@ -37,7 +37,7 @@ use otel_logs_identity::ServiceStream;
 /// `(service.namespace, service.name)` identity for display.
 #[derive(Debug, Clone)]
 struct StreamStat {
-    /// The partition's opaque `part_key` (the option id the selector echoes back).
+    /// The partition's opaque `partition_key` (the option id the selector echoes back).
     ns_hash: u64,
     /// `(service.namespace, service.name)` for display.
     stream: ServiceStream,
@@ -51,7 +51,7 @@ impl StreamStat {
     /// Decode a neutral [`PartitionStat`]'s `content_meta` into the logs identity.
     fn from_partition(p: PartitionStat) -> Self {
         Self {
-            ns_hash: p.part_key,
+            ns_hash: p.partition_key,
             stream: otel_logs_identity::decode_content_meta_or_empty(&p.content_meta),
             total_size: p.total_size,
             file_count: p.file_count,
@@ -159,7 +159,8 @@ pub fn stream_required_params(partitions: Vec<PartitionStat>) -> Vec<RequiredPar
         return Vec::new();
     }
     // Decode each partition's opaque identity, then sort by `(namespace, name)`
-    // for display (the substrate yields them ordered by opaque `part_key`).
+    // for display (the substrate yields them ordered by opaque
+    // `partition_key`).
     let mut stats: Vec<StreamStat> = partitions
         .into_iter()
         .map(StreamStat::from_partition)
@@ -362,10 +363,8 @@ fn facet_from_sfst(order: usize, sfst_facet: &sfst::FacetResult) -> Facet {
 /// triples on each [`DataPoint`].
 ///
 /// Appends an `"(unset)"` trailer dimension counting per-bucket logs that
-/// match the filter but don't carry `field`. Matches the legacy
-/// systemd-journal wire shape (journal-function/src/netdata/histogram.rs):
-/// `result.labels` ends with `"(unset)"`, each `DataPoint.items` carries
-/// an extra trailing triple.
+/// match the filter but don't carry `field`: `result.labels` ends with
+/// `"(unset)"`, each `DataPoint.items` carries an extra trailing triple.
 fn histogram_from_sfst(field: &str, timeline: &sfst::Timeline) -> Histogram {
     const UNSET_LABEL: &str = "(unset)";
 
@@ -467,9 +466,8 @@ fn build_columns(fields: &[String], facetable: &BTreeSet<&str>) -> serde_json::V
 
     let mut columns = serde_json::Map::new();
     // The UI formats the cell from `valueOptions.transform`, not from
-    // `type` (which only selects the cell component). Match the legacy
-    // journal column (journal-function/src/netdata/columns.rs): a
-    // `timestamp` cell carrying a µs value rendered via the
+    // `type` (which only selects the cell component). Match the
+    // systemd-journal column: a `timestamp` cell carrying a µs value rendered via the
     // `datetime_usec` transform.
     columns.insert(
         "timestamp".into(),
@@ -525,7 +523,7 @@ fn group_row_fields(row: &sfst::MaterializedRow) -> HashMap<&str, Vec<&str>> {
 /// cells). The dedicated severity cell takes the **last** `severity_text`
 /// value in row order. Row pairs are interned resource → scope → record,
 /// and a record's top-level scalars (incl. `severity_text`) come before
-/// its `attributes.*` (ng-flatten/src/common.rs, ng-index/src/sfst_build.rs),
+/// its `attributes.*` (ng-flatten/src/common.rs, ng-index/src/indexing.rs),
 /// so the last value is the projected LogRecord severity unless an
 /// attribute also carries the name — in that clash the attribute wins.
 fn build_row_cells(

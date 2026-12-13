@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/gosnmp/gosnmp"
+	"github.com/netdata/gosnmp"
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 	"gopkg.in/yaml.v2"
 
@@ -25,12 +25,12 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/dedup"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/enrichment"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/enrichment/netdataadapter"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/hostidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/profiletest"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/receiver"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/traptest"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/reversedns"
 )
 
@@ -46,7 +46,7 @@ type v3SecuredTrapSpec struct {
 	authKey     string
 	privKey     string
 	trapOID     string
-	extra       []gosnmp.SnmpPDU
+	extra       []gosnmp.VarBind
 }
 
 func (s v3SecuredTrapSpec) traptest() traptest.V3Spec {
@@ -56,15 +56,15 @@ func (s v3SecuredTrapSpec) traptest() traptest.V3Spec {
 	}
 }
 
-func buildV2cTrap(t testing.TB, community, trapOID string, extra ...gosnmp.SnmpPDU) []byte {
+func buildV2cTrap(t testing.TB, community, trapOID string, extra ...gosnmp.VarBind) []byte {
 	return traptest.BuildV2cTrap(t, community, trapOID, extra...)
 }
 
-func buildV3TrapWithEngineID(t testing.TB, user, engineIDHex, trapOID string, extra ...gosnmp.SnmpPDU) []byte {
+func buildV3TrapWithEngineID(t testing.TB, user, engineIDHex, trapOID string, extra ...gosnmp.VarBind) []byte {
 	return traptest.BuildV3TrapWithEngineID(t, user, engineIDHex, trapOID, extra...)
 }
 
-func buildV3Trap(t testing.TB, user, trapOID string, extra ...gosnmp.SnmpPDU) []byte {
+func buildV3Trap(t testing.TB, user, trapOID string, extra ...gosnmp.VarBind) []byte {
 	return traptest.BuildV3Trap(t, user, trapOID, extra...)
 }
 
@@ -72,7 +72,7 @@ func buildV3SecuredTrap(t testing.TB, spec v3SecuredTrapSpec) []byte {
 	return traptest.BuildV3SecuredTrap(t, spec.traptest())
 }
 
-func buildV3SecuredTrapWithFlags(t testing.TB, spec v3SecuredTrapSpec, flags gosnmp.SnmpV3MsgFlags) []byte {
+func buildV3SecuredTrapWithFlags(t testing.TB, spec v3SecuredTrapSpec, flags gosnmp.SecurityLevel) []byte {
 	return traptest.BuildV3SecuredTrapWithFlags(t, spec.traptest(), flags)
 }
 
@@ -162,14 +162,14 @@ func newTestJob(policy Policy, registry *telemetry.Registry, trapEnricher *enric
 }
 
 type staticHostIdentity struct {
-	provider hostidentity.Provider
+	provider eventjournal.Host
 }
 
-func (s staticHostIdentity) FreshJournal() (hostidentity.Provider, error) {
+func (s staticHostIdentity) Fresh() (eventjournal.Host, error) {
 	return s.provider, nil
 }
 
-func (s staticHostIdentity) CachedFallback() (hostidentity.Provider, error) {
+func (s staticHostIdentity) CachedFallback() (eventjournal.Host, error) {
 	return s.provider, nil
 }
 
@@ -190,15 +190,24 @@ func newTestReceiver(j *Job, cfg receiver.PolicyConfig) *receiver.Receiver {
 func bindTestReceiver(t *testing.T, j *Job) *receiver.Receiver {
 	t.Helper()
 	recv := newTestReceiver(j, receiver.PolicyConfig{
-		Listen: receiver.ListenConfig{Endpoints: []receiver.Endpoint{{
-			Protocol: "udp", Address: "127.0.0.1", Port: freeUDPPort(t),
-		}}},
+		Listen: testListenPlan(t, freeUDPPort(t)),
 	})
 	if _, err := recv.Bind(); err != nil {
 		t.Fatalf("bind test receiver: %v", err)
 	}
 	t.Cleanup(recv.Close)
 	return recv
+}
+
+func testListenPlan(t testing.TB, port int) receiver.ListenPlan {
+	t.Helper()
+	plan, err := receiver.PlanListen(receiver.ListenConfig{
+		Endpoints: []receiver.Endpoint{{Protocol: "udp", Address: "127.0.0.1", Port: port}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
 }
 
 func newDefaultTestV2Job(writer output.Writer, indexes ...*catalog.Epoch) *Job {

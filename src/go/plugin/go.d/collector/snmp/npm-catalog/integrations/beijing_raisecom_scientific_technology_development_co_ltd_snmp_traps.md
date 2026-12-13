@@ -158,8 +158,7 @@ Netdata decodes **826 trap definitions** from Beijing Raisecom Scientific Techno
 
 ### Coverage by MIB
 
-<details>
-<summary>59 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>59 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

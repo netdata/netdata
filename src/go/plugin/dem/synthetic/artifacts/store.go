@@ -6,17 +6,32 @@ package artifacts
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/gofrs/flock"
+	"github.com/netdata/netdata/go/plugins/plugin/dem/synthetic"
 )
 
 const FetchMaxBytes int64 = 5 << 20
+
+// CaptureError identifies a hard size failure (copy growth or failure to close an
+// oversized source) that prevented publication of the entire set. Initial oversize
+// alone is skipped.
+type CaptureError struct {
+	ID  string
+	Err error
+}
+
+func (e *CaptureError) Error() string { return e.Err.Error() }
+func (e *CaptureError) Unwrap() error { return e.Err }
+
+func ValidArtifactID(id string) bool { return artifactIDPattern.MatchString(id) }
 
 var (
 	ErrClosed         = os.ErrClosed
@@ -31,15 +46,21 @@ var (
 	artifactIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
 )
 
+// Manifest is Go-authored capture membership, independent of run history.
+type Manifest struct {
+	VnodeGUID   string               `json:"vnode_guid,omitempty"`
+	JobID       string               `json:"job_id"`
+	RunID       string               `json:"run_id"`
+	PublishedUS int64                `json:"published_us"`
+	Artifacts   []synthetic.Artifact `json:"artifacts"`
+}
+
 type manifest struct {
 	Version int `json:"version"`
 	Manifest
 }
 
-func validJobID(id string) bool {
-	kind, name, ok := strings.Cut(id, ":")
-	return ok && (kind == "journey" || kind == "lighthouse") && strings.TrimSpace(name) != ""
-}
+type captureOwner struct{ JobID, VnodeGUID string }
 
 // Store serializes publication, fetch, expiry and close. Work may only be
 // finalized after its caller has joined the complete supervised process tree.
@@ -51,13 +72,14 @@ type Store struct {
 	temporary bool
 	lock      *flock.Flock
 	closed    bool
-	active    map[string]string
+	active    map[string]captureOwner
 	uncertain map[string]bool
 	policy    *Policy
 	cleanup   Cleanup
 	eviction  evictionIO
 	// Inventory uses the same rooted filesystem; tests can fail enumeration alone.
-	inventoryFS fs.FS
+	inventoryFS       fs.FS
+	observedPublished atomic.Bool
 }
 
 // Open takes one lifetime filesystem lock. Empty path creates a private store.
@@ -101,7 +123,7 @@ func Open(name string) (_ *Store, retErr error) {
 		root:        root,
 		path:        name,
 		temporary:   temporary,
-		active:      make(map[string]string),
+		active:      make(map[string]captureOwner),
 		uncertain:   make(map[string]bool),
 		inventoryFS: root.FS(),
 	}
@@ -148,6 +170,7 @@ func Open(name string) (_ *Store, retErr error) {
 	if err != nil {
 		return nil, err
 	}
+	s.observedPublished.Store(s.publishedAtStartup())
 	s.eviction = evictionIO{
 		rename:    root.Rename,
 		removeAll: root.RemoveAll,
@@ -156,6 +179,8 @@ func Open(name string) (_ *Store, retErr error) {
 	return s, nil
 }
 
+// Close reports incomplete temporary cleanup while preserving uncertain work.
+// Persistent stores leave their files for the next owner.
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -189,6 +214,8 @@ func (s *Store) Close() error {
 		}
 		if removable {
 			err = errors.Join(err, s.root.RemoveAll("runs"))
+		} else {
+			err = errors.Join(err, errors.New("temporary artifact store cleanup is incomplete"))
 		}
 		if removable && err == nil {
 			err = errors.Join(err, os.RemoveAll(s.path))
@@ -196,4 +223,23 @@ func (s *Store) Close() error {
 	}
 	s.closed = true
 	return errors.Join(err, s.root.Close(), s.lock.Close())
+}
+
+// HasObservedPublished is a prompt Function-discovery hint, not proof that a
+// capture is readable. Once true it stays true for this store's lifetime.
+func (s *Store) HasObservedPublished() bool {
+	return s.observedPublished.Load()
+}
+
+func (s *Store) publishedAtStartup() bool {
+	// Only the published namespace counts. Do not scan payloads or workspaces.
+	// Unknown entries or enumeration errors keep catalogue diagnostics reachable;
+	// normal manifest/ownership validation still governs every read and deletion.
+	dir, err := s.root.Open("runs")
+	if err != nil {
+		return true
+	}
+	defer dir.Close()
+	names, err := dir.Readdirnames(1)
+	return len(names) != 0 || (err != nil && !errors.Is(err, io.EOF))
 }

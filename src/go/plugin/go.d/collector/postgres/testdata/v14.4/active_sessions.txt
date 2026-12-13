@@ -1,0 +1,8 @@
+  datname   | wait_event_type | sessions
+------------+-----------------+----------
+ postgres   |                 |        2
+ postgres   | IO              |        1
+ postgres   | Lock            |        3
+ production | LWLock          |        1
+ production | Client          |        1
+ template1  | IPC             |        1

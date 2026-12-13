@@ -36,7 +36,7 @@ func (c *Client) finalizeGraphMembership(graph *resourceGraph, traversalFinished
 	}
 	c.graphMu.Lock()
 	defer c.graphMu.Unlock()
-	if graph.Complete {
+	if graph.coverage == coverageComplete {
 		for key := range c.graphMembership {
 			if !observed[key] {
 				delete(c.graphMembership, key)

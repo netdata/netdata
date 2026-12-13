@@ -16,9 +16,10 @@ a `data-collection.databases` category; a new alert channel is an `agent_notific
    `device.json` do: a five-line schema that `$ref`s `collector.json`, forked only when fields diverge. For a thin type
    (overview, setup, troubleshooting) clone `logs.json` or `exporter.json`.
 2. **`gen_integrations.py`**: a `<TYPE>_SOURCES` list, a `<TYPE>_VALIDATOR` from `make_validator`, a
-   `<TYPE>_RENDER_KEYS` list, a `load_<type>` and `render_<type>` pair, and the two concatenations in `main()` (rich and
-   clean). Render keys are a downstream contract, not a docs choice: every section the website or cloud-frontend treats
-   as content must be emitted as a Markdown string (`../in-app-contract.md`). When the schema reuses `collector.json`,
+   `<TYPE>_RENDER_KEYS` list, a `load_<type>` and `render_<type>` pair (the latter rendering its sections through
+   `render_sections`), and the two concatenations in `main()` (rich and clean). Render keys are a downstream contract,
+   not a docs choice: every section the website or cloud-frontend treats as content must be emitted as a Markdown
+   string (`../in-app-contract.md`). When the schema reuses `collector.json`,
    default to the collector render keys.
 3. **`gen_docs_integrations.py`**: a `mode` branch in `build_readme_from_integration` (frontmatter, message, sections,
    `learn_rel_path`), a branch in `main()` that dispatches the type, and, if the output location differs from

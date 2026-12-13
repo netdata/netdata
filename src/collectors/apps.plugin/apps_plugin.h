@@ -7,16 +7,15 @@
 #include "libnetdata/libnetdata.h"
 
 #if defined(OS_LINUX)
-#include "../ebpf.plugin/ebpfgo.plugin/apps_ebpf_shared_pid_row.h"
+#include "../collectors-ipc/ebpfgo_shared_memory.h"
 #ifndef NETDATA_APP_FAMILY
 #define NETDATA_APP_FAMILY "app"
 #endif
 
 struct apps_ebpf_cachestat_totals {
-    uint64_t account_page_dirtied;
-    uint64_t add_to_page_cache_lru;
-    uint64_t mark_buffer_dirty;
-    uint64_t mark_page_accessed;
+    uint64_t hit, miss, dirty; // Running totals for incremental charts.
+    uint64_t interval_hit, interval_miss;
+    uint64_t ratio;
 };
 
 /* Per-target directory-cache totals for the most recent Go-plugin interval.
@@ -213,7 +212,6 @@ extern bool include_exited_childs;
 extern bool enable_function_cmdline;
 extern bool proc_pid_cmdline_is_needed;
 extern int enable_file_charts;
-extern bool obsolete_file_charts;
 
 extern size_t
     global_iterations_counter,
@@ -316,6 +314,12 @@ struct openfds {
 //
 // - Each entry in /etc/apps_groups.conf creates a target.
 // - Each user and group used by a process in the system, creates a target.
+//
+// Every target type except TARGET_TYPE_APP_GROUP is dynamic: it is created on
+// first sight of an identity, retired once no process has referenced it for
+// retire_targets_after_s, and admitted only while its family holds fewer than
+// max_targets_per_family; beyond that, new identities aggregate into the
+// family's overflow target.
 
 struct pid_on_target {
     int32_t pid;
@@ -338,6 +342,17 @@ typedef enum __attribute__((packed)) {
 #endif
     TARGET_TYPE_TREE,
 } TARGET_TYPE;
+
+// the optional chart groups a target has announced to netdata, so that
+// retirement obsoletes exactly what was defined
+typedef enum __attribute__((packed)) {
+    TARGET_CHARTS_BASE              = (1 << 0), // the charts every exposed target has
+    TARGET_CHARTS_FILES             = (1 << 1),
+    TARGET_CHARTS_EBPF_CACHESTAT    = (1 << 2),
+    TARGET_CHARTS_EBPF_DCSTAT       = (1 << 3),
+    TARGET_CHARTS_EBPF_FD           = (1 << 4),
+    TARGET_CHARTS_EBPF_FD_ERRORS    = (1 << 5),
+} TARGET_CHARTS;
 
 typedef enum __attribute__((packed)) {
     // CPU utilization time
@@ -459,9 +474,7 @@ struct target {
     kernel_uint_t uptime_max;
 
 #if defined(OS_LINUX)
-    struct ebpf_publish_cachestat cachestat;
-    struct apps_ebpf_cachestat_totals cachestat_totals;
-    struct apps_ebpf_cachestat_totals cachestat_totals_prev;
+    struct apps_ebpf_cachestat_totals cachestat;
     struct apps_ebpf_dcstat_totals dcstat_totals;
     struct apps_ebpf_fd_totals fd_totals;
 #endif
@@ -475,6 +488,11 @@ struct target {
 
     bool exposed:1;         // if set, we have sent this to netdata
     bool needs_smaps_update:1;
+    bool overflow:1;        // the family's overflow target - never matched by identity
+    TARGET_CHARTS charts;   // the chart groups announced to netdata
+
+    size_t referenced_iteration;    // the last iteration a process referenced this target
+    usec_t last_active_ut;          // monotonic time of that iteration
 
     struct pid_on_target *root_pid; // list of aggregated pids for target debugging
 
@@ -563,17 +581,27 @@ struct pid_stat {
     struct target *target;          // app_groups.conf/tree targets
     struct target *prev_target;
 
+    // A process placed in a family's overflow target keeps it only while its
+    // identity (the key) and the family's generation are unchanged.
 #if (PROCESSES_HAVE_UID == 1)
     struct target *uid_target;      // uid based targets
+    uid_t uid_overflow_key;
+    size_t uid_overflow_generation;
 #endif
 #if (PROCESSES_HAVE_GID == 1)
     struct target *gid_target;      // gid based targets
+    gid_t gid_overflow_key;
+    size_t gid_overflow_generation;
 #endif
 #if (PROCESSES_HAVE_SID == 1)
     struct target *sid_target;      // sid based targets
+    STRING *sid_overflow_key;       // own reference
+    size_t sid_overflow_generation;
 #endif
 #if (PROCESSES_HAVE_SERVICE == 1)
     struct target *service_target;  // service based targets
+    STRING *service_overflow_key;   // own reference
+    size_t service_overflow_generation;
 #endif
 
     STRING *comm_orig;              // the command, as-collected
@@ -585,6 +613,12 @@ struct pid_stat {
     STRING *cgroup_path;            // /proc/PID/cgroup selected lookup key
     struct cgroup_lookup_entry *cgroup_cache; // borrowed pointer, protected by apps_pids_mutex
     uint64_t starttime;             // raw /proc/PID/stat field 21, in clock ticks
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+    uint64_t scope_generation, scope_from, scope_to;
+    dev_t scope_proc_device;
+    ino_t scope_proc_inode;
+    bool scope_birth_tick_elapsed;
+#endif
 #endif
 
 #if defined(OS_WINDOWS)
@@ -639,6 +673,8 @@ struct pid_stat {
     bool is_aggregator:1;           // true when this pid is a process aggregator
 
     bool matched_by_config:1;
+    bool comm_collected:1;          // an empty comm is valid and has no STRING allocation
+    bool identity_changed:1;        // invalidate inherited targets after collection
 
 #if (PROCESSES_HAVE_STATE == 1)
     char state;
@@ -676,8 +712,8 @@ struct pid_stat {
 #endif
 
     struct ebpf_pid_stat ebpf;
-    // last cachestat ct we consumed; gates per-PID delta accumulation
-    uint64_t ebpf_cachestat_ct;
+    // Last consumed cachestat row, retained when a PID or its module is missing.
+    ebpfgo_cachestat_interval_t ebpf_cachestat_interval;
     // last dcstat ct we consumed; gates per-PID delta accumulation
     uint64_t ebpf_dcstat_ct;
     // last fd ct we consumed; gates per-PID delta accumulation
@@ -739,6 +775,7 @@ void apps_managers_and_aggregators_init(void);
 void apps_pids_init(void);
 
 #if (PROCESSES_HAVE_CMDLINE == 1)
+// Returns 0 on a failed read and leaves p->cmdline unchanged; update_pid_comm() decides whether to clear it.
 int read_proc_pid_cmdline(struct pid_stat *p);
 #endif
 
@@ -782,6 +819,14 @@ struct pid_stat *find_pid_entry(pid_t pid);
 void del_pid_entry(pid_t pid);
 void update_pid_comm(struct pid_stat *p, const char *comm);
 void update_pid_cmdline(struct pid_stat *p, const char *cmdline);
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+extern uint64_t apps_process_scope_generation;
+void apps_reset_pid_identity(struct pid_stat *p);
+bool apps_update_scoped_pid_comm(struct pid_stat *p, const char *comm);
+uint64_t apps_process_scope_begin(void);
+uint64_t apps_process_scope_monotonic_ns(void);
+void apps_process_scope_publish(uint64_t generation, uint64_t completed);
+#endif
 
 bool is_process_a_manager(struct pid_stat *p);
 bool is_process_an_aggregator(struct pid_stat *p);
@@ -789,6 +834,57 @@ bool is_process_an_interpreter(struct pid_stat *p);
 
 // --------------------------------------------------------------------------------------------------------------------
 // targets management
+
+#define RETIRE_TARGETS_AFTER_DEFAULT_S 3600
+#define MAX_TARGETS_PER_FAMILY_DEFAULT 500
+
+extern time_t retire_targets_after_s;
+extern size_t max_targets_per_family;
+
+// a family is one list of targets, reported under one chart type
+struct target_family {
+    struct target **root;
+    const char *type;           // chart type: app, user, usergroup, service
+    const char *lbl_name;       // the chart label carrying the target name
+    const char *title;          // chart title prefix
+    bool *enabled;              // charts enabled for this family (NULL = always)
+
+    size_t dynamic;             // dynamic targets linked, excluding the overflow target
+    size_t retired;             // dynamic targets retired so far
+    size_t generation;          // bumped whenever a real target is linked or retired
+    struct target *overflow;    // where new identities go while the family is at its cap
+    bool cap_logged;
+};
+
+typedef enum {
+    TARGET_FAMILY_APPS = 0,
+#if (PROCESSES_HAVE_UID == 1)
+    TARGET_FAMILY_UID,
+#endif
+#if (PROCESSES_HAVE_GID == 1)
+    TARGET_FAMILY_GID,
+#endif
+#if (PROCESSES_HAVE_SID == 1)
+    TARGET_FAMILY_SID,
+#endif
+#if (PROCESSES_HAVE_SERVICE == 1)
+    TARGET_FAMILY_SERVICE,
+#endif
+    TARGET_FAMILY_MAX,
+} TARGET_FAMILY;
+
+extern struct target_family target_families[TARGET_FAMILY_MAX];
+
+static inline bool target_family_enabled(const struct target_family *f) {
+    return !f->enabled || *f->enabled;
+}
+
+static inline bool target_family_at_cap(TARGET_FAMILY family) {
+    return target_families[family].dynamic >= max_targets_per_family;
+}
+
+void apps_targets_mark_referenced(void);
+void apps_targets_retire(void);
 
 struct target *find_target_by_name(struct target *base, const char *name);
 struct target *get_tree_target(struct pid_stat *p);
@@ -822,8 +918,9 @@ int read_apps_groups_conf(const char *path, const char *file);
 // --------------------------------------------------------------------------------------------------------------------
 // output
 
-void send_charts_updates_to_netdata(struct target *root, const char *type, const char *lbl_name, const char *title);
-void send_collected_data_to_netdata(struct target *root, const char *type, usec_t dt);
+void send_charts_updates_to_netdata(struct target_family *f);
+void send_collected_data_to_netdata(struct target_family *f, usec_t dt);
+void send_target_charts_obsolete(struct target *w, const struct target_family *f);
 void send_resource_usage_to_netdata(usec_t dt);
 
 #if (PROCESSES_HAVE_STATE == 1)

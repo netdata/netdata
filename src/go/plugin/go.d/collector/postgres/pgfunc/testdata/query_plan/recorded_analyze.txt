@@ -1,0 +1,5 @@
+Update on p3_orders  (cost=0.29..8.47 rows=0 width=0) (actual time=0.031..0.031 rows=0 loops=1)
+  ->  Index Scan using p3_orders_customer on p3_orders  (cost=0.29..8.47 rows=2 width=38) (actual time=0.021..0.021 rows=0 loops=1)
+        Index Cond: (customer = 76)
+Planning Time: 0.046 ms
+Execution Time: 0.056 ms

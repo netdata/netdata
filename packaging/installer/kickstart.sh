@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Next unused error code: F052F
+# Next unused error code: F0535
 
 # ======================================================================
 # Constants
@@ -20,8 +20,8 @@ KICKSTART_SOURCE="$(
     echo "$(pwd -P)/${self##*/}"
 )"
 DEFAULT_PLUGIN_PACKAGES=""
-REPOCONFIG_DEB_VERSION="5-5"
-REPOCONFIG_RPM_VERSION="5-5"
+REPOCONFIG_DEB_VERSION="5-6"
+REPOCONFIG_RPM_VERSION="5-6"
 START_TIME="$(date +%s)"
 STATIC_INSTALL_ARCHES="x86_64 armv7l armv6l aarch64"
 
@@ -52,8 +52,8 @@ FORUM_URL="https://community.netdata.cloud/"
 INSTALL_DOC_URL="https://learn.netdata.cloud/docs/install-the-netdata-agent/one-line-installer-for-all-linux-systems"
 PACKAGES_SCRIPT="https://raw.githubusercontent.com/netdata/netdata/master/packaging/installer/install-required-packages.sh"
 PUBLIC_CLOUD_URL="https://app.netdata.cloud"
-RELEASE_INFO_URL="https://repo.netdata.cloud/releases"
 STABLE_REPO_URL_PREFIX="https://repository.netdata.cloud/repos/stable"
+PREVIEW_REPO_URL_PREFIX="https://repository.netdata.cloud/repos/preview"
 NIGHTLY_REPO_URL_PREFIX="https://repository.netdata.cloud/repos/edge"
 REPOCONFIG_URL_PREFIX="https://repository.netdata.cloud/repos/repoconfig"
 TELEMETRY_URL="https://us-east1-netdata-analytics-bi.cloudfunctions.net/ingest_agent_events"
@@ -67,6 +67,7 @@ SELECTED_INSTALL_METHOD="none"
 INSTALL_TYPE="unknown"
 INSTALL_PREFIX=""
 NETDATA_AUTO_UPDATES="default"
+NETDATA_INSTALL_DEM_RUNTIME=0
 NETDATA_CLAIM_URL="https://app.netdata.cloud"
 NETDATA_COMMAND="default"
 NETDATA_INSTALLER_OPTIONS=""
@@ -112,7 +113,30 @@ RELEASE_BADNET_MSG="This usually means there is some networking issue preventing
 # ======================================================================
 # Core program logic
 
+# An explicit preview selection always uses that channel, including version pins.
+release_channel_for_version() {
+  if [ "${2}" = preview ]; then
+    echo preview
+  elif echo "${1}" | grep -Eq '^[[:digit:]]+\.[[:digit:]]+\.[[:digit:]]+(\+[[:alnum:].-]+)?$'; then
+    echo stable
+  elif echo "${1}" | grep -Eq 'nightly|-[[:digit:]]+-g[[:xdigit:]]+$'; then
+    echo nightly
+  elif echo "${1}" | grep -Eq '^[[:digit:]]+\.[[:digit:]]+\.[[:digit:]]+[-~][[:alnum:]][[:alnum:].+-]*$'; then
+    echo preview
+  else
+    echo nightly
+  fi
+}
+
 main() {
+  if [ -n "${INSTALL_VERSION}" ]; then
+    NEW_SELECTED_RELEASE_CHANNEL="$(release_channel_for_version "${INSTALL_VERSION}" "${SELECTED_RELEASE_CHANNEL}")"
+    if [ "${NEW_SELECTED_RELEASE_CHANNEL}" != "${SELECTED_RELEASE_CHANNEL}" ]; then
+      warning "Selected release channel does not match this version and it will be changed automatically."
+      SELECTED_RELEASE_CHANNEL="${NEW_SELECTED_RELEASE_CHANNEL}"
+    fi
+  fi
+
   case "${ACTION}" in
     uninstall)
       uninstall
@@ -146,19 +170,6 @@ main() {
   handle_existing_install
   set_tmpdir
 
-  if [ -n "${INSTALL_VERSION}" ]; then
-    if echo "${INSTALL_VERSION}" | grep -E -o "^[[:digit:]]+\.[[:digit:]]+\.[[:digit:]]+$" > /dev/null 2>&1; then
-      NEW_SELECTED_RELEASE_CHANNEL="stable"
-    else
-      NEW_SELECTED_RELEASE_CHANNEL="nightly"
-    fi
-
-    if ! [ "${NEW_SELECTED_RELEASE_CHANNEL}" = "${SELECTED_RELEASE_CHANNEL}" ]; then
-        warning "Selected release channel does not match this version and it will be changed automatically."
-        SELECTED_RELEASE_CHANNEL="${NEW_SELECTED_RELEASE_CHANNEL}"
-    fi
-  fi
-
   case "${SYSTYPE}" in
     Linux) install_on_linux ;;
     Darwin) install_on_macos ;;
@@ -169,7 +180,9 @@ main() {
     claim
   fi
 
+  save_release_channel
   set_auto_updates
+  install_dem_runtime
 
   printf >&2 "%s\n\n" "Successfully installed the Netdata Agent."
   deferred_warnings
@@ -190,8 +203,9 @@ USAGE: kickstart.sh [options]
   --non-interactive                Do not prompt for user input. (default: prompt if there is a controlling terminal)
   --interactive                    Prompt for user input even if there is no controlling terminal.
   --dont-start-it                  Do not start the agent by default (only for static installs or local builds)
+  --install-dem-runtime            Explicitly install the optional browser runtime for DEM synthetic monitoring.
   --dry-run                        Report what we would do with the given options on this system, but don’t actually do anything.
-  --release-channel                Specify the release channel to use for the install (default: ${DEFAULT_RELEASE_CHANNEL})
+  --release-channel                Specify the release channel: stable, preview, nightly, default (default: ${DEFAULT_RELEASE_CHANNEL})
   --stable-channel                 Equivalent to "--release-channel stable"
   --nightly-channel                Equivalent to "--release-channel nightly"
   --no-updates                     Do not enable automatic updates (default: enable automatic updates using the best supported scheduling method)
@@ -213,6 +227,12 @@ USAGE: kickstart.sh [options]
   --static-install-options         Specify additional options to pass to the static installer code. Only valid if --static-only is also specified.
   --offline-architecture           Limit an offline install source being prepared with --prepare-offline-install-source to only include the specified static build architecture.
   --offline-install-source         Specify a folder to use as installation source when working offline. Use --prepare-offline-install-source first to set up this folder.
+
+--install-dem-runtime uses the installed Agent's normal configuration. Custom service
+-c/-u arguments or environment overrides require direct runtime CLI setup after
+administrator preparation of any required host policy. Native
+runtime packages require the named netdata service account. Managed setup downloads
+the browser archive and enables daily preparation; restart the Agent to activate it.
 
 The following options are mutually exclusive and specifiy special operations other than trying to install Netdata normally or update an existing install:
 
@@ -395,7 +415,17 @@ trap 'trap_handler 15 0' TERM
 
 # Check if a URL is valid, and ensure it uses one of the specified protocols.
 is_valid_url() {
-  printf "%s\n" "${1}" | grep -qE "^(${2})://([^@\/:[:space:]]+(:[^@\/:[:space:]]*)?@)?(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?(/[-A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=]*)?$" || return 1
+  # Claim URLs reach .environment, which the root updater sources, and proxies are word-split into claim arguments,
+  # so only characters without shell meaning are allowed; credentials needing others must be percent-encoded.
+  # Malformed escapes are rejected because the ACLK proxy parser then silently drops the credentials.
+  # Keep the ERE portable to BSD and BusyBox grep.
+  case "${1}" in
+    *"
+"*) return 1 ;; # grep matches per line, so a second line would bypass the anchors
+  esac
+  url_userinfo_char='([A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})'
+  url_path_char='([A-Za-z0-9._~/:@-]|%[0-9A-Fa-f]{2})'
+  printf "%s\n" "${1}" | grep -qE "^(${2})://(${url_userinfo_char}+(:${url_userinfo_char}*)?@)?(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?(/${url_path_char}*)?$" || return 1
 }
 
 sanitize_string() {
@@ -497,9 +527,8 @@ cleanup() {
 deferred_warnings() {
   if [ -n "${NETDATA_WARNINGS}" ]; then
     printf >&2 "%s\n" "The following non-fatal warnings or errors were encountered:"
-    # shellcheck disable=SC2059
-    printf >&2 "${NETDATA_WARNINGS}"
-    printf >&2 "\n\n"
+    # Installer scripts prefix each saved warning with a literal '\n  - '.
+    printf '%s\n\n' "${NETDATA_WARNINGS}" | awk '{ gsub(/\\n  - /, "\n  - "); print }' >&2
   fi
 }
 
@@ -699,7 +728,7 @@ create_tmp_directory() {
     fi
   fi
 
-  mktemp -d -t netdata-kickstart-XXXXXXXXXX
+  TMPDIR="${TMPDIR}" mktemp -d -t netdata-kickstart-XXXXXXXXXX
 }
 
 set_tmpdir() {
@@ -718,7 +747,9 @@ handle_http_status() {
   warn_msg="Server returned ${status} when ${action} ${url}"
   case "${status}" in
     404)
-      warning "File not found when ${action} ${url}"
+      if [ "${NETDATA_QUIET_NOT_FOUND}" != 1 ]; then
+        warning "File not found when ${action} ${url}"
+      fi
       return 1
       ;;
     4*)
@@ -782,6 +813,16 @@ handle_curl_result() {
   esac
 }
 
+# GNU wget exits 8 on HTTP errors. BusyBox exits 1 for transport errors too,
+# so only its terminal HTTP error diagnostic identifies an HTTP failure.
+wget_http_status() {
+  awk -v ret="${2}" '
+    ret == 1 && !sub(/^wget: server returned error: /, "") { next }
+    $1 ~ /^HTTP\/[0-9]+(\.[0-9]+)?$/ && $2 ~ /^[0-9][0-9][0-9]$/ { status = $2 }
+    END { print status }
+  ' "${1}"
+}
+
 handle_wget_result() {
   ret="${1}"
   url="${2}"
@@ -791,9 +832,12 @@ handle_wget_result() {
 
   case "${ret}" in
     0) return 0 ;;
-    8)
-      status="$(grep "HTTP/" "${dl_log}" | tail -n 1 | awk '{ print $2 }')"
+    1|8)
+      status="$(wget_http_status "${dl_log}" "${ret}")"
       [ -n "${dest}" ] && rm -f "${dest}"
+      if [ "${ret}" -eq 1 ] && [ -z "${status}" ]; then
+        fatal "Unknown error when ${action} ${url}" F0520
+      fi
       handle_http_status "${status}" "${url}" "${action}"
       return "$?"
       ;;
@@ -874,6 +918,8 @@ download() {
   fi
 
   if [ -n "${CURL}" ]; then
+    # Positional arguments expand in the child shell.
+    # shellcheck disable=SC2016
     "${runcmd}" sh -c '"${1}" --fail -q -sSL --connect-timeout 10 --retry 3 --write-out "%{http_code}" --output "${2}" "${3}" > "${4}"' _ "${CURL}" "${dest}" "${url}" "${dl_log}"
 
     handle_curl_result "$?" "${url}" "${dl_log}" "downloading" "${dest}"
@@ -890,25 +936,91 @@ download() {
   fatal "${ERROR_F0003}" F0003
 }
 
+# Prints the newest published version (without the leading 'v') of the given
+# major version in the given channel, 'NONE' if no version metadata for that
+# major version is published in the channel, or an empty string if the lookup
+# itself failed.
+#
+# Per-major version files are only published for non-nightly channels, so a
+# missing per-major file falls back to the channel-wide latest version, which
+# is accepted only if it matches. The per-major file is missing when the check
+# reports it absent, or its download returns not found after the check was
+# skipped with NETDATA_ASSUME_REMOTE_FILES_ARE_PRESENT non-empty.
+#
+# Everything else is a lookup failure: any other check or download failure, a
+# version file that is not exactly one version line, and a per-major file that
+# names another major version (inconsistent published metadata).
 get_actual_version() {
-    major="${1}"
-    channel="${2}"
-    url="${RELEASE_INFO_URL}/${channel}/${major}"
-    old_pwd="${PWD}"
-    set_tmpdir
-    cd "${old_pwd}" || true
-    tmp_file="${tmpdir}/version-info"
+  major="${1}"
+  channel="${2}"
+  old_pwd="${PWD}"
+  set_tmpdir
+  cd "${old_pwd}" || true
+  tmp_file="${tmpdir}/version-info"
+  major_url="${RELEASE_ARTIFACT_URL_PREFIX}/${channel}/${major}/Version"
+  latest_url="${RELEASE_ARTIFACT_URL_PREFIX}/${channel}/latest/Version"
 
-    if check_for_remote_file "${RELEASE_INFO_URL}"; then
-        if check_for_remote_file "${url}"; then
-            download "${url}" "${tmp_file}"
-            cat "${tmp_file}"
-        else
-            echo "NONE"
-        fi
+  # The latest iteration always returns; ending without output reads as a failed lookup.
+  for version_url in "${major_url}" "${latest_url}"; do
+    if [ "${version_url}" = "${major_url}" ]; then
+      # A per-major 404 is expected; keep other diagnostics on stderr.
+      NETDATA_QUIET_NOT_FOUND=1
+      check_for_remote_file "${version_url}"
+      check_ret="${?}"
+      unset NETDATA_QUIET_NOT_FOUND
     else
-        echo ""
+      check_for_remote_file "${version_url}"
+      check_ret="${?}"
     fi
+
+    if [ "${check_ret}" -eq 1 ] && [ "${version_url}" = "${major_url}" ]; then
+      continue
+    elif [ "${check_ret}" -ne 0 ]; then
+      echo ""
+      return
+    fi
+
+    # Reading the version file is read-only, so it is also done for dry runs.
+    if [ -n "${NETDATA_ASSUME_REMOTE_FILES_ARE_PRESENT}" ] && [ "${version_url}" = "${major_url}" ]; then
+      # With the check skipped, a missing per-major file is still expected.
+      NETDATA_QUIET_NOT_FOUND=1
+    fi
+    download "${version_url}" "${tmp_file}" force
+    download_ret="${?}"
+    unset NETDATA_QUIET_NOT_FOUND
+    if [ "${download_ret}" -ne 0 ]; then
+      if [ "${download_ret}" -eq 1 ] &&
+        [ -n "${NETDATA_ASSUME_REMOTE_FILES_ARE_PRESENT}" ] &&
+        [ "${version_url}" = "${major_url}" ]; then
+        continue
+      fi
+
+      echo ""
+      return
+    fi
+
+    # Command substitution would hide trailing blank lines.
+    if [ "$(awk 'END { print NR }' "${tmp_file}")" -ne 1 ]; then
+      echo ""
+      return
+    fi
+
+    found_version="$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "${tmp_file}")"
+    found_version="${found_version#v}"
+    if ! printf '%s\n' "${found_version}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z][0-9A-Za-z.-]*)?(\+[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
+      echo ""
+      return
+    fi
+
+    if [ "${found_version%%.*}" = "${major}" ]; then
+      echo "${found_version}"
+    elif [ "${version_url}" = "${major_url}" ]; then
+      echo ""
+    else
+      echo "NONE"
+    fi
+    return
+  done
 }
 
 get_redirect() {
@@ -920,6 +1032,8 @@ get_redirect() {
   rm -f "${output}"
 
   if [ -n "${CURL}" ]; then
+    # Positional arguments expand in the child shell.
+    # shellcheck disable=SC2016
     always_run sh -c '"${1}" "${2}" -s -L -I -o /dev/null -w "%{url_effective}" > "${3}"' _ "${CURL}" "${url}" "${output}"
 
     ret="$?"
@@ -1434,11 +1548,14 @@ handle_existing_install() {
         progress "Not attempting to claim existing install at ${ndprefix} (no claiming token provided)."
       fi
 
+      dem_claim_status=$ret
+      install_dem_runtime
+      ret=$dem_claim_status
       deferred_warnings
       success_banner
       cleanup
       trap - EXIT
-      exit $ret
+      exit "$ret"
       ;;
     oci)
       fatal "This is an OCI container, use the regular container lifecycle management commands for your container tools instead of this script for managing it." F0203
@@ -1462,6 +1579,9 @@ handle_existing_install() {
           INSTALL_PREFIX="${ndprefix}"
           claim
           ret=$?
+          dem_claim_status=$ret
+          install_dem_runtime
+          ret=$dem_claim_status
 
           cleanup
           trap - EXIT
@@ -1701,7 +1821,210 @@ claim() {
 }
 
 # ======================================================================
+# Explicit DEM browser runtime setup.
+install_dem_runtime() {
+  [ "${NETDATA_INSTALL_DEM_RUNTIME}" -eq 1 ] || return 0
+
+  if setup_dem_runtime; then
+    return 0
+  else
+    dem_setup_status=$?
+    warning "Explicit DEM runtime setup failed (status ${dem_setup_status}). The Agent may already be installed; browser runtime setup did not complete."
+    cleanup
+    trap - EXIT
+    exit "${dem_setup_status}"
+  fi
+}
+
+dem_runtime_config() {
+  # Use the Agent's config parser, including legacy-key migration and compiled
+  # directory defaults. No shell evaluation of configuration values is needed.
+  run_as_root "${ndpath}" -W get "$1" "$2" ""
+}
+
+dem_runtime_plugin() {
+  # The Agent exposes plugins as a quoted path list. Consume paths as data,
+  # never shell source, and follow the Agent's first executable match.
+  dem_plugin_list=$1
+  while [ -n "${dem_plugin_list}" ]; do
+    dem_plugin_list=${dem_plugin_list#"${dem_plugin_list%%[![:space:]]*}"}
+    [ -n "${dem_plugin_list}" ] || break
+    case "${dem_plugin_list}" in
+      \"*)
+        dem_plugin_list=${dem_plugin_list#\"}
+        case "${dem_plugin_list}" in *\"*) ;; *) return 1 ;; esac
+        dem_plugin_dir=${dem_plugin_list%%\"*}
+        dem_plugin_list=${dem_plugin_list#*\"}
+        ;;
+      \'*)
+        dem_plugin_list=${dem_plugin_list#\'}
+        case "${dem_plugin_list}" in *\'*) ;; *) return 1 ;; esac
+        dem_plugin_dir=${dem_plugin_list%%\'*}
+        dem_plugin_list=${dem_plugin_list#*\'}
+        ;;
+      *)
+        dem_plugin_dir=${dem_plugin_list%%[[:space:]]*}
+        dem_plugin_list=${dem_plugin_list#"${dem_plugin_dir}"}
+        ;;
+    esac
+    case "${dem_plugin_list}" in ''|[[:space:]]*) ;; *) return 1 ;; esac
+    case "${dem_plugin_dir}" in *\\*) return 1 ;; /*) ;; *) return 1 ;; esac
+    # Native plugins can be root:netdata 0750, inaccessible to the invoking user.
+    # Only discovery is privileged; dem_runtime_cli still uses the service UID.
+    if run_as_root test -x "${dem_plugin_dir}/dem.plugin"; then
+      dem_plugin="${dem_plugin_dir}/dem.plugin"
+      return 0
+    fi
+  done
+  return 1
+}
+
+dem_runtime_cli() {
+  # Run from a directory accessible to the service user, even if kickstart's
+  # temporary checkout is private to root. Never create a managed store as root.
+  (
+    cd / || exit 1
+    set -- env NETDATA_LIB_DIR="${dem_lib}" NETDATA_USER_CONFIG_DIR="${dem_config}" \
+      NETDATA_STOCK_CONFIG_DIR="${dem_stock_config}" \
+      "${dem_plugin}" runtime "$@" --config-dir "${dem_config}"
+    if [ "$(id -u)" = "${dem_uid}" ]; then
+      run "$@"
+    elif command -v runuser >/dev/null 2>&1; then
+      run_as_root runuser -u "${dem_user}" -- "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+      run_as_root sudo -H -u "${dem_user}" -- "$@"
+    else
+      warning "Runtime setup requires runuser or sudo to execute dem.plugin as the configured service user. Run the runtime CLI as that user; do not run managed installation as root."
+      return 1
+    fi
+  )
+}
+
+setup_dem_runtime() {
+  case "${SYSTYPE}:${SYSARCH}" in
+    Linux:x86_64|Linux:aarch64) ;;
+    *) warning "DEM browser runtimes require Linux x86_64 or aarch64; no runtime was acquired."; return 1 ;;
+  esac
+
+  if [ "${DRY_RUN}" -ne 1 ]; then
+    # A fresh source install may add /netdata to the requested prefix. Re-detect
+    # the installed executable instead of guessing its configured paths.
+    ndpath=
+    ndprefix=
+    detect_existing_install
+    if [ -z "${ndpath}" ] || [ ! -x "${ndpath}" ]; then
+      warning "Cannot find the installed Agent to read its runtime paths. For static/source setup, use netdata-dem-runtime.sh with the correct --agent path; custom deployments require explicit host policy and runtime setup."
+      return 1
+    fi
+  fi
+  dem_install_type=${INSTALL_TYPE}
+  if [ "${DRY_RUN}" -ne 1 ] && [ "${EXISTING_INSTALL_IS_NATIVE}" -eq 1 ]; then
+    # Package ownership takes precedence over the generic packaged type marker.
+    dem_install_type=native
+  fi
+  case "${dem_install_type}" in
+    native|binpkg-deb|binpkg-rpm)
+      if [ "${DRY_RUN}" -ne 1 ]; then
+        dem_user=$(dem_runtime_config global 'run as user') || return $?
+        dem_uid=$(id -u "${dem_user}") || return $?
+        if [ "${dem_user}" != netdata ] || [ "${dem_uid}" = 0 ]; then
+          warning "Native runtime packages require the named netdata service account with a nonroot UID. A separately configured managed installation under another account requires administrator-prepared host policy and runtime CLI setup."
+          return 1
+        fi
+      fi
+      progress "Installing optional netdata-dem-runtime through the system package manager; package hooks may restart the Agent."
+      configure_native_package_manager || return $?
+      # These are the same fixed package-manager option lists used for the Agent.
+      # shellcheck disable=SC2086
+      run_as_root env ${env} ${pm_cmd} ${install_subcmd} ${pkg_install_opts} netdata-dem-runtime || return $?
+      dem_action=status
+      ;;
+    kickstart-static|manual-static|legacy-static|kickstart-build|legacy-build)
+      progress "Explicit DEM setup prepares host browser policy, downloads the matching signed runtime, and permits companion downloads during Agent updates. First activation requires an operator Agent restart."
+      dem_action=install
+      ;;
+    *)
+      warning "Cannot determine a supported DEM runtime installation method. Use the optional native package for package-managed Agents, or the installed netdata-dem-runtime.sh helper for static/source setup."
+      return 1
+      ;;
+  esac
+
+  if [ "${DRY_RUN}" -eq 1 ]; then
+    progress "Would run explicit DEM ${dem_action}; managed setup uses the administrator host helper and executes the runtime CLI as the configured nonroot service user."
+    return 0
+  fi
+  if [ "${dem_action}" = install ]; then
+    # detect_existing_install has canonicalized the Agent and its actual prefix.
+    # The installed helper owns policy and service-identity discovery together.
+    dem_helper="${ndprefix%/}/usr/libexec/netdata/netdata-dem-runtime.sh"
+    if ! run_as_root test -x "${dem_helper}"; then
+      warning "The installed DEM host setup helper is unavailable. Install an Agent with DEM support; runtime setup was not attempted."
+      return 1
+    fi
+    if run_as_root "${dem_helper}" install --agent "${ndpath}" --allow-download; then
+      progress "Matching DEM runtime installed. Restart the Agent explicitly for first activation; future Agent updates use the paired installation owner."
+      return 0
+    else
+      dem_cli_status=$?
+      warning "Managed runtime installation failed. Check the host setup error and the dem.conf runtime.release_url setting; kickstart does not bypass host policy or qualification. Use the installed host helper for offline inputs or --manual-updates."
+      return "${dem_cli_status}"
+    fi
+  fi
+  dem_config=$(dem_runtime_config directories config) || return $?
+  dem_stock_config=$(dem_runtime_config directories 'stock config') || return $?
+  dem_lib=$(dem_runtime_config directories lib) || return $?
+  for dem_path in "${dem_config}" "${dem_stock_config}" "${dem_lib}"; do
+    case "${dem_path}" in /*) ;; *) warning "The installed Agent did not report absolute runtime directories; use its runtime CLI with explicit configuration."; return 1 ;; esac
+  done
+  dem_plugins=$(dem_runtime_config directories plugins) || return $?
+  if ! dem_runtime_plugin "${dem_plugins}"; then
+    warning "Cannot locate dem.plugin in the configured plugin directories. Install an Agent with DEM support, or run the correct installed runtime CLI explicitly for custom plugin layouts."
+    return 1
+  fi
+  if [ "${dem_action}" = status ]; then
+    # RPM can report success despite a failed posttrans hook. Ready admission,
+    # observed by the actual service identity, is required before success.
+    if dem_native_status=$(dem_runtime_cli status); then
+      printf '%s\n' "${dem_native_status}"
+      # Match the CLI's top-level mode field, not a nested runtime setting.
+      if ! printf '%s\n' "${dem_native_status}" | grep -Eq '^  "mode": "native",?$'; then
+        warning "The installed DEM configuration does not report native mode. Check dem.conf and use the matching runtime installation method."
+        return 1
+      fi
+      progress "Native DEM runtime is installed and available."
+    else
+      dem_cli_status=$?
+      warning "Native runtime is not available after package installation. Inspect package hook errors and repair the package; no managed fallback was attempted."
+      return "${dem_cli_status}"
+    fi
+  fi
+}
+
+# ======================================================================
 # Auto-update handling code.
+# Older bundled installers only accept stable/nightly flags. Persist preview after
+# they finish so published archives need no new installer option.
+save_release_channel() {
+  [ "${SELECTED_RELEASE_CHANNEL}" = preview ] || return 0
+  case "${SELECTED_INSTALL_METHOD}" in static|build) ;; *) return 0 ;; esac
+
+  if [ "${DRY_RUN}" -eq 1 ]; then
+    progress "Would save preview release channel information."
+    return 0
+  fi
+
+  for channel_env in "${INSTALL_PREFIX}/etc/netdata/.environment" "${INSTALL_PREFIX}/netdata/etc/netdata/.environment"; do
+    if run_as_root test -f "${channel_env}"; then
+      if ! run_as_root sed -e 's/^RELEASE_CHANNEL=.*/RELEASE_CHANNEL="preview"/' "${channel_env}" > "${tmpdir}/channel-environment" ||
+         ! run_as_root cp "${tmpdir}/channel-environment" "${channel_env}"; then
+        fatal "Unable to save preview release channel information." F0531
+      fi
+      return 0
+    fi
+  done
+  fatal "Could not find installed release channel configuration." F0531
+}
+
 set_auto_updates() {
   if run_as_root test -x "${INSTALL_PREFIX}/usr/libexec/netdata/netdata-updater.sh"; then
     updater="${INSTALL_PREFIX}/usr/libexec/netdata/netdata-updater.sh"
@@ -1787,11 +2110,11 @@ netdata_avail_check() {
       ;;
     centos|fedora|ol|amzn)
       # shellcheck disable=SC2086
-      LC_ALL=C ${pm_cmd} info --nogpgcheck netdata | grep -qE '^(Repo(sitory)?|From repo) *: *netdata(-edge)?(/.*)?$'
+      LC_ALL=C ${pm_cmd} info --nogpgcheck netdata | grep -qE '^(Repo(sitory)?|From repo) *: *netdata(-(edge|preview))?(/.*)?$'
       return $?
       ;;
     opensuse)
-      zypper packages -r "$(zypper repos | grep -E 'netdata |netdata-edge ' | cut -f 1 -d '|' | tr -d ' ')" | grep -E 'netdata '
+      zypper packages -r "$(zypper repos | grep -E 'netdata(-edge|-preview)? ' | cut -f 1 -d '|' | tr -d ' ')" | grep -E 'netdata '
       return $?
       ;;
     *) return 1 ;;
@@ -1845,7 +2168,7 @@ cleanup_apt_state() {
       run_as_root find "${cache_dir}" -type f -name 'netdata*.deb' -delete
   fi
 
-  for p in netdata-repo netdata-repo-edge; do
+  for p in netdata-repo netdata-repo-edge netdata-repo-preview; do
     if pkg_installed "${p}" ; then
       warning "Detected already installed repository configuration ${p}, attempting to remove it."
       # shellcheck disable=SC2086
@@ -1855,7 +2178,7 @@ cleanup_apt_state() {
 }
 
 cleanup_dnf_state() {
-  for p in "" "-edge"; do
+  for p in "" "-edge" "-preview"; do
     if pkg_installed "netdata-repo${p}"; then
       warning "Detected already installed repository configuration netdata-repo${p}, attempting to remove it."
       run_as_root "${pm_cmd}" clean all --disablerepo "*" --enablerepo "netdata${p}"
@@ -1865,7 +2188,7 @@ cleanup_dnf_state() {
 }
 
 cleanup_zypper_state() {
-  for p in netdata-repo netdata-repo-edge; do
+  for p in netdata-repo netdata-repo-edge netdata-repo-preview; do
     if pkg_installed "${p}" ; then
       warning "Detected already installed repository configuration ${p}, attempting to remove it."
       # shellcheck disable=SC2086
@@ -1879,7 +2202,7 @@ common_rpm_opts() {
   pkg_suffix=".noarch"
   pkg_vsep="-"
   INSTALL_TYPE="binpkg-rpm"
-  NATIVE_VERSION="${INSTALL_VERSION:+"-${INSTALL_VERSION}.${SYSARCH}"}"
+  NATIVE_VERSION="${native_install_version:+"-${native_install_version}"}"
 }
 
 common_dnf_opts() {
@@ -1898,42 +2221,16 @@ common_dnf_opts() {
   uninstall_subcmd="remove"
 }
 
-try_package_install() {
-  failed_refresh_msg="Failed to refresh repository metadata. ${BADNET_MSG} or incompatibilities with one or more third-party package repositories in the system package manager configuration."
-
-  if [ -z "${DISTRO_COMPAT_NAME}" ] || [ "${DISTRO_COMPAT_NAME}" = "unknown" ]; then
-    warning "Unable to determine Linux distribution for native packages."
-    return 3
-  elif [ -z "${SYSCODENAME}" ]; then
-    case "${DISTRO_COMPAT_NAME}" in
-      debian|ubuntu)
-        warning "Release codename not set. Unable to check availability of native packages for this system."
-        return 3
-        ;;
-    esac
-  fi
-
-  set_tmpdir
-
-  if [ "${DRY_RUN}" -eq 1 ]; then
-    progress "Would attempt to install using native packages..."
-  else
-    progress "Attempting to install using native packages..."
-  fi
-
-  if [ "${SELECTED_RELEASE_CHANNEL}" = "nightly" ]; then
-    release="-edge"
-  else
-    release=""
-  fi
-
+configure_native_package_manager() {
   interactive_opts=""
   env=""
-
-  if [ -n "${SKIP_DISTRO_DETECTION}" ]; then
-    warning "Attempting to use native packages with a distro override. This is not officially supported, but may work in some cases. If your system requires a distro override to use native packages, please open a feature request at ${AGENT_BUG_REPORT_URL} about it so that we can update the installer to auto-detect this."
+  native_install_version="${INSTALL_VERSION}"
+  if [ "${SELECTED_RELEASE_CHANNEL}" = preview ]; then
+    native_install_version="$(printf '%s' "${INSTALL_VERSION}" | sed 's/-/~/')"
+  else
+    # Artifact metadata spells nightly versions X.Y.Z-N-nightly, but the native repositories publish X.Y.Z.N.nightly.
+    native_install_version="$(printf '%s' "${INSTALL_VERSION}" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-nightly$/\1.\2.nightly/')"
   fi
-
   case "${DISTRO_COMPAT_NAME}" in
     debian|ubuntu)
       if [ "${INTERACTIVE}" = "0" ]; then
@@ -1954,7 +2251,7 @@ try_package_install() {
       repo_prefix="${DISTRO_COMPAT_NAME}/${SYSCODENAME}"
       pkg_suffix="+${DISTRO_COMPAT_NAME}${SYSVERSION}_all"
       INSTALL_TYPE="binpkg-deb"
-      NATIVE_VERSION="${INSTALL_VERSION:+"=${INSTALL_VERSION}"}"
+      NATIVE_VERSION="${native_install_version:+"=${native_install_version}"}"
       ;;
     centos)
       common_rpm_opts
@@ -1993,24 +2290,47 @@ try_package_install() {
       return 3
       ;;
   esac
+}
 
-  if [ -n "${INSTALL_VERSION}" ]; then
-    if echo "${INSTALL_VERSION}" | grep -q "nightly"; then
-      new_release="-edge"
-    else
-      new_release=
-    fi
+try_package_install() {
+  failed_refresh_msg="Failed to refresh repository metadata. ${BADNET_MSG} or incompatibilities with one or more third-party package repositories in the system package manager configuration."
 
-    if { [ -n "${new_release}" ] && [ -z "${release}" ]; } || { [ -z "${new_release}" ] && [ -n "${release}" ]; }; then
-      warning "Selected release channel does not match this version and it will be changed automatically."
-    fi
-
-    release="${new_release}"
+  if [ -z "${DISTRO_COMPAT_NAME}" ] || [ "${DISTRO_COMPAT_NAME}" = "unknown" ]; then
+    warning "Unable to determine Linux distribution for native packages."
+    return 3
+  elif [ -z "${SYSCODENAME}" ]; then
+    case "${DISTRO_COMPAT_NAME}" in
+      debian|ubuntu)
+        warning "Release codename not set. Unable to check availability of native packages for this system."
+        return 3
+        ;;
+    esac
   fi
+
+  set_tmpdir
+
+  if [ "${DRY_RUN}" -eq 1 ]; then
+    progress "Would attempt to install using native packages..."
+  else
+    progress "Attempting to install using native packages..."
+  fi
+
+  case "${SELECTED_RELEASE_CHANNEL}" in
+    nightly) release="-edge" ;;
+    preview) release="-preview" ;;
+    stable) release="" ;;
+  esac
+
+  if [ -n "${SKIP_DISTRO_DETECTION}" ]; then
+    warning "Attempting to use native packages with a distro override. This is not officially supported, but may work in some cases. If your system requires a distro override to use native packages, please open a feature request at ${AGENT_BUG_REPORT_URL} about it so that we can update the installer to auto-detect this."
+  fi
+
+  configure_native_package_manager || return $?
 
   repoconfig_name="netdata-repo${release}"
 
   case "${SELECTED_RELEASE_CHANNEL}" in
+    preview) REPO_URL_PREFIX="${PREVIEW_REPO_URL_PREFIX}" ;;
     stable) REPO_URL_PREFIX="${STABLE_REPO_URL_PREFIX}" ;;
     nightly) REPO_URL_PREFIX="${NIGHTLY_REPO_URL_PREFIX}" ;;
   esac
@@ -2181,7 +2501,9 @@ set_static_archive_urls() {
     0) NETDATA_MANIFEST_INSTALL=1 ;;
     *)
       if [ "${prefix_set}" -eq 0 ]; then
-        if [ "${1}" = "stable" ]; then
+        if [ "${1}" = preview ]; then
+          fatal "Unable to fetch the preview release manifest from artifact hosting. ${RELEASE_BADNET_MSG}" F0530
+        elif [ "${1}" = "stable" ]; then
           if [ -n "${INSTALL_VERSION}" ]; then
             version="v${INSTALL_VERSION}"
           else
@@ -2286,17 +2608,29 @@ try_static_install() {
     opts="${opts} --accept"
   fi
 
-  env_cmd="env NETDATA_CERT_TEST_URL=${NETDATA_CLAIM_URL} NETDATA_CERT_MODE=check"
+  static_cert_mode=check
 
   if [ -n "${NETDATA_OFFLINE_INSTALL_SOURCE}" ]; then
-    env_cmd="env NETDATA_CERT_TEST_URL=${NETDATA_CLAIM_URL} NETDATA_CERT_MODE=auto"
+    static_cert_mode=auto
   fi
 
+  static_prefix_existed=0
+  if [ -e /opt/netdata ] || [ -L /opt/netdata ]; then
+    static_prefix_existed=1
+  fi
   progress "Installing netdata"
   # shellcheck disable=SC2086
-  if ! run_as_root ${env_cmd} /bin/sh "./${archive_name}" ${opts} -- ${NETDATA_INSTALLER_OPTIONS}; then
-    warning "Failed to install static build of Netdata on ${SYSARCH}."
-    run rm -rf /opt/netdata
+  if run_as_root env "TMPDIR=${tmpdir}" "NETDATA_CERT_TEST_URL=${NETDATA_CLAIM_URL}" \
+      "NETDATA_CERT_MODE=${static_cert_mode}" /bin/sh "./${archive_name}" ${opts} -- ${NETDATA_INSTALLER_OPTIONS}; then
+    :
+  else
+    static_install_status=$?
+    warning "Failed to install static build of Netdata on ${SYSARCH} (status ${static_install_status})."
+    # Fresh partial installs must not interfere with the source fallback. An
+    # existing prefix also contains configuration, history and runtime proof.
+    if [ "${static_prefix_existed}" -eq 0 ]; then
+      run rm -rf /opt/netdata
+    fi
     return 2
   fi
 
@@ -2338,7 +2672,9 @@ set_source_archive_urls() {
     0) NETDATA_MANIFEST_INSTALL=1 ;;
     *)
       if [ "${prefix_set}" -eq 0 ]; then
-        if [ "${1}" = "stable" ]; then
+        if [ "${1}" = preview ]; then
+          fatal "Unable to fetch the preview release manifest from artifact hosting. ${RELEASE_BADNET_MSG}" F0530
+        elif [ "${1}" = "stable" ]; then
           if [ -n "${INSTALL_VERSION}" ]; then
             version="v${INSTALL_VERSION}"
           else
@@ -2742,6 +3078,7 @@ install_on_linux() {
           native|auto)
             case "${SELECTED_RELEASE_CHANNEL}" in
               stable) fatal "A stable build with native packages has not yet been published for this system, but is expected to be published within the next few weeks. If you need to install now, you should be able to do so either by using a nightly build (add --release-channel=nightly to the options passed to this script) or by using a static build (add --install-type=static to the options passed to this script). Note that if you use a static build, you may have to reinstall once a stable build is published with native packages for this system to get full support." F051D ;;
+              preview) fatal "A preview build with native packages has not yet been published for this system. Try again later or use a static build (add --install-type=static)." F0532 ;;
               nightly) fatal "A nightly build with native packages has not yet been published for this system, but is expected to be published at 01:00 UTC tomorrow. Please try again tomorrow." F051E ;;
             esac
             ;;
@@ -2826,23 +3163,34 @@ handle_major_version() {
     return
   fi
 
-  actual_version="$(get_actual_version "v${INSTALL_MAJOR_VERSION}" "${RELEASE_CHANNEL}")"
+  # Accept both '2' and 'v2'.
+  major_version="${INSTALL_MAJOR_VERSION#v}"
+
+  # A leading zero is rejected because '02' would never match major version 2.
+  case "${major_version}" in
+    ""|0*|*[!0-9]*)
+      fatal "Invalid major version '${INSTALL_MAJOR_VERSION}'. It must be a number, for example '2' or 'v2'." F0533
+      ;;
+  esac
+
+  actual_version="$(get_actual_version "${major_version}" "${SELECTED_RELEASE_CHANNEL}")"
 
   if [ -z "${actual_version}" ]; then
     if [ "${INTERACTIVE}" -eq 0 ]; then
-      fatal "Could not determine the lastest releaase in channel '${RELEASE_CHANNEL}' with major version '${INSTALL_MAJOR_VERSION}'" F0517
+      fatal "Could not determine the latest release in channel '${SELECTED_RELEASE_CHANNEL}' with major version '${major_version}'" F0517
     else
-      if confirm "Unable to determine the correct version to install for major version '${INSTALL_MAJOR_VERSION}'. ${CONTINUE_INSTALL_PROMPT}"; then
+      if confirm "Unable to determine the correct version to install for major version '${major_version}'. ${CONTINUE_INSTALL_PROMPT}"; then
         progress "User requested continuing the install with the latest version."
       else
         fatal "Cancelling installation at user request." F0518
       fi
     fi
   elif [ "${actual_version}" = 'NONE' ]; then
+    no_metadata_msg="No version metadata for major version '${major_version}' is published in the '${SELECTED_RELEASE_CHANNEL}' channel."
     if [ "${INTERACTIVE}" -eq 0 ]; then
-      warning "No releases with major version '${INSTALL_MAJOR_VERSION}' have been published. Continuing the install with the latest version instead."
+      warning "${no_metadata_msg} Continuing the install with the latest version instead."
     else
-      if confirm "No releases with major version '${INSTALL_MAJOR_VERSION}' have been published. ${CONTINUE_INSTALL_PROMPT}"; then
+      if confirm "${no_metadata_msg} ${CONTINUE_INSTALL_PROMPT}"; then
         progress "User requested continuing the install with the latest version."
       else
         fatal "Cancelling installation at user request." F0519
@@ -2855,6 +3203,16 @@ handle_major_version() {
 
 validate_args() {
   check_claim_opts
+
+  if [ "${NETDATA_INSTALL_DEM_RUNTIME}" -eq 1 ]; then
+    case "${ACTION}" in
+      uninstall|claim|repositories-only|prepare-offline)
+        fatal "--install-dem-runtime cannot be combined with this action. Use an ordinary install/update. Offline runtime setup uses the installed host helper for static/source installations, or the package manager for native installations." F052F ;;
+    esac
+    if [ -n "${NETDATA_OFFLINE_INSTALL_SOURCE}" ]; then
+      fatal "--install-dem-runtime requires online acquisition. For offline static/source setup, run netdata-dem-runtime.sh install --agent /path/to/netdata --release /absolute/release.json --archive /absolute/runtime.tar.zst as root with the configured offline keyring. Native installations use offline package provisioning." F052F
+    fi
+  fi
 
   if [ -n "${NETDATA_REQUESTED_INSTALL_TYPE}" ]; then
     SELECTED_INSTALL_METHOD="${NETDATA_REQUESTED_INSTALL_TYPE}"
@@ -2956,12 +3314,17 @@ parse_args() {
       "--dont-wait"|"--non-interactive") INTERACTIVE=0 ;;
       "--interactive") INTERACTIVE=1 ;;
       "--dry-run") DRY_RUN=1 ;;
-      "--release-channel")
-        RELEASE_CHANNEL="$(echo "${2}" | tr '[:upper:]' '[:lower:]')"
+      "--install-dem-runtime") NETDATA_INSTALL_DEM_RUNTIME=1 ;;
+      "--release-channel"|--release-channel=*)
+        case "${1}" in
+          --release-channel=*) channel_arg="${1#*=}" ;;
+          *) channel_arg="${2}"; shift 1 ;;
+        esac
+        RELEASE_CHANNEL="$(echo "${channel_arg}" | tr '[:upper:]' '[:lower:]')"
         case "${RELEASE_CHANNEL}" in
-          nightly|stable|default) shift 1 ;;
+          nightly|stable|preview|default) ;;
           *)
-            echo "Unrecognized value for --release-channel. Valid release channels are: stable, nightly, default"
+            echo "Unrecognized value for --release-channel. Valid release channels are: stable, preview, nightly, default"
             exit 1
             ;;
         esac
@@ -3015,6 +3378,10 @@ parse_args() {
         shift 1
         ;;
       "--install-major-version")
+        # An ignored empty value would silently install the unpinned latest version.
+        if [ -z "${2}" ]; then
+          fatal "The --install-major-version option requires a major version, for example '2' or 'v2'." F0534
+        fi
         INSTALL_MAJOR_VERSION="${2}"
         shift 1
         ;;
@@ -3062,7 +3429,7 @@ parse_args() {
             shift 1
             ;;
           proxy)
-            is_valid_url "${2}" "http|https|socks|socks5" || fatal "${2} is not a valid claim proxy URL" F0523
+            is_valid_url "${2}" "http|https|socks|socks5|socks5h" || fatal "${2} is not a valid claim proxy URL. Expected scheme://[user[:password]@]host[:port] with scheme http, https, socks, socks5 or socks5h; percent-encode characters other than letters, digits, '.', '_', '~' and '-' in the user name and password." F0523
             NETDATA_CLAIM_PROXY="${2}"
             shift 1
             ;;

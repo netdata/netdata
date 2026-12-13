@@ -19,6 +19,12 @@
       "entries": [
         {
           "name": "sql_managed_instance"
+        },
+        {
+          "name": "storage_accounts"
+        },
+        {
+          "name": "storage_file_shares"
         }
       ]
     }

@@ -80,8 +80,6 @@ bool websocket_client_compress_message(WS_CLIENT *wsc, const char *data, size_t 
     
     if (!success || total_out <= 4) {
         // Compression failed or didn't save space
-        websocket_debug(wsc, "Compression not beneficial (in=%zu, out=%lu) - not using compression",
-                     length, total_out);
         return false;
     }
     
@@ -91,8 +89,6 @@ bool websocket_client_compress_message(WS_CLIENT *wsc, const char *data, size_t 
     // Update the buffer's length
     wsb_set_length(&wsc->c_payload, compressed_size);
     
-    websocket_debug(wsc, "Compressed message from %zu to %zu bytes (%.1f%%)",
-                 length, compressed_size, (double)compressed_size * 100.0 / (double)length);
     
     return true;
 }
@@ -102,7 +98,6 @@ bool websocket_compression_init(WS_CLIENT *wsc) {
     internal_fatal(wsc->wth->tid != gettid_cached(), "Function %s() should only be used by the websocket thread", __FUNCTION__ );
 
     if (!wsc->compression.enabled) {
-        websocket_debug(wsc, "Compression is disabled");
         return false;
     }
 
@@ -131,8 +126,6 @@ bool websocket_compression_init(WS_CLIENT *wsc) {
         return false;
     }
 
-    websocket_debug(wsc, "Compression initialized (server window bits: %d)",
-                    wsc->compression.server_max_window_bits);
 
     return true;
 }
@@ -142,7 +135,6 @@ bool websocket_decompression_init(WS_CLIENT *wsc) {
     internal_fatal(wsc->wth->tid != gettid_cached(), "Function %s() should only be used by the websocket thread", __FUNCTION__ );
 
     if (!wsc->compression.enabled) {
-        websocket_debug(wsc, "Decompression is disabled");
         return false;
     }
 
@@ -164,8 +156,6 @@ bool websocket_decompression_init(WS_CLIENT *wsc) {
         return false;
     }
 
-    websocket_debug(wsc, "Decompression initialized (client window bits: %d)",
-                    wsc->compression.client_max_window_bits);
 
     return true;
 }
@@ -185,21 +175,14 @@ void websocket_compression_cleanup(WS_CLIENT *wsc) {
     wsc->compression.deflate_stream->next_out = dummy_buffer;
     wsc->compression.deflate_stream->avail_out = sizeof(dummy_buffer);
 
-    // Always call deflateEnd to release internal zlib resources
+    // Always call deflateEnd to release internal zlib resources; its result does not matter while cleaning up
     // Don't bother with deflateReset as deflateEnd will clean up properly
-    int ret = deflateEnd(wsc->compression.deflate_stream);
-
-    if (ret != Z_OK && ret != Z_DATA_ERROR) {
-        // Z_DATA_ERROR can happen in some edge cases, it's not critical here
-        // as we're cleaning up anyway
-        websocket_debug(wsc, "deflateEnd returned %d: %s", ret, zError(ret));
-    }
+    deflateEnd(wsc->compression.deflate_stream);
 
     // Free the stream structure
     freez(wsc->compression.deflate_stream);
     wsc->compression.deflate_stream = NULL;
 
-    websocket_debug(wsc, "Compression resources cleaned up");
 }
 
 // Clean up decompression resources for a client's inflate stream
@@ -214,7 +197,6 @@ void websocket_decompression_cleanup(WS_CLIENT *wsc) {
     freez(wsc->compression.inflate_stream);
     wsc->compression.inflate_stream = NULL;
 
-    websocket_debug(wsc, "Decompression resources cleaned up");
 }
 
 // Reset compression resources for a client - calls cleanup and init
@@ -232,20 +214,18 @@ bool websocket_decompression_reset(WS_CLIENT *wsc) {
 }
 
 // Decompress a client's message from payload to u_payload
-bool websocket_client_decompress_message(WS_CLIENT *wsc) {
+WS_DECOMPRESS_RESULT websocket_client_decompress_message(WS_CLIENT *wsc) {
     internal_fatal(wsc->wth->tid != gettid_cached(), "Function %s() should only be used by the websocket thread", __FUNCTION__ );
 
     if (!wsc->is_compressed || !wsc->compression.enabled || !wsc->compression.inflate_stream)
-        return false;
+        return WS_DECOMPRESS_FAILED;
 
     if (wsb_is_empty(&wsc->payload)) {
-        websocket_debug(wsc, "Empty compressed message");
         wsb_reset(&wsc->u_payload);
         wsb_null_terminate(&wsc->u_payload);
-        return true;
+        return WS_DECOMPRESS_OK;
     }
 
-    websocket_debug(wsc, "Decompressing message (%zu bytes)", wsb_length(&wsc->payload));
 
     z_stream *zstrm = wsc->compression.inflate_stream;
     wsb_reset(&wsc->u_payload);
@@ -273,6 +253,9 @@ bool websocket_client_decompress_message(WS_CLIENT *wsc) {
             : compressed_len * WS_MAX_DECOMPRESSION_RATIO;
     size_t max_decompressed = MIN(WS_MAX_DECOMPRESSED_SIZE, MAX(ratio_cap, WS_MIN_DECOMPRESSED_SIZE));
 
+    // never beyond the message size this client accepts
+    max_decompressed = MIN(max_decompressed, wsc->max_inbound_message_size);
+
     // Give the loop one byte of headroom beyond the limit. These messages are raw
     // deflate (no Z_STREAM_END), so completion is detected by inflate leaving avail_out
     // > 0. The extra byte lets a message that decompresses to exactly max_decompressed
@@ -283,6 +266,7 @@ bool websocket_client_decompress_message(WS_CLIENT *wsc) {
     // Decompress with loop for multiple buffer expansions if needed
     int ret = Z_MEM_ERROR;
     bool success = false;
+    bool too_large = false;
     int retries = 24;
     size_t wanted_size = MIN(MAX(wsb_size(&wsc->u_payload), compressed_len * 2), cap);
     do {
@@ -303,10 +287,6 @@ bool websocket_client_decompress_message(WS_CLIENT *wsc) {
         // Try to decompress
         ret = inflate(zstrm, Z_SYNC_FLUSH);
 
-        websocket_debug(wsc, "inflate() returned %d (%s), "
-                             "avail_in=%u, avail_out=%u, total_in=%lu, total_out=%lu",
-                        ret, zError(ret),
-            zstrm->avail_in, zstrm->avail_out, zstrm->total_in, zstrm->total_out);
 
         // Handle different return codes from inflate()
         // Z_STREAM_END - Complete decompression success
@@ -320,20 +300,22 @@ bool websocket_client_decompress_message(WS_CLIENT *wsc) {
         // 'offered' bytes, so the bytes written this pass are (offered - avail_out).
         wsb_set_length(&wsc->u_payload, len_before + (offered - zstrm->avail_out));
 
-        // Check if we need more output space
-        if (!success && (ret == Z_BUF_ERROR || ret == Z_OK)) {
-            if (wsb_length(&wsc->u_payload) > max_decompressed) {
-                // We produced more than max_decompressed bytes (the probe byte was used)
-                // and the message is still not complete: either a decompression bomb or a
-                // message larger than we allow. Reject it (handled by the !success path).
-                websocket_error(wsc,
-                                "Decompression aborted: %zu compressed bytes expand beyond the %zu byte limit "
-                                "(max ratio %llu:1) - possible decompression bomb",
-                                compressed_len, max_decompressed, WS_MAX_DECOMPRESSION_RATIO);
-                break;
-            }
-            wanted_size = MIN(wanted_size * 2, cap);
+        if (wsb_length(&wsc->u_payload) > max_decompressed) {
+            // We produced more than max_decompressed bytes (the probe byte was used): either
+            // a decompression bomb or a message larger than we allow. This holds even when
+            // inflate() reports the end of a final block. Reject it (the !success path).
+            websocket_error(wsc,
+                            "Decompression aborted: %zu compressed bytes expand beyond the %zu byte limit "
+                            "(max ratio %llu:1) - possible decompression bomb",
+                            compressed_len, max_decompressed, WS_MAX_DECOMPRESSION_RATIO);
+            too_large = true;
+            success = false;
+            break;
         }
+
+        // Check if we need more output space
+        if (!success && (ret == Z_BUF_ERROR || ret == Z_OK))
+            wanted_size = MIN(wanted_size * 2, cap);
     } while (!success && retries-- > 0);
 
     if(!success) {
@@ -341,25 +323,14 @@ bool websocket_client_decompress_message(WS_CLIENT *wsc) {
         websocket_error(wsc, "Decompression failed: %s (ret = %d, avail_in = %u)", zError(ret), ret, zstrm->avail_in);
         wsb_reset(&wsc->u_payload);
         websocket_decompression_reset(wsc);
-        return false;
+        return too_large ? WS_DECOMPRESS_TOO_LARGE : WS_DECOMPRESS_FAILED;
     }
-
-    // Log successful decompression with detailed information
-    websocket_debug(wsc, "Successfully decompressed %zu bytes to %zu bytes (ratio: %.2fx)",
-                    wsb_length(&wsc->payload), wsb_length(&wsc->u_payload),
-                    (double)wsb_length(&wsc->u_payload) / (double)wsb_length(&wsc->payload));
-
-    // Show a preview of the decompressed data
-    websocket_dump_debug(wsc, wsb_data(&wsc->u_payload), wsb_length(&wsc->u_payload), "RX UNCOMPRESSED PAYLOAD");
 
     // when client context takeover is disabled, reset the decompressor
     if (!wsc->compression.client_context_takeover) {
-        websocket_debug(wsc, "resetting compression");
         if(inflateReset2(zstrm, -wsc->compression.client_max_window_bits) != Z_OK) {
-            websocket_debug(wsc, "reset failed, re-initializing compression");
             if (!websocket_decompression_reset(wsc)) {
-                websocket_debug(wsc, "re-initializing failed, reporting failure");
-                return false;
+                return WS_DECOMPRESS_FAILED;
             }
             zstrm = wsc->compression.inflate_stream;
         }
@@ -372,7 +343,7 @@ bool websocket_client_decompress_message(WS_CLIENT *wsc) {
     zstrm->total_in = 0;
     zstrm->total_out = 0;
 
-    return true;
+    return WS_DECOMPRESS_OK;
 }
 
 // ---------------------------------------------------------------------------
@@ -412,6 +383,25 @@ static bool ws_test_compress_msg(z_stream *def, const char *in, size_t in_len, W
     return true;
 }
 
+// Compress one message as a final DEFLATE block (BFINAL), as a client may: inflate() then
+// reports Z_STREAM_END for it.
+static bool ws_test_compress_final_msg(z_stream *def, const char *in, size_t in_len, WS_BUF *out) {
+    wsb_reset(out);
+    size_t bound = (size_t)deflateBound(def, (uLong)in_len) + 64;
+    wsb_resize(out, bound);
+
+    def->next_in = (Bytef *)in;
+    def->avail_in = (uInt)in_len;
+    def->next_out = (Bytef *)wsb_data(out);
+    def->avail_out = (uInt)bound;
+
+    if (deflate(def, Z_FINISH) != Z_STREAM_END)
+        return false;
+
+    wsb_set_length(out, bound - def->avail_out);
+    return true;
+}
+
 // Deterministic low-compressibility fill (xorshift32) so a "legit" large message is
 // accepted under the ratio cap and grows u_payload. Avoids Math.random()/time().
 static void ws_test_fill_incompressible(char *buf, size_t len) {
@@ -430,6 +420,7 @@ static WS_CLIENT *ws_test_client_create(WEBSOCKET_THREAD *wth, z_stream *def) {
     wsc->compression = WEBSOCKET_COMPRESSION_DEFAULTS;
     wsc->compression.enabled = true;
     wsc->is_compressed = true;
+    wsc->max_inbound_message_size = WS_MAX_DECOMPRESSED_SIZE;
 
     if (!websocket_decompression_init(wsc)) {
         freez(wsc);
@@ -473,7 +464,7 @@ int websocket_compression_unittest(void) {
         if (!ws_test_compress_msg(&def, msg, sizeof(msg), &wsc->payload)) {
             fprintf(stderr, "  FAILED case1: test compressor error\n"); errors++;
         }
-        else if (!websocket_client_decompress_message(wsc)) {
+        else if (websocket_client_decompress_message(wsc) != WS_DECOMPRESS_OK) {
             fprintf(stderr, "  FAILED case1: legit message rejected\n"); errors++;
         }
         else if (wsb_length(&wsc->u_payload) != sizeof(msg) ||
@@ -495,8 +486,8 @@ int websocket_compression_unittest(void) {
         if (!ws_test_compress_msg(&def, bomb, bomb_len, &wsc->payload)) {
             fprintf(stderr, "  FAILED case2: test compressor error\n"); errors++;
         }
-        else if (websocket_client_decompress_message(wsc)) {
-            fprintf(stderr, "  FAILED case2: %zuB->%zuB bomb accepted (should be rejected)\n",
+        else if (websocket_client_decompress_message(wsc) != WS_DECOMPRESS_TOO_LARGE) {
+            fprintf(stderr, "  FAILED case2: %zuB->%zuB bomb not rejected as too large\n",
                     wsb_length(&wsc->payload), wsb_length(&wsc->u_payload));
             errors++;
         }
@@ -517,7 +508,7 @@ int websocket_compression_unittest(void) {
         char *big = mallocz(big_len);
         ws_test_fill_incompressible(big, big_len);
         bool a_ok = ws_test_compress_msg(&def, big, big_len, &wsc->payload) &&
-                    websocket_client_decompress_message(wsc);
+                    websocket_client_decompress_message(wsc) == WS_DECOMPRESS_OK;
         size_t grown = wsb_size(&wsc->u_payload);
         if (!a_ok) {
             fprintf(stderr, "  FAILED case3a: legit large message rejected\n"); errors++;
@@ -535,8 +526,8 @@ int websocket_compression_unittest(void) {
             if (!ws_test_compress_msg(&def, bomb, bomb_len, &wsc->payload)) {
                 fprintf(stderr, "  FAILED case3b: test compressor error\n"); errors++;
             }
-            else if (websocket_client_decompress_message(wsc)) {
-                fprintf(stderr, "  FAILED case3b: bomb accepted despite retained %zuB buffer "
+            else if (websocket_client_decompress_message(wsc) != WS_DECOMPRESS_TOO_LARGE) {
+                fprintf(stderr, "  FAILED case3b: bomb not rejected as too large despite retained %zuB buffer "
                                 "(grow-only bypass regression)\n", grown);
                 errors++;
             }
@@ -558,7 +549,7 @@ int websocket_compression_unittest(void) {
         if (!ws_test_compress_msg(&def, exact, exact_len, &wsc->payload)) {
             fprintf(stderr, "  FAILED case4: test compressor error\n"); errors++;
         }
-        else if (!websocket_client_decompress_message(wsc)) {
+        else if (websocket_client_decompress_message(wsc) != WS_DECOMPRESS_OK) {
             fprintf(stderr, "  FAILED case4: exact-limit %zuB message falsely rejected\n", exact_len);
             errors++;
         }
@@ -569,6 +560,60 @@ int websocket_compression_unittest(void) {
         }
         freez(exact);
         ws_test_client_destroy(wsc, &def);
+    }
+
+    // Case 5: a client with a smaller message limit (MCP) accepts a message that decompresses to
+    // exactly its limit, and rejects one byte more as too large, even though the ratio guard alone
+    // would accept it (incompressible data).
+    {
+        size_t limit = 64 * 1024;
+        for (size_t extra = 0; extra <= 1; extra++) {
+            z_stream def;
+            WS_CLIENT *wsc = ws_test_client_create(&wth, &def);
+            if (!wsc) { fprintf(stderr, "  FAILED setup (case 5)\n"); return 1; }
+            wsc->max_inbound_message_size = limit;
+
+            size_t msg_len = limit + extra;
+            char *msg = mallocz(msg_len);
+            ws_test_fill_incompressible(msg, msg_len);
+            WS_DECOMPRESS_RESULT expected = extra ? WS_DECOMPRESS_TOO_LARGE : WS_DECOMPRESS_OK;
+            if (!ws_test_compress_msg(&def, msg, msg_len, &wsc->payload)) {
+                fprintf(stderr, "  FAILED case5: test compressor error\n"); errors++;
+            }
+            else if (websocket_client_decompress_message(wsc) != expected) {
+                fprintf(stderr, "  FAILED case5: %zuB message with a %zuB limit: unexpected result\n", msg_len, limit);
+                errors++;
+            }
+            freez(msg);
+            ws_test_client_destroy(wsc, &def);
+        }
+    }
+
+    // Case 6: the same limits when the message is a final DEFLATE block: inflate() returns
+    // Z_STREAM_END even when the output reached the overflow probe byte.
+    {
+        size_t limit = 64 * 1024;
+        for (size_t extra = 0; extra <= 1; extra++) {
+            z_stream def;
+            WS_CLIENT *wsc = ws_test_client_create(&wth, &def);
+            if (!wsc) { fprintf(stderr, "  FAILED setup (case 6)\n"); return 1; }
+            wsc->max_inbound_message_size = limit;
+
+            size_t msg_len = limit + extra;
+            char *msg = mallocz(msg_len);
+            ws_test_fill_incompressible(msg, msg_len);
+            WS_DECOMPRESS_RESULT expected = extra ? WS_DECOMPRESS_TOO_LARGE : WS_DECOMPRESS_OK;
+            if (!ws_test_compress_final_msg(&def, msg, msg_len, &wsc->payload)) {
+                fprintf(stderr, "  FAILED case6: test compressor error\n"); errors++;
+            }
+            else if (websocket_client_decompress_message(wsc) != expected) {
+                fprintf(stderr, "  FAILED case6: %zuB final-block message with a %zuB limit: unexpected result\n",
+                        msg_len, limit);
+                errors++;
+            }
+            freez(msg);
+            ws_test_client_destroy(wsc, &def);
+        }
     }
 
     if (errors)

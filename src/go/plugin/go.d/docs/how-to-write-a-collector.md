@@ -136,6 +136,7 @@ Public lifecycle and framework-contract methods MUST stay in `collector.go`:
 - `Configuration() any`
 - `Init(context.Context) error`
 - `Check(context.Context) error`
+- `Test(context.Context) error`, when the optional `dyncfg.Testable` capability is needed
 - `Collect(context.Context) error`
 - `Cleanup(context.Context)`
 - `MetricStore() metrix.CollectorStore`
@@ -150,6 +151,23 @@ Collectors that need a receiver or long-running background loop MAY implement `c
 then call `ready()` once all fallible startup prerequisites succeed and state is safe for concurrent `Collect()`.
 Readiness MUST NOT wait for a first packet or remote observation. `Init()` and `Check()` still run during configuration
 validation while an incumbent may own the endpoint; DynCfg `test` never calls `Run()`.
+
+V1 and V2 collectors MAY implement `dyncfg.Testable.Test(ctx context.Context) error` when an explicit DynCfg test
+needs a different operation from activation `Check()`. The framework resolves the submitted configuration and
+secrets, checks named dependencies, calls `Init()`, then calls `Test()` if implemented or `Check()` otherwise.
+The throwaway collector is cleaned up when the operation returns, including after failure. Activation and automatic
+discovery continue using `Init()` and `Check()`; they never call `Test()`.
+
+`Test()` MUST honor its caller's context and release resources it acquires. It MUST NOT assume `Run()` or `Collect()`
+has run. Return an error when the operation fails or cannot be performed; a Test error does not fall back to Check.
+Collectors retain the existing lifecycle error policy. Without secret references, error text is returned as-is, so
+`Test()` MUST return response-safe errors and MUST NOT include credentials or sensitive endpoint/configuration values.
+`dyncfg.NewPublicError` can separate a public explanation from a private cause. With secret references, the framework
+replaces error text with a generic redacted message except a public explanation (see secret-reference redaction below).
+`dyncfg.ErrTestUnsupported` still fails the test, but that redaction does not preserve its sentinel identity.
+
+Implementations MUST NOT log submitted or resolved credentials; reference-bearing configurations also receive
+framework log redaction. This capability does not extend the caller's request deadline or add a structured result.
 
 The framework waits for readiness before collecting. Startup errors follow the candidate recovery policy below; a
 `collectorapi.PermanentError`, unexpected nil return and recovered panic do not automatically retry the same config.
@@ -176,9 +194,42 @@ An `Init()` or `Check()` error fails that candidate. By default, a `Check()` err
 the error when that default is wrong:
 
 - `collectorapi.PermanentError(err)`: a failure that retrying the same configuration cannot fix, such as an invalid
-  option or an unknown named profile. That config is not automatically retried.
+  option or an unknown named profile. Ordinary recovery does not retry that config.
 - `collectorapi.TemporaryError(err)`: a condition that may clear on its own, such as a dependency that is not ready
   yet. That config keeps its `autodetection_retry` schedule, even from `Init()`.
+
+If a provider requires a minimum wait before another startup attempt, return
+`collectorapi.WithRetryNotBefore(err, deadline)`, with the absolute deadline captured when the provider requests it
+(for a duration, `time.Now().Add(wait)`). This annotation only delays an already-eligible automatic retry; it does not
+classify the error, enable disabled retries or change DynCfg replies. It survives failed-collector disposal and
+secret-error redaction. When several wrapped or joined errors specify deadlines, the latest applies. The outstanding
+minimum follows the same retained configuration across automatic source promotion and search reopening, independently
+of ordinary retry permission. Other configurations keep their own eligibility. The minimum is consumed when a new
+automatic activation is admitted. Manual `test` and rejected `update` still return promptly; accepted exact
+`update`/`restart` resets the selected configuration, and a fresh `enable` resets its reopened scope. An already-enabled
+`enable` preserves deadlines.
+
+This startup annotation does not schedule retries or delay ordinary `Collect` calls. A running collector remains
+responsible for its own provider wait between collections.
+
+Secret-reference redaction: when a job's configuration resolved secret references (`${env:...}`, `${file:...}`,
+`${cmd:...}`, secret stores), the framework replaces its `Init`, `Check`, `Collect`, `Test` and `Run` error text, and
+every line of the collector's logger, with a generic redacted message. To keep a diagnostic visible, wrap text the
+collector guarantees to be secret-free in `dyncfg.NewPublicError(message, cause)`:
+
+- The message MUST be code-authored. It MAY include protocol status or error codes and the code-defined names of those
+  codes. It MUST NOT include any configuration value (any option, including hosts, URLs, user names and paths, may be a
+  reference), principal or account names, server-supplied or backend text, raw library errors or response bodies. The
+  `PublicError` type in `src/go/plugin/framework/dyncfg/public_error.go` owns this contract.
+- Errors keep only the first public message in the returned error tree; wrapping text and the private cause are
+  dropped. Classification (`PermanentError`, `TemporaryError`, `WithRetryNotBefore`, context errors) is preserved.
+- A log message keeps only the public message of its first argument that carries one, as in
+  `c.Limit(key, n, d).Warning(err)`; format text and other arguments are dropped. Each attribute value added with
+  `With` keeps only its own public message. Messages and values without one stay redacted.
+- `PublicError.Error()` returns only the message for every job, so the private cause is not shown even without
+  secret references. Panics are never public.
+- Wrapping text stays visible to jobs without secret references, so a configuration value the public message must omit
+  MAY go there, as in `fmt.Errorf("%w of %s", dyncfg.NewPublicError("collection timed out", err), timeout)`.
 
 Several source configs can share a module/job name. Before any candidate reaches readiness, an enabled source-owned
 job tries eligible alternatives at the highest owning source tier, including alternatives in other files. Each gets
@@ -187,8 +238,9 @@ its own retry policy. Failure never permits a lower source tier to bypass an own
 collects for the public job name, and its successful selection stays sticky on identical source snapshots.
 
 DynCfg `update` rejects every failed preflight regardless of `autodetection_retry`, preserving the incumbent:
-`422` for a permanent or unclassified collector failure, `503` for a temporary one. Successful replacement preflight
-returns `202` before runtime startup completes. Enabling a passive or disabled job accepts intent with `202` before
+`422` for a permanent or unclassified collector failure, `503` for a temporary one. A shared job that another Agent
+collects is not a failure: the edit is adopted with `202` and the job waits in `standby`. Successful replacement
+preflight returns `202` before runtime startup completes. Enabling a passive or disabled job accepts intent with `202` before
 probing; later failures are reported through job status and use the retry policy above. Repeated `enable` on an
 already-enabled job preserves its work and retry deadlines regardless of health. It returns `202` while health is
 Accepted and `200` otherwise, including Failed. `add` is passive until enabled. RESTART probes only the currently
@@ -279,7 +331,8 @@ Native providers reuse their prepared pointer until content changes; see
 `src/go/plugin/framework/chartengine/README.md#named-active-template-sets`. Every static template MUST define:
 
 - `version: v1`;
-- `context_namespace`;
+- `context_namespace`, unless the collector reproduces an OS host's native contexts (see the chart template topic
+  below);
 
 Templates SHOULD also group charts by operational area, use `instances.by_labels` for stable instance identity when
 charts are entity-scoped, and keep the default lifecycle unless a concrete reason exists to override it. Defaults,
@@ -323,7 +376,10 @@ Pattern:
 - Function package MUST import only framework/function types and other allowed dependencies, not the collector package;
 - the Function package `Deps` interface MUST expose only the methods the Function needs and MUST NOT expose, return, or
   embed `*Collector`;
-- `Collector.Cleanup()` forwards cleanup to the Function router.
+- `Collector.Cleanup()` forwards cleanup to the Function router;
+- self-contained code used only by the Function package (a parser, renderer or SQL checker with no Function state)
+  MAY move to a leaf package under `<name>func/internal/`, which Go visibility keeps out of the collector package.
+  Example: `collector/postgres/pgfunc/internal/explain` and `collector/postgres/pgfunc/internal/sqlcheck`.
 
 Use `catofunc/` as the primary example. Test the Function package with fake deps so the boundary is compile-enforced.
 
@@ -408,6 +464,16 @@ Recommended test coverage:
 Do not let tests depend on real credentials or live services unless the test is explicitly an integration test gated
 outside the default unit-test path.
 
+### Benchmarking V2 publication
+
+Use `collecttest.BenchmarkPublication` with a repeatable fixture to measure the cost of publishing a collector's
+metrics. See [Prometheus](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/publication_bench_test.go) for a generated workload and
+[Cato Networks](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/cato_networks/publication_bench_test.go) for multiple host scopes. Keep the number
+of chart updates stable across warmup cycles.
+
+The helper excludes `Collect` and builds owned plans. For changes to metric writes or JobV2's synchronous emission,
+use the [framework benchmark guide](../../framework/chartengine/README.md#performance-validation).
+
 ## Validate Locally
 
 From `src/go`, run the narrow collector tests:
@@ -424,7 +490,11 @@ timeout 15s go run ./cmd/godplugin -m <name> -d
 
 Success means the module is registered, a job starts, and the command keeps running until the timeout stops it. Treat
 `unknown module`, `no jobs started`, config-load errors, or an immediate exit before the timeout as failures. Use
-`-c <config-dir>` when the test config lives outside the normal go.d config search path.
+`-c <config-dir>` when the test config lives outside the normal go.d config search path, and always on a host with an
+installed Agent: run from a terminal, the plugin ignores `NETDATA_USER_CONFIG_DIR` and `NETDATA_STOCK_CONFIG_DIR` and
+falls back to the installed Agent's configuration directories, so without `-c` it loads that Agent's configuration and
+runs its jobs of the module. `-c` replaces only the user directory: a file it lacks (`go.d.conf`,
+`go.d/<name>.conf`) is still read from the installed Agent's stock directory.
 
 When the collector uses concurrency or Functions, also run:
 

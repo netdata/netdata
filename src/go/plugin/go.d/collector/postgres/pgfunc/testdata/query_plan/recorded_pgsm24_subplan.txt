@@ -1,0 +1,10 @@
+Limit
+  ->  Index Scan using p3_orders_pkey on p3_orders o
+        Index Cond: (id < 500)
+        Filter: (status = 'open'::text)
+        SubPlan 2
+          ->  Result
+                InitPlan 1
+                  ->  Limit
+                        ->  Index Scan Backward using p3_orders_pkey on p3_orders i
+                              Filter: (customer = o.customer)

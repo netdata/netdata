@@ -7,11 +7,6 @@
 #define _COMMON_PLUGIN_MODULE_NAME "PerflibObjects"
 #include "../common-contexts/common-contexts.h"
 
-static void initialize(void)
-{
-    ;
-}
-
 static bool do_objects(PERF_DATA_BLOCK *pDataBlock, int update_every)
 {
     PERF_OBJECT_TYPE *pObjectType = perflibFindObjectTypeByName(pDataBlock, "Objects");
@@ -53,13 +48,6 @@ static bool do_objects(PERF_DATA_BLOCK *pDataBlock, int update_every)
 
 int do_PerflibObjects(int update_every, usec_t dt __maybe_unused)
 {
-    static bool initialized = false;
-
-    if (unlikely(!initialized)) {
-        initialize();
-        initialized = true;
-    }
-
     DWORD id = RegistryFindIDByName("Objects");
     if (id == PERFLIB_REGISTRY_NAME_NOT_FOUND)
         return -1;
@@ -68,8 +56,7 @@ int do_PerflibObjects(int update_every, usec_t dt __maybe_unused)
     if (!pDataBlock)
         return 0;
 
-    if (!do_objects(pDataBlock, update_every))
-        return 0;
+    do_objects(pDataBlock, update_every);
 
     return 0;
 }

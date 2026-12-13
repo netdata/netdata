@@ -5,54 +5,39 @@ package jobruntime
 import (
 	"context"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/hostidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output/journal"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output/otlp"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
 type preparedOutputs struct {
 	journal     *journal.Writer
 	otlp        *otlp.Writer
-	journalHost hostidentity.Provider
+	journalHost eventjournal.Host
 }
 
-func (j *Job) prepareOutputs(report output.OutcomeReporter) (*preparedOutputs, error) {
-	prepared := &preparedOutputs{}
+func (j *Job) openJournal(ctx context.Context, prepared *preparedOutputs) error {
 	if !j.policy.journalEnabled {
-		return prepared, nil
+		return nil
 	}
 	if err := journal.ValidateLogRoot(); err != nil {
-		return nil, startupError(err)
+		return err
 	}
-	host, err := j.deps.HostIdentity.FreshJournal()
-	if err != nil {
-		return nil, startupError(err)
-	}
-	prepared.journalHost = host
-	prepared.journal, err = journal.Prepare(
-		journal.Root(j.policy.jobName),
-		j.policy.journal,
-		host,
-		journal.Options{Report: report},
-	)
-	if err != nil {
-		return nil, startupError(err)
-	}
-	return prepared, nil
-}
-
-func (p *preparedOutputs) prepareOTLP(ctx context.Context, jobName string, policy otlp.Policy, report output.OutcomeReporter) error {
-	writer, err := otlp.Prepare(ctx, jobName, policy, otlp.Options{
-		Authoritative: p.journal == nil,
-		Report:        report,
-	})
+	host, err := j.deps.HostIdentity.Fresh()
 	if err != nil {
 		return err
 	}
-	p.otlp = writer
-	return nil
+	prepared.journalHost = host
+	prepared.journal, err = journal.Prepare(
+		ctx,
+		journal.Root(j.policy.jobName),
+		j.policy.journal,
+		host,
+		journal.Options{Report: j.reportOutput},
+	)
+	return err
 }
 
 func (p *preparedOutputs) coordinator(report output.OutcomeReporter) (output.Writer, telemetry.ErrorKind) {

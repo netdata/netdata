@@ -158,8 +158,7 @@ Netdata decodes **393 trap definitions** from Ericsson AB across **43 MIBs** int
 
 ### Coverage by MIB
 
-<details>
-<summary>43 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>43 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

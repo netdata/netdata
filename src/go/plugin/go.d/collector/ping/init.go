@@ -21,13 +21,7 @@ func (c *Collector) validateConfig() error {
 		seenHosts[host] = struct{}{}
 	}
 	if c.Packets <= 0 {
-		return errors.New("'send_packets' can't be <= 0")
-	}
-	if c.JitterEWMASamples <= 0 {
-		c.JitterEWMASamples = 16
-	}
-	if c.JitterSMAWindow <= 0 {
-		c.JitterSMAWindow = 10
+		return errors.New("'packets' can't be <= 0")
 	}
 	return nil
 }
@@ -41,15 +35,11 @@ func (c *Collector) initPinger() (pinger.Client, error) {
 	if timeout.Milliseconds() == 0 {
 		return nil, errors.New("zero ping timeout")
 	}
+	probe := c.ProbeConfig
+	probe.Timeout = timeout
 	return c.newPinger(pinger.Config{
-		Probe: pinger.ProbeConfig{
-			Network:    c.Network,
-			Interface:  c.Interface,
-			Privileged: c.Privileged,
-			Packets:    c.Packets,
-			Interval:   c.Interval,
-			Timeout:    timeout,
-		},
+		Probe:    probe,
+		Echo:     &c.EchoConfig,
 		Analysis: c.AnalysisConfig,
 	}, c.Logger)
 }

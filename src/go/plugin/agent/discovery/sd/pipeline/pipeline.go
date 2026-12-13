@@ -14,7 +14,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
-type DiscovererFactory func(payload DiscovererPayload, source string) ([]model.Discoverer, error)
+type DiscovererFactory func(payload DiscovererPayload, info model.PipelineInfo) ([]model.Discoverer, error)
 
 func New(cfg Config, makeDiscoverers DiscovererFactory) (*Pipeline, error) {
 	if err := ValidateConfig(cfg); err != nil {
@@ -74,7 +74,7 @@ type (
 )
 
 func (p *Pipeline) registerDiscoverers(conf Config, makeDiscoverers DiscovererFactory) error {
-	discs, err := makeDiscoverers(conf.Discoverer, conf.Source)
+	discs, err := makeDiscoverers(conf.Discoverer, model.PipelineInfo{Name: conf.Name, Source: conf.Source})
 	if err != nil {
 		return fmt.Errorf("failed to create %q discoverer: %w", conf.Discoverer.Type(), err)
 	}

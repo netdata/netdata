@@ -1,0 +1,97 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Aggregate",
+      "Strategy": "Plain",
+      "Partial Mode": "Finalize",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 6831.52,
+      "Total Cost": 6831.53,
+      "Plan Rows": 1,
+      "Plan Width": 8,
+      "Output": [
+        "count(*)"
+      ],
+      "Plans": [
+        {
+          "Node Type": "Gather",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 6831.3,
+          "Total Cost": 6831.51,
+          "Plan Rows": 2,
+          "Plan Width": 8,
+          "Output": [
+            "(PARTIAL count(*))"
+          ],
+          "Workers Planned": 2,
+          "Single Copy": false,
+          "Plans": [
+            {
+              "Node Type": "Aggregate",
+              "Strategy": "Plain",
+              "Partial Mode": "Partial",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Startup Cost": 5831.3,
+              "Total Cost": 5831.31,
+              "Plan Rows": 1,
+              "Plan Width": 8,
+              "Output": [
+                "PARTIAL count(*)"
+              ],
+              "Plans": [
+                {
+                  "Node Type": "Append",
+                  "Parent Relationship": "Outer",
+                  "Parallel Aware": true,
+                  "Async Capable": false,
+                  "Startup Cost": 0.0,
+                  "Total Cost": 5785.01,
+                  "Plan Rows": 18519,
+                  "Plan Width": 0,
+                  "Subplans Removed": 0,
+                  "Plans": [
+                    {
+                      "Node Type": "Seq Scan",
+                      "Parent Relationship": "Member",
+                      "Parallel Aware": true,
+                      "Async Capable": false,
+                      "Relation Name": "ev1",
+                      "Schema": "app",
+                      "Alias": "ev_1",
+                      "Startup Cost": 0.0,
+                      "Total Cost": 2862.69,
+                      "Plan Rows": 13146,
+                      "Plan Width": 0,
+                      "Filter": "((ev_1.ts >= $1) AND (ev_1.v > $2))"
+                    },
+                    {
+                      "Node Type": "Seq Scan",
+                      "Parent Relationship": "Member",
+                      "Parallel Aware": true,
+                      "Async Capable": false,
+                      "Relation Name": "ev2",
+                      "Schema": "app",
+                      "Alias": "ev_2",
+                      "Startup Cost": 0.0,
+                      "Total Cost": 2829.73,
+                      "Plan Rows": 12998,
+                      "Plan Width": 0,
+                      "Filter": "((ev_2.ts >= $1) AND (ev_2.v > $2))"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "Settings": {},
+    "Query Identifier": 6017109491235426476
+  }
+]

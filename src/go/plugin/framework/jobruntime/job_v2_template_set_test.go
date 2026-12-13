@@ -8,8 +8,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -43,7 +45,7 @@ func runtimeTemplateSet(t *testing.T, id string) *chartengine.TemplateSet {
 func collectNativeFrame(t *testing.T, job *JobV2) jobV2PreparedEmission {
 	t.Helper()
 	job.refreshVnodeSnapshot()
-	prepared, ok := job.collectAndEmit(0)
+	prepared, ok := job.collectAndEmit(netdataapi.NewSampleTime(time.Now()))
 	require.True(t, ok)
 	return prepared
 }
@@ -99,7 +101,7 @@ func TestJobV2NativeTriggeringCollectionAndInvalidCandidates(t *testing.T) {
 				}
 				return nil
 			}
-			_, ok := job.collectAndEmit(0)
+			_, ok := job.collectAndEmit(netdataapi.NewSampleTime(time.Now()))
 			assert.False(t, ok)
 			assert.Empty(t, out.String())
 			reader := store.Read(metrix.ReadRaw())
@@ -192,7 +194,7 @@ func TestJobV2NativeScopesCanSkipFailedCandidate(t *testing.T) {
 	require.Len(t, prepared.scopes, 2)
 	for _, scope := range prepared.scopes {
 		removed := ""
-		for _, action := range scope.plan.Actions {
+		for _, action := range scope.attempt.LifecycleActions {
 			if a, ok := action.(chartengine.RemoveChartAction); ok {
 				removed = a.ChartID
 			}
@@ -307,7 +309,7 @@ func TestJobV2NativeHostSwitchAndTemplateChange(t *testing.T) {
 			assert.True(t, prepared.scopes[0].decision.needEngineReload)
 			assert.NotContains(t, string(prepared.scopes[0].output), "module_job.initial")
 			if tc.empty {
-				assert.Empty(t, prepared.scopes[0].plan.Actions)
+				assert.False(t, prepared.scopes[0].attempt.HasActions)
 				require.NoError(t, job.finishPreparedEmission(prepared))
 				assert.Equal(t, jobV2HostFromVnode(next), requireDefaultScopeState(t, job).host.engineHost)
 			} else {

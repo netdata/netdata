@@ -1,0 +1,56 @@
+version: v1
+context_namespace: filesystem
+groups:
+  - family: latency
+    metrics:
+      - read_latency_microseconds_bucket
+      - write_latency_microseconds_bucket
+      - open_latency_microseconds_bucket
+      - sync_latency_microseconds_bucket
+      - getattr_latency_microseconds_bucket
+    charts:
+      - title: Filesystem read method latency (microseconds)
+        context: read_latency
+        units: calls/s
+        type: heatmap
+        priority: 2160
+        instances:
+          by_labels: [filesystem]
+        dimensions:
+          - selector: read_latency_microseconds_bucket
+      - title: Filesystem write method latency (microseconds)
+        context: write_latency
+        units: calls/s
+        type: heatmap
+        priority: 2161
+        instances:
+          by_labels: [filesystem]
+        dimensions:
+          - selector: write_latency_microseconds_bucket
+      - title: Filesystem open method latency (microseconds)
+        context: open_latency
+        units: calls/s
+        type: heatmap
+        priority: 2162
+        instances:
+          by_labels: [filesystem]
+        dimensions:
+          - selector: open_latency_microseconds_bucket
+      - title: Filesystem fsync method latency (microseconds)
+        context: sync_latency
+        units: calls/s
+        type: heatmap
+        priority: 2163
+        instances:
+          by_labels: [filesystem]
+        dimensions:
+          - selector: sync_latency_microseconds_bucket
+      - title: Filesystem getattr method latency (microseconds)
+        context: getattr_latency
+        units: calls/s
+        type: heatmap
+        priority: 2164
+        instances:
+          by_labels: [filesystem]
+        dimensions:
+          - selector: getattr_latency_microseconds_bucket

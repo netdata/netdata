@@ -40,11 +40,11 @@ sudo netdatacli reload-health
 
 **Key Concept**
 
-You can highly configure Netdata's health watchdog with support for dynamic thresholds, hysteresis, alert templates, and more. You can customize any existing alerts based on your infrastructure's topology or specific monitoring needs or create entirely new entities.
+You can highly configure Netdata's health watchdog with support for dynamic thresholds, hysteresis, alert templates, and more. You can customize any existing alerts based on your environment's topology or specific needs or create entirely new entities.
 
 You can use health alerts with any of Netdata's [collectors](/src/collectors/README.md) (see the [supported collector list](/src/collectors/COLLECTORS.md)) to monitor your systems, containers, and applications in real time.
 
-While you can view active alerts on both the local dashboard and Netdata Cloud, you configure all health alerts _per node_ via individual Netdata Agents. If you want to deploy a new alert across your [infrastructure](/docs/netdata-cloud/organize-your-infrastructure-invite-your-team.md), you must configure each node with the same health configuration files.
+While you can view active alerts on both the local dashboard and Netdata Cloud, you configure all health alerts _per node_ via individual Netdata Agents. If you want to deploy a new alert across your [nodes](/docs/netdata-cloud/organize-your-infrastructure-invite-your-team.md), you must configure each node with the same health configuration files.
 
 :::
 
@@ -627,11 +627,12 @@ lookup: METHOD(GROUPING OPTIONS) AFTER [at BEFORE] [every DURATION] [OPTIONS] [o
 
 | Parameter          | Purpose                     | Details                                                                                    |
 |--------------------|-----------------------------|--------------------------------------------------------------------------------------------|
-| `GROUPING OPTIONS` | Conditional processing      | `CONDITION VALUE` where condition is `!=`, `=`, `==`, `<=`, `<`, `>`, `>=`                 |
+| `GROUPING OPTIONS` | Conditional processing      | A condition (see **Fleet queries** below) or a number, depending on the method              |
 | `at BEFORE`        | End of lookup timeframe     | Default is 0 (now)                                                                         |
 | `every DURATION`   | Update frequency            | Supports `s`, `m`, `h`, `d` units                                                          |
 | `OPTIONS`          | Processing modifiers        | See options table below                                                                    |
 | `of DIMENSIONS`    | Which dimensions to include | Comma- or pipe-separated list, supports patterns; prefer `user,system` over `user, system` |
+
 
 **Processing Options:**
 
@@ -658,6 +659,42 @@ lookup: average -10m unaligned of user,system,softirq,irq,guest
 ```
 
 This looks back 10 minutes, calculates the average of the specified CPU dimensions, without aligning to time boundaries.
+
+
+**Fleet queries:**
+
+Four grouping methods answer a question *about* the samples rather than
+reporting them, and each takes a condition:
+
+| Method | Answers | Units |
+|--------|---------|-------|
+| `percentage-of-samples` (alias `countif`) | what share of the samples matched | `%` |
+| `percentage-of-time` | what share of the *time* matched | `%` |
+| `number-of-flaps` | how many times it flipped from false to true | `flaps` |
+| `number-of-times` | how many samples matched | `events` |
+
+A condition is an operator followed by a value. The operators are `>`,
+`>=` (or `>:`), `<`, `<=` (or `<:`), `=` (or `==` or `:`) and `!=` (or
+`!:`, `!` or `<>`); with no operator the value compares equal. The value is one of:
+
+- **a number** - `lookup: percentage-of-time(>90) -1h`
+- **a gap token** - `gap`, `nan`, `null` and `empty` all mean "no data was
+  collected". For `percentage-of-samples`, `number-of-flaps` and
+  `number-of-times`, naming one is what makes gaps count at all; without one
+  they stay invisible. `percentage-of-time` always includes uncollected time
+  in its denominator, while only a condition naming a gap can match it.
+- **the previous collected sample** - `previous` or `last`. Gaps are
+  skipped, so a drop across a gap still counts, and the first sample of the
+  window never matches.
+
+An omitted, empty or whitespace-only condition means `==0`. An operator
+without a value applies to zero, so `>` is shorthand for `>0`.
+
+There are no `and`/`or` compounds.
+
+Long-window lookups may read lower-resolution data. See [Accuracy over long
+windows](../web/api/queries/README.md#accuracy-over-long-windows) for the limits
+of event counts and availability estimates, including gaps hidden inside stored intervals.
 
 The result of the lookup will be available as `$this` and `$NAME` in expressions. The timestamps of the timeframe evaluated by the database lookup are available as variables `$after` and `$before` (both are unix timestamps).
 

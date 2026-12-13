@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from descriptions import DOCUMENTATION_TYPES, description_report, get_integration_meta_description
+from markdoc_dialect import markdoc_to_page
 
 # Registry used to decide which README.md should symlink to which generated file
 symlink_dict = {}
@@ -34,6 +35,7 @@ def cleanup(only_base_paths=None):
         "src/go/plugin/scripts.d/collector",
         "src/go/plugin/dem/collector",
         "src/go/plugin/ipmi/collector",
+        "src/go/plugin/wmi/collector",
         "src/go/plugin/ibm.d/modules",
         "src/crates/otel-plugin",
         "src/crates/netflow-plugin",
@@ -58,9 +60,7 @@ def clean_and_write(md: str, path: Path):
     relatedResource tags are left as-is here; they are resolved in a post-pass
     once id_to_path is fully populated.
     """
-    md = re.sub(r'\{% details open=true summary="(.*?)" %\}', r'<details open><summary>\1</summary>\n', md)
-    md = re.sub(r'\{% details summary="(.*?)" %\}', r'<details><summary>\1</summary>\n', md)
-    md = md.replace("{% /details %}", "</details>\n")
+    md = markdoc_to_page(md)
     path.write_text(with_single_final_newline(md), encoding="utf-8")
 
 

@@ -7,11 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"golang.org/x/sync/semaphore"
 )
 
 const (
@@ -19,7 +19,7 @@ const (
 )
 
 type TokenProvider struct {
-	mu            sync.Mutex
+	permit        *semaphore.Weighted
 	cred          azcore.TokenCredential
 	scopes        []string
 	refreshMargin time.Duration
@@ -44,6 +44,7 @@ func NewTokenProvider(cred azcore.TokenCredential, scopes []string, refreshMargi
 	}
 
 	return &TokenProvider{
+		permit:        semaphore.NewWeighted(1),
 		cred:          cred,
 		scopes:        scopes,
 		refreshMargin: refreshMargin,
@@ -51,9 +52,13 @@ func NewTokenProvider(cred azcore.TokenCredential, scopes []string, refreshMargi
 	}, nil
 }
 
+// Token uses the caller's context for both waiting and refreshing. One caller
+// refreshes at a time, and canceling a waiter leaves that refresh running.
 func (p *TokenProvider) Token(ctx context.Context) (string, time.Time, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	if err := p.permit.Acquire(ctx, 1); err != nil {
+		return "", time.Time{}, err
+	}
+	defer p.permit.Release(1)
 
 	now := p.now()
 	if p.cachedToken != "" && now.Add(p.refreshMargin).Before(p.cachedExpiry) {

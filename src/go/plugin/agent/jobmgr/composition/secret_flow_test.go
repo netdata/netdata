@@ -323,6 +323,11 @@ func testProcessCoreSecretMutationDependentRestart(
 		output.waitContains(t, "CONFIG go.d:collector:module:job status running")
 	}
 
+	// Initial secrets can serve collectors before the acquisition attempt releases.
+	// Wait so Store contention cannot mask the mutation and generation-fence checks.
+	client := &secretAdoptionProcess{t: t, process: process}
+	client.waitStoreAttemptReleased("vault:main")
+
 	uid := "secret-" + command
 	target := "go.d:secretstore:vault:main update"
 	if command == "add" {
@@ -737,72 +742,18 @@ func TestProcessCoreVaultOperationalTest(t *testing.T) {
 		`"},"addr":"` + srv.URL + `"}`
 	invalidPayload := `{"mode":"token","mode_token":{"token":"` + invalidToken +
 		`"},"addr":"` + srv.URL + `"}`
-	steps := []struct {
-		uid     string
-		command string
-		payload string
-		status  int
-	}{
-		{
-			uid:     "vault-add",
-			command: "config go.d:secretstore:vault add main",
-			payload: validPayload,
-			status:  202,
-		},
-		{
-			uid:     "vault-test-stored",
-			command: "config go.d:secretstore:vault:main test",
-			status:  202,
-		},
-		{
-			uid:     "vault-test-restricted",
-			command: "config go.d:secretstore:vault:main test",
-			payload: restrictedPayload,
-			status:  200,
-		},
-		{
-			uid:     "vault-test-invalid",
-			command: "config go.d:secretstore:vault:main test",
-			payload: invalidPayload,
-			status:  422,
-		},
-		{
-			uid:     "vault-test-stored-again",
-			command: "config go.d:secretstore:vault:main test",
-			status:  202,
-		},
-	}
-	for _, step := range steps {
-		if step.payload == "" {
-			_, err = io.WriteString(
-				writer,
-				"FUNCTION "+step.uid+" 30 \""+step.command+"\" 0xFFFF \"user=test\"\n",
-			)
-		} else {
-			_, err = io.WriteString(
-				writer,
-				"FUNCTION_PAYLOAD "+step.uid+" 30 \""+step.command+
-					"\" 0xFFFF \"user=test\" application/json\n"+
-					step.payload+"\nFUNCTION_PAYLOAD_END\n",
-			)
-		}
-		require.NoError(t, err)
-		output.waitContains(
-			t,
-			"FUNCTION_RESULT_BEGIN "+step.uid+" "+strconv.Itoa(step.status)+" application/json",
-		)
-		if step.uid == "vault-add" {
-			output.waitContains(t, "CONFIG go.d:secretstore:vault:main create running job")
-		}
-	}
+	const testCommand = "config go.d:secretstore:vault:main test"
+	client := &secretAdoptionProcess{t: t, writer: writer, output: output}
+	client.call("vault-add", "config go.d:secretstore:vault add main", validPayload, 202)
+	output.waitContains(t, "CONFIG go.d:secretstore:vault:main create running job")
+	client.call("vault-test-stored", testCommand, "", 202)
+	restrictedResult := client.call("vault-test-restricted", testCommand, restrictedPayload, 200)
+	client.call("vault-test-invalid", testCommand, invalidPayload, 422)
+	// The first stored test can still own this configuration after its reply.
+	waitForProcessAttemptsToDrain(t, process)
+	client.call("vault-test-stored-again", testCommand, "", 202)
 
 	wire := output.String()
-	restrictedStart := strings.Index(wire, "FUNCTION_RESULT_BEGIN vault-test-restricted ")
-	require.NotEqual(t, -1, restrictedStart)
-	restrictedEnd := strings.Index(wire[restrictedStart:], "FUNCTION_RESULT_END")
-	require.NotEqual(t, -1, restrictedEnd)
-	restrictedResult := wire[restrictedStart : restrictedStart+restrictedEnd]
-
 	require.EqualValues(t, 4, requests.Load())
 	require.Contains(
 		t,
@@ -869,58 +820,15 @@ func TestProcessCoreAWSOperationalTest(t *testing.T) {
 
 	storedPayload := `{"auth_mode":"env","region":"us-east-1"}`
 	temporaryECSPayload := `{"auth_mode":"ecs","region":"us-east-1"}`
-	steps := []struct {
-		uid     string
-		command string
-		payload string
-		status  int
-	}{
-		{
-			uid:     "aws-add",
-			command: "config go.d:secretstore:aws-sm add main",
-			payload: storedPayload,
-			status:  202,
-		},
-		{
-			uid:     "aws-test-stored",
-			command: "config go.d:secretstore:aws-sm:main test",
-			status:  202,
-		},
-		{
-			uid:     "aws-test-temporary-ecs",
-			command: "config go.d:secretstore:aws-sm:main test",
-			payload: temporaryECSPayload,
-			status:  422,
-		},
-		{
-			uid:     "aws-test-stored-again",
-			command: "config go.d:secretstore:aws-sm:main test",
-			status:  202,
-		},
-	}
-	for _, step := range steps {
-		if step.payload == "" {
-			_, err = io.WriteString(
-				writer,
-				"FUNCTION "+step.uid+" 30 \""+step.command+"\" 0xFFFF \"user=test\"\n",
-			)
-		} else {
-			_, err = io.WriteString(
-				writer,
-				"FUNCTION_PAYLOAD "+step.uid+" 30 \""+
-					step.command+"\" 0xFFFF \"user=test\" application/json\n"+
-					step.payload+"\nFUNCTION_PAYLOAD_END\n",
-			)
-		}
-		require.NoError(t, err)
-		output.waitContains(
-			t,
-			"FUNCTION_RESULT_BEGIN "+step.uid+" "+strconv.Itoa(step.status)+" application/json",
-		)
-		if step.uid == "aws-add" {
-			output.waitContains(t, "CONFIG go.d:secretstore:aws-sm:main create running job")
-		}
-	}
+	const testCommand = "config go.d:secretstore:aws-sm:main test"
+	client := &secretAdoptionProcess{t: t, writer: writer, output: output}
+	client.call("aws-add", "config go.d:secretstore:aws-sm add main", storedPayload, 202)
+	output.waitContains(t, "CONFIG go.d:secretstore:aws-sm:main create running job")
+	client.call("aws-test-stored", testCommand, "", 202)
+	client.call("aws-test-temporary-ecs", testCommand, temporaryECSPayload, 422)
+	// The first stored test can still own this configuration after its reply.
+	waitForProcessAttemptsToDrain(t, process)
+	client.call("aws-test-stored-again", testCommand, "", 202)
 
 	wire := output.String()
 	require.Contains(t, wire, "Secretstore operational test failed: AWS credentials are unavailable")
@@ -936,6 +844,13 @@ func TestProcessCoreAWSOperationalTest(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		require.FailNow(t, "test failed", "process did not terminate")
 	}
+}
+
+func waitForProcessAttemptsToDrain(t *testing.T, process *processCore) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return process.attempts.Census().Active == 0
+	}, time.Second, 10*time.Millisecond, "process attempts did not release")
 }
 
 func TestProcessCoreAcceptedStoreSurvivesRequestCancellationWithoutHoldingJobGraph(t *testing.T) {
@@ -1157,9 +1072,7 @@ func TestProcessCoreRotationFencesLateStoreMaterializationAndFreshEpochProceeds(
 	require.Contains(t, output.String(), `"value":"replacement"`)
 
 	gate.release()
-	require.Eventually(t, func() bool {
-		return process.attempts.Census().Active == 0
-	}, time.Second, 10*time.Millisecond)
+	waitForProcessAttemptsToDrain(t, process)
 	client := &secretAdoptionProcess{
 		t:      t,
 		writer: writer,
@@ -1283,9 +1196,7 @@ func testProcessCoreStoreRemovalCancelsPendingMaterialization(t *testing.T, inst
 	output.waitContains(t, "FUNCTION_RESULT_BEGIN secret-remove 200 application/json")
 
 	gate.release()
-	require.Eventually(t, func() bool {
-		return process.attempts.Census().Active == 0
-	}, time.Second, 10*time.Millisecond)
+	waitForProcessAttemptsToDrain(t, process)
 
 	_, err = io.WriteString(
 		writer,

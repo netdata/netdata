@@ -1,0 +1,16 @@
+version: v1
+context_namespace: md
+groups:
+  - family: raid
+    metrics: [preflush_requests]
+    charts:
+      - title: Flush requests delivered to the MD array
+        context: flush_requests
+        units: flushes/s
+        type: line
+        priority: 2101
+        instances:
+          by_labels: [device_number, device]
+        dimensions:
+          - selector: preflush_requests
+            name: flushes

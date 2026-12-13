@@ -13,7 +13,10 @@ func (d *ServiceDiscovery) discovererRegistry() Registry {
 	return d.discoverers
 }
 
-func (d *ServiceDiscovery) newDiscoverersFromRegistry(payload pipeline.DiscovererPayload, source string) ([]model.Discoverer, error) {
+func (d *ServiceDiscovery) newDiscoverersFromRegistry(
+	payload pipeline.DiscovererPayload,
+	info model.PipelineInfo,
+) ([]model.Discoverer, error) {
 	desc, ok := d.discovererRegistry().Get(payload.Type())
 	if !ok {
 		return nil, fmt.Errorf("unsupported discoverer type %q", payload.Type())
@@ -24,7 +27,7 @@ func (d *ServiceDiscovery) newDiscoverersFromRegistry(payload pipeline.Discovere
 		return nil, fmt.Errorf("parse %q config: %w", payload.Type(), err)
 	}
 
-	return desc.NewDiscoverers(cfg, source)
+	return desc.NewDiscoverers(cfg, info)
 }
 
 func (d *ServiceDiscovery) hasDiscovererType(typ string) bool {

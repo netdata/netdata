@@ -47,6 +47,6 @@ func parseJSONTestConfig[T any](raw json.RawMessage) (T, error) {
 	return cfg, nil
 }
 
-func newTestDiscoverers[T any](_ T, _ string) ([]model.Discoverer, error) {
+func newTestDiscoverers[T any](_ T, _ model.PipelineInfo) ([]model.Discoverer, error) {
 	return nil, nil
 }

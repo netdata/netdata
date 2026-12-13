@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resourcegraph/armresourcegraph"
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/azure_monitor/azureprofiles"
 )
 
@@ -28,8 +30,6 @@ type normalizedTagFilter struct {
 }
 
 type profileResourceMatcher struct {
-	profileName    string
-	resourceType   string
 	resourceGroups map[string]struct{}
 	regions        map[string]struct{}
 	tagFilters     []normalizedTagFilter
@@ -43,7 +43,7 @@ func (c *Collector) refreshDiscovery(ctx context.Context, force bool) ([]resourc
 		}
 	}
 
-	fetched, err := c.fetchDiscovery(ctx)
+	fetched, err := c.fetchDiscovery(ctx, c.runtime.DiscoveryScope)
 	if err != nil {
 		return nil, err
 	}
@@ -51,30 +51,42 @@ func (c *Collector) refreshDiscovery(ctx context.Context, force bool) ([]resourc
 		c.Warningf("ignoring unsupported discovered resource types: %v", fetched.UnsupportedTypes)
 	}
 
-	state := buildDiscoveryState(fetched.Resources, c.runtime, now, c.Discovery.RefreshEvery, c.discovery.FetchCounter+1, fetched)
-	if !equalResourceSlices(state.Resources, c.discovery.Resources) {
-		c.Infof("discovered %d resources: %v", len(state.Resources), state.Resources)
-	}
-
-	c.discovery = state
-	c.warnDiscoveryScopeFallbacks(state, c.runtime)
-	return state.Resources, nil
+	c.applyDiscovery(fetched, now)
+	return c.discovery.Resources, nil
 }
 
-func buildDiscoveryState(resources []resourceInfo, runtime *collectorRuntime, now time.Time, refreshEvery int, fetchCounter uint64, fetched discoveryFetchResult) discoveryState {
-	filteredResources, _ := filterDiscoveryResourcesByTypes(resources, runtimeResourceTypes(runtime))
-	scopeReport := applyWorkloadHostScopes(filteredResources, runtime)
-	return discoveryState{
-		Resources:              filteredResources,
-		ByType:                 indexResourcesByType(filteredResources),
-		ByProfile:              filterDiscoveryResourcesByProfiles(filteredResources, runtime),
+func (c *Collector) applyDiscovery(fetched discoveryFetchResult, now time.Time) {
+	resources := filterDiscoveryResourcesByTypes(fetched.Resources, c.runtime.DiscoveryScope.ResourceTypes)
+	scopeReport := applyWorkloadHostScopes(resources, c.runtime)
+	state := discoveryState{
+		Resources:              resources,
+		ByType:                 indexResourcesByType(resources),
+		ByProfile:              make(map[string][]resourceInfo, len(c.runtime.Profiles)),
 		FetchedAt:              now,
-		ExpiresAt:              discoveryExpiresAt(now, refreshEvery),
-		FetchCounter:           fetchCounter,
+		ExpiresAt:              discoveryExpiresAt(now, c.Discovery.RefreshEvery),
+		FetchCounter:           c.discovery.FetchCounter + 1,
 		QueryTagsColumnMissing: fetched.QueryTagsColumnMissing,
 		QueryTagsWrongShape:    fetched.QueryTagsWrongShape,
 		UnsafeWorkloadValues:   scopeReport.unsafeValues,
 	}
+	for _, profile := range c.runtime.Profiles {
+		typeKey := stringsLowerTrim(profile.ResourceType)
+		candidates := state.ByType[typeKey]
+		matched := c.matchProfileResources(profile, candidates)
+		if len(matched) > 0 {
+			state.ByProfile[profile.Name] = matched
+		}
+		logSummary := c.Debugf
+		if c.discovery.FetchCounter == 0 || len(candidates) != len(c.discovery.ByType[typeKey]) ||
+			len(matched) != len(c.discovery.ByProfile[profile.Name]) {
+			logSummary = c.Infof
+		}
+		logSummary("resource discovery: mode=%s profile_mode=%s profile=%s candidates=%d matched=%d",
+			stringsLowerTrim(c.Discovery.Mode), stringsLowerTrim(c.Profiles.Mode), profile.Name, len(candidates), len(matched))
+	}
+	c.recovery.reconcile(state.ByProfile)
+	c.discovery = state
+	c.warnDiscoveryScopeFallbacks(state, c.runtime)
 }
 
 func discoveryExpiresAt(now time.Time, refreshEvery int) time.Time {
@@ -84,7 +96,7 @@ func discoveryExpiresAt(now time.Time, refreshEvery int) time.Time {
 	return now.Add(secondsToDuration(refreshEvery))
 }
 
-func (c *Collector) fetchDiscovery(ctx context.Context) (discoveryFetchResult, error) {
+func (c *Collector) fetchDiscovery(ctx context.Context, scope azureprofiles.DiscoveryScope) (discoveryFetchResult, error) {
 	switch stringsLowerTrim(c.Discovery.Mode) {
 	case discoveryModeQuery:
 		return discoverResourcesFromQuery(
@@ -94,6 +106,7 @@ func (c *Collector) fetchDiscovery(ctx context.Context) (discoveryFetchResult, e
 			c.resourceGraph,
 			c.Discovery.ModeQuery.KQL,
 			c.supportedResourceTypes,
+			scope.Properties,
 		)
 	default:
 		resources, byType, err := discoverResources(
@@ -101,8 +114,9 @@ func (c *Collector) fetchDiscovery(ctx context.Context) (discoveryFetchResult, e
 			c.subscriptionIDs(),
 			c.Timeout.Duration(),
 			c.resourceGraph,
-			runtimeResourceTypes(c.runtime),
+			scope.ResourceTypes,
 			c.Discovery.ModeFilters,
+			scope.Properties,
 		)
 		if err != nil {
 			return discoveryFetchResult{}, err
@@ -111,34 +125,12 @@ func (c *Collector) fetchDiscovery(ctx context.Context) (discoveryFetchResult, e
 	}
 }
 
-func runtimeResourceTypes(runtime *collectorRuntime) []string {
-	if runtime == nil || len(runtime.Profiles) == 0 {
-		return nil
-	}
-
-	resourceTypes := make([]string, 0, len(runtime.Profiles))
-	seenTypes := make(map[string]struct{}, len(runtime.Profiles))
-	for _, p := range runtime.Profiles {
-		t := stringsTrim(p.ResourceType)
-		if t == "" {
-			continue
-		}
-		tLower := stringsLowerTrim(t)
-		if _, ok := seenTypes[tLower]; ok {
-			continue
-		}
-		seenTypes[tLower] = struct{}{}
-		resourceTypes = append(resourceTypes, t)
-	}
-	return resourceTypes
-}
-
-func discoverResources(ctx context.Context, subscriptionIDs []string, timeout time.Duration, resourceGraph resourceGraphClient, resourceTypes []string, filters *ResourceFiltersConfig) ([]resourceInfo, map[string][]resourceInfo, error) {
+func discoverResources(ctx context.Context, subscriptionIDs []string, timeout time.Duration, resourceGraph resourceGraphClient, resourceTypes []string, filters *ResourceFiltersConfig, properties []string) ([]resourceInfo, map[string][]resourceInfo, error) {
 	if len(resourceTypes) == 0 {
 		return nil, map[string][]resourceInfo{}, nil
 	}
 
-	query := buildDiscoveryQuery(resourceTypes, filters)
+	query := buildDiscoveryQuery(resourceTypes, filters, properties)
 	if query == "" {
 		return nil, nil, fmt.Errorf("failed to build resource discovery query")
 	}
@@ -205,12 +197,14 @@ func discoverResources(ctx context.Context, subscriptionIDs []string, timeout ti
 			result = append(result, resourceInfo{
 				SubscriptionID: subscriptionID,
 				ID:             id,
+				idKey:          strings.ToLower(id),
 				UID:            hashShort(id),
 				Name:           stringsTrim(asString(row["name"])),
 				Type:           resourceType,
 				ResourceGroup:  rg,
 				Region:         region,
 				Tags:           normalizeResourceTags(row["tags"]),
+				Properties:     resourcePropertyValues(row, properties),
 			})
 		}
 
@@ -225,7 +219,7 @@ func discoverResources(ctx context.Context, subscriptionIDs []string, timeout ti
 	return result, indexResourcesByType(result), nil
 }
 
-func discoverResourcesFromQuery(ctx context.Context, subscriptionIDs []string, timeout time.Duration, resourceGraph resourceGraphClient, kql string, supportedTypes map[string]struct{}) (discoveryFetchResult, error) {
+func discoverResourcesFromQuery(ctx context.Context, subscriptionIDs []string, timeout time.Duration, resourceGraph resourceGraphClient, kql string, supportedTypes map[string]struct{}, properties []string) (discoveryFetchResult, error) {
 	query := stringsTrim(kql)
 	if query == "" {
 		return discoveryFetchResult{}, errors.New("custom discovery query is empty")
@@ -256,6 +250,7 @@ func discoverResourcesFromQuery(ctx context.Context, subscriptionIDs []string, t
 			if err != nil {
 				return discoveryFetchResult{}, fmt.Errorf("query result row %d: %w", i, err)
 			}
+			resource.Properties = resourcePropertyValues(row, properties)
 			switch tagsShape {
 			case queryTagsShapeAbsent:
 				resultMissingTagsColumn = true
@@ -359,7 +354,7 @@ func parseARMResourceID(resourceID string) (string, bool) {
 	return stringsTrim(parts[1]), true
 }
 
-func buildDiscoveryQuery(resourceTypes []string, filters *ResourceFiltersConfig) string {
+func buildDiscoveryQuery(resourceTypes []string, filters *ResourceFiltersConfig, properties []string) string {
 	if len(resourceTypes) == 0 {
 		return ""
 	}
@@ -380,9 +375,11 @@ func buildDiscoveryQuery(resourceTypes []string, filters *ResourceFiltersConfig)
 	}
 
 	query := "resources | where type in~ (" + strings.Join(quotedTypes, ", ") + ")"
+	query += propertyExtends(properties)
+	project := " | project id, name, type, resourceGroup, location, tags" + propertyColumnList(properties)
 
 	if filters == nil {
-		return query + " | project id, name, type, resourceGroup, location, tags"
+		return query + project
 	}
 
 	if groups := normalizeFilterValues(filters.ResourceGroups); len(groups) > 0 {
@@ -407,11 +404,64 @@ func buildDiscoveryQuery(resourceTypes []string, filters *ResourceFiltersConfig)
 		query += " | where isnotempty(tags)"
 		query += " | extend tagKey = tostring(tags[0]), tagValue = tostring(tags[1])"
 		query += " | where " + buildTagPredicate(tagFilters)
-		query += " | summarize tags = take_any(tagsBag), matchedTagKeys = dcount(tolower(tagKey)) by id, name, type, resourceGroup, location"
+		query += " | summarize tags = take_any(tagsBag), matchedTagKeys = dcount(tolower(tagKey))" + propertyTakeAny(properties) + " by id, name, type, resourceGroup, location"
 		query += fmt.Sprintf(" | where matchedTagKeys == %d", len(tagFilters))
 	}
 
-	return query + " | project id, name, type, resourceGroup, location, tags"
+	return query + project
+}
+
+func validResourceProperties(properties []string) []string {
+	valid := make([]string, 0, len(properties))
+	for _, property := range properties {
+		if azureprofiles.IsValidResourceProperty(property) {
+			valid = append(valid, stringsTrim(property))
+		}
+	}
+	return valid
+}
+
+func propertyExtends(properties []string) string {
+	var b strings.Builder
+	for _, property := range validResourceProperties(properties) {
+		b.WriteString(" | extend " + azureprofiles.ResourcePropertyColumn(property) + " = tostring(" + property + ")")
+	}
+	return b.String()
+}
+
+func propertyColumnList(properties []string) string {
+	var b strings.Builder
+	for _, property := range validResourceProperties(properties) {
+		b.WriteString(", " + azureprofiles.ResourcePropertyColumn(property))
+	}
+	return b.String()
+}
+
+func propertyTakeAny(properties []string) string {
+	var b strings.Builder
+	for _, property := range validResourceProperties(properties) {
+		column := azureprofiles.ResourcePropertyColumn(property)
+		b.WriteString(", " + column + " = take_any(" + column + ")")
+	}
+	return b.String()
+}
+
+// resourcePropertyValues reads the property columns of a discovery row; a missing column
+// (for example in a custom KQL query) leaves the property empty.
+func resourcePropertyValues(row map[string]any, properties []string) map[string]string {
+	if len(properties) == 0 {
+		return nil
+	}
+	values := make(map[string]string, len(properties))
+	for _, property := range validResourceProperties(properties) {
+		if value := stringsTrim(asString(row[azureprofiles.ResourcePropertyColumn(property)])); value != "" {
+			values[property] = value
+		}
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	return values
 }
 
 func normalizeFilterValues(values []string) []string {
@@ -561,6 +611,7 @@ func parseStrictQueryDiscoveryRow(row map[string]any) (resourceInfo, queryTagsSh
 	return resourceInfo{
 		SubscriptionID: subscriptionID,
 		ID:             id,
+		idKey:          strings.ToLower(id),
 		UID:            hashShort(id),
 		Name:           name,
 		Type:           resourceType,
@@ -602,9 +653,9 @@ func strictQueryStringColumn(row map[string]any, column string) (string, error) 
 	}
 }
 
-func filterDiscoveryResourcesByTypes(resources []resourceInfo, allowedTypes []string) ([]resourceInfo, map[string][]resourceInfo) {
+func filterDiscoveryResourcesByTypes(resources []resourceInfo, allowedTypes []string) []resourceInfo {
 	if len(resources) == 0 || len(allowedTypes) == 0 {
-		return nil, map[string][]resourceInfo{}
+		return nil
 	}
 
 	allowed := make(map[string]struct{}, len(allowedTypes))
@@ -621,32 +672,33 @@ func filterDiscoveryResourcesByTypes(resources []resourceInfo, allowedTypes []st
 		filtered = append(filtered, resource)
 	}
 
-	return filtered, indexResourcesByType(filtered)
+	return filtered
 }
 
-func filterDiscoveryResourcesByProfiles(resources []resourceInfo, runtime *collectorRuntime) map[string][]resourceInfo {
-	if runtime == nil || len(runtime.Profiles) == 0 {
-		return map[string][]resourceInfo{}
-	}
-
-	result := make(map[string][]resourceInfo, len(runtime.Profiles))
-	for _, profile := range runtime.Profiles {
-		matcher := newProfileResourceMatcher(profile)
-		for _, resource := range resources {
-			if !matcher.matches(resource) {
-				continue
+func (c *Collector) matchProfileResources(profile *profileRuntime, candidates []resourceInfo) []resourceInfo {
+	matcher := newProfileResourceMatcher(profile)
+	debug := logger.Level.Enabled(slog.LevelDebug)
+	var matched []resourceInfo
+	var included, excluded []string
+	for _, resource := range candidates {
+		reason := matcher.exclusionReason(resource)
+		if reason == "" {
+			matched = append(matched, resource)
+			if debug && len(included) < diagnosticExampleLimit {
+				included = append(included, resource.diagnosticName())
 			}
-			result[profile.Name] = append(result[profile.Name], resource)
+		} else if debug && len(excluded) < diagnosticExampleLimit {
+			excluded = append(excluded, resource.diagnosticName()+" reason="+reason)
 		}
 	}
-	return result
+	if debug {
+		c.Debugf("discovery examples: profile=%s matched=%v excluded=%v", profile.Name, included, excluded)
+	}
+	return matched
 }
 
 func newProfileResourceMatcher(profile *profileRuntime) profileResourceMatcher {
-	matcher := profileResourceMatcher{
-		resourceType: stringsLowerTrim(profile.ResourceType),
-		profileName:  profile.Name,
-	}
+	var matcher profileResourceMatcher
 	if profile.Filters == nil {
 		return matcher
 	}
@@ -657,26 +709,23 @@ func newProfileResourceMatcher(profile *profileRuntime) profileResourceMatcher {
 	return matcher
 }
 
-func (m profileResourceMatcher) matches(resource resourceInfo) bool {
-	if stringsLowerTrim(resource.Type) != m.resourceType {
-		return false
-	}
+func (m profileResourceMatcher) exclusionReason(resource resourceInfo) string {
 	if len(m.resourceGroups) > 0 {
 		if _, ok := m.resourceGroups[stringsLowerTrim(resource.ResourceGroup)]; !ok {
-			return false
+			return "resource_group"
 		}
 	}
 	if len(m.regions) > 0 {
 		if _, ok := m.regions[normalizeRegion(resource.Region)]; !ok {
-			return false
+			return "region"
 		}
 	}
 	for _, tagFilter := range m.tagFilters {
 		if !resourceMatchesTag(resource, tagFilter) {
-			return false
+			return "tag"
 		}
 	}
-	return true
+	return ""
 }
 
 func resourceMatchesTag(resource resourceInfo, filter normalizedTagFilter) bool {
@@ -803,40 +852,4 @@ func sortResourceInfos(resources []resourceInfo) {
 			return 0
 		}
 	})
-}
-
-func equalResourceSlices(a, b []resourceInfo) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !equalResourceInfo(a[i], b[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func equalResourceInfo(a, b resourceInfo) bool {
-	return a.SubscriptionID == b.SubscriptionID &&
-		a.ID == b.ID &&
-		a.UID == b.UID &&
-		a.Name == b.Name &&
-		a.Type == b.Type &&
-		a.ResourceGroup == b.ResourceGroup &&
-		a.Region == b.Region &&
-		a.HostScope.ScopeKey == b.HostScope.ScopeKey &&
-		equalResourceTags(a.Tags, b.Tags)
-}
-
-func equalResourceTags(a, b []resourceTag) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

@@ -17,9 +17,9 @@ For applications, host metrics, and general file logs, use [Ingest OpenTelemetry
 ## What you need
 
 - A Netdata Agent — its OTLP endpoint listens on `127.0.0.1:4317` by default.
-- An [OpenTelemetry Collector Contrib](https://github.com/open-telemetry/opentelemetry-collector-releases) binary on the network, typically on the same host as the devices' hub.
+- A Collector on the network, typically on the same host as the devices' hub. Linux Agents with the Collector manager (native package `netdata-plugin-otelcol`) can [run the configuration below as a Netdata job](/docs/opentelemetry/logs-collection.md#run-a-collector-as-a-netdata-job). For a standalone Collector, use [OpenTelemetry Collector Contrib](https://github.com/open-telemetry/opentelemetry-collector-releases).
 - Devices configured to send syslog to the collector.
-- A Netdata Cloud account and sign-in to verify the records in the access-gated `otel-logs` view.
+- A Netdata Cloud account, sign-in as a member of the node's Space with permission to view sensitive data, and a Space on a paid plan or an active trial to verify the records in the access-gated `otel-logs` view.
 
 ## A working configuration
 
@@ -55,6 +55,8 @@ service:
 ```
 
 Start it with `otelcol-contrib --config ./otelcol.yaml`, then point your devices' syslog at the collector's host on UDP `53514`.
+
+For devices that send to the standard syslog port, set `listen_address` to `"0.0.0.0:514"`. The bundled Linux worker, `netdata-otelcol`, receives `CAP_NET_BIND_SERVICE` at installation so it can bind privileged TCP and UDP ports as the `netdata` user. If your container or service policy blocks that capability and reserves port 514, forward port 514 to the worker's port 53514 using the same transport.
 
 To receive over **TCP** instead (common for RFC 5424), replace the `udp:` block with `tcp:`:
 

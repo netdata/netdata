@@ -393,7 +393,7 @@ func (c *Client) addEmbeddedComponentSlice(
 		unique = append(unique, node)
 	}
 	if !complete {
-		graph.Complete = false
+		graph.coverage = coveragePartial
 	}
 	return c.applyComponentSlice(graph, parent, rel, unique, complete, queue)
 }

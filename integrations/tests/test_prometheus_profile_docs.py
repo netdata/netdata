@@ -11,6 +11,7 @@ sys.path.insert(0, str(INTEGRATIONS_DIR))
 
 from _common import load_collectors  # noqa: E402
 from gen_integrations import get_jinja_env  # noqa: E402
+from markdoc_dialect import markdoc_to_page  # noqa: E402
 from prometheus_profile_docs import (  # noqa: E402
     ProfileCoverageError,
     load_profile_catalog,
@@ -174,7 +175,8 @@ class PrometheusProfileCatalogTest(unittest.TestCase):
 
         clean = template.render(entry=ceph, clean=True)
         rich = template.render(entry=ceph, clean=False)
-        self.assertEqual(clean, rich)
+        self.assertNotIn('<code>', rich)
+        self.assertEqual(clean, markdoc_to_page(rich))
         self.assertEqual(clean.count('| Prometheus metric | Netdata chart | Dimension | Unit | Scope |'), 22)
         self.assertEqual(sum(line.startswith('| <code>') for line in clean.splitlines()), 1786)
         self.assertIn('Eligible metrics that are not covered by a curated chart', clean)
@@ -189,6 +191,18 @@ class PrometheusProfileCatalogTest(unittest.TestCase):
             '<code>degraded</code> | <code>objects</code> | Ceph cluster endpoint |',
             clean,
         )
+
+    def test_rich_catalogues_convert_to_the_clean_pages(self):
+        collectors = load_collectors([('netdata/netdata', PROMETHEUS_METADATA, False)])
+        project_prometheus_profile_coverage(collectors, self.catalog)
+        template = get_jinja_env().get_template('metrics.md')
+        covered = [item for item in collectors if item['metrics'].get('profile_coverage')]
+        self.assertTrue(covered)
+        for item in covered:
+            with self.subTest(item['meta']['id']):
+                rich = template.render(entry=item, clean=False)
+                self.assertNotIn('<code>', rich)
+                self.assertEqual(template.render(entry=item, clean=True), markdoc_to_page(rich))
 
     def test_rendered_catalogue_keeps_every_metric_to_dimension_mapping(self):
         collectors = load_collectors([('netdata/netdata', PROMETHEUS_METADATA, False)])
@@ -229,14 +243,24 @@ class PrometheusProfileCatalogTest(unittest.TestCase):
         row['dimension'] = 'dimension\\|value'
         row['unit'] = 'unit\\|value'
         row['scope'] = 'scope\\|value'
-        rendered = get_jinja_env().get_template('metrics.md').render(entry=ceph, clean=True)
+        template = get_jinja_env().get_template('metrics.md')
+        rendered = template.render(entry=ceph, clean=True)
+        rich = template.render(entry=ceph, clean=False)
 
         expected_row = (
             '| <code>ceph_metric&#123;status=~"ok&#92;\\|error"&#125;</code> | '
             '&lt;unsafe &#92;\\| chart&gt; | <code>dimension&#92;\\|value</code> | '
             '<code>unit&#92;\\|value</code> | scope&#92;\\|value |'
         )
+        # Code spans take no escapes; the table rule alone drops the backslash added before each pipe.
+        expected_rich_row = (
+            '| `ceph_metric{status=~"ok\\\\|error"}` | '
+            '&lt;unsafe &#92;\\| chart&gt; | `dimension\\\\|value` | '
+            '`unit\\\\|value` | scope&#92;\\|value |'
+        )
         self.assertIn(expected_row, rendered)
+        self.assertIn(expected_rich_row, rich)
+        self.assertEqual(rendered, markdoc_to_page(rich))
         self.assertEqual(_count_unescaped_pipes(expected_row), 6)
         self.assertNotIn('&#124;', rendered)
 

@@ -295,14 +295,6 @@ static inline int listen_sockets_add(LISTEN_SOCKETS *sockets, int fd, int family
     return 0;
 }
 
-static inline int listen_sockets_check_is_member(LISTEN_SOCKETS *sockets, int fd) {
-    size_t i;
-    for(i = 0; i < sockets->opened ;i++)
-        if(sockets->fds[i] == fd) return 1;
-
-    return 0;
-}
-
 static inline void listen_sockets_init(LISTEN_SOCKETS *sockets) {
     size_t i;
     for(i = 0; i < MAX_LISTEN_FDS ;i++) {

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strconv"
 )
@@ -133,18 +134,14 @@ func (a *API) CLABELCOMMIT() {
 	_, _ = a.Write(clabelCommit)
 }
 
-// BEGIN initializes data collection for a chart.
-func (a *API) BEGIN(typeID string, id string, msSince int) {
+// BEGIN initializes data collection for a chart. It carries no interval: the
+// sample's time comes from ENDTimed (or, with a plain END, the Agent's clock).
+func (a *API) BEGIN(typeID string, id string) {
 	b := append(a.line(), "BEGIN '"...)
 	b = append(b, typeID...)
 	b = append(b, '.')
 	b = append(b, id...)
-	b = append(b, '\'')
-	if msSince > 0 {
-		b = append(b, ' ')
-		b = strconv.AppendInt(b, int64(msSince), 10)
-	}
-	b = append(b, '\n')
+	b = append(b, "'\n"...)
 	a.send(b)
 }
 
@@ -174,11 +171,17 @@ func (a *API) setPrefix(id string) []byte {
 }
 
 // VARIABLE sets the value of a CHART scope variable for the initialized chart.
+// A non-finite value is sent as "nan", the only non-finite spelling the Agent
+// parses; it stores any other unparsable value as 0.
 func (a *API) VARIABLE(ID string, value float64) {
 	b := append(a.line(), "VARIABLE CHART '"...)
 	b = append(b, ID...)
 	b = append(b, "' = "...)
-	b = strconv.AppendFloat(b, value, 'f', -1, 64)
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		b = append(b, "nan"...)
+	} else {
+		b = strconv.AppendFloat(b, value, 'f', -1, 64)
+	}
 	a.send(append(b, '\n'))
 }
 

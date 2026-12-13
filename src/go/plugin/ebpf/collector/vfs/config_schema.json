@@ -1,0 +1,29 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Virtual filesystem collector configuration.",
+    "type": "object",
+    "properties": {
+      "update_every": {
+        "title": "Update every",
+        "description": "Time in seconds between samples of VFS activity. The default is 10 seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "collect_pids": {
+        "title": "Collect activity by workload",
+        "description": "Show VFS activity by application, cgroup and service. Cgroup and service charts require unified cgroup v2. By default the collector shows host activity only.",
+        "type": "boolean",
+        "default": false
+      },
+      "report_errors": {
+        "title": "Show call errors",
+        "description": "Add charts for failed VFS calls wherever VFS activity is collected. Failed calls are included in the calls chart with either setting.",
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "uiSchema": {}
+}

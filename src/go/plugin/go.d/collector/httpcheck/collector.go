@@ -128,6 +128,11 @@ func (c *Collector) Init(ctx context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
+	_, err := c.prepareRequest(ctx)
+	return err
+}
+
+func (c *Collector) Test(ctx context.Context) error {
 	mx, err := c.collect(ctx)
 	if err != nil {
 		return err

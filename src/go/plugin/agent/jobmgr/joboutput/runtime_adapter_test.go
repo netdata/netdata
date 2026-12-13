@@ -626,8 +626,8 @@ func (*blockingStopManagedJob) AutoDetectionEvery() int { return 0 }
 func (*blockingStopManagedJob) RetryAutoDetection() bool {
 	return false
 }
-func (*blockingStopManagedJob) CleanupRejected() {}
-func (*blockingStopManagedJob) Tick(int)         {}
+func (*blockingStopManagedJob) CleanupRejected()      {}
+func (*blockingStopManagedJob) TickAt(int, time.Time) {}
 
 type testModuleReconciler struct{}
 

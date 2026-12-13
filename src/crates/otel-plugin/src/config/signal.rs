@@ -2,58 +2,47 @@
 //! global `remote_storage`/`auth` sections of otel.yaml — the shapes both
 //! override layers fill: the user YAML (parsed in `mod.rs`) and the
 //! `NETDATA_OTEL_CFG_*` environment (built in `env.rs`). The target types come
-//! from `bridge::config`, the shared `netdata-plugin/bridge` crate.
+//! from `otel_bridge::config`, the `otel-bridge` crate.
 //!
 //! Per-signal sections carry tuning only — no dirs (derived from `base_dir`) and
 //! no storage (global) — and there is no per-signal on/off. The same
 //! [`SignalOverride`] shape applies to every signal; [`apply_signal`] merges it
 //! onto a [`SignalConfig`]. Storage and auth are global, merged by
 //! [`apply_remote_storage`] / [`apply_auth`]. Every field is an `Option`, so a
-//! layer tunes only what it names, and `deny_unknown_fields` makes an
-//! unrecognized key a parse error rather than a silent default.
+//! layer tunes only what it names. A key these types do not know is reported
+//! by the parse call, not refused here (`parse_yaml` in `mod.rs`).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::Duration;
 
-use bridge::config::{AuthConfig, RemoteStorageConfig, RetentionEntry, SignalConfig};
 use bytesize::ByteSize;
+use otel_bridge::config::{AuthConfig, RemoteStorageConfig, RetentionEntry, SignalConfig};
 use serde::Deserialize;
 
 /// Partial form of [`SignalConfig`]. `rotation`/`retention` hold the raw
 /// per-tenant entry maps — not the validated
-/// [`bridge::config::RotationPolicy`] / [`bridge::config::RetentionPolicy`] —
+/// [`otel_bridge::config::RotationPolicy`] / [`otel_bridge::config::RetentionPolicy`] —
 /// because merging patches an already-valid policy through their
 /// `apply_overrides`: only `Some` fields replace, so the policy's `default`
 /// stays complete.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct SignalOverride {
     #[serde(default)]
     pub(super) crc_enabled: Option<bool>,
     #[serde(default)]
     pub(super) compression_enabled: Option<bool>,
     #[serde(default)]
-    pub(super) rotation: Option<HashMap<String, bridge::config::RotationEntry>>,
+    pub(super) rotation: Option<HashMap<String, otel_bridge::config::RotationEntry>>,
     #[serde(default)]
     pub(super) retention: Option<HashMap<String, RetentionEntry>>,
     #[serde(default)]
     pub(super) catalog: Option<CatalogOverride>,
     #[serde(default)]
     pub(super) ingest: Option<IngestOverride>,
-    /// Where the former plugin's journal files live, for the read-only
-    /// legacy-logs viewer. Declared so strict parsing accepts it; valid under
-    /// `logs:` only — `traces.journal_dir` is rejected at resolve by
-    /// `ConfigOverride::validate` (mod.rs). Never merged: the value is consumed
-    /// by `resolve_legacy_journal_dir` re-reading the raw file, and no env var
-    /// exists for it (`env.rs` leaves it `None`).
-    #[serde(default)]
-    pub(super) journal_dir: Option<PathBuf>,
 }
 
-/// Partial [`bridge::config::CatalogTuning`] (its dir is derived, not configured).
+/// Partial [`otel_bridge::config::CatalogTuning`] (its dir is derived, not configured).
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct CatalogOverride {
     #[serde(default)]
     pub(super) rotation_count: Option<usize>,
@@ -61,10 +50,9 @@ pub(super) struct CatalogOverride {
     pub(super) rotation_period: Option<Duration>,
 }
 
-/// Partial [`bridge::config::IngestConfig`]: per-record ingestion time-bounds,
+/// Partial [`otel_bridge::config::IngestConfig`]: per-record ingestion time-bounds,
 /// global for the signal (not per-tenant).
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct IngestOverride {
     #[serde(default, deserialize_with = "opt_humantime")]
     pub(super) max_age: Option<Duration>,
@@ -74,7 +62,7 @@ pub(super) struct IngestOverride {
 
 /// Deserialize an optional humantime `Duration` (e.g. `"24h"`, `"10m"`) from
 /// the YAML override file. The override types are never serialized — only the
-/// merged `PluginConfig` crosses the bincode IPC, via `bridge::config`'s
+/// merged `PluginConfig` crosses the bincode IPC, via `otel_bridge::config`'s
 /// duration module — so a plain humantime parse is correct here.
 fn opt_humantime<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
     match Option::<String>::deserialize(d)? {
@@ -89,7 +77,6 @@ fn opt_humantime<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Durati
 /// one download cache for the whole process. `mod.rs` validation requires a
 /// non-empty `uri` when `enabled` is true.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct RemoteStorageOverride {
     #[serde(default)]
     pub(super) enabled: Option<bool>,
@@ -103,7 +90,6 @@ pub(super) struct RemoteStorageOverride {
 
 /// Partial form of the process-global [`AuthConfig`] (tenant authentication).
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct AuthOverride {
     #[serde(default)]
     pub(super) enabled: Option<bool>,
@@ -117,7 +103,7 @@ impl AuthOverride {
 }
 
 impl SignalOverride {
-    /// True when the override sets anything, `journal_dir` included. `env.rs`
+    /// True when the override sets anything. `env.rs`
     /// collapses a section this returns `false` for back to `None`, so every
     /// field must be listed — a missed one silently drops a parsed override.
     pub(super) fn has_any(&self) -> bool {
@@ -127,7 +113,6 @@ impl SignalOverride {
             || self.retention.is_some()
             || self.catalog.as_ref().is_some_and(|c| c.has_any())
             || self.ingest.as_ref().is_some_and(|i| i.has_any())
-            || self.journal_dir.is_some()
     }
 }
 
@@ -161,7 +146,7 @@ impl IngestOverride {
 /// Merge `o` into `config` field-wise: a `Some` replaces the current value,
 /// `None` keeps whatever stock or an earlier layer supplied. `apply_overrides`
 /// (`mod.rs`) calls this once per layer for each signal — user first, env last,
-/// so env wins. `journal_dir` is never merged (see its field doc).
+/// so env wins.
 pub(super) fn apply_signal(config: &mut SignalConfig, o: &SignalOverride) {
     if let Some(v) = o.crc_enabled {
         config.crc_enabled = v;

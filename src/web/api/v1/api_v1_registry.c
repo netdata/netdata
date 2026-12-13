@@ -39,15 +39,10 @@ int api_v1_registry(RRDHOST *host, struct web_client *w, char *url) {
 */
     }
 
-    netdata_log_debug(D_WEB_CLIENT, "%llu: API v1 registry with URL '%s'", w->id, url);
-
-    // TODO
-    // The browser may send multiple cookies with our id
 
     char person_guid[UUID_STR_LEN] = "";
-    char *cookie = strstr(w->response.data->buffer, NETDATA_REGISTRY_COOKIE_NAME "=");
-    if(cookie)
-        strncpyz(person_guid, &cookie[sizeof(NETDATA_REGISTRY_COOKIE_NAME)], UUID_STR_LEN - 1);
+    if(w->auth.registry_person_guid[0])
+        strncpyz(person_guid, w->auth.registry_person_guid, UUID_STR_LEN - 1);
     else if(!extract_bearer_token_from_request(w, person_guid, sizeof(person_guid)))
         person_guid[0] = '\0';
 
@@ -73,7 +68,6 @@ int api_v1_registry(RRDHOST *host, struct web_client *w, char *url) {
         if (!name || !*name) continue;
         if (!value || !*value) continue;
 
-        netdata_log_debug(D_WEB_CLIENT, "%llu: API v1 registry query param '%s' with value '%s'", w->id, name, value);
 
         uint32_t hash = simple_hash(name);
 
@@ -124,7 +118,7 @@ int api_v1_registry(RRDHOST *host, struct web_client *w, char *url) {
 
     if(unlikely(action == 'H')) {
         // HELLO request, dashboard ACL
-        analytics_log_dashboard();
+        info_fields_count_hit(INFO_FIELDS_HIT_DASHBOARD);
         if(unlikely(!http_can_access_dashboard(w)))
             return web_client_permission_denied_acl(w);
     }

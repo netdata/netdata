@@ -282,7 +282,7 @@ func (r *storeReader) snapshotIndex() *snapshotSeriesIndex {
 		return r.snap.seriesIndex()
 	}
 	r.indexOnce.Do(func() {
-		r.index = buildSnapshotSeriesIndex(r.seriesView(), r.snap.collectMeta)
+		r.index = buildSnapshotSeriesIndex(r.seriesView(), r.snap.collectMeta, nil)
 	})
 	return r.index
 }

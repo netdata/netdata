@@ -5,6 +5,7 @@ package snmpsd
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"sync"
@@ -17,7 +18,7 @@ import (
 func (d *Discoverer) loadFileStatus() {
 	d.status = newDiscoveryStatus()
 
-	filename := statusFileName()
+	filename := d.statusFile()
 	if filename == "" {
 		return
 	}
@@ -37,12 +38,20 @@ func (d *Discoverer) loadFileStatus() {
 	d.Infof("loaded status file: last discovery=%s", d.status.LastDiscoveryTime)
 }
 
-func statusFileName() string {
-	v := os.Getenv("NETDATA_LIB_DIR")
-	if v == "" {
+func (d *Discoverer) statusFile() string {
+	return statusFileName(d.statusDir, d.pipeline)
+}
+
+// statusFileName returns the status file of the named pipeline in dir, or ""
+// when dir is empty. A hash of the name keeps the file name safe and of fixed
+// length whatever the name holds.
+func statusFileName(dir, pipeline string) string {
+	if dir == "" {
 		return ""
 	}
-	return filepath.Join(v, "god-sd-snmp-status.json")
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(pipeline))
+	return filepath.Join(dir, fmt.Sprintf("god-sd-snmp-status-%016x.json", h.Sum64()))
 }
 
 func newDiscoveryStatus() *discoveryStatus {

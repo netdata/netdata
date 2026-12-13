@@ -1,0 +1,28 @@
+version: v1
+context_namespace: filesystem
+groups:
+  - family: file_access
+    metrics:
+      - file_descriptor_open_calls
+      - file_descriptor_close_calls
+      - file_descriptor_open_errors
+      - file_descriptor_close_errors
+    charts:
+      - title: Open and close calls
+        context: file_descriptor
+        units: calls/s
+        priority: 2195
+        dimensions:
+          - selector: file_descriptor_open_calls
+            name: open
+          - selector: file_descriptor_close_calls
+            name: close
+      - title: Failed open and close calls
+        context: file_error
+        units: calls/s
+        priority: 2196
+        dimensions:
+          - selector: file_descriptor_open_errors
+            name: open
+          - selector: file_descriptor_close_errors
+            name: close

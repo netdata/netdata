@@ -1,0 +1,23 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "System V shared-memory collector configuration.",
+    "type": "object",
+    "properties": {
+      "update_every": {
+        "title": "Update every",
+        "description": "Time in seconds between samples of System V shared-memory calls.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "collect_pids": {
+        "title": "Collect activity by workload",
+        "description": "Show calls made by each verified application, cgroup and service. Cgroup and service charts require unified cgroup v2. Scoped rates can undercount when the event buffer fills.",
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "uiSchema": {}
+}

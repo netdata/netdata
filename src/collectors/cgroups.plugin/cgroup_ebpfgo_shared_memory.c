@@ -8,6 +8,7 @@
 static netdata_ebpfgo_shared_pid_memory_t cgroup_ebpfgo_shared_memory_ctx = {
     .shm_fd = -1,
     .sem = SEM_FAILED,
+    .snapshot_age_ut = UINT64_MAX,
 };
 
 /* Creates (on first use) and updates one single-dimension eBPFGo chart for a
@@ -71,6 +72,11 @@ const struct ebpf_pid_stat *cgroup_ebpfgo_shared_memory_lookup(pid_t pid)
 uint32_t cgroup_ebpfgo_shared_memory_flags(void)
 {
     return netdata_ebpfgo_shared_pid_memory_flags(&cgroup_ebpfgo_shared_memory_ctx);
+}
+
+usec_t cgroup_ebpfgo_shared_memory_age_usec(void)
+{
+    return cgroup_ebpfgo_shared_memory_ctx.snapshot_age_ut;
 }
 
 void cgroup_ebpfgo_shared_memory_close(void)

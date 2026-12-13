@@ -6,7 +6,7 @@
     "properties": {
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
@@ -20,62 +20,62 @@
       },
       "address": {
         "title": "Address",
-        "description": "The IP address and port where the Unbound server listens for connections.",
+        "description": "Address of the Unbound remote control interface, as `IP:PORT`, `HOST:PORT` or the path of a Unix socket.",
         "type": "string",
         "default": "127.0.0.1:8953"
       },
       "timeout": {
         "title": "Timeout",
-        "description": "The timeout duration, in seconds, for connection, read, write, and SSL handshake operations.",
+        "description": "Connection, read/write and TLS handshake timeout, in seconds.",
         "type": "number",
         "minimum": 0.5,
         "default": 1
       },
       "conf_path": {
         "title": "Path to unbound.conf",
-        "description": "The absolute path to the Unbound configuration file. Providing this path enables the tool to make adjustments based on the 'remote-control' section.",
+        "description": "Path to the Unbound configuration file on this host. When `address` is local (a Unix socket, `localhost`, a `:PORT` address with no host, a loopback or unspecified IP, or an IP of one of this host's network interfaces), the values the file sets for `address`, `use_tls`, `tls_cert`, `tls_key` and `cumulative_stats` replace the job's and a `control-enable` value of `no` stops the job; for any other address, including a hostname, the file is ignored.",
         "type": "string",
         "default": "/etc/unbound/unbound.conf"
       },
       "cumulative_stats": {
         "title": "Cumulative stats",
-        "description": "Specifies whether statistics collection mode is enabled. Should match the 'statistics-cumulative' parameter in unbound.conf.",
+        "description": "Whether Unbound statistics are cumulative, read without resetting them. Should match `statistics-cumulative` in the Unbound configuration file.",
         "type": "boolean",
         "default": false
       },
       "vnode": {
         "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       },
       "use_tls": {
         "title": "Use TLS",
-        "description": "Indicates whether TLS should be used for secure communication.",
+        "description": "Whether to use TLS for the remote control connection. Ignored for a Unix socket.",
         "type": "boolean",
         "default": true
       },
       "tls_skip_verify": {
         "title": "Skip TLS verification",
-        "description": "If set, TLS certificate verification will be skipped.",
+        "description": "Skip verification of the server certificate chain and hostname.",
         "type": "boolean",
         "default": true
       },
       "tls_ca": {
         "title": "TLS CA",
-        "description": "The path to the CA certificate file for TLS verification.",
+        "description": "Path to the certificate authority file used to verify the server certificate.",
         "type": "string",
         "pattern": "^$|^/"
       },
       "tls_cert": {
         "title": "TLS certificate",
-        "description": "The path to the client certificate file for TLS authentication.",
+        "description": "Path to the client TLS certificate, the `control-cert-file` of the Unbound configuration.",
         "type": "string",
         "default": "/etc/unbound/unbound_control.pem",
         "pattern": "^$|^/"
       },
       "tls_key": {
         "title": "TLS key",
-        "description": "The path to the client key file for TLS authentication.",
+        "description": "Path to the client TLS key, the `control-key-file` of the Unbound configuration.",
         "type": "string",
         "default": "/etc/unbound/unbound_control.key",
         "pattern": "^$|^/"
@@ -99,15 +99,11 @@
     "ui:options": {
       "tabs": [
         {
-          "title": "Base",
+          "title": "Target",
           "fields": [
-            "update_every",
-            "autodetection_retry",
             "address",
             "timeout",
-            "conf_path",
-            "cumulative_stats",
-            "vnode"
+            "conf_path"
           ]
         },
         {
@@ -118,6 +114,25 @@
             "tls_ca",
             "tls_cert",
             "tls_key"
+          ]
+        },
+        {
+          "title": "Customization",
+          "fields": [
+            "cumulative_stats"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode"
           ]
         }
       ]

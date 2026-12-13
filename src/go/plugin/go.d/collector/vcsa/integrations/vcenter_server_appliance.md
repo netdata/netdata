@@ -38,9 +38,6 @@ This collector supports collecting metrics from multiple instances of this integ
 
 This integration doesn't support auto-detection.
 
-#### Limits
-
-The default configuration for this integration does not impose any limits on data collection.
 
 #### Performance Impact
 
@@ -221,8 +218,8 @@ The scope defines the instance that the metric belongs to. An instance is unique
 ### Per vCenter Server Appliance instance
 
 These metrics refer to the entire monitored application.
-<details>
-<summary>See health statuses</summary>
+<details><summary>See health statuses</summary>
+
 Overall System Health:
 
 | Status  | Description                                                                                                              |

@@ -19,7 +19,7 @@ const (
 	testPassword = "s3cr3t-password"
 )
 
-// fakeSocket replays a canned response per command verb.
+// fakeSocket replays a canned response per command, or per command verb when the command has none.
 type fakeSocket struct {
 	responses map[string][]string
 }
@@ -28,8 +28,13 @@ func (f *fakeSocket) Connect() error    { return nil }
 func (f *fakeSocket) Disconnect() error { return nil }
 
 func (f *fakeSocket) Command(command string, process socket.Processor) error {
-	verb, _, _ := strings.Cut(strings.TrimSuffix(command, "\n"), " ")
-	for _, line := range f.responses[verb] {
+	command = strings.TrimSuffix(command, "\n")
+	lines, ok := f.responses[command]
+	if !ok {
+		verb, _, _ := strings.Cut(command, " ")
+		lines = f.responses[verb]
+	}
+	for _, line := range lines {
 		if more, err := process([]byte(line)); err != nil || !more {
 			return err
 		}
@@ -105,7 +110,11 @@ func TestUpsdClient_commandErrorsDoNotLeakCredentials(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			client := &upsdClient{conn: &fakeSocket{responses: tt.responses}}
+			client := &upsdClient{
+				conn: &fakeSocket{
+					responses: tt.responses,
+				},
+			}
 
 			_, err := client.sendCommand(tt.command)
 
@@ -118,6 +127,109 @@ func TestUpsdClient_commandErrorsDoNotLeakCredentials(t *testing.T) {
 			if tt.wantNotContain != "" {
 				assert.NotContains(t, err.Error(), tt.wantNotContain)
 			}
+		})
+	}
+}
+
+func TestUpsdClient_IncompleteList(t *testing.T) {
+	for name, tc := range map[string]struct {
+		command string
+		lines   []string
+	}{
+		"truncated inventory": {commandListUPS, []string{"BEGIN LIST UPS"}},
+		"truncated readings":  {"LIST VAR lab", []string{"BEGIN LIST VAR lab", "VAR lab ups.load \"35\""}},
+		"missing opener":      {commandListUPS, []string{"END LIST UPS"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := upsdClient{
+				conn: &fakeSocket{
+					responses: map[string][]string{"LIST": tc.lines},
+				},
+			}
+			_, err := c.sendCommand(tc.command)
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, errUpsdCommand)
+		})
+	}
+}
+
+func TestUpsdClient_upsUnits(t *testing.T) {
+	tests := map[string]struct {
+		responses map[string][]string
+		want      []upsUnit
+		wantErr   bool
+	}{
+		"every listed UPS with its variables": {
+			responses: map[string][]string{
+				"LIST UPS": {"BEGIN LIST UPS", `UPS rack1 "Rack UPS"`, `UPS lab "Lab UPS"`, "END LIST UPS"},
+				"LIST VAR rack1": {
+					"BEGIN LIST VAR rack1",
+					`VAR rack1 ups.status "OL CHRG"`,
+					`VAR rack1 device.model "Smart-UPS 1500"`,
+					"END LIST VAR rack1",
+				},
+				"LIST VAR lab": {"BEGIN LIST VAR lab", `VAR lab battery.charge "100"`, "END LIST VAR lab"},
+			},
+			want: []upsUnit{
+				{
+					name: "rack1",
+					vars: map[string]string{"ups.status": "OL CHRG", "device.model": "Smart-UPS 1500"},
+				},
+				{
+					name: "lab",
+					vars: map[string]string{"battery.charge": "100"},
+				},
+			},
+		},
+		"short variable lines are skipped": {
+			responses: map[string][]string{
+				"LIST UPS":     {"BEGIN LIST UPS", `UPS lab ""`, "END LIST UPS"},
+				"LIST VAR lab": {"BEGIN LIST VAR lab", "VAR lab ups.load", `VAR lab ups.load "35"`, "END LIST VAR lab"},
+			},
+			want: []upsUnit{
+				{
+					name: "lab",
+					vars: map[string]string{"ups.load": "35"},
+				},
+			},
+		},
+		"no UPS": {
+			responses: map[string][]string{
+				"LIST UPS": {"BEGIN LIST UPS", "END LIST UPS"},
+			},
+			want: nil,
+		},
+		"invalid UPS entry": {
+			responses: map[string][]string{
+				"LIST UPS": {"BEGIN LIST UPS", "UPS", "END LIST UPS"},
+			},
+			wantErr: true,
+		},
+		"stale UPS fails the listing": {
+			responses: map[string][]string{
+				"LIST UPS":     {"BEGIN LIST UPS", `UPS lab "Lab UPS"`, "END LIST UPS"},
+				"LIST VAR lab": {"ERR DATA-STALE"},
+			},
+			wantErr: true,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			client := &upsdClient{
+				conn: &fakeSocket{
+					responses: test.responses,
+				},
+			}
+
+			units, err := client.upsUnits()
+
+			if test.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, test.want, units)
 		})
 	}
 }

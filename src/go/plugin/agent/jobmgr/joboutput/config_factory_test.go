@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -540,4 +541,57 @@ func testAtomicResolver(t testing.TB) *secretresolver.AtomicResolver {
 	resolver, err := secretresolver.NewAtomicResolver(nil)
 	require.NoError(t, err)
 	return resolver
+}
+
+func TestWithCarriedKeys(t *testing.T) {
+	tests := map[string]struct {
+		payload string
+		option  any
+		want    string
+	}{
+		"not set": {
+			payload: `{"url":"x"}`,
+			want:    `{"url":"x"}`,
+		},
+		"added to the collector's fields": {
+			payload: `{"url":"x","timeout":1}`,
+			option:  map[any]any{"enabled": true, "name": "unit-a"},
+			want:    `{"ha":{"enabled":true,"name":"unit-a"},"timeout":1,"url":"x"}`,
+		},
+		"empty configuration": {
+			payload: `{}`,
+			option:  map[string]any{"enabled": false},
+			want:    `{"ha":{"enabled":false}}`,
+		},
+		"kept as written, even when invalid": {
+			payload: `{"url":"x"}`,
+			option:  map[any]any{"enabled": "maybe", 1: []any{map[any]any{"a": "b"}}},
+			want:    `{"ha":{"1":[{"a":"b"}],"enabled":"maybe"},"url":"x"}`,
+		},
+		"a value JSON cannot hold is left out": {
+			payload: `{"url":"x"}`,
+			option:  map[any]any{"enabled": math.NaN()},
+			want:    `{"url":"x"}`,
+		},
+		"the collector's own key wins": {
+			payload: `{"ha":"collector"}`,
+			option:  map[string]any{"enabled": true},
+			want:    `{"ha":"collector"}`,
+		},
+		"not an object": {
+			payload: `null`,
+			option:  map[string]any{"enabled": true},
+			want:    `null`,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			config := confgroup.Config{"module": "test"}
+			if test.option != nil {
+				config["ha"] = test.option
+			}
+			got := withCarriedKeys([]byte(test.payload), config)
+			require.Equal(t, test.want, string(got))
+		})
+	}
 }

@@ -1,0 +1,3 @@
+Update on p3_orders  (cost=0.29..8.47 rows=0 width=0)
+  ->  Index Scan using p3_orders_customer on p3_orders  (cost=0.29..8.47 rows=2 width=38)
+        Index Cond: (customer = 76)

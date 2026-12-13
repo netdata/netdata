@@ -1,0 +1,106 @@
+version: v1
+context_namespace: ebpf
+# A healthy mode can publish while another has a read gap. Keep these fixed charts.
+groups:
+  - family: outbound TCP connections
+    metrics:
+      - tcp_connect_started
+      - tcp_connect_established
+      - tcp_connect_refused
+      - tcp_connect_timed_out
+      - tcp_connect_unreachable
+      - tcp_connect_local_error
+      - tcp_connect_closed_pending
+      - tcp_connect_other_error
+      - tcp_connect_unknown_outcomes
+      - tcp_connect_omitted_details
+    charts:
+      - title: Outbound TCP connection attempts
+        lifecycle:
+          expire_after_cycles: 0
+        context: tcp_connect_attempts
+        units: attempts/s
+        dimensions:
+          - selector: tcp_connect_started
+            name: started
+      - title: Outbound TCP connection outcomes
+        lifecycle:
+          expire_after_cycles: 0
+        context: tcp_connect_outcomes
+        units: attempts/s
+        type: stacked
+        dimensions:
+          - selector: tcp_connect_established
+            name: established
+          - selector: tcp_connect_refused
+            name: refused
+          - selector: tcp_connect_timed_out
+            name: timed_out
+          - selector: tcp_connect_unreachable
+            name: unreachable
+          - selector: tcp_connect_local_error
+            name: local_error
+          - selector: tcp_connect_closed_pending
+            name: closed_pending
+          - selector: tcp_connect_other_error
+            name: other_error
+      - title: Outbound TCP connection observation loss
+        lifecycle:
+          expire_after_cycles: 0
+        context: tcp_connect_observation_loss
+        units: attempts/s
+        dimensions:
+          - selector: tcp_connect_unknown_outcomes
+            name: unknown_outcomes
+          - selector: tcp_connect_omitted_details
+            name: omitted_details
+  - family: outbound TCP retransmissions
+    metrics:
+      - tcp_retransmissions_grouped
+      - tcp_retransmissions_unattributed
+      - tcp_retransmission_untracked
+    charts:
+      - title: Outbound TCP retransmissions
+        lifecycle:
+          expire_after_cycles: 0
+        context: tcp_retransmissions
+        units: segments/s
+        type: stacked
+        dimensions:
+          - selector: tcp_retransmissions_grouped
+            name: grouped
+          - selector: tcp_retransmissions_unattributed
+            name: unattributed
+      - title: Outbound TCP retransmission tracking loss
+        lifecycle:
+          expire_after_cycles: 0
+        context: tcp_retransmission_tracking_loss
+        units: attempts/s
+        dimensions:
+          - selector: tcp_retransmission_untracked
+            name: untracked
+  - family: inbound TCP connections
+    metrics:
+      - tcp_accept_overflows_grouped
+      - tcp_accept_overflows_unattributed
+      - tcp_accept_observation_errors
+    charts:
+      - title: TCP accept queue overflows
+        lifecycle:
+          expire_after_cycles: 0
+        context: tcp_accept_overflows
+        units: events/s
+        type: stacked
+        dimensions:
+          - selector: tcp_accept_overflows_grouped
+            name: grouped
+          - selector: tcp_accept_overflows_unattributed
+            name: unattributed
+      - title: TCP accept queue observation errors
+        lifecycle:
+          expire_after_cycles: 0
+        context: tcp_accept_observation_errors
+        units: errors/s
+        dimensions:
+          - selector: tcp_accept_observation_errors
+            name: errors

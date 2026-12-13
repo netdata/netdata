@@ -552,6 +552,9 @@ STRING *GetProcessFriendlyNameFromPathSanitized(WCHAR *path) {
             wcsncpy(unicode, value, unicode_size - 1);
             unicode[unicode_size - 1] = L'\0';
             char *name = wchar_to_utf8(unicode);
+            if (!name)
+                return NULL;
+
             sanitize_apps_plugin_chart_meta(name);
             return string_strdupz(name);
         }
@@ -645,7 +648,7 @@ static void GetServiceNames(void) {
         }
     }
 
-    free(pServiceStatus);
+    freez(pServiceStatus);
     CloseServiceHandle(hSCManager);
 }
 
@@ -715,7 +718,6 @@ static BOOL GetProcessUserSID(HANDLE hProcess, PSID *ppSid) {
 
 void GetAllProcessesInfo(void) {
     static __thread wchar_t unicode[PATH_MAX];
-    static __thread DWORD unicode_size = sizeof(unicode) / sizeof(*unicode);
 
     calls_counter++;
 
@@ -762,6 +764,8 @@ void GetAllProcessesInfo(void) {
         }
 
         if(!p->cmdline || !p->name) {
+            // in: buffer capacity, out: characters written - reset it for every call
+            DWORD unicode_size = _countof(unicode);
             if (QueryFullProcessImageNameW(hProcess, 0, unicode, &unicode_size)) {
                 // put the full path name to the command into cmdline
                 if(!p->cmdline)
@@ -774,8 +778,10 @@ void GetAllProcessesInfo(void) {
 
         if(!p->sid_name) {
             PSID pSid = NULL;
-            if (GetProcessUserSID(hProcess, &pSid))
-                p->sid_name = cached_sid_fullname_or_sid_str(pSid);
+            if (GetProcessUserSID(hProcess, &pSid)) {
+                p->sid_name = cached_sid_fullname_or_sid_str(pSid); // the cache keeps its own copy of the SID
+                LocalFree(pSid);
+            }
             else
                 p->sid_name = string_strdupz("Unknown");
         }

@@ -21,7 +21,7 @@ func BenchmarkGraphMembershipFinalization(b *testing.B) {
 						graphMembership: make(map[string]graphMembershipSnapshot),
 					}
 					graph := &resourceGraph{
-						Complete: false,
+						coverage: coveragePartial,
 					}
 					rel := graphRelationship{
 						Path:      "Sensors",

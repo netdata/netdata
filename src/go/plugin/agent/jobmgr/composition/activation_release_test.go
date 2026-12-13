@@ -98,7 +98,7 @@ func TestFreshActivationWaitsForRuntimeRelease(t *testing.T) {
 						}
 					}
 				} else {
-					plan, stopped, err := generation.dyncfg.PlanSecretDependentStop(cfg.FullName())
+					plan, stopped, err := generation.dyncfg.PlanDependentStop(cfg.FullName())
 					require.NoError(t, err)
 					require.NoError(t, generation.kernel.SubmitPreparedAndWait(t.Context(), jobmgr.Request{
 						UID:     "dependent-stop",
@@ -110,7 +110,7 @@ func TestFreshActivationWaitsForRuntimeRelease(t *testing.T) {
 					require.NoError(t, err)
 					require.True(t, didStop)
 					resume = func() {
-						plan, resumed, err := generation.dyncfg.PlanSecretDependentStart(cfg.FullName())
+						plan, resumed, err := generation.dyncfg.PlanDependentStart(cfg.FullName())
 						require.NoError(t, err)
 						require.NoError(t, generation.kernel.SubmitPreparedAndWait(t.Context(), jobmgr.Request{
 							UID:     "dependent-resume",

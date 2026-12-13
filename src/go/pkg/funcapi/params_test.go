@@ -74,6 +74,48 @@ func TestBuildParamOptions_DefaultFallback(t *testing.T) {
 	assert.False(t, hasDefault)
 }
 
+func TestParamConfigAcceptedFormsMetadata(t *testing.T) {
+	for name, test := range map[string]struct {
+		config ParamConfig
+		want   map[string]any
+	}{
+		"existing metadata is unchanged": {
+			config: ParamConfig{ID: "jobs", Name: "Jobs", Options: []ParamOption{{ID: "beta rack,1", Name: "Beta"}}},
+			want: map[string]any{
+				"id": "jobs", "name": "Jobs", "type": "select",
+				"options": []map[string]any{{"id": "beta rack,1", "name": "Beta", "defaultSelected": true}},
+			},
+		},
+		"declared accepted forms": {
+			config: ParamConfig{
+				ID: "protocols", Name: "Protocols", Selection: ParamMultiSelect, ValueSeparator: ",",
+				Options: []ParamOption{{ID: "ipv4_tcp", Name: "IPv4 TCP", Aliases: []string{"ipv4-tcp"}}},
+			},
+			want: map[string]any{
+				"id": "protocols", "name": "Protocols", "type": "multiselect", "value_separator": ",",
+				"options": []map[string]any{{
+					"id": "ipv4_tcp", "name": "IPv4 TCP", "defaultSelected": true, "aliases": []string{"ipv4-tcp"},
+				}},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, test.want, test.config.RequiredParam())
+		})
+	}
+}
+
+func TestParamOptionAliasesMetadataOwnsItsValues(t *testing.T) {
+	config := ParamConfig{
+		ID: "group_by", Name: "Group By",
+		Options: []ParamOption{{ID: "container", Name: "Container", Aliases: []string{"container_name"}}},
+	}
+	wire := config.RequiredParam()
+	options := wire["options"].([]map[string]any)
+	options[0]["aliases"].([]string)[0] = "changed"
+	assert.Equal(t, []string{"container_name"}, config.Options[0].Aliases)
+}
+
 func TestResolveParam_Select(t *testing.T) {
 	cfg := ParamConfig{
 		ID:        "db",
@@ -118,6 +160,44 @@ func TestResolveParam_MultiSelect(t *testing.T) {
 	cfg.Options[2].Default = false
 	resolved = ResolveParam(cfg, nil)
 	assert.Equal(t, []string{"a"}, resolved.IDs)
+}
+
+func TestEnabledParameterDefaults(t *testing.T) {
+	blocked := ParamOption{ID: "blocked", Name: "Unavailable", Disabled: true, Default: true}
+	a, b := ParamOption{ID: "a"}, ParamOption{ID: "b"}
+	da, db := a, b
+	da.Default, db.Default = true, true
+
+	for _, tc := range []struct {
+		name      string
+		selection ParamSelection
+		options   []ParamOption
+		want      []string
+	}{
+		{"disabled declared default", ParamSelect, []ParamOption{blocked, a, b}, []string{"a"}},
+		{"all disabled", ParamSelect, []ParamOption{blocked}, nil},
+		{"select has one default", ParamSelect, []ParamOption{blocked, da, db}, []string{"a"}},
+		{"multiple enabled defaults", ParamMultiSelect, []ParamOption{da, blocked, db}, []string{"a", "b"}},
+		{"multiselect fallback", ParamMultiSelect, []ParamOption{blocked, a, b}, []string{"a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := ParamConfig{Selection: tc.selection, Options: tc.options}
+			wire := cfg.RequiredParam()["options"].([]map[string]any)
+			require.Len(t, wire, len(tc.options))
+			var advertised []string
+			for i, opt := range wire {
+				if tc.options[i].Disabled {
+					assert.Equal(t, true, opt["disabled"])
+					assert.Equal(t, tc.options[i].Name, opt["name"])
+				}
+				if opt["defaultSelected"] == true {
+					advertised = append(advertised, opt["id"].(string))
+				}
+			}
+			assert.Equal(t, tc.want, advertised)
+			assert.Equal(t, tc.want, ResolveParam(cfg, nil).IDs)
+		})
+	}
 }
 
 func TestResolvedParamsHelpers(t *testing.T) {

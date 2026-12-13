@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -32,12 +31,6 @@ func TestCollectorInitRequiresPersistedAgentIdentityBeforeClientCreation(t *test
 
 	assert.ErrorContains(t, c.Init(context.Background()), "persisted Agent registry identity")
 	assert.False(t, created)
-}
-
-func TestResolveJournalRootPrefersRuntimeVarLib(t *testing.T) {
-	runtimeDir := filepath.Join(t.TempDir(), "runtime-varlib")
-	got := resolveJournalRoot(runtimeDir, "/compiled/varlib", "/default/varlib")
-	assert.Equal(t, filepath.Join(runtimeDir, "s3check"), got)
 }
 
 func TestCollectorCheckIsReadOnlyForEveryMode(t *testing.T) {

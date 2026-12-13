@@ -8,9 +8,12 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/executable"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
@@ -20,11 +23,11 @@ import (
 	snmptopology "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_topology"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/catalog"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/dedup"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/hostidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output/journal"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/receiver"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	collogpb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
@@ -43,15 +46,15 @@ type collectorOTLPFixture struct {
 }
 
 type testHostIdentity struct {
-	fresh  func() (hostidentity.Provider, error)
-	cached func() (hostidentity.Provider, error)
+	fresh  func() (eventjournal.Host, error)
+	cached func() (eventjournal.Host, error)
 }
 
-func (s testHostIdentity) FreshJournal() (hostidentity.Provider, error) {
+func (s testHostIdentity) Fresh() (eventjournal.Host, error) {
 	return s.fresh()
 }
 
-func (s testHostIdentity) CachedFallback() (hostidentity.Provider, error) {
+func (s testHostIdentity) CachedFallback() (eventjournal.Host, error) {
 	if s.cached != nil {
 		return s.cached()
 	}
@@ -247,8 +250,9 @@ traps:
 	withTestCacheDir(t)
 	collector.Name = "standalone-late-profile-path"
 	collector.Listen.Endpoints = []EndpointConfig{{Protocol: "udp", Address: "127.0.0.1", Port: freeUDPPort(t)}}
-	require.NoError(t, collector.Init(context.Background()))
-	t.Cleanup(func() { collector.Cleanup(context.Background()) })
+	require.NoError(t, collector.Init(t.Context()))
+	require.Nil(t, collector.services.catalog, "a probe does not publish the standalone catalog")
+	startTestCollector(t, collector)
 
 	lease, err := collector.services.catalog.Acquire()
 	require.NoError(t, err)
@@ -659,7 +663,7 @@ func TestValidateVersions(t *testing.T) {
 	}
 }
 
-func TestCollectorInit_BindsEndpointsAndCheckIsNoop(t *testing.T) {
+func TestCollectorPreparesWithoutBindingAndRunActivates(t *testing.T) {
 	manager := setMinimalProfileDir(t)
 	withTestCacheDir(t)
 	port := freeUDPPort(t)
@@ -677,23 +681,29 @@ func TestCollectorInit_BindsEndpointsAndCheckIsNoop(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "local", configured.Name)
 	assert.Equal(t, []string{"v1", "v2c"}, configured.Versions)
+	require.NoDirExists(t, journal.Root(c.Name))
+	require.Equal(t, startJournalJobs, c.services.journalActivity.active.Load())
+	probe, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+	require.NoError(t, err, "preflight must leave the port free")
+	require.NoError(t, probe.Close())
+
+	stop := startTestCollector(t, c)
 	require.DirExists(t, journal.Root(c.Name))
 	assert.Equal(t, startJournalJobs+1, c.services.journalActivity.active.Load())
 	assert.True(t, c.services.journalActivity.Available())
-	require.NoError(t, c.Check(context.Background()))
 
-	c.Cleanup(context.Background())
+	stop()
 	require.Nil(t, c.job)
 	assert.Equal(t, startJournalJobs, c.services.journalActivity.active.Load())
 }
 
-func TestCollectorInit_JournalHostFailureRetriesFreshProvider(t *testing.T) {
+func TestCollectorRun_JournalHostFailureRetriesFreshProvider(t *testing.T) {
 	manager := setMinimalProfileDir(t)
 	withTestCacheDir(t)
 	provider := newTestJournalHostProvider()
 	loadCalls := 0
 	service := testHostIdentity{
-		fresh: func() (hostidentity.Provider, error) {
+		fresh: func() (eventjournal.Host, error) {
 			loadCalls++
 			if loadCalls == 1 {
 				return nil, errors.New("identity unavailable")
@@ -712,15 +722,16 @@ func TestCollectorInit_JournalHostFailureRetriesFreshProvider(t *testing.T) {
 	c.Name = "journal-host-retry"
 	c.Listen.Endpoints = []EndpointConfig{{Protocol: "udp", Address: "127.0.0.1", Port: freeUDPPort(t)}}
 
-	err := c.Init(context.Background())
+	require.NoError(t, c.Init(t.Context()))
+	require.Zero(t, loadCalls, "preflight cannot acquire journal identity")
+	err := c.Run(t.Context(), func() { t.Error("failed startup signaled readiness") })
 	require.Error(t, err)
 	assert.Equal(t, collectorapi.LifecycleErrorTemporary, collectorapi.ClassifyLifecycleError(err))
-	assert.Nil(t, c.job)
+	c.Cleanup(t.Context())
 
-	require.NoError(t, c.Init(context.Background()))
+	require.NoError(t, c.Init(t.Context()))
+	startTestCollector(t, c)
 	assert.Equal(t, 2, loadCalls)
-
-	c.Cleanup(context.Background())
 }
 
 func TestCollectorInit_IdempotentDoubleInit(t *testing.T) {
@@ -832,7 +843,7 @@ func TestCollectorInit_MissingNetdataLogRootIsTemporaryError(t *testing.T) {
 	assert.NoDirExists(t, root)
 }
 
-func TestCollectorInit_OTELOnlySkipsJournalCreation(t *testing.T) {
+func TestCollectorRun_OTELOnlySkipsJournalCreation(t *testing.T) {
 	manager := setMinimalProfileDir(t)
 	withTestCacheDir(t)
 	disabled := false
@@ -853,12 +864,13 @@ func TestCollectorInit_OTELOnlySkipsJournalCreation(t *testing.T) {
 	}
 
 	startJournalJobs := c.services.journalActivity.active.Load()
-	require.NoError(t, c.Init(context.Background()))
+	require.NoError(t, c.Init(t.Context()))
+	stop := startTestCollector(t, c)
 	require.NotNil(t, c.job)
 	assert.Equal(t, startJournalJobs, c.services.journalActivity.active.Load())
 	assert.NoDirExists(t, journal.Root(jobName))
 
-	c.Cleanup(context.Background())
+	stop()
 	require.Nil(t, c.job)
 	assert.Equal(t, startJournalJobs, c.services.journalActivity.active.Load())
 }
@@ -889,7 +901,7 @@ func TestCollectorInit_OTLPPreflightFailureIsTemporaryError(t *testing.T) {
 	assert.NoDirExists(t, journal.Root(c.Name))
 }
 
-func TestCollectorInit_BindsMultipleEndpoints(t *testing.T) {
+func TestCollectorRun_BindsMultipleEndpoints(t *testing.T) {
 	manager := setMinimalProfileDir(t)
 	withTestCacheDir(t)
 	firstPort := freeUDPPort(t)
@@ -902,10 +914,11 @@ func TestCollectorInit_BindsMultipleEndpoints(t *testing.T) {
 		{Protocol: "udp", Address: "127.0.0.1", Port: secondPort},
 	}
 
-	require.NoError(t, c.Init(context.Background()))
+	require.NoError(t, c.Init(t.Context()))
+	stop := startTestCollector(t, c)
 	require.NotNil(t, c.job)
 
-	c.Cleanup(context.Background())
+	stop()
 	require.Nil(t, c.job)
 
 	firstConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: firstPort})
@@ -917,7 +930,7 @@ func TestCollectorInit_BindsMultipleEndpoints(t *testing.T) {
 	require.NoError(t, secondConn.Close())
 }
 
-func TestCollectorInit_BindFailureIsTemporaryError(t *testing.T) {
+func TestCollectorRun_BindFailureIsTemporaryError(t *testing.T) {
 	manager := setMinimalProfileDir(t)
 	withTestCacheDir(t)
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
@@ -930,9 +943,11 @@ func TestCollectorInit_BindFailureIsTemporaryError(t *testing.T) {
 	c.Name = "local"
 	c.Listen.Endpoints = []EndpointConfig{{Protocol: "udp", Address: "127.0.0.1", Port: port}}
 
-	err = c.Init(context.Background())
+	require.NoError(t, c.Init(t.Context()))
+	err = c.Run(t.Context(), func() { t.Error("failed startup signaled readiness") })
 	require.Error(t, err)
 	assert.Equal(t, collectorapi.LifecycleErrorTemporary, collectorapi.ClassifyLifecycleError(err))
+	c.Cleanup(t.Context())
 	assert.Nil(t, c.job)
 }
 
@@ -966,7 +981,7 @@ func TestCollectorInit_ProfileLoadFailureIsPermanentError(t *testing.T) {
 	assert.Equal(t, []string{" V1 ", "V2C"}, c.Versions)
 }
 
-func TestCollectorInit_PartialBindFailureClosesPriorSockets(t *testing.T) {
+func TestCollectorRun_PartialBindFailureClosesPriorSockets(t *testing.T) {
 	manager := setMinimalProfileDir(t)
 	withTestCacheDir(t)
 	firstPort := freeUDPPort(t)
@@ -982,8 +997,10 @@ func TestCollectorInit_PartialBindFailureClosesPriorSockets(t *testing.T) {
 		{Protocol: "udp", Address: "127.0.0.1", Port: secondPort},
 	}
 
-	err = c.Init(context.Background())
+	require.NoError(t, c.Init(t.Context()))
+	err = c.Run(t.Context(), func() { t.Error("failed startup signaled readiness") })
 	require.Error(t, err)
+	c.Cleanup(t.Context())
 	assert.Nil(t, c.job)
 
 	firstConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: firstPort})
@@ -991,7 +1008,71 @@ func TestCollectorInit_PartialBindFailureClosesPriorSockets(t *testing.T) {
 	require.NoError(t, firstConn.Close())
 }
 
-func TestCollectorInit_EngineStateStatErrorIsTemporaryError(t *testing.T) {
+func TestCollectorRejectsUnsupportedV3CredentialsDuringPreflight(t *testing.T) {
+	const child = "NETDATA_TEST_SNMP_TRAPS_FIPS_PREFLIGHT"
+	if os.Getenv(child) != "1" {
+		exe, err := os.Executable()
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestCollectorRejectsUnsupportedV3CredentialsDuringPreflight$")
+		cmd.Env = append(os.Environ(), child+"=1", "GODEBUG=fips140=only")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return
+	}
+
+	manager := setMinimalProfileDir(t)
+	withTestCacheDir(t)
+	c := newTestSNMPTrapsCollectorWithCatalog(manager)
+	c.Name = "fips-preflight"
+	c.Listen.Endpoints = []EndpointConfig{{Protocol: "udp", Address: "127.0.0.1", Port: 9162}}
+	c.Versions = []string{"v3"}
+	c.USMUsers = []USMUserConfig{{Username: "example", EngineID: testEngineIDHex, AuthProto: "md5", AuthKey: "example-passphrase"}}
+	c.EngineIDWhitelist = []string{testEngineIDHex}
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+
+	err := c.Init(t.Context())
+	require.ErrorContains(t, err, "FIPS")
+	require.Equal(t, collectorapi.LifecycleErrorPermanent, collectorapi.ClassifyLifecycleError(err))
+	require.NoDirExists(t, journal.Root(c.Name))
+}
+
+func TestCollectorProbeDoesNotWriteSNMPv3State(t *testing.T) {
+	manager := setMinimalProfileDir(t)
+	withTestCacheDir(t)
+	root := t.TempDir()
+	c := newTestSNMPTrapsCollectorWithCatalog(manager)
+	c.services.engineStateRoot = func() string { return root }
+	c.Name = "engine-state-probe"
+	c.Listen.Endpoints = []EndpointConfig{{Protocol: "udp", Address: "127.0.0.1", Port: freeUDPPort(t)}}
+	c.Versions = []string{"v3"}
+	c.USMUsers = []USMUserConfig{{Username: "fixture", EngineID: testEngineIDHex}}
+	c.EngineIDWhitelist = []string{testEngineIDHex}
+	c.LocalEngineID = testEngineIDHex
+
+	dir := filepath.Join(root, c.Name)
+	require.NoError(t, os.Mkdir(dir, 0o750))
+	id := filepath.Join(dir, "local-engine-id")
+	boots := filepath.Join(dir, "engine-boots")
+	require.NoError(t, os.WriteFile(id, []byte("8000000001"), 0o640))
+	require.NoError(t, os.WriteFile(boots, []byte("7"), 0o640))
+
+	require.NoError(t, c.Init(t.Context()))
+	require.NoError(t, c.Check(t.Context()))
+	c.Cleanup(t.Context())
+	assert.FileExists(t, id)
+	assert.FileExists(t, boots)
+	gotID, err := os.ReadFile(id)
+	require.NoError(t, err)
+	assert.Equal(t, "8000000001", string(gotID))
+	gotBoots, err := os.ReadFile(boots)
+	require.NoError(t, err)
+	assert.Equal(t, "7", string(gotBoots))
+	assert.NoDirExists(t, journal.Root(c.Name))
+}
+
+func TestCollectorRun_EngineStateStatErrorIsTemporaryError(t *testing.T) {
 	manager := setMinimalProfileDir(t)
 	withTestCacheDir(t)
 
@@ -1014,9 +1095,11 @@ func TestCollectorInit_EngineStateStatErrorIsTemporaryError(t *testing.T) {
 	}}
 	c.EngineIDWhitelist = []string{testEngineIDHex}
 
-	err := c.Init(context.Background())
+	require.NoError(t, c.Init(t.Context()))
+	err := c.Run(t.Context(), func() { t.Error("failed startup signaled readiness") })
 	require.Error(t, err)
 	assert.Equal(t, collectorapi.LifecycleErrorTemporary, collectorapi.ClassifyLifecycleError(err))
+	c.Cleanup(t.Context())
 	assert.Nil(t, c.job)
 	assert.FileExists(t, root, "pre-existing invalid state root must not be removed")
 }
@@ -1043,6 +1126,37 @@ func TestCollectorCollectRequiresReadyReceiver(t *testing.T) {
 	err := c.Collect(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "receiver not ready")
+}
+
+func startTestCollector(t *testing.T, c *Collector) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	started := make(chan struct{})
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		defer close(done)
+		runErr = c.Run(ctx, func() { close(started) })
+	}()
+	stop := sync.OnceFunc(func() {
+		cancel()
+		select {
+		case <-done:
+			c.Cleanup(context.Background())
+			require.ErrorIs(t, runErr, context.Canceled)
+		case <-time.After(5 * time.Second):
+			t.Error("trap collector did not stop")
+		}
+	})
+	t.Cleanup(stop)
+	select {
+	case <-started:
+	case <-done:
+		t.Fatalf("trap collector stopped before readiness: %v", runErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("trap collector did not become ready")
+	}
+	return stop
 }
 
 func freeUDPPort(t testing.TB) int {

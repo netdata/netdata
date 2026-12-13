@@ -15,12 +15,14 @@ import (
 	functionadapter "github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/functions"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/joboutput"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/ownershipgate"
 	secretadapter "github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/secrets"
 	secretconfig "github.com/netdata/netdata/go/plugins/plugin/agent/secrets"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/runtimecomp"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
@@ -28,9 +30,15 @@ import (
 type runJobServices struct {
 	SNMPVnodeAcquirer vnodes.SNMPAcquirer
 	PluginName        string                    // owning plugin name
+	DynCfgSection     string                    // last DynCfg path part of the collector jobs (optional)
 	Defaults          confgroup.Registry        // per-module config defaults
 	Runtime           runtimecomp.Service       // runtime service dependency
 	InitialVnodes     map[string]*vnodes.Config // file-configured vnodes
+	DisableVnodes     bool                      // no vnode DynCfg route; vnode jobs are invalid
+	Ownership         *ownershipgate.Gate       // high availability gate (optional)
+	// wrapOwnership decorates the run's gate; tests use it to check the
+	// gate against the job records.
+	wrapOwnership func(joboutput.OwnershipGate) joboutput.OwnershipGate
 }
 
 type runGenerationConfig struct {
@@ -63,7 +71,7 @@ type runGeneration struct {
 	scheduler           *joboutput.Scheduler           // tick + retry scheduler
 	dyncfg              *joboutput.DynCfgJobController // dyncfg job controller
 	secrets             *secretadapter.Controller      // secret store controller
-	vnodes              *vnodeBinding                  // dyncfg vnode binding
+	vnodes              *vnodeBinding                  // dyncfg vnode binding (nil when vnodes are disabled)
 	discovery           runDiscoveryServices           // discovery services
 	kernel              *jobmgr.CommandKernel          // the command kernel
 	metrics             *runMetrics                    // jobmgr.runtime metrics projection (nil when runtime charts off)
@@ -132,25 +140,32 @@ func newRunGeneration(
 	configs := &secretconfig.ConfigResolver{}
 	var dependencies *secretadapter.SecretDependencyIndex
 	var dependencyIndex joboutput.JobDependencyIndex
+	// Without vnodes the empty configuration still answers lookups: host
+	// publication and process Functions find no vnode.
 	vnodeConfig, err := agentdiscovery.NewVNodeConfigurationWithInitial(config.Jobs.InitialVnodes)
 	if err != nil {
 		return nil, err
 	}
-	vnodeBinding, err := newVNodeBinding(
-		config.Generation,
-		config.Jobs.PluginName,
-		config.Frames,
-		vnodeConfig,
-		graph,
-		config.Diagnostics,
-	)
-	if err != nil {
-		return nil, err
-	}
-	vnodeBinding.acquirer = config.Jobs.SNMPVnodeAcquirer
-	vnodeRoute, err := newVNodeInitialRoute(config.Generation, vnodeBinding)
-	if err != nil {
-		return nil, err
+	var vnodeBinding *vnodeBinding
+	var vnodeRoutes []functionadapter.InitialRoute
+	if !config.Jobs.DisableVnodes {
+		vnodeBinding, err = newVNodeBinding(
+			config.Generation,
+			config.Jobs.PluginName,
+			config.Frames,
+			vnodeConfig,
+			graph,
+			config.Diagnostics,
+		)
+		if err != nil {
+			return nil, err
+		}
+		vnodeBinding.acquirer = config.Jobs.SNMPVnodeAcquirer
+		vnodeRoute, err := newVNodeInitialRoute(config.Generation, vnodeBinding)
+		if err != nil {
+			return nil, err
+		}
+		vnodeRoutes = append(vnodeRoutes, vnodeRoute)
 	}
 	dynCfgBinding := &dynCfgJobBinding{}
 	dynCfgRoute, err := newDynCfgJobInitialRoute(
@@ -161,7 +176,7 @@ func newRunGeneration(
 	if err != nil {
 		return nil, err
 	}
-	initialRoutes := []functionadapter.InitialRoute{dynCfgRoute, vnodeRoute}
+	initialRoutes := append([]functionadapter.InitialRoute{dynCfgRoute}, vnodeRoutes...)
 	if config.Secrets != nil {
 		configs, err = secretconfig.NewConfigResolver(
 			config.Secrets.Providers.Resolver,
@@ -209,7 +224,7 @@ func newRunGeneration(
 			return nil, err
 		}
 
-		initialRoutes = []functionadapter.InitialRoute{dynCfgRoute, secretRoute, vnodeRoute}
+		initialRoutes = append([]functionadapter.InitialRoute{dynCfgRoute, secretRoute}, vnodeRoutes...)
 	}
 	config.Discovery.BuildContext.Epoch = config.Generation
 	config.Discovery.BuildContext.Attempts = config.Attempts
@@ -240,6 +255,9 @@ func newRunGeneration(
 		config.Diagnostics,
 		config.Modules,
 		config.ProcessFunctions,
+		funcapi.ProcessFunctionContext{
+			LookupVnodeGUID: vnodeConfig.LookupGUID,
+		},
 		config.Frames,
 		initialRoutes...,
 	)
@@ -260,21 +278,34 @@ func newRunGeneration(
 		return nil, err
 	}
 	functionJobs := functions.jobLifecycle()
+	var ownership joboutput.OwnershipGate
+	var ownershipRun *ownershipgate.Run
+	if config.Jobs.Ownership != nil {
+		ownershipRun = config.Jobs.Ownership.NewRun()
+		ownership = ownershipRun
+		if config.Jobs.wrapOwnership != nil {
+			ownership = config.Jobs.wrapOwnership(ownership)
+		}
+	}
 	jobs, err := joboutput.NewFactory(joboutput.FactoryConfig{
-		Epoch:           config.Generation,
-		PluginName:      config.Jobs.PluginName,
-		Attempts:        config.Attempts,
-		Modules:         config.Modules,
-		Frames:          config.Frames,
-		CleanupOutput:   config.CleanupOutput,
-		ConfigModules:   configModules,
-		Runtime:         config.Jobs.Runtime,
-		Publication:     config.Publication,
-		Vnode:           vnodeConfig.Lookup,
-		HandlerStager:   functionJobs,
-		HandlerAttacher: functionJobs,
-		Scheduler:       scheduler,
-		Observer:        metrics,
+		Epoch:            config.Generation,
+		PluginName:       config.Jobs.PluginName,
+		CollectionOffset: jobruntime.CollectionOffset,
+		Attempts:         config.Attempts,
+		Modules:          config.Modules,
+		Frames:           config.Frames,
+		CleanupOutput:    config.CleanupOutput,
+		ConfigModules:    configModules,
+		Runtime:          config.Jobs.Runtime,
+		Publication:      config.Publication,
+		Vnode:            vnodeConfig.Lookup,
+		NoVnodes:         config.Jobs.DisableVnodes,
+		VnodeOwnership:   vnodeConfig.Ownership,
+		HandlerStager:    functionJobs,
+		HandlerAttacher:  functionJobs,
+		Scheduler:        scheduler,
+		Observer:         metrics,
+		Ownership:        ownership,
 	})
 	if err != nil {
 		return nil, err
@@ -282,6 +313,7 @@ func newRunGeneration(
 	dynCfgJobs, err := joboutput.NewDynCfgJobController(
 		joboutput.DynCfgJobControllerConfig{
 			PluginName:    config.Jobs.PluginName,
+			Section:       config.Jobs.DynCfgSection,
 			Generation:    config.Generation,
 			Modules:       config.Modules,
 			Defaults:      config.Jobs.Defaults,
@@ -299,11 +331,17 @@ func newRunGeneration(
 	if err := dynCfgBinding.bind(dynCfgJobs); err != nil {
 		return nil, err
 	}
+	if ownershipRun != nil {
+		ownershipRun.Bind(dynCfgJobs)
+	}
 	if dependencies != nil {
 		dependencies.SetActivationEnabled(dynCfgJobs.ActivationEnabled)
 	}
-	vnodeBinding.dependencyChanged = func(name string) {
-		dynCfgJobs.NotifyDependencyChanged("vnode", name)
+	if vnodeBinding != nil {
+		vnodeBinding.dependencyChanged = func(name string) {
+			dynCfgJobs.NotifyDependencyChanged("vnode", name)
+		}
+		vnodeBinding.ownership = dynCfgJobs
 	}
 	subscriptions := &dependencySubscriptions{}
 	kernel, err := jobmgr.NewCommandKernel(
@@ -428,10 +466,12 @@ func (rg *runGeneration) startWithRunContext(
 		rg.Stop()
 		return err
 	}
-	if err := rg.vnodes.publishInitial(startupCtx, rg.kernel); err != nil {
-		return rg.stopAfterStartFailure(startupCtx, err)
+	if rg.vnodes != nil {
+		if err := rg.vnodes.publishInitial(startupCtx, rg.kernel); err != nil {
+			return rg.stopAfterStartFailure(startupCtx, err)
+		}
+		rg.vnodes.startAcquisition(runCtx, rg.kernel)
 	}
-	rg.vnodes.startAcquisition(runCtx, rg.kernel)
 	if rg.secrets != nil {
 		if err := rg.secrets.PublishInitial(startupCtx, rg.kernel); err != nil {
 			return rg.stopAfterStartFailure(startupCtx, err)
@@ -478,7 +518,7 @@ func (rg *runGeneration) abortConstruction() error {
 
 func (rg *runGeneration) Stop() {
 	if rg != nil && rg.kernel != nil {
-		rg.vnodes.stopAcquisition()
+		rg.stopVnodeAcquisition()
 		rg.scheduler.StopBackgroundWorkers()
 		rg.kernel.Stop()
 	}
@@ -491,11 +531,21 @@ func (rg *runGeneration) Wait(ctx context.Context) error {
 	waitErr := rg.kernel.Wait(ctx)
 	select {
 	case <-rg.kernel.Done():
-		rg.vnodes.stopAcquisition()
+		rg.stopVnodeAcquisition()
 		rg.scheduler.StopBackgroundWorkers()
 	default:
 	}
-	return errors.Join(waitErr, rg.scheduler.WaitBackgroundWorkers(ctx), rg.vnodes.waitAcquisition(ctx))
+	var vnodeErr error
+	if rg.vnodes != nil {
+		vnodeErr = rg.vnodes.waitAcquisition(ctx)
+	}
+	return errors.Join(waitErr, rg.scheduler.WaitBackgroundWorkers(ctx), vnodeErr)
+}
+
+func (rg *runGeneration) stopVnodeAcquisition() {
+	if rg.vnodes != nil {
+		rg.vnodes.stopAcquisition()
+	}
 }
 
 type runMetricsRegistration struct {
@@ -557,7 +607,7 @@ func (jrf joinedRunFinalizer) FinalizeRun(ctx context.Context, generation uint64
 		return errors.New("jobmgr composition: incomplete run finalizer")
 	}
 	jrf.jobs.FinalizeJobConfigLifecycles()
-	result := errors.Join(jrf.subscriptions.close(), jrf.jobs.FinalizeJobConfigIntents(), jrf.metricsRegistration.release(), jrf.functions.FinalizeRun(ctx, generation))
+	result := errors.Join(jrf.subscriptions.close(), jrf.metricsRegistration.release(), jrf.functions.FinalizeRun(ctx, generation))
 	if jrf.secrets != nil {
 		result = errors.Join(result, jrf.secrets.CloseProjection())
 	}

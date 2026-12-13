@@ -113,7 +113,7 @@ For `wel` these are mapped to `Informational`, `Warning`, `Error`.
     logs to trigger flood protection = 1000    # Number of logs to trigger protection
     logs flood protection period = 1m          # Time window for flood protection
     facility = daemon                          # Syslog facility (when using syslog)
-    level = info                               # Minimum log level (daemon/collector only)
+    level = info                               # Minimum log level (all logs)
     
     # Per-source configuration
     daemon = journal                           # Daemon logs to systemd journal
@@ -221,7 +221,7 @@ Example logrotate configuration:
 |              `ND_SRC_IP`               |            `src_ip`            |          `SourceIP`           |  24   | when the event happened during an inbound request, this is the IP the request came from                   |
 |             `ND_SRC_PORT`              |           `src_port`           |         `SourcePort`          |  25   | when the event happened during an inbound request, this is the port the request came from                 |
 |        `ND_SRC_FORWARDED_HOST`         |      `src_forwarded_host`      |     `SourceForwardedHost`     |  26   | the contents of the HTTP header `X-Forwarded-Host`                                                        |
-|         `ND_SRC_FORWARDED_FOR`         |      `src_forwarded_for`       |     `SourceForwardedFor`      |  27   | the contents of the HTTP header `X-Forwarded-For`                                                         |
+|         `ND_SRC_FORWARDED_FOR`         |      `src_forwarded_for`       |     `SourceForwardedFor`      |  27   | the first address in the HTTP header `X-Forwarded-For`, if it is a valid IPv4/IPv6 address (port dropped) |
 |         `ND_SRC_CAPABILITIES`          |       `src_capabilities`       |     `SourceCapabilities`      |  28   | when the request came from a child, this is the communication capabilities of the child                   |
 |           `ND_DST_TRANSPORT`           |        `dst_transport`         |    `DestinationTransport`     |  29   | when the event happened during an outbound request, this is the outbound request transport                |
 |              `ND_DST_IP`               |            `dst_ip`            |        `DestinationIP`        |  30   | when the event happened during an outbound request, this is the IP the request destination                |
@@ -259,9 +259,9 @@ Example logrotate configuration:
 | `ND_ALERT_NOTIFICATION_TIMESTAMP_USEC` | `alert_notification_timestamp` |  `AlertNotificationTimeUsec`  |  62   | the timestamp the notification delivery is scheduled                                                      |
 |              `ND_REQUEST`              |           `request`            |           `Request`           |  63   | the full request during which the event happened                                                          |
 |               `MESSAGE`                |             `msg`              |           `Message`           |  64   | the event message                                                                                         |
-|            `ND_STACK_TRACE`            |         `stack_trace`          |         `StackTrace`          |  65   | stack trace at time of logging (on fatal errors)                                                          |
+|            `ND_STACK_TRACE`            |               -                |         `StackTrace`          |  65   | stack trace; the logger does not set it (the daemon status file records stack traces)                     |
 
-For `wel` (Windows Event Logs), all logs have an array of 64 fields strings, and their index number provides their meaning.
+For `wel` (Windows Event Logs), all logs have an array of 65 fields strings, and their index number provides their meaning.
 For `etw` (Event Tracing for Windows), Netdata logs in a structured way, and field names are available.
 
 </details>

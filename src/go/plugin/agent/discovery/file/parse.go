@@ -125,6 +125,7 @@ func mergeDef(a, b confgroup.Default) confgroup.Default {
 		UpdateEvery:        firstPositive(a.UpdateEvery, b.UpdateEvery),
 		AutoDetectionRetry: firstPositive(a.AutoDetectionRetry, b.AutoDetectionRetry),
 		Priority:           firstPositive(a.Priority, b.Priority),
+		HA:                 a.HA,
 	}
 }
 

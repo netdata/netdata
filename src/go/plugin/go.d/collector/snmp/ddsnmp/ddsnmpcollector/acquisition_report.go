@@ -828,6 +828,10 @@ func (c *acquisitionProfileCollection) syncTableRoutes() {
 					route.FailureClass = AcquisitionFailureClassDependency
 				}
 				setAcquisitionRouteCounts(route, observation.rows, observation.values, observation.rejected)
+				// The walk's source operation keeps the error-status that ended it.
+				if request.route.partial() && route.Outcome == AcquisitionRouteOutcomeValues {
+					route.Outcome = AcquisitionRouteOutcomePartial
+				}
 			}
 		}
 	}
@@ -1025,10 +1029,14 @@ func (d *routeDigestWriter) addMetric(kind string, cfg ddprofiledefinition.Metri
 }
 
 func (d *routeDigestWriter) addMetricTag(tag ddprofiledefinition.MetricTagConfig) {
-	d.add(tag.Table)
 	d.add(tag.Column.OID)
-	d.add(tag.Symbol.OID)
-	d.add(tag.LookupSymbol.OID)
+	if tag.Table == "" {
+		d.add(tag.Symbol.OID)
+	}
+	for source := range tag.TableSources() {
+		d.add(source.Table)
+		d.add(source.Symbol.OID)
+	}
 }
 
 func (d *routeDigestWriter) addMetadata(metadata ddprofiledefinition.MetadataConfig) {

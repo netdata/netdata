@@ -1,0 +1,62 @@
+version: v1
+context_namespace: dns
+groups:
+  - family: Traffic
+    metrics: [questions, replies, expirations, reply_latency_microseconds_bucket]
+    charts:
+      - title: Observed DNS questions
+        context: questions
+        units: questions/s
+        dimensions:
+          - selector: questions
+            name: observed
+      - title: Matched DNS replies by response code
+        context: replies
+        units: replies/s
+        type: stacked
+        dimensions:
+          - selector: 'replies{rcode="NOERROR"}'
+            name: NOERROR
+          - selector: 'replies{rcode="NXDOMAIN"}'
+            name: NXDOMAIN
+          - selector: 'replies{rcode="SERVFAIL"}'
+            name: SERVFAIL
+          - selector: 'replies{rcode="REFUSED"}'
+            name: REFUSED
+          - selector: 'replies{rcode="other"}'
+            name: other
+          - selector: 'replies{rcode="unknown"}'
+            name: unknown
+      - title: Tracked DNS questions with no reply observed within five seconds
+        context: expirations
+        units: expirations/s
+        dimensions:
+          - selector: expirations
+            name: expired
+      - title: Observed DNS request-to-reply latency (microseconds)
+        context: reply_latency
+        units: replies/s
+        type: heatmap
+        dimensions:
+          - selector: reply_latency_microseconds_bucket
+  - family: Observation Loss
+    metrics: [pending_skips, socket_drops, reassembly_discards]
+    charts:
+      - title: New DNS questions skipped at the tracking limit
+        context: pending_skips
+        units: questions/s
+        dimensions:
+          - selector: pending_skips
+            name: skipped
+      - title: Packet drops reported by the DNS capture socket
+        context: socket_drops
+        units: packets/s
+        dimensions:
+          - selector: socket_drops
+            name: dropped
+      - title: DNS TCP reassembly discards at resource limits
+        context: reassembly_discards
+        units: discards/s
+        dimensions:
+          - selector: reassembly_discards
+            name: discarded

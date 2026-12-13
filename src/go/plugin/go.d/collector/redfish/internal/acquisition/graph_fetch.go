@@ -105,7 +105,7 @@ func (c *Client) acquireLinkedValues(
 	switch typed := value.(type) {
 	case map[string]any:
 		if rawURI, ok := measurement.Properties(typed).Text("@odata.id"); ok {
-			return c.acquireLinkedURI(ctx, rel, rawURI, stats)
+			return c.acquireLinkedURI(ctx, rel, rawURI, false, stats)
 		}
 		return nil, false, errors.New("link object has no usable @odata.id")
 	case []any:
@@ -120,7 +120,7 @@ func (c *Client) acquireLinkedValues(
 				continue
 			}
 			if rawURI, ok := measurement.Properties(obj).Text("@odata.id"); ok {
-				children, ok, err := c.acquireLinkedURI(ctx, rel, rawURI, stats)
+				children, ok, err := c.acquireLinkedURI(ctx, rel, rawURI, true, stats)
 				result = append(result, children...)
 				complete = complete && ok
 				failures.Add(err)
@@ -139,6 +139,7 @@ func (c *Client) acquireLinkedURI(
 	ctx context.Context,
 	rel graphRelationship,
 	rawURI string,
+	arrayMember bool,
 	stats *wireStats,
 ) ([]*graphNode, bool, error) {
 	target, err := c.resolveURI(c.root, rawURI, false)
@@ -147,6 +148,11 @@ func (c *Client) acquireLinkedURI(
 	}
 	response, err := c.get(ctx, target, stats)
 	if err != nil {
+		if arrayMember {
+			if node := c.licenseRequiredMember(rel, err); node != nil {
+				return []*graphNode{node}, true, nil
+			}
+		}
 		return nil, false, err
 	}
 	var data map[string]any
@@ -241,6 +247,10 @@ dispatch:
 			}
 		}
 		if err != nil {
+			if denied := c.licenseRequiredMember(request.relationship, err); denied != nil {
+				result = append(result, denied)
+				continue
+			}
 			memberFailures++
 			if firstMemberFailure == nil {
 				firstMemberFailure = err
@@ -265,6 +275,16 @@ dispatch:
 	// member representation is temporarily unreadable. The unreadable node
 	// preserves that member and carries the per-resource failure.
 	return result, request.membershipComplete && request.pageErr == nil, joined
+}
+
+// Only inventory members have their own availability. Enrichment and legacy
+// documents supply data for other resources, so their failures stay visible.
+func (c *Client) licenseRequiredMember(rel graphRelationship, err error) *graphNode {
+	uri, denied := licenseRequiredURI(err)
+	if !denied || rel.Mode == relationshipEnrichment || rel.Mode == relationshipLegacy {
+		return nil
+	}
+	return c.unavailableGraphNode(rel.ChildKind, uri, licenseRequired)
 }
 
 func (c *Client) unavailableGraphNode(kind, uri, state string) *graphNode {

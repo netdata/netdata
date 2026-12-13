@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,7 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
 		config   Config
+		prepare  func(t *testing.T)
 		wantFail bool
 	}{
 		"fails if invalid power mode": {
@@ -78,11 +80,16 @@ func TestCollector_Init(t *testing.T) {
 		"success with default config": {
 			wantFail: false,
 			config:   New().Config,
+			// Init on Windows resolves the smartctl binary; elsewhere smartctl runs through ndsudo.
+			prepare: func(t *testing.T) { collecttest.InstallFakeExecutable(t, "smartctl") },
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
+			if test.prepare != nil {
+				test.prepare(t)
+			}
 			collr := New()
 			collr.Config = test.config
 
@@ -91,6 +98,52 @@ func TestCollector_Init(t *testing.T) {
 			} else {
 				assert.NoError(t, collr.Init(context.Background()))
 			}
+		})
+	}
+}
+
+func TestCollector_initDirectSmartctlCli(t *testing.T) {
+	tests := map[string]struct {
+		prepare  func(t *testing.T) (wantPath string)
+		wantFail bool
+	}{
+		"found in PATH": {
+			prepare: func(t *testing.T) string { return collecttest.InstallFakeExecutable(t, "smartctl") },
+		},
+		"found in the smartmontools install directory": {
+			prepare: func(t *testing.T) string {
+				t.Setenv("PATH", t.TempDir())
+				programFiles := t.TempDir()
+				t.Setenv("ProgramFiles", programFiles)
+				path := filepath.Join(programFiles, "smartmontools", "bin", "smartctl.exe")
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+				require.NoError(t, os.WriteFile(path, nil, 0o755))
+				return path
+			},
+		},
+		"fails if smartctl is not installed": {
+			wantFail: true,
+			prepare: func(t *testing.T) string {
+				t.Setenv("PATH", t.TempDir())
+				t.Setenv("ProgramFiles", t.TempDir())
+				return ""
+			},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			wantPath := test.prepare(t)
+
+			cli, err := New().initDirectSmartctlCli()
+
+			if test.wantFail {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.IsType(t, &directSmartctlCli{}, cli)
+			assert.Equal(t, wantPath, cli.(*directSmartctlCli).smartctlPath)
 		})
 	}
 }
@@ -432,12 +485,17 @@ func TestCollector_NormalizedDeviceIdentityDoesNotAlias(t *testing.T) {
 func TestCollector_UnchangedRescanDoesNotForceDevicePoll(t *testing.T) {
 	const deviceName = "/dev/nvme0"
 
+	scans := 0
 	devicePolls := 0
 	collr := New()
-	collr.ScanEvery = confopt.Duration(time.Nanosecond)
+	clock := setManualClock(collr)
+	collr.ScanEvery = confopt.Duration(time.Minute)
 	collr.PollDevicesEvery = confopt.Duration(time.Hour)
 	collr.exec = &mockSmartctlCliExec{
-		scanData: nvmeScanData(t, deviceName),
+		scanDataFunc: func() ([]byte, error) {
+			scans++
+			return nvmeScanData(t, deviceName), nil
+		},
 		deviceDataFunc: func(name, deviceType, _ string) ([]byte, error) {
 			require.Equal(t, deviceName, name)
 			require.Equal(t, "nvme", deviceType)
@@ -448,8 +506,10 @@ func TestCollector_UnchangedRescanDoesNotForceDevicePoll(t *testing.T) {
 
 	first := collr.Collect(context.Background())
 	require.NotEmpty(t, first)
+	clock.advance(2 * time.Minute)
 	second := collr.Collect(context.Background())
 	require.Equal(t, first, second)
+	assert.Equal(t, 2, scans)
 	assert.Equal(t, 1, devicePolls)
 }
 
@@ -461,7 +521,8 @@ func TestCollector_AddedDeviceForcesDevicePoll(t *testing.T) {
 	scanIndex := 0
 	devicePolls := make(map[string]int)
 	collr := New()
-	collr.ScanEvery = confopt.Duration(time.Nanosecond)
+	clock := setManualClock(collr)
+	collr.ScanEvery = confopt.Duration(time.Minute)
 	collr.PollDevicesEvery = confopt.Duration(time.Hour)
 	collr.exec = &mockSmartctlCliExec{
 		scanDataFunc: func() ([]byte, error) {
@@ -485,6 +546,7 @@ func TestCollector_AddedDeviceForcesDevicePoll(t *testing.T) {
 
 	first := collr.Collect(context.Background())
 	require.Len(t, first, 5)
+	clock.advance(2 * time.Minute)
 	second := collr.Collect(context.Background())
 	require.Len(t, second, 10)
 	assert.Equal(t, map[string]int{"/dev/nvme0": 2, "/dev/nvme1": 1}, devicePolls)
@@ -502,7 +564,8 @@ func TestCollector_RemovesChartsUsingAttachedResponseIdentity(t *testing.T) {
 	}
 	scanIndex := 0
 	collr := New()
-	collr.ScanEvery = confopt.Duration(time.Nanosecond)
+	clock := setManualClock(collr)
+	collr.ScanEvery = confopt.Duration(time.Minute)
 	collr.PollDevicesEvery = confopt.Duration(time.Hour)
 	collr.exec = &mockSmartctlCliExec{
 		scanDataFunc: func() ([]byte, error) {
@@ -521,6 +584,7 @@ func TestCollector_RemovesChartsUsingAttachedResponseIdentity(t *testing.T) {
 	require.Len(t, *collr.Charts(), 4)
 	require.Len(t, first, 5)
 
+	clock.advance(2 * time.Minute)
 	second := collr.Collect(context.Background())
 	require.Empty(t, second)
 	for _, chart := range *collr.Charts() {
@@ -668,8 +732,9 @@ func TestCollector_RemovesOnlyChartsOwnedByDisappearedDevice(t *testing.T) {
 	}
 	scanIndex := 0
 	collr := New()
-	collr.ScanEvery = confopt.Duration(time.Nanosecond)
-	collr.PollDevicesEvery = confopt.Duration(time.Nanosecond)
+	clock := setManualClock(collr)
+	collr.ScanEvery = confopt.Duration(time.Minute)
+	collr.PollDevicesEvery = confopt.Duration(time.Minute)
 	collr.exec = &mockSmartctlCliExec{
 		scanDataFunc: func() ([]byte, error) {
 			idx := min(scanIndex, len(scans)-1)
@@ -693,6 +758,7 @@ func TestCollector_RemovesOnlyChartsOwnedByDisappearedDevice(t *testing.T) {
 	require.Len(t, *collr.Charts(), 8)
 	require.Len(t, first, 10)
 
+	clock.advance(2 * time.Minute)
 	second := collr.Collect(context.Background())
 	require.Len(t, second, 5)
 
@@ -723,7 +789,8 @@ func TestCollector_ReplacesChangedResponseIdentity(t *testing.T) {
 	responses := []string{firstName, secondName}
 	responseIndex := 0
 	collr := New()
-	collr.PollDevicesEvery = confopt.Duration(time.Nanosecond)
+	clock := setManualClock(collr)
+	collr.PollDevicesEvery = confopt.Duration(time.Minute)
 	collr.exec = &mockSmartctlCliExec{
 		scanData: nvmeScanData(t, scanName),
 		deviceDataFunc: func(name, deviceType, _ string) ([]byte, error) {
@@ -739,6 +806,7 @@ func TestCollector_ReplacesChangedResponseIdentity(t *testing.T) {
 	require.Len(t, first, 5)
 	require.Len(t, *collr.Charts(), 4)
 
+	clock.advance(2 * time.Minute)
 	second := collr.Collect(context.Background())
 	require.Len(t, second, 5)
 	require.Len(t, *collr.Charts(), 8)
@@ -842,7 +910,8 @@ func TestCollector_KeepsConflictingAttributeIdentityAcrossPolls(t *testing.T) {
 	responseIndex := 0
 
 	collr := New()
-	collr.PollDevicesEvery = confopt.Duration(time.Nanosecond)
+	clock := setManualClock(collr)
+	collr.PollDevicesEvery = confopt.Duration(time.Minute)
 	collr.exec = &mockSmartctlCliExec{
 		scanData: deviceScanData(t, "sat", "ATA", "/dev/sda"),
 		deviceDataFunc: func(deviceName, deviceType, _ string) ([]byte, error) {
@@ -856,8 +925,10 @@ func TestCollector_KeepsConflictingAttributeIdentityAcrossPolls(t *testing.T) {
 
 	first := collr.Collect(context.Background())
 	require.NotEmpty(t, first)
+	clock.advance(2 * time.Minute)
 	second := collr.Collect(context.Background())
 	require.NotEmpty(t, second)
+	require.Equal(t, 2, responseIndex)
 	collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), second)
 	assert.Contains(t, second, "device_sda_type_sat_attr_duplicate_name_id_1_normalized")
 	assert.Contains(t, second, "device_sda_type_sat_attr_duplicate_name_id_2_normalized")
@@ -1054,6 +1125,24 @@ func prepareMockUnexpectedResponse() *mockSmartctlCliExec {
 
 func prepareMockEmptyResponse() *mockSmartctlCliExec {
 	return &mockSmartctlCliExec{}
+}
+
+// manualClock drives the scan and device-poll schedules without depending on the wall clock, whose readings do
+// not advance between back-to-back calls on Windows.
+type manualClock struct {
+	now time.Time
+}
+
+func setManualClock(collr *Collector) *manualClock {
+	clock := &manualClock{
+		now: time.Unix(1700000000, 0),
+	}
+	collr.now = func() time.Time { return clock.now }
+	return clock
+}
+
+func (c *manualClock) advance(d time.Duration) {
+	c.now = c.now.Add(d)
 }
 
 type mockSmartctlCliExec struct {

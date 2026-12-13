@@ -130,9 +130,39 @@ func TestCollectorStoreCommitErrorPublishesNewProjection(t *testing.T) {
 	require.NotSame(t, success.snap, failed.snap)
 	require.Same(t, failed.snap, store.Read(ReadFlatten()).(*collectorReader).snap)
 	require.Equal(t, CollectStatusFailed, failed.CollectMeta().LastAttemptStatus)
+	require.Equal(t, uint64(1), failed.CollectMeta().LastSuccessSeq)
 	require.Empty(t, freshVisibleHostScopes(t, failed))
 	mustValue(t, success, "svc.load", nil, 1)
 	mustValue(t, store.Read(ReadRaw(), ReadFlatten()), "svc.load", nil, 1)
+}
+
+func TestCollectorSnapshotSuccessfulCommits(t *testing.T) {
+	store := NewCollectorStore()
+	cycle := cycleController(t, store)
+	require.Zero(t, store.Read().CollectMeta().LastSuccessSeq)
+	cycle.BeginCycle()
+	require.NoError(t, cycle.CommitCycleSuccess())
+	cycle.BeginCycle()
+	cycle.AbortCycle()
+
+	held := []Reader{store.Read(), store.Read(ReadRaw()), store.Read(ReadFlatten(), ReadHostScope("peer"))}
+	cycle.BeginCycle()
+	store.Write().SnapshotMeter("").Gauge("load").Observe(2)
+	require.NoError(t, cycle.CommitCycleSuccess())
+	current := store.Read()
+	meta := current.CollectMeta()
+	require.Equal(t, uint64(2), meta.LastSuccessSeq)
+	require.Equal(t, uint64(3), meta.LastAttemptSeq)
+	series, ok := current.SeriesMeta("load", nil)
+	require.True(t, ok)
+	require.Equal(t, meta.LastSuccessSeq, series.LastSeenSuccessSeq)
+	require.Equal(t, meta.LastSuccessSeq, store.(DescriptorRetention).SuccessfulCommits())
+	for _, reader := range held {
+		meta := reader.CollectMeta()
+		require.Equal(t, uint64(1), meta.LastSuccessSeq)
+		require.Equal(t, uint64(2), meta.LastAttemptSeq)
+		require.Equal(t, CollectStatusFailed, meta.LastAttemptStatus)
+	}
 }
 
 func TestRuntimeStoreFlattenProjectionRemainsPerRead(t *testing.T) {

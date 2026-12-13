@@ -21,7 +21,6 @@ var (
 // entry only when its own Write succeeds.
 type Writer interface {
 	Write(entry *model.TrapEntry) error
-	Flush() error
 	Close() error
 }
 

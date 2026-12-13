@@ -20,25 +20,10 @@ var readBootClock bootClockReader = bootNanosFromClock
 // bootNanos reports nanoseconds since boot, the same domain the BPF `ct` field
 // carries on the object flavors that stamp it at all.
 //
-// The shared-memory store draws its synthetic freshness tokens from this clock
-// rather than from a plain counter because the consumers' watermarks outlive
-// this process.  cgroups.plugin is compiled into the netdata daemon and its
-// per-cgroup watermark (cg->dcstat.ct) only ever moves forward — there is no
-// regression reset, deliberately, so that a PID leaving a cgroup cannot replay
-// rows.  A counter restarting at 1 after an ebpf-go.plugin restart would
-// therefore sit below the watermark the daemon still holds, and every PID would
-// fail the `ct > prev_ct` gate for as many cycles as the previous instance ran,
-// freezing the cgroup charts for hours.
-//
-// A boot-relative clock has the property the BPF stamp had: it keeps rising
-// across plugin restarts, and resets only on reboot — which also restarts the
-// daemon and zeroes the watermark.
-//
-// EVERY source here MUST stay in the boot-relative domain.  Falling back to the
-// wall clock would be far worse than having no reference at all: one instance
-// that took the fallback would publish tokens around 1.7e18 instead of ~1e13,
-// pushing every consumer watermark decades into the future and freezing the
-// charts permanently for every later instance, not just its own.
+// Reader state can survive a producer restart. Keep freshness tokens in one
+// boot-relative domain across instances, including for older cgroup readers
+// that compare each PID against a group-wide high-water mark. A wall-clock
+// fallback could push that mark beyond all subsequent boot-relative tokens.
 func bootNanos() uint64 {
 	// Preferred path: read the boot clock live, so the value includes any time
 	// the machine spent suspended.  Nothing is cached, so there is no second

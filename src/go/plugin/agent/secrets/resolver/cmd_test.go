@@ -52,7 +52,8 @@ func TestDefaultAtomicResolverCommand(t *testing.T) {
 		},
 		"nonexistent command": {
 			buildCfg: func(t *testing.T) map[string]any {
-				return map[string]any{"val": "${cmd:/nonexistent/command}"}
+				// Absolute on every OS (Windows needs a volume), so execution is attempted and fails.
+				return map[string]any{"val": "${cmd:" + filepath.Join(t.TempDir(), "nonexistent") + "}"}
 			},
 			wantErrContains: "command failed",
 		},

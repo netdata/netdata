@@ -15,12 +15,7 @@
  *  for inclusion here.
  *****************************************************************/
 
-#define NETDATA_HARDIRQ_NAME_LEN 32
 #define NETDATA_HARDIRQ_MAX_IRQS 1024L
-
-typedef struct hardirq_ebpf_key {
-    int irq;
-} hardirq_ebpf_key_t;
 
 enum hardirq_ebpf_static {
     HARDIRQ_EBPF_STATIC_APIC_THERMAL,
@@ -51,13 +46,6 @@ typedef struct hardirq_ebpf_static_val {
 #define NETDATA_EBPF_MODULE_NAME_HARDIRQ "hardirq"
 #define NETDATA_HARDIRQ_CONFIG_FILE "hardirq.conf"
 
-typedef struct hardirq_val {
-    int irq;
-    bool dim_exists;
-    uint64_t latency;
-    char name[NETDATA_HARDIRQ_NAME_LEN];
-} hardirq_val_t;
-
 typedef struct hardirq_static_val {
     enum hardirq_ebpf_static idx;
     char *name;
@@ -69,8 +57,5 @@ typedef struct hardirq_static_val {
 
 extern struct config hardirq_config;
 void ebpf_hardirq_thread(void *ptr);
-
-hardirq_val_t *ebpf_hardirq_get(int irq);
-void ebpf_hardirq_release(int irq);
 
 #endif /* NETDATA_EBPF_HARDIRQ_H */

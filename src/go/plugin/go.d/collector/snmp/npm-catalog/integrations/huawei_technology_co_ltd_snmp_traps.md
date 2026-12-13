@@ -158,8 +158,7 @@ Netdata decodes **13021 trap definitions** from Huawei Technology Co Ltd across 
 
 ### Coverage by MIB
 
-<details>
-<summary>480 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>480 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

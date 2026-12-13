@@ -1,0 +1,61 @@
+name: Update bundled OpenTelemetry Collector
+
+on:
+  schedule:
+    - cron: '37 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: update-bundled-otelcol
+
+jobs:
+  update:
+    if: github.repository == 'netdata/netdata' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/go/otel-collector/go.mod
+          cache-dependency-path: src/go/otel-collector/go.sum
+
+      - name: Read latest stable distribution
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: open-telemetry/opentelemetry-collector-releases
+        run: |
+          tag=$(gh api "repos/$REPO/releases/latest" --jq .tag_name)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "$tag" --repo "$REPO" \
+            --pattern "otelcol-contrib_${tag#v}_linux_amd64.tar.gz.sbom.json" \
+            --output "$RUNNER_TEMP/otelcol.spdx.json"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Update worker dependencies and version
+        working-directory: src/go/otel-collector
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/update-otelcol.py" "$TAG" "$RUNNER_TEMP/otelcol.spdx.json"
+
+      - name: Open or refresh update PR
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ secrets.NETDATABOT_GITHUB_TOKEN }}
+          branch: ci/bump-bundled-otelcol
+          draft: true
+          delete-branch: true
+          add-paths: |
+            src/go/otel-collector/go.mod
+            src/go/otel-collector/go.sum
+            src/go/otel-collector/main.go
+          title: 'chore(otelcol): update bundled Collector to ${{ steps.release.outputs.tag }}'
+          commit-message: 'chore(otelcol): update bundled Collector to ${{ steps.release.outputs.tag }}'
+          body: |
+            Update Netdata's bundled Collector and its selected components to the versions in
+            [upstream ${{ steps.release.outputs.tag }}](https://github.com/open-telemetry/opentelemetry-collector-releases/releases/tag/${{ steps.release.outputs.tag }}).

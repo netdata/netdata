@@ -62,14 +62,14 @@ func TestRegistry_DockerOperationalTestRejectsUnreachableEndpoint(t *testing.T) 
 				Match: "true",
 			}},
 		},
-		func(payload pipeline.DiscovererPayload, source string) ([]model.Discoverer, error) {
+		func(payload pipeline.DiscovererPayload, info model.PipelineInfo) ([]model.Discoverer, error) {
 			descriptor, ok := registry.Get(payload.Type())
 			require.True(t, ok)
 			config, err := descriptor.ParseJSONConfig(payload.Config)
 			if err != nil {
 				return nil, err
 			}
-			return descriptor.NewDiscoverers(config, source)
+			return descriptor.NewDiscoverers(config, info)
 		},
 	)
 	require.NoError(t, err)
@@ -138,7 +138,7 @@ func TestRegistry_HTTPOperationalTest(t *testing.T) {
 			require.True(t, ok)
 			config, err := descriptor.ParseJSONConfig(raw)
 			require.NoError(t, err)
-			discoverers, err := descriptor.NewDiscoverers(config, "dyncfg=user=test")
+			discoverers, err := descriptor.NewDiscoverers(config, model.PipelineInfo{Source: "dyncfg=user=test"})
 			require.NoError(t, err)
 			require.Len(t, discoverers, 1)
 			_, ok = discoverers[0].(dyncfg.Testable)
@@ -176,14 +176,14 @@ func newHTTPPipelineCandidate(t *testing.T, registry sd.Registry, raw json.RawMe
 				Match: "true",
 			}},
 		},
-		func(payload pipeline.DiscovererPayload, source string) ([]model.Discoverer, error) {
+		func(payload pipeline.DiscovererPayload, info model.PipelineInfo) ([]model.Discoverer, error) {
 			descriptor, ok := registry.Get(payload.Type())
 			require.True(t, ok)
 			config, err := descriptor.ParseJSONConfig(payload.Config)
 			if err != nil {
 				return nil, err
 			}
-			return descriptor.NewDiscoverers(config, source)
+			return descriptor.NewDiscoverers(config, info)
 		},
 	)
 	require.NoError(t, err)
@@ -202,7 +202,7 @@ func TestRegistry_NetListenersOperationalTestUsesShippedConstructionPath(t *test
 	require.True(t, ok)
 	config, err := descriptor.ParseJSONConfig(raw)
 	require.NoError(t, err)
-	discoverers, err := descriptor.NewDiscoverers(config, "dyncfg=user=test")
+	discoverers, err := descriptor.NewDiscoverers(config, model.PipelineInfo{Source: "dyncfg=user=test"})
 	require.NoError(t, err)
 	require.Len(t, discoverers, 1)
 	_, ok = discoverers[0].(dyncfg.Testable)
@@ -220,14 +220,14 @@ func TestRegistry_NetListenersOperationalTestUsesShippedConstructionPath(t *test
 				Match: "true",
 			}},
 		},
-		func(payload pipeline.DiscovererPayload, source string) ([]model.Discoverer, error) {
+		func(payload pipeline.DiscovererPayload, info model.PipelineInfo) ([]model.Discoverer, error) {
 			descriptor, ok := registry.Get(payload.Type())
 			require.True(t, ok)
 			config, err := descriptor.ParseJSONConfig(payload.Config)
 			if err != nil {
 				return nil, err
 			}
-			return descriptor.NewDiscoverers(config, source)
+			return descriptor.NewDiscoverers(config, info)
 		},
 	)
 	require.NoError(t, err)
@@ -260,7 +260,7 @@ func TestRegistry_NetListenersOperationalTestHonorsConfiguredTimeout(t *testing.
 	require.True(t, ok)
 	config, err := descriptor.ParseJSONConfig(raw)
 	require.NoError(t, err)
-	discoverers, err := descriptor.NewDiscoverers(config, "dyncfg=user=test")
+	discoverers, err := descriptor.NewDiscoverers(config, model.PipelineInfo{Source: "dyncfg=user=test"})
 	require.NoError(t, err)
 	require.Len(t, discoverers, 1)
 	testable, ok := discoverers[0].(dyncfg.Testable)

@@ -30,7 +30,7 @@ This guide applies when changing or extending any of these areas:
 - `src/go/pkg/stm`
 - shared collector/runtime helpers under `src/go/pkg/` when their semantics are
   used by go.d collectors or framework runtime code, such as `web`,
-  `prometheus`, `tlscfg`, `netdataapi`, and `netipc`
+  `prometheus`, `tlscfg`, and `netdataapi`
 - shared go.d helper packages under `src/go/plugin/go.d/pkg/`, such as
   `collecttest`, `ndexec`, `logs`, `sqlquery`, `cloudauth`, `pinger`,
   `snmputils`, `k8sclient`, and `dockerhost`
@@ -316,6 +316,14 @@ Examples:
     `sim_test.go`, `dyncfg_collector_test.go`, and `dyncfg_vnode_test.go`.
 - Function/topology payloads:
   - schema validation tests in the affected collector or package.
+- Exported API changes:
+  - Go modules outside `src/go` import these packages through a
+    `replace github.com/netdata/netdata/go/plugins => ...` directive (today
+    `src/collectors/ebpf.plugin/ebpfgo.plugin`, which CMake builds on 64-bit
+    Linux). Find them with
+    `grep -rl 'netdata/netdata/go/plugins =>' --include=go.mod .` from the
+    repository root, search their callers, and build each one
+    (`GOOS=linux go build ./...` in its directory).
 
 Record exactly what ran. Full validation MUST NOT be claimed from a narrow
 command.

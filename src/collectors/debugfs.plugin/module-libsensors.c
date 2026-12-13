@@ -8,24 +8,6 @@
 #include "libsensors/vendored/lib/sensors.h"
 #include "libsensors/vendored/lib/error.h"
 
-typedef short SENSOR_BUS_TYPE;
-ENUM_STR_MAP_DEFINE(SENSOR_BUS_TYPE) = {
-    { .id = SENSORS_BUS_TYPE_ANY, .name = "any", },
-    { .id = SENSORS_BUS_TYPE_I2C, .name = "i2c", },
-    { .id = SENSORS_BUS_TYPE_ISA, .name = "isa", },
-    { .id = SENSORS_BUS_TYPE_PCI, .name = "pci", },
-    { .id = SENSORS_BUS_TYPE_SPI, .name = "spi", },
-    { .id = SENSORS_BUS_TYPE_VIRTUAL, .name = "virtual", },
-    { .id = SENSORS_BUS_TYPE_ACPI, .name = "acpi", },
-    { .id = SENSORS_BUS_TYPE_HID, .name = "hid", },
-    { .id = SENSORS_BUS_TYPE_MDIO, .name = "mdio", },
-    { .id = SENSORS_BUS_TYPE_SCSI, .name = "scsi", },
-
-    // terminator
-    {.id = 0, .name = NULL}
-};
-ENUM_STR_DEFINE_FUNCTIONS(SENSOR_BUS_TYPE, SENSORS_BUS_TYPE_ANY, "any");
-
 typedef sensors_feature_type SENSOR_TYPE;
 ENUM_STR_MAP_DEFINE(SENSOR_TYPE) = {
     { .id = SENSORS_FEATURE_IN, .name = "voltage", },
@@ -463,7 +445,6 @@ struct sensor_config {
 };
 
 typedef struct subfeature {
-    STRING *name;
     bool read;
     double value;
 } SUBFEATURE;
@@ -485,12 +466,9 @@ typedef struct sensor {
     struct {
         STRING *id;
         STRING *driver;
-        STRING *adapter;
         STRING *path;
         STRING *device;
         STRING *subsystem;
-        short bus;
-        int addr;
     } chip;
 
     struct {
@@ -507,17 +485,6 @@ typedef struct sensor {
     struct sensor_config config;
     STRING *log_msg;
 } SENSOR;
-
-static inline msec_t chip_update_interval(const char *path, msec_t default_interval_ms) {
-    char filename[FILENAME_MAX];
-    snprintfz(filename, sizeof(filename), "%s/update_interval", path);
-
-    unsigned long long result = 0;
-    if(read_single_number_file(filename, &result) != 0)
-        result = default_interval_ms;
-
-    return result;
-}
 
 static STRING *get_device_name(const char *hwmon_path) {
     char device_path[FILENAME_MAX];
@@ -891,12 +858,9 @@ static SENSOR *sensor_get_or_create(DICTIONARY *dict, const sensors_chip_name *c
     sensors_snprintf_chip_name(buf, sizeof(buf), chip);
     s->chip.id = string_strdupz(buf);
     s->chip.driver = string_strdupz(chip->prefix);
-    s->chip.adapter = string_strdupz(sensors_get_adapter_name(&chip->bus));
     s->chip.path = string_strdupz(chip->path);
     s->chip.device = get_device_name(chip->path);
     s->chip.subsystem = get_subsystem_name(chip->path);
-    s->chip.bus = chip->bus.type;
-    s->chip.addr = chip->addr;
 
     s->feature.name = string_strdupz(feature->name);
     s->feature.type = feature->type;
@@ -1045,47 +1009,6 @@ static void sensor_process(SENSOR *s, int update_every, const char *name) {
         s->exposed_states = s->supported_states;
     }
 
-#if 0
-    // ----------------------------------------------------------------------------------------------------------------
-    // debugging
-
-    fprintf(stderr,
-            "SENSORS: "
-            "{ chip id '%s', name '%s', addr %d }, "
-            "{ adapter '%s', bus '%s', path '%s'}, "
-            "{ feature label '%s', name '%s', type '%s' }\n",
-            string2str(s->chip.id),
-            string2str(s->chip.driver),
-        s->chip.addr,
-            string2str(s->chip.adapter),
-            SENSOR_BUS_TYPE_2str(s->chip.bus),
-            string2str(s->chip.path),
-            string2str(s->feature.label),
-            string2str(s->feature.name),
-            SENSOR_TYPE_2str(s->feature.type));
-
-    Word_t idx = 0;
-    for(SUBFEATURE *sft = SUBFEATURES_FIRST(&s->values, &idx);
-         sft;
-         sft = SUBFEATURES_NEXT(&s->values, &idx)) {
-        fprintf(stderr,
-                " ------------ >>> "
-                "{ subfeature '%s', type '%s' } "
-                "value %f, %s\n",
-                string2str(sft->name), SENSOR_SUBFEATURE_TYPE_2str(idx),
-                sft->value, sft->read ? "OK" : "FAILED");
-    }
-
-    if(do_input)
-        fprintf(stderr, " ------------ >>> %f (input)\n", s->input);
-
-    if(do_average)
-        fprintf(stderr, " ------------ >>> %f (average)\n", s->average);
-
-    if(do_state)
-        fprintf(stderr, " ------------ >>> %u (state)\n", s->state);
-#endif
-
     // ----------------------------------------------------------------------------------------------------------------
     // send the data
 
@@ -1194,7 +1117,6 @@ static int sensors_collect_data(void) {
                 SUBFEATURE *sft = SUBFEATURES_GET(&s->values, subfeature->type);
                 if(!sft) {
                     sft = callocz(1, sizeof(*sft));
-                    sft->name = string_strdupz(subfeature->name);
                     SUBFEATURES_SET(&s->values, subfeature->type, sft);
                 }
 

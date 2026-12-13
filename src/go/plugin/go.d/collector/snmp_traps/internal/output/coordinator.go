@@ -43,12 +43,6 @@ func (w *coordinator) Write(entry *model.TrapEntry) error {
 	return primaryErr
 }
 
-func (w *coordinator) Flush() error {
-	primaryErr := w.primary.Flush()
-	secondaryErr := w.secondary.Flush()
-	return errors.Join(primaryErr, secondaryErr)
-}
-
 func (w *coordinator) Close() error {
 	primaryErr := w.primary.Close()
 	secondaryErr := w.secondary.Close()

@@ -40,6 +40,7 @@ func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 			"protocol",
 			"limit",
 			"internal",
+			"license_required",
 		),
 		duration: vec.Gauge("collection_duration_seconds", metrix.WithFloat(true)),
 		httpRequests: gaugeMap(
@@ -50,7 +51,7 @@ func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 		),
 		operations: gaugeMap(vec, "collection_operations", "successful", "failed"),
 		traffic:    vec.Gauge("collection_traffic_received_bytes"),
-		resources:  gaugeMap(vec, "collection_resources", "discovered", "readable", "unreadable", "unknown"),
+		resources:  gaugeMap(vec, "collection_resources", "discovered", "readable", "unreadable", "unknown", "license_required"),
 	}
 }
 

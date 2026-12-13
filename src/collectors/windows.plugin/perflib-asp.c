@@ -419,19 +419,20 @@ static void netdata_aspnet_errors_during_unhandled_execution(struct aspnet_app *
 static inline void netdata_aspnet_apps_runtime_errors(
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     struct aspnet_app *aa,
     int update_every)
 {
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetErrorsDuringPreProcessing))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetErrorsDuringPreProcessing))
         netdata_aspnet_errors_during_preprocessing(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetErrorsDuringCompilation))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetErrorsDuringCompilation))
         netdata_aspnet_errors_during_compilation(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetErrorsDuringExecution))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetErrorsDuringExecution))
         netdata_aspnet_errors_during_execution(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetErrorsUnhandledExecutionSec))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetErrorsUnhandledExecutionSec))
         netdata_aspnet_errors_during_unhandled_execution(aa, windows_shared_buffer, update_every);
 }
 
@@ -710,32 +711,33 @@ static void netdata_aspnet_requests_succeeded(struct aspnet_app *aa, char *app, 
 static inline void netdata_aspnet_apps_requests(
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     struct aspnet_app *aa,
     int update_every)
 {
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetRequestsBytesTotalIn) &&
-        perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetRequestsBytesTotalOut))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetRequestsBytesTotalIn) &&
+        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetRequestsBytesTotalOut))
         netdata_aspnet_requests_bytes(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetRequestsExecuting))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetRequestsExecuting))
         netdata_aspnet_requests_executing(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetRequestsFailed))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetRequestsFailed))
         netdata_aspnet_requests_failed(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetRequestsNotFound))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetRequestsNotFound))
         netdata_aspnet_requests_not_found(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetRequestsInApplicationQueue))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetRequestsInApplicationQueue))
         netdata_aspnet_requests_in_application_queue(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetRequestsNotAuthorized))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetRequestsNotAuthorized))
         netdata_aspnet_requests_not_authorized(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetRequestsTimeout))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetRequestsTimeout))
         netdata_aspnet_requests_timeout(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetRequestsSucceeded))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetRequestsSucceeded))
         netdata_aspnet_requests_succeeded(aa, windows_shared_buffer, update_every);
 }
 
@@ -841,16 +843,17 @@ static void netdata_aspnet_sessions_timedout(struct aspnet_app *aa, char *app, i
 static inline void netdata_aspnet_apps_sessions(
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     struct aspnet_app *aa,
     int update_every)
 {
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetSessionsActive))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetSessionsActive))
         netdata_aspnet_sessions_active(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetSessionsAbandoned))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetSessionsAbandoned))
         netdata_aspnet_sessions_abandoned(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetSessionsTimedOut))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetSessionsTimedOut))
         netdata_aspnet_sessions_timedout(aa, windows_shared_buffer, update_every);
 }
 
@@ -989,19 +992,20 @@ static void netdata_aspnet_transactions_per_sec(struct aspnet_app *aa, char *app
 static inline void netdata_aspnet_apps_transactions(
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     struct aspnet_app *aa,
     int update_every)
 {
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetTransactionsAborted))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetTransactionsAborted))
         netdata_aspnet_transactions_aborted(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetTransactionsCommitted))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetTransactionsCommitted))
         netdata_aspnet_transactions_committed(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetTransactionsPending))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetTransactionsPending))
         netdata_aspnet_transactions_pending(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetTransactionsPerSec))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetTransactionsPerSec))
         netdata_aspnet_transactions_per_sec(aa, windows_shared_buffer, update_every);
 }
 
@@ -1054,7 +1058,7 @@ static void netdata_aspnet_error_events_raised(struct aspnet_app *aa, char *app,
             "errors",
             PLUGIN_WINDOWS_NAME,
             "PerflibASP",
-            PRIO_ASPNET_EVENTS_RAISED_PER_SEC,
+            PRIO_ASPNET_ERROR_EVENTS_RAISED_PER_SEC,
             update_every,
             RRDSET_TYPE_LINE);
 
@@ -1140,19 +1144,20 @@ static void netdata_aspnet_events_audit_failure(struct aspnet_app *aa, char *app
 static inline void netdata_aspnet_apps_events(
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     struct aspnet_app *aa,
     int update_every)
 {
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetEventsRaisedPerSec))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetEventsRaisedPerSec))
         netdata_aspnet_events_raised(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetErrorEventsRaisedPerSec))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetErrorEventsRaisedPerSec))
         netdata_aspnet_error_events_raised(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetAuditSuccessEventsRaised))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetAuditSuccessEventsRaised))
         netdata_aspnet_events_audit_success(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetAuditFailuresEventsRaised))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetAuditFailuresEventsRaised))
         netdata_aspnet_events_audit_failure(aa, windows_shared_buffer, update_every);
 }
 
@@ -1291,19 +1296,20 @@ static void netdata_aspnet_form_authentication_failure(struct aspnet_app *aa, ch
 static inline void netdata_aspnet_apps_auth(
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     struct aspnet_app *aa,
     int update_every)
 {
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetMembershipAuthenticationSuccess))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetMembershipAuthenticationSuccess))
         netdata_aspnet_membership_authentication_success(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetMembershipAuthenticationFailure))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetMembershipAuthenticationFailure))
         netdata_aspnet_membership_authentication_failure(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetFormAuthenticationSuccess))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetFormAuthenticationSuccess))
         netdata_aspnet_form_authentication_success(aa, windows_shared_buffer, update_every);
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetFormAuthenticationFailure))
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetFormAuthenticationFailure))
         netdata_aspnet_form_authentication_failure(aa, windows_shared_buffer, update_every);
 }
 
@@ -1325,23 +1331,23 @@ static void netdata_aspnet_apps_objects(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT
         if (!aa)
             continue;
 
-        if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetAnonymousRequestPerSec))
+        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetAnonymousRequestPerSec))
             netdata_aspnet_anonymous_request(aa, windows_shared_buffer, update_every);
 
-        if (perflibGetObjectCounter(pDataBlock, pObjectType, &aa->aspnetCompilationsTotal))
+        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &aa->aspnetCompilationsTotal))
             netdata_aspnet_compilations_total(aa, windows_shared_buffer, update_every);
 
-        netdata_aspnet_apps_runtime_errors(pDataBlock, pObjectType, aa, update_every);
+        netdata_aspnet_apps_runtime_errors(pDataBlock, pObjectType, pi, aa, update_every);
 
-        netdata_aspnet_apps_requests(pDataBlock, pObjectType, aa, update_every);
+        netdata_aspnet_apps_requests(pDataBlock, pObjectType, pi, aa, update_every);
 
-        netdata_aspnet_apps_sessions(pDataBlock, pObjectType, aa, update_every);
+        netdata_aspnet_apps_sessions(pDataBlock, pObjectType, pi, aa, update_every);
 
-        netdata_aspnet_apps_transactions(pDataBlock, pObjectType, aa, update_every);
+        netdata_aspnet_apps_transactions(pDataBlock, pObjectType, pi, aa, update_every);
 
-        netdata_aspnet_apps_events(pDataBlock, pObjectType, aa, update_every);
+        netdata_aspnet_apps_events(pDataBlock, pObjectType, pi, aa, update_every);
 
-        netdata_aspnet_apps_auth(pDataBlock, pObjectType, aa, update_every);
+        netdata_aspnet_apps_auth(pDataBlock, pObjectType, pi, aa, update_every);
     }
 }
 

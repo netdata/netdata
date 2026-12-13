@@ -82,15 +82,9 @@ static void netdata_ebpfgo_shared_pid_memory_close_internal(netdata_ebpfgo_share
     ctx->shm_flags = 0;
     ctx->update_every_s = 0;
     ctx->last_publish_ut = 0;
+    ctx->snapshot_age_ut = UINT64_MAX;
     ctx->shm_dev = 0;
     ctx->shm_ino = 0;
-}
-
-static bool netdata_ebpfgo_shared_pid_snapshot_is_live(uint64_t last_publish_ut, usec_t now_ut, uint32_t update_every_s)
-{
-    return last_publish_ut != 0 &&
-           now_ut >= last_publish_ut &&
-           (now_ut - last_publish_ut) <= ebpfgo_shm_stale_timeout_ut(update_every_s);
 }
 
 static bool netdata_ebpfgo_shared_pid_memory_open(
@@ -225,28 +219,28 @@ bool netdata_ebpfgo_shared_pid_memory_refresh(
             return false;
     }
 
-    if (!ebpfgo_shm_sem_wait(ctx->sem)) {
-        if (!netdata_ebpfgo_shared_pid_snapshot_is_live(ctx->last_publish_ut, ebpfgo_shm_now_monotonic_usec(), ctx->update_every_s)) {
-            netdata_ebpfgo_shared_pid_memory_close_internal(ctx);
-            return false;
-        }
-        /* Return true if we have a prior snapshot, even with zero live entries:
-         * snapshot_total may be 0 when the publisher is alive but tracks no PIDs. */
-        return ctx->snapshot != NULL;
-    }
+    bool locked = ebpfgo_shm_sem_wait(ctx->sem);
+    bool ok = !locked || netdata_ebpfgo_shared_pid_memory_copy_snapshot(ctx);
 
-    bool ok = netdata_ebpfgo_shared_pid_memory_copy_snapshot(ctx);
-    sem_post(ctx->sem);
+    // Keep this poll's age with the copied or retained snapshot. The
+    // high-precision clock uses CLOCK_MONOTONIC, like the writer.
+    usec_t now = now_monotonic_high_precision_usec();
+    if (locked)
+        sem_post(ctx->sem);
 
     if (!ok)
         return false;
 
-    if (!netdata_ebpfgo_shared_pid_snapshot_is_live(ctx->last_publish_ut, ebpfgo_shm_now_monotonic_usec(), ctx->update_every_s)) {
+    usec_t published = ctx->last_publish_ut;
+    ctx->snapshot_age_ut = published && now >= published ? now - published : UINT64_MAX;
+    if (ctx->snapshot_age_ut > ebpfgo_shm_stale_timeout_ut(ctx->update_every_s)) {
         netdata_ebpfgo_shared_pid_memory_close_internal(ctx);
         return false;
     }
 
-    return ok;
+    /* A live publisher may have zero PID rows. An allocated snapshot is
+     * enough even if this poll had to reuse it after a semaphore timeout. */
+    return ctx->snapshot != NULL;
 }
 
 const struct ebpf_pid_stat *netdata_ebpfgo_shared_pid_memory_lookup(

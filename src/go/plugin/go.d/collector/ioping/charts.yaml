@@ -1,0 +1,24 @@
+version: v1
+context_namespace: ioping
+groups:
+  - family: Latency
+    metrics: [read_latency_seconds, write_latency_seconds]
+    charts:
+      - title: Read Latency
+        context: read_latency
+        units: seconds
+        lifecycle:
+          # In both mode, a cycle can succeed without this operation's sample: keep the chart and leave a gap.
+          expire_after_cycles: 0
+        dimensions:
+          - selector: read_latency_seconds
+            name: latency
+      - title: Write and Sync Latency
+        context: write_latency
+        units: seconds
+        lifecycle:
+          # In both mode, a cycle can succeed without this operation's sample: keep the chart and leave a gap.
+          expire_after_cycles: 0
+        dimensions:
+          - selector: write_latency_seconds
+            name: latency

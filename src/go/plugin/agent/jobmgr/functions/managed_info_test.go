@@ -166,6 +166,33 @@ func TestManagedInfoRoutingAndErrors(t *testing.T) {
 	}
 }
 
+func TestManagedInfoRefreshAfterStaleSelection(t *testing.T) {
+	h := newManagedInfoHarness(t, managedInfoTestMethod(), "shared",
+		func(_ context.Context, job string, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+			require.Equal(t, "alpha", job)
+			params := []funcapi.ParamConfig{{ID: "format", Name: "Format", Options: []funcapi.ParamOption{{ID: "current", Name: "Current"}}}}
+			if req.Info {
+				return &funcapi.FunctionResponse{RequiredParams: params}
+			}
+			return &funcapi.FunctionResponse{Status: 404, Message: "selection expired", RequiredParams: params}
+		})
+	got := h.call(t, []string{"__job:alpha", "format:stale"}, nil, 404)
+	assert.JSONEq(t, `{"status":404,"errorMessage":"selection expired"}`, string(got))
+	refreshed := h.call(t, []string{"info", "__job:alpha"}, nil, 200)
+	var response struct {
+		Params []funcapi.ParamConfig `json:"required_params"`
+	}
+	require.NoError(t, json.Unmarshal(refreshed, &response))
+	for _, param := range response.Params {
+		if param.ID == "format" {
+			require.Len(t, param.Options, 1)
+			assert.Equal(t, "current", param.Options[0].ID)
+			return
+		}
+	}
+	t.Fatal("scoped info response lacks refreshed format options")
+}
+
 func TestManagedInfoBoundMethods(t *testing.T) {
 	for _, mode := range []string{"agent", "instance", "single"} {
 		t.Run(mode, func(t *testing.T) {
@@ -350,11 +377,43 @@ func TestManagedInfoRawResponsePassthrough(t *testing.T) {
 	}
 }
 
-func TestFunctionConfigRequiresRawRequest(t *testing.T) {
+func TestFunctionConfigRequestModes(t *testing.T) {
 	for name, test := range map[string]struct {
 		method funcapi.FunctionConfig
 		want   string
 	}{
+		"invalid focus": {
+			method: funcapi.FunctionConfig{ID: "events", RequiredParams: []funcapi.ParamConfig{{
+				ID: "near", Focus: &funcapi.FocusConfig{Role: "unsupported"},
+			}}},
+			want: "unknown focus role",
+		},
+		"invalid selector dependency": {
+			method: funcapi.FunctionConfig{ID: "events", RequiredParams: []funcapi.ParamConfig{{
+				ID: "plan", DependsOn: []string{"statement"},
+			}}},
+			want: `depends on unknown parameter "statement"`,
+		},
+		"unset on not found without raw input": {
+			method: funcapi.FunctionConfig{ID: "events", RequiredParams: []funcapi.ParamConfig{{
+				ID: "plan", UnsetOnNotFound: true,
+			}}},
+			want: `selector "plan" UnsetOnNotFound requires RawRequest`,
+		},
+		"accepts unlisted without raw input": {
+			method: funcapi.FunctionConfig{ID: "events", RequiredParams: []funcapi.ParamConfig{{
+				ID: "plan", AcceptsUnlisted: true,
+			}}},
+			want: `selector "plan" AcceptsUnlisted requires RawRequest`,
+		},
+		"dynamic info with raw input": {
+			method: funcapi.FunctionConfig{
+				ID:          "events",
+				DynamicInfo: true,
+				RawRequest:  true,
+			},
+			want: "DynamicInfo requires structured request handling",
+		},
 		"managed info": {
 			method: funcapi.FunctionConfig{
 				ID:          "events",

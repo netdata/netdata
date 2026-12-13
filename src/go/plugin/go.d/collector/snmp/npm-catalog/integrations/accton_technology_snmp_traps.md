@@ -158,8 +158,7 @@ Netdata decodes **1114 trap definitions** from Accton Technology across **47 MIB
 
 ### Coverage by MIB
 
-<details>
-<summary>47 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>47 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

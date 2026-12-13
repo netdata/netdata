@@ -53,6 +53,7 @@ aclk_transport_type_t aclk_transport_type_t_from_str(const char *str) {
 
 void aclk_transport_desc_t_destroy(aclk_transport_desc_t *trp_desc) {
     freez(trp_desc->endpoint);
+    trp_desc->endpoint = NULL;
 }
 
 void aclk_env_t_destroy(aclk_env_t *env) {
@@ -240,9 +241,6 @@ static int topic_cache_add_topic(struct json_object *json, struct aclk_topic *to
                 return 1;
             }
             topic->topic_id = topic_name_to_id(json_object_get_string(json_object_iter_peek_value(&it)));
-            if (topic->topic_id == ACLK_TOPICID_UNKNOWN) {
-                netdata_log_debug(D_ACLK, "topic dictionary has unknown topic name \"%s\"", json_object_get_string(json_object_iter_peek_value(&it)));
-            }
             json_object_iter_next(&it);
             continue;
         }
@@ -452,14 +450,22 @@ static inline int aclk_parse_userpass_pair(const char *src, const char c, char *
     memcpy(tmp_a, src, ptr - src);
 
     char *decoded_a = callocz(1, ptr - src + 1);
-    url_decode_r(decoded_a, tmp_a, ptr - src + 1);
-    freez(tmp_a);
-    *a = decoded_a;
+    bool decoded_a_ok = url_decode_r(decoded_a, tmp_a, ptr - src + 1) != NULL;
+    aclk_sensitive_free(&tmp_a);
 
     char *tmp_b = strdupz(ptr+1);
     char *decoded_b = callocz(1, strlen(tmp_b) + 1);
-    url_decode_r(decoded_b, tmp_b, strlen(tmp_b) + 1);
-    freez(tmp_b);
+    bool decoded_b_ok = url_decode_r(decoded_b, tmp_b, strlen(tmp_b) + 1) != NULL;
+    aclk_sensitive_free(&tmp_b);
+
+    if (!decoded_a_ok || !decoded_b_ok) {
+        // a malformed percent escape: do not use a partially decoded credential
+        aclk_sensitive_free(&decoded_a);
+        aclk_sensitive_free(&decoded_b);
+        return 1;
+    }
+
+    *a = decoded_a;
     *b = decoded_b;
 
     return 0;

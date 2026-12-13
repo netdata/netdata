@@ -22,6 +22,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/internal/chartbatch"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/runtimecomp"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/tickstate"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
@@ -38,6 +39,7 @@ type JobV2Config struct {
 	Out                     io.Writer
 	CleanupOut              io.Writer // terminal cleanup sink; defaults to Out
 	UpdateEvery             int
+	CollectionOffset        time.Duration
 	AutoDetectEvery         int
 	IsStock                 bool
 	Vnode                   vnodes.VirtualNode
@@ -77,7 +79,7 @@ func NewJobV2(cfg JobV2Config) *JobV2 {
 		labels:                  cloneLabels(cfg.Labels),
 		out:                     cfg.Out,
 		stopCtrl:                newStopController(),
-		tick:                    make(chan int),
+		ticks:                   newCollectionTicks(cfg.CollectionOffset),
 		buf:                     &buf,
 		api:                     netdataapi.New(&buf),
 		vnode:                   cfg.Vnode,
@@ -102,7 +104,7 @@ func NewJobV2(cfg JobV2Config) *JobV2 {
 	j.Logger = log
 	if j.module != nil {
 		moduleLog := log
-		if sanitize := lifecycleLogMessageSanitizer(cfg.LifecycleErrorSanitizer); sanitize != nil {
+		if sanitize := LifecycleLogMessageSanitizer(cfg.LifecycleErrorSanitizer); sanitize != nil {
 			moduleLog = moduleLog.WithMessageSanitizer(sanitize)
 		}
 		j.module.GetBase().Logger = moduleLog
@@ -143,7 +145,6 @@ type JobV2 struct {
 	runtimeStore      metrix.RuntimeStore
 	runtimeAggregator *chartengine.RuntimeAggregator
 
-	prevRun     time.Time
 	retries     atomic.Int64
 	selfMetrics jobSelfMetrics
 
@@ -160,14 +161,15 @@ type JobV2 struct {
 	runCtx    context.Context
 	cancelRun context.CancelFunc
 
-	tick       chan int
+	ticks      collectionTicks
 	out        io.Writer
 	cleanupOut io.Writer
 	buf        *bytes.Buffer
 	api        *netdataapi.API
 
-	// lastOutputBytes sizes the next cycle's scope output block.
-	lastOutputBytes int
+	// outputs is the block the scope outputs of one cycle share. Writers only
+	// borrow a payload for the commit call, so the next cycle reuses the block.
+	outputs []byte
 
 	stopCtrl stopController
 
@@ -185,8 +187,7 @@ type jobV2PreparedEmission struct {
 
 type jobV2PreparedScopeEmission struct {
 	scope    *jobV2ScopeState
-	attempt  chartengine.PlanAttempt
-	plan     chartengine.Plan
+	attempt  chartengine.EmissionAttempt
 	decision jobV2EmissionDecision
 	output   []byte
 	live     bool
@@ -208,6 +209,7 @@ type jobV2ScopeState struct {
 	scopeKey string
 	scope    metrix.HostScope
 	engine   *chartengine.Engine
+	updates  chartbatch.Buffer[chartengine.UpdateChartAction, chartengine.ActionKind]
 	host     jobV2HostState
 }
 
@@ -277,6 +279,7 @@ func (j *JobV2) CleanupRejected() {
 }
 
 func (j *JobV2) cleanup(emit bool) {
+	j.outputs = nil
 	defer func() { j.releaseAllScopeOwners(); j.clearAllScopeStateAfterCleanup() }()
 	defer j.selfMetrics.clear()
 	j.buf.Reset()
@@ -294,14 +297,14 @@ func (j *JobV2) cleanup(emit bool) {
 			continue
 		}
 
-		env := j.emitEnv(0, jobV2EmissionDecision{})
+		env := j.emitEnv(jobV2EmissionDecision{})
 		if snapshot.host.isVnode() {
 			env.HostScope = &chartemit.HostScope{
 				GUID: snapshot.host.guid,
 			}
 		}
 		j.buf.Reset()
-		if err := chartemit.ApplyPlan(j.api, buildJobV2CleanupPlan(snapshot.charts), env); err != nil {
+		if err := chartemit.ApplyPlan(j.api, snapshot.charts.ObsoletePlan(), env); err != nil {
 			j.Warningf("cleanup apply plan failed for host scope %q: %v", snapshot.scopeKey, err)
 			j.buf.Reset()
 			continue
@@ -418,20 +421,35 @@ func (j *JobV2) StartManaged(run *ManagedRun) {
 	} else {
 		j.Infof("started (v2), data collection interval %ds", j.updateEvery)
 	}
+	var delay collectionDelay
+	var lastRunStopped time.Time
+	defer delay.stop()
 	for {
-		select {
-		case <-j.stopCtrl.stopCh:
-			run.Stop(nil)
+		tick, ok := j.ticks.wait(runCtx, j.stopCtrl.stopCh)
+		if !ok {
 			return
-		case <-runCtx.Done():
-			return
-		case t := <-j.tick:
-			if run.Running() && !j.functionOnly && j.shouldCollect(t) {
-				markRunStartWithResumeLog(&j.skipTracker, j.Logger)
-				j.runOnce()
-				j.skipTracker.MarkRunStop(time.Now())
+		}
+		if j.functionOnly || !run.Running() {
+			continue
+		}
+		if j.ticks.hasOffset() && j.ticks.skipOverlapping(tick, lastRunStopped, j.updateEvery, &j.skipTracker, j.Logger) {
+			continue
+		}
+		if !j.shouldCollect(tick.clock) {
+			continue
+		}
+		if j.ticks.hasOffset() {
+			if !delay.wait(runCtx, j.stopCtrl.stopCh, tick.at) {
+				return
+			}
+			if !run.Running() {
+				continue
 			}
 		}
+		markRunStartWithResumeLog(&j.skipTracker, j.Logger)
+		j.runOnce()
+		lastRunStopped = time.Now()
+		j.skipTracker.MarkRunStop(lastRunStopped)
 	}
 }
 
@@ -469,9 +487,15 @@ func (j *JobV2) Stop() {
 }
 
 func (j *JobV2) Tick(clock int) {
-	enqueueTickWithSkipLog(
-		j.tick,
-		clock,
+	j.TickAt(clock, time.Now())
+}
+
+func (j *JobV2) TickAt(clock int, at time.Time) {
+	j.ticks.send(
+		collectionTick{
+			clock: clock,
+			at:    at,
+		},
 		j.functionOnly,
 		j.updateEvery,
 		int(j.retries.Load()),
@@ -481,7 +505,7 @@ func (j *JobV2) Tick(clock int) {
 }
 
 func (j *JobV2) shouldCollect(clock int) bool {
-	return shouldCollectWithPenalty(clock, j.updateEvery, int(j.retries.Load()))
+	return j.ticks.due(clock, j.updateEvery, int(j.retries.Load()))
 }
 
 func (j *JobV2) init(ctx context.Context) error {
@@ -553,10 +577,8 @@ func (j *JobV2) runOnce() {
 	j.refreshVnodeSnapshot()
 
 	curTime := time.Now()
-	sinceLastRun := calcSinceLastRun(curTime, j.prevRun)
-	j.prevRun = curTime
-
-	prepared, ok := j.collectAndEmit(sinceLastRun)
+	sample := netdataapi.NewSampleTime(curTime)
+	prepared, ok := j.collectAndEmit(sample)
 	elapsed := int64(durationTo(time.Since(curTime), time.Millisecond))
 	if ok && !j.panicked.Load() {
 		if err := j.finishPreparedEmission(prepared); err != nil {
@@ -571,7 +593,7 @@ func (j *JobV2) runOnce() {
 	}
 	j.buf.Reset()
 	if !j.panicked.Load() {
-		self := j.selfMetrics.prepare(j.api, sinceLastRun, elapsed, ok, false)
+		self := j.selfMetrics.prepare(j.api, sample, elapsed, ok, false)
 		if _, err := commitHostOutput(j.out, hostoutput.Request{
 			Payload: j.buf.Bytes(),
 		}, self); err != nil {
@@ -587,7 +609,9 @@ func (j *JobV2) flushRuntimeAggregator() {
 	}
 }
 
-func (j *JobV2) collectAndEmit(sinceLastRun int) (prepared jobV2PreparedEmission, ok bool) {
+// collectAndEmit runs one collection and prepares each host scope's output, with
+// every chart sample timed at the run's start (sample).
+func (j *JobV2) collectAndEmit(sample netdataapi.SampleTime) (prepared jobV2PreparedEmission, ok bool) {
 	j.panicked.Store(false)
 	cycleOpen := false
 
@@ -640,21 +664,41 @@ func (j *JobV2) collectAndEmit(sinceLastRun int) (prepared jobV2PreparedEmission
 	work := j.scopeWork()
 	prepared.scopes = make([]jobV2PreparedScopeEmission, 0, len(work))
 	// Scope outputs share one block per cycle; each scope's output is capped at its own end.
-	outputs := make([]byte, 0, j.lastOutputBytes)
+	// Truncating on take keeps bytes of an earlier cycle, failed or panicked, out of this one.
+	outputs := j.outputs[:0]
 	for _, item := range work {
-		scopePrepared, scopeOK := j.prepareScopeEmission(item.scope, item.live, sinceLastRun, candidate, &outputs)
+		scopePrepared, scopeOK := j.prepareScopeEmission(item.scope, item.live, sample, candidate, &outputs)
 		if !scopeOK {
 			prepared.scopeFailure = true
 			continue
 		}
 		prepared.scopes = append(prepared.scopes, scopePrepared)
 	}
-	j.lastOutputBytes = len(outputs)
+	j.outputs = recycleOutputBlock(outputs)
 	j.Debugf("v2 scope count: %d", len(j.scopeStates))
 	if len(prepared.scopes) == 0 && prepared.scopeFailure {
 		return prepared, false
 	}
 	return prepared, true
+}
+
+const (
+	// A reused output block keeps the capacity its largest cycle grew, so it is
+	// replaced once a cycle fills less than 1/outputBlockShrinkRatio of it: retained
+	// capacity stays within 4x of the current cycle's output.
+	outputBlockShrinkRatio = 4
+	// outputBlockShrinkMinCap exempts small blocks, which are cheaper to keep than to
+	// replace.
+	outputBlockShrinkMinCap = 64 << 10
+)
+
+// recycleOutputBlock returns the block the next cycle reuses. A block sized by a past
+// burst is replaced by one that fits the cycle that just ran.
+func recycleOutputBlock(block []byte) []byte {
+	if cap(block) >= outputBlockShrinkMinCap && len(block)*outputBlockShrinkRatio < cap(block) {
+		return make([]byte, 0, len(block))
+	}
+	return block
 }
 
 func (j *JobV2) finishPreparedEmission(prepared jobV2PreparedEmission) error {
@@ -699,20 +743,15 @@ func (j *JobV2) finishPreparedEmission(prepared jobV2PreparedEmission) error {
 func (j *JobV2) prepareScopeEmission(
 	scope metrix.HostScope,
 	live bool,
-	sinceLastRun int,
+	sample netdataapi.SampleTime,
 	candidate *chartengine.TemplateSet,
 	outputs *[]byte,
 ) (prepared jobV2PreparedScopeEmission, ok bool) {
-	var attempt chartengine.PlanAttempt
+	var attempt chartengine.EmissionAttempt
 	var decision jobV2EmissionDecision
 	var state *jobV2ScopeState
 	var err error
 	defer func() {
-		if r := recover(); r != nil {
-			attempt.Abort()
-			j.buf.Reset()
-			panic(r)
-		}
 		if !ok {
 			if decision.owner != nil && (state == nil || decision.owner != state.host.owner) {
 				decision.owner.Release()
@@ -743,24 +782,25 @@ func (j *JobV2) prepareScopeEmission(
 		}
 	}
 
-	attempt, err = state.engine.PreparePlanWithOptions(
+	stage := "build plan"
+	attempt, err = state.engine.PrepareEmission(
 		j.store.Read(metrix.ReadRaw(), metrix.ReadFlatten(), metrix.ReadHostScope(state.scopeKey)),
 		chartengine.PlanOptions{TemplateSet: candidate, ResetMaterialized: decision.needEngineReload},
+		&state.updates,
+		func(actions []chartengine.EngineAction) error {
+			stage = "prepare vnode emission"
+			if err := j.prepareScopeVnodeEmission(state, &decision, len(actions) > 0); err != nil {
+				return err
+			}
+			j.buf.Reset()
+			env := j.emitEnv(decision)
+			env.CollectedAt = sample
+			stage = "apply plan"
+			return chartemit.ApplyPlan(j.api, chartengine.Plan{Actions: actions}, env)
+		},
 	)
 	if err != nil {
-		j.Warningf("build plan for host scope %q failed: %v", state.scopeKey, err)
-		return jobV2PreparedScopeEmission{}, false
-	}
-	plan := attempt.Plan()
-	if err := j.prepareScopeVnodeEmission(state, &decision, plan); err != nil {
-		j.Warningf("prepare vnode emission for host scope %q failed: %v", state.scopeKey, err)
-		return jobV2PreparedScopeEmission{}, false
-	}
-
-	j.buf.Reset()
-	env := j.emitEnv(sinceLastRun, decision)
-	if err := chartemit.ApplyPlan(j.api, plan, env); err != nil {
-		j.Warningf("apply plan for host scope %q failed: %v", state.scopeKey, err)
+		j.Warningf("%s for host scope %q failed: %v", stage, state.scopeKey, err)
 		return jobV2PreparedScopeEmission{}, false
 	}
 	start := len(*outputs)
@@ -771,7 +811,6 @@ func (j *JobV2) prepareScopeEmission(
 	prepared = jobV2PreparedScopeEmission{
 		scope:    state,
 		attempt:  attempt,
-		plan:     plan,
 		decision: decision,
 		output:   output,
 		live:     live,
@@ -786,7 +825,7 @@ func (j *JobV2) commitScopeEmission(prepared *jobV2PreparedScopeEmission) {
 	state := prepared.scope
 	decision := prepared.decision
 
-	state.host.commitSuccessfulEmission(prepared.plan, decision)
+	state.host.commitSuccessfulEmission(prepared.attempt, decision)
 	if !prepared.live && len(state.host.cleanupCharts) == 0 {
 		state.host.owner.Release()
 		delete(j.scopeStates, state.scopeKey)
@@ -799,7 +838,7 @@ func (j *JobV2) abortPreparedEmission(prepared jobV2PreparedEmission) {
 	}
 }
 
-func (j *JobV2) emitEnv(sinceLastRun int, decision jobV2EmissionDecision) chartemit.EmitEnv {
+func (j *JobV2) emitEnv(decision jobV2EmissionDecision) chartemit.EmitEnv {
 	env := chartemit.EmitEnv{
 		TypeID:      j.fullName,
 		UpdateEvery: j.updateEvery,
@@ -807,7 +846,6 @@ func (j *JobV2) emitEnv(sinceLastRun int, decision jobV2EmissionDecision) charte
 		Module:      j.moduleName,
 		JobName:     j.name,
 		JobLabels:   j.labels,
-		MSSinceLast: sinceLastRun,
 		StoreFirst:  j.storeFirst,
 	}
 	env.HostScope = decision.hostScope
@@ -828,9 +866,9 @@ func (j *JobV2) currentVnode() vnodes.VirtualNode {
 func (j *JobV2) prepareScopeVnodeEmission(
 	state *jobV2ScopeState,
 	decision *jobV2EmissionDecision,
-	plan chartengine.Plan,
+	hasActions bool,
 ) error {
-	if decision == nil || !decision.targetHost.isVnode() || len(plan.Actions) == 0 {
+	if decision == nil || !decision.targetHost.isVnode() || !hasActions {
 		return nil
 	}
 	if state == nil {

@@ -5,35 +5,42 @@ package history
 import (
 	"context"
 	"sort"
+
+	"github.com/netdata/netdata/go/plugins/plugin/dem/rum/aggregate"
 )
 
-func (s *Store) QueryErrors(
-	ctx context.Context,
-	site, fingerprint string,
-	after, before int64,
-) ([]ErrorGroup, error) {
+// ErrorFilter selects error groups.
+type ErrorFilter struct {
+	Filter
+	// Fingerprint selects that fingerprint's groups, one per site and vnode, with
+	// affected-session, page and browser details; "" lists every group without them.
+	Fingerprint string
+}
+
+func (s *Store) QueryErrors(ctx context.Context, f ErrorFilter) ([]ErrorGroup, error) {
 	type group struct {
 		record          ErrorGroup
 		first, last     int64
 		sessions        map[string]struct{}
 		pages, browsers map[string]int
 	}
-	groups := make(map[[2]string]*group)
-	err := s.scan(ctx, site, after, before, func(r EventRecord) {
-		if r.Type != "error" || (fingerprint != "" && r.Fingerprint != fingerprint) {
+	groups := make(map[[3]string]*group)
+	err := s.scan(ctx, f.Filter, func(r EventRecord) {
+		if r.Type != aggregate.EventTypeError || (f.Fingerprint != "" && r.Fingerprint != f.Fingerprint) {
 			return
 		}
-		key := [2]string{r.Site, r.Fingerprint}
+		key := [3]string{r.Site, r.VnodeGUID, r.Fingerprint}
 		g := groups[key]
 		if g == nil {
 			g = &group{
 				record: ErrorGroup{
 					Site:        r.Site,
+					VnodeGUID:   r.VnodeGUID,
 					Fingerprint: r.Fingerprint,
 					Type:        r.ErrorType,
 					Message:     r.Message,
 					SampleStack: r.SampleStack,
-					Details:     fingerprint != "",
+					Details:     f.Fingerprint != "",
 				},
 				first: r.ObservedUS,
 				last:  r.ObservedUS,
@@ -81,6 +88,9 @@ func (s *Store) QueryErrors(
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Site != out[j].Site {
 			return out[i].Site < out[j].Site
+		}
+		if out[i].VnodeGUID != out[j].VnodeGUID {
+			return out[i].VnodeGUID < out[j].VnodeGUID
 		}
 		return out[i].Fingerprint < out[j].Fingerprint
 	})

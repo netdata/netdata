@@ -492,7 +492,7 @@ func (*assemblyTestJob) AutoDetectionManaged(context.Context) error { return nil
 func (*assemblyTestJob) AutoDetectionEvery() int                    { return 0 }
 func (*assemblyTestJob) RetryAutoDetection() bool                   { return false }
 func (*assemblyTestJob) CleanupRejected()                           {}
-func (*assemblyTestJob) Tick(int)                                   {}
+func (*assemblyTestJob) TickAt(int, time.Time)                      {}
 func (*assemblyTestJob) Cleanup()                                   {}
 func (*assemblyTestJob) Stop()                                      {}
 func (*assemblyTestJob) StartManaged(run *jobruntime.ManagedRun) {
