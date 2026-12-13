@@ -94,6 +94,9 @@ func TestCollector_TargetIdentityInputs(t *testing.T) {
 
 	same := map[string]string{
 		"user and password": "dsn: 'monitor:sentinel-password@tcp(192.0.2.20:3306)/'\n",
+		// A time zone parameter is not read: parsing it would read zone files.
+		"time zone":         "dsn: 'netdata@tcp(192.0.2.20:3306)/?loc=Nowhere%2FZone'\n",
+		"bad parameters":    "dsn: 'netdata@tcp(192.0.2.20:3306)/?parseTime=maybe'\n",
 		"database":          "dsn: 'netdata@tcp(192.0.2.20:3306)/app'\n",
 		"parameters":        "dsn: 'netdata@tcp(192.0.2.20:3306)/?timeout=5s&tls=true'\n",
 		"default port":      "dsn: 'netdata@tcp(192.0.2.20)/'\n",

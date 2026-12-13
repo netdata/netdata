@@ -152,7 +152,7 @@ from the hostname.
 | go.d `docker` | `host` and `port` of the Docker host URL in `address` (`tcp`, `http` or `https`, default port 80: the client sends plain HTTP); `unix` and `npipe` are local; other schemes declare nothing |
 | go.d `freeradius` | `host` from `address` and `port` from `port` |
 | go.d `portcheck` | `host` alone (empty `port`): the checked ports are what a job collects |
-| go.d `mysql`, `proxysql` | `network` and `address` of the DSN; nothing for `my.cnf`, an empty DSN or a DSN that does not parse; a Unix socket or a local host is local |
+| go.d `mysql`, `proxysql` | `network` and `address` of the DSN without its parameters (`mysqldsn.Target`); nothing for `my.cnf`, an empty DSN or a DSN that does not parse; a Unix socket or a local host is local |
 | go.d `postgres`, `pgbouncer` | `host` and `port` of a URL or keyword DSN (`pgdsn.Target`, default port 5432); no host or a socket directory is local; nothing for several hosts, `hostaddr` or `service` |
 | go.d `mssql` | `host`, `port` (1433 without an instance) and, without a port (a port of 0 counts as none), `instance` of a `sqlserver://` URL or ADO DSN; `.`, `(local)` and `lpc` are local; nothing for ODBC, named pipes or quoted values |
 | go.d `oracledb` | `host`, `port` (default 1521) and `sid` (as written) or, without a SID, `service` (lowercased) of the `oracle://` DSN; a `UNIX SOCKET` is local; nothing for `connStr` or a server list |

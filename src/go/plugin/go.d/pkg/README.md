@@ -41,6 +41,8 @@ If an existing V1 collector is being migrated, use
   latency/jitter calculations.
 - `src/go/plugin/go.d/pkg/redisurl` reads the server a redis URL names, for
   target identities.
+- `src/go/plugin/go.d/pkg/mysqldsn` reads the server a MySQL driver DSN names,
+  without I/O, for target identities.
 
 ## Legacy V1 Helpers
 

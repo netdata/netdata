@@ -62,6 +62,7 @@ func TestCollector_TargetIdentityInputs(t *testing.T) {
 	for name, config := range map[string]string{
 		"credentials": "dsn: 'admin:sentinel-b@tcp(192.0.2.10:6032)/'\n",
 		"parameters":  "dsn: 'stats@tcp(192.0.2.10:6032)/?timeout=5s'\n",
+		"time zone":   "dsn: 'stats@tcp(192.0.2.10:6032)/?loc=Nowhere%2FZone'\n",
 	} {
 		t.Run("same/"+name, func(t *testing.T) {
 			got, err := proxysqlIdentity(t, config)
