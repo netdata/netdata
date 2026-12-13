@@ -31,15 +31,34 @@ typedef struct {
     netdata_promql_provider_t table;
     uint64_t releases, windows, replay_points;
     int64_t from_ms;
-    bool below_bound;
+    bool below_bound, checked_interior;
 } PROVIDER_CURSOR_TRACE;
 
 static PROVIDER_CURSOR_TRACE *provider_cursor_trace;
+
+static uint32_t provider_trace_next(void *context, void *handle, int64_t until_ms,
+                                    const netdata_promql_callback_control_t *control,
+                                    netdata_promql_point_t *point, netdata_promql_bytes_t *error) {
+    PROVIDER_CURSOR_TRACE *trace = provider_cursor_trace;
+    uint32_t status = trace->table.cursor_next(context, handle, until_ms, control, point, error);
+    // Seconds 1-5 share a page. At the exact first output tick the copied fourth float
+    // must already be outside the window, even if the caller never asks for a successor.
+    int64_t fourth = (int64_t)(PROVIDER_BASE + 4) * 1000;
+    if(status == NETDATA_PROMQL_OK && point->sample.time_ms == fourth && until_ms == fourth) {
+        netdata_promql_bytes_t discarded = {0};
+        trace->checked_interior = true;
+        if(trace->table.cursor_window(context, handle, fourth, control, &discarded) != NETDATA_PROMQL_PROVIDER_ERROR)
+            trace->below_bound = true;
+    }
+    return status;
+}
 
 static uint32_t provider_trace_release(void *context, void *handle, int64_t from_ms,
                                        const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     PROVIDER_CURSOR_TRACE *trace = provider_cursor_trace;
     uint32_t status = trace->table.cursor_release(context, handle, from_ms, control, error);
+    if(trace->checked_interior && from_ms == (int64_t)(PROVIDER_BASE + 4) * 1000 + 1)
+        trace->below_bound = true;
     trace->releases++;
     if(status == NETDATA_PROMQL_OK && from_ms > trace->from_ms) trace->from_ms = from_ms;
     return status;
@@ -132,10 +151,12 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
         .selection_stats = forward_window ? &stats : NULL};
     netdata_promql_provider_t provider = promql_provider(&context);
     PROVIDER_CURSOR_TRACE trace = {.from_ms = INT64_MIN};
-    bool tracing = !strcmp(test->name, "checkpoint-long-no-backing");
+    bool check_interior = anchor_average || !strcmp(test->name, "average-overlap");
+    bool tracing = check_interior || !strcmp(test->name, "checkpoint-long-no-backing");
     if(tracing) {
         trace.table = provider;
         provider_cursor_trace = &trace;
+        if(check_interior) provider.cursor_next = provider_trace_next;
         provider.cursor_release = provider_trace_release;
         provider.cursor_window = provider_trace_window;
         provider.cursor_window_next = provider_trace_window_next;
@@ -161,6 +182,7 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
     provider_cursor_trace = NULL;
     int errors = status != test->status;
     if(tracing) errors += trace.below_bound;
+    if(check_interior) errors += !trace.checked_interior;
     netdata_promql_query_observations_t observations = {0};
     if(report) netdata_promql_report_observations(report, &observations);
     if(sparse || sparse_overlap || sparse_counter) {

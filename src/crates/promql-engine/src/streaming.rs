@@ -371,6 +371,12 @@ impl<S: SeriesSource> SeriesReader<S> {
         if self.scanned_to().is_none_or(|last| time_ms > last) {
             return Err(StorageError::Invalid("release outside examined stream interval").into());
         }
+        // A skipped stale marker can leave an older acknowledgement in this scan.
+        #[cfg(feature = "netdata-provider")]
+        if time_ms > 0 && row.callback.released_through.get() == time_ms {
+            self.set_released_through(Some(time_ms));
+            return Ok(());
+        }
         let from_ms = time_ms.saturating_add(1);
         let source = self.source.as_mut().expect("checked stream");
         if let Err(error) = source.value.release(from_ms, row) {

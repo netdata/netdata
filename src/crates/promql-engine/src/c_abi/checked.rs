@@ -103,10 +103,10 @@ pub(crate) unsafe fn optional<'a, T>(
 pub(crate) struct Callback<'a> {
     pub(crate) control: &'a Control,
     pub(crate) account: &'a QueryAccounting,
-    // The Netdata provider only visits positive Unix seconds. Zero grants permission to
-    // discard stale markers, positive values acknowledge release, and -1 preserves them.
+    // Only advance_live permits immediate release. Netdata timestamps are positive,
+    // so 0 grants permission, a positive time acknowledges release and -1 disables it.
     #[cfg(feature = "netdata-provider")]
-    pub(crate) stale_through: std::cell::Cell<i64>,
+    pub(crate) released_through: std::cell::Cell<i64>,
 }
 impl<'a> Callback<'a> {
     pub(crate) fn new(control: &'a Control, account: &'a QueryAccounting) -> Self {
@@ -114,7 +114,7 @@ impl<'a> Callback<'a> {
             control,
             account,
             #[cfg(feature = "netdata-provider")]
-            stale_through: std::cell::Cell::new(-1),
+            released_through: std::cell::Cell::new(-1),
         }
     }
     pub(crate) fn as_ptr(&self) -> *const types::CallbackControl {

@@ -742,6 +742,12 @@ static void bind_gauge_page(PROMQL_CURSOR *cursor) {
     cursor->gauge_limit = limit;
 }
 
+// The acknowledgement slot belongs to this synchronous callback only.
+extern uint32_t netdata_promql_point_release(const netdata_promql_callback_control_t *control, int64_t **through);
+
+static uint32_t cursor_release(void *context, void *handle, int64_t from_ms,
+                               const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error);
+
 static uint32_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms,
                                   const netdata_promql_callback_control_t *control, netdata_promql_point_t *out,
                                   netdata_promql_bytes_t *error) {
@@ -768,6 +774,18 @@ static uint32_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms,
             else forward->next++;
             write_point(out, time_ms, gauge_bits(&point));
             cursor->to_ms = time_ms;
+            // The float is now independent of the page. The preceding second was
+            // released on this page and its successor remains here, so no pin,
+            // replay owner or reader can retire before the consumer runs.
+            if(position && position + 1 < cursor->gauge_limit && !cursor->replay_active &&
+               cursor->from_ms == (time_ms - 1000) + 1 && out->sample.value.payload.float_bits != PROMQL_STALE_BITS) {
+                int64_t *released;
+                if(netdata_promql_point_release(control, &released) == NETDATA_PROMQL_OK && released) {
+                    uint32_t status = cursor_release(NULL, cursor, time_ms + 1, control, error);
+                    if(status != NETDATA_PROMQL_OK) return status;
+                    *released = time_ms;
+                }
+            }
             return NETDATA_PROMQL_OK;
         }
     }
@@ -923,9 +941,6 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
     return NETDATA_PROMQL_OK;
 }
 
-// The acknowledgement slot belongs to this synchronous callback only.
-extern uint32_t netdata_promql_stale_release(const netdata_promql_callback_control_t *control, int64_t **through);
-
 static uint32_t cursor_next(void *context, void *handle, int64_t until_ms,
                             const netdata_promql_callback_control_t *control, netdata_promql_point_t *out,
                             netdata_promql_bytes_t *error) {
@@ -934,7 +949,7 @@ static uint32_t cursor_next(void *context, void *handle, int64_t until_ms,
     // An exact endpoint settles the scan without probing for a successor or EOF.
     while(status == NETDATA_PROMQL_OK && out->sample.value.payload.float_bits == PROMQL_STALE_BITS &&
           out->sample.time_ms < until_ms) {
-        if(!released && (netdata_promql_stale_release(control, &released) != NETDATA_PROMQL_OK || !released))
+        if(!released && (netdata_promql_point_release(control, &released) != NETDATA_PROMQL_OK || !released))
             break;
         // Consume through the normal projection first, including any counter reset in a gap.
         int64_t time = out->sample.time_ms;

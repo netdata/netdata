@@ -128,9 +128,9 @@ pub(super) use export;
 // Private to Netdata's synchronous cursor. No table or sample layout changes for embedders.
 #[cfg(feature = "netdata-provider")]
 export! {
-    fn netdata_promql_stale_release(value: *const types::CallbackControl, out: *mut *mut i64) {
+    fn netdata_promql_point_release(value: *const types::CallbackControl, out: *mut *mut i64) {
         let out = checked::object(out)?;
-        let released = &unsafe { checked::callback(value) }?.stale_through;
+        let released = &unsafe { checked::callback(value) }?.released_through;
         let slot = if released.get() >= 0 { released.as_ptr() } else { std::ptr::null_mut() };
         unsafe { out.write(slot) };
         Ok(types::OK)

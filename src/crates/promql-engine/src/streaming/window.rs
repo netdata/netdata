@@ -154,11 +154,11 @@ impl MovingScan {
         member: impl FnMut(&SampleRef<'_>, i64, Grid, &Row) -> Result<Option<i64>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
         #[cfg(feature = "netdata-provider")]
-        row.callback.stale_through.set(0);
+        row.callback.released_through.set(0);
         let result = self.advance_forward(reader, tick, row, member);
         #[cfg(feature = "netdata-provider")]
         {
-            let through = row.callback.stale_through.replace(-1);
+            let through = row.callback.released_through.replace(-1);
             if through > 0 {
                 reader.acknowledge_release(through);
             }
