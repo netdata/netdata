@@ -440,6 +440,21 @@
 - Perf(go.d): reuse dimension values during synchronous V2 emission ([#25389](https://github.com/netdata/netdata/issues/25389))
 - Perf(go.d): reuse validated ordering and clone settled V2 series maps ([#25390](https://github.com/netdata/netdata/issues/25390))
 - Perf(go.d): specialize commits for stable scalar series ([#25391](https://github.com/netdata/netdata/issues/25391))
+- Docs(go.d): clarify V2 publication benchmarks and fix collection cycle examples ([#25393](https://github.com/netdata/netdata/issues/25393))
+- Docs(ebpf): record operator experiments and when to revisit them ([#25394](https://github.com/netdata/netdata/issues/25394))
+- Docs(agents): split project instructions to prevent truncation ([#25387](https://github.com/netdata/netdata/issues/25387))
+- Windows.plugin: handle missing Perflib counters per dimension in chart tables ([#25368](https://github.com/netdata/netdata/issues/25368))
+- Web: skip valueless query parameters in the function API ([#25396](https://github.com/netdata/netdata/issues/25396))
+- Windows: report an empty perflib instance name as unnamed ([#25366](https://github.com/netdata/netdata/issues/25366))
+- Feat(ha): show high availability groups in their own DynCfg section ([#25407](https://github.com/netdata/netdata/issues/25407))
+- Feat(ha.plugin): report the state of each configured peer ([#25408](https://github.com/netdata/netdata/issues/25408))
+- Fix(ha.plugin): keep group log lines readable when the key is a secret reference ([#25409](https://github.com/netdata/netdata/issues/25409))
+- Docs(go.d): use absolute URLs for the publication benchmark links ([#25411](https://github.com/netdata/netdata/issues/25411))
+- Fix(ha.plugin): let the dashboard choose the group of the operator Functions ([#25412](https://github.com/netdata/netdata/issues/25412))
+- Feat(go.d/agent): let a plugin leave out the vnode Dynamic Configuration entry ([#25414](https://github.com/netdata/netdata/issues/25414))
+- Refactor(ha.plugin): split the packages by concern and settle the names ([#25416](https://github.com/netdata/netdata/issues/25416))
+- Refactor(ha.plugin): simplify package seams and split long functions ([#25417](https://github.com/netdata/netdata/issues/25417))
+- Docs(ha.plugin): restructure the plugin guide top-down ([#25418](https://github.com/netdata/netdata/issues/25418))
 
 ## [2.13.0] - 2026-11-19
 
