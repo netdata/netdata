@@ -146,7 +146,7 @@ modules:
               default_value: 10
               required: false
               detailed_description: |
-                A failed active member is replaced within `failure_timeout` plus `hold_down` and a fraction of a second, about 15 s with the defaults. A longer hold-down rides out longer network glitches without moving the active role, and lengthens every failover by the same time. Values from 2 to 600 s.
+                A failed active member is usually replaced within `failure_timeout` plus `hold_down` and a fraction of a second, about 15 s with the defaults. A longer hold-down rides out longer network glitches without moving the active role, and lengthens every failover by the same time. Values from 2 to 600 s.
             - name: failure_timeout
               description: Longest time this member takes to declare a silent member failed, in seconds. Use the same value on every member.
               default_value: 5

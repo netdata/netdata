@@ -161,8 +161,9 @@ and three members and jobs collecting every second. They show what to expect, no
 | `ha-standby` on the active member | 10 to 11 s | |
 | The active member's Agent is restarted | about 10.5 s | |
 
-- **The bound.** A failed active member is replaced within `failure_timeout` plus `hold_down` and a fraction of a
-  second. With `hold_down` 30 s, the same host loss took about 33 s.
+- **Timing options.** A failed active member is usually replaced within `failure_timeout` plus `hold_down` and a
+  fraction of a second. While a higher-ranked member also waits to take over, a member waits up to twice `hold_down`
+  before it does. With `hold_down` 30 s, the same host loss took about 33 s.
 - **No failback.** A member that returns stands by. After a network cut heals, the old active member stops collecting
   within about 2 s and stands by.
 - **Start-up.** When members start together, shared jobs wait for the election, at most twice `hold_down` (20 s with
