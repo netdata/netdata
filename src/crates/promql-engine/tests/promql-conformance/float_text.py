@@ -8,7 +8,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from build import directory, module_cache
+from build import directory, module_cache, tool_path
 from float_literals import COMMIT, SOURCES, decode, digest, invoke
 from float_text_cases import generate
 from numerical_reference import PROFILE
@@ -68,12 +68,13 @@ def capture(mod_cache=None):
     cache = module_cache(mod_cache)
     prometheus = directory(cache / "github.com/prometheus/prometheus@v0.315.0")
     env = os.environ.copy()
+    go = tool_path("go", env)
     env.update(GOTOOLCHAIN="local", GO111MODULE="on", GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1",
                GOPROXY="off", GOSUMDB="off", GOCACHE=str(parent / "go-build"), GOMODCACHE=str(cache),
                TMPDIR=str(directory(private)), GOTMPDIR=str(private))
     for name in ("go.mod", "go.sum"):
         shutil.copyfile(HERE / "oracle" / name, task / name)
-    profile = decode(invoke(["go", "env", "-json", "GOROOT", *PROFILE], task, env, "profile"))
+    profile = decode(invoke([go, "env", "-json", "GOROOT", *PROFILE], task, env, "profile"))
     runtime = directory(profile.pop("GOROOT"))
     if profile != PROFILE:
         raise ValueError("float rendering reference requires the pinned Go 1.27.1 / AMD64 profile")
@@ -89,17 +90,17 @@ def capture(mod_cache=None):
             shutil.copyfile(base / relative, destination)
     for name in ("float_text.go", "float_text_extract.go"):
         shutil.copyfile(HERE / "capture" / name, task / name)
-    invoke(["go", "test", "-count=1", "-p", "4", "internal/strconv", "-v", "-run", "^TestFtoa$"],
+    invoke([go, "test", "-count=1", "-p", "4", "internal/strconv", "-v", "-run", "^TestFtoa$"],
            task, env, "original-tests")
     invoke(
-        ["go", "build", "-p", "4", "-o", task / "extract-go", task / "float_text_extract.go"],
+        [go, "build", "-p", "4", "-o", task / "extract-go", task / "float_text_extract.go"],
         task,
         env,
         "extract-build",
     )
     invoke([task / "extract-go", task / "go-source/src/internal/strconv/ftoa_test.go", task / "original.go"],
            task, env, "extract")
-    invoke(["go", "build", "-p", "4", "-o", task / "format-go", task / "float_text.go", task / "original.go"],
+    invoke([go, "build", "-p", "4", "-o", task / "format-go", task / "float_text.go", task / "original.go"],
            task, env, "build")
     original = invoke([task / "format-go", "--cases"], task, env, "original")
     (task / "original-inputs.json").write_bytes(original)

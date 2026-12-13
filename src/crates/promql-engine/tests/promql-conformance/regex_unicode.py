@@ -7,7 +7,7 @@ from pathlib import Path
 import shlex
 import subprocess
 
-from build import directory
+from build import directory, tool_path
 
 HERE = Path(__file__).resolve().parent
 
@@ -15,8 +15,10 @@ HERE = Path(__file__).resolve().parent
 def generate(mod_cache):
     root = directory(HERE.parent.parent)
     destination = directory(root / "src/frontend") / "regex_unicode.rs"
-    command = ["go", "run", str(HERE / "capture/regex_unicode.go")]
+    # Both generators must use the same Go installation.
     env = os.environ.copy()
+    go = tool_path("go", env)
+    command = [go, "run", str(HERE / "capture/regex_unicode.go")]
     env.update(GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off", GOWORK="off",
                GOMODCACHE=str(directory(mod_cache)), GOCACHE=str(directory(HERE / ".tmp") / "go-build"),
                GOFLAGS="-mod=readonly")
@@ -52,7 +54,7 @@ def generate(mod_cache):
         lines.append(f"    ({json.dumps(name)}, {json.dumps(category)}),")
     lines.append("];")
     destination.write_text("\n".join(lines)+"\n")
-    command = ["go", "run", str(HERE / "capture/regex_normalization.go")]
+    command = [go, "run", str(HERE / "capture/regex_normalization.go")]
     print(f"{HERE / 'oracle'} > {shlex.join(command)}", flush=True)
     result = subprocess.run(command, cwd=directory(HERE / "oracle"), env=env, capture_output=True, timeout=600)
     if result.returncode:

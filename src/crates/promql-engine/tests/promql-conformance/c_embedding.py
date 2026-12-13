@@ -7,13 +7,12 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 
-from build import directory
+from build import directory, tool_path
 
 HERE = Path(__file__).resolve().parent
 PREVIOUS_HEADER_COMMIT = "f14c541028a9047da34bed7eb41b705abe9bd741"
@@ -28,6 +27,7 @@ def source_hashes(root, crate):
     files = [
         crate / "Cargo.toml",
         crate / "Cargo.lock",
+        HERE / "build.py",
         HERE / "c_embedding.c",
         HERE / "abi3-header.h",
         HERE / "abi3-rejection.c",
@@ -41,8 +41,9 @@ def source_hashes(root, crate):
 
 
 def command(task, name, args, root, env, expect_failure=False):
-    print(f"{root} > {shlex.join(map(str, args))}", flush=True)
     args = list(map(str, args))
+    args[0] = tool_path(args[0], env)
+    print(f"{root} > {shlex.join(args)}", flush=True)
     started = time.time_ns()
     stdout = task / (name + ".stdout")
     stderr = task / (name + ".stderr")
@@ -405,9 +406,10 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
         cc = triplet + "-gcc-14"
         compilers = [(cc, "c", "c11"), (triplet + "-g++-14", "c++", "c++17")]
         nm = triplet + "-nm"
-        env["CARGO_TARGET_" + cross_target.replace("-", "_").upper() + "_LINKER"] = cc
+        linker = tool_path(cc, env)
+        env["CARGO_TARGET_" + cross_target.replace("-", "_").upper() + "_LINKER"] = linker
         common += ["--target", cross_target]
-        rust_target = ["--target", cross_target, "-Clinker=" + cc]
+        rust_target = ["--target", cross_target, "-Clinker=" + linker]
         selected = (
             command(
                 task, "target-loader", [cc, "-print-file-name=" + loader], root, env
@@ -427,10 +429,7 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
             )
         runner = [qemu, "-L", str(prefix)]
         for tool in [cc, triplet + "-g++-14", nm, qemu, "cargo", "rustc"]:
-            executable = shutil.which(tool, path=env["PATH"])
-            if executable is None:
-                raise ValueError("missing installed target tool: " + tool)
-            executable = Path(executable).resolve(strict=True)
+            executable = Path(tool_path(tool, env)).resolve(strict=True)
             tools[str(executable)] = digest(executable)
             command(
                 task,

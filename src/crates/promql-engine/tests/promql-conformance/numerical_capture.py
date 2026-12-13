@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from build import directory, run
+from build import directory, run, tool_path
 from histogram_reference import input_ledger as histogram_ledger, load as load_histograms
 
 HERE = Path(__file__).resolve().parent
@@ -38,12 +38,13 @@ def capture(histogram_capture, write_input_ledger=False):
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
     env = os.environ.copy()
+    go = tool_path("go", env)
     env.update(GOCACHE=str(parent / "go-build"), GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local",
                GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1",
                TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
     profile = json.loads(
         subprocess.check_output(
-            ["go", "env", "-json", "GOROOT", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
+            [go, "env", "-json", "GOROOT", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
             cwd=HERE / "oracle",
             env=env,
         )
@@ -55,7 +56,7 @@ def capture(histogram_capture, write_input_ledger=False):
     old_path = reference_json.fixture_path("numerical-original-inputs.json.gz", for_capture=write_input_ledger)
     if old_path.exists() and reference_json.load(old_path)["source_manifest_sha256"] != digest(manifest):
         raise ValueError("Go numerical source pin changed")
-    command = ["go", "run", HERE / "capture/numerical_sources.go", root]
+    command = [go, "run", HERE / "capture/numerical_sources.go", root]
     print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
     source_data = subprocess.check_output(command, cwd=HERE / "oracle", env=env)
     definitions = json.loads(source_data)
@@ -72,7 +73,7 @@ def capture(histogram_capture, write_input_ledger=False):
     env.update(
         NETDATA_NUMERICAL_CAPTURE=str(task / "numerical.json"), NETDATA_NUMERICAL_BOUNDS=str(task / "bounds.json")
     )
-    run(["go", "test", "-p", "4", "-count=1", "-timeout", "10m", "-overlay", task / "overlay.json",
+    run([go, "test", "-p", "4", "-count=1", "-timeout", "10m", "-overlay", task / "overlay.json",
          "-run", "^TestNetdataCaptureNumerical$", "math"], HERE / "oracle", env)
     if source_manifest(root) != manifest or (task / "hook_test.go").read_bytes() != hook:
         raise ValueError("Go numerical source or hook changed during capture")

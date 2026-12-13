@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from build import directory, run
+from build import directory, run, tool_path
 from capture import verify_facade
 from upstream_inventory import inventory
 
@@ -255,17 +255,18 @@ def capture(mod_cache, write_input_ledger=False):
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
     env = os.environ.copy()
+    go = tool_path("go", env)
     env.update(GOMODCACHE=str(cache), GOCACHE=str(parent / "go-build"), GOPROXY="off", GOSUMDB="off",
                GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly",
                TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
-    run(["go", "mod", "verify"], HERE / "oracle", env)
+    run([go, "mod", "verify"], HERE / "oracle", env)
     shutil.copytree(source, facade)
     directory(facade)
     for path in [facade, *facade.rglob("*")]:
         if path.is_dir():
             path.chmod(path.stat().st_mode | 0o200)
     manifest = verify_facade(source, facade)
-    command = ["go", "run", HERE / "capture/histogram_tables.go", facade / "model/histogram"]
+    command = [go, "run", HERE / "capture/histogram_tables.go", facade / "model/histogram"]
     print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
     result = subprocess.run(list(map(str, command)), cwd=HERE / "oracle", env=env,
                             capture_output=True, text=True, check=False)
@@ -284,7 +285,7 @@ def capture(mod_cache, write_input_ledger=False):
         raise ValueError("histogram hook would replace reference source")
     destination.write_bytes(hook)
     env["NETDATA_HISTOGRAM_CAPTURE"] = str(task / "histograms.json")
-    run(["go", "test", "-p", "4", "-count=1", "-timeout", "10m", "-run",
+    run([go, "test", "-p", "4", "-count=1", "-timeout", "10m", "-run",
          "^(TestNetdataCaptureHistogram|TestIsInf)$", "./model/histogram", "./util/kahansum"], facade, env)
     if verify_facade(source, facade) != manifest or destination.read_bytes() != hook:
         raise ValueError("histogram source or hook changed during capture")

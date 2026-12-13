@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""The default caller reader must include every emitted instant-set arm."""
+"""Exercise tool selection and the complete instant-set caller records."""
 import copy
 import json
+import os
+import sys
+import tempfile
 import unittest
 
+import build
 import c_embedding
 
 
@@ -21,6 +25,26 @@ def witnesses():
                 })
     rows.append({"instant_set_replay": "pass", "cases": 54, "page_sizes": 3, "request_kinds": 3})
     return rows
+
+
+class ToolSelection(unittest.TestCase):
+    def test_relative_path_selects_the_same_tool_after_changing_directory(self):
+        scratch = c_embedding.HERE / ".tmp"
+        scratch.mkdir(exist_ok=True)
+        task = build.directory(tempfile.mkdtemp(prefix="tool-path-", dir=build.directory(scratch)))
+        child = task / "child"
+        child.mkdir()
+        # Compilers and rustup shims use their invocation name to select a mode.
+        alias = task / "compiler-alias"
+        alias.symlink_to(sys.executable)
+        env = dict(os.environ, PATH=os.path.relpath(task))
+        args = [alias.name, "--version"]
+        with self.subTest("embedding"):
+            result = c_embedding.command(task, "probe", args, child, env)
+            self.assertEqual(os.path.basename(result.args[0]), alias.name)
+            self.assertTrue(os.path.samefile(result.args[0], alias))
+        with self.subTest("build"):
+            build.run(args, child, env)
 
 
 class CallerRecords(unittest.TestCase):

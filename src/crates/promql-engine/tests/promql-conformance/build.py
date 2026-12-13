@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 
 HERE = Path(__file__).resolve().parent
@@ -16,15 +17,27 @@ def directory(path):
     return result
 
 
+def tool_path(name, env):
+    """Keep the caller's tool selection when a build runs in another directory."""
+    if os.path.isabs(name):
+        return str(name)
+    executable = shutil.which(name, path=env.get("PATH"))
+    if executable is None:
+        raise FileNotFoundError(f"missing executable: {name}")
+    # Resolving symlinks would change the name seen by rustup and compiler drivers.
+    return str(Path(executable).absolute())
+
+
 def module_cache(path=None):
     if path is None:
         env = os.environ.copy()
         env["GOTOOLCHAIN"] = "local"
-        path = subprocess.check_output(["go", "env", "GOMODCACHE"], env=env, text=True).strip()
+        path = subprocess.check_output([tool_path("go", env), "env", "GOMODCACHE"], env=env, text=True).strip()
     return directory(path)
 
 
 def run(command, cwd, env):
+    command = [tool_path(command[0], env), *command[1:]]
     print(f"{cwd} > {shlex.join(map(str, command))}", flush=True)
     result = subprocess.run(list(map(str, command)), cwd=cwd, env=env)
     if result.returncode:

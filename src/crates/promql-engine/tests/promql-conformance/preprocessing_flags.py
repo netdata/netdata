@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build import directory
+from build import directory, tool_path
 from capture import verify_facade
 from histogram_capture import COMMIT
 from histogram_reference import input_ledger
@@ -101,13 +101,16 @@ def capture(upstream):
         "TMPDIR": str(directory(private)),
         "GOTMPDIR": str(private),
     }
-    toolchain = subprocess.check_output(["go", "version"], env=env, text=True).strip()
+    go = tool_path("go", env)
+    toolchain = subprocess.check_output([go, "version"], env=env, text=True).strip()
     if toolchain != "go version go1.27.1 linux/amd64":
         raise ValueError("original preprocessing compiler profile changed")
     (task / "toolchain.txt").write_text(toolchain + "\n")
     command = ["go", "build", "-p", "4", "-o", str(task / "preprocessing"), str(task / "preprocessing.go")]
     (task / "build-command.json").write_text(json.dumps(command) + "\n")
-    result = subprocess.run(command, cwd=HERE / "oracle", env=env, capture_output=True, timeout=600, check=False)
+    result = subprocess.run(
+        command, executable=go, cwd=HERE / "oracle", env=env, capture_output=True, timeout=600, check=False
+    )
     (task / "build.stdout").write_bytes(result.stdout)
     (task / "build.stderr").write_bytes(result.stderr)
     if result.returncode:

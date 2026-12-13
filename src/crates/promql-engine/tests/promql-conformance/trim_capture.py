@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from build import directory, run
+from build import directory, run, tool_path
 from capture import verify_facade
 from histogram_capture import COMMIT, MODULE
 from histogram_reference import input_ledger as histogram_ledger
@@ -204,19 +204,20 @@ def capture(mod_cache, write_input_ledger=False):
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
     env = os.environ.copy()
+    go = tool_path("go", env)
     env.update(GOMODCACHE=str(cache), GOCACHE=str(parent / "go-build"), GOPROXY="off", GOSUMDB="off",
                GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1",
                TMPDIR=str(directory(private_tmp)), GOTMPDIR=str(private_tmp))
     profile = json.loads(
         subprocess.check_output(
-            ["go", "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
+            [go, "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
             cwd=HERE / "oracle",
             env=env,
         )
     )
     if profile != {"GOVERSION": "go1.27.1", "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "GOEXPERIMENT": ""}:
         raise ValueError("unexpected trim reference compiler profile")
-    run(["go", "mod", "verify"], HERE / "oracle", env)
+    run([go, "mod", "verify"], HERE / "oracle", env)
     facade = task / "reference"
     shutil.copytree(source, facade)
     directory(facade)
@@ -226,7 +227,7 @@ def capture(mod_cache, write_input_ledger=False):
     manifest = verify_facade(source, facade)
     if digest(manifest) != histogram_ledger()["source_manifest_sha256"]:
         raise ValueError("trim reference source pin changed")
-    command = ["go", "run", HERE / "capture/trim_sources.go", facade]
+    command = [go, "run", HERE / "capture/trim_sources.go", facade]
     print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
     definitions = json.loads(subprocess.check_output(command, cwd=HERE / "oracle", env=env))
     hooks = {package: generate_hook(package, definitions) for package in TESTS}
@@ -236,7 +237,7 @@ def capture(mod_cache, write_input_ledger=False):
             raise ValueError("trim hook would replace reference source")
         destination.write_bytes(hooks[package])
         env["NETDATA_TRIM_CAPTURE_" + package] = str(task / (package + ".json"))
-    run(["go", "test", "-p", "4", "-count=1", "-timeout", "10m", "-run", "^TestNetdataCaptureTrim$",
+    run([go, "test", "-p", "4", "-count=1", "-timeout", "10m", "-run", "^TestNetdataCaptureTrim$",
          "./model/histogram", "./promql"], facade, env)
     if verify_facade(source, facade) != manifest:
         raise ValueError("trim reference source changed during capture")

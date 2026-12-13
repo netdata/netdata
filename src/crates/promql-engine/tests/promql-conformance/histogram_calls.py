@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build import directory
+from build import directory, tool_path
 from capture import verify_facade
 from compare import checked_results, compare
 from histogram_call_cases import cases, provider_cases, provider_messages
@@ -53,14 +53,17 @@ def capture(upstream, oracle, provider=False):
             "TMPDIR": str(directory(private)),
             "GOTMPDIR": str(private),
         }
-        toolchain = subprocess.check_output(["go", "version"], env=env, text=True).strip()
+        go = tool_path("go", env)
+        toolchain = subprocess.check_output([go, "version"], env=env, text=True).strip()
         if toolchain != "go version go1.27.1 linux/amd64":
             raise ValueError("original provider-query compiler profile changed")
         (task / "toolchain.txt").write_text(toolchain + "\n")
         oracle = task / "provider-query"
         command = ["go", "build", "-p", "4", "-o", str(oracle), str(task / "provider.go")]
         (task / "build-command.json").write_text(json.dumps(command) + "\n")
-        build = subprocess.run(command, cwd=HERE / "oracle", env=env, capture_output=True, timeout=600, check=False)
+        build = subprocess.run(
+            command, executable=go, cwd=HERE / "oracle", env=env, capture_output=True, timeout=600, check=False
+        )
         (task / "build.stdout").write_bytes(build.stdout)
         (task / "build.stderr").write_bytes(build.stderr)
         if build.returncode:

@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from build import directory, run
+from build import directory, run, tool_path
 from capture import verify_facade
 from histogram_capture import COMMIT, MODULE
 from histogram_functions_capture import digest
@@ -83,6 +83,7 @@ def capture(mod_cache, write_input_ledger=False):
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
     env = os.environ.copy()
+    go = tool_path("go", env)
     env.update(
         GOMODCACHE=str(cache),
         GOCACHE=str(parent / "go-build"),
@@ -96,12 +97,12 @@ def capture(mod_cache, write_input_ledger=False):
         GOTMPDIR=str(private_tmp),
     )
     profile = json.loads(
-        subprocess.check_output(["go", "env", "-json", *PROFILE, "GOROOT"], cwd=HERE / "oracle", env=env)
+        subprocess.check_output([go, "env", "-json", *PROFILE, "GOROOT"], cwd=HERE / "oracle", env=env)
     )
     goroot = directory(profile.pop("GOROOT"))
     if profile != PROFILE:
         raise ValueError("unexpected classic compiler profile")
-    run(["go", "mod", "verify"], HERE / "oracle", env)
+    run([go, "mod", "verify"], HERE / "oracle", env)
     facade = task / "reference"
     shutil.copytree(source, facade)
     directory(facade)
@@ -119,7 +120,7 @@ def capture(mod_cache, write_input_ledger=False):
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(goroot / name, destination)
     generator = HERE / "capture/classic_sources.go"
-    command = ["go", "run", generator, facade, goroot]
+    command = [go, "run", generator, facade, goroot]
     print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
     definitions = json.loads(subprocess.check_output(command, cwd=HERE / "oracle", env=env))
     hook = generate_hook(definitions)
@@ -127,10 +128,10 @@ def capture(mod_cache, write_input_ledger=False):
     if destination.exists():
         raise ValueError("classic hook would replace original source")
     destination.write_bytes(hook)
-    run(["go", "test", "-p", "4", "-count=1", "-timeout", "10m", "-run", "^TestEqual$", "./util/almost"], facade, env)
+    run([go, "test", "-p", "4", "-count=1", "-timeout", "10m", "-run", "^TestEqual$", "./util/almost"], facade, env)
     env["NETDATA_CLASSIC_CAPTURE"] = str(task / "observations.json")
     run(
-        ["go", "test", "-p", "4", "-count=1", "-timeout", "10m", "-run", "^TestNetdataCaptureClassic$", "./promql"],
+        [go, "test", "-p", "4", "-count=1", "-timeout", "10m", "-run", "^TestNetdataCaptureClassic$", "./promql"],
         facade,
         env,
     )

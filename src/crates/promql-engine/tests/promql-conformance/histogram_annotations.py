@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build import directory, module_cache
+from build import directory, module_cache, tool_path
 from capture import verify_facade
 from float_literals import COMMIT, decode, digest, invoke
 from float_text import GO_SOURCES, PROMETHEUS_COMMIT, PROMETHEUS_SOURCES
@@ -37,12 +37,13 @@ def capture(mod_cache=None):
     cache = module_cache(mod_cache)
     prometheus = directory(cache / "github.com/prometheus/prometheus@v0.315.0")
     env = os.environ.copy()
+    go = tool_path("go", env)
     env.update(GOTOOLCHAIN="local", GO111MODULE="on", GOWORK="off", GOFLAGS="-mod=readonly", GOAMD64="v1",
                GOPROXY="off", GOSUMDB="off", GOCACHE=str(parent / "go-build"), GOMODCACHE=str(cache),
                TMPDIR=str(directory(private)), GOTMPDIR=str(private))
     for name in ("go.mod", "go.sum"):
         shutil.copyfile(HERE / "oracle" / name, task / name)
-    profile = decode(invoke(["go", "env", "-json", "GOROOT", *PROFILE], task, env, "profile"))
+    profile = decode(invoke([go, "env", "-json", "GOROOT", *PROFILE], task, env, "profile"))
     runtime = directory(profile.pop("GOROOT"))
     if profile != PROFILE:
         raise ValueError("annotation reference requires the pinned Go 1.27.1 / AMD64 profile")
@@ -57,11 +58,11 @@ def capture(mod_cache=None):
     shutil.copyfile(HERE / "capture/histogram_annotations.go", task / "histogram_annotations.go")
     for name in ("histogram_annotations_cases.py", "histogram_annotations.py"):
         shutil.copyfile(HERE / name, task / name)
-    invoke(["go", "test", "-count=1", "-p", "4", "-v", "-run", "^TestAnnotations_AsStrings$",
+    invoke([go, "test", "-count=1", "-p", "4", "-v", "-run", "^TestAnnotations_AsStrings$",
             "github.com/prometheus/prometheus/util/annotations"], task, env, "original-tests")
-    invoke(["go", "test", "-count=1", "-p", "4", "-v", "-run", "^TestRFC3339Conversion$", "time"],
+    invoke([go, "test", "-count=1", "-p", "4", "-v", "-run", "^TestRFC3339Conversion$", "time"],
            task, env, "time-tests")
-    invoke(["go", "build", "-p", "4", "-o", task / "annotation-go", task / "histogram_annotations.go"],
+    invoke([go, "build", "-p", "4", "-o", task / "annotation-go", task / "histogram_annotations.go"],
            task, env, "build")
     requests = generate()
     (task / "requests.json").write_text(json.dumps(requests, indent=2) + "\n")

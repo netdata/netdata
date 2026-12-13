@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 import cursor_calls
-from build import directory
+from build import directory, tool_path
 from capture import verify_facade
 from count_values_cases import FIRST, SECOND
 from histogram_reference import COMMIT, input_ledger
@@ -333,7 +333,8 @@ def capture(upstream):
         "TMPDIR": str(directory(private)),
         "GOTMPDIR": str(private),
     }
-    toolchain = subprocess.check_output(["go", "version"], env=env, text=True)
+    go = tool_path("go", env)
+    toolchain = subprocess.check_output([go, "version"], env=env, text=True)
     if toolchain != "go version go1.27.1 linux/amd64\n":
         raise ValueError("original sampler compiler profile changed")
     (task / "toolchain.txt").write_text(toolchain)
@@ -344,6 +345,7 @@ def capture(upstream):
     ):
         process = subprocess.run(
             COMMAND,
+            executable=go,
             cwd=directory(task / "helper"),
             env=env,
             stdout=out,

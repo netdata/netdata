@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from build import directory, run
+from build import directory, run, tool_path
 from capture import verify_facade
 from histogram_capture import COMMIT, MODULE
 from histogram_functions_capture import digest
@@ -77,6 +77,7 @@ def capture(mod_cache, write_input_ledger=False):
     private_tmp = task / "tmp"
     private_tmp.mkdir(mode=0o700)
     env = os.environ.copy()
+    go = tool_path("go", env)
     env.update(
         GOMODCACHE=str(cache),
         GOCACHE=str(parent / "go-build"),
@@ -91,14 +92,14 @@ def capture(mod_cache, write_input_ledger=False):
     )
     profile = json.loads(
         subprocess.check_output(
-            ["go", "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
+            [go, "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT"],
             cwd=HERE / "oracle",
             env=env,
         )
     )
     if profile != PROFILE:
         raise ValueError("unexpected native statistic compiler profile")
-    run(["go", "mod", "verify"], HERE / "oracle", env)
+    run([go, "mod", "verify"], HERE / "oracle", env)
     facade = task / "reference"
     shutil.copytree(source, facade)
     directory(facade)
@@ -109,7 +110,7 @@ def capture(mod_cache, write_input_ledger=False):
     if digest(manifest) != histogram_ledger()["source_manifest_sha256"]:
         raise ValueError("native statistic reference pin changed")
     generator = HERE / "capture/histogram_statistics_sources.go"
-    command = ["go", "run", generator, facade]
+    command = [go, "run", generator, facade]
     print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
     sources = json.loads(subprocess.check_output(command, cwd=HERE / "oracle", env=env))
     hook = generate_hook()
@@ -118,7 +119,7 @@ def capture(mod_cache, write_input_ledger=False):
         raise ValueError("native statistic hook would replace reference source")
     destination.write_bytes(hook)
     env["NETDATA_HISTOGRAM_FUNCTIONS_promqltest"] = str(task / "observations.json")
-    run(["go", "test", "-p", "4", "-count=1", "-timeout", "10m", "-run", "^TestNetdataCaptureHistogramStatistics$",
+    run([go, "test", "-p", "4", "-count=1", "-timeout", "10m", "-run", "^TestNetdataCaptureHistogramStatistics$",
          "./promql/promqltest"], facade, env)
     if verify_facade(source, facade) != manifest or destination.read_bytes() != hook:
         raise ValueError("native statistic source changed during capture")

@@ -10,7 +10,7 @@ import tempfile
 from copy import deepcopy
 from pathlib import Path
 
-from build import directory
+from build import directory, tool_path
 from capture import verify_facade
 from compare import checked_results, compare
 from histogram_reference import COMMIT, MODULE, input_ledger
@@ -258,7 +258,8 @@ def capture(
         "TMPDIR": str(directory(private)),
         "GOTMPDIR": str(private),
     }
-    toolchain = subprocess.check_output(["go", "version"], env=env, text=True).strip()
+    go = tool_path("go", env)
+    toolchain = subprocess.check_output([go, "version"], env=env, text=True).strip()
     if toolchain != "go version go1.27.1 linux/amd64":
         raise ValueError("original cursor compiler profile changed")
     (task / "toolchain.txt").write_text(toolchain + "\n")
@@ -270,6 +271,7 @@ def capture(
     ):
         process = run(
             command,
+            executable=go,
             cwd=directory(task / "helper"),
             env=env,
             stdout=out,

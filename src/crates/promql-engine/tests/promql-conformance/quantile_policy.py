@@ -11,7 +11,7 @@ from pathlib import Path
 
 import cursor_calls
 import quantile_aggregate_calls
-from build import directory
+from build import directory, tool_path
 from capture import verify_facade
 from compare import checked_results, compare, labels
 from histogram_reference import COMMIT, input_ledger
@@ -245,7 +245,8 @@ def capture(base, upstream):
         "TMPDIR": str(directory(private)),
         "GOTMPDIR": str(private),
     }
-    version = subprocess.check_output(["go", "version"], env=env, text=True).strip()
+    go = tool_path("go", env)
+    version = subprocess.check_output([go, "version"], env=env, text=True).strip()
     if version != "go version go1.27.1 linux/amd64":
         raise ValueError("QUANTILE policy compiler profile changed")
     (task / "toolchain.txt").write_text(version + "\n")
@@ -258,6 +259,7 @@ def capture(base, upstream):
     ):
         process = subprocess.run(
             command,
+            executable=go,
             cwd=directory(task / "helper"),
             env=env,
             stdout=out,
