@@ -21,7 +21,7 @@ import (
 // KeySize is the size of the group key: AES-256.
 const KeySize = 32
 
-// Timing derived from the failure timeout, for a group of n configured members (see ProbeInterval):
+// Timing derived from the failure timeout, for a group of n configured members (see probeInterval):
 //
 //   - memberlist probes one other member per probe interval, in rounds over a shuffled list, so after a member falls
 //     silent this member starts probing it within probeWait(n) probe intervals;
@@ -102,8 +102,8 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// ProbeInterval is the memberlist probe interval the configuration maps to.
-func (c Config) ProbeInterval() time.Duration {
+// probeInterval is the memberlist probe interval the configuration maps to.
+func (c Config) probeInterval() time.Duration {
 	n := max(len(c.Peers)+1, 2)
 	intervals := float64(probeWait(n)+1) + suspicionMult*max(1, math.Log10(float64(n)))
 	return time.Duration(float64(c.FailureTimeout) / intervals)

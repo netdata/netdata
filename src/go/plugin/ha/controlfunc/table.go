@@ -57,19 +57,19 @@ func groupParam(choices []funcapi.ParamOption) funcapi.ParamConfig {
 }
 
 // table lists the running groups with the local member's role, and offers them in the group selector. The named
-// group's row shows the answer's state and result; the other rows show their current state.
-func (h *handler) table(m method, a namedRow) *funcapi.FunctionResponse {
+// group's row shows the answer's role and result; the other rows show their current role.
+func (h *handler) table(m method, named namedRow) *funcapi.FunctionResponse {
 	groups := h.deps.Groups()
 	rows := [][]any{}
 	for _, g := range groups {
-		if g.Name == a.group {
+		if g.Name == named.group {
 			continue
 		}
 		role, epoch := localRole(g)
 		rows = append(rows, []any{g.Name, string(role), epoch, ""})
 	}
-	if a.group != "" {
-		rows = append(rows, []any{a.group, string(a.role), a.epoch, a.result})
+	if named.group != "" {
+		rows = append(rows, []any{named.group, string(named.role), named.epoch, named.result})
 	}
 	slices.SortFunc(rows, func(a, b []any) int { return strings.Compare(a[0].(string), b[0].(string)) })
 	cols := funcapi.Columns(columns(), func(c funcapi.ColumnMeta) funcapi.ColumnMeta { return c })
@@ -79,25 +79,25 @@ func (h *handler) table(m method, a namedRow) *funcapi.FunctionResponse {
 		Columns:           cols.BuildColumns(),
 		Data:              rows,
 		DefaultSortColumn: "Group",
-		RequiredParams:    []funcapi.ParamConfig{groupParam(withChoice(h.choices(m, groups), a))},
+		RequiredParams:    []funcapi.ParamConfig{groupParam(withChoice(h.choices(m, groups), named))},
 	}
 }
 
 // withChoice adds the request's own choice to the group list's entries, so the dashboard finds the choice it keeps
 // selected there.
-func withChoice(options []funcapi.ParamOption, a namedRow) []funcapi.ParamOption {
-	if a.choice.ID == "" {
+func withChoice(options []funcapi.ParamOption, named namedRow) []funcapi.ParamOption {
+	if named.choice.ID == "" {
 		return options
 	}
-	i := slices.IndexFunc(options, func(o funcapi.ParamOption) bool { return o.Name == a.group })
+	i := slices.IndexFunc(options, func(o funcapi.ParamOption) bool { return o.Name == named.group })
 	switch {
 	case i < 0:
-		return append(options, a.choice)
-	case a.choice.Name == a.group:
-		options[i].ID = a.choice.ID
+		return append(options, named.choice)
+	case named.choice.Name == named.group:
+		options[i].ID = named.choice.ID
 		return options
 	default:
-		return slices.Insert(options, i+1, a.choice)
+		return slices.Insert(options, i+1, named.choice)
 	}
 }
 

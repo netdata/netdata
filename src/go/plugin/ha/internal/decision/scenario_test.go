@@ -177,11 +177,11 @@ func TestScenarios(t *testing.T) {
 				{do: pause("a"), run: 3 * time.Second, want: map[string]memberView{
 					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
-				{do: resume("a"), run: 2 * time.Second, want: map[string]memberView{"a": aActive, "b": bStandby}},
+				{do: unpause("a"), run: 2 * time.Second, want: map[string]memberView{"a": aActive, "b": bStandby}},
 			},
 			noDoubleActive: true,
 		},
-		"owner pauses and resumes after its peer took over": {
+		"owner pauses and is unpaused after its peer took over": {
 			epochs: pairEpochs,
 			units:  pairUnits,
 			steps: []scenarioStep{
@@ -189,7 +189,7 @@ func TestScenarios(t *testing.T) {
 				{do: pause("a"), run: 6 * time.Second, want: map[string]memberView{
 					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
-				{do: resume("a"), run: time.Second, want: map[string]memberView{
+				{do: unpause("a"), run: time.Second, want: map[string]memberView{
 					"a": {Role: RoleStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
 					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
@@ -498,7 +498,7 @@ func TestScenarios(t *testing.T) {
 				}},
 			},
 		},
-		"a member released during an election ranks first and wins it": {
+		"a member resumed during an election ranks first and wins it": {
 			epochs: pairEpochs,
 			units:  pairUnits,
 			steps: []scenarioStep{
@@ -507,8 +507,8 @@ func TestScenarios(t *testing.T) {
 					"a": {Role: RoleForcedStandby, Epoch: 1},
 					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
-				// a waits a full hold-down from its release; b defers to it as a higher-ranked pending member.
-				{do: release("a"), run: time.Second, want: map[string]memberView{
+				// a waits a full hold-down from its resume; b defers to it as a higher-ranked pending member.
+				{do: resume("a"), run: time.Second, want: map[string]memberView{
 					"a": {Role: RolePending, Epoch: 1},
 					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
@@ -527,7 +527,7 @@ func TestScenarios(t *testing.T) {
 			},
 			noDoubleActive: true,
 		},
-		"a member released during a partition follows the partition rules": {
+		"a member resumed during a partition follows the partition rules": {
 			epochs: pairEpochs,
 			units:  pairUnits,
 			steps: []scenarioStep{
@@ -536,7 +536,7 @@ func TestScenarios(t *testing.T) {
 					"a": {Role: RoleForcedStandby, Epoch: 1, Active: "b"},
 					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
-				{do: actions(cutLink("a", "b"), release("a")), run: time.Second, want: map[string]memberView{
+				{do: actions(cutLink("a", "b"), resume("a")), run: time.Second, want: map[string]memberView{
 					"a": {Role: RolePending, Epoch: 1},
 					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},

@@ -68,25 +68,25 @@ func newCollectorMetrics(m metrix.SnapshotMeter) collectorMetrics {
 // members and units as the local member sees them, as the running runtime holds them. Units without an owner for
 // longer than a normal election are counted at the time of the collection.
 func (c *Collector) Collect(context.Context) error {
-	local, ok := c.latestReport()
+	latest, ok := c.latestReport()
 	if !ok {
 		return errors.New("group runtime is not running")
 	}
-	c.metrics.role.Enable(string(local.role))
-	c.metrics.epoch.Observe(float64(local.epoch))
+	c.metrics.role.Enable(string(latest.role))
+	c.metrics.epoch.Observe(float64(latest.epoch))
 	for ms, g := range c.metrics.members {
-		g.Observe(float64(local.members[ms]))
+		g.Observe(float64(latest.members[ms]))
 	}
-	for _, p := range local.peers {
+	for _, p := range latest.entries {
 		c.metrics.peerState.WithLabelValues(p.entry).Enable(string(p.membership))
 	}
-	c.metrics.activeMembers.Observe(float64(local.activeMembers))
+	c.metrics.activeMembers.Observe(float64(latest.activeMembers))
 	u := c.metrics.units
-	u.ownedHere.Observe(float64(local.units.ownedHere))
-	u.ownedElsewhere.Observe(float64(local.units.ownedElsewhere))
-	u.noOwner.Observe(float64(local.units.noOwner))
-	u.noOwnerOverdue.Observe(float64(overdueUnits(local.noOwnerSince, c.now(), c.noOwnerBound())))
-	u.singleCandidate.Observe(float64(local.units.singleCandidate))
-	u.sharedNode.Observe(float64(local.units.sharedNode))
+	u.ownedHere.Observe(float64(latest.units.ownedHere))
+	u.ownedElsewhere.Observe(float64(latest.units.ownedElsewhere))
+	u.noOwner.Observe(float64(latest.units.noOwner))
+	u.noOwnerOverdue.Observe(float64(overdueUnits(latest.noOwnerSince, c.now(), c.noOwnerBound())))
+	u.singleCandidate.Observe(float64(latest.units.singleCandidate))
+	u.sharedNode.Observe(float64(latest.units.sharedNode))
 	return nil
 }

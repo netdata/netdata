@@ -56,7 +56,7 @@ func TestRememberedNames(t *testing.T) {
 		c:          &Collector{},
 		entryNames: make(map[string]string),
 	}
-	r.c.Name = "pollers"
+	r.c.Name = testGroup
 	m3 := peer.Peer{ID: "m3", Name: "lab-m3", State: peer.Alive}
 	r.rememberNames(peer.View{
 		Peers: []peer.Peer{m3, {ID: "m4", Name: "lab-m4", State: peer.Alive}},
@@ -78,7 +78,7 @@ func TestRememberedNames(t *testing.T) {
 		{Address: "192.0.2.14:7946", Membership: status.MembershipFailed},
 		{Identity: status.Identity{Name: "lab-m3"}, Address: "lab-m3:7946", Membership: status.MembershipFailed},
 		{Address: "pollers.example:7946", Membership: status.MembershipFailed},
-	}, r.rows(forgotten)[1:], "after this member's own row, sorted by entry")
+	}, r.memberRows(forgotten)[1:], "after this member's own row, sorted by entry")
 
 	// A member that comes back under another name renames its entry.
 	m3.Name = "lab-m3-new"
@@ -98,7 +98,7 @@ func TestRememberedNames(t *testing.T) {
 
 // The chart has one instance per entry, its ID built from the entry, labeled with the entry only.
 func TestPeerStateCharts(t *testing.T) {
-	c := newGroup(testDeps(t), "pollers")
+	c := newGroup(testProc(t), testGroup)
 	plan := newPeerStatePlanner(t, c).collect([]entryState{
 		{entry: "lab-m2.example:7946", membership: status.MembershipFailed},
 		{entry: "[2001:db8::3]:7946", membership: status.MembershipFailed},
@@ -123,7 +123,7 @@ func TestPeerStateLabelsStayTheSame(t *testing.T) {
 	r := &groupRuntime{
 		entryNames: make(map[string]string),
 	}
-	c := newGroup(testDeps(t), "pollers")
+	c := newGroup(testProc(t), testGroup)
 	p := newPeerStatePlanner(t, c)
 	const chartID = "ha_peer_state_lab-m3:7946"
 	collect := func(peers []peer.Peer, members ...string) chartengine.Plan {
@@ -168,7 +168,7 @@ func TestPeerUnreachableAlertText(t *testing.T) {
 	fields := alertFields(t, string(healthConfig), "ha_peer_unreachable")
 	require.Equal(t, peerStateContext, fields["on"])
 
-	c := newGroup(testDeps(t), "pollers")
+	c := newGroup(testProc(t), testGroup)
 	plan := newPeerStatePlanner(t, c).collect([]entryState{
 		{entry: "lab-m3:7946", membership: status.MembershipFailed},
 		{entry: "192.0.2.14:7946", membership: status.MembershipFailed},
@@ -176,7 +176,7 @@ func TestPeerUnreachableAlertText(t *testing.T) {
 	summaries := make(map[string]string)
 	infos := make(map[string]string)
 	for _, labels := range createdPeerCharts(plan) {
-		labels["_collect_job"] = "pollers"
+		labels["_collect_job"] = testGroup
 		summaries[labels["peer"]] = expandLabels(t, fields["summary"], labels)
 		infos[labels["peer"]] = expandLabels(t, fields["info"], labels)
 	}
@@ -252,7 +252,7 @@ func (p *peerStatePlanner) collect(states []entryState) chartengine.Plan {
 		role:    status.RoleActive,
 		epoch:   1,
 		members: map[status.Membership]int{status.MembershipAlive: 1},
-		peers:   states,
+		entries: states,
 	})
 	_, err := collecttest.CollectScalarSeries(p.c)
 	require.NoError(p.t, err)

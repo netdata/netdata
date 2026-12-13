@@ -26,7 +26,7 @@ func (r *groupRuntime) rememberNames(view peer.View) {
 	}
 }
 
-func (r *groupRuntime) rows(view peer.View) []status.MemberRow {
+func (r *groupRuntime) memberRows(view peer.View) []status.MemberRow {
 	c := r.c
 	// The address peers use once the listener runs; before that, the configured one.
 	var address string

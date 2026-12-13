@@ -249,18 +249,18 @@ func restart(id string) action { return func(c *cluster) { c.restart(id) } }
 func pause(id string) action {
 	return func(c *cluster) { c.nodes[id].paused = true; c.nodes[id].published = false }
 }
-func resume(id string) action  { return func(c *cluster) { c.nodes[id].paused = false } }
+func unpause(id string) action { return func(c *cluster) { c.nodes[id].paused = false } }
 func stall(id string) action   { return func(c *cluster) { c.nodes[id].stalled = true } }
 func unstall(id string) action { return func(c *cluster) { c.nodes[id].stalled = false } }
 
-// promote, hold and release act as the operator's Functions do: the hold they save survives a restart.
+// promote, hold and resume act as the operator's Functions do: the hold they save survives a restart.
 func promote(id string) action {
 	return func(c *cluster) { c.nodes[id].held = false; c.nodes[id].core.Promote() }
 }
 func hold(id string) action {
 	return func(c *cluster) { c.nodes[id].held = true; c.nodes[id].core.Hold() }
 }
-func release(id string) action {
+func resume(id string) action {
 	return func(c *cluster) { c.nodes[id].held = false; c.nodes[id].core.Resume() }
 }
 func cutLink(a, b string) action {

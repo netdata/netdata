@@ -85,10 +85,10 @@ flowchart LR
 
 ### A group starts and stops
 
-- `Init` and `Check` validate configuration only: names, options, key format, timing bounds, and whether another
-  group holds the listen port. They run for DynCfg `test` and for a replacement candidate while the incumbent runtime
-  is live, so they never open a socket or touch the state directory.
-- `Run` claims the port, reads the group's state file, and starts the decision core: resumed from the carry-over
+- `Init` validates configuration only: names, options, key format, timing bounds, and whether another group holds the
+  listen port. `Check` detects nothing, as a group has no remote source. Both run for DynCfg `test` and for a
+  replacement candidate while the incumbent runtime is live, so they never open a socket or touch the state directory.
+- `Run` claims the port, reads the group's state file, and starts the decision core: continued from the carry-over
   registry when the previous runtime of the group stopped within the carry-over lifetime, `pending` otherwise. The state
   file's forced standby is applied before the first decision, whatever the previous runtime left. A group without a
   listener promotes itself at once, unless it is held. `Run` registers with the ownership service, makes the first
@@ -114,14 +114,15 @@ flowchart LR
 A configuration update, a DynCfg restart, a disable then enable or a rotated secret replaces the runtime in the same
 process. Without carry-over the active member would start `pending` and stop its units for a hold-down.
 
-- The stopping runtime first withdraws the group from `ha-status` and the operator Functions, then leaves a snapshot of
-  its decision state (state, epochs, claims) and the time it took its role, keyed by group and member ID. The next
-  runtime of that group takes it, if its epoch is the persisted one.
+- The stopping runtime first withdraws its ownership registration, so the group's local consumers keep their state, then
+  withdraws the group from `ha-status` and the operator Functions, then leaves a snapshot of its decision state (role,
+  epochs, claims) and the time it took its role, keyed by group and member ID. The next runtime of that group takes it,
+  if its epoch is the persisted one.
 - Within the carry-over lifetime, half the shorter of the two runtimes' hold-downs after the stop, the new runtime
-  resumes: an active member stays active with the same epoch, and `Time In Role` continues; a `pending` member waits
+  continues: an active member stays active with the same epoch, and `Time In Role` continues; a `pending` member waits
   a full hold-down again, as it has not seen any peer yet. Later it starts `pending`, with its epochs. In both cases
   the state file decides the forced standby.
-- Margin: peers start their hold-down no earlier than they see the member leave, so with equal hold-downs a resumed
+- Margin: peers start their hold-down no earlier than they see the member leave, so with equal hold-downs a carried-over
   member has at least half a hold-down to rejoin and advertise before any peer can take over. Members of a group
   SHOULD use the same `hold_down`. A replacement that takes longer starts `pending` and turns `standby` under the
   member that took over; it does not fight it.
@@ -199,7 +200,7 @@ jobs, but two other paths keep running on every member:
   consumers stop at their next renewal. Its peers do not see its units; a unit only it has has no owner.
 - The runtime keeps in memory since when each unit has had no owner in its decisions: from the first decision that
   leaves it without one until a decision gives it an owner or no longer lists it. A new runtime (a job restart, a
-  plugin or Agent restart) does not take these times over, even when it resumes the role of the runtime it replaces:
+  plugin or Agent restart) does not take these times over, even when it continues the role of the runtime it replaces:
   it counts from its own first decision.
   - A unit counts as without an owner past a normal election (`ha.unit_issues`, `no_owner_overdue`) once that time
     exceeds twice `hold_down` plus `failure_timeout`, 25 s at the defaults; the count is taken at each collection.
@@ -303,7 +304,7 @@ to apply once:
 | `ha-resume` | Ends a forced standby: the member is `standby` when it sees an active member, otherwise `pending`, waiting the hold-down from now. It never takes the active role at once, and it can win an election under way by its epoch. | `resumed: <role>`; `not in forced standby` changes nothing |
 
 - Each answers once the runtime has saved and made the decision that follows; its table shows the named group's role
-  and epoch then, and the other groups' current state. Collection plugins learn the new answer at their next renewal,
+  and epoch then, and the other groups' current role. Collection plugins learn the new answer at their next renewal,
   within 5 s by default.
 - Access and refusals: the admin access mask (`0x7b`, permission to edit the Agent's configuration) is required. An
   info request, a call without `group` and the `None` choice (ID `:none`, which no job name can be) change nothing
@@ -408,7 +409,7 @@ The Functions are process Function providers, so the plugin runs, and answers th
   whose port is closed may not be reached; with the port closed on every member, no member joins another, each shows
   its configured peers as failed, and each takes the active role. The Windows installer adds no firewall rule, so on
   Windows the port has to be opened by hand.
-- Metadata, gossiped with every alive message (at most 266 bytes, under memberlist's 512): format version, state
+- Metadata, gossiped with every alive message (at most 266 bytes, under memberlist's 512): format version, role
   (`pending`, `standby`, `active` or `forced_standby`), takeover epoch and the host name. It says nothing about the
   unit list, so a change of units alone sends no alive message.
 - Unit list, sent by state exchange (on join and push/pull every 30 s) and by a reliable message when it changes or a
@@ -419,7 +420,7 @@ The Functions are process Function providers, so the plugin runs, and answers th
 - Leaving notice, sent best effort right before a graceful leave. memberlist reports a leave and a failure alike, so
   this notice is what shows the member as `left`; if it is lost, peers show it `failed`.
 - Every member of a group is expected to run the same build.
-- Decoding is strict: another version or kind, an unknown state or flag, a malformed or oversized string, units out
+- Decoding is strict: another version or kind, an unknown role or flag, a malformed or oversized string, units out
   of order or repeated, a count the message cannot hold (checked before allocating) and trailing bytes are refused.
   A member whose ID or metadata does not decode is not admitted. The decoders are fuzzed (`FuzzDecodeMeta`,
   `FuzzDecodeUnitList`).
@@ -432,7 +433,7 @@ The Functions are process Function providers, so the plugin runs, and answers th
   group or another key fails authentication and is discarded.
 - Trust boundary: holding the key under the group's label. A key holder not in a member's `peers` list can still join
   through another member; the status shows every member.
-- A key holder is trusted with the group's role. It can advertise any state and epoch, and messages are not bound to
+- A key holder is trusted with the group's role. It can advertise any role and epoch, and messages are not bound to
   their sender, so it can also replace another member's unit list or mark it as leaving. One consequence outlives
   it: by advertising an epoch at or one below the maximum it makes the next takeover exhaust the epoch, and the group
   job of every member that would take over fails with "takeover epoch is exhausted". Recovery: stop the group on
@@ -555,16 +556,17 @@ name last seen there since the group started in `Member` and an empty `Member ID
 (hidden) and `Status` (local row: `no listener`, `listening` or the listener error). A split shows as two `active` rows.
 A group whose runtime is not running is not listed.
 
-With `view:units` it returns one row per unit this member or a visible peer has, in every running group: `Key`
-(hidden: `<group>/<unit>`), `Group`, `Unit`, `Module` and `Job` (one of the local jobs that hold the unit; empty for a
-unit only peers have), `Owner` (host name; empty while no owner is decided), `Owner ID`
-(hidden), `Candidates` (host names of the visible members that have the unit, members in forced standby excepted),
-`Candidate IDs` (hidden) and `Candidate Count`. The default view is `members`. A plugin sends a unit once, with the
-labels of one of its jobs that hold it: the first by key (`<module>_<job>`, or the job name when it is the module's),
-whatever order the jobs started in, so members running the same configuration show the same job. The view does not
-list the unit's other jobs. When several plugins hold one unit, `Module` and `Job` are those of the latest renewal (of
-equal renewals, the smaller pair). Peers do not send labels, so the job of a unit only a peer has is in that peer's
-own view.
+With `view:units` it returns one row per unit this member or a visible peer has, in every running group: `Key` (hidden:
+`<group>/<unit>`), `Group`, `Unit`, `Module` and `Job` (one of the local jobs that hold the unit; empty for a unit only
+peers have), `Owner` (host name; empty while no owner is decided), `Owner ID` (hidden), `Candidates` (host names of the
+visible members that have the unit, members in forced standby excepted), `Candidate IDs` (hidden) and `Candidate Count`.
+The default view is `members`. A plugin sends a unit once, with the labels of one of its jobs that hold it: the job with
+the smallest key (`<module>_<job>`, or the job name when it is the module's), whatever order the jobs started in, so
+members running the same configuration show the same job. The view does not list the unit's other jobs. When several
+plugins hold one unit, `Module` and `Job` are those of the latest renewal (of equal renewals, the smaller pair). Peers
+do not send labels, so the job of a unit only a peer has is in that peer's own view. A change of only the reported job
+comes with the plugin's next renewal and does not make the group evaluate, so the view shows it at the group's next
+evaluation: in a steady group when its earliest lease would end, within one lease term (30 s).
 
 
 ## Cost
@@ -584,41 +586,30 @@ interval about 417 ms): about 24 to 26 MB RSS and 0.4 s of CPU per minute per me
 
 ## Tests
 
-- `internal/peer`: codec round trips, rejections, the largest unit list and the unit limit, the largest list exchanged
-  between two members, fuzz targets; loopback groups of 2 to 4 with a fault-injecting transport (`peertest`):
-  formation, advertisement exchange, failure within the timeout, graceful leave and rejoin, a member of four isolated
-  (both sides checked against the bound) and healed, another key or group refused with the key absent from logs;
-  departed members forgotten after the retention.
-- `collector/group`: options and their validation, takeover and epoch persistence, the state file's forms and writes (a
-  hold, a takeover ending it, refused and failed writes), untrusted state, cancellation, collection, the time a unit has
-  been without an owner and the count past a normal election (a member taking over alone or after deferring to a
-  higher-ranked one, held members, an owner or the unit's departure starting the time again), carry-over within and
-  after its lifetime and the saved hold deciding over it, operator requests (results, idempotence, the wait for a reply,
-  a stop, save failures before and after the replace, a failed takeover write), a held group without a listener across
-  restarts; loopback groups of 2 and 3 electing one active member, failover and heal without flapping, graceful
-  hand-over, a replacement keeping the role and an expired one not fighting, a takeover, a hold that hands the group
-  over and a resume that takes nothing back, a held standby member never elected, a partition with one side held through
-  the heal. With `pkg/ownership` consumers over the real endpoint (`ownership_test.go`): one owner of a unit two members
-  have, failover when the owner's host fails and no failback when it returns, a unit only one member has owned there and
-  shown with one candidate on every member and its job only on that member, two units reporting into one node flagged on
-  every member, consumers keeping their state when the coordinator stops, a quick coordinator restart that starts and
-  stops nothing, a restart after a peer took over ending in standby, a consumer in another process, a held member's
-  consumers standing by for every unit and taking nothing back on resume, with the unit only it has counted past the
-  bound until then, and the shared-node count on a held member and its peer.
-- `internal/ownersvc`: routing (unknown, empty and known groups, the start window), answers from the published
-  decision and the bounded wait, the unit list with shared leases, labels, nodes and expiry, version changes, runtime
-  replacement and a removed group, the empty group following a renamed group, units the peer list cannot carry refused,
-  sweeping, the endpoint's lifecycle; benchmarks at the unit limit.
-- `internal/status`: registry ordering, replacement tokens, row copies, updates and control requests (only to the
-  current publication, without the registry's lock).
-- `controlfunc`: declarations, access, validation, the result table and the error answers of the three Functions.
-- `cmd/haplugin`: the whole plugin over the plugins.d wire, as the Agent drives it: DynCfg add, enable, update, restart,
-  disable, remove and test with groups from files and DynCfg side by side; epochs across a plugin restart; the plugin
-  staying up with no group; a key given as a secret reference staying a reference in DynCfg `get` and never reaching the
-  wire; role changes logged as written with the key as a reference or literal, and the key in neither the log nor the
-  wire; the refusals and results of `ha-takeover`, `ha-standby` and `ha-resume`; the Functions, and both `ha-status`
-  views, checked against `src/plugins.d/FUNCTION_UI_SCHEMA.json`; the time replayed groups take to run (the start
-  window).
+Each package tests its own contract; a test file's name says which part.
+
+- `internal/decision`: the role, epoch and unit rules, one evaluation at a time, in scenarios and in seeded random
+  schedules; its guide lists them.
+- `internal/peer`: the wire codecs and their limits, and loopback groups over a fault-injecting transport (`peertest`):
+  formation, failure detection, leave and rejoin, isolation and heal, and the group key.
+- `collector/group`: configuration, the state file, carry-over, operator requests and the charts' report; loopback
+  groups electing, failing over, handing over and holding; who collects each unit, with `pkg/ownership` consumers over
+  the real endpoint (`ownership_test.go`).
+- `internal/ownersvc`: routing, answers, the unit list built from leases, versions and the endpoint's lifecycle.
+- `internal/status`: registry ordering, replacement and control requests.
+- `controlfunc` and `statusfunc`: declarations, access, validation and the tables of the Functions.
+- `cmd/haplugin`: the whole plugin over the plugins.d wire, as the Agent drives it: DynCfg, secrets, logs, epochs
+  across a restart and the Functions, checked against `src/plugins.d/FUNCTION_UI_SCHEMA.json`.
 - `config/health.d/ha.conf`: no integration owns the alerts yet, so `integrations/tests/test_health_alerts.py` does not
   read this directory. Check a change by parsing it with `load_stock_rules` and `check_classification` from
   `integrations/health_alerts.py`, and each lookup against recorded chart samples of the scenario it is meant for.
+
+Tests other sections cite:
+
+- `TestReplayedGroupsStartWithinTheStartWindow` (`cmd/haplugin`): the start window, in
+  [A plugin asks who collects a unit](#a-plugin-asks-who-collects-a-unit).
+- `FuzzDecodeMeta` and `FuzzDecodeUnitList` (`internal/peer`): strict decoding, in
+  [Transport and wire](#transport-and-wire).
+- `TestLargestUnitListExchange` and `BenchmarkLargestUnitListCodec` (`internal/peer`),
+  `BenchmarkEvaluateAtTheUnitLimit` (`internal/decision`) and `BenchmarkUnitsViewAtTheUnitLimit` (`statusfunc`):
+  [Size limit](#size-limit).

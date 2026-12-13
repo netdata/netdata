@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package status holds the in-memory state every running group publishes for the plugin's Functions: the member rows
-// the status Function shows, and the control hook the operator Functions call. The binary owns one Registry and passes
-// it to every group job and to the Functions; nothing in it is package-global.
+// Package status holds the in-memory state every running group publishes for the plugin's Functions: the member and
+// unit rows the status Function shows, and the control hook the operator Functions call. ha.New creates one Registry
+// and passes it to every group job and to the Functions; nothing in it is package-global.
 package status
 
 import (
@@ -106,7 +106,7 @@ type MemberRow struct {
 type UnitRow struct {
 	ID string
 	// Module and Job label one of the local jobs that hold the unit, as its plugin's consumer reports it: of that
-	// plugin's jobs, the one with the smallest key. When several plugins hold the unit, they are those of the latest
+	// plugin's jobs, the job with the smallest key. When several plugins hold the unit, they are those of the latest
 	// renewal. They are empty for a unit only peers have.
 	Module string
 	Job    string

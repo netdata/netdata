@@ -107,7 +107,7 @@ func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 		}
 	}
 
-	c.updateState(now, view)
+	c.updateRole(now, view)
 
 	// This member takes part in the decision with the claims of its previous decision, as its peers do. In forced
 	// standby its units are listed but it is never their candidate, and it advertises none of them.
@@ -169,7 +169,7 @@ func (c *Core) normalize(peers []Member) []Member {
 	return slices.CompactFunc(view, func(a, b Member) bool { return a.ID == b.ID })
 }
 
-// advancement orders states for the tie-break of two entries with one ID and equal rank: a member that sees an active
+// advancement orders roles for the tie-break of two entries with one ID and equal rank: a member that sees an active
 // member is more advanced than one held out of the group, which is more advanced than one that waits to take over.
 func advancement(r Role) int {
 	switch r {
@@ -184,14 +184,14 @@ func advancement(r Role) int {
 	}
 }
 
-func (c *Core) updateState(now time.Time, view []Member) {
+func (c *Core) updateRole(now time.Time, view []Member) {
 	selfRank := Member{
 		ID:    c.cfg.Self,
 		Epoch: c.epoch,
 	}
 	activePeer, hasActivePeer := firstRanked(view, func(m Member) bool { return m.Role == RoleActive })
 
-	// A released member leaves forced standby by the branches below: standby when it sees an active member, otherwise
+	// A resumed member leaves forced standby by the branches below: standby when it sees an active member, otherwise
 	// pending from now.
 	switch {
 	case c.promote && c.role != RoleActive:
@@ -244,7 +244,7 @@ func decideUnits(members []Member, actives []string) []Unit {
 			if u.ID == "" {
 				continue
 			}
-			hs, listed := byUnit[u.ID]
+			cands, listed := byUnit[u.ID]
 			if !listed {
 				byUnit[u.ID] = nil
 			}
@@ -252,11 +252,11 @@ func decideUnits(members []Member, actives []string) []Unit {
 				continue
 			}
 			// Members are visited one at a time, so a unit repeated in one list shows up as a repeated last candidate.
-			if last := len(hs) - 1; last >= 0 && hs[last].member.ID == m.ID {
-				hs[last].collecting = hs[last].collecting || u.Collecting
+			if last := len(cands) - 1; last >= 0 && cands[last].member.ID == m.ID {
+				cands[last].collecting = cands[last].collecting || u.Collecting
 				continue
 			}
-			byUnit[u.ID] = append(hs, candidate{
+			byUnit[u.ID] = append(cands, candidate{
 				member:     m,
 				collecting: u.Collecting,
 			})
@@ -270,15 +270,15 @@ func decideUnits(members []Member, actives []string) []Unit {
 
 	units := make([]Unit, 0, len(byUnit))
 	for _, id := range slices.Sorted(maps.Keys(byUnit)) {
-		hs := byUnit[id]
-		candidates := make([]string, len(hs))
-		for i, h := range hs {
-			candidates[i] = h.member.ID
+		cands := byUnit[id]
+		candidates := make([]string, len(cands))
+		for i, c := range cands {
+			candidates[i] = c.member.ID
 		}
 		slices.Sort(candidates)
 		var owner string
-		if len(hs) > 0 {
-			owner = chooseOwner(active, hs)
+		if len(cands) > 0 {
+			owner = chooseOwner(active, cands)
 		}
 		units = append(units, Unit{
 			ID:         id,
@@ -292,21 +292,21 @@ func decideUnits(members []Member, actives []string) []Unit {
 // chooseOwner applies the unit rules: the group's active member if it has the unit; else the member that collects
 // it, the first-ranked if several claim it; else, while an active member is visible, the first-ranked candidate. With
 // no active member visible, nothing new is claimed.
-func chooseOwner(active string, hs []candidate) string {
-	if active != "" && slices.ContainsFunc(hs, func(h candidate) bool { return h.member.ID == active }) {
+func chooseOwner(active string, cands []candidate) string {
+	if active != "" && slices.ContainsFunc(cands, func(c candidate) bool { return c.member.ID == active }) {
 		return active
 	}
 	var claimant *Member
-	for i := range hs {
-		if hs[i].collecting && (claimant == nil || compareRank(hs[i].member, *claimant) < 0) {
-			claimant = &hs[i].member
+	for i := range cands {
+		if cands[i].collecting && (claimant == nil || compareRank(cands[i].member, *claimant) < 0) {
+			claimant = &cands[i].member
 		}
 	}
 	switch {
 	case claimant != nil:
 		return claimant.ID
 	case active != "":
-		return slices.MinFunc(hs, func(a, b candidate) int { return compareRank(a.member, b.member) }).member.ID
+		return slices.MinFunc(cands, func(a, b candidate) int { return compareRank(a.member, b.member) }).member.ID
 	default:
 		return ""
 	}

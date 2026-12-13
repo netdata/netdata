@@ -156,7 +156,7 @@ func TestGroupList(t *testing.T) {
 }
 
 // Only an admin data request naming a running group changes it; every other request changes nothing. The named
-// group's row shows the state the request left.
+// group's row shows the role the request left.
 func TestHandleRaw(t *testing.T) {
 	request := func(method, permissions string, args ...string) funcapi.RawMethodRequest {
 		return funcapi.RawMethodRequest{

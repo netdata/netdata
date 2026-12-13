@@ -77,7 +77,7 @@ func TestDecodeMetaRejects(t *testing.T) {
 	tests := map[string][]byte{
 		"empty":             nil,
 		"another version":   replaceByte(valid, 0, 2),
-		"unknown state":     replaceByte(valid, 1, 9),
+		"unknown role":      replaceByte(valid, 1, 9),
 		"truncated":         valid[:len(valid)-1],
 		"trailing bytes":    append(clone(valid), 0),
 		"control in name":   replaceByte(valid, len(valid)-1, '\n'),
@@ -94,7 +94,7 @@ func TestDecodeMetaRejects(t *testing.T) {
 
 func TestEncodeMetaRejects(t *testing.T) {
 	tests := map[string]meta{
-		"unknown state":   {Role: 9},
+		"unknown role":    {Role: 9},
 		"control in name": {Role: decision.RolePending, Name: "a\x00b"},
 	}
 	for name, m := range tests {

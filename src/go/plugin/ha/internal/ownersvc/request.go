@@ -70,10 +70,10 @@ type admission struct {
 // group a renewal is routed to, whose answer is read once the group decides, or empty and the item's status.
 func (s *Service) admitLocked(a *admission, item ownership.Item) (string, ownership.Status) {
 	key := leaseKey{consumer: a.consumer, spelling: item.Unit.Group, unit: item.Unit.ID}
-	h := s.leases[key]
+	l := s.leases[key]
 	if item.Release {
-		if h != nil {
-			s.dropAndMarkLocked(key, h, a.changed)
+		if l != nil {
+			s.dropAndMarkLocked(key, l, a.changed)
 		}
 		return "", ownership.StatusReleased
 	}
@@ -82,16 +82,16 @@ func (s *Service) admitLocked(a *admission, item ownership.Item) (string, owners
 		return "", ownership.StatusInvalidUnit
 	}
 	group, status := s.resolveLocked(item.Unit.Group, a.now)
-	if h != nil && h.group != group {
+	if l != nil && l.group != group {
 		// The spelling no longer routes to the lease's group: the empty spelling resolved anew, or the group
 		// is gone.
-		s.dropAndMarkLocked(key, h, a.changed)
-		h = nil
+		s.dropAndMarkLocked(key, l, a.changed)
+		l = nil
 	}
 	if group == "" {
 		return "", status
 	}
-	if g := s.groups[group]; h == nil && g.leasesPerUnit[key.unit] == 0 && len(g.leasesPerUnit) >= peer.MaxUnits {
+	if g := s.groups[group]; l == nil && g.leasesPerUnit[key.unit] == 0 && len(g.leasesPerUnit) >= peer.MaxUnits {
 		if !a.expired[group] {
 			if a.expired == nil {
 				a.expired = make(map[string]bool)
@@ -105,7 +105,7 @@ func (s *Service) admitLocked(a *admission, item ownership.Item) (string, owners
 			return "", ownership.StatusInvalidUnit
 		}
 	}
-	if s.renewLocked(key, h, group, item, a.now) {
+	if s.renewLocked(key, l, group, item, a.now) {
 		a.changed[group] = s.groups[group].version
 	}
 	return group, 0
@@ -151,29 +151,29 @@ func (s *Service) resolveLocked(spelling string, now time.Time) (string, ownersh
 // expireLocked drops the group's leases that ended, which otherwise stay until its runtime reads its units.
 // It scans every lease of the service.
 func (s *Service) expireLocked(group string, now time.Time, changed map[string]uint64) {
-	for key, h := range s.leases {
-		if h.group == group && !now.Before(h.expires) {
-			s.dropAndMarkLocked(key, h, changed)
+	for key, l := range s.leases {
+		if l.group == group && !now.Before(l.expires) {
+			s.dropAndMarkLocked(key, l, changed)
 		}
 	}
 }
 
 // renewLocked starts or renews a lease of group and reports whether the group's unit list or nodes changed.
-func (s *Service) renewLocked(key leaseKey, h *lease, group string, item ownership.Item, now time.Time) bool {
+func (s *Service) renewLocked(key leaseKey, l *lease, group string, item ownership.Item, now time.Time) bool {
 	g := s.groupLocked(group)
 	changed := false
-	if h == nil {
-		h = &lease{group: group}
-		s.leases[key] = h
+	if l == nil {
+		l = &lease{group: group}
+		s.leases[key] = l
 		g.leasesPerUnit[key.unit]++
 		changed = g.leasesPerUnit[key.unit] == 1
 	}
 	node := peer.NodeID(item.Unit.NodeID)
-	changed = changed || node != h.node
-	h.module, h.job = item.Unit.Module, item.Unit.Job
-	h.node = node
-	h.renewed = now
-	h.expires = now.Add(s.leaseTerm)
+	changed = changed || node != l.node
+	l.module, l.job = item.Unit.Module, item.Unit.Job
+	l.node = node
+	l.renewed = now
+	l.expires = now.Add(s.leaseTerm)
 	if changed {
 		g.version++
 	}
@@ -181,16 +181,16 @@ func (s *Service) renewLocked(key leaseKey, h *lease, group string, item ownersh
 }
 
 // dropAndMarkLocked removes a lease and, when its unit left the group, records the group as changed.
-func (s *Service) dropAndMarkLocked(key leaseKey, h *lease, changed map[string]uint64) {
-	if s.dropLocked(key, h) {
-		changed[h.group] = s.groups[h.group].version
+func (s *Service) dropAndMarkLocked(key leaseKey, l *lease, changed map[string]uint64) {
+	if s.dropLocked(key, l) {
+		changed[l.group] = s.groups[l.group].version
 	}
 }
 
 // dropLocked removes a lease and reports whether its unit left the group.
-func (s *Service) dropLocked(key leaseKey, h *lease) bool {
+func (s *Service) dropLocked(key leaseKey, l *lease) bool {
 	delete(s.leases, key)
-	g := s.groups[h.group]
+	g := s.groups[l.group]
 	g.leasesPerUnit[key.unit]--
 	if g.leasesPerUnit[key.unit] > 0 {
 		return false

@@ -30,14 +30,20 @@ func (d publishingDeps) Groups() []status.Group {
 				ID:   "id",
 				Name: "poller-a",
 			},
-			Role:  status.RoleActive,
-			Epoch: 1,
-			Since: *d.clock,
+			Address:    "192.0.2.10:7946",
+			Local:      true,
+			Membership: status.MembershipAlive,
+			Role:       status.RoleActive,
+			Epoch:      1,
+			Since:      *d.clock,
+			Status:     "listening",
 		}},
 	}}
 }
 
-func TestTimeInRoleIsNeverNegative(t *testing.T) {
+// The members view reads the clock after the snapshot, so a member that took its role at the snapshot shows zero time
+// in role, never a negative one.
+func TestMembersViewRow(t *testing.T) {
 	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	h := New(publishingDeps{clock: &clock}).(*handler)
 	h.now = func() time.Time { return clock }
@@ -46,8 +52,10 @@ func TestTimeInRoleIsNeverNegative(t *testing.T) {
 	require.Equal(t, 200, resp.Status)
 	rows, ok := resp.Data.([][]any)
 	require.True(t, ok)
-	require.Len(t, rows, 1)
-	assert.Equal(t, int64(0), rows[0][9], "Time In Role")
+	assert.Equal(t, [][]any{
+		{"pollers/id", "pollers", "poller-a", "id", "192.0.2.10:7946", "yes", "alive", "active", uint64(1), int64(0),
+			clock.UnixMilli(), "listening"},
+	}, rows)
 }
 
 type unitDeps struct{}

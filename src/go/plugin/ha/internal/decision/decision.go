@@ -24,7 +24,7 @@ const (
 	RoleStandby
 	// RoleActive means the member is active.
 	RoleActive
-	// RoleForcedStandby means an operator holds the member out of the group's decisions until it is released or
+	// RoleForcedStandby means an operator holds the member out of the group's decisions until it is resumed or
 	// promoted: it is never active, never a unit's candidate or owner, and never waited for.
 	RoleForcedStandby
 )

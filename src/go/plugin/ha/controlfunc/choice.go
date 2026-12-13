@@ -54,7 +54,7 @@ func (h *handler) choices(m method, groups []status.Group) []funcapi.ParamOption
 // makes a listed request out of date changes this member too: an applied request, a step-down after another member's
 // takeover, a hold or a resume through another request. The state includes when the member took its role, so the
 // token changes even when the role returns to what it was; peers joining or leaving do not change it. The token is a
-// MAC under the process's key: it shows nothing, and only the token, not the group name before it, makes an ID valid.
+// MAC under the process's key: it shows nothing, and a group name without its token is not a valid ID.
 func (h *handler) choice(m method, g status.Group, window int64) string {
 	mac := hmac.New(sha256.New, []byte(h.key))
 	_, _ = fmt.Fprintf(mac, "%q %q %d\n", m.id, g.Name, window)
@@ -132,7 +132,7 @@ func (h *handler) listed(m method, group, id string) funcapi.ParamOption {
 // the choice's request when one is kept, otherwise as out of date. The row shows the member's current role.
 func (h *handler) notCurrent(m method, g status.Group, id string) namedRow {
 	role, epoch := localRole(g)
-	a := namedRow{
+	named := namedRow{
 		group:  g.Name,
 		role:   role,
 		epoch:  epoch,
@@ -143,14 +143,14 @@ func (h *handler) notCurrent(m method, g status.Group, id string) namedRow {
 	switch {
 	case !ok:
 	case o.applied:
-		a.result = fmt.Sprintf("%s, applied at %s; choose %s again to repeat it", o.result, utcTime(o.at), g.Name)
-		a.choice.Name = g.Name + appliedEntry
+		named.result = fmt.Sprintf("%s, applied at %s; choose %s again to repeat it", o.result, utcTime(o.at), g.Name)
+		named.choice.Name = g.Name + appliedEntry
 	default:
-		a.result = fmt.Sprintf("outcome unknown: the request ended at %s before the group answered, so it may have "+
+		named.result = fmt.Sprintf("outcome unknown: the request ended at %s before the group answered, so it may have "+
 			"applied; the role shown is current; check ha-status, or choose %s again to repeat it", utcTime(o.at), g.Name)
-		a.choice.Name = g.Name + unknownEntry
+		named.choice.Name = g.Name + unknownEntry
 	}
-	return a
+	return named
 }
 
 func utcTime(t time.Time) string { return t.UTC().Format(time.DateTime + " UTC") }

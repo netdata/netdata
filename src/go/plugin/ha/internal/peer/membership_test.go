@@ -261,12 +261,7 @@ func (g *testGroup) startAll(t *testing.T) {
 }
 
 func (g *testGroup) start(t *testing.T, id string) {
-	cfg := *g.cfgs[id]
-	cfg.Listen = g.addrs[id]
-	cfg.Logger = g.logger
-	cfg.NewTransport = g.net.Transport(cfg.Listen)
-	m, err := New(cfg)
-	require.NoError(t, err)
+	m := g.newMember(t, *g.cfgs[id], g.addrs[id])
 	require.NoError(t, m.Start())
 	g.members[id] = m
 }
@@ -275,12 +270,7 @@ func (g *testGroup) restart(t *testing.T, id string) {
 	g.members[id].Stop(false)
 	// The port is free once the listener is shut down.
 	require.Eventually(t, func() bool {
-		cfg := *g.cfgs[id]
-		cfg.Listen = g.addrs[id]
-		cfg.Logger = g.logger
-		cfg.NewTransport = g.net.Transport(cfg.Listen)
-		m, err := New(cfg)
-		require.NoError(t, err)
+		m := g.newMember(t, *g.cfgs[id], g.addrs[id])
 		if m.Start() != nil {
 			return false
 		}
@@ -291,13 +281,18 @@ func (g *testGroup) restart(t *testing.T, id string) {
 
 // add creates a member that is not part of the group's configuration. It is stopped when the test ends.
 func (g *testGroup) add(t *testing.T, id, group string, key []byte, peers ...string) *Membership {
-	cfg := g.config(id, group, key, peers)
-	cfg.Listen = peertest.FreeAddr(t)
-	cfg.Logger = g.logger
-	cfg.NewTransport = g.net.Transport(cfg.Listen)
-	m, err := New(*cfg)
-	require.NoError(t, err)
+	m := g.newMember(t, *g.config(id, group, key, peers), peertest.FreeAddr(t))
 	t.Cleanup(func() { m.Stop(false) })
+	return m
+}
+
+// newMember creates the member of cfg listening on listen, on the group's simulated network. It is not started.
+func (g *testGroup) newMember(t *testing.T, cfg Config, listen string) *Membership {
+	cfg.Listen = listen
+	cfg.Logger = g.logger
+	cfg.NewTransport = g.net.Transport(listen)
+	m, err := New(cfg)
+	require.NoError(t, err)
 	return m
 }
 

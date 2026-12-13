@@ -29,7 +29,7 @@ func (r *groupRuntime) evaluate() error {
 	r.ownership.Publish(units.Version, answers(d, units))
 	r.decision = d
 	r.units = units
-	r.publishStatus(view, d, units, now)
+	r.publishStatus(view, now)
 	return nil
 }
 
@@ -101,13 +101,14 @@ func (r *groupRuntime) trackRole(d decision.Decision, now time.Time) {
 		d.Self.Role, d.Self.Epoch))
 }
 
-// publishStatus publishes the decision's status rows and the report Collect reads, and logs units that share a node.
-func (r *groupRuntime) publishStatus(view peer.View, d decision.Decision, units ownersvc.Units, now time.Time) {
-	shared := sharedNodeUnits(units, view)
+// publishStatus publishes the latest decision's status rows and the report Collect reads, and logs units that share a
+// node.
+func (r *groupRuntime) publishStatus(view peer.View, now time.Time) {
+	shared := sharedNodeUnits(r.units, view)
 	r.logSharedNodes(shared)
 	r.rememberNames(view)
-	r.publication.Update(r.rows(view), r.unitRows(view))
-	r.c.setReport(r.buildReport(view, entryStates(view), shared, trackNoOwner(r.noOwnerSince, d.Units, now)))
+	r.publication.Update(r.memberRows(view), r.unitRows(view))
+	r.c.setReport(r.buildReport(view, entryStates(view), shared, trackNoOwner(r.noOwnerSince, r.decision.Units, now)))
 }
 
 // answers maps the decision to the answer every local consumer of a unit gets. In forced standby every local unit is

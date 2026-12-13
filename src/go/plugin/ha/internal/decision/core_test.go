@@ -85,7 +85,7 @@ func TestEvaluate(t *testing.T) {
 				NextEvaluation: at(5 * time.Second),
 			},
 		},
-		"of two entries with one ID and epoch the more advanced state is used": {
+		"of two entries with one ID and epoch the more advanced role is used": {
 			now: at(time.Second),
 			peers: []Member{
 				{ID: "b", Role: RoleStandby, Epoch: 2},
@@ -282,7 +282,7 @@ func TestEvaluate(t *testing.T) {
 				Units:         []Unit{},
 			},
 		},
-		"a resumed active member trusts its view until it shows the new active member": {
+		"an unpaused active member trusts its view until it shows the new active member": {
 			prep: func(c *Core) {
 				c.Promote()
 				c.Evaluate(at(time.Second), []Member{{ID: "b", Role: RoleStandby}})
@@ -411,7 +411,7 @@ func TestEvaluate(t *testing.T) {
 				Units:         []Unit{{ID: "s", Owner: "a", Candidates: []string{"a"}}},
 			},
 		},
-		"a released member that sees an active member is standby": {
+		"a resumed member that sees an active member is standby": {
 			units: []string{"u"},
 			prep: func(c *Core) {
 				c.Hold()
@@ -430,7 +430,7 @@ func TestEvaluate(t *testing.T) {
 				Units:         []Unit{{ID: "u", Owner: "a", Candidates: []string{"a"}}},
 			},
 		},
-		"a released member with no active member waits a full hold-down": {
+		"a resumed member with no active member waits a full hold-down": {
 			units: []string{"u"},
 			prep: func(c *Core) {
 				c.Hold()

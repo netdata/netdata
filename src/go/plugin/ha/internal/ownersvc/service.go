@@ -60,7 +60,7 @@ type Service struct {
 	groups    map[string]*groupEntry
 	nextToken uint64
 	wanted    chan struct{} // closed by the first registration: the endpoint is served from then on
-	listening chan struct{} // closed once the endpoint first accepts connections
+	listening chan struct{} // closed once the endpoint first accepts connections; only tests wait on it
 }
 
 type server interface {
@@ -132,7 +132,7 @@ func newOwnershipServer(e Endpoint, p ownership.Provider, log *logger.Logger) se
 	return ownership.NewServer(e.RunDir, e.AuthToken, p, log)
 }
 
-// Listening is closed once the endpoint first accepts connections.
+// Listening is closed once the endpoint first accepts connections. Only tests wait on it.
 func (s *Service) Listening() <-chan struct{} { return s.listening }
 
 // Run serves the endpoint from the first group registration until ctx ends, so a process where no group ever runs
@@ -147,6 +147,7 @@ func (s *Service) Run(ctx context.Context) {
 		s.log.Errorf("collection ownership is not served: %v", s.endpoint.Err)
 		return
 	}
+	// Only tests wait for the first listening server; a server that is opened again does not close it twice.
 	var listened sync.Once
 	for {
 		err := s.serve(ctx, func() { listened.Do(func() { close(s.listening) }) })
@@ -198,9 +199,9 @@ func (s *Service) sweep() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	for key, h := range s.leases {
-		if s.groups[h.group].token == 0 && !now.Before(h.expires) {
-			s.dropLocked(key, h)
+	for key, l := range s.leases {
+		if s.groups[l.group].token == 0 && !now.Before(l.expires) {
+			s.dropLocked(key, l)
 		}
 	}
 	for name, g := range s.groups {
