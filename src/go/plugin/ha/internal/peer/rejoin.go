@@ -117,6 +117,12 @@ func (m *Membership) forgetDeparted() {
 			forgot = true
 		}
 	}
+	// The list of a member that never became known goes after as long; it shows in no view.
+	for id, l := range m.unitLists {
+		if _, known := m.records[id]; !known && now.Sub(l.at) >= after {
+			delete(m.unitLists, id)
+		}
+	}
 	m.mu.Unlock()
 	if forgot {
 		notify(m.changes)

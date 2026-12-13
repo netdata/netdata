@@ -6,9 +6,11 @@
 package peer
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"net"
 	"slices"
 	"strconv"
@@ -28,10 +30,13 @@ type Membership struct {
 	now     func() time.Time
 	changes chan struct{}
 
-	mu           sync.Mutex
-	ml           *memberlist.Memberlist
-	meta         []byte
-	units        []byte
+	mu    sync.Mutex
+	ml    *memberlist.Memberlist
+	meta  []byte
+	units []byte
+	// incarnation identifies this runtime in its unit lists; sequence counts the lists it made.
+	incarnation  uint64
+	sequence     uint64
 	records      map[string]*record
 	unitLists    map[string]receivedUnits
 	resolved     map[string][]string // configured entry -> ip:port addresses, once a lookup of it completed
@@ -54,9 +59,15 @@ type record struct {
 	leaving bool
 }
 
+// receivedUnits is the newest unit list received from a member, kept also before the member is known: a list that
+// arrives before memberlist reports its sender is newer than the one the join's state exchange carries.
 type receivedUnits struct {
-	units []decision.AdvertisedUnit
-	nodes map[string]NodeID
+	incarnation uint64
+	sequence    uint64
+	units       []decision.AdvertisedUnit
+	nodes       map[string]NodeID
+	// at is when the list arrived, to forget the list of a member that never becomes known.
+	at time.Time
 }
 
 // New returns a membership that has not touched the network yet.
@@ -79,13 +90,15 @@ func New(cfg Config) (*Membership, error) {
 	}
 	cfg.Peers = peers
 	m := &Membership{
-		cfg:          cfg,
-		log:          cfg.Logger,
-		now:          time.Now,
-		changes:      make(chan struct{}, 1),
-		records:      make(map[string]*record),
-		unitLists:    make(map[string]receivedUnits),
-		resolved:     make(map[string][]string),
+		cfg:       cfg,
+		log:       cfg.Logger,
+		now:       time.Now,
+		changes:   make(chan struct{}, 1),
+		records:   make(map[string]*record),
+		unitLists: make(map[string]receivedUnits),
+		resolved:  make(map[string][]string),
+		// A new runtime is a new incarnation: its lists count from 1 again and replace the previous runtime's.
+		incarnation:  rand.Uint64(),
 		metaChanged:  make(chan struct{}, 1),
 		unitsChanged: make(chan struct{}, 1),
 	}
@@ -192,15 +205,25 @@ func (m *Membership) Advertise(self decision.Member, nodes map[string]NodeID) er
 	return nil
 }
 
-// encodeLocal encodes this member's advertisement. The caller holds mu, or is New.
+// encodeLocal encodes this member's advertisement. A unit list that differs from the last one takes the next
+// sequence. The caller holds mu, or is New.
 func (m *Membership) encodeLocal(self decision.Member, nodes map[string]NodeID) error {
-	units, err := encodeUnitList(unitList{
-		Member: m.cfg.ID,
-		Units:  self.Units,
-		Nodes:  nodes,
-	})
+	list := unitList{
+		Member:      m.cfg.ID,
+		Incarnation: m.incarnation,
+		Sequence:    m.sequence,
+		Units:       self.Units,
+		Nodes:       nodes,
+	}
+	units, err := encodeUnitList(list)
 	if err != nil {
 		return err
+	}
+	if !bytes.Equal(units, m.units) {
+		list.Sequence++
+		if units, err = encodeUnitList(list); err != nil {
+			return err
+		}
 	}
 	meta, err := encodeMeta(meta{
 		Role:  self.Role,
@@ -210,7 +233,7 @@ func (m *Membership) encodeLocal(self decision.Member, nodes map[string]NodeID) 
 	if err != nil {
 		return err
 	}
-	m.meta, m.units = meta, units
+	m.meta, m.units, m.sequence = meta, units, list.Sequence
 	return nil
 }
 

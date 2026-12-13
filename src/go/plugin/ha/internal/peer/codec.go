@@ -21,16 +21,19 @@ import (
 //
 // Unit list, sent by state exchange (memberlist push/pull and a reliable message on change):
 //
-//	version(1) kind(1) member ID(1+n) unit count(4) units: [ID(1+n) flags(1) node(16, with the node flag)]...
+//	version(1) kind(1) member ID(1+n) incarnation(8) sequence(8) unit count(4)
+//	units: [ID(1+n) flags(1) node(16, with the node flag)]...
 //
 // Leaving notice, sent best effort to the alive members right before a graceful leave:
 //
 //	version(1) kind(1) member ID(1+n)
 //
-// Units are sorted by ID with no repeats. A unit whose node is known (the node its jobs report into, as the local
+// The incarnation is chosen at random by each runtime of a member and the sequence counts that runtime's lists from 1,
+// so a receiver can tell a member's newer list from an older one that arrives after it. Units are sorted by ID with
+// no repeats. A unit whose node is known (the node its jobs report into, as the local
 // consumers sent it) carries the node flag and the 16-byte node ID, which is never all zero.
 const (
-	formatVersion byte = 1
+	formatVersion byte = 2
 	kindUnitList  byte = 1
 	kindLeaving   byte = 2
 
@@ -65,7 +68,10 @@ type NodeID [nodeIDSize]byte
 // unitList is a member's unit list as it travels by state exchange.
 type unitList struct {
 	Member string
-	Units  []decision.AdvertisedUnit
+	// Incarnation identifies the runtime of the member that made the list; Sequence orders that runtime's lists.
+	Incarnation uint64
+	Sequence    uint64
+	Units       []decision.AdvertisedUnit
 	// Nodes maps a unit of Units to its node, for the units whose node is known; nil when none is. A zero node
 	// counts as unknown.
 	Nodes map[string]NodeID
@@ -121,6 +127,8 @@ func encodeUnitList(l unitList) ([]byte, error) {
 	}
 	b := []byte{formatVersion, kindUnitList}
 	b = appendString(b, l.Member)
+	b = binary.BigEndian.AppendUint64(b, l.Incarnation)
+	b = binary.BigEndian.AppendUint64(b, l.Sequence)
 	b = binary.BigEndian.AppendUint32(b, uint32(len(l.Units)))
 	for i, u := range l.Units {
 		if err := CheckUnitID(u.ID); err != nil {
@@ -156,6 +164,8 @@ func decodeUnitList(b []byte) (unitList, error) {
 		return unitList{}, err
 	}
 	member := r.string()
+	incarnation := r.uint64()
+	sequence := r.uint64()
 	count := r.uint32()
 	if r.err != nil {
 		return unitList{}, fmt.Errorf("unit list: %w", r.err)
@@ -209,9 +219,11 @@ func decodeUnitList(b []byte) (unitList, error) {
 		return unitList{}, fmt.Errorf("unit list: %w", err)
 	}
 	return unitList{
-		Member: member,
-		Units:  units,
-		Nodes:  nodes,
+		Member:      member,
+		Incarnation: incarnation,
+		Sequence:    sequence,
+		Units:       units,
+		Nodes:       nodes,
 	}, nil
 }
 

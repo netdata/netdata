@@ -153,7 +153,10 @@ func (m *Membership) receiveLeaving(b []byte) {
 	}
 }
 
-// receiveUnits stores a member's unit list. It keeps lists only of known members.
+// receiveUnits stores a member's unit list unless the list held for the member is newer: one from the same runtime
+// with a higher sequence. Lists arrive by message and by state exchange, over streams handled concurrently, so an
+// older list can arrive after a newer one; a list from another runtime of the member is newer, as the member restarted.
+// A list from a member not known yet is kept for when it is: memberlist can deliver it before it reports the member.
 func (m *Membership) receiveUnits(b []byte) {
 	if len(b) == 0 {
 		return
@@ -167,13 +170,19 @@ func (m *Membership) receiveUnits(b []byte) {
 		return
 	}
 	m.mu.Lock()
-	_, known := m.records[l.Member]
-	if known {
-		m.unitLists[l.Member] = receivedUnits{
-			units: l.Units,
-			nodes: l.Nodes,
-		}
+	held, ok := m.unitLists[l.Member]
+	if ok && held.incarnation == l.Incarnation && held.sequence > l.Sequence {
+		m.mu.Unlock()
+		return
 	}
+	m.unitLists[l.Member] = receivedUnits{
+		incarnation: l.Incarnation,
+		sequence:    l.Sequence,
+		units:       l.Units,
+		nodes:       l.Nodes,
+		at:          m.now(),
+	}
+	_, known := m.records[l.Member]
 	m.mu.Unlock()
 	if known {
 		notify(m.changes)
