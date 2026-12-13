@@ -269,8 +269,10 @@ sequenceDiagram
 ```
 
 - **Failure.** A failed active member is replaced within `failure_timeout + hold_down` plus one exchange of
-  advertisements and the write of the new takeover epoch.
-- **Graceful stop.** A gracefully stopped one is replaced within `hold_down` plus that write.
+  advertisements and the write of the new takeover epoch. While a higher-ranked member also waits to take over, the
+  hold-down can last up to twice as long (`hold_down` in [Configuration and outputs](#configuration-and-outputs)).
+- **Graceful stop.** A gracefully stopped one is replaced within `hold_down` plus that write, when memberlist's leave
+  message reaches the peers. If it is lost, they find the stop by probing and the failure bound applies.
 - **Which member takes over.** The decision core's rank picks it; with several `pending` members the first-ranked
   takes over after the hold-down, any after twice the hold-down.
 - **Collection.** Consumers learn the new answer at their next renewal, within 5 s by default.
@@ -460,8 +462,8 @@ jobs, but two other paths keep running on every member:
   - A member that decides before the active member's list reaches it answers `OWNED`, and its consumer keeps collecting
     until its next renewal.
   - So the unit can be collected twice for up to one renewal interval (5 s) plus the list's delivery.
-- Units that report into a node another unit also reports into are most likely one target configured under two
-  identities and collected twice. The other unit can come from the local consumers or any alive peer's list.
+- Units that report into a node another unit also reports into, as the local consumers and every alive peer's list
+  report them, are most likely one target configured under two identities and collected twice.
   - They are counted in `ha.unit_issues` and logged once per change.
   - A held member advertises no units and so no nodes: it still reports its own units in the count, and its peers stop
     counting them.
@@ -488,6 +490,7 @@ sequenceDiagram
     participant F as controlfunc
     participant R as Group runtime
     participant SF as State file
+    participant S as Ownership service
     participant C as Consumers
 
     O->>F: request with the group's choice
@@ -495,9 +498,10 @@ sequenceDiagram
     F->>R: control hook (between evaluations)
     R->>SF: save the hold, its end or the new epoch
     R->>R: decide and publish (ha-status shows it at once)
+    R->>S: publish answers
     R-->>F: role and epoch it left
     F-->>O: result, current role and epoch
-    C->>R: next renewal (within 5 s by default)
+    C->>S: next renewal (within 5 s by default)
 ```
 
 - Each Function answers once the runtime has saved and made the decision that follows.
@@ -602,8 +606,8 @@ to apply once.
 | An empty group | 400 | Nothing changes |
 | A group that does not run here | 404 | Nothing changes |
 | A save of `ha-standby` or `ha-resume` that fails before the file is replaced | 500 | Nothing changes |
-| A save whose directory sync fails after the file is replaced | Applied, answered as not confirmed durable ([state file](#takeover-epoch-and-state)) | The new state is in force |
-| A failed takeover write | 500, the reply saying that a forced standby may have ended | The group's runtime ends |
+| A save of `ha-standby` or `ha-resume` whose directory sync fails after the file is replaced | Applied, answered as not confirmed durable ([state file](#takeover-epoch-and-state)) | The new state is in force |
+| A failed takeover write, a failed directory sync included | 500, the reply saying that a forced standby may have ended | The group's runtime ends |
 | A group that stops first | 503 | Nothing changes |
 | A request whose caller gives up first | 504 or 499 | It may still apply (check `ha-status`) |
 
@@ -772,8 +776,8 @@ What happens when no probe gets an answer:
 
 - **Suspicion.** With no ack by the end of the probe interval the member is marked suspect, and the suspicion is
   gossiped. A suspicion timer starts:
-  - its shortest length is `SuspicionMult x max(1, log10 n)` probe intervals, n being the number of members in this
-    member's list, itself included;
+  - its shortest length is `SuspicionMult x max(1, log10 n)` probe intervals, n being the number of records in this
+    member's list: itself, and dead or left members not yet dropped, included;
   - when the list holds enough members to confirm the suspicion (`SuspicionMult - 2` besides itself and the suspect), it
     starts at `SuspicionMaxTimeoutMult` times that and shrinks toward the shortest length as other members
     independently report the same suspicion; otherwise it starts at the shortest length.
@@ -814,15 +818,15 @@ What happens when no probe gets an answer:
 | `Delegate.GetBroadcasts` | Collects user broadcasts to piggyback on gossip | Not used (returns none) |
 | `Delegate.LocalState`, `MergeRemoteState` | Application state exchanged on join and push/pull | The member's unit list |
 | `EventDelegate` | `NotifyJoin`, `NotifyUpdate` (metadata changed), `NotifyLeave` (dead or left) | Keeps its own view: alive with metadata and address; `failed` or `left` |
-| `AliveDelegate.NotifyAlive` | May refuse a member before it is admitted | Refuses a member whose ID or metadata does not decode |
+| `AliveDelegate.NotifyAlive` | Filters every alive message; a refused one is ignored (a new member is not admitted, a known one keeps its last state) | Refuses a member whose ID or metadata does not decode |
 | `ConflictDelegate.NotifyConflict` | Reports one name at two addresses | Logs that a member ID is used twice |
 | `MergeDelegate` | May cancel a join after seeing the other side's members | Not used |
 | `PingDelegate` | Round-trip times and ack payloads of direct probes | Not used |
 | `UpdateNode` | Re-gossips the local metadata | Called when the encoded metadata changes |
 | `SendReliable` | User message over a TCP stream, at most 20 MB | Sends the unit list when it changes or a member becomes alive |
-| `SendBestEffort` | User message in one UDP packet (`UDPBufferSize`, 1400 bytes) | Sends the leaving notice |
+| `SendBestEffort` | User message in one UDP packet, not checked against a size; memberlist's documentation ties its maximum to `UDPBufferSize` (1400 bytes) | Sends the leaving notice |
 | `Join`, `Leave`, `Shutdown` | Join through an address; announce a departure; stop | Rejoin loop per address; `Leave` then `Shutdown` on a graceful stop |
-| `Members`, `NumMembers` | The alive members | Not used: the plugin keeps its own view from the events |
+| `Members`, `NumMembers` | The members not dead or left (suspect members included) | Not used: the plugin keeps its own view from the events |
 | `GetHealthScore` | The local health score | Not used; always 0 with the plugin's settings |
 | `Label` | A label on every packet and stream, authenticated with the key | `netdata-ha:<group>` |
 | `SecretKey`, `Keyring` | AES-GCM encryption; a keyring can hold several keys for rotation | One group key; no rotation at runtime |
@@ -835,7 +839,7 @@ What happens when no probe gets an answer:
 |---|---|---|---|
 | `Name` | Host name | Member ID | Names must be unique ([Identity](#identity)) |
 | `BindAddr`, `BindPort` | `0.0.0.0`, 7946 | `listen` | No listener without `listen`, and no default port |
-| `AdvertiseAddr`, `AdvertisePort` | Chosen, 7946 | `advertise`, else the `listen` port | Peers reach the member at the address it chooses |
+| `AdvertiseAddr`, `AdvertisePort` | Chosen, 7946 | `advertise`; else memberlist's choice (the `listen` IP, or a private address with a wildcard `listen`) and the `listen` port | Peers reach the member at the address it advertises |
 | `SecretKey`, `Label` | None | Group key, `netdata-ha:<group>` | Groups and keys never mix |
 | `GossipVerifyIncoming`, `GossipVerifyOutgoing` | On | On, set explicitly | Every packet and stream is verified |
 | `ProbeInterval` | 1 s | Derived from `failure_timeout` | So a silent member is declared failed within it ([Timing](#timing)) |
@@ -1023,8 +1027,8 @@ so that the steps of [failure detection](#failure-detection) fit in it.
 **Rejoin and failover**
 
 - **Rejoin.** Every configured peer that is not an alive member is joined at start and then once per failure timeout,
-  so a partition heals within about one failure timeout after the network does. memberlist would not contact a failed
-  member again by itself ([How news spreads](#how-news-spreads)).
+  so a partition heals within about one failure timeout after the network does. memberlist stops contacting a failed
+  member `GossipToTheDeadTime` (30 s) after it died ([How news spreads](#how-news-spreads)).
   - A host name is looked up with a timeout of one failure timeout.
   - Every address it resolves to, other than this member's own and alive members', is joined at once, so one name may
     list the whole group.
@@ -1033,7 +1037,8 @@ so that the steps of [failure detection](#failure-detection) fit in it.
     peer.
 - **Failover bound.** A failed active member is replaced within `failure_timeout + hold_down` plus one exchange of
   advertisements and the write of the new takeover epoch (15 s and a little with the defaults); a graceful stop
-  within `hold_down` plus that write.
+  within `hold_down` plus that write. The cases where the hold-down runs longer, or a lost leave message turns a
+  graceful stop into a failure, are in [An active member fails or leaves](#an-active-member-fails-or-leaves).
 - **Epoch write.** The write is durable: a member that takes over reports itself active only after the state file is
   written and synced.
   - On Windows Server with real-time antivirus scanning, a program repeating the plugin's state-file write measured
