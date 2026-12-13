@@ -4,7 +4,8 @@
 failure and agree on which member holds the active role.
 
 - **Status.** It is experimental. Source builds include it only with `ENABLE_PLUGIN_HA` (installer:
-  `--enable-plugin-ha`); default builds and packages do not ship it, and it has no integration page.
+  `--enable-plugin-ha`); default builds and packages do not ship it. Its user-facing page is
+  `collector/group/metadata.yaml`.
 - **Network.** A group without a `listen` address has one member, the local Agent, and opens no socket. A group with
   one runs a peer listener (UDP and TCP on one port) over `hashicorp/memberlist`, encrypted and authenticated with the
   group's key.
@@ -711,7 +712,7 @@ sequenceDiagram
 |---|---|
 | `cmd/haplugin` | The process: resolves the state directory, this Agent's identity, the run directory and the auth token of the ownership endpoint, and runs the shared Go plugin framework |
 | `ha.go` | Composition: the status registry shared by the `group` module and the Functions, and the ownership service |
-| `collector/group` | The `group` module: one job is one group; its runtime, state file, options and charts |
+| `collector/group` | The `group` module: one job is one group; its runtime, state file, options and charts, and the integration page (`metadata.yaml`) |
 | `internal/decision` | The policy: role, takeover epoch and unit ownership from what a member sees |
 | `internal/peer` | Peer membership over memberlist: wire codec, failure detection, joins and rejoins |
 | `internal/ownersvc` | The ownership service: the local endpoint, the consumers' leases, routing to groups, the published answers |
