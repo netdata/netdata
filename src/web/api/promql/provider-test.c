@@ -961,6 +961,22 @@ finished:
     test->points = context.storage_points[0];
     test->folds = context.reconstruction_points;
     netdata_promql_engine_observations_t baseline = {0};
+    if(!test->errors && !test->gauge) {
+        // A single native or legacy page has 256 increments of two. Stop halfway
+        // between slots, then close at the exact end without requesting EOF.
+        if(provider.cursor_open(provider.context, series.handle, bounds, control, &cursor, error) != NETDATA_PROMQL_OK) {
+            test->errors++; goto close;
+        }
+        netdata_promql_point_t point;
+        int64_t stop = (int64_t)PROVIDER_BASE * 1000 + 127500;
+        test->errors += checkpoint_verify_points(&provider, cursor.handle, provider.cursor_next, 1, 127, control, error) ||
+            provider.cursor_next(provider.context, cursor.handle, stop, control, &point, error) != NETDATA_PROMQL_BEFORE_NEXT ||
+            context.storage_points[0] - test->points != 127 || context.reconstruction_points - test->folds != 127 ||
+            checkpoint_verify_points(&provider, cursor.handle, provider.cursor_next, 128, 256, control, error);
+        provider.cursor_close(provider.context, cursor.handle, account);
+        cursor = (netdata_promql_cursor_open_t){0};
+        test->errors += context.storage_points[0] - test->points != 256 || context.reconstruction_points - test->folds != 256;
+    }
     if(!test->errors && test->gauge) {
         netdata_promql_allocation_handle_t *one = NULL;
         if(netdata_promql_engine_observations(test->engine, &baseline) != NETDATA_PROMQL_OK ||
