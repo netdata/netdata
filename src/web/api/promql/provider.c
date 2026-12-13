@@ -82,6 +82,7 @@ typedef struct {
 
 enum {
     PAGE_GAUGE,
+    PAGE_GAUGE_PACKED,
     PAGE_COUNTER_NATIVE,
     PAGE_COUNTER_LEGACY,
     PAGE_COUNTER_LEGACY_ABSOLUTE,
@@ -300,7 +301,7 @@ static void flush_span_work(PROMQL_CURSOR *cursor, PROMQL_SPAN_STATE *span) {
 static void count_page_points(PROMQL_CURSOR *cursor, uint32_t count) {
     PROMQL_PROVIDER_CONTEXT *owner = cursor->physical->query->context;
     promql_provider_count(owner, &owner->storage_points[0], count);
-    if(cursor->page_kind != PAGE_GAUGE)
+    if(cursor->physical->incremental)
         promql_provider_count(owner, &owner->reconstruction_points, count);
 }
 
@@ -417,10 +418,10 @@ static time_t projection_keep_from(const PROMQL_CURSOR *cursor) {
     return (time_t)MAX(INT64_C(1), promql_ceil_seconds(cursor->from_ms));
 }
 
-static uint64_t gauge_bits(const STORAGE_POINT *point) {
-    if(isnan(point->sum)) return PROMQL_STALE_BITS;
-    if(point->count == 1) return netdata_promql_double_bits(point->sum);
-    return netdata_promql_double_bits(point->count ? (double)point->sum / point->count : NAN);
+static uint64_t gauge_bits(NETDATA_DOUBLE sum, uint32_t count) {
+    if(isnan(sum)) return PROMQL_STALE_BITS;
+    if(count == 1) return netdata_promql_double_bits(sum);
+    return netdata_promql_double_bits(count ? (double)sum / count : NAN);
 }
 
 static inline uint8_t counter_page_kind(const RRDENG_DEMAND_PAGE *page, const PROMQL_PROVIDER_CONTEXT *owner) {
@@ -444,7 +445,7 @@ static bool projection_sample(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projecti
                               uint64_t *bits) {
     PROMQL_PHYSICAL *physical = cursor->physical;
     if(!physical->incremental) {
-        *bits = gauge_bits(point);
+        *bits = gauge_bits(point->sum, point->count);
         return true;
     }
     PROMQL_PROVIDER_CONTEXT *owner = physical->query->context;
@@ -764,7 +765,13 @@ static void bind_forward_page(PROMQL_CURSOR *cursor) {
     if(position >= limit) return;
     // The initial counter basis belongs to project_next. Only the format and
     // sign policy are page-local, the running projection crosses page changes.
-    cursor->page_kind = physical->incremental ? counter_page_kind(page, physical->query->context) : PAGE_GAUGE;
+    if(physical->incremental)
+        cursor->page_kind = counter_page_kind(page, physical->query->context);
+    else {
+        uint32_t type = pgd_type(page->data);
+        cursor->page_kind = type == RRDENG_PAGE_TYPE_ARRAY_32BIT || type == RRDENG_PAGE_TYPE_GORILLA_32BIT
+                                ? PAGE_GAUGE_PACKED : PAGE_GAUGE;
+    }
     cursor->page_accounted = position;
     cursor->page_limit = limit;
 }
@@ -784,16 +791,19 @@ static uint32_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms,
                 cursor->to_ms = until_ms;
                 return NETDATA_PROMQL_BEFORE_NEXT;
             }
-            // The decoder initializes the point on success. A failure only consumes its error.
+            // A packed gauge has one value and its timestamp is already known.
             STORAGE_POINT point;
             RRDENG_READ_ERROR failure;
-            if(!rrdeng_reader_point(forward->reader, (uint32_t)position, &point, NULL, &failure)) {
+            bool packed = cursor->page_kind == PAGE_GAUGE_PACKED;
+            bool valid = packed ? rrdeng_reader_gauge(forward->reader, (uint32_t)position, &point.sum, &failure)
+                                : rrdeng_reader_point(forward->reader, (uint32_t)position, &point, NULL, &failure);
+            if(!valid) {
                 flush_page_points(cursor);
                 return reader_error_control(cursor, control, failure, error);
             }
             uint64_t bits;
-            if(cursor->page_kind == PAGE_GAUGE)
-                bits = gauge_bits(&point);
+            if(packed || cursor->page_kind == PAGE_GAUGE)
+                bits = gauge_bits(point.sum, packed ? 1 : point.count);
             else if(!counter_bits(forward, &point, cursor->page_kind, &bits)) {
                 // The slot was read and reconstruction attempted, but next has not advanced.
                 flush_page_points(cursor);

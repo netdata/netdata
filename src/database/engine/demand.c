@@ -1412,8 +1412,8 @@ RRDENG_DEMAND_STATUS rrdeng_reader_window_next(RRDENG_READER *reader, time_t kee
     return status;
 }
 
-static bool read_point(RRDENG_READER *reader, const READER_PAGE *pin, PGDC *cursor, uint32_t position,
-                       STORAGE_POINT *point, double *origin, RRDENG_READ_ERROR *error) {
+static inline bool read_slot(RRDENG_READER *reader, const READER_PAGE *pin, PGDC *cursor, uint32_t position,
+                             STORAGE_POINT *point, double *origin, NETDATA_DOUBLE *gauge, RRDENG_READ_ERROR *error) {
     *error = reader->error;
     if(error->code) return false;
     // Demand acquisition and the root output row own cancellation cadence, not each decoded point.
@@ -1424,14 +1424,20 @@ static bool read_point(RRDENG_READER *reader, const READER_PAGE *pin, PGDC *curs
     const RRDENG_DEMAND_PAGE *page = &pin->geometry;
     bool seek = cursor->pgd != page->data || cursor->position != position;
     if(seek) pgdc_reset(cursor, page->data, position);
-    point->end_time_s = page->first + (time_t)position * page->cadence;
-    point->start_time_s = point->end_time_s - page->cadence;
-    bool valid = pgdc_get_next_point_with_origin(cursor, position, point, origin);
+    bool valid;
+    if(gauge)
+        valid = pgdc_get_next_gauge(cursor, position, gauge);
+    else {
+        point->end_time_s = page->first + (time_t)position * page->cadence;
+        point->start_time_s = point->end_time_s - page->cadence;
+        valid = pgdc_get_next_point_with_origin(cursor, position, point, origin) &&
+                !(point->flags & SP_FLAG_COUNTER_INVALID);
+    }
     if(seek) {
         reader->work.codec_prefix += cursor->codec_prefix;
         reader->work.counter_prefix += cursor->counter_prefix;
     }
-    if(!valid || (point->flags & SP_FLAG_COUNTER_INVALID)) {
+    if(!valid) {
         error->code = RRDENG_READ_PAYLOAD;
         error->slot = position;
         error->file = pin->location.file;
@@ -1451,6 +1457,15 @@ static bool read_point(RRDENG_READER *reader, const READER_PAGE *pin, PGDC *curs
 failed:
     reader->error = *error;
     return false;
+}
+
+static bool read_point(RRDENG_READER *reader, const READER_PAGE *pin, PGDC *cursor, uint32_t position,
+                       STORAGE_POINT *point, double *origin, RRDENG_READ_ERROR *error) {
+    return read_slot(reader, pin, cursor, position, point, origin, NULL, error);
+}
+
+bool rrdeng_reader_gauge(RRDENG_READER *reader, uint32_t position, NETDATA_DOUBLE *value, RRDENG_READ_ERROR *error) {
+    return read_slot(reader, reader->front, &reader->cursor, position, NULL, NULL, value, error);
 }
 
 bool rrdeng_reader_point_with_origin(RRDENG_READER *reader, uint32_t position, STORAGE_POINT *point,

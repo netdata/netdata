@@ -157,6 +157,8 @@ bool rrdeng_reader_window_release(RRDENG_READER *reader, time_t first,
                         const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
 bool rrdeng_reader_point(RRDENG_READER *reader, uint32_t position, STORAGE_POINT *point,
                        const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
+// For bound ordinary tier-0 pages. Caller owns the timestamp and polls at page and row boundaries.
+bool rrdeng_reader_gauge(RRDENG_READER *reader, uint32_t position, NETDATA_DOUBLE *value, RRDENG_READ_ERROR *error);
 // The projection consumes the origin only after it accepts a candidate at a tier boundary.
 bool rrdeng_reader_point_with_origin(RRDENG_READER *reader, uint32_t position, STORAGE_POINT *point,
                        double *origin, RRDENG_READ_ERROR *error);

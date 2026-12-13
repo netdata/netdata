@@ -657,6 +657,39 @@ int pgd_counter_test(void) {
         uint64_t last;
         check(rrdeng_extent_page_end_time_s(&descriptor, &last) && last == 220,
               "ordinary extent timing keeps its existing union interpretation");
+
+        PGD *page = pgd_create(type, 4);
+        pgd_append_point(page, 1, 1, 1, 1, 1, 0, SN_DEFAULT_FLAGS, 0);
+        pgd_append_point(page, 2, -2.5, -2.5, -2.5, 1, 0, SN_FLAG_RESET, 1);
+        pgd_append_point(page, 3, NAN, NAN, NAN, 0, 0, SN_DEFAULT_FLAGS, 2);
+        pgd_append_point(page, 4, 4, 4, 4, 1, 0, SN_DEFAULT_FLAGS, 3);
+        PGDC cursor;
+        pgdc_reset(&cursor, page, 1);
+        NETDATA_DOUBLE gauge = 0;
+        if(type == RRDENG_PAGE_TYPE_ARRAY_TIER1)
+            check(!pgdc_get_next_gauge(&cursor, 1, &gauge) && cursor.position == 1, "reject rollups");
+        else {
+            check(pgdc_get_next_gauge(&cursor, 1, &gauge) && gauge == -2.5, "signed gauge after seek");
+            check(pgdc_get_next_gauge(&cursor, 2, &gauge) && isnan(gauge), "packed gauge gap");
+            STORAGE_POINT point = STORAGE_POINT_UNSET;
+            check(pgdc_get_next_point(&cursor, 3, &point) && point.sum == 4, "shared gauge cursor position");
+            check(!pgdc_get_next_gauge(&cursor, 4, &gauge), "gauge at end of page");
+        }
+        if(type == RRDENG_PAGE_TYPE_GORILLA_32BIT) {
+            // An extra declared slot past the encoded bits must fail, never become a gap.
+            uint32_t bytes = pgd_disk_footprint(page);
+            void *disk = dbengine_extent_alloc(bytes);
+            pgd_copy_to_extent(page, static_cast<uint8_t *>(disk), bytes);
+            static_cast<gorilla_buffer_t *>(disk)->header.entries++;
+            PGD *corrupt = pgd_create_from_disk_data(type, disk, bytes);
+            check(corrupt != PGD_EMPTY && pgd_slots_used(corrupt) == 5, "extra declared Gorilla slot");
+            pgdc_reset(&cursor, corrupt, 3);
+            check(pgdc_get_next_gauge(&cursor, 3, &gauge) && gauge == 4, "last encoded gauge");
+            check(!pgdc_get_next_gauge(&cursor, 4, &gauge), "gauge past encoded bits");
+            pgd_free(corrupt);
+            dbengine_extent_free(disk, bytes);
+        }
+        pgd_free(page);
     }
     for(uint8_t type : types) {
         PGD *page = pgd_create(type, 8);
@@ -684,6 +717,8 @@ int pgd_counter_test(void) {
         for(PGD *subject : pages) {
             PGDC cursor;
             pgdc_reset(&cursor, subject, 0);
+            NETDATA_DOUBLE gauge;
+            check(!pgdc_get_next_gauge(&cursor, 0, &gauge) && cursor.position == 0, "reject counter pages");
             for(uint32_t slot = 0; slot < 4; slot++) {
                 STORAGE_POINT sp = STORAGE_POINT_UNSET;
                 sp.start_time_s = 3 * slot;

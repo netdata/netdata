@@ -1282,44 +1282,57 @@ void pgdc_reset(PGDC *pgdc, PGD *pgd, uint32_t position)
     pgdc_seek(pgdc, position);
 }
 
-ALWAYS_INLINE_HOT_FLATTEN
-static bool pgdc_decode_next_point(PGDC *pgdc, uint32_t expected_position __maybe_unused, STORAGE_POINT *sp)
-{
+static inline bool pgdc_has_next(PGDC *pgdc, uint32_t expected_position __maybe_unused) {
     if (!pgdc->pgd || pgdc->pgd == PGD_EMPTY || pgdc->position >= pgdc->slots)
-    {
+        return false;
+
+    internal_fatal(pgdc->position != expected_position, "Wrong expected cursor position");
+    return true;
+}
+
+static inline bool pgdc_read_number(PGDC *pgdc, uint8_t type, storage_number *number) {
+    if(type == RRDENG_PAGE_TYPE_GORILLA_32BIT) {
+        pgdc->position++;
+        return gorilla_reader_read(&pgdc->gr, number);
+    }
+    if(type == RRDENG_PAGE_TYPE_ARRAY_32BIT) {
+        *number = ((storage_number *)pgdc->pgd->raw.data)[pgdc->position++];
+        return true;
+    }
+    return false;
+}
+
+bool pgdc_get_next_gauge(PGDC *pgdc, uint32_t expected_position, NETDATA_DOUBLE *value) {
+    storage_number number;
+    // Use the exact type. Counter pages share the codec but require reconstruction.
+    if(!pgdc_has_next(pgdc, expected_position) || !pgdc_read_number(pgdc, pgdc->pgd->type, &number))
+        return false;
+    *value = unpack_storage_number(number);
+    return true;
+}
+
+ALWAYS_INLINE_HOT_FLATTEN
+static bool pgdc_decode_next_point(PGDC *pgdc, uint32_t expected_position, STORAGE_POINT *sp)
+{
+    if(!pgdc_has_next(pgdc, expected_position)) {
         storage_point_empty(*sp, sp->start_time_s, sp->end_time_s);
         return false;
     }
 
-    internal_fatal(pgdc->position != expected_position, "Wrong expected cursor position");
-
-    switch (rrdeng_page_type_base(pgdc->pgd->type))
-    {
-        case RRDENG_PAGE_TYPE_GORILLA_32BIT: {
-            pgdc->position++;
-
-            uint32_t n = 666666666;
-            bool ok = gorilla_reader_read(&pgdc->gr, &n);
-
-            if (ok) {
-                pgd_decode_number(pgdc->pgd, n, sp);
-            } else {
-                storage_point_empty(*sp, sp->start_time_s, sp->end_time_s);
-            }
-
-            return ok;
-        }
-        case RRDENG_PAGE_TYPE_ARRAY_TIER1: {
-            return pgd_decode_tier1(pgdc->pgd, pgdc->position++, sp);
-        }
+    uint8_t type = rrdeng_page_type_base(pgdc->pgd->type);
+    switch(type) {
+        case RRDENG_PAGE_TYPE_GORILLA_32BIT:
         case RRDENG_PAGE_TYPE_ARRAY_32BIT: {
-            storage_number *array = (storage_number *) pgdc->pgd->raw.data;
-            storage_number n = array[pgdc->position++];
-
-            pgd_decode_number(pgdc->pgd, n, sp);
-
+            storage_number number;
+            if(!pgdc_read_number(pgdc, type, &number)) {
+                storage_point_empty(*sp, sp->start_time_s, sp->end_time_s);
+                return false;
+            }
+            pgd_decode_number(pgdc->pgd, number, sp);
             return true;
         }
+        case RRDENG_PAGE_TYPE_ARRAY_TIER1:
+            return pgd_decode_tier1(pgdc->pgd, pgdc->position++, sp);
         default: {
             static bool logged = false;
             if (!logged)

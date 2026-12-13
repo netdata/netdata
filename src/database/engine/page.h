@@ -71,6 +71,8 @@ size_t pgd_append_point_with_retained(PGD *pg,
                       STORAGE_POINT *retained);
 
 void pgdc_reset(PGDC *pgdc, PGD *pgd, uint32_t position);
+// Single-value slots on ordinary array and Gorilla pages only.
+bool pgdc_get_next_gauge(PGDC *pgdc, uint32_t expected_position, NETDATA_DOUBLE *value);
 // For native counters, capture the running origin before this slot, including any prefix gaps.
 bool pgdc_get_next_point_with_origin(PGDC *pgdc, uint32_t expected_position, STORAGE_POINT *sp, double *origin);
 bool pgdc_get_next_point(PGDC *pgdc, uint32_t expected_position, STORAGE_POINT *sp);

@@ -183,6 +183,8 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
     int errors = status != test->status;
     if(tracing) errors += trace.below_bound;
     if(check_interior) errors += !trace.checked_interior;
+    if(check_interior || sparse || sparse_overlap)
+        errors += context.reconstruction_points != 0;
     netdata_promql_query_observations_t observations = {0};
     if(report) netdata_promql_report_observations(report, &observations);
     if(sparse || sparse_overlap || sparse_counter) {
