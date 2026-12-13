@@ -200,7 +200,7 @@ modules:
               required: false
               group: Virtual Node
               detailed_description: |
-                A job is identified by the network and address in `dsn`.
+                A job is identified by the network and address in `dsn`. With `my.cnf` set, it is identified by the job name.
         examples:
           folding:
             title: Config

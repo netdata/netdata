@@ -10,4 +10,4 @@ keywords:
   - websphere
   - jmx
   - application-server
-ha_identity: "A job is identified by the host and port of the naming service in `jmx_url`."
+ha_identity: "A job is identified by the host and port of the naming service in `jmx_url` (a `/jndi/` URL), else by the host and port of the service URL itself. A URL that carries an encoded stub or IOR is identified by the job name."
