@@ -252,6 +252,8 @@ type gateProbe struct {
 	// v2 makes the module a V2 collector that emits a chart on every
 	// collection; Init, Check and their holds behave as the V1 one's.
 	v2 bool
+	// jobConfigLifecycle, when set, is the module's job config lifecycle.
+	jobConfigLifecycle collectorapi.JobConfigLifecycle
 }
 
 // waitInit counts an Init and waits while Init is held.
@@ -439,6 +441,7 @@ func (p *gateProbe) creator() collectorapi.Creator {
 			}
 		}
 	}
+	creator.JobConfigLifecycle = p.jobConfigLifecycle
 	if p.activationDependencies {
 		creator.ActivationDependencies = func(map[string]any) ([]collectorapi.ActivationDependency, error) {
 			return []collectorapi.ActivationDependency{{
