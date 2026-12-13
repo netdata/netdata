@@ -990,6 +990,12 @@ collects.
     registers a unit again, so a commit prepared before the deadline cannot extend it. The record keeps the dormant
     claim until its next commit, which finds no registration and derives the claim as if there had been none: no
     claim, unless that commit resolves the job as shared.
+  - A build is in flight from the commit that dispatches it until the commit of its outcome: while the record
+    prepares or starts it, and while a waiting record's work is not the one its wait parked (the record keeps that
+    work's token). A woken wait resumes through a commit that gives the work a new attempt, and a Store change gives
+    a waiting job a new activation, so a stale claim stays held with its node while either builds, whatever commits
+    in between. The build's outcome decides the claim; one that parks again without resolving the new sharing turns
+    it dormant.
   - Expiry takes no lane, although a dormant claim can have a build in flight: a changed configuration retrying, or a
     carried claim whose configuration builds in the new run. Expiry before the build's deciding read makes the read
     find no registration, so the build waits in standby and its commit registers the unit again. Expiry after that

@@ -221,7 +221,11 @@ type candidateRecord struct {
 	// OwnershipWait tells, in the waiting phase, that the wait is for
 	// collection ownership. A preflight that suspends the activation keeps it,
 	// and so does a dependency change that retains a new one.
-	OwnershipWait    bool
+	OwnershipWait bool
+	// WaitToken is, in the waiting phase, the work the wait parked. A resume
+	// gives that work a new attempt and a dependency change a new Active, so an
+	// Active with another token has its build in flight (buildInFlight).
+	WaitToken        candidateWorkToken
 	SearchClosed     bool
 	Entries          map[candidateKey]*candidateEntry
 	Pass             []candidateKey
@@ -600,6 +604,22 @@ func (c *candidateController) reconcileWork(d *candidateDelta) bool {
 		d.Decision.Revoke = true
 	}
 	return proposalRevoked || activeRevoked
+}
+
+// buildInFlight reports whether the Active work has a build running or due:
+// it prepares or starts, or it waits with work the wait did not park.
+func (r *candidateRecord) buildInFlight() bool {
+	if r.Active == nil {
+		return false
+	}
+	switch r.Phase {
+	case candidatePreparing, candidateStarting:
+		return true
+	case candidateWaitingPhase:
+		return r.Active.Token != r.WaitToken
+	default:
+		return false
+	}
 }
 
 func (r *candidateRecord) executionOwner() *candidateWork {
@@ -1171,7 +1191,7 @@ func (c *candidateController) prepareOutcome(name string, token candidateWorkTok
 	}
 	if outcome.Kind == candidateWaiting && !outcome.AdmitWaiting {
 		if !tentative {
-			r.Phase, r.OwnershipWait = candidateWaitingPhase, outcome.OwnershipWait
+			r.Phase, r.OwnershipWait, r.WaitToken = candidateWaitingPhase, outcome.OwnershipWait, token
 		}
 		return d, nil
 	}
@@ -1214,7 +1234,7 @@ func (c *candidateController) prepareOutcome(name string, token candidateWorkTok
 		if err := c.admitOutcome(d, e.Key, dyncfg.StatusAccepted, true, tentative); err != nil {
 			return nil, err
 		}
-		r.Phase, r.OwnershipWait = candidateWaitingPhase, outcome.OwnershipWait
+		r.Phase, r.OwnershipWait, r.WaitToken = candidateWaitingPhase, outcome.OwnershipWait, token
 		return d, nil
 	case candidateSourceRevoked, candidateAdmittedInvalid:
 		reason, listed := candidateManualSourceRevoked, outcome.Listed
@@ -1268,7 +1288,7 @@ func (c *candidateController) prepareOutcome(name string, token candidateWorkTok
 		r.Block = outcome.Block
 		r.Phase = candidateBlocked
 		if outcome.Block == candidateBlockAcceptedWait {
-			r.Phase, r.OwnershipWait = candidateWaitingPhase, false
+			r.Phase, r.OwnershipWait, r.WaitToken = candidateWaitingPhase, false, token
 		}
 		if outcome.Block == candidateBlockFailedRetry && outcome.Retry.cadence > 0 {
 			e.setRetry(outcome.Retry, now)
