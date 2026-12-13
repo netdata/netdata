@@ -33,7 +33,7 @@
       },
       "conf_path": {
         "title": "Path to unbound.conf",
-        "description": "The absolute path to the Unbound configuration file. Providing this path enables the tool to make adjustments based on the 'remote-control' section.",
+        "description": "The absolute path to the Unbound configuration file on this host. Read only when the address is local (a loopback or unspecified IP, localhost, or a Unix socket), to take the address, TLS and cumulative stats settings from it; ignored for any other address.",
         "type": "string",
         "default": "/etc/unbound/unbound.conf"
       },
