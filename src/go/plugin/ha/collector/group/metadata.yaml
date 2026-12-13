@@ -108,7 +108,7 @@ modules:
             One job per group. Configure the same group, with its own `listen` address, on every member. Groups can also be configured in the Agent's Dynamic Configuration, in its High Availability tab.
         options:
           description: |
-            Options apply per group. The job name is the group name: lowercase letters, digits, `_` and `-`, starting with a letter or digit, at most 64 characters.
+            Options apply per group. The job name is the group name: lowercase letters, digits, `_` and `-`, starting with a letter or digit, at most 64 characters; Windows device names such as `con` or `nul` are refused.
           folding:
             title: Config options
             enabled: true
@@ -197,7 +197,7 @@ modules:
             cause: The group lists `peers` but has no `listen` address. `advertise requires listen` has the same cause.
             fix: |
               Set `listen`, or remove `peers` and `advertise` for a group of one.
-          - error: listen port is used by group `name`
+          - error: listen port is used by group "name"
             cause: Two groups on this Agent use the same `listen` port.
             fix: |
               Give each group its own port.
