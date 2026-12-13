@@ -21,7 +21,9 @@ def tool_path(name, env):
     """Keep the caller's tool selection when a build runs in another directory."""
     if os.path.isabs(name):
         return str(name)
-    executable = shutil.which(name, path=env.get("PATH"))
+    # An empty PATH searches the caller directory. An absent PATH uses os.defpath.
+    search = os.pathsep.join(os.get_exec_path(env)) or os.curdir
+    executable = shutil.which(name, path=search)
     if executable is None:
         raise FileNotFoundError(f"missing executable: {name}")
     # Resolving symlinks would change the name seen by rustup and compiler drivers.

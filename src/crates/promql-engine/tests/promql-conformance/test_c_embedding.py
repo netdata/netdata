@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import build
 import c_embedding
@@ -28,21 +29,33 @@ def witnesses():
 
 
 class ToolSelection(unittest.TestCase):
-    def test_relative_path_selects_the_same_tool_after_changing_directory(self):
+    def setUp(self):
         scratch = c_embedding.HERE / ".tmp"
         scratch.mkdir(exist_ok=True)
-        task = build.directory(tempfile.mkdtemp(prefix="tool-path-", dir=build.directory(scratch)))
-        child = task / "child"
-        child.mkdir()
+        self.task = build.directory(tempfile.mkdtemp(prefix="tool-path-", dir=build.directory(scratch)))
         # Compilers and rustup shims use their invocation name to select a mode.
-        alias = task / "compiler-alias"
-        alias.symlink_to(sys.executable)
-        env = dict(os.environ, PATH=os.path.relpath(task))
-        args = [alias.name, "--version"]
+        self.alias = self.task / "compiler-alias"
+        self.alias.symlink_to(sys.executable)
+
+    def test_empty_path_searches_caller_directory(self):
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.task)
+        self.assertEqual(build.tool_path(self.alias.name, {"PATH": ""}), str(self.alias))
+
+    def test_missing_path_uses_system_default(self):
+        with patch.dict(os.environ, PATH=str(self.task)):
+            with self.assertRaises(FileNotFoundError):
+                build.tool_path(self.alias.name, {})
+
+    def test_relative_path_selects_the_same_tool_after_changing_directory(self):
+        child = self.task / "child"
+        child.mkdir()
+        env = dict(os.environ, PATH=os.path.relpath(self.task))
+        args = [self.alias.name, "--version"]
         with self.subTest("embedding"):
-            result = c_embedding.command(task, "probe", args, child, env)
-            self.assertEqual(os.path.basename(result.args[0]), alias.name)
-            self.assertTrue(os.path.samefile(result.args[0], alias))
+            result = c_embedding.command(self.task, "probe", args, child, env)
+            self.assertEqual(os.path.basename(result.args[0]), self.alias.name)
+            self.assertTrue(os.path.samefile(result.args[0], self.alias))
         with self.subTest("build"):
             build.run(args, child, env)
 
