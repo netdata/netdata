@@ -25,7 +25,10 @@ import "github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 // Implementations MUST NOT do I/O, read files or resolve anything, and MUST
 // NOT include credentials in the input. Return the zero value when the
 // configuration does not identify the target; the job name is used then.
-// Return decode's error as is. Once shipped, the input is a compatibility
+// Return decode's error as is. A collector that names one endpoint, a URL or
+// a "host:port" address, declares it with ownershipunit.URLTarget or
+// ownershipunit.AddressTarget, which return ownershipunit.ErrLocalTarget for
+// a target local to each Agent. Once shipped, the input is a compatibility
 // contract: changing it changes the identifier, and Agents on different
 // versions stop agreeing.
 type TargetIdentifier interface {

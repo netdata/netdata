@@ -120,8 +120,10 @@ func callTargetIdentity(
 		}
 	}()
 	if identity, err = identifier.TargetIdentity(decode); err != nil {
-		if errors.Is(err, ownershipunit.ErrConfigDecode) {
-			return ownershipunit.TargetIdentity{}, ownershipunit.ErrConfigDecode
+		for _, known := range []error{ownershipunit.ErrConfigDecode, ownershipunit.ErrLocalTarget} {
+			if errors.Is(err, known) {
+				return ownershipunit.TargetIdentity{}, known
+			}
 		}
 		// Collector messages may quote configured values; keep only a public one.
 		if public, ok := dyncfg.PublicMessage(err); ok {
