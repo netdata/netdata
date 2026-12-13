@@ -12,6 +12,30 @@ use crate::{
     streaming::{Row, SeriesReader, SeriesSource},
 };
 
+// Borrow a float through every live slot. Only histograms need a projected
+// view at the opening tick, and each live input is credited once per read.
+#[inline(always)]
+pub(super) fn visit_window_member(
+    sample: &SampleRef<'_>,
+    lower: i64,
+    grid: Grid,
+    row: &Row,
+    consume: impl FnOnce(&SampleRef<'_>, u64),
+) {
+    if sample.time_ms <= lower || sample.value.is_stale() {
+        return;
+    }
+    let projected;
+    let (member, units) = if let SampleValueRef::Float(_) = sample.value {
+        (sample, 1)
+    } else {
+        projected = numeric::first_window_view(*sample, grid);
+        (&projected, weight(projected.value))
+    };
+    row.samples_read(units);
+    consume(member, units);
+}
+
 fn numerical_member<'a>(
     step: &'a mut FoldStep,
     work: HistogramWork<'a>,
@@ -179,23 +203,13 @@ impl MovingScan {
         let mut release = true;
         work.max_windows = work.max_windows.max(1);
         let visit = |sample: &SampleRef<'_>, lower, grid, row: &Row| {
-            let time = sample.time_ms;
-            if time > lower && !sample.value.is_stale() {
-                // Only float histograms can change representation at the opening tick.
-                let projected;
-                let (member, units_read) = if let SampleValueRef::Float(_) = sample.value {
-                    (sample, 1)
-                } else {
-                    projected = numeric::first_window_view(*sample, grid);
-                    (&projected, weight(projected.value))
-                };
-                row.samples_read(units_read);
+            visit_window_member(sample, lower, grid, row, |member, units_read| {
                 add_units(&mut units, units_read, row.account);
                 work.folds = work.folds.saturating_add(1);
                 release = consume(member);
-            }
+            });
             // Stale markers cannot end an earlier member's need for replay.
-            Ok(release.then_some(time))
+            Ok(release.then_some(sample.time_ms))
         };
         if may_replay_native {
             self.advance_forward(reader, tick, row, visit)?;

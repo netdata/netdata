@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
-    window::{InstantTail, LiveSlots, window_function},
+    window::{InstantTail, LiveSlots, visit_window_member, window_function},
     *,
 };
 use crate::{
@@ -326,7 +326,7 @@ impl MovingFold {
         let units = weight(sample.value);
         macro_rules! feed {
             ($state:expr) => {
-                receive($state, capacity, kind, sample, units, skip, live, row, work)
+                receive($state, capacity, kind, &sample, units, skip, live, row, work)
             };
         }
         match self {
@@ -382,7 +382,7 @@ trait Slot {
     fn receive(
         &mut self,
         kind: FoldKind,
-        sample: SampleRef<'_>,
+        sample: &SampleRef<'_>,
         units: u64,
         row: &Row,
     );
@@ -424,7 +424,7 @@ impl<const COUNT: usize> Slot for Tally<COUNT> {
         }
     }
 
-    fn receive(&mut self, _: FoldKind, _: SampleRef<'_>, units: u64, row: &Row) {
+    fn receive(&mut self, _: FoldKind, _: &SampleRef<'_>, units: u64, row: &Row) {
         add_units(&mut self.units, units, row.account);
         if let Some(count) = self.count.first_mut() {
             add_units(count, 1, row.account);
@@ -459,7 +459,7 @@ impl Slot for Number {
     fn receive(
         &mut self,
         kind: FoldKind,
-        sample: SampleRef<'_>,
+        sample: &SampleRef<'_>,
         units: u64,
         row: &Row,
     ) {
@@ -517,7 +517,7 @@ impl Slot for Extremum {
     fn receive(
         &mut self,
         kind: FoldKind,
-        sample: SampleRef<'_>,
+        sample: &SampleRef<'_>,
         units: u64,
         row: &Row,
     ) {
@@ -563,7 +563,7 @@ impl Slot for Timestamp {
     fn receive(
         &mut self,
         kind: FoldKind,
-        sample: SampleRef<'_>,
+        sample: &SampleRef<'_>,
         units: u64,
         row: &Row,
     ) {
@@ -601,7 +601,7 @@ fn receive<T: Slot>(
     state: &mut Option<AccountedBox<FoldSlots<T>>>,
     capacity: usize,
     kind: FoldKind,
-    sample: SampleRef<'_>,
+    sample: &SampleRef<'_>,
     units: u64,
     skip: usize,
     live: usize,
@@ -652,16 +652,13 @@ fn advance<S: SeriesSource, T: Slot>(
     let kind = fold_kind(operator);
     let capacity = scan.live_capacity(tick);
     let mut allocation_failure = None;
-    scan.advance_live(reader, tick, row, |&sample, lower, grid, row| {
-        let sample = numeric::first_window_view(sample, grid);
-        if sample.time_ms > lower && !sample.value.is_stale() {
-            let units = weight(sample.value);
-            row.samples_read(units);
+    scan.advance_live(reader, tick, row, |sample, lower, grid, row| {
+        visit_window_member(sample, lower, grid, row, |member, units| {
             if allocation_failure.is_none() {
-                let live = scan.live_memberships(sample.time_ms, lower, capacity);
-                allocation_failure = receive(state, capacity, kind, sample, units, 0, live, row, work).err();
+                let live = scan.live_memberships(member.time_ms, lower, capacity);
+                allocation_failure = receive(state, capacity, kind, member, units, 0, live, row, work).err();
             }
-        }
+        });
         Ok(Some(sample.time_ms))
     })?;
     row.control.check()?;
