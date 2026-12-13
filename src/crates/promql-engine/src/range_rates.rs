@@ -984,7 +984,25 @@ impl InstantStep {
             return Ok(());
         }
         let account = work.account();
-        let points = if matches!(sample.value, SampleValueRef::Float(_)) {
+        let points = if let SampleValueRef::Float(value) = sample.value {
+            // Both slots keep their one-sample charges. A checked copy can
+            // fail after expiration, so it must follow the normal move below.
+            if work.is_streaming()
+                && let [Some(first), Some(last)] = &mut self.floats
+                && first.float_samples.as_ref().is_some_and(|s| s.accounting().same_query(account))
+                && last.float_samples.as_ref().is_some_and(|s| s.accounting().same_query(account))
+                && let (OwnedValue::Float(a), OwnedValue::Float(b)) =
+                    (&mut first.point.value, &mut last.point.value)
+            {
+                work.step_cancellable(1)?;
+                *a = *b;
+                first.point.time = last.point.time;
+                first.point.start = last.point.start;
+                *b = value;
+                last.point.time = sample.time_ms;
+                last.point.start = if self.start_timestamps { sample.start_time_ms } else { 0 };
+                return Ok(());
+            }
             &mut self.floats
         } else {
             &mut self.histograms
@@ -3762,7 +3780,7 @@ mod tests {
                         .unwrap();
                     }
                 });
-            // Each input costs a copy, but only two floats can be live.
+            // Each input charges one unit of work, but only two floats can be live.
             assert_eq!(row.work.get(), 4096);
             assert_eq!((owners.created, owners.released), (2, 0));
             assert_eq!(account.current_samples(), 2);
@@ -3771,6 +3789,56 @@ mod tests {
             step.expire(4_096_000);
             assert_eq!(account.current_samples(), 0);
         }
+    }
+
+    #[test]
+    fn streaming_instant_pair_rotates_starts_and_expires_the_right_owner() {
+        let control = Control::default();
+        let point = |time_ms, start_time_ms, value| SampleRef {
+            time_ms,
+            start_time_ms,
+            value: SampleValueRef::Float(value),
+        };
+        for (counter, starts, expected) in [(true, true, 5.0), (true, false, 1.0), (false, true, 2.0)] {
+            let account = EngineAccounting::default().query();
+            let row = crate::streaming::Row::new(&control, &account);
+            let mut step = InstantStep::new(counter, starts);
+            for sample in [
+                point(1000, 0, 100.0),
+                point(4000, 3100, 8.0),
+                point(5000, 0, f64::from_bits(crate::value::STALE_NAN_BITS)),
+                point(6000, 4000, 10.0),
+            ] {
+                step.receive_with(sample, HistogramWork::streaming(&row)).unwrap();
+            }
+            assert_eq!(row.work.get(), 3);
+            // The live pair spans 2 s. A new counter starts at the preceding
+            // sample time, so irate is 10/2 with starts and (10-8)/2 without.
+            // A gauge always gives the unscaled difference, 10-8.
+            let output = step.finish_window(0, &control, &account).unwrap();
+            assert!(matches!(output.value, Some(OwnedValue::Float(value)) if value == expected));
+            drop(output);
+            step.expire(4000);
+            assert_eq!(account.current_samples(), 1);
+            step.expire(6000);
+            assert_eq!(account.current_samples(), 0);
+        }
+
+        // The middle lease must expire with its point even if the oldest
+        // lease belongs to the query that supplies the third value.
+        let engine = EngineAccounting::default();
+        let a = engine.query();
+        let b = engine.query();
+        let mut step = InstantStep::new(true, false);
+        for (time, account) in [(1000, &a), (4000, &b), (6000, &a)] {
+            let row = crate::streaming::Row::new(&control, account);
+            step.receive_with(point(time, 0, 1.0), HistogramWork::streaming(&row)).unwrap();
+        }
+        assert_eq!((a.current_samples(), b.current_samples()), (1, 1));
+        step.expire(4000);
+        assert_eq!((a.current_samples(), b.current_samples()), (1, 0));
+        drop(step);
+        assert_eq!(a.current_samples(), 0);
     }
 
     #[test]
