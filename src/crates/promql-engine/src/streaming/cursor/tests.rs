@@ -246,10 +246,10 @@ fn matrix_arithmetic_replays_stop_at_an_exact_stale_endpoint() {
 fn forward_visit_rejects_repeated_times_and_preserves_visitor_error_order() {
     let account = EngineAccounting::default().query();
     let control = Control::default();
-    for (second, fail, expected) in [
-        (1, false, "sample outside cursor bounds"),
-        (3, false, "forward time outside stream bounds"),
-        (3, true, "visitor failed"),
+    for (second, fail, expected, released) in [
+        (1, false, "sample outside cursor bounds", None),
+        (3, false, "forward time outside stream bounds", Some(3)),
+        (3, true, "visitor failed", Some(1)),
     ] {
         let mut cursor = StrictCursor::new(&[1, second], 7);
         cursor.ignore_endpoint = true;
@@ -266,7 +266,9 @@ fn forward_visit_rejects_repeated_times_and_preserves_visitor_error_order() {
             if fail && sample.time_ms == 3 {
                 return Err(StorageError::Invalid("visitor failed").into());
             }
-            Ok(Some(sample.time_ms))
+            // Releasing through 1 would advance this cursor to the first
+            // timestamp >= 2, skipping both copies of 1 in the duplicate case.
+            Ok((second != 1).then_some(sample.time_ms))
         });
         assert!(matches!(
             result,
@@ -276,7 +278,7 @@ fn forward_visit_rejects_repeated_times_and_preserves_visitor_error_order() {
         // A successor within the opening is visited before the backwards
         // request is rejected. A duplicate never reaches the visitor.
         assert_eq!(seen, if second == 1 { vec![1] } else { vec![1, 3] });
-        assert_eq!(reader.released_through(), Some(if fail { 1 } else { second }));
+        assert_eq!(reader.released_through(), released);
     }
     account.snapshot().assert_memory_released();
 }
