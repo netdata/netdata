@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -67,16 +66,10 @@ func TestJobForm(t *testing.T) {
 				}
 				return
 			}
+			// DynCfg get returns the job's ha as written (joboutput's
+			// TestWithCarriedKeys), so the form opens what it saved.
 			require.NoError(t, err, "the form must not offer what the plugin rejects")
 			require.NotNil(t, opt)
-
-			// DynCfg get returns the job's ha as written; the form opens it again.
-			back, err := json.Marshal(job)
-			require.NoError(t, err)
-			var got map[string]any
-			require.NoError(t, json.Unmarshal(back, &got))
-			require.NoError(t, schema.Validate(got), "read back as %s", back)
-			assert.Equal(t, job[OptionKey], got[OptionKey])
 		})
 	}
 }
