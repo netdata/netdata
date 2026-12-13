@@ -24,9 +24,11 @@ vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
   of its jobs, so jobs that write one node are one unit however they are marked.
 - A module default reaches the jobs of its own file that set no `ha` and reference no vnode. Jobs created through
   DynCfg and jobs from service discovery do not inherit it (`confgroup.Default.HA`).
-- DynCfg `get` returns the job's `ha` as written, after the collector's own fields: no collector configuration carries
-  it, and a form that saves what `get` returned keeps sharing the job. A collector configuration that has an `ha` key
-  of its own is returned unchanged.
+- DynCfg `get` returns the job's effective `ha` (its own, or the module default it inherited) after the collector's own
+  fields: no collector configuration carries it, and a form that saves what `get` returned keeps sharing the job. A
+  collector configuration that has an `ha` key of its own is returned unchanged. `joboutput.CarriedKeys` lists the
+  keys `get` carries this way, so a rule test of configuration forms can tell which form properties need no collector
+  field.
 - Jobs from service discovery are shared by an `ha` that the pipeline's configuration template renders into each job.
   A pipeline has no `ha` of its own and runs on every member, so every member that discovers a target has its job:
   the job collects on the member that collects its unit and waits in `standby` on the others. A takeover starts the
@@ -109,7 +111,11 @@ the input `host` and `port`:
   information and queries can hold credentials.
 - A value that does not parse, or whose host is not literal (`LiteralHost`) or whose port is not a number, such as a
   secret reference, declares nothing: the job falls back to its name.
-- A local host, a `unix` or `file` URL, or a socket path address (`/path`, `unix:...`) returns `ErrLocalTarget`.
+- A local host, a `unix` or `file` URL, or a socket path address (`/path`, `unix:...`) returns `ErrLocalTarget`, also
+  when its port is a secret reference. Local hosts are `localhost` and `*.localhost`, the loopback names common
+  distributions put in `/etc/hosts` (such as `localhost.localdomain` and `ip6-localhost`), and loopback and unspecified
+  addresses. A per-host private address, such as a container bridge address, looks equal on every member but is not
+  detected: such a job needs `ha.name`.
 
 A URL and an address that name one endpoint declare one target, so a collector that accepts both keeps its unit when
 the user switches.
@@ -123,10 +129,11 @@ from the hostname.
 - Tests use `ownershipunittest`: `FromYAML` and `FromJSON` run the declaration with the job manager's decoder, and
   `AssertDecodedKeys` checks that every decoded key is a key of the collector's configuration, so a renamed option
   cannot leave the identity on its default.
-- A collector built on an endpoint helper calls `AssertURLTarget` or `AssertAddressTarget` with its key, default port
-  and credential keys. The suite checks job file and DynCfg sources, credentials, user information, path and query
-  not changing the target, host and port changing it, the default port, host spellings, local targets, a secret
-  reference and the decoded keys. The collector's own test still pins one golden unit identifier.
+- A collector built on an endpoint helper calls `AssertURLTarget` or `AssertAddressTarget` with its key, default port,
+  default endpoint and credential keys. The suite checks job file and DynCfg sources, credentials, user information,
+  path and query not changing the target, host and port changing it, the default port, an omitted key declaring the
+  default endpoint, host spellings, local targets, a secret reference and the decoded keys. The collector's own test
+  still pins one golden unit identifier.
 
 | Collector | Declares |
 |---|---|

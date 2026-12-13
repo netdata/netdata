@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -542,7 +543,7 @@ func testAtomicResolver(t testing.TB) *secretresolver.AtomicResolver {
 	return resolver
 }
 
-func TestWithHAOption(t *testing.T) {
+func TestWithCarriedKeys(t *testing.T) {
 	tests := map[string]struct {
 		payload string
 		option  any
@@ -567,6 +568,11 @@ func TestWithHAOption(t *testing.T) {
 			option:  map[any]any{"enabled": "maybe", 1: []any{map[any]any{"a": "b"}}},
 			want:    `{"url":"x","ha":{"1":[{"a":"b"}],"enabled":"maybe"}}`,
 		},
+		"a value JSON cannot hold is left out": {
+			payload: `{"url":"x"}`,
+			option:  map[any]any{"enabled": math.NaN()},
+			want:    `{"url":"x"}`,
+		},
 		"the collector's own key wins": {
 			payload: `{"ha":"collector"}`,
 			option:  map[string]any{"enabled": true},
@@ -580,8 +586,11 @@ func TestWithHAOption(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := withHAOption([]byte(test.payload), test.option)
-			require.NoError(t, err)
+			config := confgroup.Config{"module": "test"}
+			if test.option != nil {
+				config["ha"] = test.option
+			}
+			got := withCarriedKeys([]byte(test.payload), config)
 			require.JSONEq(t, test.want, string(got))
 			require.Equal(t, test.want, string(got), "field order")
 		})

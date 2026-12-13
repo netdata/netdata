@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,8 +23,9 @@ func (h *gateHarness) getJob() map[string]any {
 }
 
 // The ha option is framework configuration that no collector's own
-// configuration carries: get returns it as written, so that a form that
-// saves what get returned keeps the job shared.
+// configuration carries: get returns the job's own option, or the module
+// default it inherited, so that a form that saves what get returned keeps the
+// job shared.
 func TestOwnershipGetKeepsHA(t *testing.T) {
 	t.Run("dyncfg job", func(t *testing.T) {
 		h := newGateHarness(t)
@@ -50,6 +52,15 @@ func TestOwnershipGetKeepsHA(t *testing.T) {
 		h.standby()
 
 		assert.Equal(t, map[string]any{"enabled": true, "name": gateUnitName}, h.getJob()["ha"])
+	})
+	t.Run("file job inheriting the module default", func(t *testing.T) {
+		config := sharedFileJob()
+		delete(config, "ha")
+		config.ApplyDefaults(confgroup.Default{HA: map[any]any{"name": gateUnitName}})
+		h := newGateHarness(t, config)
+		h.standby()
+
+		assert.Equal(t, map[string]any{"name": gateUnitName}, h.getJob()["ha"])
 	})
 	t.Run("unshared job", func(t *testing.T) {
 		h := newGateHarness(t)

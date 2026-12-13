@@ -79,39 +79,51 @@ func (cmf *ConfigModuleFactory) Configuration(
 	if err != nil {
 		return nil, fmt.Errorf("job output: marshaling configuration: %w", err)
 	}
-	return withHAOption(payload, config.HA())
+	return withCarriedKeys(payload, config), nil
 }
 
-// withHAOption adds the job's ha option, as written, to the configuration a
-// collector returns. The option is framework configuration that no
-// collector's own configuration carries, so without it a DynCfg form that
-// saves what get returned would stop sharing the job. A payload that already
-// has the key, or is not an object, is returned unchanged.
-func withHAOption(payload []byte, option any) ([]byte, error) {
-	if option == nil {
-		return payload, nil
-	}
+// CarriedKeys returns the job configuration keys that DynCfg get returns from
+// the job's own configuration rather than the collector's: framework options
+// that no collector configuration has a field for. A configuration form
+// property under one of these keys needs no collector field.
+func CarriedKeys() []string { return []string{ownershipunit.OptionKey} }
+
+// withCarriedKeys adds the job's carried keys (CarriedKeys), with the values
+// the job has after module defaults, to the configuration a collector
+// returns. Without them a DynCfg form that saves what get returned would drop
+// them; for ha, the job would stop being shared. A key the collector's
+// configuration already has, or a value JSON cannot hold (such as NaN, which
+// the option rejects anyway), is left out. A payload that is not an object
+// is returned unchanged.
+func withCarriedKeys(payload []byte, config confgroup.Config) []byte {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &fields); err != nil || fields == nil {
-		return payload, nil
-	}
-	if _, ok := fields[ownershipunit.OptionKey]; ok {
-		return payload, nil
-	}
-	value, err := json.Marshal(jsonCompatible(option))
-	if err != nil {
-		return nil, fmt.Errorf("job output: marshaling the %s option: %w", ownershipunit.OptionKey, err)
+		return payload
 	}
 	// Appending keeps the collector's field order, which the form follows.
 	body := bytes.TrimRight(payload, " \t\r\n")
-	out := make([]byte, 0, len(body)+len(ownershipunit.OptionKey)+len(value)+4)
-	out = append(out, body[:len(body)-1]...)
-	if len(fields) > 0 {
-		out = append(out, ',')
+	out := bytes.Clone(body[:len(body)-1])
+	added := false
+	for _, key := range CarriedKeys() {
+		option := config.Get(key)
+		if _, ok := fields[key]; ok || option == nil {
+			continue
+		}
+		value, err := json.Marshal(jsonCompatible(option))
+		if err != nil {
+			continue
+		}
+		name, _ := json.Marshal(key)
+		if len(fields) > 0 || added {
+			out = append(out, ',')
+		}
+		out = append(append(append(out, name...), ':'), value...)
+		added = true
 	}
-	out = append(out, `"`+ownershipunit.OptionKey+`":`...)
-	out = append(out, value...)
-	return append(out, '}'), nil
+	if !added {
+		return payload
+	}
+	return append(out, '}')
 }
 
 // jsonCompatible turns the mappings YAML decodes (map[any]any) into
