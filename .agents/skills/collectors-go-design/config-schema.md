@@ -294,7 +294,7 @@ generated schemas and `framework/charttpl`, so a new schema outside the list fai
 `TestConfigSchemaPropertiesSurviveConfigurationReadBack` requires each top-level schema property, including
 `vnode`, `update_every` and `autodetection_retry`, to have a YAML field and to come back from `Configuration()`.
 DynCfg sends that JSON to the form, so a property the config struct lacks is lost when the job is saved. Fix the
-config struct. `configReadBackGaps` lists known violations, and an entry that starts passing fails the test.
+config struct, or the schema when the property does not match a key the collector reads.
 
 Per-collector tests (the metadata alignment opt-in is in sections 3 and 8): test `validate()` by mutating a valid
 `Config`. Do not write tests that restate the schema (`operator-surface.md`, section 5). The section 4 default rule is a drift

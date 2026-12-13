@@ -17,12 +17,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-// configReadBackGaps are known violations of the read-back rule below, kept visible until each is
-// fixed in its collector. An entry that starts passing fails the test, so the fix removes it here.
-var configReadBackGaps = map[string][]string{
-	"pihole": {"setup_vars_path"},
-}
-
 // TestConfigSchemaPropertiesSurviveConfigurationReadBack is a rule over every registered go.d
 // collector. DynCfg applies a job's YAML to a fresh collector and sends json.Marshal of its
 // Configuration() to the form (src/go/plugin/agent/jobmgr/joboutput/config_factory.go). A top-level
@@ -42,11 +36,6 @@ func TestConfigSchemaPropertiesSurviveConfigurationReadBack(t *testing.T) {
 
 		for _, property := range slices.Sorted(maps.Keys(resolver.Properties(resolver.Root()))) {
 			problem := configReadBackProblem(t, module, creator, property)
-			if slices.Contains(configReadBackGaps[module], property) {
-				assert.NotEmptyf(t, problem,
-					"%s: schema property %q now survives read-back; remove it from configReadBackGaps", module, property)
-				continue
-			}
 			assert.Emptyf(t, problem, "%s: schema property %q %s", module, property, problem)
 		}
 	}
