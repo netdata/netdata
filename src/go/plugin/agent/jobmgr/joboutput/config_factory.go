@@ -3,6 +3,7 @@
 package joboutput
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"gopkg.in/yaml.v2"
 )
 
@@ -77,7 +79,66 @@ func (cmf *ConfigModuleFactory) Configuration(
 	if err != nil {
 		return nil, fmt.Errorf("job output: marshaling configuration: %w", err)
 	}
-	return payload, nil
+	return withHAOption(payload, config.HA())
+}
+
+// withHAOption adds the job's ha option, as written, to the configuration a
+// collector returns. The option is framework configuration that no
+// collector's own configuration carries, so without it a DynCfg form that
+// saves what get returned would stop sharing the job. A payload that already
+// has the key, or is not an object, is returned unchanged.
+func withHAOption(payload []byte, option any) ([]byte, error) {
+	if option == nil {
+		return payload, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil || fields == nil {
+		return payload, nil
+	}
+	if _, ok := fields[ownershipunit.OptionKey]; ok {
+		return payload, nil
+	}
+	value, err := json.Marshal(jsonCompatible(option))
+	if err != nil {
+		return nil, fmt.Errorf("job output: marshaling the %s option: %w", ownershipunit.OptionKey, err)
+	}
+	// Appending keeps the collector's field order, which the form follows.
+	body := bytes.TrimRight(payload, " \t\r\n")
+	out := make([]byte, 0, len(body)+len(ownershipunit.OptionKey)+len(value)+4)
+	out = append(out, body[:len(body)-1]...)
+	if len(fields) > 0 {
+		out = append(out, ',')
+	}
+	out = append(out, `"`+ownershipunit.OptionKey+`":`...)
+	out = append(out, value...)
+	return append(out, '}'), nil
+}
+
+// jsonCompatible turns the mappings YAML decodes (map[any]any) into
+// map[string]any, recursively, so that the value marshals as JSON.
+func jsonCompatible(v any) any {
+	switch v := v.(type) {
+	case map[any]any:
+		m := make(map[string]any, len(v))
+		for k, e := range v {
+			m[fmt.Sprint(k)] = jsonCompatible(e)
+		}
+		return m
+	case map[string]any:
+		m := make(map[string]any, len(v))
+		for k, e := range v {
+			m[k] = jsonCompatible(e)
+		}
+		return m
+	case []any:
+		s := make([]any, len(v))
+		for i, e := range v {
+			s[i] = jsonCompatible(e)
+		}
+		return s
+	default:
+		return v
+	}
 }
 
 func (cmf *ConfigModuleFactory) Test(ctx context.Context, config confgroup.Config) (err error) {

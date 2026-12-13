@@ -541,3 +541,49 @@ func testAtomicResolver(t testing.TB) *secretresolver.AtomicResolver {
 	require.NoError(t, err)
 	return resolver
 }
+
+func TestWithHAOption(t *testing.T) {
+	tests := map[string]struct {
+		payload string
+		option  any
+		want    string
+	}{
+		"not set": {
+			payload: `{"url":"x"}`,
+			want:    `{"url":"x"}`,
+		},
+		"appended after the collector's fields": {
+			payload: `{"url":"x","timeout":1}`,
+			option:  map[any]any{"enabled": true, "name": "unit-a"},
+			want:    `{"url":"x","timeout":1,"ha":{"enabled":true,"name":"unit-a"}}`,
+		},
+		"empty configuration": {
+			payload: `{}`,
+			option:  map[string]any{"enabled": false},
+			want:    `{"ha":{"enabled":false}}`,
+		},
+		"kept as written, even when invalid": {
+			payload: `{"url":"x"}`,
+			option:  map[any]any{"enabled": "maybe", 1: []any{map[any]any{"a": "b"}}},
+			want:    `{"url":"x","ha":{"1":[{"a":"b"}],"enabled":"maybe"}}`,
+		},
+		"the collector's own key wins": {
+			payload: `{"ha":"collector"}`,
+			option:  map[string]any{"enabled": true},
+			want:    `{"ha":"collector"}`,
+		},
+		"not an object": {
+			payload: `null`,
+			option:  map[string]any{"enabled": true},
+			want:    `null`,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := withHAOption([]byte(test.payload), test.option)
+			require.NoError(t, err)
+			require.JSONEq(t, test.want, string(got))
+			require.Equal(t, test.want, string(got), "field order")
+		})
+	}
+}
