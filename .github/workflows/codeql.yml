@@ -83,7 +83,7 @@ jobs:
         id: go
         run: |
           if [ "${{ steps.always.outputs.run }}" = "false" ]; then
-            if git diff --name-only origin/${{ github.base_ref }} HEAD | grep -Eq '^src/go/(.*\.go|go\.(mod|sum))$' ; then
+            if git diff --name-only origin/${{ github.base_ref }} HEAD | grep -Eq '^(src/go|src/collectors/ebpf\.plugin/ebpfprofiler\.plugin)/(.*\.go|go\.(mod|sum))$' ; then
               echo "run=true" >> "${GITHUB_OUTPUT}"
               echo '::notice::Go code has changed, need to run CodeQL.'
             else
@@ -186,8 +186,11 @@ jobs:
     if: needs.prepare.outputs.go == 'true'
     strategy:
       matrix:
-        tree:
-          - src/go
+        include:
+          - tree: src/go
+            category: "/language:go"
+          - tree: src/collectors/ebpf.plugin/ebpfprofiler.plugin
+            category: "/language:go/ebpf-profiler"
     permissions:
       security-events: write
     steps:
@@ -207,7 +210,7 @@ jobs:
       - name: Run CodeQL
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          category: "/language:go"
+          category: ${{ matrix.category }}
 
   analyze-rust:
     name: Analyze Rust

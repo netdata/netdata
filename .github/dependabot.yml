@@ -22,3 +22,11 @@ updates:
       interval: weekly
     labels:
       - "area/go"
+  # ebpf-profiler.plugin embeds the OpenTelemetry eBPF profiler and runs setuid root.
+  - package-ecosystem: gomod
+    directory: /src/collectors/ebpf.plugin/ebpfprofiler.plugin
+    schedule:
+      interval: weekly
+    labels:
+      - "area/go"
+      - "collectors/ebpf"

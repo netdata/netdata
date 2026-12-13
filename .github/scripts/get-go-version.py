@@ -49,6 +49,7 @@ CROSS_BUILD_MODULES = [
 EXTRA_TEST_MODULES = [
     REPO_ROOT / 'src' / 'collectors' / 'cgroups.plugin' / 'cgroup-name',
     REPO_ROOT / 'src' / 'collectors' / 'ebpf.plugin' / 'ebpfgo.plugin',
+    REPO_ROOT / 'src' / 'collectors' / 'ebpf.plugin' / 'ebpfprofiler.plugin',
     REPO_ROOT / 'src' / 'health' / 'notifications' / 'alarm-notify',
 ]
 
