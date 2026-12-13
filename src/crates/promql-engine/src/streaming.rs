@@ -433,11 +433,12 @@ impl<S: SeriesSource> SeriesReader<S> {
                         return Err(StorageError::Invalid("replay returned a non-member").into());
                     }
                     if let Err(error) =
-                        validate_stream_sample(point.sample, bounds, first_ms, &mut previous, row)
+                        validate_stream_sample(point.sample.time_ms, bounds, previous, row)
                     {
                         self.failed = true;
                         return Err(error);
                     }
+                    previous = Some(point.sample.time_ms);
                     let at_end = point.sample.time_ms == to;
                     let take_companion = point.sample.time_ms < matrix_end_ms;
                     if visit(point)?.is_break() {
@@ -479,7 +480,10 @@ impl<S: SeriesSource> SeriesReader<S> {
         if self.scanned_to() == Some(end_ms) && end_ms != self.bounds.end_ms {
             return Ok(None);
         }
-        self.next_in_bounds(end_ms, row)
+        let Some(bounds) = self.forward_bounds(end_ms)? else {
+            return Ok(None);
+        };
+        self.read_next(bounds, self.previous(), row)
     }
 
     pub(crate) fn visit_until(
@@ -493,14 +497,25 @@ impl<S: SeriesSource> SeriesReader<S> {
         }
         // The endpoint is fixed for the scan. Drop the point borrow before every release.
         self.check_endpoint(end_ms)?;
-        while let Some(point) = self.next_in_bounds(end_ms, row)? {
-            let at_end = point.sample.time_ms == end_ms;
+        let Some(mut bounds) = self.forward_bounds(end_ms)? else {
+            return Ok(());
+        };
+        let mut previous = self.previous();
+        while let Some(point) = self.read_next(bounds, previous, row)? {
+            let time_ms = point.sample.time_ms;
             if let Some(time) = visit(&point.sample, row)? {
                 self.release_inclusive_row(time, row)?;
             }
-            if at_end {
+            if time_ms >= end_ms {
+                if time_ms > end_ms {
+                    return Err(StorageError::Invalid("forward time outside stream bounds").into());
+                }
                 break;
             }
+            // Inside a visit the next lower bound proves strict order. Only
+            // the first read can have a separate prior timestamp or EOF.
+            bounds.start_ms = time_ms + 1;
+            previous = None;
         }
         Ok(())
     }
@@ -514,11 +529,7 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     #[inline(always)]
-    fn next_in_bounds(
-        &mut self,
-        end_ms: i64,
-        row: &mut Row,
-    ) -> Result<Option<Point<'_>>, ExecutionError> {
+    fn forward_bounds(&mut self, end_ms: i64) -> Result<Option<TimeBounds>, ExecutionError> {
         if self.scanned_to().is_some_and(|last| end_ms < last) {
             return Err(StorageError::Invalid("forward time outside stream bounds").into());
         }
@@ -529,11 +540,17 @@ impl<S: SeriesSource> SeriesReader<S> {
         let start = self
             .scanned_to()
             .map_or(self.bounds.start_ms, |last| last.saturating_add(1));
-        let bounds = TimeBounds {
-            start_ms: start,
-            end_ms,
-        };
-        let mut previous = self.previous();
+        Ok(Some(TimeBounds { start_ms: start, end_ms }))
+    }
+
+    #[inline(always)]
+    fn read_next(
+        &mut self,
+        bounds: TimeBounds,
+        previous: Option<i64>,
+        row: &mut Row,
+    ) -> Result<Option<Point<'_>>, ExecutionError> {
+        let end_ms = bounds.end_ms;
         let source = self.source.as_mut().expect("checked stream");
         row.provider_call();
         let next = match source.value.next_point(bounds, row) {
@@ -547,13 +564,12 @@ impl<S: SeriesSource> SeriesReader<S> {
             CursorNext::Point(point) => {
                 let time_ms = point.sample.time_ms;
                 let validation = validate_stream_sample(
-                    point.sample,
+                    time_ms,
                     TimeBounds {
-                        start_ms: start.min(end_ms),
+                        start_ms: bounds.start_ms.min(end_ms),
                         end_ms: self.bounds.end_ms,
                     },
-                    start.min(end_ms),
-                    &mut previous,
+                    previous,
                     row,
                 );
                 if let Err(error) = validation {
@@ -565,7 +581,6 @@ impl<S: SeriesSource> SeriesReader<S> {
                 self.previous = time_ms;
                 self.scanned_to = time_ms;
                 self.clock_valid |= PREVIOUS_VALID | SCANNED_TO_VALID;
-                self.eof = false;
                 Ok(Some(point))
             }
             CursorNext::BeforeNext => {
@@ -575,7 +590,6 @@ impl<S: SeriesSource> SeriesReader<S> {
                     &mut self.clock_valid,
                     SCANNED_TO_VALID,
                 );
-                self.eof = false;
                 Ok(None)
             }
             CursorNext::End => {

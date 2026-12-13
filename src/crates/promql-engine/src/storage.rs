@@ -1624,26 +1624,25 @@ pub(crate) fn walk_scheduled_pages<S: Series, E: From<StorageError> + From<Inter
     )
 }
 
-pub(crate) fn validate_sample_fields<E: From<StorageError>>(
-    sample: SampleRef<'_>,
+fn validate_sample_fields<E: From<StorageError>>(
+    time_ms: i64,
     bounds: TimeBounds,
     minimum: i64,
     initial_floor: Option<i64>,
-    previous: &mut Option<i64>,
+    previous: Option<i64>,
 ) -> Result<(), E> {
-    if sample.time_ms < bounds.start_ms || sample.time_ms > bounds.end_ms {
+    if time_ms < bounds.start_ms || time_ms > bounds.end_ms {
         return Err(StorageError::Invalid("sample outside cursor bounds").into());
     }
-    if sample.time_ms < minimum {
+    if time_ms < minimum {
         return Err(StorageError::Invalid("sample before cursor seek target").into());
     }
-    if initial_floor.is_some_and(|time| sample.time_ms < time) {
+    if initial_floor.is_some_and(|time| time_ms < time) {
         return Err(StorageError::Invalid("initial seek landed before current sample").into());
     }
-    if previous.is_some_and(|time| sample.time_ms <= time) {
+    if previous.is_some_and(|time| time_ms <= time) {
         return Err(StorageError::Invalid("sample timestamps are not strictly increasing").into());
     }
-    *previous = Some(sample.time_ms);
     Ok(())
 }
 
@@ -1657,20 +1656,20 @@ pub(crate) fn validate_walk_sample<E: From<StorageError> + From<Interrupted>>(
     account: &QueryAccounting,
 ) -> Result<(), E> {
     stride.tick()?;
-    validate_sample_fields::<E>(sample, bounds, minimum, initial_floor, previous)?;
+    validate_sample_fields::<E>(sample.time_ms, bounds, minimum, initial_floor, *previous)?;
+    *previous = Some(sample.time_ms);
     account.work(1);
     Ok(())
 }
 
 pub(crate) fn validate_stream_sample(
-    sample: SampleRef<'_>,
+    time_ms: i64,
     bounds: TimeBounds,
-    minimum: i64,
-    previous: &mut Option<i64>,
+    previous: Option<i64>,
     row: &crate::point::Row,
 ) -> Result<(), crate::execution::ExecutionError> {
     validate_sample_fields::<crate::execution::ExecutionError>(
-        sample, bounds, minimum, None, previous,
+        time_ms, bounds, bounds.start_ms, None, previous,
     )?;
     row.work(1);
     Ok(())

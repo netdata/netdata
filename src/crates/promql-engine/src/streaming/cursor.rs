@@ -653,15 +653,8 @@ fn prime_matrix_observed<'a, C: VectorCursor>(
     if seek_ms != i64::MIN || lower_ms == end_ms || bounds.start_ms > bounds.end_ms {
         let first = match next_raw(&mut cursor, physical.end_ms, &mut row) {
             Ok(CursorNext::Point(point)) => {
-                let mut previous = None;
-                validate_stream_sample(
-                    point.sample,
-                    physical,
-                    physical.start_ms,
-                    &mut previous,
-                    &mut row,
-                )?;
                 let time_ms = point.sample.time_ms;
+                validate_stream_sample(time_ms, physical, None, &row)?;
                 if let SampleValueRef::Float(value) = point.sample.value {
                     primed_float = Some((value, point.sample.start_time_ms));
                 }
@@ -751,9 +744,6 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
         bounds: TimeBounds,
         row: &mut Row,
     ) -> Result<CursorNext<'_>, ExecutionError> {
-        if self.exhausted {
-            return Ok(CursorNext::End);
-        }
         let next = self
             .cursor
             .value

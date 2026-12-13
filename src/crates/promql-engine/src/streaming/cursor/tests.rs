@@ -36,6 +36,7 @@ struct StrictCursor {
     replay: usize,
     replay_first: i64,
     terminal_error: bool,
+    ignore_endpoint: bool,
     decoded_forward: Option<usize>,
     decoded_replay: Option<usize>,
     forward_decodes: usize,
@@ -60,6 +61,7 @@ impl StrictCursor {
             replay: 0,
             replay_first: 0,
             terminal_error: false,
+            ignore_endpoint: false,
             decoded_forward: None,
             decoded_replay: None,
             forward_decodes: 0,
@@ -115,7 +117,7 @@ impl VectorCursor for StrictCursor {
             return Ok(CursorNext::End);
         }
         self.decode_forward(self.forward);
-        if self.samples[self.forward].time_ms > until_ms {
+        if !self.ignore_endpoint && self.samples[self.forward].time_ms > until_ms {
             return Ok(CursorNext::BeforeNext);
         }
         let index = self.forward;
@@ -237,6 +239,45 @@ fn matrix_arithmetic_replays_stop_at_an_exact_stale_endpoint() {
         assert_eq!(observed, [(2, false), (3, true)]);
     }
     reader.release(&mut row).unwrap();
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
+fn forward_visit_rejects_repeated_times_and_preserves_visitor_error_order() {
+    let account = EngineAccounting::default().query();
+    let control = Control::default();
+    for (second, fail, expected) in [
+        (1, false, "sample outside cursor bounds"),
+        (3, false, "forward time outside stream bounds"),
+        (3, true, "visitor failed"),
+    ] {
+        let mut cursor = StrictCursor::new(&[1, second], 7);
+        cursor.ignore_endpoint = true;
+        let mut reader = from_owner(
+            ResourceOwner::new(cursor, ProviderResources::default(), &account),
+            TimeBounds { start_ms: 1, end_ms: 7 },
+            &account,
+        )
+        .unwrap();
+        let mut row = Row::new(&control, &account);
+        let mut seen = Vec::new();
+        let result = reader.visit_until(2, &mut row, |sample, _| {
+            seen.push(sample.time_ms);
+            if fail && sample.time_ms == 3 {
+                return Err(StorageError::Invalid("visitor failed").into());
+            }
+            Ok(Some(sample.time_ms))
+        });
+        assert!(matches!(
+            result,
+            Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                StorageError::Invalid(message)))) if message == expected
+        ));
+        // A successor within the opening is visited before the backwards
+        // request is rejected. A duplicate never reaches the visitor.
+        assert_eq!(seen, if second == 1 { vec![1] } else { vec![1, 3] });
+        assert_eq!(reader.released_through(), Some(if fail { 1 } else { second }));
+    }
     account.snapshot().assert_memory_released();
 }
 
