@@ -769,15 +769,9 @@ static void bind_forward_page(PROMQL_CURSOR *cursor) {
     cursor->page_limit = limit;
 }
 
-// The acknowledgement slot belongs to this synchronous callback only.
-extern uint32_t netdata_promql_point_release(const netdata_promql_callback_control_t *control, int64_t **through);
-
-static uint32_t cursor_release(void *context, void *handle, int64_t from_ms,
-                               const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error);
-
 static uint32_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms,
                                   const netdata_promql_callback_control_t *control, netdata_promql_point_t *out,
-                                  netdata_promql_bytes_t *error) {
+                                  netdata_promql_bytes_t *error, bool *interior) {
     if(cursor->error_status) return cursor->error_status;
     PROMQL_PROJECTION *forward = &cursor->forward;
     if(cursor->page_limit && !forward->ended) {
@@ -816,15 +810,8 @@ static uint32_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms,
                 flush_page_points(cursor);
             // The copied float has a successor on this page and the preceding
             // second was released here, so no pin or reader can retire early.
-            else if(position && !cursor->replay_active && cursor->from_ms == (time_ms - 1000) + 1 &&
-                    bits != PROMQL_STALE_BITS) {
-                int64_t *released;
-                if(netdata_promql_point_release(control, &released) == NETDATA_PROMQL_OK && released) {
-                    uint32_t status = cursor_release(NULL, cursor, time_ms + 1, control, error);
-                    if(status != NETDATA_PROMQL_OK) return status;
-                    *released = time_ms;
-                }
-            }
+            else
+                *interior = position && !cursor->replay_active && cursor->from_ms == (time_ms - 1000) + 1;
             return NETDATA_PROMQL_OK;
         }
     }
@@ -980,24 +967,28 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
     return NETDATA_PROMQL_OK;
 }
 
+// The acknowledgement slot belongs to this synchronous callback only.
+extern uint32_t netdata_promql_point_release(const netdata_promql_callback_control_t *control, int64_t **through);
+
 static uint32_t cursor_next(void *context, void *handle, int64_t until_ms,
                             const netdata_promql_callback_control_t *control, netdata_promql_point_t *out,
                             netdata_promql_bytes_t *error) {
-    uint32_t status = cursor_next_point(handle, until_ms, control, out, error);
     int64_t *released = NULL;
-    // An exact endpoint settles the scan without probing for a successor or EOF.
-    while(status == NETDATA_PROMQL_OK && out->sample.value.payload.float_bits == PROMQL_STALE_BITS &&
-          out->sample.time_ms < until_ms) {
-        if(!released && (netdata_promql_point_release(control, &released) != NETDATA_PROMQL_OK || !released))
-            break;
-        // Consume through the normal projection first, including any counter reset in a gap.
+    for(;;) {
+        bool interior = false;
+        uint32_t status = cursor_next_point(handle, until_ms, control, out, error, &interior);
+        if(status != NETDATA_PROMQL_OK) return status;
+        // An exact stale endpoint still settles the scan without a successor probe.
         int64_t time = out->sample.time_ms;
+        bool stale = out->sample.value.payload.float_bits == PROMQL_STALE_BITS;
+        if(stale ? time >= until_ms : !interior) return NETDATA_PROMQL_OK;
+        if(!released && (netdata_promql_point_release(control, &released) != NETDATA_PROMQL_OK || !released))
+            return NETDATA_PROMQL_OK;
         status = cursor_release(context, handle, time + 1, control, error);
-        if(status != NETDATA_PROMQL_OK) break;
+        if(status != NETDATA_PROMQL_OK) return status;
         *released = time;
-        status = cursor_next_point(handle, until_ms, control, out, error);
+        if(!stale) return NETDATA_PROMQL_OK;
     }
-    return status;
 }
 
 static uint32_t cursor_window(void *context __maybe_unused, void *handle, int64_t first_ms,
