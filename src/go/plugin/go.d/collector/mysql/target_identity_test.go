@@ -27,16 +27,25 @@ func TestCollector_TargetIdentity(t *testing.T) {
 		return ownershipunit.TargetIdentity{Input: map[string]string{"network": network, "address": address}}
 	}
 	tests := map[string]struct {
-		config string
-		want   ownershipunit.TargetIdentity
+		config    string
+		want      ownershipunit.TargetIdentity
+		wantLocal bool
 	}{
 		"default DSN": {
-			config: "name: local\n",
-			want:   target("tcp", "localhost:3306"),
+			config:    "name: local\n",
+			wantLocal: true,
 		},
 		"default DSN written out": {
-			config: "dsn: 'root@tcp(localhost:3306)/'\n",
-			want:   target("tcp", "localhost:3306"),
+			config:    "dsn: 'root@tcp(localhost:3306)/'\n",
+			wantLocal: true,
+		},
+		"loopback": {
+			config:    "dsn: 'netdata@tcp(127.0.0.1:3306)/'\n",
+			wantLocal: true,
+		},
+		"IPv6 loopback": {
+			config:    "dsn: 'netdata@tcp([::1]:3306)/'\n",
+			wantLocal: true,
 		},
 		"tcp with credentials and database": {
 			config: "dsn: 'netdata:sentinel-password@tcp(192.0.2.20:3306)/app?tls=skip-verify'\n",
@@ -47,8 +56,8 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			want:   target("tcp", "192.0.2.20:3306"),
 		},
 		"unix socket": {
-			config: "dsn: 'netdata@unix(/var/run/mysqld/mysqld.sock)/'\n",
-			want:   target("unix", "/var/run/mysqld/mysqld.sock"),
+			config:    "dsn: 'netdata@unix(/var/run/mysqld/mysqld.sock)/'\n",
+			wantLocal: true,
 		},
 		// The driver cannot split the reference from the port and adds the
 		// default port; the result is still equal on every Agent.
@@ -68,6 +77,11 @@ func TestCollector_TargetIdentity(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
+			if test.wantLocal {
+				_, err := ownershipunittest.FromYAML(t, New().TargetIdentity, test.config)
+				require.ErrorIs(t, err, ownershipunit.ErrLocalTarget)
+				return
+			}
 			assert.Equal(t, test.want, mysqlTargetIdentity(t, test.config))
 		})
 	}
@@ -94,7 +108,7 @@ func TestCollector_TargetIdentityInputs(t *testing.T) {
 	different := map[string]string{
 		"address": "dsn: 'netdata@tcp(192.0.2.21:3306)/'\n",
 		"port":    "dsn: 'netdata@tcp(192.0.2.20:3307)/'\n",
-		"network": "dsn: 'netdata@unix(192.0.2.20:3306)/'\n",
+		"network": "dsn: 'netdata@tcp6(192.0.2.20:3306)/'\n",
 	}
 	for name, config := range different {
 		t.Run("different/"+name, func(t *testing.T) {
