@@ -219,7 +219,8 @@ type candidateRecord struct {
 	Scope            candidateScope
 	Phase            candidatePhase
 	// OwnershipWait tells, in the waiting phase, that the wait is for
-	// collection ownership. A preflight that suspends the activation keeps it.
+	// collection ownership. A preflight that suspends the activation keeps it,
+	// and so does a dependency change that retains a new one.
 	OwnershipWait    bool
 	SearchClosed     bool
 	Entries          map[candidateKey]*candidateEntry
