@@ -701,29 +701,47 @@ impl Cursor<'_> {
             callback.account.work(1);
             callback.account.samples_fetched(1);
         }
-        // Finish each variant directly so a float never copies a histogram view.
-        let mut finish = |value| {
-            if row.is_none() {
-                callback.control.check()?;
-            }
-            self.point.valid = true;
-            Ok(storage::CursorNext::Point(crate::point::Point {
-                sample: SampleRef {
-                    time_ms: sample.time_ms,
-                    start_time_ms: sample.start_time_ms,
-                    value,
-                },
-                rollup_interval_s: point.rollup_interval_s,
-            }))
-        };
         if sample.value.kind == types::VALUE_FLOAT {
             let bits = unsafe { sample.value.payload.float_bits };
-            return finish(SampleValueRef::Float(f64::from_bits(bits)));
+            return self.finish_point(callback, row, SampleValueRef::Float(f64::from_bits(bits)));
         }
+        self.validated_histogram(callback, row)
+    }
+
+    // Keep the histogram view and footprint off the float cursor's stack.
+    #[inline(never)]
+    fn validated_histogram(
+        &mut self,
+        callback: &checked::Callback<'_>,
+        row: Option<&crate::point::Row<'_>>,
+    ) -> Result<storage::CursorNext<'_>, StorageError> {
         let mut footprint = Footprint::new(callback.account);
-        let value = unsafe { histogram_value(sample.value, Some(&mut footprint)) }?;
+        let value =
+            unsafe { histogram_value(self.point.point.sample.value, Some(&mut footprint)) }?;
         self.borrowed.resize(footprint.bytes()?);
-        finish(value)
+        self.finish_point(callback, row, value)
+    }
+
+    #[inline(always)]
+    fn finish_point<'a>(
+        &'a mut self,
+        callback: &checked::Callback<'_>,
+        row: Option<&crate::point::Row<'_>>,
+        value: SampleValueRef<'a>,
+    ) -> Result<storage::CursorNext<'a>, StorageError> {
+        if row.is_none() {
+            callback.control.check()?;
+        }
+        self.point.valid = true;
+        let point = &self.point.point;
+        Ok(storage::CursorNext::Point(crate::point::Point {
+            sample: SampleRef {
+                time_ms: point.sample.time_ms,
+                start_time_ms: point.sample.start_time_ms,
+                value,
+            },
+            rollup_interval_s: point.rollup_interval_s,
+        }))
     }
 
     #[inline(always)]
