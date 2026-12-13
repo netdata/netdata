@@ -107,6 +107,7 @@ the input `host` and `port`:
 - The host is canonical: an unmapped IP address, or a lowercase host name without the trailing dot.
 - The port is the explicit one, else the default: for a URL, http 80, https 443 and the schemes the collector adds or
   replaces; for an address, the collector's default port. No default leaves the port empty.
+- An address may carry the `tcp://` or `udp://` prefix the go.d socket helper accepts.
 - A URL's scheme, user information, path, query and fragment are left out: they do not name another server, and user
   information and queries can hold credentials. Jobs that reach different targets through one endpoint, such as
   exporter probes selected by a query, share a unit and so move together.
@@ -121,7 +122,8 @@ the input `host` and `port`:
 A URL and an address that name one endpoint declare one target, so a collector that accepts both keeps its unit when
 the user switches.
 
-A collector whose endpoint is the top-level `url` key declares with `TargetFromURLKey`, passing its default URL. It
+A collector whose endpoint is the top-level `url` key declares with `TargetFromURLKey`, passing its default URL, and
+one whose endpoint is the top-level `address` key with `TargetFromAddressKey`, passing its default address. Each
 decodes only that key.
 
 The target hash is SHA-256 over `netdata-ownership-target-v1`, a NUL byte, then each input key in byte order followed
@@ -145,4 +147,9 @@ from the hostname.
 | go.d `snmp` | the node it creates (`create_vnode` without a `vnode` name; a legacy inline `vnode` object counts as `local_vnode`): `local_vnode.guid`, else the hostname-derived GUID when the hostname is literal (`LiteralHost`); otherwise, or when that GUID is not a UUID as written (a reference), `address` (hostname, trimmed) and `port` as written. A job with a referenced GUID or hostname names its node only once it starts. |
 | wmi `windows` | `endpoint`: an IP address or host name (`LiteralHost`), normalized like the generated node's fallback identity; anything else, such as a secret reference, as written |
 | go.d collectors with a `url` endpoint (each `target_identity.go` calls `TargetFromURLKey`) | `host` and `port` of the URL; `openldap` adds the `ldap` and `ldaps` default ports and refuses `ldapi` (a Unix socket) as local |
+| go.d collectors with an `address` endpoint (each `target_identity.go` calls `TargetFromAddressKey`) | `host` and `port` of the address |
+| go.d `redis`, `pika` | `host` and `port` of the redis URL in `address` (default port 6379, as `redis.ParseURL`); `unix` and a URL without a host are local |
+| go.d `docker` | `host` and `port` of the Docker host URL in `address` (`tcp`, `http` or `https`, default port 80: the client sends plain HTTP); `unix` and `npipe` are local; other schemes declare nothing |
+| go.d `freeradius` | `host` from `address` and `port` from `port` |
+| go.d `portcheck` | `host` alone (empty `port`): the checked ports are what a job collects |
 | go.d `mysql` | `network` and `address` of the DSN; nothing for `my.cnf`, an empty DSN or a DSN that does not parse |

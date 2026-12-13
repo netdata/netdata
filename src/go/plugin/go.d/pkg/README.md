@@ -37,6 +37,8 @@ If an existing V1 collector is being migrated, use
   config/credential helpers.
 - `src/go/plugin/go.d/pkg/pinger` provides shared ping probing and
   latency/jitter calculations.
+- `src/go/plugin/go.d/pkg/redisurl` reads the server a redis URL names, for
+  target identities.
 
 ## Legacy V1 Helpers
 

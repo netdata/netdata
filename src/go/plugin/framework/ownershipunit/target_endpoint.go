@@ -105,9 +105,10 @@ func TargetFromURLKey(
 }
 
 // AddressTarget declares the target of a job configured by a "host:port"
-// address as written. The host is canonical as in URLTarget; an address
-// without a port, such as a host name or an IPv6 address with or without
-// brackets, uses defaultPort, or no port when that is 0.
+// address as written, optionally prefixed with "tcp://" or "udp://" as the
+// go.d socket helper accepts. The host is canonical as in URLTarget; an
+// address without a port, such as a host name or an IPv6 address with or
+// without brackets, uses defaultPort, or no port when that is 0.
 //
 // An address that does not parse, or whose host is not literal (LiteralHost)
 // or whose port is not a number, such as a secret reference, declares
@@ -117,6 +118,9 @@ func AddressTarget(address string, defaultPort int) (TargetIdentity, error) {
 	address = strings.TrimSpace(address)
 	if strings.HasPrefix(address, "/") || strings.HasPrefix(address, "unix:") {
 		return TargetIdentity{}, ErrLocalTarget
+	}
+	for _, network := range []string{"tcp://", "udp://"} {
+		address = strings.TrimPrefix(address, network)
 	}
 
 	host, port, err := net.SplitHostPort(address)
@@ -144,6 +148,20 @@ func AddressTarget(address string, defaultPort int) (TargetIdentity, error) {
 		return TargetIdentity{}, nil
 	}
 	return endpointTarget(host, port)
+}
+
+// TargetFromAddressKey declares the target of a collector whose endpoint is
+// the address under its top-level "address" key, as AddressTarget does. It
+// decodes only that key; defaultAddress is the collector's default, which a
+// job that omits the key uses.
+func TargetFromAddressKey(decode func(into any) error, defaultAddress string, defaultPort int) (TargetIdentity, error) {
+	cfg := struct {
+		Address string `yaml:"address"`
+	}{Address: defaultAddress}
+	if err := decode(&cfg); err != nil {
+		return TargetIdentity{}, err
+	}
+	return AddressTarget(cfg.Address, defaultPort)
 }
 
 // endpointTarget returns the identity of a literal host and a port, or
