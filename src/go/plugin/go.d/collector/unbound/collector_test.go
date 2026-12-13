@@ -89,6 +89,67 @@ func TestCollector_Init_DisabledInUnboundConf(t *testing.T) {
 	assert.Error(t, collr.Init(context.Background()))
 }
 
+func TestCollector_Init_RemoteAddressIgnoresDisabledUnboundConf(t *testing.T) {
+	collr := prepareNonTLSUnbound()
+	collr.Address = "203.0.113.11:8953"
+	collr.ConfPath = "testdata/unbound_disabled.conf"
+
+	assert.NoError(t, collr.Init(context.Background()))
+}
+
+func TestCollector_initConfig_ConfPathAppliesOnlyToLocalAddress(t *testing.T) {
+	tests := map[string]struct {
+		address     string
+		confPath    string
+		wantEnabled bool
+		wantApplied bool
+	}{
+		"remote IPv4":                     {address: "203.0.113.11:8953", confPath: "testdata/unbound.conf", wantEnabled: true},
+		"remote IPv6":                     {address: "[2001:db8::1]:8953", confPath: "testdata/unbound.conf", wantEnabled: true},
+		"remote hostname":                 {address: "unbound.example.com:8953", confPath: "testdata/unbound.conf", wantEnabled: true},
+		"remote hostname without port":    {address: "unbound.example.com", confPath: "testdata/unbound.conf", wantEnabled: true},
+		"remote with tcp scheme":          {address: "tcp://198.51.100.7:8953", confPath: "testdata/unbound.conf", wantEnabled: true},
+		"remote with control disabled":    {address: "203.0.113.11:8953", confPath: "testdata/unbound_disabled.conf", wantEnabled: true},
+		"loopback IPv4":                   {address: "127.0.0.1:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback IPv4 other":             {address: "127.0.0.2:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback IPv4 with tcp scheme":   {address: "tcp://127.0.0.1:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback IPv4 without port":      {address: "127.0.0.1", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback IPv6":                   {address: "[::1]:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback IPv6 without port":      {address: "::1", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback IPv6 bracketed no port": {address: "[::1]", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"unspecified IPv4":                {address: "0.0.0.0:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"unspecified IPv6":                {address: "[::]:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"empty host":                      {address: ":8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"localhost":                       {address: "localhost:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"localhost uppercase":             {address: "LOCALHOST:8953", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"localhost without port":          {address: "localhost", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"unix socket":                     {address: "/var/run/unbound.sock", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"unix socket with scheme":         {address: "unix:///var/run/unbound.sock", confPath: "testdata/unbound.conf", wantEnabled: true, wantApplied: true},
+		"loopback with control disabled":  {address: "127.0.0.1:8953", confPath: "testdata/unbound_disabled.conf", wantEnabled: false},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			collr := New()
+			collr.Address = test.address
+			collr.ConfPath = test.confPath
+
+			want := collr.Config
+			if test.wantApplied {
+				// Values from the remote-control and server sections of testdata/unbound.conf.
+				want.Address = "10.0.0.1:8954"
+				want.Cumulative = true
+				want.UseTLS = false
+				want.TLSCert = "/etc/unbound/unbound_control_other.pem"
+				want.TLSKey = "/etc/unbound/unbound_control_other.key"
+			}
+
+			assert.Equal(t, test.wantEnabled, collr.initConfig())
+			assert.Equal(t, want, collr.Config)
+		})
+	}
+}
+
 func TestCollector_Init_HandleEmptyConfig(t *testing.T) {
 	collr := prepareNonTLSUnbound()
 	collr.ConfPath = "testdata/unbound_empty.conf"

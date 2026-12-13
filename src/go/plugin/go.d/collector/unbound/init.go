@@ -3,11 +3,12 @@
 package unbound
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"net"
-
-	"context"
+	"net/netip"
+	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/tlscfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/unbound/config"
@@ -17,6 +18,13 @@ import (
 func (c *Collector) initConfig() (enabled bool) {
 	if c.ConfPath == "" {
 		c.Info("'conf_path' not set, skipping parameters auto detection")
+		return true
+	}
+
+	// The file describes the unbound daemon on this host, so it must not override the settings of a job
+	// that targets another server.
+	if !isLocalAddress(c.Address) {
+		c.Infof("'address' is not local to this host, not reading '%s' for parameters auto detection", c.ConfPath)
 		return true
 	}
 
@@ -93,6 +101,28 @@ func (c *Collector) initClient(ctx context.Context) (err error) {
 		TLSConf: tlsCfg,
 	})
 	return nil
+}
+
+// isLocalAddress reports whether address, as written, names this host: a Unix socket, an empty host,
+// "localhost", or a loopback or unspecified IP. Hostnames are not resolved, so any other name counts as remote.
+func isLocalAddress(address string) bool {
+	if socket.IsUnixSocket(address) {
+		return true
+	}
+
+	host := strings.TrimPrefix(strings.TrimPrefix(address, "tcp://"), "udp://")
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else {
+		// No port: accept a bracketed IPv6 literal as written.
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	}
+
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
 func adjustControlInterface(value string) string {
