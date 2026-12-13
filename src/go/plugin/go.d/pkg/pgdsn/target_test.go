@@ -11,7 +11,17 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 )
 
+// clearEnv unsets the libpq variables that can name a server, whatever the
+// shell running the tests sets; pgx treats an empty variable as unset.
+func clearEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"PGHOST", "PGPORT", "PGSERVICE"} {
+		t.Setenv(name, "")
+	}
+}
+
 func TestTarget(t *testing.T) {
+	clearEnv(t)
 	endpoint := func(host, port string) map[string]string {
 		return map[string]string{ownershipunit.InputHost: host, ownershipunit.InputPort: port}
 	}
@@ -90,6 +100,75 @@ func TestTarget(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
+			identity, err := Target(test.dsn)
+			if test.wantLocal {
+				require.ErrorIs(t, err, ownershipunit.ErrLocalTarget)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, test.want, identity.Input)
+		})
+	}
+}
+
+func TestTargetEnvironment(t *testing.T) {
+	endpoint := func(host, port string) map[string]string {
+		return map[string]string{ownershipunit.InputHost: host, ownershipunit.InputPort: port}
+	}
+	tests := map[string]struct {
+		env       map[string]string
+		dsn       string
+		want      map[string]string
+		wantLocal bool
+	}{
+		"PGPORT, no port":             {env: map[string]string{"PGPORT": "6432"}, dsn: "host=192.0.2.10"},
+		"PGPORT, URL without a port":  {env: map[string]string{"PGPORT": "6432"}, dsn: "postgres://192.0.2.10/app"},
+		"PGPORT, URL with empty port": {env: map[string]string{"PGPORT": "6432"}, dsn: "postgres://192.0.2.10:/app"},
+		"PGSERVICE, no port":          {env: map[string]string{"PGSERVICE": "db"}, dsn: "host=192.0.2.10"},
+		"PGHOST, no host":             {env: map[string]string{"PGHOST": "192.0.2.10"}, dsn: "port=5433"},
+		"PGHOST, URL without a host":  {env: map[string]string{"PGHOST": "192.0.2.10"}, dsn: "postgres:///app"},
+		"PGSERVICE, no host":          {env: map[string]string{"PGSERVICE": "db"}, dsn: "port=5433"},
+		// A key the DSN sets, even empty, takes precedence over the environment.
+		"PGPORT, port set": {
+			env:  map[string]string{"PGPORT": "6432"},
+			dsn:  "host=192.0.2.10 port=5433",
+			want: endpoint("192.0.2.10", "5433"),
+		},
+		"PGPORT, empty port set": {
+			env:  map[string]string{"PGPORT": "6432"},
+			dsn:  "host=192.0.2.10 port=",
+			want: endpoint("192.0.2.10", "5432"),
+		},
+		"PGPORT, port in the URL query": {
+			env:  map[string]string{"PGPORT": "6432"},
+			dsn:  "postgres://192.0.2.10/app?port=5433",
+			want: endpoint("192.0.2.10", "5433"),
+		},
+		"PGSERVICE, host and port set": {
+			env:  map[string]string{"PGSERVICE": "db"},
+			dsn:  "host=192.0.2.10 port=5433",
+			want: endpoint("192.0.2.10", "5433"),
+		},
+		"PGHOST, host set": {
+			env:  map[string]string{"PGHOST": "192.0.2.11", "PGPORT": "6432"},
+			dsn:  "host=192.0.2.10 port=5433",
+			want: endpoint("192.0.2.10", "5433"),
+		},
+		"PGHOST, empty host set": {
+			env:       map[string]string{"PGHOST": "192.0.2.10"},
+			dsn:       "host='' port=5433",
+			wantLocal: true,
+		},
+		"PGPORT, localhost":     {env: map[string]string{"PGPORT": "6432"}, dsn: "host=localhost", wantLocal: true},
+		"PGPORT, socket":        {env: map[string]string{"PGPORT": "6432"}, dsn: "host=/run/postgresql", wantLocal: true},
+		"PGPORT alone, no host": {env: map[string]string{"PGPORT": "6432"}, dsn: "", wantLocal: true},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			clearEnv(t)
+			for key, value := range test.env {
+				t.Setenv(key, value)
+			}
 			identity, err := Target(test.dsn)
 			if test.wantLocal {
 				require.ErrorIs(t, err, ownershipunit.ErrLocalTarget)

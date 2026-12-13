@@ -21,7 +21,17 @@ func pgbouncerIdentity(t *testing.T, config string) (map[string]string, error) {
 	return identity.Input, err
 }
 
+// clearPGEnv unsets the libpq variables that can name a server, whatever the
+// shell running the tests sets, so the DSN alone decides the target.
+func clearPGEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"PGHOST", "PGPORT", "PGSERVICE"} {
+		t.Setenv(name, "")
+	}
+}
+
 func TestCollector_TargetIdentity(t *testing.T) {
+	clearPGEnv(t)
 	tests := map[string]struct {
 		config    string
 		want      map[string]string
@@ -59,6 +69,7 @@ func TestCollector_TargetIdentity(t *testing.T) {
 
 // Credentials, the database and the form of the DSN do not identify the server.
 func TestCollector_TargetIdentityInputs(t *testing.T) {
+	clearPGEnv(t)
 	baseline, err := pgbouncerIdentity(t, "dsn: postgres://netdata:sentinel-a@192.0.2.10:6432/pgbouncer\n")
 	require.NoError(t, err)
 	require.NotEmpty(t, baseline)
@@ -88,6 +99,7 @@ func TestCollector_TargetIdentityInputs(t *testing.T) {
 // A job file and the same job submitted as JSON through DynCfg declare one
 // target.
 func TestCollector_TargetIdentitySources(t *testing.T) {
+	clearPGEnv(t)
 	fromYAML, err := ownershipunittest.FromYAML(
 		t,
 		New().TargetIdentity,
@@ -104,10 +116,12 @@ func TestCollector_TargetIdentitySources(t *testing.T) {
 }
 
 func TestCollector_TargetIdentityDecodedKeys(t *testing.T) {
+	clearPGEnv(t)
 	ownershipunittest.AssertDecodedKeys(t, New().TargetIdentity, Config{})
 }
 
 func TestCollector_TargetIdentityUnit(t *testing.T) {
+	clearPGEnv(t)
 	identity, err := ownershipunittest.FromYAML(
 		t,
 		New().TargetIdentity,

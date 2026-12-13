@@ -6,7 +6,9 @@
 package pgdsn
 
 import (
+	"errors"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 
@@ -28,12 +30,22 @@ const space = " \t\n\r\v\f"
 // socket or localhost. A DSN that does not parse, names several hosts, a
 // hostaddr or a service (read from a file), or whose host is not literal,
 // such as a secret reference, declares nothing.
+//
+// The driver also takes the host and port from the environment (PGHOST,
+// PGPORT) and from a service file that PGSERVICE selects, for a key the DSN
+// does not set. A DSN that leaves the host or port to them, while one of them
+// is set, declares nothing: the server it reaches is not in the DSN. The
+// variables are read, unlike the service file, because reading them is no I/O
+// and the job's driver sees the same environment.
 func Target(dsn string) (ownershipunit.TargetIdentity, error) {
 	settings, ok := parse(strings.TrimSpace(dsn))
 	if !ok {
 		return ownershipunit.TargetIdentity{}, nil
 	}
 	if settings["service"] != "" || settings["hostaddr"] != "" {
+		return ownershipunit.TargetIdentity{}, nil
+	}
+	if leftToEnvironment(settings, "host", "PGHOST") {
 		return ownershipunit.TargetIdentity{}, nil
 	}
 
@@ -44,10 +56,27 @@ func Target(dsn string) (ownershipunit.TargetIdentity, error) {
 	if host == "" || strings.HasPrefix(host, "/") || strings.HasPrefix(host, "@") {
 		return ownershipunit.TargetIdentity{}, ownershipunit.ErrLocalTarget
 	}
+	// A local host is local whatever the port; a remote one needs the port.
+	if leftToEnvironment(settings, "port", "PGPORT") {
+		if _, err := ownershipunit.AddressTarget(host, 0); errors.Is(err, ownershipunit.ErrLocalTarget) {
+			return ownershipunit.TargetIdentity{}, err
+		}
+		return ownershipunit.TargetIdentity{}, nil
+	}
 	if port == "" {
 		port = DefaultPort
 	}
 	return ownershipunit.AddressTarget(net.JoinHostPort(host, port), 0)
+}
+
+// leftToEnvironment reports whether the DSN does not set a key that the
+// environment, or a service file PGSERVICE selects, can set. A key the DSN
+// sets, even empty, takes precedence over both, as in pgx.
+func leftToEnvironment(settings map[string]string, key, variable string) bool {
+	if _, ok := settings[key]; ok {
+		return false
+	}
+	return os.Getenv(variable) != "" || os.Getenv("PGSERVICE") != ""
 }
 
 // parse returns the host and port settings and those that select another
