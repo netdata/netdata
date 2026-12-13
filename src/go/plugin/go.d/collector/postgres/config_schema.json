@@ -424,7 +424,7 @@
       "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
     "ha": {
-      "ui:help": "A job that reports into a virtual node is shared through the virtual node: set high availability there and leave this section empty. How this collector identifies a job is on its integration page.",
+      "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
       "ui:order": [
         "enabled",
         "name",
