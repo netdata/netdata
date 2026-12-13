@@ -38,7 +38,8 @@ func New() *Collector {
 }
 
 type Config struct {
-	UpdateEvery int `yaml:"update_every,omitempty" json:"update_every"`
+	UpdateEvery        int `yaml:"update_every,omitempty" json:"update_every"`
+	AutoDetectionRetry int `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
 }
 
 type (

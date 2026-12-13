@@ -119,7 +119,7 @@
         "title": "Method",
         "type": "string"
       },
-      "permit_plugin": {
+      "permit_plugin_id": {
         "title": "Permit Plugin",
         "type": "string"
       }
@@ -181,7 +181,7 @@
     "method": {
       "ui:widget": "hidden"
     },
-    "permit_plugin": {
+    "permit_plugin_id": {
       "ui:widget": "hidden"
     },
     "bearer_token_file": {
