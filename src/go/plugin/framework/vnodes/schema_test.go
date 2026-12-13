@@ -11,6 +11,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/snmpauth"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -126,6 +127,7 @@ func TestVnodeSchemaHA(t *testing.T) {
 				var got any
 				require.NoError(t, json.Unmarshal(back, &got))
 				require.NoError(t, schema.Validate(got), "read back as %s", back)
+				assert.Equal(t, form.(map[string]any)["ha"], got.(map[string]any)["ha"], "ha read back as %s", back)
 			})
 		}
 	}
