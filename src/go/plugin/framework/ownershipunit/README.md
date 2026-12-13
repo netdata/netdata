@@ -24,6 +24,11 @@ vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
   of its jobs, so jobs that write one node are one unit however they are marked.
 - A module default reaches the jobs of its own file that set no `ha` and reference no vnode. Jobs created through
   DynCfg and jobs from service discovery do not inherit it (`confgroup.Default.HA`).
+- DynCfg `get` returns the job's effective `ha` (its own, or the module default it inherited) with the collector's own
+  fields: no collector configuration carries it, and a form that saves what `get` returned keeps sharing the job. A
+  collector configuration that has an `ha` key of its own is returned unchanged. `joboutput.CarriedKeys` lists the
+  keys `get` carries this way, so a rule test of configuration forms can tell which form properties need no collector
+  field.
 - Jobs from service discovery are shared by an `ha` that the pipeline's configuration template renders into each job.
   A pipeline has no `ha` of its own and runs on every member, so every member that discovers a target has its job:
   the job collects on the member that collects its unit and waits in `standby` on the others. A takeover starts the
@@ -88,6 +93,33 @@ creator, which holds only the collector's defaults, and passes a decoder (`Confi
 - The zero value declares nothing and the job falls back to its name.
 - The input is a compatibility contract between Agent versions. Changing a collector's keys or canonical spelling
   moves its units; golden tests pin each implementer.
+- A target that is local to each Agent (localhost, a loopback or unspecified address, a Unix socket, a file) is a
+  different service on every member while its identity is equal everywhere, so one member would collect it and the
+  others would silently not. The declaration returns `ErrLocalTarget`, whose message asks for `ha.name`, and the
+  shared job fails. With `ha.name` set the error is ignored, so a user who reaches one service through a local
+  address on every member names the unit.
+
+### Endpoint helpers
+
+Most collectors name one endpoint, as a URL or a `host:port` address. `URLTarget` and `AddressTarget` declare it as
+the input `host` and `port`:
+
+- The host is canonical: an unmapped IP address, or a lowercase host name without the trailing dot.
+- The port is the explicit one, else the default: for a URL, http 80, https 443 and the schemes the collector adds or
+  replaces; for an address, the collector's default port. No default leaves the port empty.
+- A URL's scheme, user information, path, query and fragment are left out: they do not name another server, and user
+  information and queries can hold credentials. Jobs that reach different targets through one endpoint, such as
+  exporter probes selected by a query, share a unit and so move together.
+- A value that does not parse, or whose host is not literal (`LiteralHost`) or whose port is not a number, such as a
+  secret reference, declares nothing: the job falls back to its name.
+- A local host, an empty host with a port (`http://:8080`, `:8080`), a `unix` or `file` URL, or a socket path address
+  (`/path`, `unix:...`) returns `ErrLocalTarget`, also when its port is a secret reference. Local hosts are `localhost` and `*.localhost`, the loopback names common
+  distributions put in `/etc/hosts` (such as `localhost.localdomain` and `ip6-localhost`), and loopback and unspecified
+  addresses. A per-host private address, such as a container bridge address, looks equal on every member but is not
+  detected: such a job needs `ha.name`.
+
+A URL and an address that name one endpoint declare one target, so a collector that accepts both keeps its unit when
+the user switches.
 
 The target hash is SHA-256 over `netdata-ownership-target-v1`, a NUL byte, then each input key in byte order followed
 by its value, each preceded by its length as an unsigned varint. The first 16 bytes are kept as lowercase hex.
@@ -98,6 +130,11 @@ from the hostname.
 - Tests use `ownershipunittest`: `FromYAML` and `FromJSON` run the declaration with the job manager's decoder, and
   `AssertDecodedKeys` checks that every decoded key is a key of the collector's configuration, so a renamed option
   cannot leave the identity on its default.
+- A collector built on an endpoint helper calls `AssertURLTarget` or `AssertAddressTarget` with its key, default port,
+  default endpoint and credential keys. The suite checks job file and DynCfg sources, credentials, user information,
+  path and query not changing the target, host and port changing it, the default port, an omitted key declaring the
+  default endpoint, host spellings, local targets, a secret reference and the decoded keys. The collector's own test
+  still pins one golden unit identifier.
 
 | Collector | Declares |
 |---|---|
