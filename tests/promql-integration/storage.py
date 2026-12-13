@@ -40,6 +40,7 @@ PROVIDER_CASES = {
     "legacy-start", "anchored-start", "alias-common-basis", "aliases-logical", "empty-grid", "reset",
     "positive-counter", "legacy-negative", "legacy-absolute", "gauge", "reserved-chart-labels", "backed-quantile",
     "average-overlap", "average-overlap-anchor", "average-forward", "rate-overlap",
+    "release-successor-retained", "release-successor-anchor",
     "average-sparse", "average-sparse-overlap", "minimum-sparse-reset", "stale-selector",
     "before-stale", "after-stale", "timestamp-before-stale", "timestamp-after-stale",
     "last-across-stale", "timestamp-of-last", "present-across-stale", "count-across-stale",

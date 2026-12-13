@@ -31,7 +31,7 @@ typedef struct {
     netdata_promql_provider_t table;
     uint64_t releases, windows, replay_points;
     int64_t from_ms;
-    bool below_bound, checked_interior;
+    bool below_bound, checked_interior, probe_successor, replayed_successor;
 } PROVIDER_CURSOR_TRACE;
 
 static PROVIDER_CURSOR_TRACE *provider_cursor_trace;
@@ -49,6 +49,17 @@ static uint32_t provider_trace_next(void *context, void *handle, int64_t until_m
         trace->checked_interior = true;
         if(trace->table.cursor_window(context, handle, fourth, control, &discarded) != NETDATA_PROMQL_PROVIDER_ERROR)
             trace->below_bound = true;
+    }
+    // The fifth slot ends the page. It must still be readable from the
+    // checkpoint saved by the preceding in-callback release at 4s + 1ms.
+    if(trace->probe_successor && status == NETDATA_PROMQL_OK && point->sample.time_ms == fourth + 1000) {
+        netdata_promql_point_t replay = {0};
+        trace->replayed_successor =
+            trace->checked_interior &&
+            trace->table.cursor_window(context, handle, fourth + 1, control, error) == NETDATA_PROMQL_OK &&
+            trace->table.cursor_window_next(context, handle, fourth + 1000, control, &replay, error) == NETDATA_PROMQL_OK &&
+            replay.sample.time_ms == fourth + 1000 && replay.sample.value.kind == NETDATA_PROMQL_VALUE_FLOAT &&
+            netdata_promql_double_from_bits(replay.sample.value.payload.float_bits) == 5;
     }
     return status;
 }
@@ -136,12 +147,14 @@ static int discovery_case(netdata_promql_engine_t *engine, netdata_promql_select
 
 static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *test, const char *directory,
                          netdata_promql_query_observations_t *observed) {
-    bool anchor_average = !strcmp(test->name, "average-overlap-anchor");
+    bool anchor_probe = !strcmp(test->name, "release-successor-anchor");
+    bool probe_successor = anchor_probe || !strcmp(test->name, "release-successor-retained");
+    bool anchor_average = anchor_probe || !strcmp(test->name, "average-overlap-anchor");
     bool sparse = !strcmp(test->name, "average-sparse");
     bool sparse_overlap = !strcmp(test->name, "average-sparse-overlap");
     bool sparse_counter = !strcmp(test->name, "minimum-sparse-reset");
-    bool overlap = anchor_average || !strcmp(test->name, "average-overlap") || !strcmp(test->name, "rate-overlap")
-                   || sparse_overlap || sparse_counter;
+    bool check_interior = anchor_average || probe_successor || !strcmp(test->name, "average-overlap");
+    bool overlap = check_interior || !strcmp(test->name, "rate-overlap") || sparse_overlap || sparse_counter;
     bool moving = sparse || overlap;
     bool forward_window = moving || !strcmp(test->name, "average-forward");
     PROMQL_SELECTION_STATS stats = {0};
@@ -150,8 +163,7 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
         .anchor_pins = anchor_average || sparse_overlap || !strcmp(test->name, "fine-coarse-anchor-window"),
         .selection_stats = forward_window ? &stats : NULL};
     netdata_promql_provider_t provider = promql_provider(&context);
-    PROVIDER_CURSOR_TRACE trace = {.from_ms = INT64_MIN};
-    bool check_interior = anchor_average || !strcmp(test->name, "average-overlap");
+    PROVIDER_CURSOR_TRACE trace = {.from_ms = INT64_MIN, .probe_successor = probe_successor};
     bool tracing = check_interior || !strcmp(test->name, "checkpoint-long-no-backing");
     if(tracing) {
         trace.table = provider;
@@ -183,6 +195,7 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
     int errors = status != test->status;
     if(tracing) errors += trace.below_bound;
     if(check_interior) errors += !trace.checked_interior;
+    if(probe_successor) errors += !trace.replayed_successor;
     if(check_interior || sparse || sparse_overlap)
         errors += context.reconstruction_points != 0;
     netdata_promql_query_observations_t observations = {0};
@@ -199,8 +212,8 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
     else if(forward_window) {
         // The instant scan reborrows one primed point from (0s, 4s].
         // Moving ticks 4 and 5 each admit four positions from seconds 1–5.
-        // They consume all five positions before release with zero replay.
-        uint64_t replay_positions = overlap ? 0 : 1;
+        // Only the explicit successor probe replays a slot on the moving path.
+        uint64_t replay_positions = overlap ? (uint64_t)probe_successor : 1;
         errors += context.storage_points[0] != (overlap ? 5 : 4) ||
             observations.samples_fetched != 5 ||
             observations.statistics.samples.total_queryable_samples != (overlap ? 8 : 4) ||
@@ -1284,6 +1297,8 @@ int promql_live_provider_fixture(void) {
         {"legacy-absolute", "fixture_provider{netdata_dimension_id=\"legacy\"}", 4, 30, true, 8, 1, 0},
         {"average-overlap", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 5, 1, 0},
         {"average-overlap-anchor", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 5, 1, 0},
+        {"release-successor-retained", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 5, 1, 0},
+        {"release-successor-anchor", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 5, 1, 0},
         {"rate-overlap", "rate(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 5, 30, false, 0, 1, 0},
         {"average-forward", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 4, 30, false, 5, 1, 0},
         {"average-sparse", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 8, 30, false, 5, 1, 0},
