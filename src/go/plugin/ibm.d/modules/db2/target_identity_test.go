@@ -51,9 +51,13 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			dsn:  "DATABASE=sample;HOSTNAME=2001:DB8::1;PORT=50000",
 			want: target("2001:db8::1", "50000", "SAMPLE"),
 		},
-		"no port": {
-			dsn:  "DATABASE=sample;HOSTNAME=192.0.2.10",
-			want: target("192.0.2.10", "", "SAMPLE"),
+		// The port the client then dials comes from its own configuration,
+		// which can differ between Agents.
+		"no port":    {dsn: "DATABASE=sample;HOSTNAME=192.0.2.10"},
+		"empty port": {dsn: "DATABASE=sample;HOSTNAME=192.0.2.10;PORT="},
+		"localhost without a port": {
+			dsn:       "DATABASE=sample;HOSTNAME=localhost",
+			wantLocal: true,
 		},
 		"localhost": {
 			dsn:       "DATABASE=sample;HOSTNAME=localhost;PORT=50000;PWD=sentinel",

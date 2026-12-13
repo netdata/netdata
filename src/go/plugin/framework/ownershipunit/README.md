@@ -164,7 +164,7 @@ from the hostname.
 | ibm.d `websphere_pmi`, `websphere_mp` | `host` and `port` of the URL the collector scrapes (`websphere_mp`: an absolute `metrics_endpoint` replaces `url`) |
 | ibm.d `websphere_jmx` | `host` and `port` of the naming service in `jmx_url`'s `/jndi/` part (rmi default 1099), else of the service URL |
 | ibm.d `mq` | `host` and `port` of the listener |
-| ibm.d `db2` | `host`, `port` and `database` from the DSN keywords; nothing without `HOSTNAME` (a catalogued alias) |
+| ibm.d `db2` | `host`, `port` and `database` from the DSN keywords; nothing without `HOSTNAME` (a catalogued alias) or without `PORT` (the client's configuration supplies it) |
 | ibm.d `as400` | `host` and `port` (default 8471) from the DSN's `SYSTEM` and `PORT`, else `hostname` and `port` |
 | ipmi | `host` and `port` (default 623) for the `lan` and `lanplus` drivers; `open` is local |
 | dem `lighthouse` | `host` and `port` of the audited URL |

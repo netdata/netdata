@@ -5,6 +5,7 @@
 package db2
 
 import (
+	"errors"
 	"net"
 	"strings"
 
@@ -23,7 +24,8 @@ const inputDatabase = "database"
 //
 // A connection string without HOSTNAME names a data source or database alias
 // that the client's catalog or ini files resolve on each Agent, to a local or
-// a remote server; it declares nothing, as does one that does not parse, that
+// a remote server; it declares nothing. So does one without PORT, whose port
+// the client's own configuration supplies, one that does not parse, that
 // repeats a keyword it reads, or whose host is a secret reference. A local
 // host is local to each Agent.
 func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
@@ -41,6 +43,14 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	port, portOK := attrs.Single("PORT")
 	database, databaseOK := attrs.Single("DATABASE")
 	if !hostOK || !portOK || !databaseOK || host == "" {
+		return ownershipunit.TargetIdentity{}, nil
+	}
+	if strings.TrimSpace(port) == "" {
+		// The client then takes the port from its own configuration. A local
+		// host is still local.
+		if _, err := ownershipunit.AddressTarget(host, 0); errors.Is(err, ownershipunit.ErrLocalTarget) {
+			return ownershipunit.TargetIdentity{}, err
+		}
 		return ownershipunit.TargetIdentity{}, nil
 	}
 	identity, err := ownershipunit.AddressTarget(net.JoinHostPort(host, port), 0)
