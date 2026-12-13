@@ -1,6 +1,28 @@
 {
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "vnode": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "vnode"
+          ]
+        },
+        "then": {
+          "properties": {
+            "ha": {
+              "type": "null"
+            }
+          }
+        }
+      }
+    ],
     "properties": {
       "cell_name": {
         "default": "",
@@ -176,6 +198,47 @@
         "title": "Collect Webapp Metrics",
         "type": "string"
       },
+      "ha": {
+        "allOf": [
+          {
+            "if": {
+              "type": "object"
+            },
+            "then": {
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        ],
+        "description": "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+        "properties": {
+          "enabled": {
+            "description": "Collect this job from one Agent of the group at a time. Every Agent of the group needs the same job.",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "group": {
+            "description": "Optional. The high availability group to use when this Agent runs more than one.",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$",
+            "title": "Group",
+            "type": "string"
+          },
+          "name": {
+            "description": "Optional. Jobs with the same unit name move between Agents together. Set the same name on every Agent. Leave empty to identify the job automatically.",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9._-]+$",
+            "title": "Unit name",
+            "type": "string"
+          }
+        },
+        "title": "High availability",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "headers": {
         "description": "Custom headers",
         "title": "Headers",
@@ -346,6 +409,17 @@
     "type": "object"
   },
   "uiSchema": {
+    "ha": {
+      "group": {
+        "ui:placeholder": "dc1"
+      },
+      "ui:help": "A job that reports into a virtual node is shared through the virtual node: set high availability there and leave this section empty. How this collector identifies a job is on its integration page.",
+      "ui:order": [
+        "enabled",
+        "name",
+        "group"
+      ]
+    },
     "password": {
       "ui:widget": "password"
     },
@@ -379,7 +453,8 @@
             "username",
             "url",
             "update_every",
-            "vnode"
+            "vnode",
+            "ha"
           ],
           "title": "Connection"
         },

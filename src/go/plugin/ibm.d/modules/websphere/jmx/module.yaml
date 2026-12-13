@@ -10,3 +10,4 @@ keywords:
   - websphere
   - jmx
   - application-server
+ha_identity: "A job is identified by the host and port of the naming service in `jmx_url`."

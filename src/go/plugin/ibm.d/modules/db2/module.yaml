@@ -26,3 +26,4 @@ keywords:
   - database
   - rdbms
   - ibm
+ha_identity: "A job is identified by the host, port and database in `dsn`."
