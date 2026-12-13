@@ -290,6 +290,12 @@ a wrong schema; they never restate a file, and a failure is fixed in the schema,
 The file also asserts that its glob list covers every `config_schema*.json` under `src/go/plugin` except the ibm.d
 generated schemas and `framework/charttpl`, so a new schema outside the list fails the build.
 
+`config_readback_test.go` in the same package runs over every registered go.d collector instead of files:
+`TestConfigSchemaPropertiesSurviveConfigurationReadBack` requires each top-level schema property, including
+`vnode`, `update_every` and `autodetection_retry`, to have a YAML field and to come back from `Configuration()`.
+DynCfg sends that JSON to the form, so a property the config struct lacks is lost when the job is saved. Fix the
+config struct. `configReadBackGaps` lists known violations, and an entry that starts passing fails the test.
+
 Per-collector tests (the metadata alignment opt-in is in sections 3 and 8): test `validate()` by mutating a valid
 `Config`. Do not write tests that restate the schema (`operator-surface.md`, section 5). The section 4 default rule is a drift
 check under that section, with the constructor as the independent source: decode the embedded schema's `default`
