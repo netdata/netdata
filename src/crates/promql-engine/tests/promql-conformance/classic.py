@@ -12,6 +12,43 @@ from classic_reference import load, validate_declaration, validate_outcome
 from histogram_reference import compare_value, fields
 
 
+def compare_steps(identity, expected, actual, failures, differences):
+    for index, (go, candidate) in enumerate(zip(expected, actual)):
+        path = f"actual.steps[{index}]"
+        for key in ("panicked", "input_after"):
+            if go[key] != candidate[key]:
+                failures.append(
+                    {"id": identity, "path": path + "." + key, "reason": "changed exact backing mutation or panic"}
+                )
+        if go["result"] is None or candidate["result"] is None:
+            if go["result"] != candidate["result"]:
+                failures.append({"id": identity, "path": path + ".result", "reason": "changed result existence"})
+            continue
+        for key in ("value", "reciprocal"):
+            compare_value(
+                go["result"][key],
+                candidate["result"][key],
+                identity,
+                path + ".result." + key,
+                failures,
+                differences,
+            )
+        for key in (
+            "quantile",
+            "negative_reciprocal_infinite",
+            "positive_reciprocal_infinite",
+            "less_than_positive_infinity",
+        ):
+            if go["result"][key] != candidate["result"][key]:
+                failures.append(
+                    {
+                        "id": identity,
+                        "path": path + ".result." + key,
+                        "reason": "changed diagnostic or composed outcome",
+                    }
+                )
+
+
 def compare_outcomes(cases, output):
     expected = {row["id"]: row for row in cases}
     if type(output) is not list or len(output) != len(expected):
@@ -34,40 +71,7 @@ def compare_outcomes(cases, output):
             if actual != source["actual"]:
                 failures.append({"id": identity, "path": "actual", "reason": "changed almost.Equal outcome"})
             continue
-        for index, (go, candidate) in enumerate(zip(source["actual"]["steps"], actual["steps"])):
-            path = f"actual.steps[{index}]"
-            for key in ("panicked", "input_after"):
-                if go[key] != candidate[key]:
-                    failures.append(
-                        {"id": identity, "path": path + "." + key, "reason": "changed exact backing mutation or panic"}
-                    )
-            if go["result"] is None or candidate["result"] is None:
-                if go["result"] != candidate["result"]:
-                    failures.append({"id": identity, "path": path + ".result", "reason": "changed result existence"})
-                continue
-            for key in ("value", "reciprocal"):
-                compare_value(
-                    go["result"][key],
-                    candidate["result"][key],
-                    identity,
-                    path + ".result." + key,
-                    failures,
-                    differences,
-                )
-            for key in (
-                "quantile",
-                "negative_reciprocal_infinite",
-                "positive_reciprocal_infinite",
-                "less_than_positive_infinity",
-            ):
-                if go["result"][key] != candidate["result"][key]:
-                    failures.append(
-                        {
-                            "id": identity,
-                            "path": path + ".result." + key,
-                            "reason": "changed diagnostic or composed outcome",
-                        }
-                    )
+        compare_steps(identity, source["actual"]["steps"], actual["steps"], failures, differences)
     return {"semantic_pass": not failures, "bitwise_pass": not failures and not differences,
             "cases": len(expected), "failures": failures, "bit_differences": differences}
 

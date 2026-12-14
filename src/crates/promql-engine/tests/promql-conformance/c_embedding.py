@@ -17,6 +17,18 @@ from build import directory, tool_path
 HERE = Path(__file__).resolve().parent
 PREVIOUS_HEADER_COMMIT = "f14c541028a9047da34bed7eb41b705abe9bd741"
 PREVIOUS_HEADER_SHA256 = "5e8227777044dfc75b3fa5a7da1a7e1edf57ba512ffd6a8ab0324b0f2b00bb00"
+CROSS_TARGETS = {
+    "aarch64-unknown-linux-gnu": (
+        "aarch64-linux-gnu",
+        "qemu-aarch64",
+        "ld-linux-aarch64.so.1",
+    ),
+    "armv7-unknown-linux-gnueabihf": (
+        "arm-linux-gnueabihf",
+        "qemu-arm",
+        "ld-linux-armhf.so.3",
+    ),
+}
 
 
 def digest(path):
@@ -350,20 +362,116 @@ def native_records(name, output):
     return values
 
 
-def qualify(profiles, sanitizers, abort_check, cross_target=None):
-    targets = {
-        "aarch64-unknown-linux-gnu": (
-            "aarch64-linux-gnu",
-            "qemu-aarch64",
-            "ld-linux-aarch64.so.1",
-        ),
-        "armv7-unknown-linux-gnueabihf": (
-            "arm-linux-gnueabihf",
-            "qemu-arm",
-            "ld-linux-armhf.so.3",
-        ),
+def cross_runner(task, root, env, target, cc, cxx, nm):
+    """Verify the target loader and record every tool used to build or run probes."""
+    triplet, qemu, loader = CROSS_TARGETS[target]
+    selected = (
+        command(
+            task, "target-loader", [cc, "-print-file-name=" + loader], root, env
+        )
+        .stdout.decode()
+        .strip()
+    )
+    prefix = Path(selected).resolve(strict=True).parent.parent
+    if (
+        not prefix.is_absolute()
+        or not prefix.is_dir()
+        or prefix.name != triplet
+        or not (prefix / "lib" / loader).is_file()
+    ):
+        raise ValueError(
+            "target compiler did not supply the expected loader prefix"
+        )
+    runner = [qemu, "-L", str(prefix)]
+    tools = {}
+    for tool in [cc, cxx, nm, qemu, "cargo", "rustc"]:
+        executable = Path(tool_path(tool, env)).resolve(strict=True)
+        tools[str(executable)] = digest(executable)
+        command(
+            task,
+            "version-" + tool.replace("+", "p"),
+            [tool, "--version"],
+            root,
+            env,
+        )
+    sysroot = Path(
+        command(task, "rust-sysroot", ["rustc", "--print", "sysroot"], root, env)
+        .stdout.decode()
+        .strip()
+    ).resolve(strict=True)
+    for name in ["cargo", "rustc"]:
+        executable = sysroot / "bin" / name
+        if not executable.is_file():
+            raise ValueError("selected Rust toolchain executable is missing")
+        tools[str(executable)] = digest(executable)
+    tools[str((prefix / "lib" / loader).resolve(strict=True))] = digest(
+        (prefix / "lib" / loader).resolve(strict=True)
+    )
+    return runner, tools
+
+
+def build_static(task, profile, common, root, env):
+    built = command(
+        task,
+        profile + "-static",
+        [
+            "cargo",
+            "rustc",
+            *common,
+            "--profile",
+            profile,
+            "--",
+            "--print",
+            "native-static-libs",
+        ],
+        root,
+        env,
+    )
+    match = re.search(r"native-static-libs: (.+)", built.stderr.decode())
+    if match is None:
+        raise ValueError("rustc did not report native-static-libs")
+    return shlex.split(match[1])
+
+
+def check_exports(symbols, header):
+    actual = {
+        fields[-1]
+        for line in symbols.decode().splitlines()
+        if len(fields := line.split()) >= 3
+        and len(fields[-2]) == 1
+        and fields[-2].isalpha()
+        and fields[-1].startswith("netdata_promql_")
     }
-    if cross_target and (cross_target not in targets or sanitizers):
+    expected = set(re.findall(r"uint32_t (netdata_promql_\w+)\(", header))
+    if actual != expected:
+        raise ValueError(
+            f"export mismatch: missing={expected - actual}, extra={actual - expected}"
+        )
+
+
+def check_abort_rejected(task, scratch, root, env, common):
+    abort_target = scratch / "c-embedding-abort-target"
+    abort_target.mkdir(exist_ok=True)
+    directory(abort_target)
+    abort_env = dict(
+        env, CARGO_TARGET_DIR=str(abort_target), CARGO_PROFILE_RELEASE_PANIC="abort"
+    )
+    negative = command(
+        task,
+        "abort-negative",
+        ["cargo", "check", *common, "--release"],
+        root,
+        abort_env,
+        True,
+    )
+    if b"requires panic=unwind" not in negative.stderr:
+        raise ValueError(
+            "abort-negative failed without the required panic guard diagnostic"
+        )
+
+
+def qualify(profiles, sanitizers, abort_check, cross_target=None):
+    if cross_target and (cross_target not in CROSS_TARGETS or sanitizers):
         raise ValueError(
             "cross qualification uses an installed GNU target without caller instrumentation"
         )
@@ -402,57 +510,17 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
     ]
     tools = {}
     if cross_target:
-        triplet, qemu, loader = targets[cross_target]
-        cc = triplet + "-gcc-14"
-        compilers = [(cc, "c", "c11"), (triplet + "-g++-14", "c++", "c++17")]
+        triplet = CROSS_TARGETS[cross_target][0]
+        cc, cxx = triplet + "-gcc-14", triplet + "-g++-14"
+        compilers = [(cc, "c", "c11"), (cxx, "c++", "c++17")]
         nm = triplet + "-nm"
         linker = tool_path(cc, env)
         env["CARGO_TARGET_" + cross_target.replace("-", "_").upper() + "_LINKER"] = linker
         common += ["--target", cross_target]
         rust_target = ["--target", cross_target, "-Clinker=" + linker]
-        selected = (
-            command(
-                task, "target-loader", [cc, "-print-file-name=" + loader], root, env
-            )
-            .stdout.decode()
-            .strip()
-        )
-        prefix = Path(selected).resolve(strict=True).parent.parent
-        if (
-            not prefix.is_absolute()
-            or not prefix.is_dir()
-            or prefix.name != triplet
-            or not (prefix / "lib" / loader).is_file()
-        ):
-            raise ValueError(
-                "target compiler did not supply the expected loader prefix"
-            )
-        runner = [qemu, "-L", str(prefix)]
-        for tool in [cc, triplet + "-g++-14", nm, qemu, "cargo", "rustc"]:
-            executable = Path(tool_path(tool, env)).resolve(strict=True)
-            tools[str(executable)] = digest(executable)
-            command(
-                task,
-                "version-" + tool.replace("+", "p"),
-                [tool, "--version"],
-                root,
-                env,
-            )
-        sysroot = Path(
-            command(task, "rust-sysroot", ["rustc", "--print", "sysroot"], root, env)
-            .stdout.decode()
-            .strip()
-        ).resolve(strict=True)
-        for name in ["cargo", "rustc"]:
-            executable = sysroot / "bin" / name
-            if not executable.is_file():
-                raise ValueError("selected Rust toolchain executable is missing")
-            tools[str(executable)] = digest(executable)
-        tools[str((prefix / "lib" / loader).resolve(strict=True))] = digest(
-            (prefix / "lib" / loader).resolve(strict=True)
-        )
+        runner, tools = cross_runner(task, root, env, cross_target, cc, cxx, nm)
 
-    def execute(name, binary, execution_env=env):
+    def execute(name, binary, execution_env):
         executable_inputs = [binary, *[Path(path) for path in tools]]
         hashes = {
             str(path.resolve(strict=True)): digest(path) for path in executable_inputs
@@ -470,26 +538,7 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
     witnesses = {}
     link_inputs = {}
     for profile in profiles:
-        built = command(
-            task,
-            profile + "-static",
-            [
-                "cargo",
-                "rustc",
-                *common,
-                "--profile",
-                profile,
-                "--",
-                "--print",
-                "native-static-libs",
-            ],
-            root,
-            env,
-        )
-        match = re.search(r"native-static-libs: (.+)", built.stderr.decode())
-        if match is None:
-            raise ValueError("rustc did not report native-static-libs")
-        libs = shlex.split(match[1])
+        libs = build_static(task, profile, common, root, env)
         output = directory(target / (cross_target or "") / profile)
         archive = output / "libnetdata_promql_engine.a"
         archive_inputs = {str(archive.resolve(strict=True)): digest(archive)}
@@ -518,19 +567,7 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
             [archive],
             archive_inputs,
         )
-        actual = {
-            fields[-1]
-            for line in symbols.stdout.decode().splitlines()
-            if len(fields := line.split()) >= 3
-            and len(fields[-2]) == 1
-            and fields[-2].isalpha()
-            and fields[-1].startswith("netdata_promql_")
-        }
-        expected = set(re.findall(r"uint32_t (netdata_promql_\w+)\(", header))
-        if actual != expected:
-            raise ValueError(
-                f"export mismatch: missing={expected - actual}, extra={actual - expected}"
-            )
+        check_exports(symbols.stdout, header)
         rust_probe = task / (profile + "-rust-layout")
         link_command(
             task,
@@ -553,7 +590,7 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
             rust_inputs,
             rust_hashes,
         )
-        rust_layout = records(execute(profile + "-rust-layout", rust_probe).stdout)
+        rust_layout = records(execute(profile + "-rust-layout", rust_probe, env).stdout)
         if len(rust_layout) != len(shapes) + len(callbacks) + len(constants):
             raise ValueError("incomplete Rust layout and constant roster")
         for compiler, language, standard in compilers:
@@ -578,7 +615,7 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
                 root,
                 env,
             )
-            c_layout = records(execute(name + "-layout", layout_binary).stdout)
+            c_layout = records(execute(name + "-layout", layout_binary, env).stdout)
             if c_layout != rust_layout:
                 raise ValueError(name + ": C/Rust layout or shared constant mismatch")
             binary = task / name
@@ -600,7 +637,7 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
                 [archive],
                 archive_inputs,
             )
-            witnesses[name] = native_records(name, execute(name, binary).stdout)
+            witnesses[name] = native_records(name, execute(name, binary, env).stdout)
             previous_name = name + "-abi3"
             previous_binary = task / previous_name
             previous_inputs = [archive, HERE / "abi3-header.h", HERE / "abi3-rejection.c"]
@@ -625,7 +662,7 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
                 previous_inputs,
                 previous_hashes,
             )
-            previous = records(execute(previous_name, previous_binary).stdout)
+            previous = records(execute(previous_name, previous_binary, env).stdout)
             if previous != [{
                 "old_header_rejected": "pass",
                 "caller_abi": 3,
@@ -672,24 +709,7 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
                 name, execute(name, binary, sanitizer_env).stdout
             )
     if abort_check:
-        abort_target = scratch / "c-embedding-abort-target"
-        abort_target.mkdir(exist_ok=True)
-        directory(abort_target)
-        abort_env = dict(
-            env, CARGO_TARGET_DIR=str(abort_target), CARGO_PROFILE_RELEASE_PANIC="abort"
-        )
-        negative = command(
-            task,
-            "abort-negative",
-            ["cargo", "check", *common, "--release"],
-            root,
-            abort_env,
-            True,
-        )
-        if b"requires panic=unwind" not in negative.stderr:
-            raise ValueError(
-                "abort-negative failed without the required panic guard diagnostic"
-            )
+        check_abort_rejected(task, scratch, root, env, common)
     if sources != source_hashes(root, crate):
         raise ValueError("source changed during C embedding qualification")
     if any(digest(Path(path)) != value for path, value in tools.items()):
@@ -755,7 +775,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--target",
-        choices=["aarch64-unknown-linux-gnu", "armv7-unknown-linux-gnueabihf"],
+        choices=CROSS_TARGETS,
         help="compile and execute GNU target callers and layouts with the installed QEMU loader",
     )
     parser.add_argument(

@@ -50,6 +50,50 @@ def verify_facade(source, facade):
     return digests
 
 
+def check_bytes(value):
+    if not isinstance(value, str):
+        raise ValueError("captured bytes must be base64 strings")
+    base64.b64decode(value, validate=True)
+
+
+def validate_lexers(lexers, token_catalog):
+    for case in lexers:
+        check_bytes(case["input"])
+        for token in case["tokens"] + case["declared_tokens"]:
+            if str(token["type"]) not in token_catalog:
+                raise ValueError("unknown captured token identity")
+            check_bytes(token["value"])
+        if case["declared_failure"] and not any(
+                token_catalog[str(token["type"])] == "ERROR" for token in case["tokens"]):
+            raise ValueError("declared lexer failure has no error token")
+        if not case["declared_failure"] and case["tokens"][:-1] != case["declared_tokens"]:
+            raise ValueError("captured successful token stream differs from declared expectations")
+        if not case["declared_failure"] and (
+            not case["tokens"] or token_catalog[str(case["tokens"][-1]["type"])] != "EOF"
+        ):
+            raise ValueError("successful lexer stream has no terminal EOF")
+
+
+def validate_expressions(expressions):
+    for case in expressions:
+        check_bytes(case["input"])
+        if case["declared_failure"] != bool(case["errors"]):
+            raise ValueError("parser success/failure attribution changed")
+        if not case["declared_failure"] and (case["ast"] is None or case["declared_ast"] is None):
+            raise ValueError("successful parser case has no AST")
+        for error in case["errors"] + case["declared_errors"]:
+            check_bytes(error["message"])
+            if "query_ref" in error:
+                if error["query_ref"] != "input" or "query" in error:
+                    raise ValueError("invalid parser-error query reference")
+            else:
+                check_bytes(error["query"])
+        if case["errors"] != case["declared_errors"]:
+            raise ValueError("captured parser errors differ from declared expectations")
+        if not case["declared_failure"] and case["ast"] != case["declared_ast"]:
+            raise ValueError("captured AST differs from declared expectations")
+
+
 def validate_frontend(data):
     if data.get("schema_version") != 1 or data.get("original_assertions_passed") is not True:
         raise ValueError("capture has no passing original assertions")
@@ -70,44 +114,48 @@ def validate_frontend(data):
     if len(set(ids)) != len(ids):
         raise ValueError("duplicate lexer ordinal")
 
-    def check_bytes(value):
-        if not isinstance(value, str):
-            raise ValueError("captured bytes must be base64 strings")
-        base64.b64decode(value, validate=True)
-    for case in lexers:
-        check_bytes(case["input"])
-        for token in case["tokens"] + case["declared_tokens"]:
-            if str(token["type"]) not in data["token_catalog"]:
-                raise ValueError("unknown captured token identity")
-            check_bytes(token["value"])
-        if case["declared_failure"] and not any(
-                data["token_catalog"][str(token["type"])] == "ERROR" for token in case["tokens"]):
-            raise ValueError("declared lexer failure has no error token")
-        if not case["declared_failure"] and case["tokens"][:-1] != case["declared_tokens"]:
-            raise ValueError("captured successful token stream differs from declared expectations")
-        if not case["declared_failure"] and (
-            not case["tokens"] or data["token_catalog"][str(case["tokens"][-1]["type"])] != "EOF"
-        ):
-            raise ValueError("successful lexer stream has no terminal EOF")
-    for case in expressions:
-        check_bytes(case["input"])
-        if case["declared_failure"] != bool(case["errors"]):
-            raise ValueError("parser success/failure attribution changed")
-        if not case["declared_failure"] and (case["ast"] is None or case["declared_ast"] is None):
-            raise ValueError("successful parser case has no AST")
-        for error in case["errors"] + case["declared_errors"]:
-            check_bytes(error["message"])
-            if "query_ref" in error:
-                if error["query_ref"] != "input" or "query" in error:
-                    raise ValueError("invalid parser-error query reference")
-            else:
-                check_bytes(error["query"])
-        if case["errors"] != case["declared_errors"]:
-            raise ValueError("captured parser errors differ from declared expectations")
-        if not case["declared_failure"] and case["ast"] != case["declared_ast"]:
-            raise ValueError("captured AST differs from declared expectations")
+    validate_lexers(lexers, data["token_catalog"])
+    validate_expressions(expressions)
     return {"lexer_cases": len(lexers), "parser_cases": len(expressions),
             "lexer_declared_failures": 52, "parser_failures": 148}
+
+
+def validate_variant(entry, ordinal):
+    command, request, result = entry["source_command"], entry["request"], entry["result"]
+    ident = command["id"]
+    if request["id"] != f"{ident}:variant:{ordinal:04d}" or result["id"] != request["id"]:
+        raise ValueError("variant result identity changed")
+    if entry["fixture_replay_exact"] is not True:
+        raise ValueError("storage fixture replay differs")
+    query = base64.b64decode(request["query_bytes"], validate=True)
+    if ordinal == 0 and (query != base64.b64decode(command["query"], validate=True)
+                         or request["mode"] != command["mode"]):
+        raise ValueError("source expression missing from generated variants")
+    if request["profile"] != "upstream-tests" or request["mode"] not in {"instant", "range"}:
+        raise ValueError("invalid evaluation request profile or mode")
+    if (entry.get("query_options") != {"nil": True, "per_step": False, "lookback_ns": 0}
+            or request["lookback_ms"] != 300000 or request["subquery_step_ms"] != 60000):
+        raise ValueError("effective query options changed")
+    context = entry.get("effective_context")
+    if result.get("error", {}).get("phase") != "construction":
+        expected_context = {"start_ms": request["time_ms"], "end_ms": request["time_ms"],
+                            "interval_ns": 0, "lookback_ns": 300_000_000_000}
+        if request["mode"] == "range":
+            expected_context.update(start_ms=request["start_ms"], end_ms=request["end_ms"],
+                                    interval_ns=request["step_ms"] * 1_000_000)
+        if context != expected_context:
+            raise ValueError("effective query time context changed")
+    checked_results({"schema_version": 1, "results": [result]})
+
+
+def verify_dataset(task, dataset, datasets):
+    if not isinstance(dataset, str) or not re.fullmatch("[0-9a-f]{64}", dataset):
+        raise ValueError("invalid dataset content identity")
+    if dataset not in datasets:
+        raw = (task / "datasets" / (dataset + ".json")).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != dataset:
+            raise ValueError("captured dataset digest changed")
+        datasets[dataset] = len(raw)
 
 
 def validate_evaluation(metadata, task, expected_commands):
@@ -123,46 +171,18 @@ def validate_evaluation(metadata, task, expected_commands):
     if any(commands[ident]["mode"] != mode for ident, mode in expected_commands.items()):
         raise ValueError("source command query mode changed")
     entries, datasets, variants = 0, {}, {}
-    for line in (task / "evaluation.jsonl").open():
-        entry = json.loads(line)
-        command, request, result = entry["source_command"], entry["request"], entry["result"]
-        ident = command["id"]
-        ordinal = variants.get(ident, 0)
-        if commands.get(ident) != command or entry["variant_ordinal"] != ordinal:
-            raise ValueError("unknown command, missing variant or duplicate ordinal")
-        variants[ident] = ordinal + 1
-        if request["id"] != f"{ident}:variant:{ordinal:04d}" or result["id"] != request["id"]:
-            raise ValueError("variant result identity changed")
-        if entry["fixture_replay_exact"] is not True:
-            raise ValueError("storage fixture replay differs")
-        query = base64.b64decode(request["query_bytes"], validate=True)
-        if ordinal == 0 and (query != base64.b64decode(command["query"], validate=True)
-                             or request["mode"] != command["mode"]):
-            raise ValueError("source expression missing from generated variants")
-        if request["profile"] != "upstream-tests" or request["mode"] not in {"instant", "range"}:
-            raise ValueError("invalid evaluation request profile or mode")
-        if (entry.get("query_options") != {"nil": True, "per_step": False, "lookback_ns": 0}
-                or request["lookback_ms"] != 300000 or request["subquery_step_ms"] != 60000):
-            raise ValueError("effective query options changed")
-        context = entry.get("effective_context")
-        if result.get("error", {}).get("phase") != "construction":
-            expected_context = {"start_ms": request["time_ms"], "end_ms": request["time_ms"],
-                                "interval_ns": 0, "lookback_ns": 300_000_000_000}
-            if request["mode"] == "range":
-                expected_context.update(start_ms=request["start_ms"], end_ms=request["end_ms"],
-                                        interval_ns=request["step_ms"] * 1_000_000)
-            if context != expected_context:
-                raise ValueError("effective query time context changed")
-        checked_results({"schema_version": 1, "results": [result]})
-        dataset = entry["dataset_id"]
-        if not isinstance(dataset, str) or not re.fullmatch("[0-9a-f]{64}", dataset):
-            raise ValueError("invalid dataset content identity")
-        if dataset not in datasets:
-            raw = (task / "datasets" / (dataset + ".json")).read_bytes()
-            if hashlib.sha256(raw).hexdigest() != dataset:
-                raise ValueError("captured dataset digest changed")
-            datasets[dataset] = len(raw)
-        entries += 1
+    with (task / "evaluation.jsonl").open() as stream:
+        for line in stream:
+            entry = json.loads(line)
+            command = entry["source_command"]
+            ident = command["id"]
+            ordinal = variants.get(ident, 0)
+            if commands.get(ident) != command or entry["variant_ordinal"] != ordinal:
+                raise ValueError("unknown command, missing variant or duplicate ordinal")
+            variants[ident] = ordinal + 1
+            validate_variant(entry, ordinal)
+            verify_dataset(task, entry["dataset_id"], datasets)
+            entries += 1
     if (entries != metadata["entries"] or len(datasets) != metadata["datasets"]
             or set(variants) != set(commands)):
         raise ValueError("incomplete evaluation variants or datasets")
