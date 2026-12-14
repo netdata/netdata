@@ -66,7 +66,7 @@ static bool do_thermal_zones(PERF_DATA_BLOCK *pDataBlock, int update_every)
                 "Thermal zone temperature",
                 "Celsius",
                 PLUGIN_WINDOWS_NAME,
-                "ThermalZone",
+                "PerflibThermalZone",
                 NETDATA_CHART_PRIO_WINDOWS_THERMAL_ZONES,
                 update_every,
                 RRDSET_TYPE_LINE);
