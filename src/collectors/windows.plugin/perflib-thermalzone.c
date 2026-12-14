@@ -48,7 +48,9 @@ static bool do_thermal_zones(PERF_DATA_BLOCK *pDataBlock, int update_every)
 
         struct thermal_zone *p = dictionary_set(thermal_zones, windows_shared_buffer, NULL, sizeof(*p));
 
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->thermalZoneTemperature);
+        // A failed read leaves a gap: charting its zero would be 0 K, -273 Celsius.
+        if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->thermalZoneTemperature))
+            continue;
 
         // https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/design-guide
         if (!p->st) {
