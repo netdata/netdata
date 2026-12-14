@@ -797,16 +797,6 @@ impl Cursor<'_> {
         }))
     }
 
-    // Keep typed point validation out of the HTTP scalar callback's frame.
-    #[cfg_attr(feature = "netdata-provider", inline(never))]
-    fn next_typed_with(
-        &mut self,
-        until_ms: i64,
-        row: &crate::point::Row,
-    ) -> Result<storage::CursorNext<'_>, StorageError> {
-        self.next_impl::<false>(until_ms, &row.callback, Some(row))
-    }
-
     #[inline(always)]
     fn next_impl<const REPLAY: bool>(
         &mut self,
@@ -1056,7 +1046,7 @@ impl storage::VectorCursor for Cursor<'_> {
                 rollup_interval_s: 0,
             }));
         }
-        self.next_typed_with(until_ms, row)
+        self.next_impl::<false>(until_ms, &row.callback, Some(row))
     }
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
         let callback = checked::Callback::new(control, self.owner.provider.account);

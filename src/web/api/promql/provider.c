@@ -1031,15 +1031,11 @@ uint32_t promql_cursor_next_scalar(void *handle, int64_t until_ms, const netdata
                                   int64_t *released, PROMQL_SCALAR *out, netdata_promql_bytes_t *error) {
     PROMQL_CURSOR *cursor = handle;
     for(;;) {
-        PROMQL_SCALAR point;
-        uint32_t status = cursor_next_point(cursor, until_ms, control, &point, error, released);
+        uint32_t status = cursor_next_point(cursor, until_ms, control, out, error, released);
         if(status != NETDATA_PROMQL_OK) return status;
         // An exact stale endpoint still settles the scan without a successor probe.
-        int64_t time = point.time_ms;
-        if(!released || point.bits != PROMQL_STALE_BITS || time >= until_ms) {
-            *out = point;
-            return NETDATA_PROMQL_OK;
-        }
+        int64_t time = out->time_ms;
+        if(!released || out->bits != PROMQL_STALE_BITS || time >= until_ms) return NETDATA_PROMQL_OK;
         if(*released == time) continue;
         status = cursor_release_to(cursor, time + 1, promql_ceil_seconds(time + 1), control, error);
         if(status != NETDATA_PROMQL_OK) return status;
