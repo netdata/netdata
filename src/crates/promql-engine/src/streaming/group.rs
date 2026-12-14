@@ -184,15 +184,6 @@ enum WindowInputState {
     Endpoint(window_endpoint::MovingEndpoint),
 }
 
-struct PendingValue {
-    value: Option<(i64, ValueParts)>,
-}
-
-pub(super) struct WindowMemberState<'a> {
-    pending: PendingValue,
-    first_label: Option<&'a [u8]>,
-}
-
 pub(super) trait MemberInput: Sized {
     type Config: Copy;
     type State<'a>;
@@ -261,7 +252,7 @@ pub(super) struct Member<'a, I: MemberInput> {
 
 impl MemberInput for WindowInput {
     type Config = WindowOperator;
-    type State<'a> = WindowMemberState<'a>;
+    type State<'a> = Option<&'a [u8]>;
 
     fn open<'a>(
         config: Self::Config,
@@ -330,10 +321,7 @@ impl MemberInput for WindowInput {
         };
         (
             Self { operator: config, state },
-            WindowMemberState {
-                pending: PendingValue { value: None },
-                first_label: (series.label_count() > 0).then(|| series.label(0).name),
-            },
+            (series.label_count() > 0).then(|| series.label(0).name),
         )
     }
     fn reader_bounds(_series: &impl Series, bounds: TimeBounds, _width: i64) -> TimeBounds {
@@ -351,6 +339,8 @@ impl MemberInput for WindowInput {
         row: &mut Row,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
+        // The generic driver only revisits window members for fault arbitration.
+        debug_assert!(discard_pending);
         plan.advance_window_member(
             ordinal,
             member,
@@ -362,6 +352,7 @@ impl MemberInput for WindowInput {
             row,
             run,
         )
+        .map(drop)
     }
 }
 
@@ -443,22 +434,6 @@ impl Member<'_, RawSelector> {
             .as_mut()
             .expect("selector resume state")
             .restore_selected(point);
-    }
-}
-
-impl PendingValue {
-    fn put(&mut self, time: i64, value: ValueParts) {
-        debug_assert!(self.value.is_none());
-        self.value = Some((time, value));
-    }
-
-    fn take(&mut self, time: i64) -> Option<ValueParts> {
-        let (at, _) = self.value.as_ref()?;
-        debug_assert!(*at >= time);
-        if *at != time {
-            return None;
-        }
-        self.value.take().map(|(_, value)| value)
     }
 }
 
@@ -1957,6 +1932,8 @@ where
         };
         let repeat = plan.fixed.is_some() && self.operands.is_empty();
         let last_read = repeat || time == plan.last;
+        let output = self.output.as_mut().expect("window output");
+        output.samples.clear();
         for ordinal in 0..self.members.len() {
             let source = Self::source_ordinal(ordinals, ordinal);
             if !run.visit_range_member(source) {
@@ -1964,6 +1941,7 @@ where
             }
             let advance = (|| {
                 if let Some(window) = numeric {
+                    let mut value = None;
                     let evaluation_time = plan.fixed.map_or(time, |fixed| fixed.lookup_ms);
                     let range = TimeBounds {
                         start_ms: (evaluation_time - plan.schedule.width + 1)
@@ -2010,7 +1988,7 @@ where
                             result.value.as_ref().map(OwnedValue::as_ref),
                             units,
                             name,
-                            self.members[ordinal].state.first_label,
+                            self.members[ordinal].state,
                             |_| Ok(Bytes::Borrowed(name)),
                         );
                         crate::statistics::add_units(
@@ -2018,8 +1996,8 @@ where
                             run.progress.units().saturating_sub(before),
                             run.account,
                         );
-                        if let Some(value) = produced? {
-                            let parts = match value {
+                        if let Some(produced) = produced? {
+                            let parts = match produced {
                                 SelectorValue::Owned(parts) => parts,
                                 SelectorValue::Borrowed(_) if run.map_effects.is_empty() => {
                                     ValueParts {
@@ -2042,7 +2020,7 @@ where
                                     }
                                 }
                             };
-                            self.members[ordinal].state.pending.put(request_time, parts);
+                            value = Some(parts);
                         }
                     }
                     self.members[ordinal].examined(
@@ -2069,9 +2047,9 @@ where
                             )?;
                         }
                     }
-                    Ok(())
+                    Ok(value)
                 } else {
-                    plan.advance_group_member(
+                    plan.advance_window_member(
                         source,
                         &mut self.members[ordinal],
                         membership.at(source).name,
@@ -2084,9 +2062,15 @@ where
                     )
                 }
             })();
-            let result = advance.and_then(|()| {
+            let result = advance.and_then(|value| {
                 if last_read {
                     self.readers[ordinal].close(row)?;
+                }
+                if let Some(value) = value {
+                    let mut sample =
+                        super::graph::TickSample::computed_value(source, value, request_time);
+                    sample.drop_name = plan.operator.labels() != LabelProjection::All;
+                    output.samples.push(sample);
                 }
                 Ok(())
             });
@@ -2119,18 +2103,7 @@ where
         if repeat {
             self.readers.clear();
         }
-        let output = self.output.as_mut().expect("window output");
-        output.samples.clear();
-        for (ordinal, member) in self.members.iter_mut().enumerate() {
-            let source = Self::source_ordinal(ordinals, ordinal);
-            if let Some(value) = member.state.pending.take(request_time) {
-                let mut sample =
-                    super::graph::TickSample::computed_value(source, value, request_time);
-                sample.drop_name = plan.operator.labels() != LabelProjection::All;
-                output.samples.push(sample);
-            }
-        }
-        output.set_computed_time(request_time);
+        output.set_request_time(request_time);
         if !run.compiled.options.delayed_name_removal {
             self.duplicate |= self.collisions.conflicting_series(output, run.control)?;
             if self.duplicate {
@@ -2578,7 +2551,8 @@ impl Plan {
         discard_pending: bool,
         row: &mut Row,
         run: &mut FoldRun<'_>,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<Option<ValueParts>, ExecutionError> {
+        let mut output = None;
         let scan = self.series_scan();
         let fixed = self.fixed.map(|fixed| fixed.lookup_ms);
         while member.through.is_none_or(|t| t < time) {
@@ -2682,7 +2656,7 @@ impl Plan {
                 result.value.as_ref().map(OwnedValue::as_ref),
                 units,
                 name,
-                member.state.first_label,
+                member.state,
                 |_| Ok(Bytes::Borrowed(name)),
             );
             crate::statistics::add_units(
@@ -2718,7 +2692,8 @@ impl Plan {
                         }
                     }
                 };
-                member.state.pending.put(publish_time, value);
+                debug_assert!(output.is_none());
+                output = Some(value);
             }
             member.examined(
                 ordinal,
@@ -2736,7 +2711,7 @@ impl Plan {
                 }
             }
         }
-        Ok(())
+        Ok(output)
     }
 
     fn arbitrate_group_failure<I: MemberInput, S: SeriesSource>(
@@ -3051,17 +3026,16 @@ mod layout_tests {
 
     #[test]
     #[cfg(target_pointer_width = "64")]
-    fn window_members_have_one_pending_slot_and_no_open_window_storage() {
+    fn window_member_state_holds_only_a_borrowed_label() {
         assert_eq!(
             std::mem::size_of::<<RawSelector as MemberInput>::State<'static>>(),
             0
         );
         assert!(std::mem::size_of::<WindowInput>() < 176);
         assert_eq!(
-            std::mem::size_of::<PendingValue>(),
-            std::mem::size_of::<Option<(i64, ValueParts)>>()
+            std::mem::size_of::<<WindowInput as MemberInput>::State<'static>>(),
+            std::mem::size_of::<Option<&[u8]>>()
         );
-        assert!(std::mem::size_of::<WindowMemberState<'static>>() < 88);
         assert_eq!(std::mem::size_of::<Membership<&[u8]>>(), 24);
         assert_eq!(std::mem::size_of::<RawSelector>(), 80);
         assert_eq!(std::mem::size_of::<ProjectedSeed<ValueParts>>(), 72);
