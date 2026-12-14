@@ -607,9 +607,14 @@ modules:
             cause: Planning waits for a share lock on each table the statement reads, and the wait exceeded half of the plan timeout.
             fix: |
               Try again when the operation holding the lock finishes. To wait longer, raise `functions.query_plan.timeout`.
+          - error: "Netdata does not explain this statement: the monitoring login cannot connect to its database"
+            when: Query Plan needs an estimated generic plan for a statement from another database.
+            cause: The database disallows connections or the monitoring login lacks `CONNECT` on it. Query Plan lists statements from across the cluster. The `collect_databases_matching` setting applies only to table and index metrics.
+            fix: |
+              Choose a recorded plan if one is available, or select a statement from an accessible database. For an application database, check whether the monitoring login should have `CONNECT`. Leave access to Aurora's internal `rdsadmin` database unchanged.
           - error: "failed to connect to database `database`"
             when: Query Plan connects to the statement's database.
-            cause: PostgreSQL denied the connection through `pg_hba.conf` or because the monitoring user lacks `CONNECT`, or password authentication failed. Metrics of other databases use the password file entry of the `dsn` database, while Query Plan looks up the entry of the statement's database.
+            cause: PostgreSQL denied the connection through `pg_hba.conf`, access changed after Netdata listed the statements, or password authentication failed. Metrics of other databases use the password file entry of the `dsn` database, while Query Plan looks up the entry of the statement's database.
             fix: |
               Check which `.pgpass` entry matches the first configured host and port, the target database, and the monitoring login. An earlier entry with `*` in the database field takes precedence if it matches. If authentication fails on a fallback, verify that it accepts the password from the matching entry.
 
@@ -1215,6 +1220,7 @@ modules:
             | Its text belongs to another user | Grant `pg_read_all_stats` to the monitoring user. |
             | `pg_stat_monitor` shortened its text | Raise `pg_stat_monitor.pgsm_query_max_len`. |
             | `pg_stat_monitor` recorded it in another encoding than the listing database's | Nothing. |
+            | The monitoring login cannot connect to its database | Choose a recorded plan or a statement from an accessible database. Query Plan and Plan History skip generic estimates for databases that disallow connections or where the login lacks `CONNECT`. |
             | Its database or role no longer exists | Nothing. |
 
             </details>

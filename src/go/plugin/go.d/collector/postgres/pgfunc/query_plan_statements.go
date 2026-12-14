@@ -125,6 +125,7 @@ func (s *statsViewReader) verifiedStatementsSQL(inner, textExpr, previewOnly str
 	plansCTE, plansJoin, plansCount := s.recorded.planCountSQL()
 	return verifiedStatsReadSQL + ", " + monitorRolesCTE + plansCTE + ` SELECT s."rowId", p.text, s."database", s."user", pg_catalog.octet_length(s."query"),
 		` + planRoleDecisionSQL(s.version, s.planAll) + `,
+		s."datallowconn" AND pg_catalog.has_database_privilege(m.login_oid, s."databaseOID", 'CONNECT'),
 		s."roleOID", s."databaseOID", s."startupName", verified.ok, s."unsupportedEncoding", ` + previewOnly + `, ` + plansCount + `,
 		s."statementDBID", s."queryID", s."calls", s."totalTime", COALESCE(` + OwnStatementSQL(`s."query"`) + `, false),
 		s."queryPlanRowId"
@@ -143,7 +144,7 @@ func (s *statsViewReader) readStatements(ctx context.Context, query string, look
 	var found []viewStatement
 	for rows.Next() {
 		var id, text, database, startupName, user, unsupportedEncoding sql.NullString
-		var partial sql.NullBool
+		var partial, canConnect sql.NullBool
 		var verified bool
 		var sourceBytes, recordedPlans sql.NullInt64
 		var decision planRoleDecision
@@ -152,7 +153,7 @@ func (s *statsViewReader) readStatements(ctx context.Context, query string, look
 		var totalTime sql.NullFloat64
 		var own sql.NullBool
 		var queryPlanRowID sql.NullString
-		err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &databaseOID, &startupName,
+		err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &canConnect, &roleOID, &databaseOID, &startupName,
 			&verified, &unsupportedEncoding, &partial, &recordedPlans, &statementDBID, &queryID, &calls, &totalTime, &own,
 			&queryPlanRowID)
 		if err != nil {
@@ -192,6 +193,10 @@ func (s *statsViewReader) readStatements(ctx context.Context, query string, look
 			stmt.recordedPlans = recordedPlans.Int64
 			if err := s.classifyText(ctx, &stmt); err != nil {
 				return nil, err
+			}
+			// Only a generic estimate needs a new session. Recorded plans stay readable here.
+			if stmt.refusal == "" && canConnect.Valid && !canConnect.Bool {
+				stmt.refusal = reasonCannotConnect
 			}
 		}
 		found = append(found, stmt)
