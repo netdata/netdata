@@ -197,14 +197,17 @@ impl Replay {
     ) -> Result<Action, E> {
         assert!(!self.waiting, "count request has not completed");
         loop {
-            if self.prepared {
-                return self.next_prepared(bounds, poll);
-            }
             poll()?;
             if self.phase == Phase::Done {
                 return Ok(Action::Done(self.take_result()));
             }
-            if self.count.is_some()
+            if self.prepared {
+                let Some(position) = self.prepared_position(bounds) else {
+                    self.complete();
+                    continue;
+                };
+                self.position = position;
+            } else if self.count.is_some()
                 && (self.position == bounds.len()
                     || bounds[self.position].upper_bound != bounds[self.run_start].upper_bound)
             {
@@ -250,55 +253,42 @@ impl Replay {
         self.position += 1;
     }
 
-    fn next_prepared<E>(
-        &mut self,
-        bounds: &[Bound],
-        mut poll: impl FnMut() -> Result<(), E>,
-    ) -> Result<Action, E> {
-        loop {
-            poll()?;
-            self.position = match self.phase {
-                Phase::Done => return Ok(Action::Done(self.take_result())),
-                Phase::QuantileTotal => self.groups - 1,
-                Phase::QuantileProbe => self.target,
-                Phase::QuantileEndpoint => {
-                    if self.target == self.groups - 1 {
-                        self.result.value = self.penultimate_bound;
-                        self.complete();
-                        continue;
-                    }
-                    if self.target == 0 && bounds[0].upper_bound <= 0.0 {
-                        self.result.value = bounds[0].upper_bound;
-                        self.complete();
-                        continue;
-                    }
-                    if let Some(count) = self.count {
-                        if self.target == 0 || self.previous_bucket.is_some() {
-                            let previous = self.previous_bucket.map(|mut bucket| {
-                                bucket.upper_bound = bounds[self.target - 1].upper_bound;
-                                bucket
-                            });
-                            self.result.value = quantile_interpolate(
-                                self.rank,
-                                ClassicBucket {
-                                    upper_bound: bounds[self.target].upper_bound,
-                                    count,
-                                },
-                                previous,
-                            );
-                            self.complete();
-                            continue;
-                        }
-                        self.target - 1
-                    } else {
-                        self.target
-                    }
-                }
-                Phase::FractionTotal | Phase::FractionRanks => unreachable!("prepared quantile"),
-            };
-            self.waiting = true;
-            return Ok(Action::Count(bounds[self.position].ordinal));
+    /// Return the next count to fetch, or finish the quantile from the known endpoints.
+    fn prepared_position(&mut self, bounds: &[Bound]) -> Option<usize> {
+        match self.phase {
+            Phase::QuantileTotal => return Some(self.groups - 1),
+            Phase::QuantileProbe => return Some(self.target),
+            Phase::QuantileEndpoint => {}
+            _ => unreachable!("active prepared quantile"),
         }
+
+        self.result.value = if self.target == self.groups - 1 {
+            self.penultimate_bound
+        } else if self.target == 0 && bounds[0].upper_bound <= 0.0 {
+            bounds[0].upper_bound
+        } else {
+            let Some(count) = self.count else {
+                return Some(self.target);
+            };
+            let previous = if self.target == 0 {
+                None
+            } else {
+                let Some(mut bucket) = self.previous_bucket else {
+                    return Some(self.target - 1);
+                };
+                bucket.upper_bound = bounds[self.target - 1].upper_bound;
+                Some(bucket)
+            };
+            quantile_interpolate(
+                self.rank,
+                ClassicBucket {
+                    upper_bound: bounds[self.target].upper_bound,
+                    count,
+                },
+                previous,
+            )
+        };
+        None
     }
 
     fn receive_prepared(&mut self, count: f64, samples: Option<crate::statistics::OwnedSamples>) {
