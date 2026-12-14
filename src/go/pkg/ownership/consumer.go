@@ -499,6 +499,7 @@ func (c *Consumer) nextRequest(items []protocol.OwnershipRequestItem) (*protocol
 // typed client checked the count and the intent of every status.
 func (c *Consumer) apply(items []protocol.OwnershipRequestItem, statuses []Status, instance uint64, leaseMs, renewMs uint32) {
 	var changes []string
+	var started []Unit
 	var logs []func()
 
 	c.mu.Lock()
@@ -530,6 +531,10 @@ func (c *Consumer) apply(items []protocol.OwnershipRequestItem, statuses []Statu
 			job := st.unit.jobLabel()
 			logs = append(logs, func() { c.log.Errorf("collection ownership: unit %q (job %q): %s", key.id, job, msg) })
 		}
+		// A late PENDING must grant collection before the next batch.
+		if st.startIfDue(now) {
+			started = append(started, st.unit)
+		}
 		if after := st.decision(); after != before {
 			changes = st.appendChanges(changes)
 		}
@@ -539,7 +544,7 @@ func (c *Consumer) apply(items []protocol.OwnershipRequestItem, statuses []Statu
 	for _, l := range logs {
 		l()
 	}
-	c.notify(changes)
+	c.notify(changes, started)
 }
 
 // answered applies one answer and returns an error message when the unit
@@ -548,8 +553,7 @@ func (st *unitState) answered(status Status, now time.Time) string {
 	prev := st.answer
 	st.answer = status
 	if status == StatusPending {
-		// A live provider may still be electing. If the grace elapsed
-		// during the call, leave the deadline for expire to act on.
+		// Only a timely reply can extend an active grace period.
 		if !st.fallbackAt.IsZero() && !now.After(st.fallbackAt) {
 			st.fallbackAt = now.Add(NoAnswerGrace)
 		}
@@ -574,9 +578,17 @@ func (st *unitState) appendChanges(changes []string) []string {
 	return append(changes, slices.Sorted(maps.Keys(st.jobs))...)
 }
 
-// expire starts undecided units after NoAnswerGrace of silence and drops
-// unsent releases once their leases have ended. It reports whether nothing
-// is left to send.
+func (st *unitState) startIfDue(now time.Time) bool {
+	if st.fallbackAt.IsZero() || now.Before(st.fallbackAt) {
+		return false
+	}
+	st.fallbackAt = time.Time{}
+	st.collect = true
+	return true
+}
+
+// expire covers units that received no reply and drops unsent releases
+// once their leases have ended. It reports whether nothing is left to send.
 func (c *Consumer) expire() (idle bool) {
 	var changes []string
 	var started []Unit
@@ -584,9 +596,7 @@ func (c *Consumer) expire() (idle bool) {
 	c.mu.Lock()
 	now := c.now()
 	for _, st := range c.units {
-		if !st.fallbackAt.IsZero() && !now.Before(st.fallbackAt) {
-			st.fallbackAt = time.Time{}
-			st.collect = true
+		if st.startIfDue(now) {
 			started = append(started, st.unit)
 			changes = st.appendChanges(changes)
 		}
@@ -599,15 +609,15 @@ func (c *Consumer) expire() (idle bool) {
 	idle = len(c.units) == 0 && len(c.releases) == 0
 	c.mu.Unlock()
 
+	c.notify(changes, started)
+	return idle
+}
+
+func (c *Consumer) notify(keys []string, started []Unit) {
 	for _, u := range started {
 		c.log.Warningf("collection ownership: unit %q (job %q) had no answer for %s; collecting",
 			u.ID, u.jobLabel(), NoAnswerGrace)
 	}
-	c.notify(changes)
-	return idle
-}
-
-func (c *Consumer) notify(keys []string) {
 	if c.cfg.OnChange == nil {
 		return
 	}

@@ -359,6 +359,37 @@ func TestConsumerReplyAfterSilenceDeadline(t *testing.T) {
 	assert.Equal(t, Decision{Answer: StatusStandby}, decision(t, c, "job"))
 }
 
+func TestConsumerLatePendingNotifiesBeforeNextBatch(t *testing.T) {
+	e := newTestEndpoint(t, NewMemoryProvider())
+	clock := newFakeClock()
+	c, changes := newTestConsumer(t, e, clock)
+	e.provider.SetPending(true)
+	beforeNext := make(chan []string, 1)
+	e.startWith(providerFunc(func(req *Request) (Reply, bool) {
+		switch e.provider.Calls() {
+		case 0:
+			clock.Advance(2 * time.Second) // The first reply crosses the deadline.
+		case 1:
+			beforeNext <- changes.take()
+		}
+		return e.provider.HandleOwnership(req)
+	}))
+	const units = 1000
+	for i := range units {
+		id := fmt.Sprintf("manual:%04d", i)
+		c.Set(id, testUnit(id))
+	}
+	clock.Advance(NoAnswerGrace - time.Second)
+	c.cycle(context.Background())
+	require.Greater(t, e.provider.Calls(), 1)
+	first := <-beforeNext
+	require.NotEmpty(t, first)
+	for _, change := range first {
+		require.True(t, strings.HasSuffix(change, " collect=true pending"), "first batch reported %s", change)
+	}
+	assert.Equal(t, units, len(first)+len(changes.take()), "one notification per job")
+}
+
 func TestConsumerPendingRecheck(t *testing.T) {
 	e := newTestEndpoint(t, NewMemoryProvider())
 	e.provider.SetPending(true)
