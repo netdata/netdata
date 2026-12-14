@@ -713,10 +713,30 @@ where
                                     &roster, smooth, &spec.plan, &mut run,
                                 )?)
                             } else {
+                                // The direct parent can consume each leading float in roster order.
+                                // A second consumer or late label decisions need the complete child.
+                                let fold = node.metadata == Some(index + 1)
+                                    && spec.plan.fixed.is_none()
+                                    && !matches!(spec.plan.operator, Operator::Numeric(_))
+                                    && !compiled.options.delayed_name_removal
+                                    && run.map_effects.is_empty()
+                                    && nodes.get(index + 1).is_some_and(|parent| {
+                                        !parent.fixed
+                                            && matches!(parent.operation, Operation::Aggregate)
+                                            && matches!(
+                                                compiled.expression.arena[parent.ast].expression,
+                                                Expr::Aggregate {
+                                                    operator: TokenKind::SUM | TokenKind::AVG,
+                                                    ..
+                                                }
+                                            )
+                                    })
+                                    && nodes.iter().filter(|n| n.children.contains(&index)).count() == 1;
                                 RuntimeState::Window(group::WindowState::new(
                                     &roster,
                                     window_members.take().expect("one window runtime"),
                                     &spec,
+                                    fold,
                                     &mut run,
                                 )?)
                             }

@@ -3707,7 +3707,7 @@ impl<'q> Graph<'q> {
         'q: 'r,
     {
         let (inputs, current) = states.split_at_mut(index);
-        let current = &mut current[0];
+        let (current, following) = current.split_first_mut().expect("graph node");
         if arguments.is_some_and(|args| args.blocked(index)) {
             return Ok(Produced::Blocked);
         }
@@ -3752,7 +3752,13 @@ impl<'q> Graph<'q> {
                 let membership = memberships[nodes[index].metadata.expect("window membership")]
                     .as_ref()
                     .expect("window membership table");
-                state.evaluate(plan, membership, time, run, row)?;
+                let aggregate = state.fold_into_parent.then(|| {
+                    let RuntimeState::Aggregate(parent) = &mut following[0] else {
+                        unreachable!("direct window aggregate")
+                    };
+                    parent
+                });
+                state.evaluate(plan, membership, time, aggregate, run, row)?;
                 if run.range_failure.is_some() {
                     return Ok(Produced::Blocked);
                 }

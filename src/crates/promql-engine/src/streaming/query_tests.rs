@@ -9689,6 +9689,49 @@ fn grouped_open_failure_arbitrates_an_earlier_required_read() {
 }
 
 #[test]
+fn grouped_window_keeps_float_order_across_a_mixed_tick() {
+    let engine = Engine::default();
+    for (op, first, last) in [("sum", 6f64, 18f64), ("avg", 2f64, 6f64)] {
+        let query = engine
+            .compile(
+                format!("{op} by (job) (last_over_time(counter_total[1s]))").as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
+        let mut provider = FixtureProvider::new(3, 1, 3);
+        fn point<const N: usize>(i: usize) -> Sample {
+            Sample {
+                time_ms: (i as i64 + 1) * 1000,
+                start_time_ms: 0,
+                value: if N == 2 && i == 1 {
+                    SampleValue::FloatHistogram(Default::default())
+                } else {
+                    SampleValue::Float((N * (i + 1)) as f64)
+                },
+            }
+        }
+        provider.series[0].source.sample = point::<1>;
+        provider.series[1].source.sample = point::<2>;
+        provider.series[2].source.sample = point::<3>;
+        // (1, 2, 3) and (3, 6, 9) survive. The middle mixed group warns once.
+        let (answer, observed) = collect(&query, &provider, range(1000, 3000, 1000));
+        assert_eq!(answer.series.len(), 1);
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(1000, first.to_bits()), (3000, last.to_bits())]
+        );
+        assert_eq!(answer.annotations.len(), 1);
+        assert_eq!(
+            answer.annotations.iter().next().unwrap().kind,
+            AnnotationKind::MixedFloatsHistogramsAggregation
+        );
+        observed.assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn grouped_rate_uses_one_cursor_per_member_and_releases_a_short_member() {
     let q = Engine::default()
         .compile(

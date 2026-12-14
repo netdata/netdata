@@ -1769,6 +1769,7 @@ where
     pub(super) duplicate: bool,
     pub(super) operands: RangeOperands,
     fixed_complete: bool,
+    pub(super) fold_into_parent: bool,
     ordinals: Option<AccountedVec<usize>>,
     len: usize,
     pub(super) output: Option<super::graph::TickVector>,
@@ -1784,6 +1785,7 @@ where
         roster: &[crate::query_catalog::OwnedSeries<'q, Q>],
         members: AccountedVec<Member<'r, WindowInput>>,
         spec: &super::graph::WindowSpec,
+        fold: bool,
         run: &mut FoldRun<'_>,
     ) -> Result<Self, ExecutionError> {
         let plan = &spec.plan;
@@ -1794,10 +1796,11 @@ where
         } else {
             projected_collisions::<Q>(roster, plan, run)?
         };
+        let fold_into_parent = fold && !collisions.has_collisions();
         Ok(Self {
             output: Some(super::graph::TickVector::with_capacity(
                 0,
-                roster.len(),
+                if fold_into_parent { 0 } else { roster.len() },
                 account,
             )),
             members,
@@ -1806,6 +1809,7 @@ where
             duplicate: false,
             operands: spec.operands.clone(),
             fixed_complete: false,
+            fold_into_parent,
             ordinals: None,
             len: roster.len(),
         })
@@ -1906,6 +1910,7 @@ where
         spec: &super::graph::WindowSpec,
         membership: &Memberships<'_>,
         time: i64,
+        mut aggregate: Option<&mut AggregateState<'_, '_>>,
         run: &mut FoldRun<'_>,
         row: &mut Row,
     ) -> Result<&mut super::graph::TickVector, ExecutionError> {
@@ -2067,10 +2072,19 @@ where
                     self.readers[ordinal].close(row)?;
                 }
                 if let Some(value) = value {
+                    let drop_name = plan.operator.labels() != LabelProjection::All;
+                    // A float prefix of SUM/AVG cannot raise diagnostics. Keep the first
+                    // histogram and the suffix together until the child has completed.
+                    if let Some(parent) = aggregate.as_deref_mut() {
+                        if matches!(value.value.as_ref(), SampleValueRef::Float(_)) {
+                            return parent.add(source, &value.value, drop_name, run, row);
+                        }
+                        aggregate = None;
+                    }
                     let mut sample =
                         super::graph::TickSample::computed_value(source, value, request_time);
-                    sample.drop_name = plan.operator.labels() != LabelProjection::All;
-                    output.samples.push(sample);
+                    sample.drop_name = drop_name;
+                    output.samples.push_with_capacity_hint(sample, self.len);
                 }
                 Ok(())
             });
