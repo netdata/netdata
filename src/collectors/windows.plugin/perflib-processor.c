@@ -348,8 +348,8 @@ do_processors(PERF_DATA_BLOCK *pDataBlock, const char *object_name, bool process
 
     static const RRDVAR_ACQUIRED *cpus_var = NULL;
     int cores_found = 0;
-    uint64_t totalIPC = 0;
-    bool totalIPC_complete = true;
+    uint64_t interrupts = 0;
+    bool interrupts_read = false;
     bool topology_refresh_attempted = false;
     bool topology_mapping_failed = false;
 
@@ -397,12 +397,12 @@ do_processors(PERF_DATA_BLOCK *pDataBlock, const char *object_name, bool process
 
         perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentProcessorTime);
 
-        // A failed read zeroes its counter: summed, the zero would drop the total and its return would add the
-        // instance's whole counter as one burst of interrupts.
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->interruptsPerSec))
-            totalIPC += p->interruptsPerSec.current.Data;
-        else
-            totalIPC_complete = false;
+        // _Total already counts every CPU. A failed read zeroes the counter: skip the sample, or the drop and the
+        // return would chart a burst of interrupts.
+        if (is_total && perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->interruptsPerSec)) {
+            interrupts = p->interruptsPerSec.current.Data;
+            interrupts_read = true;
+        }
 
         // The dimensions are percentages of the sum of their deltas: one missing (zeroed) counter would make the
         // others fill 100% (idle missing: 100% busy), and on its return its whole counter would be one delta. Skip
@@ -468,8 +468,8 @@ do_processors(PERF_DATA_BLOCK *pDataBlock, const char *object_name, bool process
     if (cpus_var)
         rrdvar_host_variable_set(localhost, cpus_var, cores_found);
 
-    if (totalIPC_complete)
-        common_interrupts(totalIPC, update_every, NULL);
+    if (interrupts_read)
+        common_interrupts(interrupts, update_every, NULL);
 
     return true;
 }
