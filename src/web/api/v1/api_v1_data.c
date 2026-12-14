@@ -30,18 +30,8 @@ int api_v1_data(RRDHOST *host, struct web_client *w, char *url) {
     DATASOURCE_FORMAT format = DATASOURCE_JSON;
     RRDR_OPTIONS options = 0;
 
-    while(url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if(!value || !*value) continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if(!name || !*name) continue;
-        if(!value || !*value) continue;
-
-
-        // name and value are now the parameters
-        // they are not null and not empty
-
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
         if(!strcmp(name, "context")) context = value;
         else if(!strcmp(name, "chart_label_key")) chart_label_key = value;
         else if(!strcmp(name, "chart_labels_filter")) chart_labels_filter = value;
@@ -76,13 +66,7 @@ int api_v1_data(RRDHOST *host, struct web_client *w, char *url) {
             jp.outFileName = value;
         }
         else if(!strcmp(name, "tqx")) data_query_jsonp_parse_tqx(&jp, value, &format);
-        else if(!strcmp(name, "tier")) {
-            tier = str2ul(value);
-            if(tier < nd_profile.storage_tiers)
-                options |= RRDR_OPTION_SELECTED_TIER;
-            else
-                tier = 0;
-        }
+        else if(!strcmp(name, "tier")) tier = web_api_query_tier(str2ul(value), &options);
     }
 
     // validate the google parameters given
@@ -117,15 +101,7 @@ int api_v1_data(RRDHOST *host, struct web_client *w, char *url) {
     int       timeout = (timeout_str && *timeout_str)?str2i(timeout_str): 0;
     long      group_time = (group_time_str && *group_time_str)?str2l(group_time_str):0;
     
-    if (cardinality_limit_str && *cardinality_limit_str)
-        cardinality_limit = str2ul(cardinality_limit_str);
-    else if (limit_str && *limit_str) {
-        // limit=N: top-N dimensions plus the 'remaining' aggregate; ignored
-        // by agents that predate the parameter (see api_v2_data.c)
-        size_t limit = str2ul(limit_str);
-        if (limit)
-            cardinality_limit = (limit < SIZE_MAX) ? limit + 1 : limit;
-    }
+    cardinality_limit = web_api_query_cardinality_limit(cardinality_limit_str, limit_str);
 
     QUERY_TARGET_REQUEST qtr = {
         .version = 1,

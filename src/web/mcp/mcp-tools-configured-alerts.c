@@ -100,23 +100,5 @@ MCP_RETURN_CODE mcp_tool_list_configured_alerts_execute(MCP_CLIENT *mcpc, struct
     
     buffer_json_finalize(t);
     
-    // Initialize success response
-    mcp_init_success_result(mcpc, id);
-    
-    // Start building a content array for the result
-    buffer_json_member_add_array(mcpc->result, "content");
-    {
-        // Return text content for LLM compatibility
-        buffer_json_add_array_item_object(mcpc->result);
-        {
-            buffer_json_member_add_string(mcpc->result, "type", "text");
-            buffer_json_member_add_string(mcpc->result, "text", buffer_tostring(t));
-        }
-        buffer_json_object_close(mcpc->result); // Close text content
-    }
-    buffer_json_array_close(mcpc->result);  // Close content array
-    buffer_json_object_close(mcpc->result); // Close result object
-    buffer_json_finalize(mcpc->result); // Finalize the JSON
-    
-    return MCP_RC_OK;
+    return mcp_tool_text_result(mcpc, id, t);
 }

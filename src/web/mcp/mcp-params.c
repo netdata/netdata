@@ -65,14 +65,16 @@ static int mcp_params_array_to_pipe_string(
 }
 
 // Parse array parameters (nodes, instances, dimensions)
-BUFFER *mcp_params_parse_array_to_pattern(
+bool mcp_params_parse_array_to_pattern(
     struct json_object *params,
     const char *param_name,
     bool required,
     bool allow_wildcards,
     const char *list_tool,
-    BUFFER *error
+    BUFFER *error,
+    BUFFER **out
 ) {
+    *out = NULL;
     struct json_object *array_obj = NULL;
     
     if (!json_object_object_get_ex(params, param_name, &array_obj) || !array_obj) {
@@ -82,7 +84,7 @@ BUFFER *mcp_params_parse_array_to_pattern(
             if (list_tool)
                 buffer_sprintf(error, " Use the '%s' tool to discover available values.", list_tool);
         }
-        return NULL;  // Parameter not provided
+        return !required;  // Parameter not provided
     }
         
     if (!json_object_is_type(array_obj, json_type_array)) {
@@ -91,7 +93,7 @@ BUFFER *mcp_params_parse_array_to_pattern(
             buffer_sprintf(error, "The '%s' parameter must be an array of strings, not %s.",
                     param_name, json_type_to_name(json_object_get_type(array_obj)));
         }
-        return NULL;
+        return false;
     }
     
     // Check for an empty array if required
@@ -102,7 +104,7 @@ BUFFER *mcp_params_parse_array_to_pattern(
             if (list_tool)
                 buffer_sprintf(error, " Use the '%s' tool to discover available values.", list_tool);
         }
-        return NULL;
+        return false;
     }
         
     BUFFER *wb = buffer_create(256, NULL);
@@ -118,36 +120,39 @@ BUFFER *mcp_params_parse_array_to_pattern(
             if (list_tool)
                 buffer_sprintf(error, " Use the '%s' tool to discover exact values.", list_tool);
         }
-        return NULL;
+        return false;
     } else if (result != 0) {
         buffer_free(wb);
         if (error) {
             buffer_flush(error);
             buffer_sprintf(error, "The '%s' parameter must be an array of strings.", param_name);
         }
-        return NULL;
+        return false;
     }
     
-    return wb;  // Success - return the buffer
+    *out = wb;
+    return true;
 }
 
 // Parse labels object parameter
-BUFFER *mcp_params_parse_labels_object(
+bool mcp_params_parse_labels_object(
     struct json_object *params,
     const char *list_tool,
-    BUFFER *error
+    BUFFER *error,
+    BUFFER **out
 ) {
+    *out = NULL;
     struct json_object *labels_obj = NULL;
     
     if (!json_object_object_get_ex(params, "labels", &labels_obj) || !labels_obj)
-        return NULL;  // Parameter not provided
+        return true;  // Parameter not provided
         
     if (!json_object_is_type(labels_obj, json_type_object)) {
         if (error) {
             buffer_flush(error);
             buffer_strcat(error, "must be an object where each key maps to an array of string values");
         }
-        return NULL;
+        return false;
     }
         
     BUFFER *wb = buffer_create(256, NULL);
@@ -166,7 +171,7 @@ BUFFER *mcp_params_parse_labels_object(
                 buffer_flush(error);
                 buffer_strcat(error, "each label key must map to an array of string values");
             }
-            return NULL;
+            return false;
         }
         
         size_t array_len = json_object_array_length(val);
@@ -178,7 +183,7 @@ BUFFER *mcp_params_parse_labels_object(
                     buffer_flush(error);
                     buffer_strcat(error, "label values must be strings");
                 }
-                return NULL;
+                return false;
             }
             
             const char *value = json_object_get_string(item);
@@ -188,7 +193,7 @@ BUFFER *mcp_params_parse_labels_object(
                     buffer_flush(error);
                     buffer_strcat(error, "label values cannot be empty");
                 }
-                return NULL;
+                return false;
             }
             
             // Check for wildcards in label values
@@ -206,7 +211,7 @@ BUFFER *mcp_params_parse_labels_object(
                                 "label values must be exact values, not patterns. Wildcards are not supported.");
                     }
                 }
-                return NULL;
+                return false;
             }
             
             if (!first) buffer_strcat(wb, "|");
@@ -217,7 +222,8 @@ BUFFER *mcp_params_parse_labels_object(
         json_object_iter_next(&it);
     }
     
-    return wb;  // Success
+    *out = wb;
+    return true;
 }
 
 

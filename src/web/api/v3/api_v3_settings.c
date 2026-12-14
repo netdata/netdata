@@ -319,17 +319,8 @@ static inline int settings_put(struct web_client *w) {
 int api_v3_settings(RRDHOST *host, struct web_client *w, char *url) {
     bool file_is_default = true;
 
-    while(url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if(!value || !*value) continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if(!name || !*name) continue;
-        if(!value || !*value) continue;
-
-        // name and value are now the parameters
-        // they are not null and not empty
-
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
         if(!strcmp(name, "file") && strcmp(value, SETTINGS_FILE) != 0)
             file_is_default = false;
     }

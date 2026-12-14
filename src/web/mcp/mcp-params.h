@@ -9,29 +9,31 @@
 // Common parameter parsing functions
 
 // Parse array parameters (nodes, instances, dimensions) and convert to pipe-separated string
-// Returns newly allocated BUFFER on success, or NULL if not provided/on error
-// Writes error message to error buffer on failure
+// Returns true on success, with *out a newly allocated BUFFER (caller frees), or NULL when an optional
+// parameter is not provided. Returns false with *out NULL and an error message in error on failure.
 // required: if true, validates parameter exists, is array type, and is non-empty
 // list_tool: tool name to recommend for discovering exact values (e.g., MCP_TOOL_LIST_NODES)
 // Every error message it writes is a complete, period-terminated sentence, so callers may append
 // their own guidance separated by a single space.
-BUFFER *mcp_params_parse_array_to_pattern(
+bool mcp_params_parse_array_to_pattern(
     struct json_object *params,
     const char *param_name,
     bool required,
     bool allow_wildcards,
     const char *list_tool,
-    BUFFER *error
+    BUFFER *error,
+    BUFFER **out
 );
 
 // Parse labels object parameter and convert to query string format
-// Returns newly allocated BUFFER on success, or NULL if not provided/on error
-// Writes error message to error buffer on failure
+// Returns true on success, with *out a newly allocated BUFFER (caller frees), or NULL when not provided.
+// Returns false with *out NULL and an error message in error on failure.
 // list_tool: tool name to recommend for discovering exact values (e.g., MCP_TOOL_GET_METRICS_DETAILS)
-BUFFER *mcp_params_parse_labels_object(
+bool mcp_params_parse_labels_object(
     struct json_object *params,
     const char *list_tool,
-    BUFFER *error
+    BUFFER *error,
+    BUFFER **out
 );
 
 // Add array parameter schema (for nodes, instances, dimensions)

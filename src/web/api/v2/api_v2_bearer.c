@@ -26,14 +26,8 @@ int api_v2_bearer_protection(RRDHOST *host __maybe_unused, struct web_client *w 
     bool protection = false;
     bool protection_invalid = false;
 
-    while (url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if (!value || !*value) continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if (!name || !*name) continue;
-        if (!value || !*value) continue;
-
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
         if(!strcmp(name, "bearer_protection")) {
             if(!strcasecmp(value, "on") || !strcasecmp(value, "true") || !strcasecmp(value, "yes")) {
                 protection_given = true;
@@ -114,14 +108,8 @@ int api_v2_bearer_get_token(RRDHOST *host, struct web_client *w, char *url) {
     char *claim_id = NULL;
     char *node_id = NULL;
 
-    while(url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if (!value || !*value) continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if (!name || !*name) continue;
-        if (!value || !*value) continue;
-
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
         if(!strcmp(name, "machine_guid"))
             machine_guid = value;
         else if(!strcmp(name, "claim_id"))
