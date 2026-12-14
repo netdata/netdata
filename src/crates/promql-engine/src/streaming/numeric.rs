@@ -448,7 +448,7 @@ pub(super) fn ranked_window(
                 work.folds = work.folds.saturating_add(1);
             }
             Ok(step.receive_with(
-                sample,
+                &sample,
                 crate::histogram_work::HistogramWork::streaming(&arithmetic),
             )?)
         };
@@ -555,7 +555,7 @@ pub(super) fn finish_window(
                     .folds
                     .saturating_add(u64::from(!sample.value.is_stale()));
                 Ok(step
-                    .receive_with(sample, crate::histogram_work::HistogramWork::streaming(row))?)
+                    .receive_with(&sample, crate::histogram_work::HistogramWork::streaming(row))?)
             })?,
             Pass::Backing(_) => unreachable!("one RAM backing pass completes each median stage"),
         }

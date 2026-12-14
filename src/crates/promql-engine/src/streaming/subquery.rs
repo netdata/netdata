@@ -300,7 +300,7 @@ impl ComputedInstant {
     fn receive(&mut self, sample: SampleRef<'_>, live: usize, row: &crate::streaming::Row)
         -> Result<(), ExecutionError>
     {
-        self.tails.receive_with(sample, crate::histogram_work::HistogramWork::streaming(row))?;
+        self.tails.receive_with(&sample, crate::histogram_work::HistogramWork::streaming(row))?;
         self.logical.receive(crate::statistics::weight(sample.value), 0..live, row.account);
         Ok(())
     }

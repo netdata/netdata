@@ -379,7 +379,7 @@ impl MovingScan {
                     work.folds = work.folds.saturating_add(1);
                     seen_float |= matches!(sample.value, SampleValueRef::Float(_));
                     if failure.is_none() {
-                        failure = kernel.receive_with(*sample, histograms).err();
+                        failure = kernel.receive_with(sample, histograms).err();
                     }
                     // A later float makes a native-only second pass unnecessary.
                     !may_replay_native || seen_float
@@ -406,7 +406,7 @@ impl MovingScan {
                 reader.window_row(start, tick, row, &mut |point| {
                     let sample = numeric::first_window_view(point.sample, grid);
                     kernel.receive_with(
-                        sample,
+                        &sample,
                         crate::histogram_work::HistogramWork::streaming(&arithmetic),
                     )?;
                     work.folds = work.folds.saturating_add(1);
@@ -626,7 +626,7 @@ impl MovingScan {
                         if member {
                             work.folds = work.folds.saturating_add(1);
                             kernel.receive_with(
-                                sample,
+                                &sample,
                                 crate::histogram_work::HistogramWork::streaming(&arithmetic),
                             )?;
                         } else if let Kernel::Fold(step) = &mut kernel {
@@ -747,7 +747,7 @@ impl InstantTail {
         let expired = self.points[0].take();
         let removed_float = expired.as_ref().is_some_and(InstantPoint::is_float);
         let current = InstantPoint::capture_with(
-            sample, start_timestamps, expired, HistogramWork::streaming(row),
+            &sample, start_timestamps, expired, HistogramWork::streaming(row),
         )?;
         if current.is_float() != removed_float {
             self.float_samples.resize(

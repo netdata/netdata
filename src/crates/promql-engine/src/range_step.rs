@@ -158,24 +158,24 @@ impl Kernel {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
-        self.receive_with(sample, HistogramWork::new(control, account))
+        self.receive_with(&sample, HistogramWork::new(control, account))
     }
 
     pub(crate) fn receive_with(
         &mut self,
-        sample: SampleRef<'_>,
+        sample: &SampleRef<'_>,
         work: HistogramWork<'_>,
     ) -> Result<(), EvaluationError> {
         match self {
-            Self::Fold(step) => step.receive_with(sample, work).map_err(fold_error),
+            Self::Fold(step) => step.receive_with(*sample, work).map_err(fold_error),
             Self::Rate(step) => step.receive_with(sample, work).map_err(Into::into),
             Self::Numeric(step) => step
                 .as_mut()
                 .expect("numeric pass")
-                .receive_with(sample, work)
+                .receive_with(*sample, work)
                 .map_err(Into::into),
-            Self::Mad(step) => step.receive_with(sample, work).map_err(Into::into),
-            Self::Quantile(step) => step.receive_with(sample, work).map_err(Into::into),
+            Self::Mad(step) => step.receive_with(*sample, work).map_err(Into::into),
+            Self::Quantile(step) => step.receive_with(*sample, work).map_err(Into::into),
         }
     }
 

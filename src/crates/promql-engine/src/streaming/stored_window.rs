@@ -584,7 +584,7 @@ impl FoldRun<'_> {
                         Reducer::Window(kernel) => {
                             kernel_error = kernel
                                 .receive_with(
-                                    sample,
+                                    &sample,
                                     crate::histogram_work::HistogramWork::streaming(&arithmetic),
                                 )
                                 .err()

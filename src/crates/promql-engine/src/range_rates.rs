@@ -164,17 +164,17 @@ impl Step {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError> {
-        self.receive_with(sample, HistogramWork::new(control, account))
+        self.receive_with(&sample, HistogramWork::new(control, account))
     }
 
     pub(crate) fn receive_with(
         &mut self,
-        sample: SampleRef<'_>,
+        sample: &SampleRef<'_>,
         work: HistogramWork<'_>,
     ) -> Result<(), StorageError> {
         match self {
-            Self::Float { step, .. } => step.receive_with(sample, work),
-            Self::Native(step) => step.receive_with(sample, work),
+            Self::Float { step, .. } => step.receive_with(*sample, work),
+            Self::Native(step) => step.receive_with(*sample, work),
             Self::Instant(step) => step.receive_with(sample, work),
         }
     }
@@ -971,12 +971,12 @@ impl InstantStep {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError> {
-        self.receive_with(sample, HistogramWork::new(control, account))
+        self.receive_with(&sample, HistogramWork::new(control, account))
     }
 
     pub(crate) fn receive_with(
         &mut self,
-        sample: SampleRef<'_>,
+        sample: &SampleRef<'_>,
         work: HistogramWork<'_>,
     ) -> Result<(), StorageError> {
         work.check_cancelled()?;
@@ -1117,7 +1117,7 @@ impl InstantPoint {
         account: &QueryAccounting,
     ) -> Result<Self, StorageError> {
         Self::capture_with(
-            sample,
+            &sample,
             use_start,
             expired,
             HistogramWork::new(control, account),
@@ -1125,7 +1125,7 @@ impl InstantPoint {
     }
 
     pub(crate) fn capture_with(
-        sample: SampleRef<'_>,
+        sample: &SampleRef<'_>,
         use_start: bool,
         expired: Option<Self>,
         work: HistogramWork<'_>,
@@ -3774,7 +3774,7 @@ mod tests {
                 crate::test_storage::observe_sample_owners(&account, &control, false, || {
                     for index in 0..4096 {
                         step.receive_with(
-                            crate::test_storage::counter(index).as_ref(),
+                            &crate::test_storage::counter(index).as_ref(),
                             HistogramWork::streaming(&row),
                         )
                         .unwrap();
@@ -3809,7 +3809,7 @@ mod tests {
                 point(5000, 0, f64::from_bits(crate::value::STALE_NAN_BITS)),
                 point(6000, 4000, 10.0),
             ] {
-                step.receive_with(sample, HistogramWork::streaming(&row)).unwrap();
+                step.receive_with(&sample, HistogramWork::streaming(&row)).unwrap();
             }
             assert_eq!(row.work.get(), 3);
             // The live pair spans 2 s. A new counter starts at the preceding
@@ -3832,7 +3832,7 @@ mod tests {
         let mut step = InstantStep::new(true, false);
         for (time, account) in [(1000, &a), (4000, &b), (6000, &a)] {
             let row = crate::streaming::Row::new(&control, account);
-            step.receive_with(point(time, 0, 1.0), HistogramWork::streaming(&row)).unwrap();
+            step.receive_with(&point(time, 0, 1.0), HistogramWork::streaming(&row)).unwrap();
         }
         assert_eq!((a.current_samples(), b.current_samples()), (1, 1));
         step.expire(4000);
