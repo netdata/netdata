@@ -922,9 +922,8 @@ static uint32_t cursor_release_to(PROMQL_CURSOR *cursor, int64_t from_ms, time_t
         cursor->pending_marker = false;
         cursor_advance(cursor, &cursor->forward, cursor->pending_marker_next, 1);
     }
-    PROMQL_POSITION from;
     if(empty_window) {
-        from = cursor->forward.pos;
+        cursor->from = cursor->forward.pos;
     }
     else if(from_ms > cursor->to_ms) {
         // Fold up to the first unread successor. The point at from stays in the forward decoder.
@@ -937,12 +936,12 @@ static uint32_t cursor_release_to(PROMQL_CURSOR *cursor, int64_t from_ms, time_t
             return status;
         }
         cursor->to_ms = before_timestamp(from_ms);
-        from = cursor->forward.pos;
+        cursor->from = cursor->forward.pos;
     }
     else if(gauge_lower_after_point(cursor, first)) {
-        from = cursor->forward.pos;
-        from.next = first;
-        from.ended = false;
+        cursor->from = cursor->forward.pos;
+        cursor->from.next = first;
+        cursor->from.ended = false;
     }
     else {
         // Folding the discarded prefix starts a new replay from the saved lower anchor.
@@ -955,11 +954,10 @@ static uint32_t cursor_release_to(PROMQL_CURSOR *cursor, int64_t from_ms, time_t
             if(status == NETDATA_PROMQL_END || status == NETDATA_PROMQL_BEFORE_NEXT) break;
             return status;
         }
-        from = cursor->replay.pos;
+        cursor->from = cursor->replay.pos;
     }
     // A coarse slot may end before the release. Never reopen those discarded seconds.
-    from.next = MAX(from.next, first);
-    cursor->from = from;
+    cursor->from.next = MAX(cursor->from.next, first);
     // A sole reader keeps both anchors until close. Only a tier seam can transfer one.
     if(physical->span_count > 1) cursor_anchor_roles(cursor, first);
     for(uint32_t i = 0; i < physical->span_count; i++) {

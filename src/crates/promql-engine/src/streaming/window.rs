@@ -299,12 +299,15 @@ impl MovingScan {
         reader: &mut SeriesReader<S>,
         tick: i64,
         row: &mut Row,
+        work: &mut WindowWork,
         may_replay_native: bool,
         mut consume: impl FnMut(&SampleRef<'_>) -> bool,
     ) -> Result<u64, ExecutionError> {
         let mut units = 0;
+        work.max_windows = work.max_windows.max(1);
         self.advance_members(reader, tick, row, may_replay_native, |member, read, _, row| {
             add_units(&mut units, read, row.account);
+            work.folds = work.folds.saturating_add(1);
             consume(member)
         })?;
         Ok(units)
@@ -350,7 +353,6 @@ impl MovingScan {
         let outcome = (|| {
             let mut kernel = Kernel::new(function, [0.0; 2], tick, input, row.account);
             let histograms = HistogramWork::streaming(&arithmetic);
-            work.max_windows = work.max_windows.max(1);
             let units = if let Kernel::Fold(step) = &mut kernel
                 && let Some(mut number) = step.numerical.take()
             {
@@ -359,24 +361,21 @@ impl MovingScan {
                 step.consume_native();
                 let units = match &mut number {
                     NumericalFold::Sum(sum) => self.disjoint_members(
-                        reader, tick, row, false, numerical_member(step, histograms, |v| sum.add(v)),
+                        reader, tick, row, work, false, numerical_member(step, histograms, |v| sum.add(v)),
                     ),
                     NumericalFold::Average(avg) => self.disjoint_members(
-                        reader, tick, row, false, numerical_member(step, histograms, |v| avg.add(v)),
+                        reader, tick, row, work, false, numerical_member(step, histograms, |v| avg.add(v)),
                     ),
                     NumericalFold::Variance(var) => self.disjoint_members(
-                        reader, tick, row, false, numerical_member(step, histograms, |v| var.add(v)),
+                        reader, tick, row, work, false, numerical_member(step, histograms, |v| var.add(v)),
                     ),
-                };
-                // Count live members once, including a partial scan before a source failure.
-                work.folds = work.folds.saturating_add(step.member_count());
+                }?;
                 step.numerical = Some(number);
-                units?
+                units
             } else {
                 let mut failure = None;
                 let mut seen_float = false;
-                let units = self.disjoint_members(reader, tick, row, may_replay_native, |sample| {
-                    work.folds = work.folds.saturating_add(1);
+                let units = self.disjoint_members(reader, tick, row, work, may_replay_native, |sample| {
                     seen_float |= matches!(sample.value, SampleValueRef::Float(_));
                     if failure.is_none() {
                         failure = kernel.receive_with(sample, histograms).err();
