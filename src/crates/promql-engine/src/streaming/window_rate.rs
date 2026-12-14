@@ -130,8 +130,8 @@ pub(super) struct RateSlots<const STARTS: usize> {
     slots: LiveSlots<RateSlot<STARTS>>,
     units: u64,
     float_count: u64,
-    last: Option<FloatPoint>,
-    overlap_at: Option<i64>,
+    last: FloatPoint,
+    overlap_at: i64,
     native: Option<AccountedBox<NativeWindows>>,
     resets: AccountedVec<(i64, f64)>,
     reset_head: usize,
@@ -153,8 +153,9 @@ impl<const STARTS: usize> RateSlots<STARTS> {
             slots: LiveSlots::new(capacity, RateSlot::default, account)?,
             units: 0,
             float_count: 0,
-            last: None,
-            overlap_at: None,
+            last: FloatPoint::default(),
+            // No open left edge can admit this time.
+            overlap_at: i64::MIN,
             native: None,
             resets: AccountedVec::new(account, MemoryKind::Workspace),
             reset_head: 0,
@@ -203,10 +204,11 @@ impl<const STARTS: usize> RateSlots<STARTS> {
         }
         if let SampleValueRef::Float(value) = sample.value {
             let current = FloatPoint::from_sample(sample, value, STARTS != 0);
-            let previous = self.last.filter(|previous| previous.time > lower);
+            // The float total still describes the current window before credit.
+            let previous = (self.float_count != 0 && self.last.time > lower).then_some(self.last);
             if kind != RateKind::Delta && let Some(previous) = previous {
                 if start_time_overlap(previous.start, previous.time, current.start) {
-                    self.overlap_at = Some(previous.time);
+                    self.overlap_at = previous.time;
                 }
                 if previous.resets_at(current) {
                     self.resets
@@ -228,7 +230,7 @@ impl<const STARTS: usize> RateSlots<STARTS> {
                     *start = current.start;
                 }
             }
-            self.last = Some(current);
+            self.last = current;
             self.slots.credit(&mut self.float_count, skip..live, 1, account, |slot| &mut slot.float_count);
         }
         self.slots.credit(&mut self.units, skip..live, units, account, |slot| &mut slot.units);
@@ -253,14 +255,14 @@ impl<const STARTS: usize> RateSlots<STARTS> {
             (_, 0) => RateValue::Histogram,
             _ if units != float_count => RateValue::Mixed,
             _ => {
-                let last = self.last.expect("productive float rate window");
+                let last = self.last;
                 let mut value = source_sub(last.value, slot.first_value);
                 for &(_, addend) in &self.resets[self.reset_head..] {
                     row.control.check()?;
                     row.work(1);
                     value = source_add(value, addend);
                 }
-                overlap = self.overlap_at.is_some_and(|time| time > lower);
+                overlap = self.overlap_at > lower;
                 let points = Extrapolation {
                     first_time: slot.first_time,
                     last_time: last.time,

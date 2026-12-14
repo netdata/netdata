@@ -2987,10 +2987,11 @@ fn overlapping_windows_expire_counts_pairs_and_first_operands_across_gaps() {
         }
     }
 
-    // The only fall is 5 -> 2, present at 7s and 8s. The middle window
-    // spans 4s to 5s with one second of extrapolation on each side.
-    // Other windows span three seconds plus a one second left gap.
-    // After adding the reset correction (5) the latter rises are 3.
+    // At 6s, (2s, 6s] holds only 4s and 5s. Go functions.go:545–549,
+    // 588–625 caps the 2s left gap at 0.5s and keeps the 1s right gap.
+    // The unit slope gives 2.5 over the window and 2.5 / 4 per second.
+    // The others span 3s plus a 1s left gap. At 7s and 8s the fall 5 -> 2
+    // adds a reset correction of 5 to the raw difference of -2.
     for (name, values) in [
         ("irate", [1.0_f64; 5]),
         ("idelta", [2.0, 1.0, 1.0, -3.0, 1.0]),
@@ -2998,9 +2999,9 @@ fn overlapping_windows_expire_counts_pairs_and_first_operands_across_gaps() {
         ("present_over_time", [1.0; 5]),
         ("changes", [2.0, 2.0, 1.0, 2.0, 2.0]),
         ("resets", [0.0, 0.0, 0.0, 1.0, 1.0]),
-        ("delta", [4.0, 4.0, 3.0, -8.0 / 3.0, -8.0 / 3.0]),
-        ("increase", [4.0, 4.0, 3.0, 4.0, 4.0]),
-        ("rate", [1.0, 1.0, 0.75, 1.0, 1.0]),
+        ("delta", [4.0, 4.0, 2.5, -8.0 / 3.0, -8.0 / 3.0]),
+        ("increase", [4.0, 4.0, 2.5, 4.0, 4.0]),
+        ("rate", [1.0, 1.0, 0.625, 1.0, 1.0]),
     ] {
         let query = Engine::default().compile(
             format!("{name}(counter_total[4s])").as_bytes(),
