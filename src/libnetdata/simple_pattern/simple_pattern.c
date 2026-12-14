@@ -463,7 +463,7 @@ bool simple_pattern_contains_wildcards(const char *str, const char *separators) 
 
 static int simple_pattern_unittest_case(const char *pattern, SIMPLE_PREFIX_MODE mode, bool case_sensitive,
                                         const char *str, SIMPLE_PATTERN_RESULT expected, const char *expected_wildcarded) {
-    char wildcarded[100];
+    char wildcarded[100] = "";
     SIMPLE_PATTERN *p = simple_pattern_create(pattern, NULL, mode, case_sensitive);
     SIMPLE_PATTERN_RESULT ret = simple_pattern_matches_extract(p, str, wildcarded, sizeof(wildcarded));
     simple_pattern_free(p);
