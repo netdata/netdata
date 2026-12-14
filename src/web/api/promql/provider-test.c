@@ -58,6 +58,13 @@ static uint32_t provider_trace_next(void *context, void *handle, int64_t until_m
         trace->checked_interior = true;
         if(trace->table.cursor_window(context, handle, fourth, control, &discarded) != NETDATA_PROMQL_PROVIDER_ERROR)
             trace->below_bound = true;
+        if(trace->probe_successor) {
+            // At 4s + 1ms the window is empty. Asking for a replay must not consume the fifth slot.
+            netdata_promql_point_t empty;
+            if(trace->table.cursor_window(context, handle, fourth + 1, control, error) != NETDATA_PROMQL_OK ||
+               trace->table.cursor_window_next(context, handle, fourth + 1000, control, &empty, error) != NETDATA_PROMQL_END)
+                trace->below_bound = true;
+        }
     }
     // The fifth slot ends the page. It must still be readable from the
     // checkpoint saved by the preceding in-callback release at 4s + 1ms.
