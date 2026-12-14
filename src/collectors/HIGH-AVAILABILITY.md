@@ -95,16 +95,20 @@ Agent's own collection plugins.
 
    ```powershell
    $KeyFile = 'C:\Program Files\Netdata\etc\netdata\ha-pollers.key'
-   New-Item -ItemType File -Path $KeyFile -Force -ErrorAction Stop | Out-Null
-   icacls $KeyFile /inheritance:r /grant:r '*S-1-5-18:(R)' '*S-1-5-32-544:(F)'
-   if ($?) {
-       $bytes = New-Object byte[] 32
-       [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-       [IO.File]::WriteAllText($KeyFile, [Convert]::ToBase64String($bytes))
+   if (New-Item -ItemType File -Path $KeyFile) {
+       icacls $KeyFile /inheritance:r /grant:r '*S-1-5-18:(R)' '*S-1-5-32-544:(F)'
+       if ($?) {
+           $bytes = New-Object byte[] 32
+           [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+           [IO.File]::WriteAllText($KeyFile, [Convert]::ToBase64String($bytes))
+       }
    }
    ```
 
-   On the other members, replace the three lines inside `if` with
+   The block stops with an error when the file already exists, because an existing file keeps the access it was
+   given before. To replace a key, delete the old file first.
+
+   On the other members, replace the three lines inside the inner `if` with
    `[IO.File]::WriteAllText($KeyFile, [IO.File]::ReadAllText('<copied file>').Trim())`, then delete the copy. The
    Agent ignores spaces and line endings around the key, but not the byte order mark or UTF-16 that `Out-File` and
    `>` can write, so write the file this way.
