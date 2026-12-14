@@ -512,42 +512,42 @@ static RRDHOST *scoped_host(PROMQL_PROVIDER_CONTEXT *context) {
 
 static uint32_t selection_host(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *frame, netdata_promql_bytes_t *error) {
     PROMQL_PROVIDER_QUERY *query = selection->query;
+    uint32_t status = promql_read_status(frame);
+    if(status != NETDATA_PROMQL_OK) return status;
+    if(unlikely(exit_initiated_get()))
+        return promql_provider_error(query->context, "host metadata selection interrupted by shutdown", error);
+    rrd_rdlock();
+    RRDHOST *host;
+    if(query->context->scope != PROMQL_FLEET) {
+        host = selection->scoped_done ? NULL : scoped_host(query->context);
+    }
+    else if(!selection->hosts_started) {
+        host = traverse_start(&selection->hosts, rrdhost_root_index);
+        selection->hosts_started = true;
+    }
+    else host = traverse_next(&selection->hosts);
     for(;;) {
-        if(!promql_read_poll(frame)) return frame->interrupted;
-        if(unlikely(exit_initiated_get()))
-            return promql_provider_error(query->context, "host metadata selection interrupted by shutdown", error);
-        rrd_rdlock();
-        RRDHOST *host;
-        if(query->context->scope != PROMQL_FLEET) {
-            host = selection->scoped_done ? NULL : scoped_host(query->context);
+        if(!host) { rrd_rdunlock(); return NETDATA_PROMQL_END; }
+        // A dictionary item retains its name, but the global lookup retains the host until its guard is acquired.
+        if(query->context->scope == PROMQL_FLEET && rrdhost_find_by_guid(selection->hosts.name) != host) {
+            host = traverse_next(&selection->hosts);
+            continue;
         }
-        else if(!selection->hosts_started) {
-            host = traverse_start(&selection->hosts, rrdhost_root_index);
-            selection->hosts_started = true;
-        }
-        else host = traverse_next(&selection->hosts);
-        for(;;) {
-            if(!host) { rrd_rdunlock(); return NETDATA_PROMQL_END; }
-            // A dictionary item retains its name, but the global lookup retains the host until its guard is acquired.
-            if(query->context->scope == PROMQL_FLEET && rrdhost_find_by_guid(selection->hosts.name) != host) {
-                host = traverse_next(&selection->hosts);
-                continue;
-            }
-            bool busy, unavailable;
-            selection->host = promql_host_acquire(query, host, frame->account, &busy, &unavailable);
-            if(!busy) {
-                selection->scoped_done = true;
-                rrd_rdunlock();
-                if(!selection->host) return promql_provider_error(query->context, unavailable ?
-                    "initial host metadata load is unavailable" : "cannot account host reference", error);
-                return NETDATA_PROMQL_OK;
-            }
+        bool busy, unavailable;
+        selection->host = promql_host_acquire(query, host, frame->account, &busy, &unavailable);
+        if(!busy) {
+            selection->scoped_done = true;
             rrd_rdunlock();
-            if(!promql_read_poll(frame)) return frame->interrupted;
-            sleep_usec(1000);
-            rrd_rdlock();
-            host = query->context->scope == PROMQL_FLEET ? rrdhost_find_by_guid(selection->hosts.name) : scoped_host(query->context);
+            if(!selection->host) return promql_provider_error(query->context, unavailable ?
+                "initial host metadata load is unavailable" : "cannot account host reference", error);
+            return NETDATA_PROMQL_OK;
         }
+        rrd_rdunlock();
+        status = promql_read_status(frame);
+        if(status != NETDATA_PROMQL_OK) return status;
+        sleep_usec(1000);
+        rrd_rdlock();
+        host = query->context->scope == PROMQL_FLEET ? rrdhost_find_by_guid(selection->hosts.name) : scoped_host(query->context);
     }
 }
 
@@ -624,18 +624,14 @@ uint32_t promql_metadata_describe(PROMQL_PROVIDER_CONTEXT *context, netdata_prom
     char *alias = NULL;
     uint32_t status;
     while((status = selection_host(selection, frame, error)) == NETDATA_PROMQL_OK) {
-        RRDCONTEXT_PROMQL_LEVEL deepest = RRDCONTEXT_PROMQL_CONTEXT;
-        const char *name = NULL;
-        for(;;) {
-            if(!promql_read_poll(frame)) { status = frame->interrupted; goto done; }
-            RRDCONTEXT_PROMQL_ITEM item = rrdcontext_promql_next(&selection->catalogue, selection->host->host, deepest);
-            if(item.level == RRDCONTEXT_PROMQL_END) break;
-            if(item.level == RRDCONTEXT_PROMQL_CONTEXT) {
-                promql_free(alias);
-                alias = NULL;
-                deepest = RRDCONTEXT_PROMQL_CONTEXT;
-                if(item.deleted) continue;
-                name = string2str(item.context_id);
+        RRDHOST *host = selection->host->host;
+        status = promql_read_status(frame);
+        if(status != NETDATA_PROMQL_OK) goto done;
+        RRDCONTEXT_PROMQL_ITEM item = rrdcontext_promql_next(&selection->catalogue, host, RRDCONTEXT_PROMQL_CONTEXT);
+        while(item.level != RRDCONTEXT_PROMQL_END) {
+            const char *name = string2str(item.context_id);
+            RRDCONTEXT_PROMQL_LEVEL deepest = RRDCONTEXT_PROMQL_CONTEXT;
+            if(!item.deleted) {
                 size_t bytes = strlen(name) + 1;
                 alias = promql_malloc(frame->account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, bytes);
                 if(!alias) { status = promql_provider_error(context, "cannot account metric alias", error); goto done; }
@@ -643,10 +639,18 @@ uint32_t promql_metadata_describe(PROMQL_PROVIDER_CONTEXT *context, netdata_prom
                 if(!metric.len || bytes_equal(metric, name) || bytes_equal(metric, alias))
                     deepest = RRDCONTEXT_PROMQL_INSTANCE;
             }
-            else if(!item.deleted) {
+            // The context owns the name until this walk reaches the next context.
+            for(;;) {
+                status = promql_read_status(frame);
+                if(status != NETDATA_PROMQL_OK) goto done;
+                item = rrdcontext_promql_next(&selection->catalogue, host, deepest);
+                if(item.level != RRDCONTEXT_PROMQL_INSTANCE) break;
+                if(item.deleted) continue;
                 status = describe_instance(context, &selection->catalogue, name, alias, metric, frame, visit, data, error);
                 if(status != NETDATA_PROMQL_OK) goto done;
             }
+            promql_free(alias);
+            alias = NULL;
         }
         promql_host_release(&query, selection->host); selection->host = NULL;
     }

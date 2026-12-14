@@ -125,20 +125,22 @@ static inline bool promql_read_acquire(void *context, RRDENG_READ_MEMORY_KIND ki
     return true;
 }
 
-static inline bool promql_read_poll(void *context) {
-    PROMQL_READ_FRAME *frame = context;
-    if(frame->interrupted != NETDATA_PROMQL_OK) return false;
+static inline uint32_t promql_read_status(PROMQL_READ_FRAME *frame) {
+    if(frame->interrupted != NETDATA_PROMQL_OK) return frame->interrupted;
     if(!frame->control && !frame->call_control) {
-        if(frame->account) return true;
-        frame->interrupted = NETDATA_PROMQL_INTERNAL_ERROR;
-        return false;
+        if(!frame->account) frame->interrupted = NETDATA_PROMQL_INTERNAL_ERROR;
+        return frame->interrupted;
     }
     netdata_promql_control_state_t state;
     uint32_t status = frame->control ? netdata_promql_callback_control_state(frame->control, &state) :
         netdata_promql_control_state(frame->call_control, &state);
     if(status == NETDATA_PROMQL_OK) status = state.status;
     if(status != NETDATA_PROMQL_OK) frame->interrupted = status;
-    return status == NETDATA_PROMQL_OK;
+    return status;
+}
+
+static inline bool promql_read_poll(void *context) {
+    return promql_read_status(context) == NETDATA_PROMQL_OK;
 }
 
 static inline RRDENG_READ_OPERATION promql_read_operation(PROMQL_READ_FRAME *frame,
