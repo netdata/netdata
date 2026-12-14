@@ -376,7 +376,9 @@ modules:
           function_name: ha-takeover
           name: High Availability Takeover
           description: |
-            Makes this Agent the active member of the chosen group. The previous active member steps down when it sees the takeover, about a second later; both collect until then. It also ends a forced standby. For a planned handover, check `Candidates` in the Units view of `ha-status` before the takeover, then verify `Owner` for each unit before stopping the previous active member.
+            Makes this Agent the active member of the chosen group and ends any forced standby on it. The previous active member steps down when it sees the takeover, about a second later. Collection plugins learn the decision at their next renewal, within 5 s by default.
+
+            For a planned handover, run `ha-resume` on the new member if it is in forced standby. In the Units view of `ha-status`, wait for `Candidates` to list it for each unit you want to move. Run `ha-takeover` on the new member. Before stopping the old member, verify that `Owner` shows the new member for each unit and that each job produces fresh samples there.
           parameters:
             - id: group
               name: Target group
@@ -399,7 +401,7 @@ modules:
           description: |
             Puts this member in forced standby. It gives up all units the group coordinates and takes no part in elections until `ha-resume` or `ha-takeover`, even across restarts. Jobs running without coordination can still collect.
 
-            For a planned handover, check that `Candidates` in the Units view of `ha-status` lists the new member for each unit you want to move. Run `ha-takeover` on that member first to avoid a gap during the hold-down. Stop the old member only after `Owner` shows the new member for each of those units.
+            For a planned handover, follow the [High Availability Takeover](#high-availability-takeover) steps. Holding the active member first leaves a gap during the hold-down.
           parameters:
             - id: group
               name: Target group

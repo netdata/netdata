@@ -154,8 +154,9 @@ func (h *handler) units() *funcapi.FunctionResponse {
 	return &funcapi.FunctionResponse{
 		Status: 200,
 		Help: "One row per unit that this Agent's member or a peer it sees has in every running group: a target " +
-			"that collection plugins coordinate through the group. The owner collects the unit; the candidates are " +
-			"the members whose plugins have it, except members in forced standby, so with one candidate no other " +
+			"that collection plugins coordinate through the group. Owner shows which member should collect the " +
+			"unit. Its jobs may still be waiting for their next renewal. Candidates lists the members whose " +
+			"plugins have it, except members in forced standby, so with one candidate no other " +
 			"member can take it over. A unit has no owner while no active member is visible; for at most the failure " +
 			"timeout when the active member lacks it, no member collects it and a peer's unit list has not arrived; " +
 			"or when only members in forced standby have it. A member in forced standby lists its own units but its " +
@@ -210,7 +211,7 @@ func unitColumns() []funcapi.ColumnMeta {
 		textColumn("Module", "Module of the local job named in Job; empty for a unit only peers have", true),
 		textColumn("Job", "One of the local jobs that hold the unit: of one plugin's jobs the job with the smallest "+
 			"key, of several plugins' the one that renewed it last; empty for a unit only peers have", true),
-		textColumn("Owner", "Host name of the member that collects the unit; empty while no owner is decided", true),
+		textColumn("Owner", "Host name of the member assigned to collect the unit. Empty until an owner is chosen.", true),
 		textColumn("Owner ID", "Unique ID of the owner's Agent (its machine GUID)", false),
 		textColumn("Candidates", "Host names of the members whose plugins have the unit, except members in forced "+
 			"standby", true),

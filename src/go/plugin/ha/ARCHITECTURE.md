@@ -504,7 +504,7 @@ Three operator Functions change this Agent's member of a running group.
 
 | Function | Effect | Result |
 |---|---|---|
-| `ha-takeover` | Handover: the member takes over with an epoch above every epoch it has seen, and the previous active member steps down when it sees it; both collect until then. It ends a forced standby in the same write. | `active` (with `forced standby ended` when it was held); `already active` changes nothing |
+| `ha-takeover` | The member takes over with an epoch above every epoch it has seen and ends a forced standby in the same write. The previous active member steps down when it sees the new epoch. | `active` (with `forced standby ended` when it was held); `already active` changes nothing |
 | `ha-standby` | Forced standby: the member gives up the active role and every unit, takes no part in the election and is never a unit's candidate, until `ha-resume` or `ha-takeover`. The hold survives restarts. | `forced standby`; `already in forced standby` changes nothing |
 | `ha-resume` | Ends a forced standby: the member is `standby` when it sees an active member, otherwise `pending`, waiting the hold-down from now. It never takes the active role at once, and it can win an election under way by its epoch. | `resumed: <role>`; `not in forced standby` changes nothing |
 
@@ -524,8 +524,9 @@ sequenceDiagram
     F->>F: admin check, then read the choice
     F->>R: control hook (between evaluations)
     R->>SF: save the hold, its end or the new epoch
-    R->>R: decide and publish (ha-status shows it at once)
+    R->>R: decide
     R->>S: publish answers
+    R->>R: publish the decision in ha-status
     R-->>F: role and epoch it left
     F-->>O: result, current role and epoch
     C->>S: next renewal (within 5 s by default)
@@ -668,9 +669,11 @@ sequenceDiagram
   - they stand by and stay held through the heal and through restarts, until `ha-resume` or `ha-takeover`;
   - each of them raises `ha_forced_standby` while held;
   - holding one standby member does not delay a takeover by the others: a held member is never waited for.
-- **Planned handover.** In the Units view of `ha-status`, check that `Candidates` lists the target member for
-  each unit you want to move. Run `ha-takeover` on that member, then verify that `Owner` shows it for each of
-  those units before stopping the old member. Holding the active member first leaves a gap during the hold-down.
+- **Planned handover.** If the target is in forced standby, run `ha-resume` on it so it can appear under
+  `Candidates`. In the Units view of `ha-status`, wait for it to appear for each unit you want to move.
+  Run `ha-takeover` on the target and verify that `Owner` lists it for each unit. The ownership decision can
+  precede the next consumer renewal. Confirm that each job produces fresh samples on the target before stopping
+  the old member. Holding the active member first leaves a gap during the hold-down.
 - **Access path.** The Functions need admin access through the Agent's Cloud sign-in; a member reachable only over SSH
   cannot be held, resumed or promoted from there.
 

@@ -58,9 +58,10 @@ const (
 		"request."
 	renewal = " Collection plugins learn the new answer at their next renewal, within 5 s by default; ha-status " +
 		"shows the effect."
-	plannedHandover = " For a planned handover, open the Units view of ha-status. Check that Candidates lists " +
-		"the new member for each unit you want to move. Run ha-takeover on that member. Stop the old member " +
-		"only after Owner shows the new member for each of those units."
+	plannedHandover = " For a planned handover, run ha-resume on the new member if it is in forced standby. " +
+		"In the Units view of ha-status, wait for Candidates to list it for each unit you want to move. " +
+		"Run ha-takeover on the new member. Before stopping the old member, verify that Owner shows the new " +
+		"member for each unit and that each job produces fresh samples there."
 )
 
 // method is one operator Function.
@@ -77,7 +78,7 @@ var methods = []method{
 		name:         "High Availability Takeover",
 		help: "Makes this Agent the active member of the chosen high availability group (group:<name>). The member " +
 			"takes over with a takeover epoch above every epoch it has seen, and the previous active member steps " +
-			"down when it sees it; both collect until then. It also ends a forced standby on this member." +
+			"down when it sees the change. The takeover also ends a forced standby on this member." +
 			plannedHandover + renewal + accessAndListing,
 		action:   status.ActionTakeover,
 		canceled: "High availability takeover request canceled",
