@@ -364,11 +364,28 @@ static void context_filter_accounted(void *context, void *handle __maybe_unused,
     netdata_promql_matcher_t context_match = {.kind = NETDATA_PROMQL_MATCH_EQUAL,
         .name = promql_bytes("netdata_context"), .value = promql_bytes("fixture.filter")};
     netdata_promql_matcher_t pairs[] = {exact, alias};
+    PROMQL_SELECTION_STATS stats = {0};
+    provider_context.selection_stats = &stats;
     context_filter_scan(probe, &query, account, &exact, 1, "exact", 2, NETDATA_PROMQL_END, "fixture.filter", NULL);
+    probe->errors += stats.contexts_visited != 1;
+    stats = (PROMQL_SELECTION_STATS){0};
     context_filter_scan(probe, &query, account, &alias, 1, "alias-collision", 3, NETDATA_PROMQL_END, NULL, NULL);
+    probe->errors += stats.contexts_visited < 2;
+    netdata_promql_matcher_t absent = context_match;
+    absent.value = promql_bytes("fixture.not_in_catalogue");
+    stats = (PROMQL_SELECTION_STATS){0};
+    context_filter_scan(probe, &query, account, &absent, 1, "absent-key", 0, NETDATA_PROMQL_END, NULL, NULL);
+    probe->errors += stats.contexts_visited != 0;
+    static const uint8_t embedded[] = "fixture.filter\0suffix";
+    absent.value = (netdata_promql_bytes_t){embedded, sizeof(embedded) - 1};
+    context_filter_scan(probe, &query, account, &absent, 1, "embedded-nul", 0, NETDATA_PROMQL_END, NULL, NULL);
+    probe->errors += stats.contexts_visited < 2;
     context_filter_scan(probe, &query, account, pairs, 2, "one-alias-must-match-all", 0, NETDATA_PROMQL_END, NULL, NULL);
     pairs[0] = context_match; pairs[1] = alias;
+    stats = (PROMQL_SELECTION_STATS){0};
     context_filter_scan(probe, &query, account, pairs, 2, "context-and-alias", 2, NETDATA_PROMQL_END, "fixture.filter", NULL);
+    probe->errors += stats.contexts_visited != 1;
+    provider_context.selection_stats = NULL;
     pairs[1].kind = NETDATA_PROMQL_MATCH_NOT_EQUAL;
     context_filter_scan(probe, &query, account, pairs, 2, "one-name-survives", 2, NETDATA_PROMQL_END, "fixture.filter", NULL);
     netdata_promql_matcher_t exclusions[] = {context_match, exact, alias};
@@ -453,7 +470,7 @@ static int context_filter_fixture(netdata_promql_engine_t *engine) {
     else probe.errors++;
     for(unsigned i = 0; i < 2; i++) if(charts[i]) rrdset_free(charts[i]);
     netdata_promql_engine_observations_t observed = {0};
-    probe.errors += probe.checks != 17 || netdata_promql_engine_observations(engine, &observed) != NETDATA_PROMQL_OK ||
+    probe.errors += probe.checks != 19 || netdata_promql_engine_observations(engine, &observed) != NETDATA_PROMQL_OK ||
         observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current || observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current;
     printf("{\"metadata_ref_case\":\"context-prefilters\",\"errors\":%d,\"checks\":%u,\"rows\":0,\"pointer_checks\":0,"
            "\"remaining_provider\":%"PRIu64",\"remaining_views\":%"PRIu64"}\n", probe.errors, probe.checks,

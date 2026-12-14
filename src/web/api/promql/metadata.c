@@ -315,11 +315,23 @@ bool promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_mat
         netdata_promql_matcher_t *copy = &selection->prefilters[selection->prefilter_count++];
         copy->kind = matcher->kind;
         copy->name.data = (uint8_t *)promql_malloc(account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, (size_t)matcher->name.len);
-        if(matcher->value.len > SIZE_MAX) return false;
-        copy->value.data = (uint8_t *)promql_malloc(account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, (size_t)matcher->value.len);
+        // A sanitized metric name cannot contain a dot. Names such as
+        // a_b can refer to both a_b and a.b and still need the full walk.
+        bool indexed = !selection->catalogue.exact_context && matcher->kind == NETDATA_PROMQL_MATCH_EQUAL &&
+                       matcher->value.len && matcher->value.len <= RRD_ID_LENGTH_MAX &&
+                       !memchr(matcher->value.data, 0, matcher->value.len) &&
+                       (bytes_equal(matcher->name, "netdata_context") ||
+                        (bytes_equal(matcher->name, "__name__") && memchr(matcher->value.data, '.', matcher->value.len)));
+        if(matcher->value.len > SIZE_MAX - (size_t)indexed) return false;
+        uint8_t *value = promql_malloc(account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, (size_t)matcher->value.len + indexed);
+        copy->value.data = value;
         if(!copy->name.data || !copy->value.data) return false;
         memcpy((void *)copy->name.data, matcher->name.data, (size_t)matcher->name.len);
-        if(matcher->value.len) memcpy((void *)copy->value.data, matcher->value.data, (size_t)matcher->value.len);
+        if(matcher->value.len) memcpy(value, matcher->value.data, (size_t)matcher->value.len);
+        if(indexed) {
+            value[matcher->value.len] = 0;
+            selection->catalogue.exact_context = (const char *)value;
+        }
         copy->name.len = matcher->name.len;
         copy->value.len = matcher->value.len;
     }
@@ -329,6 +341,7 @@ bool promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_mat
 static bool context_prefilter(PROMQL_SELECTION *selection, STRING *context_id,
                                const netdata_promql_accounting_context_t *account, bool *failed) {
     unsigned names = 3;
+    char local_alias[RRD_ID_LENGTH_MAX + 1];
     char *alias = NULL;
     for(size_t i = 0; i < selection->prefilter_count; i++) {
         netdata_promql_matcher_t matcher = selection->prefilters[i];
@@ -336,7 +349,8 @@ static bool context_prefilter(PROMQL_SELECTION *selection, STRING *context_id,
             const char *name = string2str(context_id);
             if(!alias) {
                 size_t bytes = strlen(name) + 1;
-                alias = promql_malloc(account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, bytes);
+                alias = bytes <= sizeof(local_alias) ? local_alias :
+                    promql_malloc(account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, bytes);
                 if(!alias) { *failed = true; return false; }
                 prometheus_rrdlabels_sanitize_name(alias, name, bytes);
             }
@@ -352,7 +366,7 @@ static bool context_prefilter(PROMQL_SELECTION *selection, STRING *context_id,
         }
         if(!names) break;
     }
-    promql_free(alias);
+    if(alias != local_alias) promql_free(alias);
     return names != 0;
 }
 

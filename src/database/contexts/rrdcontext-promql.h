@@ -17,7 +17,16 @@ typedef enum {
 } RRDCONTEXT_PROMQL_LEVEL;
 
 typedef struct {
-    struct dictionary_foreach contexts, instances, metrics;
+    // Optional borrowed dictionary key, fixed for the lifetime of the cursor.
+    const char *exact_context;
+    union {
+        struct dictionary_foreach contexts;
+        struct {
+            DICTIONARY *dict;
+            const DICTIONARY_ITEM *item;
+        } selected;
+    };
+    struct dictionary_foreach instances, metrics;
 } RRDCONTEXT_PROMQL_CURSOR;
 
 typedef struct {

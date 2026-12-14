@@ -25,6 +25,19 @@ static void *next_item(struct dictionary_foreach *iterator, DICTIONARY *dictiona
     return item;
 }
 
+static RRDCONTEXT *current_context(RRDCONTEXT_PROMQL_CURSOR *cursor) {
+    if(!cursor->exact_context) return cursor->contexts.value;
+    return cursor->selected.item ? dictionary_acquired_item_value(cursor->selected.item) : NULL;
+}
+
+static void finish_context(RRDCONTEXT_PROMQL_CURSOR *cursor) {
+    if(!cursor->exact_context) dictionary_foreach_done(&cursor->contexts);
+    else if(cursor->selected.item) {
+        dictionary_acquired_item_release(cursor->selected.dict, cursor->selected.item);
+        cursor->selected.item = NULL;
+    }
+}
+
 RRDCONTEXT_PROMQL_ITEM rrdcontext_promql_next(RRDCONTEXT_PROMQL_CURSOR *cursor, RRDHOST *host,
                                               RRDCONTEXT_PROMQL_LEVEL deepest) {
     RRDINSTANCE *instance = cursor->instances.value;
@@ -32,28 +45,35 @@ RRDCONTEXT_PROMQL_ITEM rrdcontext_promql_next(RRDCONTEXT_PROMQL_CURSOR *cursor, 
         return (RRDCONTEXT_PROMQL_ITEM){.level = RRDCONTEXT_PROMQL_METRIC};
     dictionary_foreach_done(&cursor->metrics);
 
-    RRDCONTEXT *context = cursor->contexts.value;
+    RRDCONTEXT *context = current_context(cursor);
     if(deepest >= RRDCONTEXT_PROMQL_INSTANCE && context &&
        (instance = next_item(&cursor->instances, context->rrdinstances)))
         return (RRDCONTEXT_PROMQL_ITEM){.level = RRDCONTEXT_PROMQL_INSTANCE, .deleted = rrd_flag_is_deleted(instance)};
     dictionary_foreach_done(&cursor->instances);
 
-    context = next_item(&cursor->contexts, host->rrdctx.contexts);
+    if(!cursor->exact_context)
+        context = next_item(&cursor->contexts, host->rrdctx.contexts);
+    else if(!context) {
+        cursor->selected.dict = host->rrdctx.contexts;
+        cursor->selected.item = dictionary_get_and_acquire_item(cursor->selected.dict, cursor->exact_context);
+        context = current_context(cursor);
+    }
+    else context = NULL;
     if(context)
         return (RRDCONTEXT_PROMQL_ITEM){.level = RRDCONTEXT_PROMQL_CONTEXT,
                                         .context_id = context->id, .deleted = rrd_flag_is_deleted(context)};
-    dictionary_foreach_done(&cursor->contexts);
+    finish_context(cursor);
     return (RRDCONTEXT_PROMQL_ITEM){.level = RRDCONTEXT_PROMQL_END};
 }
 
 void rrdcontext_promql_close(RRDCONTEXT_PROMQL_CURSOR *cursor) {
     dictionary_foreach_done(&cursor->metrics);
     dictionary_foreach_done(&cursor->instances);
-    dictionary_foreach_done(&cursor->contexts);
+    finish_context(cursor);
 }
 
 bool rrdcontext_promql_metric_lock(RRDCONTEXT_PROMQL_CURSOR *cursor, RRDCONTEXT_PROMQL_METRIC_VIEW *view) {
-    RRDCONTEXT *context = cursor->contexts.value;
+    RRDCONTEXT *context = current_context(cursor);
     RRDINSTANCE *instance = cursor->instances.value;
     RRDMETRIC *metric = cursor->metrics.value;
     rrdinstance_metadata_lock(instance);
