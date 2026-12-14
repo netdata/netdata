@@ -369,6 +369,8 @@ impl<S: SeriesSource> SeriesReader<S> {
         self.finish(result, control, account)
     }
 
+    // Share these checks across the specialized window visitors.
+    #[cfg_attr(feature = "netdata-provider", inline(never))]
     pub(crate) fn release_inclusive_row(
         &mut self,
         time_ms: i64,
