@@ -4,6 +4,8 @@ Real-Time Conversations is a live, interactive interface for engaging in a back-
 
 ![Real-Time Conversations interface](https://raw.githubusercontent.com/netdata/docs-images/refs/heads/master/netdata-cloud/netdata-ai/conversations1.png)
 
+To ask Netdata AI questions in Slack, set up [Chat Connections](/docs/netdata-ai/chat-connections.md).
+
 ## When to use it
 
 - Initial, exploratory phase of an investigation
