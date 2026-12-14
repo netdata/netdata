@@ -388,6 +388,12 @@ impl<S: SeriesSource> SeriesReader<S> {
             self.set_released_through(Some(time_ms));
             return Ok(());
         }
+        self.release_at_source(time_ms, row)
+    }
+
+    // Keep callback errors and terminal cleanup out of the acknowledged point's frame.
+    #[cfg_attr(feature = "netdata-provider", inline(never))]
+    fn release_at_source(&mut self, time_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
         let from_ms = time_ms.saturating_add(1);
         let source = self.source.as_mut().expect("checked stream");
         if let Err(error) = source.value.release(from_ms, row) {
