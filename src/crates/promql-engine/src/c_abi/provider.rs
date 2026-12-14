@@ -46,11 +46,30 @@ fn bounds(value: TimeBounds) -> types::Bounds {
     }
 }
 
+// Internal HTTP binding in provider.h. ABI5 providers always use the full typed point.
+#[repr(C)]
+#[derive(Default)]
+pub struct Scalar {
+    time_ms: i64,
+    bits: u64,
+}
+
+pub(super) type NextScalar = unsafe extern "C" fn(
+    *mut c_void,
+    i64,
+    *const types::CallbackControl,
+    *mut i64,
+    *mut Scalar,
+    *mut types::Bytes,
+) -> u32;
+
 pub(crate) struct Provider<'a> {
     table: types::Provider,
     account: &'a QueryAccounting,
     next: types::NextCallback,
     replay_next: types::NextCallback,
+    #[cfg(feature = "netdata-provider")]
+    pub(super) next_scalar: Option<NextScalar>,
 }
 impl<'a> Provider<'a> {
     pub(crate) unsafe fn new(
@@ -96,6 +115,8 @@ impl<'a> Provider<'a> {
             account,
             next,
             replay_next,
+            #[cfg(feature = "netdata-provider")]
+            next_scalar: None,
         })
     }
     unsafe fn status(&self, status: u32, error: types::Bytes) -> Result<(), StorageError> {
@@ -711,6 +732,17 @@ impl Cursor<'_> {
     }
 
     #[inline(always)]
+    fn credit_point(callback: &checked::Callback<'_>, row: Option<&crate::point::Row<'_>>) {
+        if let Some(row) = row {
+            row.work(1);
+            row.sample_fetched();
+        } else {
+            callback.account.work(1);
+            callback.account.samples_fetched(1);
+        }
+    }
+
+    #[inline(always)]
     fn validated_point(
         &mut self,
         callback: &checked::Callback<'_>,
@@ -721,13 +753,7 @@ impl Cursor<'_> {
         if point.reserved != 0 || point.sample.value.reserved != 0 {
             return Err(Invalid("nonzero reserved point field").into());
         }
-        if let Some(row) = row {
-            row.work(1);
-            row.sample_fetched();
-        } else {
-            callback.account.work(1);
-            callback.account.samples_fetched(1);
-        }
+        Self::credit_point(callback, row);
         if sample.value.kind == types::VALUE_FLOAT {
             let bits = unsafe { sample.value.payload.float_bits };
             return self.finish_point(callback, row, SampleValueRef::Float(f64::from_bits(bits)));
@@ -798,13 +824,23 @@ impl Cursor<'_> {
                 &mut error,
             )
         };
+        if status == types::OK {
+            return self.validated_point(callback, row);
+        }
+        self.point_status::<REPLAY>(status, error)
+    }
+
+    fn point_status<const REPLAY: bool>(
+        &self,
+        status: u32,
+        error: types::Bytes,
+    ) -> Result<storage::CursorNext<'static>, StorageError> {
         match status {
-            types::OK => self.validated_point(callback, row),
             types::END => Ok(storage::CursorNext::End),
             types::BEFORE_NEXT if !REPLAY => Ok(storage::CursorNext::BeforeNext),
             types::BEFORE_NEXT => Err(StorageError::Invalid("replay returned BEFORE_NEXT")),
             _ => {
-                unsafe { provider.status(status, error) }?;
+                unsafe { self.owner.provider.status(status, error) }?;
                 Err(StorageError::Invalid("invalid provider point status"))
             }
         }
@@ -981,6 +1017,35 @@ impl storage::VectorCursor for Cursor<'_> {
         until_ms: i64,
         row: &mut crate::point::Row,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
+        #[cfg(feature = "netdata-provider")]
+        if let Some(next) = self.owner.provider.next_scalar {
+            self.invalidate();
+            let mut scalar = Scalar::default();
+            let mut error = types::Bytes::default();
+            // Both the output and the optional release acknowledgement expire on return.
+            let status = unsafe {
+                next(
+                    self.owner.handle,
+                    until_ms,
+                    row.callback.as_ptr(),
+                    row.callback.release_slot(),
+                    &mut scalar,
+                    &mut error,
+                )
+            };
+            if status != types::OK {
+                return self.point_status::<false>(status, error);
+            }
+            Self::credit_point(&row.callback, Some(row));
+            return Ok(storage::CursorNext::Point(crate::point::Point {
+                sample: SampleRef {
+                    time_ms: scalar.time_ms,
+                    start_time_ms: 0,
+                    value: SampleValueRef::Float(f64::from_bits(scalar.bits)),
+                },
+                rollup_interval_s: 0,
+            }));
+        }
         self.next_impl::<false>(until_ms, &row.callback, Some(row))
     }
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {

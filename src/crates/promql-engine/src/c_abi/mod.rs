@@ -135,14 +135,14 @@ export! {
         control: *const types::Control,
         output: *const types::Output,
         report: *mut *mut types::Report,
+        next_scalar: provider::NextScalar,
     ) {
-        unsafe { execute(query, provider, RawRequest::Precise(request), control, output, report, true) }
+        unsafe { execute(query, provider, RawRequest::Precise(request), control, output, report, Some(next_scalar)) }
     }
 
     fn netdata_promql_point_release(value: *const types::CallbackControl, out: *mut *mut i64) {
         let out = checked::object(out)?;
-        let released = &unsafe { checked::callback(value) }?.released_through;
-        let slot = if released.get() >= 0 { released.as_ptr() } else { std::ptr::null_mut() };
+        let slot = unsafe { checked::callback(value) }?.release_slot();
         unsafe { out.write(slot) };
         Ok(types::OK)
     }
@@ -312,18 +312,24 @@ unsafe fn execute(
     raw_control: *const types::Control,
     raw_output: *const types::Output,
     out_report: *mut *mut types::Report,
-    retains_series_labels: bool,
+    http: Option<provider::NextScalar>,
 ) -> Result<u32, Invalid> {
     let out_report = checked::object(out_report)?;
     unsafe { out_report.write(std::ptr::null_mut()) };
     let mut sink = unsafe { output::Sink::new(raw_output) }?;
-    sink.retains_series_labels = retains_series_labels;
+    sink.retains_series_labels = http.is_some();
     let query = unsafe { borrow::<CompiledQuery, _>(query) }?;
     let account = query.execution_accounting();
     sink.bind(&account);
     let request = unsafe { raw_request.read() }?;
     let control = unsafe { control(raw_control, query.engine_accounting()) }?;
-    let mut provider = unsafe { provider::Provider::new(raw_provider, &account) }?;
+    let provider = unsafe { provider::Provider::new(raw_provider, &account) }?;
+    #[cfg(feature = "netdata-provider")]
+    let provider = {
+        let mut provider = provider;
+        provider.next_scalar = http;
+        provider
+    };
     let mut report = Report::new(&account, false);
     let slot = report.get_mut().expect("unpublished execution report");
     let completed =
@@ -500,10 +506,10 @@ export! {
     }
     fn netdata_promql_query_release(value: *mut types::Query) { unsafe { release::<CompiledQuery, _>(value) } }
     fn netdata_promql_execute(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::Request, raw_control: *const types::Control, raw_output: *const types::Output, out_report: *mut *mut types::Report) {
-        unsafe { execute(query, raw_provider, RawRequest::Milliseconds(raw_request), raw_control, raw_output, out_report, false) }
+        unsafe { execute(query, raw_provider, RawRequest::Milliseconds(raw_request), raw_control, raw_output, out_report, None) }
     }
     fn netdata_promql_execute_precise(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::PreciseRequest, raw_control: *const types::Control, raw_output: *const types::Output, out_report: *mut *mut types::Report) {
-        unsafe { execute(query, raw_provider, RawRequest::Precise(raw_request), raw_control, raw_output, out_report, false) }
+        unsafe { execute(query, raw_provider, RawRequest::Precise(raw_request), raw_control, raw_output, out_report, None) }
     }
     fn netdata_promql_collect(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::Request, raw_control: *const types::Control, out_result: *mut *mut types::ResultHandle, out_report: *mut *mut types::Report) {
         unsafe { collect(query, raw_provider, RawRequest::Milliseconds(raw_request), raw_control, out_result, out_report) }

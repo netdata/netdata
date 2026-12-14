@@ -39,6 +39,16 @@ typedef struct {
 
 netdata_promql_provider_t promql_provider(PROMQL_PROVIDER_CONTEXT *context);
 
+// Private HTTP delivery. Only the point timestamp and float payload vary in Netdata.
+typedef struct {
+    int64_t time_ms;
+    uint64_t bits;
+} PROMQL_SCALAR;
+
+typedef uint32_t PROMQL_NEXT_SCALAR(void *handle, int64_t until_ms, const netdata_promql_callback_control_t *control,
+                                    int64_t *released, PROMQL_SCALAR *out, netdata_promql_bytes_t *error);
+PROMQL_NEXT_SCALAR promql_cursor_next_scalar;
+
 typedef struct {
     netdata_promql_bytes_t name, type, help, unit;
 } PROMQL_DESCRIPTION;

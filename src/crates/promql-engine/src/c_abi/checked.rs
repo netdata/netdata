@@ -120,6 +120,15 @@ impl<'a> Callback<'a> {
     pub(crate) fn as_ptr(&self) -> *const types::CallbackControl {
         (self as *const Self).cast()
     }
+
+    #[cfg(feature = "netdata-provider")]
+    pub(super) fn release_slot(&self) -> *mut i64 {
+        if self.released_through.get() >= 0 {
+            self.released_through.as_ptr()
+        } else {
+            std::ptr::null_mut()
+        }
+    }
 }
 pub(crate) unsafe fn callback<'a>(
     value: *const types::CallbackControl,
