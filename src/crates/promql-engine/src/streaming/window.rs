@@ -45,6 +45,10 @@ impl<T> LiveSlots<T> {
         Ok(Self { slots, head: 0 })
     }
 
+    pub(super) fn is_single(&self) -> bool {
+        self.slots.len() == 1
+    }
+
     pub(super) fn live_mut(&mut self, live: usize) -> impl Iterator<Item = &mut T> {
         let (before_head, after_head) = self.slots.split_at_mut(self.head);
         after_head.iter_mut().chain(before_head).take(live)

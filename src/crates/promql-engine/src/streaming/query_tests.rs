@@ -2975,7 +2975,7 @@ fn overlapping_regressions_use_the_request_clock_with_a_source_offset() {
 }
 
 #[test]
-fn overlapping_windows_expire_counts_pairs_and_first_operands_across_gaps() {
+fn windows_expire_counts_pairs_and_first_operands_across_gaps() {
     fn sample(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -3025,6 +3025,31 @@ fn overlapping_windows_expire_counts_pairs_and_first_operands_across_gaps() {
             drop(answer);
             stats.assert_memory_released();
         }
+    }
+
+    // Three identical members contribute 1 each at 4s and 8s. The
+    // overlapping schedule also sees 3 * 0.625 at 6s and two more
+    // logical participations per member, with the same physical reads.
+    let query = Engine::default().compile(
+        b"sum(rate(counter_total[4s]))", EngineOptions::default(), &Control::default(),
+    ).unwrap();
+    for (step, units) in [(4000, 6), (2000, 8)] {
+        let mut provider = FixtureProvider::new(8, 1, 3);
+        for series in &mut provider.series {
+            series.source.sample = sample;
+        }
+        let (answer, stats) = collect(&query, &provider, range(4000, 8000, step));
+        let mut expected = vec![(4000, 3.0_f64.to_bits()), (8000, 3.0_f64.to_bits())];
+        if step == 2000 {
+            expected.insert(1, (6000, 1.875_f64.to_bits()));
+        }
+        assert_eq!(answer.series.len(), 1);
+        assert_eq!(floats(&answer.series[0]), expected);
+        assert_eq!(stats.statistics.samples.total_queryable_samples, 3 * units);
+        assert_eq!(stats.statistics.samples.samples_read, 3 * 6);
+        assert_eq!(stats.samples_fetched, 3 * 8);
+        drop(answer);
+        stats.assert_memory_released();
     }
 }
 

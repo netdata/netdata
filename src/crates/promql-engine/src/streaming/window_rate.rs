@@ -11,7 +11,7 @@ use crate::{
     histogram_work::HistogramWork,
     range_rates::{HistogramPoint, NativeRateEvents, NativeRateWindow, RateOutput},
     range_step::Output,
-    statistics::weight,
+    statistics::{add_units, weight},
     streaming::{Row, SeriesReader, SeriesSource},
 };
 
@@ -42,23 +42,29 @@ impl MovingRate {
     ) -> Result<i64, ExecutionError> {
         let lower = tick - scan.schedule.width;
         let capacity = scan.live_capacity(tick);
-        let live = if first.time_ms > lower {
-            scan.live_memberships(first.time_ms, lower, capacity)
-        } else {
-            0
-        };
+        if first.time_ms <= lower {
+            return Ok(first.time_ms);
+        }
+        let live = scan.live_memberships(first.time_ms, lower, capacity);
         let kind = rate_kind(operator);
+        let first_live = !first.value.is_stale();
+        let first_is_float = first_live && matches!(first.value, SampleValueRef::Float(_));
         macro_rules! feed {
             ($state:expr) => {{
-                let first_is_float = !first.value.is_stale()
-                    && matches!(first.value, SampleValueRef::Float(_));
-                receive($state, scan, tick, capacity, first, 0, live, lower, kind, true, row, work)?;
+                if first_live {
+                    receive(
+                        $state, scan, tick, capacity, &first, weight(first.value), 0, live,
+                        lower, kind, true, row, work,
+                    )?;
+                }
                 if let Some(companion) = companion {
                     let skip = usize::from(companion.time_ms == tick);
-                    receive(
-                        $state, scan, tick, capacity, companion, skip, live, lower, kind,
-                        !first_is_float, row, work,
-                    )?;
+                    if skip < live && !companion.value.is_stale() {
+                        receive(
+                            $state, scan, tick, capacity, &companion, weight(companion.value),
+                            skip, live, lower, kind, !first_is_float, row, work,
+                        )?;
+                    }
                 }
                 first.time_ms
             }};
@@ -164,7 +170,7 @@ impl<const STARTS: usize> RateSlots<STARTS> {
 
     fn receive(
         &mut self,
-        sample: SampleRef<'_>,
+        sample: &SampleRef<'_>,
         scan: &MovingScan,
         tick: i64,
         capacity: usize,
@@ -194,7 +200,7 @@ impl<const STARTS: usize> RateSlots<STARTS> {
                 }
                 let native = self.native.as_mut().expect("native rate windows");
                 let histogram = HistogramPoint::shared(
-                    sample, scan.schedule.rate_window(tick, STARTS != 0), HistogramWork::streaming(row),
+                    *sample, scan.schedule.rate_window(tick, STARTS != 0), HistogramWork::streaming(row),
                 )?;
                 native.history.receive(&histogram, lower, kind, HistogramWork::streaming(row))?;
                 for window in native.windows.live_mut(live).skip(skip) {
@@ -203,7 +209,7 @@ impl<const STARTS: usize> RateSlots<STARTS> {
             }
         }
         if let SampleValueRef::Float(value) = sample.value {
-            let current = FloatPoint::from_sample(sample, value, STARTS != 0);
+            let current = FloatPoint::from_sample(*sample, value, STARTS != 0);
             // The float total still describes the current window before credit.
             let previous = (self.float_count != 0 && self.last.time > lower).then_some(self.last);
             if kind != RateKind::Delta && let Some(previous) = previous {
@@ -231,9 +237,21 @@ impl<const STARTS: usize> RateSlots<STARTS> {
                 }
             }
             self.last = current;
-            self.slots.credit(&mut self.float_count, skip..live, 1, account, |slot| &mut slot.float_count);
         }
-        self.slots.credit(&mut self.units, skip..live, units, account, |slot| &mut slot.units);
+        // A single slot expires in full. An overlapping ring may also have
+        // live == 1 during its initial fill, so use the allocated capacity.
+        let float = matches!(sample.value, SampleValueRef::Float(_));
+        if self.slots.is_single() {
+            if float {
+                add_units(&mut self.float_count, 1, account);
+            }
+            add_units(&mut self.units, units, account);
+        } else {
+            if float {
+                self.slots.credit(&mut self.float_count, skip..live, 1, account, |slot| &mut slot.float_count);
+            }
+            self.slots.credit(&mut self.units, skip..live, units, account, |slot| &mut slot.units);
+        }
         work.max_windows = work.max_windows.max(live as u64);
         work.folds = work.folds.saturating_add((live - skip) as u64);
         Ok(())
@@ -246,8 +264,14 @@ impl<const STARTS: usize> RateSlots<STARTS> {
         row: &Row,
     ) -> Result<(RateResult, u64), ExecutionError> {
         let slot = self.slots.settle(RateSlot::default());
-        let units = self.slots.expire(&mut self.units, slot.units, |slot| slot.units);
-        let float_count = self.slots.expire(&mut self.float_count, slot.float_count, |slot| slot.float_count);
+        let (units, float_count) = if self.slots.is_single() {
+            (std::mem::take(&mut self.units), std::mem::take(&mut self.float_count))
+        } else {
+            (
+                self.slots.expire(&mut self.units, slot.units, |slot| slot.units),
+                self.slots.expire(&mut self.float_count, slot.float_count, |slot| slot.float_count),
+            )
+        };
         let lower = input.window.start_ms;
         let mut overlap = false;
         let value = match (units, float_count) {
@@ -312,7 +336,8 @@ fn receive<const STARTS: usize>(
     scan: &MovingScan,
     tick: i64,
     capacity: usize,
-    sample: SampleRef<'_>,
+    sample: &SampleRef<'_>,
+    units: u64,
     skip: usize,
     live: usize,
     lower: i64,
@@ -321,9 +346,7 @@ fn receive<const STARTS: usize>(
     row: &Row,
     work: &mut WindowWork,
 ) -> Result<(), ExecutionError> {
-    if skip >= live || sample.value.is_stale() {
-        return Ok(());
-    }
+    debug_assert!(skip < live && !sample.value.is_stale());
     if state.is_none() {
         *state = Some(AccountedBox::new(
             RateSlots::new(capacity, row.account)?,
@@ -331,7 +354,7 @@ fn receive<const STARTS: usize>(
         ));
     }
     state.as_mut().expect("rated window slots").receive(
-        sample, scan, tick, capacity, weight(sample.value), live, skip, lower, kind,
+        sample, scan, tick, capacity, units, live, skip, lower, kind,
         track_native, row, work,
     )
 }
@@ -349,20 +372,15 @@ fn advance<S: SeriesSource, const STARTS: usize>(
     let kind = rate_kind(operator);
     let capacity = scan.live_capacity(tick);
     let mut failure = None;
-    scan.advance_live(reader, tick, row, |&sample, lower, grid, row| {
-        let sample = numeric::first_window_view(sample, grid);
-        if sample.time_ms > lower && !sample.value.is_stale() {
-            row.samples_read(weight(sample.value));
-            if failure.is_none() {
-                let live = scan.live_memberships(sample.time_ms, lower, capacity);
-                failure = receive(
-                    state, scan, tick, capacity, sample, 0, live, lower, kind, true, row, work,
-                ).err();
-            }
+    scan.advance_members(reader, tick, row, false, |sample, units, lower, row| {
+        if failure.is_none() {
+            let live = scan.live_memberships(sample.time_ms, lower, capacity);
+            failure = receive(
+                state, scan, tick, capacity, sample, units, 0, live, lower, kind, true, row, work,
+            ).err();
         }
-        Ok(Some(sample.time_ms))
+        true
     })?;
-    row.control.check()?;
     if let Some(error) = failure {
         return Err(error);
     }
@@ -443,7 +461,7 @@ mod tests {
         for (time_ms, value) in [(299_000, 1.0), (300_000, 2.0)] {
             state
                 .receive(
-                    SampleRef {
+                    &SampleRef {
                         time_ms,
                         start_time_ms: 0,
                         value: SampleValueRef::Float(value),
