@@ -40,11 +40,18 @@ impl MovingEndpoint {
         let mut current = None;
         match self {
             Self::First(state) => {
-                // In windows seeing both lanes a histogram wins a first-timestamp tie.
+                // At the exact edge only the float belongs to the head. Finish
+                // its credit before deferring either lane to the next tick.
+                let mut start = 0;
                 if let Some(histogram) = companion {
+                    if skip != 0 {
+                        receive(state, capacity, first, 0, 1, row, work)?;
+                        start = 1;
+                    }
+                    // The histogram wins the tie wherever both lanes belong.
                     receive(state, capacity, histogram, skip, live, row, work)?;
                 }
-                receive(state, capacity, first, 0, live, row, work)?;
+                receive(state, capacity, first, start, live, row, work)?;
             }
             Self::Last(state) => {
                 receive(state, capacity, first, 0, live, row, work)?;
@@ -305,6 +312,45 @@ fn receive<T: Endpoint>(
     state.as_mut().expect("endpoint slots").receive(
         sample, weight(sample.value), skip, live, row,
     )
+}
+
+#[cfg(test)]
+#[test]
+fn computed_first_defers_both_lanes_without_wrapping_the_next_tick() {
+    use crate::{accounting::EngineAccounting, histogram::FloatHistogram};
+    let account = EngineAccounting::default().query();
+    {
+        let control = Control::default();
+        let row = Row::new(&control, &account);
+        let scan = MovingScan {
+            ticks: TimeBounds { start_ms: 2_000, end_ms: 3_000 },
+            schedule: WindowSchedule { width: 2_000, step_ms: 1_000, range_ns: 2_000_000_000, max_windows: 2 },
+            statistics_only: false,
+        };
+        let first = SampleRef { time_ms: 2_000, start_time_ms: 0, value: SampleValueRef::Float(1.0) };
+        let histogram = FloatHistogram { count: 4.0, zero_count: 4.0, ..Default::default() };
+        let companion = SampleRef { value: SampleValueRef::FloatHistogram(histogram.as_ref()), ..first };
+        let extra = u64::MAX - weight(companion.value);
+        for prior in [0, extra] {
+            let mut work = WindowWork::default();
+            let mut state = First::new(2, &account).unwrap();
+            state.slots.credit(&mut state.units, 0..2, prior, &account, |s| &mut s.expiry);
+            let context = AllocationContext::new(&account, MemoryKind::Workspace);
+            let mut endpoint = MovingEndpoint::First(Some(AccountedBox::new(state, &context)));
+            endpoint.receive_computed(&scan, 2_000, first, Some(companion), &row, &mut work).unwrap();
+            // The head sees the float. One tick later both lanes enter the
+            // total, including the last unit beyond MAX in the second case.
+            let (head, units) = endpoint.settle_computed(&scan, 2_000, None, &row).unwrap();
+            assert_eq!(units, prior + 1);
+            assert!(matches!(head.value, Some(OwnedValue::Float(1.0))));
+            let (next, units) = endpoint.settle_computed(&scan, 3_000, None, &row).unwrap();
+            assert_eq!(units, prior.saturating_add(12));
+            assert!(matches!(next.value, Some(OwnedValue::Histogram(_))));
+            assert_eq!(account.snapshot().counter_overflowed, prior != 0);
+            assert_eq!(work.folds, 3);
+        }
+    }
+    account.snapshot().assert_memory_released();
 }
 
 fn next_lower(scan: &MovingScan, tick: i64) -> Option<i64> {

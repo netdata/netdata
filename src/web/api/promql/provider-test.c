@@ -210,8 +210,11 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
         errors += context.reconstruction_points != 0;
     netdata_promql_query_observations_t observations = {0};
     if(report) netdata_promql_report_observations(report, &observations);
-    if(!strcmp(test->name, "gauge-off-grid"))
-        errors += observations.samples_fetched != 4 || context.storage_points[0] != 4;
+    if(!strcmp(test->name, "gauge-off-grid")) {
+        // Reset delivers 10 once, then the instant matrix reborrows it before 15, 20, 25.
+        errors += observations.samples_fetched != 5 || context.storage_points[0] != 4 ||
+            observations.statistics.samples.total_queryable_samples != 4;
+    }
     if(sparse || sparse_overlap || sparse_counter) {
         // Gauge seconds 6-8 are empty. The disjoint ticks read 1-8, the overlapping ticks 5-9.
         // Only the marker at the exact endpoint 8 crosses the cursor. Counter second 2 resets
