@@ -848,8 +848,18 @@ static int fixture_failure_case(struct rrdengine_instance *ctx, METRIC *metric,
                 __atomic_store_n(&account->cancelled, true, __ATOMIC_RELEASE);
             STORAGE_POINT point = STORAGE_POINT_UNSET;
             bool valid = rrdeng_reader_point(reader, 0, &point, &operation, &error);
-            if(test->expected == RRDENG_READ_OK)
+            if(test->expected == RRDENG_READ_OK) {
                 errors += !valid || point.end_time_s != geometry.first || point.sum != 2 || point.counter != 2;
+                // Invalid positions must fully initialize the first failure. A later valid
+                // position on the same handle still reports that failure.
+                RRDENG_READ_ERROR expired;
+                memset(&expired, 0x5a, sizeof(expired));
+                errors += rrdeng_reader_point_with_origin(reader, page.entries, &point, NULL, &expired) ||
+                    expired.code != RRDENG_READ_EXPIRED || expired.system_errno || expired.file || expired.block || expired.slot;
+                memset(&expired, 0x5a, sizeof(expired));
+                errors += rrdeng_reader_gauge(reader, 0, &point.sum, &expired) ||
+                    expired.code != RRDENG_READ_EXPIRED || expired.system_errno || expired.file || expired.block || expired.slot;
+            }
             else errors += valid;
         }
         else errors += status != RRDENG_DEMAND_ERROR;

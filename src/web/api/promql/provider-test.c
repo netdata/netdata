@@ -31,16 +31,25 @@ typedef struct {
     netdata_promql_provider_t table;
     uint64_t releases, windows, replay_points;
     int64_t from_ms;
-    bool below_bound, checked_interior, probe_successor, replayed_successor;
+    bool below_bound, checked_interior, probe_successor, replayed_successor, invalid_point;
 } PROVIDER_CURSOR_TRACE;
 
 static PROVIDER_CURSOR_TRACE *provider_cursor_trace;
+
+static bool projected_float(const netdata_promql_point_t *point) {
+    return point->sample.value.kind == NETDATA_PROMQL_VALUE_FLOAT &&
+           !point->sample.start_time_ms && !point->sample.value.reserved &&
+           !point->rollup_interval_s && !point->reserved;
+}
 
 static uint32_t provider_trace_next(void *context, void *handle, int64_t until_ms,
                                     const netdata_promql_callback_control_t *control,
                                     netdata_promql_point_t *point, netdata_promql_bytes_t *error) {
     PROVIDER_CURSOR_TRACE *trace = provider_cursor_trace;
+    // The Rust adapter zero-initializes the record. Check the provider independently.
+    memset(point, 0x5a, sizeof(*point));
     uint32_t status = trace->table.cursor_next(context, handle, until_ms, control, point, error);
+    if(status == NETDATA_PROMQL_OK && !projected_float(point)) trace->invalid_point = true;
     // Seconds 1-5 share a page. At the exact first output tick the copied fourth float
     // must already be outside the window, even if the caller never asks for a successor.
     int64_t fourth = (int64_t)(PROVIDER_BASE + 4) * 1000;
@@ -53,12 +62,13 @@ static uint32_t provider_trace_next(void *context, void *handle, int64_t until_m
     // The fifth slot ends the page. It must still be readable from the
     // checkpoint saved by the preceding in-callback release at 4s + 1ms.
     if(trace->probe_successor && status == NETDATA_PROMQL_OK && point->sample.time_ms == fourth + 1000) {
-        netdata_promql_point_t replay = {0};
+        netdata_promql_point_t replay;
+        memset(&replay, 0x5a, sizeof(replay));
         trace->replayed_successor =
             trace->checked_interior &&
             trace->table.cursor_window(context, handle, fourth + 1, control, error) == NETDATA_PROMQL_OK &&
             trace->table.cursor_window_next(context, handle, fourth + 1000, control, &replay, error) == NETDATA_PROMQL_OK &&
-            replay.sample.time_ms == fourth + 1000 && replay.sample.value.kind == NETDATA_PROMQL_VALUE_FLOAT &&
+            replay.sample.time_ms == fourth + 1000 && projected_float(&replay) &&
             netdata_promql_double_from_bits(replay.sample.value.payload.float_bits) == 5;
     }
     return status;
@@ -193,7 +203,7 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
         status = netdata_promql_collect_precise(query, &provider, &request, NULL, &result, &report);
     provider_cursor_trace = NULL;
     int errors = status != test->status;
-    if(tracing) errors += trace.below_bound;
+    if(tracing) errors += trace.below_bound || trace.invalid_point;
     if(check_interior) errors += !trace.checked_interior;
     if(probe_successor) errors += !trace.replayed_successor;
     if(check_interior || sparse || sparse_overlap)

@@ -1425,15 +1425,34 @@ RRDENG_DEMAND_STATUS rrdeng_reader_window_next(RRDENG_READER *reader, time_t kee
     return status;
 }
 
+static NEVER_INLINE_COLD bool slot_failure(RRDENG_READER *reader, const READER_PAGE *pin, uint32_t position,
+                                           RRDENG_READ_ERROR *error) {
+    if(!reader->error.code) {
+        if(!pin)
+            reader->error = (RRDENG_READ_ERROR){.code = RRDENG_READ_EXPIRED};
+        else {
+            reader->error = (RRDENG_READ_ERROR){.code = RRDENG_READ_PAYLOAD, .slot = position,
+                                                .file = pin->location.file, .block = pin->location.block};
+            if(!pin->private_data && pin->shared) {
+                RRDENG_PAGE_PROVENANCE *provenance = pgc_page_custom_data(main_cache, pin->shared);
+                rrdeng_page_provenance_lock(provenance);
+                if(!provenance->error.code) {
+                    provenance->error = reader->error;
+                    provenance->origin = RRDENG_PAGE_FAILED;
+                }
+                rrdeng_page_provenance_unlock(provenance);
+            }
+        }
+    }
+    *error = reader->error;
+    return false;
+}
+
 static inline bool read_slot(RRDENG_READER *reader, const READER_PAGE *pin, PGDC *cursor, uint32_t position,
                              STORAGE_POINT *point, double *origin, NETDATA_DOUBLE *gauge, RRDENG_READ_ERROR *error) {
-    *error = reader->error;
-    if(error->code) return false;
     // Demand acquisition and the root output row own cancellation cadence, not each decoded point.
-    if(!pin || position >= pin->geometry.entries || !rrdeng_read_promise_valid(reader->promise)) {
-        error->code = RRDENG_READ_EXPIRED;
-        goto failed;
-    }
+    if(unlikely(reader->error.code || !pin || position >= pin->geometry.entries || !rrdeng_read_promise_valid(reader->promise)))
+        return slot_failure(reader, NULL, 0, error);
     const RRDENG_DEMAND_PAGE *page = &pin->geometry;
     bool seek = cursor->pgd != page->data || cursor->position != position;
     if(seek) pgdc_reset(cursor, page->data, position);
@@ -1450,26 +1469,8 @@ static inline bool read_slot(RRDENG_READER *reader, const READER_PAGE *pin, PGDC
         reader->work.codec_prefix += cursor->codec_prefix;
         reader->work.counter_prefix += cursor->counter_prefix;
     }
-    if(!valid) {
-        error->code = RRDENG_READ_PAYLOAD;
-        error->slot = position;
-        error->file = pin->location.file;
-        error->block = pin->location.block;
-        if(!pin->private_data && pin->shared) {
-            RRDENG_PAGE_PROVENANCE *provenance = pgc_page_custom_data(main_cache, pin->shared);
-            rrdeng_page_provenance_lock(provenance);
-            if(!provenance->error.code) {
-                provenance->error = *error;
-                provenance->origin = RRDENG_PAGE_FAILED;
-            }
-            rrdeng_page_provenance_unlock(provenance);
-        }
-        goto failed;
-    }
+    if(unlikely(!valid)) return slot_failure(reader, pin, position, error);
     return true;
-failed:
-    reader->error = *error;
-    return false;
 }
 
 static bool read_point(RRDENG_READER *reader, const READER_PAGE *pin, PGDC *cursor, uint32_t position,
@@ -1489,11 +1490,9 @@ bool rrdeng_reader_point_with_origin(RRDENG_READER *reader, uint32_t position, S
 bool rrdeng_reader_point(RRDENG_READER *reader, uint32_t position, STORAGE_POINT *point,
                         const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     // The legacy demand API retains per-point cancellation; bounded replay polls at operation boundaries.
-    if(!operation)
-        return read_point(reader, reader->front, &reader->cursor, position, point, NULL, error);
     *error = reader->error;
     if(error->code) return false;
-    if(!rrdeng_read_operation_poll(operation)) {
+    if(operation && !rrdeng_read_operation_poll(operation)) {
         error->code = RRDENG_READ_CANCELLED;
         reader->error = *error;
         return false;
