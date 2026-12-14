@@ -19,6 +19,8 @@ struct capability {
 #include "aclk/v1/lib.pb.h"
 
 void capability_set(aclk_lib::v1::Capability *proto_capa, const struct capability *c_capa);
+// appends every entry of the name == NULL terminated list c_capas (may be NULL)
+void capabilities_set(google::protobuf::RepeatedPtrField<aclk_lib::v1::Capability> *proto_capas, const struct capability *c_capas);
 #endif
 
 #endif /* ACLK_SCHEMA_CAPABILITY_H */

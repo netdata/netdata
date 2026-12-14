@@ -137,7 +137,6 @@ exit:
 #define JSON_KEY_EEC     "errorCode"
 #define JSON_KEY_EMSGKEY "errorMsgKey"
 #define JSON_KEY_EMSG    "errorMessage"
-#if JSON_C_MINOR_VERSION >= 13
 static const char *get_json_str_by_path(json_object *json, const char *path) {
     json_object *ptr;
     if (json_pointer_get(json, path, &ptr)) {
@@ -205,92 +204,6 @@ exit:
     json_object_put(json);
     return rc;
 }
-#else
-static int aclk_parse_otp_error(const char *json_str) {
-    int rc = 1;
-    int block_retry = -1, backoff = -1;
-
-    const char *ec = NULL;
-    const char *ek = NULL;
-    const char *emsg = NULL;
-
-    json_object *json;
-    struct json_object_iterator it;
-    struct json_object_iterator itEnd;
-
-    json = json_tokener_parse(json_str);
-    if (!json) {
-        netdata_log_error("ACLK: JSON-C failed to parse the payload of http response of /env endpoint");
-        return 1;
-    }
-
-    if (!json_object_is_type(json, json_type_object)) {
-        netdata_log_error("ACLK: error response is not a JSON object");
-        goto exit;
-    }
-
-    it = json_object_iter_begin(json);
-    itEnd = json_object_iter_end(json);
-
-    while (!json_object_iter_equal(&it, &itEnd)) {
-        if (!strcmp(json_object_iter_peek_name(&it), JSON_KEY_EMSG)) {
-            PARSE_ENV_JSON_CHK_TYPE(&it, json_type_string, JSON_KEY_EMSG)
-
-            emsg = json_object_get_string(json_object_iter_peek_value(&it));
-            json_object_iter_next(&it);
-            continue;
-        }
-        if (!strcmp(json_object_iter_peek_name(&it), JSON_KEY_EMSGKEY)) {
-            PARSE_ENV_JSON_CHK_TYPE(&it, json_type_string, JSON_KEY_EMSGKEY)
-
-            ek = json_object_get_string(json_object_iter_peek_value(&it));
-            json_object_iter_next(&it);
-            continue;
-        }
-        if (!strcmp(json_object_iter_peek_name(&it), JSON_KEY_EEC)) {
-            PARSE_ENV_JSON_CHK_TYPE(&it, json_type_string, JSON_KEY_EEC)
-
-            ec = strdupz(json_object_get_string(json_object_iter_peek_value(&it)));
-            json_object_iter_next(&it);
-            continue;
-        }
-        if (!strcmp(json_object_iter_peek_name(&it), JSON_KEY_EDELAY)) {
-            if (json_object_get_type(json_object_iter_peek_value(&it)) != json_type_int) {
-                netdata_log_error("ACLK: value of key " JSON_KEY_EDELAY " should be integer");
-                goto exit;
-            }
-
-            backoff = json_object_get_int(json_object_iter_peek_value(&it));
-            json_object_iter_next(&it);
-            continue;
-        }
-        if (!strcmp(json_object_iter_peek_name(&it), JSON_KEY_ERTRY)) {
-            if (json_object_get_type(json_object_iter_peek_value(&it)) != json_type_boolean) {
-                netdata_log_error("ACLK: value of key " JSON_KEY_ERTRY " should be integer");
-                goto exit;
-            }
-
-            block_retry = json_object_get_boolean(json_object_iter_peek_value(&it));
-            json_object_iter_next(&it);
-            continue;
-        }
-        netdata_log_error("ACLK: Unknown key \"%s\" in error response payload. Ignoring", json_object_iter_peek_name(&it));
-        json_object_iter_next(&it);
-    }
-
-    if (block_retry > 0)
-        __atomic_store_n(&aclk_disable_runtime, 1, __ATOMIC_RELAXED);
-
-    if (backoff > 0)
-        aclk_block_until = now_monotonic_sec() + backoff;
-
-    netdata_log_error("ACLK: Cloud returned EC=\"%s\", Msg-Key:\"%s\", Msg:\"%s\", BlockRetry:%s, Backoff:%ds (-1 unset by cloud)", ec, ek, emsg, block_retry > 0 ? "true" : "false", backoff);
-    rc = 0;
-exit:
-    json_object_put(json);
-    return rc;
-}
-#endif
 
 #define CHALLENGE_LEN 256
 #define CHALLENGE_LEN_BASE64 344

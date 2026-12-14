@@ -25,27 +25,11 @@ char *generate_update_agent_connection(size_t *len, const update_agent_connectio
     struct timeval tv;
     gettimeofday(&tv, NULL);
 
-    google::protobuf::Timestamp *timestamp = connupd.mutable_updated_at();
-    timestamp->set_seconds(tv.tv_sec);
-    timestamp->set_nanos(tv.tv_usec * 1000);
+    set_google_timestamp_from_timeval(tv, connupd.mutable_updated_at());
 
-    if (data->capabilities) {
-        const struct capability *capa = data->capabilities;
-        while (capa->name) {
-            aclk_lib::v1::Capability *proto_capa = connupd.add_capabilities();
-            capability_set(proto_capa, capa);
-            capa++;
-        }
-    }
+    capabilities_set(connupd.mutable_capabilities(), data->capabilities);
 
-    *len = PROTO_COMPAT_MSG_SIZE(connupd);
-    char *msg = (char*)mallocz(*len);
-    if (!connupd.SerializeToArray(msg, *len)) {
-        freez(msg);
-        return NULL;
-    }
-
-    return msg;
+    return proto_message_to_bin(connupd, len);
 }
 
 struct disconnect_cmd *parse_disconnect_cmd(const char *data, size_t len) {

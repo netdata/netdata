@@ -241,27 +241,10 @@ int send_node_instances(const char *msg, size_t msg_len)
     return 0;
 }
 
-int stream_charts_and_dimensions(const char *msg, size_t msg_len)
+// handler of message types the cloud no longer sends; never called,
+// aclk_handle_new_cloud_msg() logs and ignores them
+static int obsolete_msg(const char *msg __maybe_unused, size_t msg_len __maybe_unused)
 {
-    UNUSED(msg);
-    UNUSED(msg_len);
-    error_report("Received obsolete StreamChartsAndDimensions msg");
-    return 0;
-}
-
-int charts_and_dimensions_ack(const char *msg, size_t msg_len)
-{
-    UNUSED(msg);
-    UNUSED(msg_len);
-    error_report("Received obsolete StreamChartsAndDimensionsAck msg");
-    return 0;
-}
-
-int update_chart_configs(const char *msg, size_t msg_len)
-{
-    UNUSED(msg);
-    UNUSED(msg_len);
-    error_report("Received obsolete UpdateChartConfigs msg");
     return 0;
 }
 
@@ -408,9 +391,9 @@ new_cloud_rx_msg_t rx_msgs[] = {
     { .name = "cmd",                       .name_hash = 0, .fnc = handle_old_proto_cmd         },
     { .name = "CreateNodeInstanceResult",  .name_hash = 0, .fnc = create_node_instance_result  },  // async
     { .name = "SendNodeInstances",         .name_hash = 0, .fnc = send_node_instances          },  // async
-    { .name = "StreamChartsAndDimensions", .name_hash = 0, .fnc = stream_charts_and_dimensions },  // unused
-    { .name = "ChartsAndDimensionsAck",    .name_hash = 0, .fnc = charts_and_dimensions_ack    },  // unused
-    { .name = "UpdateChartConfigs",        .name_hash = 0, .fnc = update_chart_configs         },  // unused
+    { .name = "StreamChartsAndDimensions", .name_hash = 0, .fnc = obsolete_msg                 },
+    { .name = "ChartsAndDimensionsAck",    .name_hash = 0, .fnc = obsolete_msg                 },
+    { .name = "UpdateChartConfigs",        .name_hash = 0, .fnc = obsolete_msg                 },
     { .name = "StartAlarmStreaming",       .name_hash = 0, .fnc = start_alarm_streaming        },  // async
     { .name = "SendAlarmCheckpoint",       .name_hash = 0, .fnc = send_alarm_checkpoint        },  // async
     { .name = "SendAlarmConfiguration",    .name_hash = 0, .fnc = send_alarm_configuration     },  // async
@@ -465,6 +448,11 @@ void aclk_handle_new_cloud_msg(const char *message_type, const char *msg, size_t
             log_aclk_message_bin(json, strlen(json), 0, topic, msg_descriptor->name);
             freez(json);
         }
+    }
+
+    if (msg_descriptor->fnc == obsolete_msg) {
+        error_report("Received obsolete %s msg", msg_descriptor->name);
+        return;
     }
 
     if (msg_descriptor->fnc(msg, msg_len)) {
