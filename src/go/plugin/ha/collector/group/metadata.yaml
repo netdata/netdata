@@ -376,7 +376,7 @@ modules:
           function_name: ha-takeover
           name: High Availability Takeover
           description: |
-            Makes this Agent the active member of the chosen group and ends any forced standby on it. The previous active member steps down when it sees the takeover, about a second later. Collection plugins learn the decision at their next renewal, within 5 s by default.
+            Makes this Agent the active member of the chosen group and ends any forced standby on it. The previous active member steps down when it sees the takeover, about a second later. Collection plugins check ownership at each renewal, every 5 s by default. If a unit's last lease expires, a plugin may need another renewal to get the decision.
 
             For a planned handover, run `ha-resume` on the new member if it is in forced standby. In the Units view of `ha-status`, wait for `Candidates` to list it for each unit you want to move. Run `ha-takeover` on the new member. Before stopping the old member, verify that `Owner` shows the new member for each unit and that each job produces fresh samples there.
           parameters:

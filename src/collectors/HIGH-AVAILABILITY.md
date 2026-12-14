@@ -206,17 +206,18 @@ Four Functions run on each member, in the Agent's Functions view:
 | `ha-standby` | Puts this member in forced standby. It gives up all units the group coordinates and takes no part in elections until `ha-resume` or `ha-takeover`, even across restarts. |
 | `ha-resume` | Ends a hold. The member stands by, or joins the next election; it never becomes active at once. |
 
+- **When jobs switch.** Collection plugins check ownership at each lease renewal, every 5 s by default.
+  If a unit's last lease expires, the first renewal can return `PENDING`. Jobs keep their previous state
+  until the plugin receives the new decision on a later renewal.
 - **Single member.** In a group of one, forced standby stops coordinated collection. With `ha-resume`, the
   member waits one hold-down (10 s by default) before becoming active. `ha-takeover` makes it active immediately.
-  In either case, collection plugins learn the decision at their next renewal.
 - **Planned handover.** Holding the active member first leaves a gap during the hold-down, about 10 s by default.
   1. If the new member is in forced standby, run `ha-resume` on it so it can appear under `Candidates`.
   2. In the Units view of `ha-status`, check that `Candidates` lists the new member for every unit you want to
      move. If only the old member has a unit, taking it offline leaves that unit uncollected.
   3. Run `ha-takeover` on the new member and verify that `Owner` lists it for each unit.
-  4. Confirm that each job produces fresh samples on the new member before stopping the old one. Collection
-     plugins learn the decision at their next renewal, within 5 s by default. Polling can briefly overlap or
-     pause during the switch.
+  4. Confirm that each job produces fresh samples on the new member before stopping the old one. Polling can
+     briefly overlap or pause during the switch.
 - **Access.** `ha-takeover`, `ha-standby` and `ha-resume` need permission to edit the Agent's configuration, which
   only a signed-in Netdata Cloud user with that role has. A member you can reach only on the host, for example over
   SSH, cannot be held, resumed or promoted from there.

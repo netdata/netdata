@@ -56,8 +56,8 @@ const (
 		"page refreshes, the same choice changes nothing more and answers what it did. A choice is good for a " +
 		"minute or two, while this Agent's role in the group stays as listed; choose the group again to repeat the " +
 		"request."
-	renewal = " Collection plugins learn the new answer at their next renewal, within 5 s by default; ha-status " +
-		"shows the effect."
+	renewal = " Collection plugins check ownership at each renewal, every 5 s by default. If a unit's last " +
+		"lease expires, the plugin may need another renewal to get the decision."
 	plannedHandover = " For a planned handover, run ha-resume on the new member if it is in forced standby. " +
 		"In the Units view of ha-status, wait for Candidates to list it for each unit you want to move. " +
 		"Run ha-takeover on the new member. Before stopping the old member, verify that Owner shows the new " +

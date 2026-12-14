@@ -277,7 +277,7 @@ sequenceDiagram
   message reaches the peers. If it is lost, they find the stop by probing and the failure bound applies.
 - **Which member takes over.** The decision core's rank picks it; with several `pending` members the first-ranked
   takes over after the hold-down, any after twice the hold-down.
-- **Collection.** Consumers learn the new answer at their next renewal, within 5 s by default.
+- **Collection.** Consumers check ownership at each renewal, every 5 s by default.
 
 ### A plugin asks who collects a unit
 
@@ -529,12 +529,13 @@ sequenceDiagram
     R->>R: publish the decision in ha-status
     R-->>F: role and epoch it left
     F-->>O: result, current role and epoch
-    C->>S: next renewal (within 5 s by default)
+    C->>S: check ownership at renewal (every 5 s by default)
 ```
 
 - Each Function answers once the runtime has saved and made the decision that follows.
 - Its table shows the named group's role and epoch then, and the other groups' current role.
-- Collection plugins learn the new answer at their next renewal, within 5 s by default.
+- Collection plugins normally learn the new answer at the next renewal. If the unit's last lease expired, the
+  first renewal can return `PENDING` until the runtime evaluates the unit again.
 
 #### Choosing a group
 
