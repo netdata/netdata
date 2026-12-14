@@ -210,6 +210,8 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
         errors += context.reconstruction_points != 0;
     netdata_promql_query_observations_t observations = {0};
     if(report) netdata_promql_report_observations(report, &observations);
+    if(!strcmp(test->name, "gauge-off-grid"))
+        errors += observations.samples_fetched != 4 || context.storage_points[0] != 4;
     if(sparse || sparse_overlap || sparse_counter) {
         // Gauge seconds 6-8 are empty. The disjoint ticks read 1-8, the overlapping ticks 5-9.
         // Only the marker at the exact endpoint 8 crosses the cursor. Counter second 2 resets
@@ -1127,6 +1129,22 @@ static int prefix_cost_fixture(netdata_promql_engine_t *engine, RRDSET *chart) {
     return errors;
 }
 
+static int gauge_cadence_fixture(netdata_promql_engine_t *engine) {
+    RRDSET *chart = rrdset_create(localhost, "promql_fixture", "cadence", NULL, "fixture", "fixture.cadence",
+                                 "Cadence fixture", "units", "fixture", "fixture", 1, 5, RRDSET_TYPE_LINE);
+    if(!chart) return 1;
+    RRDDIM *gauge = rrddim_add(chart, "value", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    if(!gauge) { rrdset_free(chart); return 1; }
+    for(unsigned t = 5; t <= 30; t += 5)
+        rrddim_store_metric(gauge, (PROVIDER_BASE + t) * USEC_PER_SEC, t, SN_FLAG_NOT_ANOMALOUS);
+    rrddim_finalize_collection_and_check_retention(gauge);
+    // (6,29] contains 10,15,20,25. The next slot at 30 must remain outside.
+    const PROVIDER_CASE test = {"gauge-off-grid", "sum_over_time(fixture_cadence[23s])", 29, 30, false, 70, 1, 0};
+    int errors = provider_case(engine, &test, netdata_configured_cache_dir, NULL);
+    rrdset_free(chart);
+    return errors;
+}
+
 static int checkpoint_pages_fixture(netdata_promql_engine_t *engine) {
     const unsigned pages[] = {16, 17, 33, 129, 513, 2049};
     const unsigned points_per_page = 4;
@@ -1348,6 +1366,7 @@ int promql_live_provider_fixture(void) {
         errors += promql_metadata_reference_fixture(engine, chart, gauge);
         for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
             errors += provider_case(engine, &cases[i], netdata_configured_cache_dir, NULL);
+        errors += gauge_cadence_fixture(engine);
         errors += checkpoint_pages_fixture(engine);
         errors += promql_output_fixture(engine);
         errors += promql_request_fixture(engine);

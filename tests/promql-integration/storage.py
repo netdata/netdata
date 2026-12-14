@@ -39,7 +39,7 @@ COLLECTION_CASES = {(name, tier) for name in [
 PROVIDER_CASES = {
     "legacy-start", "anchored-start", "alias-common-basis", "aliases-logical", "empty-grid", "reset",
     "positive-counter", "legacy-negative", "legacy-absolute", "gauge", "reserved-chart-labels", "backed-quantile",
-    "average-overlap", "average-overlap-anchor", "average-forward", "rate-overlap",
+    "average-overlap", "average-overlap-anchor", "average-forward", "rate-overlap", "gauge-off-grid",
     "release-successor-retained", "release-successor-anchor",
     "average-sparse", "average-sparse-overlap", "minimum-sparse-reset", "stale-selector",
     "before-stale", "after-stale", "timestamp-before-stale", "timestamp-after-stale",

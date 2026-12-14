@@ -304,16 +304,23 @@ static void flush_span_work(PROMQL_CURSOR *cursor, PROMQL_SPAN_STATE *span) {
 
 static void count_page_points(PROMQL_CURSOR *cursor, uint32_t count) {
     PROMQL_PROVIDER_CONTEXT *owner = cursor->physical->query->context;
-    promql_provider_count(owner, &owner->storage_points[0], count);
+    promql_provider_count(owner, &owner->storage_points[cursor->physical->spans[0].tier], count);
     if(cursor->physical->incremental)
         promql_provider_count(owner, &owner->reconstruction_points, count);
+}
+
+// The projection advances by one second, even between widely spaced samples.
+static inline uint64_t page_position(const RRDENG_DEMAND_PAGE *page, time_t next) {
+    uint64_t distance = (uint64_t)(next - page->first);
+    if(likely(page->cadence == 1)) return distance;
+    return (distance + page->cadence - 1) / page->cadence;
 }
 
 static void flush_page_points(PROMQL_CURSOR *cursor) {
     if(!cursor->page_limit) return;
     const PROMQL_PROJECTION *forward = &cursor->forward;
     // At the final slot, next stays at the last timestamp and ended supplies the advance.
-    uint32_t position = (uint32_t)(forward->pos.next - cursor->forward_page.first) + forward->pos.ended;
+    uint32_t position = (uint32_t)page_position(&cursor->forward_page, forward->pos.next) + forward->pos.ended;
     uint32_t count = position - cursor->page_accounted;
     if(count) {
         count_page_points(cursor, count);
@@ -701,8 +708,7 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
             cursor->forward_page_retained = true;
         }
         if(new_page) promql_provider_count(owner, &owner->storage_pages[span.tier], 1);
-        uint32_t position = read_at > page.first ?
-            (uint32_t)(((uint64_t)(read_at - page.first) + page.cadence - 1) / page.cadence) : 0;
+        uint32_t position = read_at > page.first ? (uint32_t)page_position(&page, read_at) : 0;
         STORAGE_POINT point;
         if(boundary) {
             bool exact = position < page.entries && page.cadence == physical->promises[span.tier].cadence &&
@@ -758,14 +764,14 @@ static void bind_forward_page(PROMQL_CURSOR *cursor) {
     const PROMQL_PROJECTION *forward = &cursor->forward;
     const RRDENG_DEMAND_PAGE *page = &cursor->forward_page;
     if(cursor->pending_marker || !cursor->forward_page_retained || forward->pos.ended || !forward->reader ||
-       forward->pos.reader_span || physical->span_count != 1 || physical->spans[0].tier ||
-       (physical->incremental && !forward->pos.projection_started) || page->cadence != 1 || !page->data)
+       forward->pos.reader_span || physical->span_count != 1 || !page->cadence || !page->data ||
+       (physical->incremental && (physical->spans[0].tier || page->cadence != 1 || !forward->pos.projection_started)))
         return;
     time_t last = MIN(MIN(page->last, physical->spans[0].last), cursor->last);
     if(forward->pos.next < MAX(page->first, forward->wanted) || forward->pos.next > last)
         return;
-    uint64_t position = (uint64_t)(forward->pos.next - page->first);
-    uint32_t limit = MIN((uint64_t)(last - page->first) + 1, page->entries);
+    uint64_t position = page_position(page, forward->pos.next);
+    uint32_t limit = MIN((uint64_t)(last - page->first) / page->cadence + 1, page->entries);
     if(position >= limit) return;
     // The initial counter basis belongs to project_next. Only the format and
     // sign policy are page-local, the running projection crosses page changes.
@@ -786,10 +792,13 @@ static uint32_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms,
     if(cursor->error_status) return cursor->error_status;
     PROMQL_PROJECTION *forward = &cursor->forward;
     if(cursor->page_limit && !forward->pos.ended) {
-        uint64_t position = (uint64_t)(forward->pos.next - cursor->forward_page.first);
+        const RRDENG_DEMAND_PAGE *page = &cursor->forward_page;
+        uint64_t position = page_position(page, forward->pos.next);
         if(position < cursor->page_limit) {
             // Page binding proved the cursor and span bounds, which also bound this conversion.
-            int64_t time_ms = (int64_t)forward->pos.next * 1000;
+            time_t timestamp = likely(page->cadence == 1) ? forward->pos.next :
+                page->first + (time_t)position * page->cadence;
+            int64_t time_ms = (int64_t)timestamp * 1000;
             if(time_ms > until_ms) {
                 flush_page_points(cursor);
                 cursor->to_ms = until_ms;
@@ -815,8 +824,11 @@ static uint32_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms,
                 failure = (RRDENG_READ_ERROR){.code = RRDENG_READ_PAYLOAD, .slot = (uint32_t)position};
                 return reader_error_control(cursor, control, failure, error);
             }
-            if(forward->pos.next == cursor->last) forward->pos.ended = true;
-            else forward->pos.next++;
+            if(timestamp == cursor->last) {
+                forward->pos.next = timestamp;
+                forward->pos.ended = true;
+            }
+            else forward->pos.next = timestamp + 1;
             write_point(out, time_ms, bits);
             cursor->to_ms = time_ms;
             // A peer may inspect the counters before this reader asks for another page.
@@ -825,7 +837,8 @@ static uint32_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms,
             // The copied float has a successor on this page and the preceding
             // second was released here, so no pin or reader can retire early.
             else
-                *interior = position && !cursor->replay_active && cursor->from_ms == (time_ms - 1000) + 1;
+                *interior = page->cadence == 1 && position && !cursor->replay_active &&
+                            cursor->from_ms == (time_ms - 1000) + 1;
             return NETDATA_PROMQL_OK;
         }
     }
