@@ -166,6 +166,32 @@ func TestNextClaimNode(t *testing.T) {
 			stale: true,
 			want:  held,
 		},
+		"a stale claim is kept while a resumed wait builds": {
+			prior: held,
+			after: func() *candidateRecord {
+				r := enabled(candidateWaitingPhase)
+				r.Active = &candidateWork{Token: candidateWorkToken{Run: 1, Attempt: 2}, Config: config}
+				r.WaitToken = candidateWorkToken{Run: 1, Attempt: 1}
+				return r
+			}(),
+			stale: true,
+			want:  held,
+		},
+		"a stale claim of a parked wait turns dormant": {
+			prior: held,
+			after: func() *candidateRecord {
+				r := enabled(candidateWaitingPhase)
+				r.Active = &candidateWork{Token: candidateWorkToken{Run: 1, Attempt: 1}, Config: config}
+				r.WaitToken = r.Active.Token
+				return r
+			}(),
+			stale: true,
+			want: &OwnershipClaim{
+				Unit:     unit,
+				Claimant: uid,
+				Dormant:  true,
+			},
+		},
 		"a stale claim is kept while a rebuild follows a release": {
 			prior: held,
 			after: enabled(candidateWaitingPhase),
