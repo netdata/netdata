@@ -487,7 +487,7 @@ Metrics:
 
 ### Per mount point
 
-
+These metrics show space and inode usage per mounted filesystem. Read-only mounts, such as disk images, are skipped unless they are the root filesystem or their mount point already has an active space or inode chart in the current Agent process.
 
 This scope has no labels.
 
