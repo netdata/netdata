@@ -926,8 +926,8 @@ pub struct ColumnEntry {
 /// Manifest of the per-row columns a file carries (the `columns` field of
 /// [`Metadata`]). Lists **present** columns only — membership is presence — each
 /// with its [`ColumnType`]. The authoritative source for which per-row column
-/// chunks (`OBTS`/`TRCE`/`SPAN`/`FLAG`/`DRAC`/`PSPN`/`DURN`) exist and how to decode them; mirrors
-/// [`FieldTable`](crate::FieldTable) for facets. Empty ⇒ no per-row columns.
+/// chunks (`OBTS`/`TRCE`/`SPAN`/`FLAG`/`DRAC`/`PSPN`/`DURN`/`PVAL`/`PSTK`) exist and how to
+/// decode them; mirrors [`FieldTable`](crate::FieldTable) for facets. Empty ⇒ no per-row columns.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ColumnsTable(pub Vec<ColumnEntry>);
@@ -1033,6 +1033,13 @@ scalar_column!(
     /// enforce non-negativity. Traces-only; logs never write it.
     Durations, i64, "duration", ColumnType::I64
 );
+scalar_column!(
+    /// Per-row profile sample value (`PVAL` chunk): the sample's measurement in
+    /// the unit its `profile.unit` facet names (CPU nanoseconds, bytes, a
+    /// count, ...). Signed, like the OTLP sample values it sums. Profiles-only;
+    /// logs and traces never write it.
+    Values, i64, "value", ColumnType::I64
+);
 
 /// One per-row column's static descriptor: its manifest [`name`](Self::name),
 /// on-disk [`ColumnType`], and writer `ordinal` (the bit position the
@@ -1059,8 +1066,9 @@ pub struct ColumnSpec {
 /// signal-agnostic: each file carries whatever subset its producer fills.
 /// `observed_ts` is logs-only; `trace_id`/`span_id`/`flags`/
 /// `dropped_attributes_count` are written by both signals; `parent_span_id` /
-/// `duration` are traces-only.
-pub static ALL_COLUMNS: [ColumnSpec; 7] = [
+/// `duration` are traces-only; `value` / `stack_id` are profiles-only (profiles
+/// also write `trace_id`/`span_id`, from the sample's link).
+pub static ALL_COLUMNS: [ColumnSpec; 9] = [
     ColumnSpec {
         name: ObservedTimestamps::NAME,
         column_type: ObservedTimestamps::COLUMN_TYPE,
@@ -1096,6 +1104,16 @@ pub static ALL_COLUMNS: [ColumnSpec; 7] = [
         column_type: Durations::COLUMN_TYPE,
         ordinal: 6,
     },
+    ColumnSpec {
+        name: Values::NAME,
+        column_type: Values::COLUMN_TYPE,
+        ordinal: 7,
+    },
+    ColumnSpec {
+        name: StackIds::NAME,
+        column_type: StackIds::COLUMN_TYPE,
+        ordinal: 8,
+    },
 ];
 
 /// Per-row W3C trace ids (`TRCE` chunk): a **fixed-stride 16-byte arena** — row `i`
@@ -1130,6 +1148,16 @@ pub struct ParentSpanIds {
     bytes: Vec<u8>,
 }
 
+/// Per-row profile stack ids (`PSTK` chunk): a fixed-stride **8-byte** arena of
+/// the row's call-stack id — the key into the file's
+/// [`StackDictionary`](crate::StackDictionary) (`PDIC`). Same layout as
+/// [`SpanIds`]. Profiles-only; logs and traces never write it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackIds {
+    #[serde(with = "serde_bytes")]
+    bytes: Vec<u8>,
+}
+
 /// A W3C trace id: a fixed 16-byte identifier. The all-zero value is the
 /// OTLP/W3C "unset/invalid" sentinel ([`TraceId::is_unset`]). `Copy` + `Ord` +
 /// `Hash` so it sorts (the `trace_id` index) and keys maps (the trace tree)
@@ -1141,6 +1169,24 @@ pub struct TraceId([u8; TraceIds::WIDTH]);
 /// semantics (unset sentinel, ordering, packed [`SpanIds`] storage).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize)]
 pub struct SpanId([u8; SpanIds::WIDTH]);
+
+/// A profile stack id: the 8-byte content hash of a call stack, stored
+/// little-endian ([`StackId::from_u64`] / [`StackId::as_u64`]). See [`TraceId`]
+/// for the shared id-value API and the packed [`StackIds`] storage.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize)]
+pub struct StackId([u8; StackIds::WIDTH]);
+
+impl StackId {
+    /// The id for a stack's `u64` content hash (little-endian bytes).
+    pub fn from_u64(id: u64) -> Self {
+        Self(id.to_le_bytes())
+    }
+
+    /// The stack's `u64` content hash.
+    pub fn as_u64(&self) -> u64 {
+        u64::from_le_bytes(self.0)
+    }
+}
 
 /// Generate the shared id-value API (`from_bytes`/`as_bytes`/`is_unset`/`UNSET`,
 /// `From<[u8; W]>`, hex `Display`) for the fixed-width id newtypes.
@@ -1197,6 +1243,7 @@ macro_rules! id_value {
 
 id_value!(TraceId, 16);
 id_value!(SpanId, 8);
+id_value!(StackId, 8);
 
 /// Generate the shared fixed-stride-arena API for the id column types. Each
 /// arena `$ty` stores `$value` ids (its typed element) as a packed byte buffer.
@@ -1283,6 +1330,7 @@ macro_rules! id_arena {
 id_arena!(TraceIds, TraceId, 16, "trace_id");
 id_arena!(SpanIds, SpanId, 8, "span_id");
 id_arena!(ParentSpanIds, SpanId, 8, "parent_span_id");
+id_arena!(StackIds, StackId, 8, "stack_id");
 
 #[cfg(test)]
 mod tests;

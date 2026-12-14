@@ -23,12 +23,14 @@ use chunk_file::container::{self, Container};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    BitmapValue, CHUNK_DROPPED_ATTRS, CHUNK_DURATION, CHUNK_FLAGS, CHUNK_META, CHUNK_OBSERVED_TS,
-    CHUNK_PARENT_SPAN_IDS, CHUNK_PRIMARY, CHUNK_SPAN_IDS, CHUNK_SUMMARY, CHUNK_TIMS,
-    CHUNK_TRACE_IDS, CHUNK_TRACE_INDEX, ColumnType, ColumnsTable, DroppedAttributeCounts,
-    Durations, Error, FieldTable, FieldTier, Flags, HighField, MAGIC, MAX_STREAM_BATCHES, Metadata,
-    ObservedTimestamps, ParentSpanIds, SchemaTree, SpanIds, StreamBatch, Summary, TraceIdIndex,
-    TraceIds, VERSION, high_field_id, mid_field_id, num_stream_batches, stream_batch_id,
+    BitmapValue, CHUNK_DROPPED_ATTRS, CHUNK_DURATION, CHUNK_FLAGS, CHUNK_FRAME_SOURCES, CHUNK_META,
+    CHUNK_OBSERVED_TS, CHUNK_PARENT_SPAN_IDS, CHUNK_PRIMARY, CHUNK_SPAN_IDS,
+    CHUNK_STACK_DICTIONARY, CHUNK_STACK_IDS, CHUNK_SUMMARY, CHUNK_TIMS, CHUNK_TRACE_IDS,
+    CHUNK_TRACE_INDEX, CHUNK_VALUES, ColumnType, ColumnsTable, DroppedAttributeCounts, Durations,
+    Error, FieldTable, FieldTier, Flags, HighField, MAGIC, MAX_STREAM_BATCHES, Metadata,
+    ObservedTimestamps, ParentSpanIds, SchemaTree, SpanIds, StackDictionary, StackIds, StreamBatch,
+    Summary, TraceIdIndex, TraceIds, VERSION, Values, high_field_id, mid_field_id,
+    num_stream_batches, stream_batch_id,
 };
 
 /// Read just the [`Summary`] of an SFST from its bytes.
@@ -226,10 +228,11 @@ impl<'a> ChunkReader<'a> {
 
     /// Byte span `(offset, len)` of the **cold suffix** — everything after
     /// the hot prefix (`SUMR`/`META`/`TIMS`/`PRIM`): the optional per-row
-    /// column chunks (`OBTS`/`TRCE`/`SPAN`/`FLAG`/`DRAC`/`PSPN`/`DURN`,
-    /// when present), the optional trace signal chunks
-    /// (`TIDX`/`TBLM`/`EVNB`/`LNKB`/`TRSU`), the mid/high field chunks, and
-    /// the stream batches.
+    /// column chunks (`OBTS`/`TRCE`/`SPAN`/`FLAG`/`DRAC`/`PSPN`/`DURN`/
+    /// `PVAL`/`PSTK`, when present), the optional trace signal chunks
+    /// (`TIDX`/`TBLM`/`EVNB`/`LNKB`/`TRSU`/`TRSS`), the optional profile
+    /// stack dictionary (`PDIC`), the mid/high field chunks, and the stream
+    /// batches.
     ///
     /// Offsets are relative to the start of the slice, so the span is
     /// usable directly with an mmap's `advise_range`. In the canonical
@@ -340,7 +343,7 @@ impl<'a> ChunkReader<'a> {
         self.chunk_raw_by_id(CHUNK_TIMS)
     }
 
-    // ── Per-row columns (OBTS/TRCE/SPAN/FLAG/DRAC/PSPN/DURN) ────────
+    // ── Per-row columns (OBTS/TRCE/SPAN/FLAG/DRAC/PSPN/DURN/PVAL/PSTK) ──
     //
     // Each column is its own chunk, so a reader decodes only the one it needs.
     // All are chronological, parallel to `timestamps` and the stream batches:
@@ -469,6 +472,27 @@ impl<'a> ChunkReader<'a> {
         Ok(col)
     }
 
+    /// Decode the per-row profile sample-value column (`PVAL`).
+    pub fn values(&self) -> Result<Values, Error> {
+        self.require_column(Values::NAME, Values::COLUMN_TYPE)?;
+        let col = Values(unpack(self.chunk_raw_by_id(CHUNK_VALUES)?)?);
+        self.check_rows(Values::NAME, col.len())?;
+        Ok(col)
+    }
+
+    /// Decode the per-row profile stack-ids column (`PSTK`), a fixed-stride 8-byte arena.
+    pub fn stack_ids(&self) -> Result<StackIds, Error> {
+        self.require_column(StackIds::NAME, StackIds::COLUMN_TYPE)?;
+        let col: StackIds = unpack(self.chunk_raw_by_id(CHUNK_STACK_IDS)?)?;
+        if !col.well_formed() {
+            return Err(Error::ColumnMismatch(
+                "stack_id arena is not a whole number of ids".into(),
+            ));
+        }
+        self.check_rows(StackIds::NAME, col.len())?;
+        Ok(col)
+    }
+
     // ── TIDX (trace_id index) ────────────────────────────────────────
 
     /// Whether this file carries the optional `trace_id` index (`TIDX`).
@@ -594,6 +618,48 @@ impl<'a> ChunkReader<'a> {
         let kv_total = self.metadata()?.id_ranges.high_end.0;
         index.validate(self.record_count()?, kv_total)?;
         Ok(index)
+    }
+
+    // ── PDIC (stack dictionary) ──────────────────────────────────────
+
+    /// Whether this file carries the optional per-file stack dictionary (`PDIC`).
+    pub fn has_stack_dictionary(&self) -> bool {
+        self.container.has_chunk(CHUNK_STACK_DICTIONARY)
+    }
+
+    /// Whether this file carries the source files of the stack dictionary's
+    /// frames (`PSRC`); a file written before they were stored does not.
+    pub fn has_frame_sources(&self) -> bool {
+        self.container.has_chunk(CHUNK_FRAME_SOURCES)
+    }
+
+    /// Decode and validate the stack dictionary (`PDIC`), with its frames'
+    /// source files when the file carries them (`PSRC`). Errors with
+    /// [`Error::CorruptIndex`] if the decoded dictionary is structurally
+    /// inconsistent (see [`StackDictionary::well_formed`]); callers gate on
+    /// [`has_stack_dictionary`](Self::has_stack_dictionary).
+    ///
+    /// Validation covers the dictionary alone — it does NOT check that every
+    /// id in the `PSTK` column has an entry (a trusted-producer invariant); a
+    /// row whose id is missing resolves to no frames, never a panic.
+    pub fn stack_dictionary(&self) -> Result<StackDictionary, Error> {
+        // The dictionary resolves the `PSTK` column's ids — the writer
+        // guarantees PDIC ⟹ stack_id at write time; this is the read-side
+        // guard for files produced out-of-band.
+        self.require_column(StackIds::NAME, StackIds::COLUMN_TYPE)?;
+        let mut dictionary: StackDictionary =
+            unpack(self.chunk_raw_by_id(CHUNK_STACK_DICTIONARY)?)?;
+        // The frames' source files, where the file stores them (`PSRC`); a
+        // file written before them has none, and its frames have no file.
+        if self.has_frame_sources() {
+            dictionary.set_sources(unpack(self.chunk_raw_by_id(CHUNK_FRAME_SOURCES)?)?);
+        }
+        if !dictionary.well_formed() {
+            return Err(Error::CorruptIndex(
+                "stack dictionary is structurally inconsistent".into(),
+            ));
+        }
+        Ok(dictionary)
     }
 
     // ── Stream-batch chunks ──────────────────────────────────────────

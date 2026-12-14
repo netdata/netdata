@@ -71,6 +71,10 @@ pub struct PluginConfig {
     /// shipped stock logs tuning.
     #[serde(default)]
     pub traces: SignalConfig,
+    /// Per-signal tuning for profiles. Same shape and same code defaults as
+    /// `traces`; optional in YAML.
+    #[serde(default)]
+    pub profiles: SignalConfig,
     /// Socket path for WAL event IPC between ingestor and ledger: the
     /// ingestor connects to it and the ledger accepts its single writer
     /// connection. Set by the supervisor at runtime, not present in YAML
@@ -121,7 +125,11 @@ impl PluginConfig {
                  built-in {DEFAULT_MAX_NEW_CHARTS_PER_REQUEST} is used"
             ));
         }
-        for (signal, config) in [("logs", &mut self.logs), ("traces", &mut self.traces)] {
+        for (signal, config) in [
+            ("logs", &mut self.logs),
+            ("traces", &mut self.traces),
+            ("profiles", &mut self.profiles),
+        ] {
             config.correct_harmful_values(signal, &mut found);
         }
 
@@ -143,6 +151,7 @@ impl PluginConfig {
         let tuning = match signal {
             Signal::Logs => &self.logs,
             Signal::Traces => &self.traces,
+            Signal::Profiles => &self.profiles,
         };
         let root = self.base_dir.join(signal.segment());
         LifecycleConfig {

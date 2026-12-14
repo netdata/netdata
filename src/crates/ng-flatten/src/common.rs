@@ -572,6 +572,33 @@ impl Flattener {
         out
     }
 
+    /// Flatten a profile's sample type under `profile.type` / `profile.unit`,
+    /// appending to `out`. An empty string is absent, as elsewhere.
+    pub fn flatten_profile_type(&mut self, sample_type: &str, unit: &str, out: &mut Vec<Entry>) {
+        let profile = self.descend(ROOT, &["profile"]);
+        if !sample_type.is_empty() {
+            let value = Value::Str(sample_type.to_string());
+            self.emit(profile, StepRef::Field("type"), value, out);
+        }
+        if !unit.is_empty() {
+            let value = Value::Str(unit.to_string());
+            self.emit(profile, StepRef::Field("unit"), value, out);
+        }
+    }
+
+    /// Flatten a list of attributes under `attributes.*`, appending to `out`.
+    /// Used by signals whose attributes do not arrive inside a record message
+    /// (profiles resolve them from a dictionary first).
+    pub fn flatten_attributes(&mut self, attributes: Vec<KeyValue>, out: &mut Vec<Entry>) {
+        if attributes.is_empty() {
+            return;
+        }
+        let base = self.descend(ROOT, &["attributes"]);
+        for kv in attributes {
+            self.flatten_kv(base, kv, out);
+        }
+    }
+
     /// Emit a top-level scalar record field (a leaf directly under the root).
     fn scalar(&mut self, name: &str, value: Value, out: &mut Vec<Entry>) {
         self.emit(ROOT, StepRef::Field(name), value, out);

@@ -38,7 +38,7 @@ use roaring::RoaringBitmap;
 use crate::kv_interner::{KeyValueInterner, KvSlot};
 use crate::{
     DroppedAttributeCounts, Durations, Flags, Histogram, ObservedTimestamps, ParentSpanIds,
-    SpanIds, TraceIds,
+    SpanIds, StackDictionary, StackIds, TraceIds, Values,
 };
 
 /// The output of Phase 1: everything a producer extracts from its source,
@@ -63,7 +63,8 @@ pub struct RowIndex<'a> {
     /// it has, in any combination (or none, feeding rows only via
     /// [`row`](RowIndex::row)). Phase 2 reorders each present column to
     /// chronological order and writes its chunk (`OBTS`/`TRCE`/`SPAN`/`FLAG`/
-    /// `DRAC`, plus the traces-only `PSPN`/`DURN`) in the cold region; an
+    /// `DRAC`, plus the traces-only `PSPN`/`DURN` and the profiles-only
+    /// `PVAL`/`PSTK`) in the cold region; an
     /// absent column writes no chunk and gets no manifest entry. Every present
     /// column MUST have one value per row ([`crate::Error::ColumnLengthMismatch`]
     /// at write time).
@@ -80,6 +81,12 @@ pub struct RowIndex<'a> {
     pub parent_span_ids: Option<ParentSpanIds>,
     /// Span `duration` column (`DURN`; traces signal; logs leave it `None`).
     pub durations: Option<Durations>,
+    /// Profile sample `value` column (`PVAL`; profiles signal; logs and
+    /// traces leave it `None`).
+    pub values: Option<Values>,
+    /// Profile sample `stack_id` column (`PSTK`; profiles signal; logs and
+    /// traces leave it `None`).
+    pub stack_ids: Option<StackIds>,
     /// Producer signal: write the `trace_id` index (`TIDX`). The index
     /// is built in Phase 2 from the chronological `trace_ids` column, so this
     /// MUST only be set together with `trace_ids` (enforced in `index_writer.rs`).
@@ -105,6 +112,11 @@ pub struct RowIndex<'a> {
     /// only). Trace-keyed (no per-row protocol); skipped at write time when
     /// it holds no rows. See [`crate::TraceRollupRows`].
     pub trace_rollup: Option<crate::TraceRollupRows>,
+    /// The call stacks the `stack_ids` column references (`PDIC` chunk;
+    /// profiles indexing only). File-keyed (no per-row protocol); skipped at
+    /// write time when it holds no stacks, and MUST only be set together with
+    /// `stack_ids` (enforced in `writer.rs`). See [`StackDictionary`].
+    pub stack_dictionary: Option<StackDictionary>,
     /// The typed schema tree to persist as the on-disk field descriptor
     /// (`Metadata.tree`). `Some` when a producer with typed flattening supplies
     /// it (the `ng-index` path) — structure + per-leaf `ValueKind`, leaf stats
@@ -132,11 +144,14 @@ impl<'a> RowIndex<'a> {
             dropped_attribute_counts: None,
             parent_span_ids: None,
             durations: None,
+            values: None,
+            stack_ids: None,
             write_trace_id_index: false,
             write_trace_id_bloom: false,
             events: None,
             links: None,
             trace_rollup: None,
+            stack_dictionary: None,
             tree: None,
         }
     }

@@ -52,6 +52,7 @@ PLUGIN_PLATFORMS = {
     'debugfs.plugin': ('linux',),
     'diskspace.plugin': ('linux',),
     'ebpf-go.plugin': ('linux',),
+    'ebpf-profiler.plugin': ('linux',),
     'ebpf.plugin': ('linux',),
     'freebsd.plugin': ('freebsd',),
     'freeipmi.plugin': ('linux', 'freebsd'),

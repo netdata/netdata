@@ -563,6 +563,31 @@ If you already run DEM in Docker, [pull the DEM image and recreate the container
 The image provides a preloaded runtime. Remove the old `runtime` configuration from `dem.conf` if you want
 the image defaults. For RUM, continue with [receiver setup](/src/go/plugin/dem/collector/receiver/integrations/rum_receiver.md).
 
+## Enable eBPF profiling in Docker
+
+The published images do not include `ebpf-profiler.plugin`, the preview of whole-host continuous profiling. To use
+it, build an image with it from the Netdata source tree:
+
+```bash
+docker build --target regular --build-arg EXTRA_INSTALL_OPTS=--enable-plugin-ebpf-profiler \
+  -f packaging/docker/Dockerfile -t netdata-profiler .
+```
+
+Run that image with the [recommended command](#recommended-way) and these additions:
+
+```text
+--cap-add SYSLOG --cap-add SYS_RESOURCE --cap-add IPC_LOCK
+-v /sys/kernel/tracing:/sys/kernel/tracing:ro
+-v netdatalog:/var/log/netdata
+```
+
+The plugin also needs `--pid=host` and `--cap-add SYS_ADMIN`, which the recommended command has. When a requirement
+is missing, the plugin logs which one and disables itself; the Agent keeps running. An image without the plugin
+ignores the additions.
+
+[Netdata in a Docker container](/docs/opentelemetry/whole-host-profiling.md#netdata-in-a-docker-container) explains
+each flag, gives the complete command and says what the plugin needs to name the containers of the host.
+
 ## Update your Netdata Docker container
 
 Docker containers do not auto-update. To update, pull a new image and recreate the container.

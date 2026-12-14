@@ -15,6 +15,7 @@ check_files=(
   "${plugins_dir}/wmi.plugin"
   "${plugins_dir}/otelcol.plugin"
   "${plugins_dir}/netdata-otelcol"
+  "${plugins_dir}/ebpf-profiler.plugin"
 )
 
 case "${BUILDARCH}" in

@@ -146,7 +146,7 @@ impl Ledger {
     /// hold the drain.
     pub(in crate::ledger) async fn flush_catalogs_on_shutdown(&mut self) {
         let mut pending = 0usize;
-        for signal in [Signal::Logs, Signal::Traces] {
+        for signal in [Signal::Logs, Signal::Traces, Signal::Profiles] {
             if self
                 .pipelines
                 .get(signal)

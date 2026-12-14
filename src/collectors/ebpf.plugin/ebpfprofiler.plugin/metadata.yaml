@@ -1,0 +1,432 @@
+# ebpf-profiler.plugin collector metadata. The YAML values are the integration
+# page copy: edit claims here, never in generated outputs. Comments name the
+# source of each group of claims, for re-verification when the plugin changes.
+plugin_name: ebpf-profiler.plugin
+modules:
+  - meta:
+      plugin_name: ebpf-profiler.plugin
+      module_name: ebpf-profiler
+      monitored_instance:
+        name: eBPF Continuous Profiler
+        link: "https://github.com/open-telemetry/opentelemetry-ebpf-profiler"
+        categories:
+          - data-collection.operating-systems
+        icon_filename: "ebpf.jpg"
+      related_resources:
+        integrations:
+          list:
+            - plugin_name: otel.plugin
+              module_name: otel
+            - plugin_name: cgroups.plugin
+              module_name: /sys/fs/cgroup
+      info_provided_to_referring_integrations:
+        description: "profiles every process of the host with eBPF and sends the profiles to the OpenTelemetry plugin of the same Agent, which stores them"
+      keywords:
+        - continuous profiling
+        - profiler
+        - eBPF
+        - flame graph
+        - cpu profile
+        - off-cpu
+        - opentelemetry profiles
+        - otel ebpf profiler
+    # What the plugin produces and the labels it sets: main.go (package doc),
+    # rewrite.go, workload.go, cgroupnames.go, and the embedded engine's reporter
+    # (go.opentelemetry.io/ebpf-profiler, version in go.mod).
+    overview:
+      data_collection:
+        metrics_description: |
+          Profile every process on a Linux host with eBPF and see which functions use the CPU, with no change to the applications.
+
+          :::info
+
+          Continuous profiling is a preview. No default install includes the plugin: it is a separate native package, and an opt-in build flag for static builds, Docker images and source installs. Stored data, options and the dashboard can change between versions.
+
+          :::
+
+          The plugin produces profiles, not metrics. It embeds the [OpenTelemetry eBPF profiler](https://github.com/open-telemetry/opentelemetry-ebpf-profiler) and sends its profiles to the OpenTelemetry plugin of the same Agent, which stores them on the node. You explore them in the Profiles view: flame graph, top functions, callers and callees of a function, comparison of two time ranges or two filters, and a timeline. See [Whole-Host Profiling with eBPF](/docs/opentelemetry/whole-host-profiling.md) and [Profiles View](/docs/opentelemetry/profiles-view.md).
+
+          | You get | Detail |
+          |:--------|:-------|
+          | On-CPU profiles | Each CPU is sampled 20 times per second. Profile type `samples`, unit `count`. |
+          | Off-CPU profiles | Optional and off by default: where threads wait. Profile type `off_cpu`, unit `nanoseconds`. |
+          | Mixed stacks | Kernel frames, native frames and the frames of the supported language runtimes in one stack. |
+          | Source files | For Go and for interpreted and managed runtimes, the source file of each function. Native and kernel functions have none. No line numbers. |
+          | Function names for native code | Read on the node from the symbol tables of the executables. Nothing is uploaded for symbolization. |
+          | Labels to filter and group by | Executable name and path, process ID, thread name, container ID and name, Kubernetes namespace, pod, container and controller, systemd unit. |
+        method_description: |
+          The plugin loads eBPF programs into the kernel. They sample the call stack that runs on each CPU, for every process of the host. The plugin reads the memory and the executable files of the profiled processes to unwind the stacks of language runtimes and to name functions.
+
+          About every 5 seconds it sends one batch of samples to the OTLP/gRPC listener of the OpenTelemetry plugin of the same Agent (`127.0.0.1:4317` by default), compressed with gzip and without TLS. A batch that it cannot send is dropped. The plugin opens no listening port, unless you set `debug.pprof_address`.
+
+          Other sources it reads:
+
+          | Source | For |
+          |:-------|:----|
+          | `/proc/<pid>/cgroup` | The cgroup path of each process, and from it the systemd unit and the container ID |
+          | The `cgroups-lookup` service of `cgroups.plugin`, on a local socket in the run directory of the Agent | The names of containers and of Kubernetes pods, for the cgroups that have profiled processes |
+          | `/proc/kallsyms` | The names of kernel functions |
+
+          The plugin does not talk to Docker, to another container runtime, to the kubelet or to the Kubernetes API: `cgroups.plugin` resolves the names. It does not contact symbol servers or any other host.
+
+          The embedded profiler (version `v0.0.202636`) unwinds these runtimes:
+
+          | Runtime | Versions |
+          |:--------|:---------|
+          | Native code (C, C++, Rust, Zig), with or without frame pointers | Any; 64-bit executables |
+          | Go | 1.13 to 1.27 |
+          | Java and other HotSpot JVM languages | JDK 7 and later |
+          | Python | 3.6 to 3.14 |
+          | Node.js (V8) | V8 8.1 and later (Node.js 14 and later; Node.js 16 and later on arm64) |
+          | Ruby | 2.5 to 4.0 |
+          | PHP | 7.3 to 8.5 |
+          | Perl | 5.28 to 5.42 |
+          | .NET | 6 to 10 |
+          | Erlang and Elixir (BEAM) | OTP 27 and 28 |
+          | LuaJIT | Builds with 64-bit garbage-collector references (`LJ_GC64`) |
+      supported_platforms:
+        include:
+          - Linux
+        exclude: []
+      multi_instance: false
+      # setuid and ownership: the package scriptlets (packaging/cmake/pkg-files),
+      # netdata-installer.sh, makeself/install-or-update.sh and the Dockerfile.
+      # CAP_SYSLOG: systemd-ebpf-profiler.conf, installed by the package or by
+      # install-service.sh.
+      additional_permissions:
+        description: |
+          | Permission | Needed for |
+          |:-----------|:-----------|
+          | The plugin file owned by `root`, group `netdata`, mode `4750` (setuid root) | Loading eBPF programs and reading the memory and executable files of other processes. The package and the installers set it. |
+          | `CAP_SYSLOG` in the capability bounding set of `netdata.service` | Reading kernel symbol addresses from `/proc/kallsyms` when `kernel.kptr_restrict` is `1`, the default on most distributions. The package and the installers add a systemd drop-in for it. In a container, `--cap-add SYSLOG`. |
+
+          The plugin runs as root for as long as the Agent runs and can read the memory of every process of the host. See [the security considerations](/docs/opentelemetry/whole-host-profiling.md#security-considerations) before you enable it.
+      default_behavior:
+        auto_detection:
+          description: |
+            When the plugin is installed, the Agent starts it and it profiles every process of the host. It detects the language runtime of each process. No target has to be configured.
+        # Bounds: config.go, cgroupnames.go, symbols.go; stack depth is the
+        # receiver's (ng-flatten MAX_STACK_DEPTH).
+        limits:
+          description: |
+            - Linux kernel 5.10 or later, on x86-64 or arm64. On an older kernel the plugin disables itself.
+            - On-CPU time only by default. Off-CPU profiling is opt-in (`off_cpu.enabled`). Memory allocation, lock and heap profiles are not collected.
+            - A native function has a name only when its executable has a symbol table. Stripped executables show as `file+0xaddress`. The plugin does not download debug symbols. 32-bit executables are not named.
+            - Line numbers are not stored. A function has a source file only for Go and for interpreted and managed runtimes; native and kernel functions have none.
+            - The symbol tables in memory are limited to 32 MiB (`memory.symbols_mib`). When the limit is reached, the plugin drops the tables it used least recently, and some native frames show as `file+0xaddress`.
+            - Container and pod names come from `cgroups.plugin` of the same Agent. With `cgroups.plugin` disabled, or for a container that it cannot name, samples have a container ID and no name. Names were checked on a live host for Docker and for one k3s pod; Podman, LXC, systemd-nspawn and libvirt with test fixtures only.
+            - `cgroups.plugin` names a container some seconds after it starts, so the first samples of a new container can have no name.
+            - Instances of a systemd template unit share one name (`name@.service`). Transient units (`run-*.service`) get no unit label.
+            - The plugin remembers at most 4,096 cgroups with profiled processes, and forgets a cgroup 10 minutes after its last sample. Beyond the limit, the processes of other cgroups get no container or pod name.
+            - The thread ID and the CPU number of a sample are not stored.
+            - The OpenTelemetry plugin keeps at most 512 frames of a stack.
+            - The plugin connects without TLS and sends no tenant header. It cannot send to a listener that requires TLS, or to an OpenTelemetry plugin with `auth.enabled: true`.
+        # Measured numbers: the prototype's handoff note (development machine,
+        # kernel 7.0, 16 CPUs, desktop workload plus containers, 20 Hz).
+        performance_impact:
+          description: |
+            The plugin uses CPU and memory all the time, and the profiles use disk space in the OpenTelemetry plugin. The numbers below are from one machine with 16 CPUs that ran a desktop workload and containers, with the default configuration. They were not measured on large servers or on arm64.
+
+            | Resource | Measured |
+            |:---------|:---------|
+            | CPU | 1.4% to 1.9% of one core in steady state, and more during the first minute |
+            | Memory | 249 MB resident at the peak during start, 84 MB after 7 minutes, 127 MB after 46 minutes |
+            | Disk, in the OpenTelemetry plugin | About 100 MB per day while the machine was busy. The default 1 GB retention of profiles held about one week. |
+            | Installation size | About 30 MB |
+
+            `cpu.samples_per_second` changes the CPU cost and the disk use. `memory.limit_mib` and `memory.symbols_mib` change the memory. Off-CPU profiling runs on every context switch of the host, so its cost increases with the context-switch rate; it was not measured.
+    setup:
+      prerequisites:
+        list:
+          - title: Install the profiling plugin
+            description: |
+              No default install includes the plugin. The OpenTelemetry plugin must be installed too, because it stores the profiles.
+
+              | Install type | How |
+              |:-------------|:----|
+              | Native DEB or RPM package, x86-64 | Install the package `netdata-plugin-ebpf-profiler`, for example `sudo apt install netdata-plugin-ebpf-profiler` or `sudo dnf install netdata-plugin-ebpf-profiler`. It restarts the Agent once. |
+              | Static build | Build the archive with `EXTRA_INSTALL_FLAGS=--enable-plugin-ebpf-profiler ./packaging/makeself/build-static.sh x86_64` |
+              | Source install | `./netdata-installer.sh --enable-plugin-otel --enable-plugin-ebpf-profiler` |
+              | Docker | Build the image with `--build-arg EXTRA_INSTALL_OPTS=--enable-plugin-ebpf-profiler`, and run it with the flags of the next prerequisite but one |
+              | CMake directly | `-DENABLE_PLUGIN_OTEL=On -DENABLE_PLUGIN_EBPF_PROFILER=On`, and then do the next prerequisite by hand |
+
+              Building needs Go 1.27 or later. The package is not built for arm64, for Enterprise Linux 7 or for Amazon Linux 2.
+
+              To verify, check that `ebpf-profiler.plugin` is in the plugins directory (usually `/usr/libexec/netdata/plugins.d/`) with mode `4750`, owner `root` and group `netdata`.
+          - title: Check the privileges after a CMake install
+            description: |
+              The package and the installers set the privileges of the plugin and add the `CAP_SYSLOG` drop-in. After a CMake install, or when they were lost, run as root:
+
+              ```bash
+              chown root:netdata /usr/libexec/netdata/plugins.d/ebpf-profiler.plugin
+              chmod 4750 /usr/libexec/netdata/plugins.d/ebpf-profiler.plugin
+              ```
+
+              On a host with systemd, create `/etc/systemd/system/netdata.service.d/ebpf-profiler.conf`:
+
+              ```ini
+              [Service]
+              CapabilityBoundingSet=CAP_SYSLOG
+              ```
+
+              Then run `systemctl daemon-reload` and restart the Agent. The drop-in adds the capability to the set that the service already has. Only setuid plugins can use it. Without it the plugin cannot read kernel symbol addresses and disables itself.
+          - title: Give a Netdata container the flags that the plugin needs
+            description: |
+              Only when the Agent runs in a Docker container. Add these flags to the documented `docker run` command, which already has `--pid=host` and `--cap-add SYS_ADMIN`:
+
+              ```text
+              --cap-add SYSLOG --cap-add SYS_RESOURCE --cap-add IPC_LOCK -v /sys/kernel/tracing:/sys/kernel/tracing:ro
+              ```
+
+              For the names of the containers of the host, keep these mounts of the documented command: `/sys:/host/sys:ro`, `/proc:/host/proc:ro` and `/var/run/docker.sock:/var/run/docker.sock:ro`. Without the first two `cgroups.plugin` finds no containers. Without the socket, containers have their ID as name.
+
+              For off-CPU profiling on kernel 5.10, add `--ulimit memlock=-1:-1` too.
+
+              When a requirement is missing, the plugin logs which one, and disables itself. See [Netdata in a Docker container](/docs/opentelemetry/whole-host-profiling.md#netdata-in-a-docker-container) for the reason of each flag and the complete command.
+          - title: Keep the OTLP/gRPC listener of the OpenTelemetry plugin on loopback
+            description: |
+              The plugin sends to `127.0.0.1:4317`, the default OTLP/gRPC endpoint of the OpenTelemetry plugin. If you changed `receivers.otlp.protocols.grpc.endpoint` in `otel.yaml`, set `endpoint` in `ebpf-profiler.conf` to the same address. The listener must accept connections without TLS, and `auth.enabled` must be `false`.
+          - title: Keep cgroups.plugin enabled for container and pod names
+            description: |
+              The plugin takes the names of containers and of Kubernetes pods from `cgroups.plugin` of the same Agent, which is enabled by default (`cgroups = yes` in the `[plugins]` section of `netdata.conf`). Nothing has to be configured in the profiler.
+
+              `cgroups.plugin` must itself be able to name the containers: it needs access to Docker or Podman, and for Kubernetes pods to the kubelet and the Kubernetes API. See the [cgroups documentation](/src/collectors/cgroups.plugin/README.md#enabled-cgroups). Without `cgroups.plugin` the plugin profiles the host and stores no container or pod names.
+      configuration:
+        file:
+          name: ebpf-profiler.conf
+          description: "The file is YAML. A file in the user configuration directory replaces the stock file; an option that it leaves out keeps its default."
+        options:
+          description: |
+            The options apply to the whole host. Restart the Agent to apply a change. With a value that is out of range, the plugin logs the error and disables itself.
+          folding:
+            title: Config options
+            enabled: false
+          # Defaults and ranges: config.go (defaultConfig, validate) and the
+          # stock ebpf-profiler.conf.
+          list:
+            - name: enabled
+              description: Turns profiling on or off. With `no`, the plugin exits when it starts.
+              default_value: "yes"
+              required: false
+            - name: endpoint
+              description: The OTLP/gRPC address of the OpenTelemetry plugin of this Agent.
+              default_value: "127.0.0.1:4317"
+              required: false
+            - name: cpu.samples_per_second
+              description: How many times per second the plugin samples each CPU, from 1 to 1000. A higher value gives more detail and uses more CPU and disk.
+              default_value: 20
+              required: false
+            - name: off_cpu.enabled
+              description: Adds off-CPU profiling, which shows where threads wait (locks, disk, network, sleep).
+              detailed_description: |
+                Off-CPU profiling runs on every context switch of the host, so its cost increases with the context-switch rate. The samples are stored as a second profile type, `off_cpu`, in nanoseconds.
+              default_value: "no"
+              required: false
+            - name: off_cpu.threshold
+              description: The fraction of context switches that the plugin records, greater than 0 and at most 1. `0.01` is 1%.
+              default_value: 0.01
+              required: false
+            - name: log.level
+              description: The lowest level of the profiler engine's messages that the plugin logs. One of `debug`, `info`, `warn`, `error`, `none`.
+              detailed_description: |
+                Above `debug`, the plugin logs each kind of message once per hour, with the number of similar messages it left out, and it leaves out errors that are known to be harmless. With `debug`, it logs every message.
+              default_value: error
+              required: false
+            - name: memory.limit_mib
+              description: The memory target of the plugin, in MiB. At least 64, or 0 for no target.
+              detailed_description: |
+                This is a target, not a hard cap. Near this value the plugin frees memory more often, which uses more CPU.
+              default_value: 192
+              required: false
+            - name: memory.symbols_mib
+              description: The memory for the symbol tables that give names to native (C, C++, Rust) frames, in MiB, from 1 to 4096.
+              detailed_description: |
+                The plugin loads the symbol table of a program when a sample needs it, and drops the tables it used least recently when this value is reached. With a value that is too low, some native frames show as `file+0xaddress`, and the plugin logs that the budget is full.
+              default_value: 32
+              required: false
+            - name: debug.pprof_address
+              description: For developers. A loopback IP address and port that serves the Go runtime profiles of the plugin at `/debug/pprof/` and its counters at `/debug/vars`. Empty means no listener.
+              detailed_description: |
+                The plugin accepts only a loopback IP address, for example `127.0.0.1:6060`. Any local user can read this port, and it shows the internals of a process that runs as root. Leave it empty in production.
+              default_value: ""
+              required: false
+        examples:
+          folding:
+            title: Config
+            enabled: false
+          list:
+            - name: Defaults
+              description: The stock configuration. On-CPU profiling at 20 samples per second for each CPU.
+              config: |
+                enabled: yes
+                endpoint: "127.0.0.1:4317"
+                cpu:
+                  samples_per_second: 20
+            - name: Lower the cost
+              description: Sample each CPU 10 times per second. This lowers the CPU use of the plugin and the disk use of the profiles, and gives less detail in short time ranges.
+              config: |
+                cpu:
+                  samples_per_second: 10
+            - name: Add off-CPU profiling
+              description: Record where threads wait, for 1% of the context switches.
+              config: |
+                off_cpu:
+                  enabled: yes
+                  threshold: 0.01
+            - name: Name more native frames
+              description: For a host that runs many different native programs, when the plugin logs that the symbol table budget is full.
+              config: |
+                memory:
+                  limit_mib: 256
+                  symbols_mib: 64
+            - name: OpenTelemetry plugin on another loopback port
+              description: When `otel.yaml` moves the OTLP/gRPC listener.
+              config: |
+                endpoint: "127.0.0.1:14317"
+    # Every message is taken from the plugin's source (main.go, config.go,
+    # export.go, symbols.go, cgroupnames.go) or from the embedded engine
+    # (kallsyms/kallsyms.go). The plugin writes them to the Agent journal with
+    # the prefix "ebpf-profiler.plugin: ".
+    troubleshooting:
+      errors:
+        list:
+          - error: "the eBPF profiler failed to start: `error`; disabling the plugin"
+            when: "The error text ends with `unable to read kallsyms addresses - check capabilities`."
+            cause: |
+              The plugin cannot read kernel symbol addresses. With `kernel.kptr_restrict=1`, the kernel shows them only to processes that hold `CAP_SYSLOG`, and `netdata.service` does not grant it by default.
+            fix: |
+              Add the systemd drop-in described in the prerequisite "Grant CAP_SYSLOG to the Netdata service", run `systemctl daemon-reload`, and restart the Agent. For another error text, check that the plugin file is owned by root with mode `4750`.
+          - error: "kernel `release` is older than 5.10; disabling the plugin"
+            cause: |
+              The embedded profiler needs Linux 5.10 or later.
+            fix: |
+              Run the plugin on a host with a newer kernel. There is no option to skip this check.
+          - error: "disabled in ebpf-profiler.conf; disabling the plugin"
+            cause: |
+              `enabled` is `no` in `ebpf-profiler.conf`.
+            fix: |
+              Set `enabled: yes` and restart the Agent.
+          - error: "export failed: `error`"
+            cause: |
+              The plugin could not send a batch of profiles to `endpoint`. The OpenTelemetry plugin is not running, listens on another address, requires TLS, or has `auth.enabled: true`. The plugin logs the first three failures of a series, and `export works again` when a batch is sent. The batches that fail are lost.
+            fix: |
+              Check that the OpenTelemetry plugin runs and that `receivers.otlp.protocols.grpc.endpoint` in `otel.yaml` matches `endpoint` in `ebpf-profiler.conf`. The listener must accept connections without TLS, and `auth.enabled` must be `false`.
+          - error: "the symbol table budget of `N` MiB is full; some native frames stay unnamed (memory.symbols_mib)"
+            cause: |
+              The symbol tables of the programs that have samples need more memory than `memory.symbols_mib`.
+            fix: |
+              Raise `memory.symbols_mib`, and `memory.limit_mib` by the same amount, then restart the Agent.
+          - error: "more than 4096 cgroups with profiled processes; the processes of other cgroups get no container or pod name until some end"
+            cause: |
+              More than 4,096 cgroups have processes with samples at the same time. The plugin forgets a cgroup 10 minutes after its last sample.
+            fix: |
+              There is no option to raise the limit. The samples of the affected processes are still stored, with the container ID and the executable name, and names return when cgroups end.
+          - error: "the cgroups-lookup service of the Agent is not available (`error`): container and pod names appear when it is"
+            cause: |
+              `cgroups.plugin` is disabled, or it has not started yet. The plugin keeps profiling, tries again every 30 seconds, and logs this message at most once in 10 minutes. It logs `connected to the cgroups-lookup service of the Agent` when the service answers.
+            fix: |
+              Set `cgroups = yes` in the `[plugins]` section of `netdata.conf` and restart the Agent. To profile without container and pod names, nothing has to be done.
+          - error: "lost the cgroups-lookup service of the Agent (`error`): the names known so far stay"
+            cause: |
+              A request to the service failed, for example because `cgroups.plugin` stopped. The plugin keeps the names it has and connects again after 30 seconds.
+            fix: |
+              Check in the Agent journal why `cgroups.plugin` stopped.
+          - error: "the cgroups-lookup service of the Agent does not accept the plugin (`error`): no container or pod names"
+            cause: |
+              The service refused the authentication token or the protocol version of the plugin. The plugin does not try again until it restarts.
+            fix: |
+              Check that the plugin and the Agent come from the same build, then restart the Agent.
+          - error: "not started by a Netdata Agent (no invocation ID): no container or pod names"
+            cause: |
+              The plugin was started by hand, without the environment that the Agent gives to its plugins.
+            fix: |
+              Let the Agent start the plugin.
+          - error: "not running as root: the plugin file must be owned by root with the setuid bit (mode 4750)"
+            cause: |
+              The plugin file lost its owner or its mode. The plugin disables itself.
+            fix: |
+              As root, run `chown root:netdata` and `chmod 4750` on the plugin file, and restart the Agent.
+          - error: "not in the PID namespace of the host: in a container, share it (docker run --pid=host)"
+            cause: |
+              The Agent runs in a container that has its own PID namespace. The plugin disables itself.
+            fix: |
+              Run the container with `--pid=host`.
+          - error: "CAP_SYS_ADMIN is missing, which loading eBPF programs needs"
+            cause: |
+              The container, or the service, does not grant `CAP_SYS_ADMIN`. The plugin disables itself.
+            fix: |
+              Run the container with `--cap-add SYS_ADMIN`.
+          - error: "the kernel hides its symbol addresses from this process: CAP_SYSLOG is missing"
+            cause: |
+              The service or the container does not grant `CAP_SYSLOG`, or `kernel.kptr_restrict` is `2`. The plugin disables itself.
+            fix: |
+              Under systemd, install the drop-in `netdata.service.d/ebpf-profiler.conf` and restart the Agent. Run a container with `--cap-add SYSLOG`.
+          - error: "the eBPF profiler failed to start: ... failed to adjust rlimit: failed to set temporary rlimit: operation not permitted"
+            cause: |
+              The container does not grant `CAP_SYS_RESOURCE`. The plugin disables itself.
+            fix: |
+              Run the container with `--cap-add SYS_RESOURCE`.
+          - error: "the eBPF profiler failed to start: enabling probe from extension \"offcpu\": ... map create: operation not permitted (MEMLOCK may be too low ...)"
+            cause: |
+              Off-CPU profiling is enabled, and the locked-memory limit of the container is too low for its eBPF maps. This was seen on kernel 5.10. The plugin disables itself.
+            fix: |
+              Run the container with `--ulimit memlock=-1:-1`.
+          - error: "the eBPF profiler failed to start: ... neither debugfs nor tracefs are mounted"
+            cause: |
+              The container does not see the tracefs of the host. The plugin disables itself.
+            fix: |
+              Run the container with `-v /sys/kernel/tracing:/sys/kernel/tracing:ro`.
+          - error: "cpu.samples_per_second `N` is outside 1..1000"
+            cause: |
+              The value in `ebpf-profiler.conf` is out of range. The plugin disables itself.
+            fix: |
+              Set a value from 1 to 1000 and restart the Agent.
+          - error: "off_cpu.threshold `N` is outside ]0, 1]"
+            cause: |
+              The value in `ebpf-profiler.conf` is out of range. The plugin disables itself.
+            fix: |
+              Set a value greater than 0 and at most 1, and restart the Agent.
+          - error: "memory.limit_mib `N` is below 64 (0 means no limit)"
+            cause: |
+              The value in `ebpf-profiler.conf` is too low. The plugin disables itself.
+            fix: |
+              Set 0, or a value of 64 or more, and restart the Agent.
+          - error: "memory.symbols_mib `N` is outside 1..4096"
+            cause: |
+              The value in `ebpf-profiler.conf` is out of range. The plugin disables itself.
+            fix: |
+              Set a value from 1 to 4096 and restart the Agent.
+          - error: "log.level `value` is not one of debug, info, warn, error, none"
+            cause: |
+              The value in `ebpf-profiler.conf` is not a log level. The plugin disables itself.
+            fix: |
+              Set one of the listed levels and restart the Agent.
+          - error: "debug.pprof_address `address`: the host must be a loopback IP address"
+            cause: |
+              The debug listener accepts only a loopback IP address with a port. A host name such as `localhost` is not accepted. The plugin disables itself.
+            fix: |
+              Set an address such as `127.0.0.1:6060`, or leave the option empty, and restart the Agent.
+          - error: "Native frames show as `file+0xaddress`"
+            cause: |
+              The executable has no symbol table (most distribution packages are stripped), it is a 32-bit executable, the symbol table budget is full, or the process ended before the plugin could read its file.
+            fix: |
+              For your own programs, do not strip the symbol table from the executable. If the plugin logs that the symbol table budget is full, raise `memory.symbols_mib`. The plugin does not use separate debug-symbol packages.
+          - error: "Samples have a container ID and no container or pod name"
+            cause: |
+              `cgroups.plugin` is disabled, or it has no name for the container: it could not reach the container runtime, or for a pod the kubelet or the Kubernetes API. The first samples of a new container can also have no name, because `cgroups.plugin` names a container some seconds after it starts.
+            fix: |
+              Check the name of the container on the cgroup charts of the Agent. When it is a container ID there too, follow the [cgroups documentation](/src/collectors/cgroups.plugin/README.md#enabled-cgroups) to give `cgroups.plugin` access to the runtime or to the Kubernetes API. Until then, filter and group by the container ID.
+          - error: "No profiles appear in the Profiles view"
+            cause: |
+              The plugin does not run, its exports fail, or the viewer has no access. Viewing profiles requires a signed-in Netdata Cloud user of the Space of the node and a paid plan.
+            fix: |
+              Look in the Agent journal for lines that start with `ebpf-profiler.plugin:`. A running plugin logs `profiling at 20 Hz, off-CPU off, exporting to 127.0.0.1:4317` when it starts. Then check the chart `netdata.otel.profile_samples` of the node: its `accepted` dimension shows the samples that the OpenTelemetry plugin stores.
+    alerts: []
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        This integration collects no metrics and creates no charts: it produces profiles. The OpenTelemetry plugin counts the samples it receives on its own chart `netdata.otel.profile_samples`, and the profiles are explored in the [Profiles view](/docs/opentelemetry/profiles-view.md).
+      availability: []
+      scopes: []

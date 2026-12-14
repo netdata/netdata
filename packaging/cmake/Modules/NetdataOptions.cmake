@@ -133,6 +133,7 @@ cmake_dependent_option(ENABLE_PLUGIN_SYSTEMD_UNITS "Enable systemd units informa
 cmake_dependent_option(ENABLE_PLUGIN_XENSTAT "Enable Xen domain monitoring" ${DEFAULT_FEATURE_STATE} "OS_LINUX" False)
 
 cmake_dependent_option(ENABLE_PLUGIN_IBM "Enable IBM ecosystem collectors (requires CGO)" False "OS_LINUX AND CPU_X86_64" False)
+cmake_dependent_option(ENABLE_PLUGIN_EBPF_PROFILER "Enable whole-host profiling with eBPF (ebpf-profiler.plugin)" False "OS_LINUX;CPU_X86_64 OR CPU_ARM64" False)
 
 # Metrics exporters
 option(ENABLE_EXPORTER_PROMETHEUS_REMOTE_WRITE "Enable exporting to Prometheus via remote write API" ${DEFAULT_FEATURE_STATE})

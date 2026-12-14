@@ -38,6 +38,9 @@ use opentelemetry_proto::tonic::collector::logs::v1::{
 use opentelemetry_proto::tonic::collector::metrics::v1::{
     ExportMetricsServiceRequest, ExportMetricsServiceResponse,
 };
+use opentelemetry_proto::tonic::collector::profiles::v1development::{
+    ExportProfilesServiceRequest, ExportProfilesServiceResponse,
+};
 use opentelemetry_proto::tonic::collector::trace::v1::{
     ExportTraceServiceRequest, ExportTraceServiceResponse,
 };
@@ -60,6 +63,12 @@ impl OtlpJson for ExportLogsServiceRequest {
 }
 
 impl OtlpJson for ExportTraceServiceRequest {
+    fn decode_json(body: &[u8]) -> Result<Self, String> {
+        from_value(parse(body)?)
+    }
+}
+
+impl OtlpJson for ExportProfilesServiceRequest {
     fn decode_json(body: &[u8]) -> Result<Self, String> {
         from_value(parse(body)?)
     }
@@ -101,6 +110,18 @@ impl OtlpJsonResponse for ExportTraceServiceResponse {
                 .as_ref()
                 .map(|p| ("rejectedSpans", p.rejected_spans, p.error_message.as_str())),
         )
+    }
+}
+
+impl OtlpJsonResponse for ExportProfilesServiceResponse {
+    fn encode_json(&self) -> Vec<u8> {
+        encode_response(self.partial_success.as_ref().map(|p| {
+            (
+                "rejectedProfiles",
+                p.rejected_profiles,
+                p.error_message.as_str(),
+            )
+        }))
     }
 }
 

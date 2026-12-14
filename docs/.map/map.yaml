@@ -926,6 +926,26 @@ sidebar:
           edit_url: https://github.com/netdata/netdata/edit/master/docs/opentelemetry/trace-storage-and-retention.md
           description: How the Netdata Agent stores OpenTelemetry traces — retention, offloading to object storage with read-back, and sizing the receiving node.
           keywords: [opentelemetry, otel, traces, spans, retention, storage, object storage, s3]
+      - meta:
+          label: Profiles Ingestion and Storage
+          edit_url: https://github.com/netdata/netdata/edit/master/docs/opentelemetry/profiles-ingestion-and-storage.md
+          description: Preview. How the Netdata Agent receives OpenTelemetry profiles over OTLP and stores them — endpoints, retention, offloading, and sizing.
+          keywords: [opentelemetry, otel, profiles, profiling, continuous profiling, otlp, retention, storage]
+      - meta:
+          label: Whole-Host Profiling with eBPF
+          edit_url: https://github.com/netdata/netdata/edit/master/docs/opentelemetry/whole-host-profiling.md
+          description: Preview. Profile every process of a Linux host with ebpf-profiler.plugin — requirements, configuration, containers, cost, and security considerations.
+          keywords: [profiling, continuous profiling, ebpf, flame graph, cpu, off-cpu, containers, opentelemetry]
+      - meta:
+          label: Profiles View
+          edit_url: https://github.com/netdata/netdata/edit/master/docs/opentelemetry/profiles-view.md
+          description: Preview. Explore stored profiles in the dashboard — flame graph, top functions, sandwich view, filters, group by, timeline, comparison, and exports.
+          keywords: [profiles, profiling, flame graph, top functions, sandwich, comparison, diff, pprof]
+      - meta:
+          label: otel-profiles Function Reference
+          edit_url: https://github.com/netdata/netdata/edit/master/docs/opentelemetry/otel-profiles-function.md
+          description: Preview. Request and response reference of the otel-profiles Function, for API users who query stored profiles.
+          keywords: [profiles, profiling, function, api, otel-profiles, flame graph]
       # Syslog from Network Devices
       - meta:
           label: Syslog from Network Devices

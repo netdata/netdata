@@ -44,7 +44,7 @@ use crate::writer::{ChunkCounts, ChunkWriter, ColumnsPresent};
 use crate::{
     BitmapValue, ColumnEntry, ColumnsTable, DroppedAttributeCounts, Durations, Error, FieldEntry,
     FieldTier, Flags, IdRanges, KvId, Metadata, ObservedTimestamps, ParentSpanIds, SpanIds,
-    TraceIdIndex, TraceIds,
+    StackIds, TraceIdIndex, TraceIds, Values,
 };
 
 /// Writes complete SFST files from a producer-filled [`RowIndex`].
@@ -371,7 +371,7 @@ fn write_file(
 /// stream-batch rule — so the writer reserves the TOC up front and each
 /// chunk is packed, written, and dropped in the canonical stage order —
 /// `SUMR`, `META`, `TIMS`, `PRIM`, then the optional per-row columns,
-/// `TIDX`/`TBLM`, `EVNB`/`LNKB`, `TRSU`, then mid-card, high-card, and
+/// `TIDX`/`TBLM`, `EVNB`/`LNKB`, `TRSU`/`TRSS`, `PDIC`, then mid-card, high-card, and
 /// the stream batches — which `ChunkWriter` enforces. Beyond the
 /// `RowIndex` itself, the stream-batch stage materialises every row's
 /// translated id list before writing the batch chunks; the file itself
@@ -447,6 +447,9 @@ fn write_into<W: Write + Seek>(
         // traces indexing fills them.
         parent_span_id: row_index.parent_span_ids.is_some(),
         duration: row_index.durations.is_some(),
+        // Profile-only columns; only profiles indexing fills them.
+        value: row_index.values.is_some(),
+        stack_id: row_index.stack_ids.is_some(),
     };
     let col_entries: Vec<ColumnEntry> = columns_present
         .present()
@@ -477,7 +480,7 @@ fn write_into<W: Write + Seek>(
     };
 
     // The chunk counts are known before any payload exists — one chunk
-    // per present per-row column and optional trace structure, per
+    // per present per-row column and optional trace/profile structure, per
     // mid/high field, and per stream batch — which is what lets the
     // writer reserve the TOC up front.
     let counts = ChunkCounts {
@@ -508,6 +511,19 @@ fn write_into<W: Write + Seek>(
             .trace_rollup
             .as_ref()
             .is_some_and(|r| r.is_meaningful()),
+        // The stack dictionary (profiles indexing only): declared when the
+        // producer supplied any stacks — an empty dictionary is never
+        // written, like the rollup.
+        stack_dictionary: row_index
+            .stack_dictionary
+            .as_ref()
+            .is_some_and(|d| !d.is_empty()),
+        // Its frames' source files: declared when a frame of a written
+        // dictionary has one.
+        frame_sources: row_index
+            .stack_dictionary
+            .as_ref()
+            .is_some_and(|d| !d.is_empty() && !d.sources().is_empty()),
         mid_fields: u16::try_from(row_index.mid_fields().len())
             .expect("mid-card field count exceeds u16::MAX"),
         high_fields: u16::try_from(row_index.high_fields().len())
@@ -540,7 +556,8 @@ fn write_into<W: Write + Seek>(
     // (checked, not panicked). Which columns appear is whatever the producer
     // filled — logs indexing supplies the five log columns
     // (`ng-index/src/indexing.rs` `populate_row_index`), traces indexing the
-    // span set (`indexing.rs` `populate_trace_row_index`).
+    // span set (`indexing.rs` `populate_trace_row_index`), profiles indexing
+    // the sample set (`indexing.rs` `populate_profile_row_index`).
     let n = total_rows as usize;
     let by_time = || time_order.iter_by_time().map(|ins| ins as usize);
     if let Some(c) = &row_index.observed_timestamps {
@@ -577,6 +594,14 @@ fn write_into<W: Write + Seek>(
     if let Some(c) = &row_index.durations {
         check_column_len(Durations::NAME, c.len(), n)?;
         w.durations(&c.reordered(by_time()))?;
+    }
+    if let Some(c) = &row_index.values {
+        check_column_len(Values::NAME, c.len(), n)?;
+        w.values(&c.reordered(by_time()))?;
+    }
+    if let Some(c) = &row_index.stack_ids {
+        check_column_len(StackIds::NAME, c.len(), n)?;
+        w.stack_ids(&c.reordered(by_time()))?;
     }
 
     // Optional `trace_id` index (TIDX), after the per-row columns (the writer's
@@ -625,6 +650,20 @@ fn write_into<W: Write + Seek>(
         let (rollup, stats) = rollup.sealed_with_stats(&kv_to_file);
         w.trace_rollup(&rollup)?;
         w.trace_rollup_stats(&stats)?;
+    }
+
+    // Optional per-file stack dictionary (PDIC), after the trace chunks:
+    // keyed by stack id (no chronological permutation) and self-contained
+    // (its own string table, no KvId translation).
+    if counts.stack_dictionary {
+        let dictionary = row_index
+            .stack_dictionary
+            .as_ref()
+            .expect("declared only when the dictionary exists");
+        w.stack_dictionary(dictionary)?;
+        if counts.frame_sources {
+            w.frame_sources(dictionary)?;
+        }
     }
 
     // Mid-cardinality FSTs, high-cardinality chunks, then the stream

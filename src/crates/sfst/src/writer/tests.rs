@@ -22,6 +22,8 @@
 //!   match the declared `ChunkCounts::columns` exactly;
 //! - [`ALL_COLUMNS`] stays wired into `ColumnsPresent::has`, the one
 //!   hand-written ordinal map.
+//! - the stack dictionary (`PDIC`) needs its `stack_id` column and has its
+//!   own stage after the trace chunks, whichever of them are declared.
 //!
 //! Not pinned here: event/link/rollup chunk writes, compression levels and
 //! wire encodings, exact misuse message strings, the container/TOC layer
@@ -35,8 +37,9 @@ use crate::writer::{ChunkCounts, ChunkWriter, ColumnsPresent, write_summary_only
 use crate::{
     ALL_COLUMNS, BitmapValue, ColumnEntry, ColumnType, ColumnsTable, DroppedAttributeCounts,
     Durations, Error, FieldEntry, FieldTier, Flags, HighField, Histogram, IdRanges, KvId, Metadata,
-    ObservedTimestamps, ParentSpanIds, SchemaTree, SpanId, SpanIds, StreamBatch, Summary, TraceId,
-    TraceIdIndex, TraceIds,
+    ObservedTimestamps, ParentSpanIds, SchemaTree, SpanId, SpanIds, StackDictionary,
+    StackDictionaryBuilder, StackId, StackIds, StreamBatch, Summary, TraceId, TraceIdIndex,
+    TraceIds, Values,
 };
 
 /// Logs-shaped section counts: `mid`/`high` field and batch sections, no
@@ -50,6 +53,8 @@ fn counts(mid: u16, high: u16, batches: u8) -> ChunkCounts {
         link_index: false,
         trace_rollup: false,
         trace_rollup_stats: false,
+        stack_dictionary: false,
+        frame_sources: false,
         mid_fields: mid,
         high_fields: high,
         stream_batches: batches,
@@ -305,7 +310,7 @@ fn finish_refuses_an_underfilled_file() {
     assert!(matches!(w.finish(), Err(Error::WriterMisuse(_))));
 }
 
-/// The full per-row column set: all seven columns, in canonical ordinal order.
+/// The full per-row column set: all nine columns, in canonical ordinal order.
 type SampleColumns = (
     ObservedTimestamps,
     TraceIds,
@@ -314,6 +319,8 @@ type SampleColumns = (
     DroppedAttributeCounts,
     ParentSpanIds,
     Durations,
+    Values,
+    StackIds,
 );
 
 /// Build every column for `n` rows, each value tagged with its row index so a
@@ -331,7 +338,14 @@ fn sample_columns(n: usize) -> SampleColumns {
     let flags = Flags((0..n as u32).map(|i| i | 0x100).collect());
     let drac = DroppedAttributeCounts((0..n as u32).collect());
     let durations = Durations((0..n as i64).map(|i| 1000 + i).collect());
-    (observed, trace, span, flags, drac, parent, durations)
+    let values = Values((0..n as i64).map(|i| 5000 - i).collect());
+    let mut stacks = StackIds::with_capacity(n);
+    for i in 0..n {
+        stacks.push(StackId::from_u64(0xA000 + i as u64));
+    }
+    (
+        observed, trace, span, flags, drac, parent, durations, values, stacks,
+    )
 }
 
 /// Presence flags with every column on — the counterpart of [`columns_table`].
@@ -344,6 +358,8 @@ fn present_all() -> ColumnsPresent {
         dropped_attributes_count: true,
         parent_span_id: true,
         duration: true,
+        value: true,
+        stack_id: true,
     }
 }
 
@@ -378,6 +394,14 @@ fn columns_table() -> ColumnsTable {
             name: Durations::NAME.into(),
             ty: Durations::COLUMN_TYPE,
         },
+        ColumnEntry {
+            name: Values::NAME.into(),
+            ty: Values::COLUMN_TYPE,
+        },
+        ColumnEntry {
+            name: StackIds::NAME.into(),
+            ty: StackIds::COLUMN_TYPE,
+        },
     ])
 }
 
@@ -392,6 +416,8 @@ fn col_counts(columns: ColumnsPresent) -> ChunkCounts {
         link_index: false,
         trace_rollup: false,
         trace_rollup_stats: false,
+        stack_dictionary: false,
+        frame_sources: false,
         mid_fields: 0,
         high_fields: 0,
         stream_batches: 1,
@@ -400,8 +426,8 @@ fn col_counts(columns: ColumnsPresent) -> ChunkCounts {
 
 #[test]
 fn all_per_row_columns_round_trip() {
-    // All seven columns, written in the cold region after PRIM, round-trip.
-    let (observed, trace, span, flags, drac, parent, durations) = sample_columns(3);
+    // All nine columns, written in the cold region after PRIM, round-trip.
+    let (observed, trace, span, flags, drac, parent, durations, values, stacks) = sample_columns(3);
     let mut w = writer(col_counts(present_all()));
     w.summary(&summary()).unwrap();
     w.metadata(&metadata_with_columns(Vec::new(), columns_table()))
@@ -415,6 +441,8 @@ fn all_per_row_columns_round_trip() {
     w.dropped_attribute_counts(&drac).unwrap();
     w.parent_span_ids(&parent).unwrap();
     w.durations(&durations).unwrap();
+    w.values(&values).unwrap();
+    w.stack_ids(&stacks).unwrap();
     w.add_stream_batch(&batch()).unwrap();
     let buf = w.finish().unwrap().into_inner();
 
@@ -430,6 +458,8 @@ fn all_per_row_columns_round_trip() {
             "dropped_attributes_count",
             "parent_span_id",
             "duration",
+            "value",
+            "stack_id",
         ],
     );
     assert_eq!(reader.observed_timestamps().unwrap(), observed);
@@ -439,6 +469,8 @@ fn all_per_row_columns_round_trip() {
     assert_eq!(reader.dropped_attribute_counts().unwrap(), drac);
     assert_eq!(reader.parent_span_ids().unwrap(), parent);
     assert_eq!(reader.durations().unwrap(), durations);
+    assert_eq!(reader.values().unwrap(), values);
+    assert_eq!(reader.stack_ids().unwrap(), stacks);
 }
 
 /// The rollup stats need the rollup they extend, follow it directly,
@@ -462,7 +494,7 @@ fn writer_orders_stats_after_rollup() {
     let mut counts = col_counts(present_all());
     counts.trace_rollup = true;
     counts.trace_rollup_stats = true;
-    let (observed, trace, span, flags, drac, parent, durations) = sample_columns(3);
+    let (observed, trace, span, flags, drac, parent, durations, values, stacks) = sample_columns(3);
     let mut w = writer(counts);
     w.summary(&summary()).unwrap();
     w.metadata(&metadata_with_columns(Vec::new(), columns_table()))
@@ -476,6 +508,8 @@ fn writer_orders_stats_after_rollup() {
     w.dropped_attribute_counts(&drac).unwrap();
     w.parent_span_ids(&parent).unwrap();
     w.durations(&durations).unwrap();
+    w.values(&values).unwrap();
+    w.stack_ids(&stacks).unwrap();
     assert!(matches!(
         w.trace_rollup_stats(&stats),
         Err(Error::WriterMisuse(_))
@@ -494,7 +528,7 @@ fn writer_orders_stats_after_rollup() {
 #[test]
 fn per_row_columns_are_independently_optional() {
     // A file with ONLY trace_id — no rule that the columns appear together.
-    let (_o, trace, _s, _f, _d, _p, _dur) = sample_columns(3);
+    let (_o, trace, _s, _f, _d, _p, _dur, _v, _st) = sample_columns(3);
     let present = ColumnsPresent {
         trace_id: true,
         ..Default::default()
@@ -542,7 +576,7 @@ fn no_per_row_columns_is_the_default() {
 
 #[test]
 fn per_row_columns_misuse_is_rejected() {
-    let (observed, _t, span, _f, _d, _p, _dur) = sample_columns(3);
+    let (observed, _t, span, _f, _d, _p, _dur, _v, _st) = sample_columns(3);
     // Declare two columns (observed + trace).
     let present = ColumnsPresent {
         observed_ts: true,
@@ -659,6 +693,8 @@ fn idx_counts() -> ChunkCounts {
         link_index: false,
         trace_rollup: false,
         trace_rollup_stats: false,
+        stack_dictionary: false,
+        frame_sources: false,
         mid_fields: 0,
         high_fields: 0,
         stream_batches: 1,
@@ -749,6 +785,8 @@ fn trace_id_index_without_its_column_is_rejected() {
         link_index: false,
         trace_rollup: false,
         trace_rollup_stats: false,
+        stack_dictionary: false,
+        frame_sources: false,
         mid_fields: 0,
         high_fields: 0,
         stream_batches: 1,
@@ -842,6 +880,169 @@ fn all_columns_are_wired_into_columns_present_has() {
     assert_eq!(present_all().present().count(), ALL_COLUMNS.len());
 }
 
+// ── stack dictionary (PDIC) ──────────────────────────────────────
+
+fn stack_dictionary() -> StackDictionary {
+    let mut b = StackDictionaryBuilder::default();
+    b.add(0xA000, [("leaf", "native"), ("main", "native")].into_iter());
+    b.add(0xA001, [("main", "native")].into_iter());
+    b.finish()
+}
+
+/// Chunk counts for a file carrying only the stack_id column + its dictionary.
+fn dict_counts() -> ChunkCounts {
+    let mut counts = col_counts(ColumnsPresent {
+        stack_id: true,
+        ..Default::default()
+    });
+    counts.stack_dictionary = true;
+    counts
+}
+
+fn stack_id_manifest() -> ColumnsTable {
+    ColumnsTable(vec![ColumnEntry {
+        name: StackIds::NAME.into(),
+        ty: StackIds::COLUMN_TYPE,
+    }])
+}
+
+#[test]
+fn stack_dictionary_follows_the_columns_when_no_trace_chunk_is_declared() {
+    let (.., stacks) = sample_columns(3);
+    let dictionary = stack_dictionary();
+    let mut w = writer(dict_counts());
+    w.summary(&summary()).unwrap();
+    w.metadata(&metadata_with_columns(Vec::new(), stack_id_manifest()))
+        .unwrap();
+    w.timestamps(&[1, 2, 3]).unwrap();
+    w.primary(entries()).unwrap();
+    // Before its column: out of order.
+    assert!(matches!(
+        w.stack_dictionary(&dictionary),
+        Err(Error::WriterMisuse(_))
+    ));
+    w.stack_ids(&stacks).unwrap();
+    // The declared dictionary cannot be skipped.
+    assert!(matches!(
+        w.add_stream_batch(&batch()),
+        Err(Error::WriterMisuse(_))
+    ));
+    w.stack_dictionary(&dictionary).unwrap();
+    // Nor written twice.
+    assert!(matches!(
+        w.stack_dictionary(&dictionary),
+        Err(Error::WriterMisuse(_))
+    ));
+    w.add_stream_batch(&batch()).unwrap();
+    let buf = w.finish().unwrap().into_inner();
+
+    let reader = crate::reader::ChunkReader::open(&buf).unwrap();
+    assert!(reader.has_stack_dictionary());
+    assert_eq!(reader.stack_dictionary().unwrap(), dictionary);
+    assert_eq!(reader.stack_ids().unwrap(), stacks);
+}
+
+/// With every optional section declared, the dictionary comes after the
+/// rollup stats and before the secondary sections.
+#[test]
+fn stack_dictionary_follows_the_trace_rollup_stats() {
+    let mut rows = crate::TraceRollupRows::new();
+    rows.record_span(
+        TraceId::from([1; 16]),
+        SpanId::from([1; 8]),
+        true,
+        1,
+        1,
+        0,
+        false,
+        None,
+        None,
+    );
+    let (rollup, stats) = rows.sealed_with_stats(&[]);
+    let dictionary = stack_dictionary();
+
+    // `with_stats` covers both ways out of the rollup stage.
+    for with_stats in [true, false] {
+        let mut counts = col_counts(present_all());
+        counts.trace_rollup = true;
+        counts.trace_rollup_stats = with_stats;
+        counts.stack_dictionary = true;
+        let (observed, trace, span, flags, drac, parent, durations, values, stacks) =
+            sample_columns(3);
+        let mut w = writer(counts);
+        w.summary(&summary()).unwrap();
+        w.metadata(&metadata_with_columns(Vec::new(), columns_table()))
+            .unwrap();
+        w.timestamps(&[1, 2, 3]).unwrap();
+        w.primary(entries()).unwrap();
+        w.observed_timestamps(&observed).unwrap();
+        w.trace_ids(&trace).unwrap();
+        w.span_ids(&span).unwrap();
+        w.flags(&flags).unwrap();
+        w.dropped_attribute_counts(&drac).unwrap();
+        w.parent_span_ids(&parent).unwrap();
+        w.durations(&durations).unwrap();
+        w.values(&values).unwrap();
+        w.stack_ids(&stacks).unwrap();
+        assert!(matches!(
+            w.stack_dictionary(&dictionary),
+            Err(Error::WriterMisuse(_))
+        ));
+        w.trace_rollup(&rollup).unwrap();
+        if with_stats {
+            assert!(matches!(
+                w.stack_dictionary(&dictionary),
+                Err(Error::WriterMisuse(_))
+            ));
+            w.trace_rollup_stats(&stats).unwrap();
+        }
+        assert!(matches!(
+            w.add_stream_batch(&batch()),
+            Err(Error::WriterMisuse(_))
+        ));
+        w.stack_dictionary(&dictionary).unwrap();
+        w.add_stream_batch(&batch()).unwrap();
+        let buf = w.finish().unwrap().into_inner();
+
+        let reader = crate::reader::ChunkReader::open(&buf).unwrap();
+        assert_eq!(reader.stack_dictionary().unwrap(), dictionary);
+        assert_eq!(reader.has_trace_rollup_stats(), with_stats);
+    }
+}
+
+#[test]
+fn stack_dictionary_misdeclared_is_rejected() {
+    // Declared without the stack_id column it resolves → fails at new().
+    let mut bad = col_counts(ColumnsPresent::default());
+    bad.stack_dictionary = true;
+    assert!(matches!(
+        ChunkWriter::new(Cursor::new(Vec::new()), bad),
+        Err(Error::WriterMisuse(_)),
+    ));
+
+    // Written when not declared → the stage is never reached.
+    let (.., stacks) = sample_columns(3);
+    let mut w = writer(col_counts(ColumnsPresent {
+        stack_id: true,
+        ..Default::default()
+    }));
+    w.summary(&summary()).unwrap();
+    w.metadata(&metadata_with_columns(Vec::new(), stack_id_manifest()))
+        .unwrap();
+    w.timestamps(&[1, 2, 3]).unwrap();
+    w.primary(entries()).unwrap();
+    w.stack_ids(&stacks).unwrap();
+    assert!(matches!(
+        w.stack_dictionary(&stack_dictionary()),
+        Err(Error::WriterMisuse(_))
+    ));
+    w.add_stream_batch(&batch()).unwrap();
+    let buf = w.finish().unwrap().into_inner();
+    let reader = crate::reader::ChunkReader::open(&buf).unwrap();
+    assert!(!reader.has_stack_dictionary());
+    assert!(reader.stack_dictionary().is_err());
+}
+
 // ── trace-id bloom (TBLM) ────────────────────────────────────────
 
 /// Chunk counts for a file carrying the trace_id column + index + bloom.
@@ -916,6 +1117,8 @@ fn trace_id_bloom_without_index_is_rejected() {
         link_index: false,
         trace_rollup: false,
         trace_rollup_stats: false,
+        stack_dictionary: false,
+        frame_sources: false,
         mid_fields: 0,
         high_fields: 0,
         stream_batches: 1,

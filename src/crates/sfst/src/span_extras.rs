@@ -708,6 +708,8 @@ mod tests {
                 link_index: false,
                 trace_rollup: false,
                 trace_rollup_stats: false,
+                stack_dictionary: false,
+                frame_sources: false,
                 mid_fields: 0,
                 high_fields: 0,
                 stream_batches: 1,

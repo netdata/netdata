@@ -70,15 +70,16 @@ add_netdata_to_nvidia_group() {
   add_user_to_gid "${group_gid}" "nvidia-dev"
 }
 
-# The dedicated IPMI plugin is executable only by root and its installed group.
-add_netdata_to_ipmi_plugin_group() {
+# ipmi.plugin and ebpf-profiler.plugin are executable only by root and their installed group.
+# Arguments: $1 = plugin file name, $2 = group name (for creation)
+add_netdata_to_plugin_group() {
   [ "${DOCKER_USR}" = "root" ] && return 0
 
   local group_gid
-  group_gid="$(stat -c %g /usr/libexec/netdata/plugins.d/ipmi.plugin 2> /dev/null || true)"
+  group_gid="$(stat -c %g "/usr/libexec/netdata/plugins.d/${1}" 2> /dev/null || true)"
   [ -z "${group_gid}" ] && return 0
 
-  add_user_to_gid "${group_gid}" "netdata-ipmi"
+  add_user_to_gid "${group_gid}" "${2}"
 }
 
 if [ "${DISABLE_TELEMETRY:-0}" != "0" ] ||
@@ -143,7 +144,8 @@ if [ "${EUID}" -eq 0 ]; then
     add_netdata_to_nvidia_group || true
   fi
 
-  add_netdata_to_ipmi_plugin_group || true
+  add_netdata_to_plugin_group ipmi.plugin netdata-ipmi || true
+  add_netdata_to_plugin_group ebpf-profiler.plugin netdata-ebpf-profiler || true
 
   # The image installs the capability-bearing worker as root:netdata, mode 0750.
   if [[ ${DOCKER_USR} != root && ${DOCKER_USR} != netdata && -f /usr/libexec/netdata/plugins.d/netdata-otelcol ]]; then

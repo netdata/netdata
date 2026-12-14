@@ -50,6 +50,7 @@
 //! - Traces signal: `trace_index`, `trace_bloom`, `span_extras`,
 //!   `trace_rollup` (the TIDX / TBLM / EVNB+LNKB / TRSU chunks),
 //!   `trace_combine` (the one trace assembler, shared with `sfsq`).
+//! - Profiles signal: `stack_dictionary` (the PDIC and PSRC chunks).
 //!
 //! The re-exports below are the public surface: those entry points plus
 //! the data vocabulary they exchange.
@@ -94,6 +95,7 @@ mod reader;
 mod row_index;
 mod schema;
 mod span_extras;
+mod stack_dictionary;
 mod trace_bloom;
 pub mod trace_combine;
 mod trace_index;
@@ -121,6 +123,7 @@ pub use reader::{read_summary, read_summary_path};
 pub use registry::{Evictions, File, Registry, RetentionPolicy};
 pub use row_index::RowIndex;
 pub use span_extras::{EventIndex, EventRef, EventRows, LinkIndex, LinkRef, LinkRows};
+pub use stack_dictionary::{FrameSources, StackDictionary, StackDictionaryBuilder};
 pub use trace_bloom::{RepeatFilter, TraceIdBloom};
 pub use trace_combine::{CombineOutcome, LoadedSources, SpanRef, SpanSource};
 pub use trace_index::TraceIdIndex;
@@ -152,8 +155,8 @@ pub use schema::{
     BitmapValue, ColumnEntry, ColumnType, ColumnsTable, DEFAULT_CARDINALITY_THRESHOLD,
     DroppedAttributeCounts, Durations, FieldEntry, FieldTable, FieldTier, Flags, HighField,
     Histogram, IdRanges, KvId, LeafStats, Metadata, NodeId, ObservedTimestamps, ParentSpanIds,
-    SchemaEdge, SchemaNode, SchemaTree, SpanId, SpanIds, Step, StreamBatch, Summary, TraceId,
-    TraceIds, ValueKind, ValueKinds,
+    SchemaEdge, SchemaNode, SchemaTree, SpanId, SpanIds, StackId, StackIds, Step, StreamBatch,
+    Summary, TraceId, TraceIds, ValueKind, ValueKinds, Values,
 };
 // Writer-input-only vocabulary stays crate-internal (Phase 2 owns the writer).
 pub(crate) use schema::{ALL_COLUMNS, ColumnSpec};
@@ -222,6 +225,21 @@ const CHUNK_TRACE_ROLLUP_STATS: chunk_file::ChunkId = *b"TRSS";
 // this file" for cross-file trace-by-id, at a 0.001% write-time FP target. Same
 // additive TOC-indexed contract as TIDX (see `trace_bloom`).
 const CHUNK_TRACE_BLOOM: chunk_file::ChunkId = *b"TBLM";
+// Profile per-row columns (profiles signal): the sample value and the id of
+// its call stack. Same cold-region placement and independent-optionality as
+// the other per-row columns; logs and traces files carry neither.
+const CHUNK_VALUES: chunk_file::ChunkId = *b"PVAL";
+const CHUNK_STACK_IDS: chunk_file::ChunkId = *b"PSTK";
+// Optional per-file stack dictionary (cold region, after the trace chunks —
+// matching the writer stage order): the call stacks the `PSTK` column
+// references, resolved to frame names. Same additive TOC-indexed contract as
+// TIDX (see `stack_dictionary`).
+const CHUNK_STACK_DICTIONARY: chunk_file::ChunkId = *b"PDIC";
+// Optional source file per frame of the stack dictionary, right after it:
+// parallel to PDIC's frame arrays, written only when a frame has a file.
+// Additive: PDIC is unchanged by it, and a reader that does not know PSRC
+// ignores it.
+const CHUNK_FRAME_SOURCES: chunk_file::ChunkId = *b"PSRC";
 
 /// Minimum number of logs in each stream batch. Files with fewer than
 /// `MIN_LOGS_PER_BATCH` total logs use a single batch; otherwise the

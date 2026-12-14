@@ -19,6 +19,7 @@ and chunk ids `src/crates/sfst/src/lib.rs`; the writer
 `src/crates/sfst/src/{reader.rs,index_reader.rs,index_reader/session.rs}`;
 payload types `src/crates/sfst/src/schema.rs`; the trace chunks
 `src/crates/sfst/src/{trace_index.rs,trace_bloom.rs,span_extras.rs,trace_rollup.rs}`;
+the profile stack dictionary `src/crates/sfst/src/stack_dictionary.rs`;
 the in-tree producer `src/crates/ng-index/src/indexing.rs`.
 
 ---
@@ -118,24 +119,34 @@ within its tier in the trailing bytes.
     "DRAC"      Vec<u32>  (per-row dropped_attributes_count)  No (per-row column)
     "PSPN"      8-byte arena (per-row parent_span_id)         No (per-row column)
     "DURN"      Vec<i64>  (per-row span duration, ns)         No (per-row column)
+    "PVAL"      Vec<i64>  (per-row profile sample value)      No (per-row column)
+    "PSTK"      8-byte arena (per-row profile stack ids)      No (per-row column)
     "TIDX"      TraceIdIndex  (trace_id fanout + sort permutation)  No (optional)
     "TBLM"      TraceIdBloom  (per-file trace-id bloom filter)  No (optional)
     "EVNB"      EventIndex  (per-row span event structure)    No (optional)
     "LNKB"      LinkIndex  (per-row span link structure)      No (optional)
     "TRSU"      TraceRollup  (per-file trace rollup rows)      No (optional)
     "TRSS"      TraceRollupStats  (per-row rollup stats)      No (optional)
+    "PDIC"      StackDictionary  (per-file profile call stacks)  No (optional)
+    "PSRC"      FrameSources  (source file per PDIC frame)     No (optional)
     "MF{hi}{lo}" PrefixMap<BitmapValue>  (mid-card field)     No (one per mid field)
     "HF{hi}{lo}" HighField  (high-card field, columnar SoA)   No (one per high field)
     "SB0{N}"    StreamBatch  (stream-batch N, fixed-width arena)  Yes (at least 1)
 
-The per-row column chunks (`OBTS`/`TRCE`/`SPAN`/`FLAG`/`DRAC`/`PSPN`/`DURN`) are
+The per-row column chunks
+(`OBTS`/`TRCE`/`SPAN`/`FLAG`/`DRAC`/`PSPN`/`DURN`/`PVAL`/`PSTK`) are
 **independently optional** — a file carries any subset, or none — and live in
 the **cold region after `PRIM`**, so a query decodes a column only on demand.
 `PSPN` (parent span id, 8-byte arena like `SPAN`; all-zero = root) and `DURN`
 (span duration in ns) are the **traces** signal's columns, and `OBTS` is
 logs-only (spans have no observed time); `trace_id`/`span_id`/`flags`/`DRAC`
-are written by both signals. In-tree, logs indexing supplies exactly the five
-log columns and traces indexing the six span columns.
+are written by both signals. `PVAL` (the sample's value, in the unit its
+`profile.unit` facet names) and `PSTK` (the id of the sample's call stack, an
+8-byte arena holding the `u64` stack id little-endian; resolved through `PDIC`)
+are the **profiles** signal's columns. In-tree, logs indexing supplies exactly
+the five log columns, traces indexing the six span columns, and profiles
+indexing `PVAL` and `PSTK`, plus `TRCE`/`SPAN` (from the sample's link) when
+any sample of the file has one.
 A column is present iff the `META` `ColumnsTable` lists it; readers consult the
 manifest (not the chunk table) for presence + type. Each holds exactly one
 value per row, in the same chronological order as `TIMS` and the stream
@@ -290,11 +301,61 @@ rollup's counts, `root start ≤ max start ≤ max_end − min_start`, and a zer
 root start on rows without a root candidate. Files sealed before it carry
 `TRSU` alone; consumers fall back for those.
 
+The optional `PDIC` chunk is the **per-file stack dictionary** (profiles
+signal): the call stacks the `PSTK` column references, resolved to frame
+names, each stored once however many rows share it. A stack id is a content
+hash of the stack's frames, assigned by the producer, so the same stack has
+the same id in every file and dictionaries of different files merge by id.
+Columnar and self-contained — it has its own string table and does **not**
+use `KvId`s: `strings` (`Vec<String>`, every distinct frame name and frame
+kind), `frame_names` / `frame_kinds` (`Vec<u32>`, one entry per distinct
+`(name, kind)` frame, indexes into `strings`; the kind is the frame's runtime,
+e.g. `native`/`kernel`/`jvm`, or empty), `stack_ids` (`Vec<u64>`, strictly
+ascending, so a lookup is a binary search), `stack_offsets` (`Vec<u32>`, one
+more than the stacks: stack `i`'s frames are
+`stack_frames[stack_offsets[i]..stack_offsets[i + 1]]`) and `stack_frames`
+(`Vec<u32>`, indexes into the frame arrays, **leaf first**).
+
+It lives after the trace chunks (`TRSS`), requires the `PSTK` column whose
+ids it resolves (the writer rejects PDIC-without-PSTK at declaration, and the
+reader symmetrically rejects a dictionary in a file without the column), is
+written only when it holds at least one stack, and is detected via the TOC
+(`IndexReader::has_stack_dictionary`). Readers validate at decode
+(`IndexReader::stack_dictionary`): parallel frame arrays with string indexes
+in range, offsets from 0 to the frame-index count without decreasing, frame
+indexes in range, and strictly ascending ids; a violation rejects the chunk
+with `Error::CorruptIndex`. That every `PSTK` id has a dictionary entry is a
+trusted-producer invariant, not validated: a row whose id is missing resolves
+to no frames, never a panic. Same additive TOC-indexed contract as `TIDX`:
+presence needs no format version bump, and pre-profiles readers ignore it.
+
+The optional `PSRC` chunk holds the **source file of each `PDIC` frame**
+(the file that defines the frame's function, as the sender named it):
+`files` (`Vec<String>`, every distinct source file name) and `frame_files`
+(`Vec<u32>`, one entry per frame of `PDIC`, parallel to `frame_names` /
+`frame_kinds`: `0` when the frame's source file is unknown, otherwise one
+more than its index into `files`). The source file is part of a frame's
+identity: two functions of one name and kind in two files are two entries
+of the `PDIC` frame arrays (which may therefore repeat a `(name, kind)`
+pair), and the producer's stack id hashes the file of a frame that has one.
+A frame without a file is stored, and hashed, as before `PSRC` existed.
+
+`PSRC` lives right after `PDIC`, requires it (the writer rejects
+PSRC-without-PDIC at declaration), is written only when at least one frame
+has a source file, and is detected via the TOC
+(`IndexReader::has_frame_sources`). `IndexReader::stack_dictionary` decodes
+it with the dictionary and rejects (`Error::CorruptIndex`) a `frame_files`
+that is not one entry per frame or that points past `files`. Additive in
+both directions: `PDIC` is byte-for-byte what it is without `PSRC`, so a
+file sealed before `PSRC` reads as frames without a source file, and a
+reader that does not know `PSRC` ignores it and still resolves every stack
+by name and kind.
+
 The signal split is producer policy, not format law: the format only fixes
 what each id carries and that everything but `TIMS`/`PRIM`/one `SB{i}` is
 optional. In-tree, `TIDX`/`TBLM`/`EVNB`/`LNKB`/`TRSU`/`TRSS` are written only by
-traces indexing (log trace ids are correlation ids, not a grouping key);
-logs indexing emits none of them.
+traces indexing (log trace ids are correlation ids, not a grouping key) and
+`PDIC`/`PSRC` only by profiles indexing; logs indexing emits none of them.
 
 The rows are listed in the order the canonical producer emits chunk
 bodies. This order is **not** part of the format contract — readers
@@ -303,7 +364,7 @@ above) — but the producer puts `SUMR`, `META`, `TIMS`, `PRIM` (the
 chunks a query open always needs: `SUMR` first so a recovery-only
 reader can stop after the summary; `IndexReader::open` decodes
 `SUMR`+`META`+`PRIM` eagerly) into a hot prefix, ahead of the cold
-region — the per-row columns and trace chunks, then the mid/high field
+region — the per-row columns, trace chunks and stack dictionary, then the mid/high field
 chunks (read only when a field is filtered or faceted) and the stream
 batches (read only when materializing rows). `PRIM` closes the prefix;
 everything after it, fields and batches included, is one contiguous
@@ -440,7 +501,7 @@ Heavy query-time metadata:
     pub struct ColumnEntry {
         pub name: String,        // "observed_ts" | "trace_id" | "span_id" | "flags"
                                  //   | "dropped_attributes_count" | "parent_span_id"
-                                 //   | "duration"
+                                 //   | "duration" | "value" | "stack_id"
         pub ty:   ColumnType,    // I64 | U32 | FixedBytes(n)
     }
 
@@ -590,6 +651,8 @@ a synthesized `ingestion_ns + k` fallback for the k-th record with
 neither field set, so every log has a well-defined timestamp. Traces
 key each row on the span's `start_time_unix_nano`, zero starts
 synthesized the same way; there is no observed-time fallback for spans.
+Profiles key each row on the sample's earliest timestamp, or the
+profile's start time when the sample carries none.
 Every log has a well-defined timestamp either way.
 
 Required: the writer's ordered API makes it impossible to omit this
@@ -712,9 +775,9 @@ existing chunk's bincode layout, a file without it simply omits it,
 and a reader that does not know it reads the rest unchanged. Adding
 one therefore needs **no version bump**. The optional per-row columns,
 the `TIDX` trace_id index, the `TBLM` trace-id bloom, the
-`EVNB`/`LNKB` span event/link structures, and the `TRSU`/`TRSS` trace
-rollup and its stats (see [§ Chunk Ids](#chunk-ids)) follow exactly this
-rule.
+`EVNB`/`LNKB` span event/link structures, the `TRSU`/`TRSS` trace
+rollup and its stats, and the `PDIC` stack dictionary (see
+[§ Chunk Ids](#chunk-ids)) follow exactly this rule.
 
 ### When to bump the version
 

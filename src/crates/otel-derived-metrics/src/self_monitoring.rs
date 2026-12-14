@@ -61,6 +61,7 @@ pub(crate) struct IngestOutcomes {
     metric_data_points: Counter<Acceptance>,
     log_records: Counter<Storing>,
     spans: Counter<Storing>,
+    profile_samples: Counter<Storing>,
     wal_events_queued: Gauge<Queued>,
     /// The length of the ingestor's queue of WAL file events to the ledger:
     /// the sender of those events keeps it ([`Self::wal_events_queued`]).
@@ -102,6 +103,14 @@ impl IngestOutcomes {
             chart_type: ChartType::Line,
             priority: 150_002,
         })?;
+        let profile_samples = builder.counter::<Storing>(ChartDescriptor {
+            title: "Profile samples received".into(),
+            units: "samples/s".into(),
+            family: "ingest".into(),
+            context: "netdata.otel.profile_samples".into(),
+            chart_type: ChartType::Stacked,
+            priority: 150_003,
+        })?;
         let metric_set = builder.build()?;
         let aggregator = SharedAggregator::new(&metric_set);
         Ok(Self {
@@ -110,6 +119,7 @@ impl IngestOutcomes {
             metric_data_points,
             log_records,
             spans,
+            profile_samples,
             wal_events_queued,
             wal_events_queued_now: Arc::default(),
         })
@@ -151,6 +161,7 @@ impl IngestOutcomes {
         match signal {
             Signal::Logs => self.log_records,
             Signal::Traces => self.spans,
+            Signal::Profiles => self.profile_samples,
         }
     }
 
@@ -276,6 +287,8 @@ impl DerivationHealth {
             let (derivation, adjusted) = match signal {
                 Signal::Logs => (Derivation::Logs, self.adjusted_log_records),
                 Signal::Traces => (Derivation::Traces, self.adjusted_requests),
+                // No per-service metrics are derived from profiles.
+                Signal::Profiles => continue,
             };
             measurements
                 .set_value(self.services, derivation, stats.entities as f64)

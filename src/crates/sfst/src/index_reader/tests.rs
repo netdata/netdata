@@ -70,6 +70,8 @@ fn trace_file_with_bloom(
         dropped_attributes_count: true,
         parent_span_id: true,
         duration: true,
+        value: false,
+        stack_id: false,
     };
     let counts = ChunkCounts {
         columns,
@@ -79,6 +81,8 @@ fn trace_file_with_bloom(
         link_index: false,
         trace_rollup: false,
         trace_rollup_stats: false,
+        stack_dictionary: false,
+        frame_sources: false,
         mid_fields: 0,
         high_fields: 0,
         stream_batches: 1,

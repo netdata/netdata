@@ -38,7 +38,7 @@ axum = { workspace = true }
 flate2 = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
-opentelemetry-proto = { workspace = true, features = ["with-serde"] }
+opentelemetry-proto = { workspace = true, features = ["with-serde", "profiles"] }
 regex = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 serde_regex = { workspace = true }

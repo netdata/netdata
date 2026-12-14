@@ -28,7 +28,7 @@ impl Ledger {
     /// Run retention for every tenant of every signal, then leave the
     /// totals of each signal's index files for the storage charts.
     pub(super) async fn evaluate_retention_of_all_tenants(&mut self) {
-        for signal in [Signal::Logs, Signal::Traces] {
+        for signal in [Signal::Logs, Signal::Traces, Signal::Profiles] {
             let registries = self.pipelines.get(signal).registries().clone();
             let tenant_ids = registries.read().await.tenant_ids();
 

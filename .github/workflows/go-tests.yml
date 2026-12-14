@@ -68,6 +68,7 @@ jobs:
             src/health/notifications/alarm-notify/**
             src/collectors/cgroups.plugin/cgroup-name/**
             src/collectors/ebpf.plugin/ebpfgo.plugin/**
+            src/collectors/ebpf.plugin/ebpfprofiler.plugin/**
             src/collectors/utils/exec-signals.h
             src/collectors/utils/nd-file-reader.*
             src/collectors/utils/nd-process-tree.*
@@ -79,6 +80,7 @@ jobs:
             **/*.md
             src/go/**/metadata.yaml
             src/collectors/ebpf.plugin/ebpfgo.plugin/metadata.yaml
+            src/collectors/ebpf.plugin/ebpfprofiler.plugin/metadata.yaml
             packaging/repoconfig/
       - name: List all changed files in pattern
         continue-on-error: true

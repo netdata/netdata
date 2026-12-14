@@ -865,6 +865,10 @@ if issystemd; then
     for path in "${unit_path}" ${override_paths} ; do
       rm_file "${path}"
     done
+    # The drop-in directories, when the removal above left them empty.
+    for path in ${override_paths} ; do
+      rmdir "$(dirname "${path}")" 2> /dev/null || true
+    done
   done
 
   rm_file /usr/lib/systemd/journald@netdata.conf.d/netdata.conf

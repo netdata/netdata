@@ -10,6 +10,9 @@
 //!   could not serve.
 //! - `materialize` — materialized-row label correctness
 //!   (tests/materialize.rs).
+//! - `profiles` — the profiles signal's storage: the `value`/`stack_id`
+//!   columns and the stack dictionary, written and read back
+//!   (tests/profiles.rs).
 //! - `query` — the `IndexReader` query API: `matched_count`,
 //!   `matched_positions`, `facets`, and `timeline` (tests/query.rs).
 //! - `round_trip` — format round-trip: write files with the looser
@@ -20,6 +23,7 @@
 //!   rank-bounded-extraction proof (tests/trace_plan.rs).
 pub mod fixture;
 mod materialize;
+mod profiles;
 mod query;
 mod round_trip;
 mod trace_plan;

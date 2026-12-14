@@ -39,6 +39,13 @@
 //! `after`/`before` to a recent window before querying) is the CALLER's
 //! responsibility — the wire adapter of each data mode — not this
 //! module's. A raw `0..0` here is an empty query, deliberately.
+//!
+//! Nothing above is specific to traces but the chunk indexing function,
+//! so the profiles pipeline captures through the same supplier
+//! ([`TracesSourceSupplier::for_chunk_indexing`] with
+//! `ng_index::index_profiles_range`, `rpc/profiles.rs`): the source
+//! types are the engine's signal-neutral ones (`sfsq::profiles` aliases
+//! them).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -58,7 +65,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use wal::prefix::tail_start;
 
-use crate::ledger::wal_prefix::{WalPrefixes, index_chunk};
+use crate::ledger::wal_prefix::{ChunkIndexFn, WalPrefixes, index_chunk};
 
 /// Filename extensions of the source-id derivation (the registries'
 /// own on-disk extensions, which those crates keep private).
@@ -135,21 +142,45 @@ pub(crate) struct TracesSourceSupplier {
     /// The active WALs' chunk boundaries, kept current across queries and
     /// shared with the chunk indexer.
     prefixes: Arc<WalPrefixes>,
+    /// Indexes one chunk of an active WAL of the supplier's signal.
+    index_range: ChunkIndexFn,
     /// Reading evicted files back; `None` when remote storage is disabled.
     remote: Option<RemoteRead>,
 }
 
 impl TracesSourceSupplier {
+    /// The traces supplier: chunks index with
+    /// `ng_index::index_traces_range`.
     pub(crate) fn new(
         registries: Arc<RwLock<TenantRegistries>>,
         chunk_cache: Arc<ChunkCache>,
         prefixes: Arc<WalPrefixes>,
         remote: Option<RemoteRead>,
     ) -> Self {
+        Self::for_chunk_indexing(
+            registries,
+            chunk_cache,
+            prefixes,
+            remote,
+            ng_index::index_traces_range,
+        )
+    }
+
+    /// A supplier over another signal's pipeline: `registries` and
+    /// `prefixes` are that signal's, and `index_range` is its range
+    /// indexing function (the one its WAL frames decode with).
+    pub(crate) fn for_chunk_indexing(
+        registries: Arc<RwLock<TenantRegistries>>,
+        chunk_cache: Arc<ChunkCache>,
+        prefixes: Arc<WalPrefixes>,
+        remote: Option<RemoteRead>,
+        index_range: ChunkIndexFn,
+    ) -> Self {
         Self {
             registries,
             chunk_cache,
             prefixes,
+            index_range,
             remote,
         }
     }
@@ -447,7 +478,7 @@ impl TracesSourceSupplier {
         {
             Ok(boundaries) => boundaries,
             Err(e) => {
-                tracing::warn!(seq = wal.id.seq, "traces WAL {e}");
+                tracing::warn!(seq = wal.id.seq, "active WAL {e}");
                 return None;
             }
         };
@@ -463,13 +494,13 @@ impl TracesSourceSupplier {
                 return None;
             }
             let seq = wal.id.seq;
-            // Traces chunk indexing for this byte range, singleflighted
-            // through the shared cache — normally a hit, as the chunk
-            // indexer indexed it when the writer synced; otherwise this
-            // joins its indexing or indexes it. (seq, index) keys never
-            // collide with logs because seqs are process-global (one
-            // shared highwater).
-            let init = index_chunk(ng_index::index_traces_range, wal.path.clone(), *chunk);
+            // The signal's chunk indexing for this byte range,
+            // singleflighted through the shared cache — for traces
+            // normally a hit, as the chunk indexer indexed it when the
+            // writer synced; otherwise this joins its indexing or indexes
+            // it. (seq, index) keys never collide across signals because
+            // seqs are process-global (one shared highwater).
+            let init = index_chunk(self.index_range, wal.path.clone(), *chunk);
             match self.chunk_cache.get_or_index(seq, chunk.index, init).await {
                 Ok(indexed) => chunks.push(ResolvedChunk {
                     index: chunk.index,
@@ -481,7 +512,7 @@ impl TracesSourceSupplier {
                     tracing::warn!(
                         seq,
                         index = chunk.index,
-                        "traces chunk indexing failed; refusing this WAL: {e}"
+                        "chunk indexing failed; refusing this WAL: {e}"
                     );
                     return None;
                 }

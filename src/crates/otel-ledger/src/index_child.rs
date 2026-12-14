@@ -120,6 +120,7 @@ pub fn run(
     let index = match signal {
         Signal::Logs => ng_index::index_logs_file,
         Signal::Traces => ng_index::index_traces_file,
+        Signal::Profiles => ng_index::index_profiles_file,
     };
 
     let metrics = ng_index::Metrics::new();

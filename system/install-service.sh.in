@@ -285,6 +285,17 @@ install_systemd_service() {
     fi
   fi
 
+  # Drop-ins that optional plugins stage with their binary: ebpf-profiler.plugin
+  # needs CAP_SYSLOG in the capability bounding set of the service.
+  for dropin in ebpf-profiler.conf; do
+    if [ -f "${SVC_SOURCE}/systemd/netdata.service.d/${dropin}" ]; then
+      if ! { mkdir -p "${SVCDIR}/netdata.service.d" &&
+        install -p -m 0644 -o 0 -g 0 "${SVC_SOURCE}/systemd/netdata.service.d/${dropin}" "${SVCDIR}/netdata.service.d/${dropin}"; }; then
+        warning "Failed to install the systemd drop-in ${dropin}."
+      fi
+    fi
+  done
+
   if [ "$(check_systemd)" = "YES" ]; then
     if ! systemctl daemon-reload; then
       warning "Failed to reload systemd unit files."

@@ -346,9 +346,20 @@ reinvent IPC. Libraries:
 - Go: module `github.com/netdata/plugin-ipc/src/go`, packages under `pkg/netipc/` (a module dependency, not vendored)
 - Rust: `src/crates/netipc/`
 
-Both clients (consume) and servers (offer) exist in all three languages. Real example:
-`src/collectors/cgroups.plugin/cgroup-netipc.c` is a netipc server offering cgroup metadata to other plugins. Upstream
-spec, tests, fuzz suite: <https://github.com/netdata/plugin-ipc>.
+Both clients (consume) and servers (offer) exist in all three languages. Upstream spec, tests, fuzz suite:
+<https://github.com/netdata/plugin-ipc>.
+
+cgroups.plugin offers two services; pick by what you need:
+
+- `cgroups-snapshot` (`src/collectors/cgroups.plugin/cgroup-netipc.c`): the list of monitored cgroups with their chart
+  name and state. No labels.
+- `cgroups-lookup` (`src/collectors/cgroups.plugin/cgroup-lookup-netipc.c`): for a batch of cgroup paths, the
+  orchestrator, name and chart labels (`k8s_namespace`, `k8s_pod_name`, ...) of each. Use it to name the workload of a
+  process. Consumers: `src/collectors/apps.plugin/apps-cgroups-lookup-client.c` (C) and
+  `src/collectors/ebpf.plugin/ebpfprofiler.plugin/cgroupnames.go` (Go).
+
+A consumer MUST keep working while the service is away (the Agent may run without cgroups.plugin): retry on a timer,
+never per item, and bound the cache and the logging.
 
 - Go endpoints MUST take the run directory and auth token from `src/go/pkg/netipcenv`, which matches the C helpers.
 - A job whose unit several hosts can collect registers the unit with its plugin's `Consumer` from

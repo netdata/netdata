@@ -186,6 +186,7 @@ jobs:
       matrix:
         tree:
           - src/go
+          - src/collectors/ebpf.plugin/ebpfprofiler.plugin
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

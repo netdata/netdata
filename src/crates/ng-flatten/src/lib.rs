@@ -58,10 +58,12 @@
 
 pub mod common;
 pub mod logs;
+pub mod profiles;
 pub mod traces;
 
 pub use common::*;
 pub use logs::*;
+pub use profiles::*;
 pub use traces::*;
 
 #[cfg(test)]

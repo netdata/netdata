@@ -1,0 +1,6 @@
+# The Agent owns the profiler process and the capability bounding set of the
+# removed drop-in; restart only after final erasure, not upgrade.
+if [ "$1" -eq 0 ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || :
+    systemctl try-restart netdata.service || :
+fi

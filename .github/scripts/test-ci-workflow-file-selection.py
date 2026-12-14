@@ -386,6 +386,7 @@ new AsyncFunction('github', 'context', input.script)(github, context).then(conso
                 "src/go/**",
                 "src/collectors/cgroups.plugin/cgroup-name/**",
                 "src/collectors/ebpf.plugin/ebpfgo.plugin/**",
+                "src/collectors/ebpf.plugin/ebpfprofiler.plugin/**",
             }
             <= literal_block(check_files_step, "files")
         )

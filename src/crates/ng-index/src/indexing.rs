@@ -17,12 +17,18 @@
 //!   `parent_span_id`/`duration` (`PSPN`/`DURN`), the event/link structures
 //!   (`EVNB`/`LNKB`), the per-file trace rollup (`TRSU`), and the `TIDX`
 //!   index + `TBLM` bloom over the chronological trace ids.
+//! - **profiles** (`populate_profile_row_index`): one row per sample; per-row
+//!   columns `value`/`stack_id` (`PVAL`/`PSTK`), plus `trace_id`/`span_id`
+//!   when any sample is linked to a span, and the per-file stack dictionary
+//!   (`PDIC`) merged from every frame's. No trace-id index (the ids are
+//!   correlation ids, as in logs), no rollup, events or links.
 //!
 //! Entry points: file indexing — [`index_logs_dir`] (logs, from a WAL directory)
-//! and [`index_logs_file`] / [`index_traces_file`] (from one WAL path;
-//! the `otel-ledger` indexing operation) — and chunk indexing
-//! [`index_logs_range`] / [`index_traces_range`] (the on-query chunk over
-//! an active WAL's durable prefix). Both paths of a signal share one populate
+//! and [`index_logs_file`] / [`index_traces_file`] / [`index_profiles_file`]
+//! (from one WAL path; the `otel-ledger` indexing operation) — and chunk
+//! indexing [`index_logs_range`] / [`index_traces_range`] /
+//! [`index_profiles_range`] (the on-query chunk over an active WAL's durable
+//! prefix). Both paths of a signal share one populate
 //! fn, so chunk bytes match an indexed file over the same frames. Also
 //! [`to_sfst_tree`], the canonical ng-flatten→sfst schema-tree conversion (the
 //! `sfsq` tail scan reuses it). Consumers: `otel-ledger`, `sfsq`, this crate's
@@ -33,7 +39,7 @@ use std::path::Path;
 use bumpalo::Bump;
 use sfst::{
     DroppedAttributeCounts, Durations, Flags, ObservedTimestamps, ParentSpanIds, SpanId, SpanIds,
-    TraceId, TraceIds,
+    StackId, StackIds, TraceId, TraceIds, Values,
 };
 use sfst::{IndexWriter, KvSlot, RowIndex};
 
@@ -672,6 +678,185 @@ pub fn index_traces_file(
     let (summary, _metadata) = IndexWriter::write_file(&row_index, out_path, content_meta)?;
     let size = std::fs::metadata(out_path)?.len();
     Ok((summary, size))
+}
+
+/// The profiles analog of `populate_trace_row_index`: decode
+/// `FlattenedProfileRequest` frames, intern each sample's entries (resource ++
+/// scope ++ sample), feed one row per sample keyed on the sample's `ts`, and
+/// accumulate the sample per-row columns — `value`, `stack_id`, and the linked
+/// `trace_id`/`span_id`. Every frame's stack dictionary merges into one
+/// per-file dictionary: a stack id is a content hash, so the same stack in two
+/// frames is the same entry.
+fn populate_profile_row_index(
+    reader: &mut wal::Reader,
+    row_index: &mut RowIndex<'_>,
+    metrics: &Metrics,
+) -> Result<SfstStats, Error> {
+    // The current codec, or the previous one (frames without a source
+    // file): WAL files written before the upgrade are still indexed.
+    let payload_format = reader.header().payload_format;
+    if !ng_flatten::profile_frame_format_supported(payload_format) {
+        return Err(Error::PayloadFormat {
+            found: payload_format,
+            expected: ng_flatten::PROFILE_FRAME_PAYLOAD_FORMAT,
+        });
+    }
+    let mut stats = SfstStats::default();
+    let mut kv = String::new();
+    let mut flattener = ng_flatten::Flattener::new();
+
+    let mut values: Vec<i64> = Vec::new();
+    let mut stack_ids = StackIds::default();
+    let mut trace_ids = TraceIds::default();
+    let mut span_ids = SpanIds::default();
+    let mut stacks = sfst::StackDictionaryBuilder::default();
+
+    loop {
+        let frame = {
+            let _t = metrics.scope("read");
+            match reader.next_frame()? {
+                Some(frame) => frame,
+                None => break,
+            }
+        };
+        stats.frames += 1;
+        metrics.add_frames(1);
+        metrics.add_bytes(frame.data.len() as u64);
+
+        let flattened: ng_flatten::FlattenedProfileRequest = {
+            let _t = metrics.scope("deserialize");
+            ng_flatten::decode_profile_frame(frame.data, payload_format).map_err(|err| {
+                Error::BincodeDecode {
+                    frame: stats.frames,
+                    err,
+                }
+            })?
+        };
+
+        let _t = metrics.scope("fill");
+        let tree = &flattened.tree;
+        let _ = flattener.merge_tree(tree);
+        let paths: Vec<String> = (0..tree.len() as NodeId).map(|id| tree.path(id)).collect();
+
+        // Merge this frame's stacks into the file's dictionary, resolving
+        // each frame index to its `(name, kind, source file)` strings — the
+        // positions are frame-local, the strings and the id are not. A frame index the
+        // frame's own dictionary lacks is skipped, as the flattener's id hash
+        // skips it. A stack an earlier frame already added is ignored.
+        for stack in &flattened.stacks.stacks {
+            stacks.add_with_files(
+                stack.id,
+                stack
+                    .frames
+                    .iter()
+                    .filter_map(|&f| flattened.stacks.frame(f)),
+            );
+        }
+
+        let mut tokens: Vec<KvSlot> = Vec::new();
+        let mut records = 0u64;
+        for rg in &flattened.resources {
+            let resource_tokens =
+                intern_entries(row_index, &rg.resource, &paths, &mut kv, &mut stats);
+            tokens.clear();
+            tokens.extend_from_slice(&resource_tokens);
+
+            for sg in &rg.scopes {
+                let scope_tokens =
+                    intern_entries(row_index, &sg.scope, &paths, &mut kv, &mut stats);
+                tokens.extend_from_slice(&scope_tokens);
+
+                for sample in &sg.samples {
+                    records += 1;
+
+                    // Sample entries intern straight into the row token list;
+                    // the truncate re-establishes the shared resource+scope
+                    // prefix.
+                    tokens.truncate(resource_tokens.len() + scope_tokens.len());
+                    intern_entries_into(
+                        row_index,
+                        &sample.entries,
+                        &paths,
+                        &mut kv,
+                        &mut stats,
+                        &mut tokens,
+                    );
+
+                    // ts resolved at ingest (sample/profile/clock); always concrete.
+                    row_index.row(sample.ts, &tokens);
+
+                    // Per-row sample columns, one value per row (parallel to
+                    // the row just fed) so they stay aligned for the
+                    // write-time remap.
+                    values.push(sample.value);
+                    stack_ids.push(StackId::from_u64(sample.stack_id));
+                    trace_ids.push(TraceId::from(*sample.trace_id.as_bytes()));
+                    span_ids.push(SpanId::from(*sample.span_id.as_bytes()));
+                }
+
+                tokens.truncate(resource_tokens.len());
+            }
+        }
+        stats.records += records;
+        metrics.add_records(records);
+    }
+
+    row_index.tree = Some(to_sfst_tree(&flattener.into_tree()));
+    row_index.values = Some(Values(values));
+    row_index.stack_ids = Some(stack_ids);
+    // A sample's link to a span is optional and most profilers never set it:
+    // the id columns are written (both, row-aligned) only when some sample of
+    // the file is linked, so an unlinked file carries no all-zero columns.
+    if trace_ids.any_set() || span_ids.any_set() {
+        row_index.trace_ids = Some(trace_ids);
+        row_index.span_ids = Some(span_ids);
+    }
+    // The writer skips the chunk when the dictionary is empty (no rows).
+    row_index.stack_dictionary = Some(stacks.finish());
+
+    metrics.set_incomplete_tail(reader.incomplete_tail());
+    Ok(stats)
+}
+
+/// Index a single flattened **profiles** WAL file into an SFST file — the
+/// profiles analog of [`index_traces_file`]. Populates the sample per-row
+/// columns and the stack dictionary; returns the `sfst::Summary` + written
+/// file size.
+pub fn index_profiles_file(
+    wal_path: &Path,
+    out_path: &Path,
+    metrics: &Metrics,
+) -> Result<(sfst::Summary, u64), Error> {
+    let mut reader = wal::Reader::open(wal_path)?;
+    let content_meta = reader.header().content_meta.clone();
+    let arena = Bump::new();
+    let mut row_index = RowIndex::new(&arena, CARDINALITY_THRESHOLD);
+    populate_profile_row_index(&mut reader, &mut row_index, metrics)?;
+    let _t = metrics.scope("write");
+    let (summary, _metadata) = IndexWriter::write_file(&row_index, out_path, content_meta)?;
+    let size = std::fs::metadata(out_path)?.len();
+    Ok((summary, size))
+}
+
+/// The **profiles** counterpart of [`index_traces_range`]: an in-memory SFST
+/// over a frame-aligned `range` of an active flattened-profiles WAL — on-query
+/// chunk indexing over the durable-unindexed prefix. Same typed tree, sample
+/// per-row columns and stack dictionary as [`index_profiles_file`], so the
+/// chunks are byte-identical to an indexed file over the same frames. The
+/// caller cross-checks `summary.record_count` against the expected count to
+/// detect a truncated prefix (the check `open_range` defers).
+pub fn index_profiles_range(
+    wal_path: &Path,
+    range: wal::FrameRange,
+) -> Result<(sfst::Summary, Vec<u8>), Error> {
+    let mut reader = wal::Reader::open_range(wal_path, range)?;
+    let content_meta = reader.header().content_meta.clone();
+    let arena = Bump::new();
+    let mut row_index = RowIndex::new(&arena, CARDINALITY_THRESHOLD);
+    populate_profile_row_index(&mut reader, &mut row_index, &Metrics::new())?;
+    let cursor = std::io::Cursor::new(Vec::new());
+    let (cursor, summary, _metadata) = IndexWriter::write_into(&row_index, cursor, content_meta)?;
+    Ok((summary, cursor.into_inner()))
 }
 
 #[cfg(test)]

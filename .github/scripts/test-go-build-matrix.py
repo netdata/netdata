@@ -20,6 +20,7 @@ MODULE_VERSIONS = {
     BRIDGE: '1.24.0',
     'src/collectors/cgroups.plugin/cgroup-name': '1.26.0',
     'src/collectors/ebpf.plugin/ebpfgo.plugin': '1.25.0',
+    'src/collectors/ebpf.plugin/ebpfprofiler.plugin': '1.27.0',
     'src/health/notifications/alarm-notify': '1.23.0',
 }
 PLATFORMS = {

@@ -29,6 +29,7 @@ memmap2 = { workspace = true }
 tokio-util = { workspace = true }
 libc = { workspace = true }
 regex = { workspace = true }
+hashbrown = { workspace = true }
 
 [dev-dependencies]
 clap = { workspace = true }
