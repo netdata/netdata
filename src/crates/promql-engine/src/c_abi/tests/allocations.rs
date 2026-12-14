@@ -157,8 +157,9 @@ fn only_a_fully_accounted_cursor_chain_can_skip_the_row_sweep() {
         let external = collect(Some(slot));
         assert_eq!(external.provider_calls, native.provider_calls);
         assert_eq!(external.samples_fetched, native.samples_fetched);
-        // Any external owner requires the full sweep, even if it returned zero at open.
-        assert!(external.work > native.work);
+        // After 2, 3 and 4s the cursor still owns a series, selection and query.
+        // Each external sweep polls all four. At 5s the reader is already closed.
+        assert_eq!(external.work, native.work + 3 * 4);
     }
 }
 
