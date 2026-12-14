@@ -228,13 +228,8 @@ func TestOwnershipUnitOfTwoJobs(t *testing.T) {
 	job := func(name string) ownership.Unit {
 		return ownership.Unit{ID: "manual:x", Group: testGroup, Module: "snmp", Job: name}
 	}
-	startOrder := map[string][]string{"a": {"sw-2", "sw-1"}, "b": {"sw-1", "sw-2"}}
-	for _, id := range ids {
-		c := tc.startConsumer(id, runDirs[id], nil)
-		for _, name := range startOrder[id] {
-			c.Set(name, job(name))
-		}
-	}
+	a := tc.startConsumer("a", runDirs["a"], map[string]ownership.Unit{"sw-2": job("sw-2")})
+	b := tc.startConsumer("b", runDirs["b"], map[string]ownership.Unit{"sw-1": job("sw-1")})
 
 	want := []status.UnitRow{{
 		ID:         "manual:x",
@@ -243,6 +238,15 @@ func TestOwnershipUnitOfTwoJobs(t *testing.T) {
 		Owner:      tc.member(active),
 		Candidates: []status.Identity{tc.member("a"), tc.member("b")},
 	}}
+	// Force the first labels to reach the view before the second jobs join.
+	// The next renewal on a changes only its local job label.
+	first := want[0]
+	first.Job = "sw-2"
+	tc.wait(ownershipWait, "both members show their initial job", func() bool {
+		return assert.ObjectsAreEqual([]status.UnitRow{first}, tc.unitRows("a")) && assert.ObjectsAreEqual(want, tc.unitRows("b"))
+	})
+	a.Set("sw-1", job("sw-1"))
+	b.Set("sw-2", job("sw-2"))
 	tc.wait(ownershipWait, "both members show the first job", func() bool {
 		return assert.ObjectsAreEqual(want, tc.unitRows("a")) && assert.ObjectsAreEqual(want, tc.unitRows("b"))
 	})

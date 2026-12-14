@@ -168,7 +168,7 @@ sequenceDiagram
   - on every view change;
   - at the core's next deadline;
   - on an operator request;
-  - when the local unit list changes;
+  - when a local lease starts or its node or job labels change;
   - when a local lease ends.
 - A new takeover epoch is written durably before it is advertised, reported or answered.
 - Operator requests are served one at a time between evaluations.
@@ -292,7 +292,7 @@ sequenceDiagram
 
     C->>S: renew leases (normally every 5 s)
     S->>S: apply leases and read published answers
-    opt a unit added or removed, or its node changed
+    opt a lease starts or ends, or its node or labels change
         S-)R: wake without waiting for a decision
     end
     S-->>C: latest decision or PENDING per admitted unit
@@ -426,9 +426,10 @@ jobs, but two other paths keep running on every member:
 
 **How fast an answer changes**
 
-- Each request updates leases and reads the latest published decisions. Adding or removing a unit or changing its
-  node wakes the runtime. The service never waits for the runtime to publish before answering a request, so slow
-  evaluations cannot delay the consumer's remaining batches.
+- Each request updates leases and reads the latest published decisions. The runtime wakes when a lease starts or
+  ends, or its node or job labels change. A label change refreshes the local status view without invalidating the
+  ownership decision. The service answers without waiting for publication, so a slow evaluation cannot hold up
+  the consumer's remaining batches.
 - The last lease ending invalidates the unit's decision. A new membership gets `PENDING` until the runtime publishes
   from a list that includes it. Other units retain their answers. A replacement runtime publishes its own answers.
 - When units enter `PENDING`, the consumer schedules one shared early renewal after about 1 s. If the decision

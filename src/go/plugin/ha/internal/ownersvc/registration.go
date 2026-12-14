@@ -13,7 +13,7 @@ import (
 )
 
 // Register adds a running runtime of group, replacing an earlier one. notify is called, from a request's
-// goroutine, when the group's unit list or nodes change; it must not block. The runtime then reads its units,
+// goroutine, when a lease starts or ends or its node or labels change. It must not block. The runtime reads its units,
 // decides and publishes. A replaced registration's calls leave its successor in place.
 func (s *Service) Register(group string, notify func()) *Registration {
 	s.mu.Lock()

@@ -145,6 +145,34 @@ func TestServiceAnswersFromThePublishedDecision(t *testing.T) {
 	assert.Equal(t, []ownership.Status{ownership.StatusOwned, ownership.StatusPending}, ask(t, s, 1, a, b))
 }
 
+func TestServiceWakesForLocalLabelsWithoutChangingOwnership(t *testing.T) {
+	s, clock := testService(t)
+	wakes := 0
+	reg := s.Register("dc1", func() { wakes++ })
+	item := renewal("dc1", "manual:a")
+	ask(t, s, 1, item)
+	version := reg.Units(clock.Now()).Version
+	reg.Publish(version, map[string]ownership.Status{"manual:a": ownership.StatusOwned})
+	owned := []ownership.Status{ownership.StatusOwned}
+	require.Equal(t, 1, wakes)
+
+	item.Unit.Job = "another"
+	assert.Equal(t, owned, ask(t, s, 1, item))
+	require.Equal(t, 2, wakes, "the displayed job changed")
+	assert.Equal(t, owned, ask(t, s, 1, item))
+	assert.Equal(t, 2, wakes, "an unchanged renewal needs no wake")
+
+	clock.Add(time.Second)
+	item.Unit.Module = "second"
+	assert.Equal(t, owned, ask(t, s, 2, item))
+	assert.Equal(t, 3, wakes, "a new holder can supply the displayed labels")
+	ask(t, s, 2, release("dc1", "manual:a"))
+	assert.Equal(t, 4, wakes, "the remaining holder supplies the labels again")
+	units := reg.Units(clock.Now())
+	assert.Equal(t, version, units.Version)
+	assert.Equal(t, []Unit{{ID: "manual:a", Module: "snmp", Job: "another"}}, units.Units)
+}
+
 func TestServiceDoesNotReuseWithdrawnDecisions(t *testing.T) {
 	s, clock := testService(t)
 	reg := s.Register("dc1", nil)

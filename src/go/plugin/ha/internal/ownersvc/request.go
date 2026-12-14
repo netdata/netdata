@@ -150,6 +150,10 @@ func (s *Service) expireLocked(a *admission, group string) {
 func (s *Service) renewLocked(a *admission, key leaseKey, l *lease, group string, item ownership.Item) {
 	g := s.groups[group]
 	node := peer.NodeID(item.Unit.NodeID)
+	// Local labels feed ha-status without changing the ownership version.
+	if l == nil || l.module != item.Unit.Module || l.job != item.Unit.Job {
+		a.changed(g)
+	}
 	if l == nil {
 		l = &lease{group: group}
 		s.leases[key] = l
@@ -160,7 +164,6 @@ func (s *Service) renewLocked(a *admission, key leaseKey, l *lease, group string
 		if m.leases == 0 {
 			g.version++
 			m.since = g.version
-			a.changed(g)
 			l.node = node
 		}
 		m.leases++
@@ -177,22 +180,20 @@ func (s *Service) renewLocked(a *admission, key leaseKey, l *lease, group string
 }
 
 func (s *Service) dropAndMarkLocked(a *admission, key leaseKey, l *lease) {
-	if s.dropLocked(key, l) {
-		a.changed(s.groups[l.group])
-	}
+	s.dropLocked(key, l)
+	// Even a shared unit can lose the holder supplying its labels or node.
+	a.changed(s.groups[l.group])
 }
 
-// dropLocked reports whether the last lease of the unit ended.
-func (s *Service) dropLocked(key leaseKey, l *lease) bool {
+func (s *Service) dropLocked(key leaseKey, l *lease) {
 	delete(s.leases, key)
 	g := s.groups[l.group]
 	m := g.units[key.unit]
 	m.leases--
 	if m.leases > 0 {
 		g.units[key.unit] = m
-		return false
+		return
 	}
 	delete(g.units, key.unit)
 	g.version++
-	return true
 }
