@@ -15,22 +15,35 @@ typedef union {
         size_t bytes;
         uint32_t kind;
         bool fallible;
-    } owner;
+    };
+} PROMQL_MEMORY_HEADER;
+
+typedef struct {
+    PROMQL_MEMORY_HEADER owner;
+    unsigned char data[];
 } PROMQL_MEMORY;
+
+_Static_assert(offsetof(PROMQL_MEMORY, data) == sizeof(PROMQL_MEMORY_HEADER) &&
+               sizeof(PROMQL_MEMORY) == sizeof(PROMQL_MEMORY_HEADER), "Preserve the aligned allocation charge");
+
+static inline PROMQL_MEMORY *promql_memory_block(void *data) {
+    return (PROMQL_MEMORY *)((unsigned char *)data - offsetof(PROMQL_MEMORY, data));
+}
 
 static inline void *promql_allocate(const netdata_promql_accounting_context_t *account, uint32_t kind,
                                     size_t bytes, bool fallible) {
     if(bytes > SIZE_MAX - sizeof(PROMQL_MEMORY)) return NULL;
+    const size_t total = sizeof(PROMQL_MEMORY) + bytes;
     netdata_promql_allocation_handle_t *lease = NULL;
-    if(netdata_promql_allocation_acquire(account, kind, sizeof(PROMQL_MEMORY) + bytes, &lease) != NETDATA_PROMQL_OK)
+    if(netdata_promql_allocation_acquire(account, kind, total, &lease) != NETDATA_PROMQL_OK)
         return NULL;
-    PROMQL_MEMORY *block = fallible ? calloc(1, sizeof(*block) + bytes) : callocz(1, sizeof(*block) + bytes);
+    PROMQL_MEMORY *block = fallible ? calloc(1, total) : callocz(1, total);
     if(!block) { netdata_promql_allocation_release(lease); return NULL; }
     block->owner.lease = lease;
     block->owner.bytes = bytes;
     block->owner.kind = kind;
     block->owner.fallible = fallible;
-    return block + 1;
+    return block->data;
 }
 
 static inline void *promql_malloc(const netdata_promql_accounting_context_t *account, uint32_t kind, size_t bytes) {
@@ -41,21 +54,9 @@ static inline void *promql_try_malloc(const netdata_promql_accounting_context_t 
     return promql_allocate(account, kind, bytes, true);
 }
 
-#ifdef NETDATA_PROMQL_QUALIFICATION
-// One buffer may share its owner's lease when freed directly before the owner.
-static inline void *promql_attach_buffer(void *owner, size_t bytes) {
-    PROMQL_MEMORY *block = (PROMQL_MEMORY *)owner - 1;
-    const size_t charged = sizeof(*block) + block->owner.bytes;
-    if(bytes > SIZE_MAX - charged ||
-       netdata_promql_allocation_resize(block->owner.lease, charged + bytes) != NETDATA_PROMQL_OK)
-        return NULL;
-    return callocz(1, bytes);
-}
-#endif
-
 static inline void promql_free(void *data) {
     if(!data) return;
-    PROMQL_MEMORY *block = (PROMQL_MEMORY *)data - 1;
+    PROMQL_MEMORY *block = promql_memory_block(data);
     netdata_promql_allocation_handle_t *lease = block->owner.lease;
     if(block->owner.fallible) free(block);
     else freez(block);
@@ -63,10 +64,10 @@ static inline void promql_free(void *data) {
 }
 
 static inline void *promql_resize(const netdata_promql_accounting_context_t *account, void *data, size_t bytes) {
-    PROMQL_MEMORY *block = (PROMQL_MEMORY *)data - 1;
+    PROMQL_MEMORY *block = promql_memory_block(data);
     void *replacement = promql_allocate(account, block->owner.kind, bytes, block->owner.fallible);
     if(!replacement) return NULL;
-    memcpy(replacement, data, MIN(bytes, block->owner.bytes));
+    memcpy(replacement, block->data, MIN(bytes, block->owner.bytes));
     // Retain both allocation credits until the old storage has actually been freed.
     promql_free(data);
     return replacement;

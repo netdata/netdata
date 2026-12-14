@@ -190,13 +190,14 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
     promql_qualification_phase(output->request->engine, 3);
     PROMQL_READ_FRAME frame; promql_read_operation(&frame, control);
     bool sorted = output->kind != PROMQL_API_SERIES || output->request->selector_count > 1;
+    const size_t entry_count = output->count;
     uint64_t *order = NULL;
-    if(sorted && output->count) {
-        if(output->count > SIZE_MAX / sizeof(*order)) { output->failure = EOVERFLOW; return output_error(output, &frame, error); }
-        order = promql_try_malloc(frame.account, NETDATA_PROMQL_MEMORY_WORKSPACE, output->count * sizeof(*order));
+    if(sorted && entry_count) {
+        if(entry_count > SIZE_MAX / sizeof(*order)) { output->failure = EOVERFLOW; return output_error(output, &frame, error); }
+        order = promql_try_malloc(frame.account, NETDATA_PROMQL_MEMORY_WORKSPACE, entry_count * sizeof(*order));
         if(!order) { output->failure = ENOMEM; return output_error(output, &frame, error); }
-        for(size_t i = 0; i < output->count; i++) order[i] = i;
-        uint32_t status = netdata_promql_callback_sort_indices(order, output->count, control, compare_entries, output, &output->sort_report);
+        for(size_t i = 0; i < entry_count; i++) order[i] = i;
+        uint32_t status = netdata_promql_callback_sort_indices(order, entry_count, control, compare_entries, output, &output->sort_report);
         if(status != NETDATA_PROMQL_OK) {
             netdata_promql_error_t child;
             if(output->sort_report && netdata_promql_report_error(output->sort_report, 0, &child) == NETDATA_PROMQL_OK) *error = child.message;
@@ -204,8 +205,8 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
         }
         netdata_promql_report_release(output->sort_report); output->sort_report = NULL;
     }
-    size_t count = output->request->limit && output->request->limit < output->count ? (size_t)output->request->limit : output->count;
-    for(size_t i = count; i < output->count; i++)
+    size_t count = output->request->limit && output->request->limit < entry_count ? (size_t)output->request->limit : entry_count;
+    for(size_t i = count; i < entry_count; i++)
         release_entry(&output->entries[order ? (size_t)order[i] : i]);
     bool valid = promql_json_text(output->body, "{\"status\":\"success\",\"data\":[", &frame, &output->failure);
     for(size_t i = 0; valid && i < count; i++) {
@@ -216,7 +217,7 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
         release_entry(entry);
     }
     promql_free(order);
-    if(valid && count < output->count) valid = promql_notes_append(&output->notes, NETDATA_PROMQL_WARNING,
+    if(valid && count < entry_count) valid = promql_notes_append(&output->notes, NETDATA_PROMQL_WARNING,
         promql_bytes("results truncated due to limit"), &frame, &output->failure);
     valid = valid && promql_json_text(output->body, "]", &frame, &output->failure) &&
         promql_notes_write(&output->notes, output->body, &frame, &output->failure) &&
