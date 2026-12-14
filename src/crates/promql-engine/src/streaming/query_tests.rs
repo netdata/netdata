@@ -3115,6 +3115,8 @@ fn disjoint_numerical_windows_keep_live_nan_mixed_and_overflow_rules() {
             (19, 19)
         );
         assert_eq!(stats.samples_fetched, 12);
+        // The histogram is one fold, just like each of the eight live floats.
+        assert_eq!(provider.counts.folds.load(Ordering::Relaxed), 9);
         // The delivery snapshot still includes the mixed-window annotation.
         drop((answer, query));
         account.snapshot().assert_memory_released();

@@ -786,6 +786,10 @@ impl FoldStep {
         }
     }
 
+    pub(crate) fn member_count(&self) -> u64 {
+        self.count
+    }
+
     pub(crate) fn consume_native(&mut self) {
         self.forward_native = matches!(self.kind, FoldKind::Sum | FoldKind::Avg);
     }
