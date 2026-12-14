@@ -435,6 +435,11 @@ modules:
               required: false
               group: Functions
               detailed_description: |
+                Query Plan makes several round trips to verify the statistics view, list statements and fetch or
+                estimate a plan. On a high-latency connection, the whole request can time out (HTTP 504) even when
+                individual metric queries succeed. In that case, raise `functions.query_plan.timeout` for the job
+                without changing the metric query timeout.
+
                 PostgreSQL stops planning at this limit, and waits for a table lock for at most half of it, so a request
                 fails instead of queuing behind a schema change.
             - name: functions.query_plan.history
