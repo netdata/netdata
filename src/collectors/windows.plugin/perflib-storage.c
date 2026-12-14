@@ -211,6 +211,7 @@ static void dict_physical_disk_delete_cb(const DICTIONARY_ITEM *item __maybe_unu
 #define MOUNT_POINTS_WORKER_SLOT_COUNT (MOUNT_POINTS_WORKER_COUNT * 2)
 #define ND_MOUNT_PATH_MAX 1024
 #define MOUNT_POINTS_QUERY_TIMEOUT_UT (10 * USEC_PER_SEC)
+#define VOLUME_SPACE_SHUTDOWN_TIMEOUT_MS 5000
 
 // Win32_DiskDrive metadata (model, device_id) comes from WMI, and ConnectServer() can block for minutes. A worker
 // thread owns the WMI connection and runs the probe; the collection loop only posts requests and reads results.
@@ -463,13 +464,6 @@ static DICTIONARY *volume_space_request = NULL;
 static DICTIONARY *volume_space_results = NULL;
 static bool volume_space_worker_stop = false;
 static bool mount_points_worker_stop = false;
-static ND_THREAD *volume_space_threads[VOLUME_SPACE_WORKER_SLOT_COUNT] = {0};
-static HANDLE volume_space_worker_handles[VOLUME_SPACE_WORKER_SLOT_COUNT] = {0};
-static volatile LONG volume_space_worker_finished[VOLUME_SPACE_WORKER_SLOT_COUNT] = {0};
-static bool volume_space_worker_busy[VOLUME_SPACE_WORKER_SLOT_COUNT] = {0};
-static bool volume_space_worker_retired[VOLUME_SPACE_WORKER_SLOT_COUNT] = {0};
-static bool volume_space_worker_cancel_requested[VOLUME_SPACE_WORKER_SLOT_COUNT] = {0};
-static usec_t volume_space_worker_started_ut[VOLUME_SPACE_WORKER_SLOT_COUNT] = {0};
 static bool volume_space_worker_metadata[VOLUME_SPACE_WORKER_SLOT_COUNT] = {0};
 static uint64_t volume_space_worker_generation[VOLUME_SPACE_WORKER_SLOT_COUNT] = {0};
 static char volume_space_worker_target[VOLUME_SPACE_WORKER_SLOT_COUNT][ND_MOUNT_PATH_MAX] = {{0}};
@@ -477,13 +471,6 @@ static DICTIONARY *volume_space_inflight = NULL;
 static DICTIONARY *volume_space_latest_generation = NULL;
 static uint64_t volume_space_next_generation = 0;
 struct mount_points_snapshot;
-static ND_THREAD *mount_points_threads[MOUNT_POINTS_WORKER_SLOT_COUNT] = {0};
-static HANDLE mount_points_worker_handles[MOUNT_POINTS_WORKER_SLOT_COUNT] = {0};
-static volatile LONG mount_points_worker_finished[MOUNT_POINTS_WORKER_SLOT_COUNT] = {0};
-static bool mount_points_worker_busy[MOUNT_POINTS_WORKER_SLOT_COUNT] = {0};
-static bool mount_points_worker_retired[MOUNT_POINTS_WORKER_SLOT_COUNT] = {0};
-static bool mount_points_worker_cancel_requested[MOUNT_POINTS_WORKER_SLOT_COUNT] = {0};
-static usec_t mount_points_worker_started_ut[MOUNT_POINTS_WORKER_SLOT_COUNT] = {0};
 static struct mount_points_snapshot *mount_points_worker_results[MOUNT_POINTS_WORKER_SLOT_COUNT] = {0};
 static uint64_t mount_points_worker_result_generation[MOUNT_POINTS_WORKER_SLOT_COUNT] = {0};
 static size_t mount_points_pending_requests = 0;
@@ -525,8 +512,6 @@ static bool mount_points_contains(DICTIONARY *paths, const char *name);
 static bool uncertain_mount_point_active(const char *name, usec_t now_ut);
 static STRING *getFileSystemType(struct logical_disk *d, const char *diskName);
 static bool logical_disk_metadata_due(const struct logical_disk *d, usec_t now_ut);
-static bool volume_space_start_worker(size_t worker_id);
-static bool mount_points_start_worker(size_t worker_id);
 
 static void uncertain_mount_point_add(DICTIONARY *paths, const char *name, usec_t now_ut)
 {
@@ -537,65 +522,430 @@ static void uncertain_mount_point_add(DICTIONARY *paths, const char *name, usec_
         dictionary_set(paths, name, &now_ut, sizeof(now_ut));
 }
 
-static void volume_space_cancel_io(void *data)
-{
-    size_t worker_id = (size_t)(uintptr_t)data;
-    if (worker_id >= VOLUME_SPACE_WORKER_SLOT_COUNT)
-        return;
+// --------------------------------------------------------------------------------------------------------------------
+// cancellable worker pools
+//
+// The volume-space and discovery pools run blocking Windows calls on worker threads. A slot whose call outlives the
+// pool timeout is cancelled with CancelSynchronousIo() and retired (quarantined): a replacement takes over, and the
+// retired thread leaves as soon as its call returns. Only the collection thread starts, reclaims and joins slots, so
+// it reads 'thread' and 'retired' without the mutex; every other slot field is protected by the pool mutex.
 
-    netdata_mutex_lock(&volume_space_mutex);
-    HANDLE handle = volume_space_worker_handles[worker_id];
-    if (handle)
-        CancelSynchronousIo(handle);
-    netdata_mutex_unlock(&volume_space_mutex);
+#define STORAGE_WORKER_POOL_MAX_SLOTS 8
+
+struct storage_worker_pool;
+
+struct storage_worker_slot {
+    struct storage_worker_pool *pool;
+    ND_THREAD *thread;
+    HANDLE handle;           // the worker's own thread handle, for CancelSynchronousIo()
+    volatile LONG finished;  // set by the worker as its last action
+    bool busy;
+    bool retired;
+    bool cancel_requested;
+    usec_t started_ut;
+};
+
+struct storage_worker_pool {
+    const char *kind;         // in log messages
+    const char *thread_tag;
+    const char *worker_name;  // worker utilization name, NULL for none
+    void (*worker)(void *ptr); // ptr is the slot index
+    size_t workers;           // the configured width
+    size_t slot_count;        // workers, plus room for the replacements of retired slots
+    usec_t timeout_ut;
+    netdata_mutex_t *mutex;
+    usec_t (*now_ut)(void);
+    struct storage_worker_slot *slots;
+
+    // Optional hooks, called with the mutex held.
+    bool (*can_reclaim_locked)(size_t slot);             // a finished retired slot is joined only when true
+    void (*reclaimed_locked)(size_t slot);               // the retired slot was joined
+    void (*expired_locked)(size_t slot, usec_t now_ut);  // the slot timed out, before its I/O is cancelled
+    void (*replacement_reserved_locked)(void);           // a free slot was reserved to replace a timed-out one
+    void (*replacement_failed_locked)(void);             // that replacement could not be started
+};
+
+static usec_t storage_worker_now_ut(void)
+{
+    return now_monotonic_usec();
 }
 
-static void mount_points_cancel_io(void *data)
+static void storage_worker_pool_reset(struct storage_worker_pool *pool)
 {
-    size_t worker_id = (size_t)(uintptr_t)data;
-    if (worker_id >= MOUNT_POINTS_WORKER_SLOT_COUNT)
-        return;
-
-    netdata_mutex_lock(&volume_space_mutex);
-    HANDLE handle = mount_points_worker_handles[worker_id];
-    if (handle)
-        CancelSynchronousIo(handle);
-    netdata_mutex_unlock(&volume_space_mutex);
+    for (size_t i = 0; i < pool->slot_count; i++) {
+        struct storage_worker_slot *slot = &pool->slots[i];
+        memset(slot, 0, sizeof(*slot));
+        slot->pool = pool;
+    }
 }
 
-static bool volume_space_start_worker(size_t worker_id)
+static void storage_worker_cancel_io(void *data)
 {
-    if (worker_id >= VOLUME_SPACE_WORKER_SLOT_COUNT)
+    struct storage_worker_slot *slot = data;
+
+    netdata_mutex_lock(slot->pool->mutex);
+    HANDLE handle = slot->handle;
+    if (handle)
+        CancelSynchronousIo(handle);
+    netdata_mutex_unlock(slot->pool->mutex);
+}
+
+static bool storage_worker_pool_start(struct storage_worker_pool *pool, size_t i)
+{
+    if (i >= pool->slot_count)
         return false;
 
-    InterlockedExchange(&volume_space_worker_finished[worker_id], 0);
-    volume_space_worker_retired[worker_id] = false;
-    volume_space_threads[worker_id] = nd_thread_create(
-        "WIN[PerflibStorage space]", NETDATA_THREAD_OPTION_MANUAL_JOIN, volume_space_worker, (void *)(uintptr_t)worker_id);
-    if (!volume_space_threads[worker_id]) {
-        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot create PerflibStorage volume-space worker %zu", worker_id);
+    struct storage_worker_slot *slot = &pool->slots[i];
+    InterlockedExchange(&slot->finished, 0);
+    slot->retired = false;
+    slot->thread =
+        nd_thread_create(pool->thread_tag, NETDATA_THREAD_OPTION_MANUAL_JOIN, pool->worker, (void *)(uintptr_t)i);
+    if (!slot->thread) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot create PerflibStorage %s worker %zu", pool->kind, i);
         return false;
     }
 
     return true;
 }
 
-static bool mount_points_start_worker(size_t worker_id)
+// A pool runs with however many workers it got. Stopping the pool because one thread could not
+// be created would also disable the workers that started successfully.
+static size_t storage_worker_pool_start_initial(struct storage_worker_pool *pool)
 {
-    if (worker_id >= MOUNT_POINTS_WORKER_SLOT_COUNT)
-        return false;
+    size_t created = 0;
+    for (size_t i = 0; i < pool->workers; i++) {
+        if (storage_worker_pool_start(pool, i))
+            created++;
+    }
+    return created;
+}
 
-    InterlockedExchange(&mount_points_worker_finished[worker_id], 0);
-    mount_points_worker_retired[worker_id] = false;
-    mount_points_threads[worker_id] = nd_thread_create(
-        "WIN[PerflibStorage discovery]", NETDATA_THREAD_OPTION_MANUAL_JOIN, mount_points_worker, (void *)(uintptr_t)worker_id);
-    if (!mount_points_threads[worker_id]) {
-        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot create PerflibStorage discovery worker %zu", worker_id);
-        return false;
+// Called first by a worker thread: publishes its thread handle for cancellation. Returns the error mode to restore.
+static DWORD storage_worker_enter(struct storage_worker_pool *pool, size_t i)
+{
+    if (pool->worker_name)
+        worker_register(pool->worker_name);
+
+    DWORD previous_error_mode = 0;
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS, &previous_error_mode);
+    HANDLE worker_handle = NULL;
+    if (!DuplicateHandle(
+            GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &worker_handle, THREAD_ALL_ACCESS, FALSE, 0)) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot duplicate the PerflibStorage %s worker handle", pool->kind);
+    }
+    netdata_mutex_lock(pool->mutex);
+    pool->slots[i].handle = worker_handle;
+    netdata_mutex_unlock(pool->mutex);
+    nd_thread_register_canceller(storage_worker_cancel_io, &pool->slots[i]);
+
+    return previous_error_mode;
+}
+
+// Called last by a worker thread; after it, the worker touches no slot state.
+static void storage_worker_exit(struct storage_worker_pool *pool, size_t i, DWORD previous_error_mode)
+{
+    SetThreadErrorMode(previous_error_mode, NULL);
+    if (pool->worker_name)
+        worker_unregister();
+    InterlockedExchange(&pool->slots[i].finished, 1);
+}
+
+// The worker starts a call that the pool may time out. Callers must hold the mutex.
+static void storage_worker_begin_locked(struct storage_worker_pool *pool, size_t i)
+{
+    struct storage_worker_slot *slot = &pool->slots[i];
+    slot->busy = true;
+    slot->cancel_requested = false;
+    slot->started_ut = pool->now_ut();
+}
+
+// The worker's call returned. Callers must hold the mutex.
+static void storage_worker_end_locked(struct storage_worker_pool *pool, size_t i)
+{
+    struct storage_worker_slot *slot = &pool->slots[i];
+    slot->busy = false;
+    slot->started_ut = 0;
+}
+
+static bool storage_worker_pool_available(struct storage_worker_pool *pool)
+{
+    for (size_t i = 0; i < pool->slot_count; i++) {
+        if (pool->slots[i].thread && !pool->slots[i].retired)
+            return true;
+    }
+    return false;
+}
+
+// A retired worker holds its slot only while its Windows call is still live. Once the thread has
+// actually exited - which is the normal outcome whenever CancelSynchronousIo() succeeds - the slot
+// must return to the pool. Without this, every timeout permanently shrinks the pool, so a single
+// slow volume eventually leaves no worker at all.
+static void storage_worker_pool_reclaim_retired(struct storage_worker_pool *pool)
+{
+    for (size_t i = 0; i < pool->slot_count; i++) {
+        struct storage_worker_slot *slot = &pool->slots[i];
+
+        netdata_mutex_lock(pool->mutex);
+        bool reclaim = slot->thread && slot->retired && (!pool->can_reclaim_locked || pool->can_reclaim_locked(i)) &&
+                       InterlockedCompareExchange(&slot->finished, 1, 1);
+        netdata_mutex_unlock(pool->mutex);
+        if (!reclaim)
+            continue;
+
+        if (nd_thread_join(slot->thread))
+            continue;
+
+        netdata_mutex_lock(pool->mutex);
+        if (pool->reclaimed_locked)
+            pool->reclaimed_locked(i);
+        if (slot->handle) {
+            CloseHandle(slot->handle);
+            slot->handle = NULL;
+        }
+        slot->thread = NULL;
+        slot->retired = false;
+        slot->busy = false;
+        slot->cancel_requested = false;
+        slot->started_ut = 0;
+        size_t live = 0;
+        for (size_t j = 0; j < pool->slot_count; j++)
+            if (pool->slots[j].thread && !pool->slots[j].retired)
+                live++;
+        netdata_mutex_unlock(pool->mutex);
+
+        // restore the configured width when retirement left the pool short of workers
+        if (live < pool->workers)
+            storage_worker_pool_start(pool, i);
+    }
+}
+
+static void storage_worker_pool_cancel_expired(struct storage_worker_pool *pool)
+{
+    storage_worker_pool_reclaim_retired(pool);
+    usec_t now_ut = pool->now_ut();
+    size_t replacements[STORAGE_WORKER_POOL_MAX_SLOTS] = {0};
+    size_t replacements_count = 0;
+
+    netdata_mutex_lock(pool->mutex);
+    for (size_t i = 0; i < pool->slot_count; i++) {
+        struct storage_worker_slot *slot = &pool->slots[i];
+        if (slot->retired || !slot->busy || !slot->started_ut || now_ut - slot->started_ut < pool->timeout_ut)
+            continue;
+
+        slot->cancel_requested = true;
+        if (pool->expired_locked)
+            pool->expired_locked(i, now_ut);
+
+        HANDLE handle = slot->handle;
+        if (handle && !CancelSynchronousIo(handle))
+            nd_log(
+                NDLS_COLLECTORS,
+                NDLP_WARNING,
+                "PerflibStorage could not cancel %s worker %zu (error: %lu); quarantining it",
+                pool->kind,
+                i,
+                GetLastError());
+
+        slot->retired = true;
+        for (size_t j = 0; j < pool->slot_count; j++) {
+            bool already_reserved = false;
+            for (size_t k = 0; k < replacements_count; k++)
+                if (replacements[k] == j)
+                    already_reserved = true;
+            if (!pool->slots[j].thread && !already_reserved) {
+                replacements[replacements_count++] = j;
+                if (pool->replacement_reserved_locked)
+                    pool->replacement_reserved_locked();
+                break;
+            }
+        }
+    }
+    netdata_mutex_unlock(pool->mutex);
+
+    for (size_t i = 0; i < replacements_count; i++) {
+        if (!storage_worker_pool_start(pool, replacements[i]) && pool->replacement_failed_locked) {
+            netdata_mutex_lock(pool->mutex);
+            pool->replacement_failed_locked();
+            netdata_mutex_unlock(pool->mutex);
+        }
+    }
+}
+
+static void storage_worker_pool_signal_cancel(struct storage_worker_pool *pool)
+{
+    for (size_t i = 0; i < pool->slot_count; i++)
+        if (pool->slots[i].thread)
+            nd_thread_signal_cancel(pool->slots[i].thread);
+}
+
+// Joins every slot; false when a worker did not stop in time, leaving the pool state intact.
+static bool storage_worker_pool_join(struct storage_worker_pool *pool)
+{
+    for (size_t i = 0; i < pool->slot_count; i++) {
+        struct storage_worker_slot *slot = &pool->slots[i];
+        if (!slot->thread)
+            continue;
+
+        netdata_mutex_lock(pool->mutex);
+        HANDLE worker_handle = slot->handle;
+        netdata_mutex_unlock(pool->mutex);
+        DWORD wait_result = worker_handle ?
+            WaitForSingleObject(worker_handle, VOLUME_SPACE_SHUTDOWN_TIMEOUT_MS) : WAIT_FAILED;
+        if (wait_result == WAIT_TIMEOUT) {
+            nd_log(
+                NDLS_COLLECTORS,
+                NDLP_ERR,
+                "PerflibStorage %s worker %zu did not stop within %u seconds; leaving its state intact",
+                pool->kind,
+                i,
+                VOLUME_SPACE_SHUTDOWN_TIMEOUT_MS / 1000);
+            return false;
+        }
+
+        if (wait_result == WAIT_FAILED && !InterlockedCompareExchange(&slot->finished, 1, 1)) {
+            nd_log(
+                NDLS_COLLECTORS,
+                NDLP_ERR,
+                "Cannot wait for the PerflibStorage %s worker %zu; retaining its state",
+                pool->kind,
+                i);
+            return false;
+        }
+
+        int join_result = nd_thread_join(slot->thread);
+        if (join_result) {
+            nd_log(
+                NDLS_COLLECTORS,
+                NDLP_ERR,
+                "Cannot join the PerflibStorage %s worker %zu (error: %d)",
+                pool->kind,
+                i,
+                join_result);
+
+            usec_t retry_started_ut = now_monotonic_usec();
+            while (!InterlockedCompareExchange(&slot->finished, 1, 1) &&
+                   now_monotonic_usec() - retry_started_ut < VOLUME_SPACE_SHUTDOWN_TIMEOUT_MS * USEC_PER_MS) {
+                Sleep(1);
+            }
+
+            if (!InterlockedCompareExchange(&slot->finished, 1, 1)) {
+                nd_log(
+                    NDLS_COLLECTORS,
+                    NDLP_ERR,
+                    "PerflibStorage %s worker %zu is still running; retaining its state",
+                    pool->kind,
+                    i);
+                return false;
+            }
+        }
+
+        netdata_mutex_lock(pool->mutex);
+        if (slot->handle) {
+            CloseHandle(slot->handle);
+            slot->handle = NULL;
+        }
+        netdata_mutex_unlock(pool->mutex);
+        slot->thread = NULL;
     }
 
     return true;
 }
+
+// The volume-space pool: a timed-out query publishes a failure result at once, and a reclaimed slot re-queues the
+// target it still owned, since its late result did not complete the request.
+
+static void volume_space_expired_locked(size_t i, usec_t now_ut)
+{
+    struct volume_space_result timeout_result = {
+        .generation = volume_space_worker_generation[i],
+        .success = false,
+    };
+    volume_space_publish_result_locked(volume_space_worker_target[i], &timeout_result);
+
+    if (!volume_space_last_timeout_log_ut ||
+        now_ut - volume_space_last_timeout_log_ut >= 60 * USEC_PER_SEC) {
+        volume_space_last_timeout_log_ut = now_ut;
+        nd_log(
+            NDLS_COLLECTORS,
+            NDLP_WARNING,
+            "PerflibStorage volume-space query timed out for '%s'; published a failure result",
+            volume_space_worker_target[i]);
+    }
+}
+
+static void volume_space_reclaimed_locked(size_t i)
+{
+    if (volume_space_worker_target[i][0]) {
+        size_t owner = i + 1;
+        size_t *current_owner = dictionary_get(volume_space_inflight, volume_space_worker_target[i]);
+        if (current_owner && *current_owner == owner) {
+            struct volume_space_request request_value = { .metadata = volume_space_worker_metadata[i] };
+            dictionary_del(volume_space_inflight, volume_space_worker_target[i]);
+            if (!volume_space_request)
+                volume_space_request = dictionary_create_advanced(
+                    DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct volume_space_request));
+            dictionary_set(volume_space_request, volume_space_worker_target[i], &request_value, sizeof(request_value));
+        }
+    }
+    volume_space_worker_target[i][0] = '\0';
+    volume_space_worker_metadata[i] = false;
+    volume_space_worker_generation[i] = 0;
+}
+
+static struct storage_worker_slot volume_space_slots[VOLUME_SPACE_WORKER_SLOT_COUNT];
+static struct storage_worker_pool volume_space_pool = {
+    .kind = "volume-space",
+    .thread_tag = "WIN[PerflibStorage space]",
+    .worker_name = "WIN_PERFLIB_STORAGE_SPACE",
+    .worker = volume_space_worker,
+    .workers = VOLUME_SPACE_WORKER_COUNT,
+    .slot_count = VOLUME_SPACE_WORKER_SLOT_COUNT,
+    .timeout_ut = VOLUME_SPACE_QUERY_TIMEOUT_UT,
+    .mutex = &volume_space_mutex,
+    .now_ut = storage_worker_now_ut,
+    .slots = volume_space_slots,
+    .reclaimed_locked = volume_space_reclaimed_locked,
+    .expired_locked = volume_space_expired_locked,
+};
+
+// The discovery pool: a retired slot keeps its snapshot until the collection loop takes it, and a timed-out scan is
+// retried by the replacement.
+
+static bool mount_points_can_reclaim_locked(size_t i)
+{
+    return !mount_points_worker_results[i];
+}
+
+static void mount_points_replacement_reserved_locked(void)
+{
+    mount_points_pending_requests++;
+}
+
+static void mount_points_replacement_failed_locked(void)
+{
+    if (mount_points_pending_requests)
+        mount_points_pending_requests--;
+}
+
+static struct storage_worker_slot mount_points_slots[MOUNT_POINTS_WORKER_SLOT_COUNT];
+static struct storage_worker_pool mount_points_pool = {
+    .kind = "discovery",
+    .thread_tag = "WIN[PerflibStorage discovery]",
+    .worker_name = "WIN_PERFLIB_STORAGE_DISCOVERY",
+    .worker = mount_points_worker,
+    .workers = MOUNT_POINTS_WORKER_COUNT,
+    .slot_count = MOUNT_POINTS_WORKER_SLOT_COUNT,
+    .timeout_ut = MOUNT_POINTS_QUERY_TIMEOUT_UT,
+    .mutex = &volume_space_mutex,
+    .now_ut = storage_worker_now_ut,
+    .slots = mount_points_slots,
+    .can_reclaim_locked = mount_points_can_reclaim_locked,
+    .replacement_reserved_locked = mount_points_replacement_reserved_locked,
+    .replacement_failed_locked = mount_points_replacement_failed_locked,
+};
+
+_Static_assert(VOLUME_SPACE_WORKER_SLOT_COUNT <= STORAGE_WORKER_POOL_MAX_SLOTS, "volume-space pool too wide");
+_Static_assert(MOUNT_POINTS_WORKER_SLOT_COUNT <= STORAGE_WORKER_POOL_MAX_SLOTS, "discovery pool too wide");
 
 static void initialize(void)
 {
@@ -645,23 +995,12 @@ static void initialize(void)
         DICT_OPTION_SINGLE_THREADED | DICT_OPTION_FIXED_SIZE, NULL, sizeof(size_t));
     volume_space_latest_generation = dictionary_create_advanced(
         DICT_OPTION_SINGLE_THREADED | DICT_OPTION_FIXED_SIZE, NULL, sizeof(uint64_t));
-    memset(volume_space_worker_handles, 0, sizeof(volume_space_worker_handles));
-    memset(volume_space_worker_busy, 0, sizeof(volume_space_worker_busy));
-    memset(volume_space_worker_retired, 0, sizeof(volume_space_worker_retired));
-    memset(volume_space_worker_cancel_requested, 0, sizeof(volume_space_worker_cancel_requested));
-    memset(volume_space_worker_started_ut, 0, sizeof(volume_space_worker_started_ut));
+    storage_worker_pool_reset(&volume_space_pool);
     memset(volume_space_worker_metadata, 0, sizeof(volume_space_worker_metadata));
     memset(volume_space_worker_generation, 0, sizeof(volume_space_worker_generation));
     memset(volume_space_worker_target, 0, sizeof(volume_space_worker_target));
     volume_space_next_generation = 0;
-    // A pool runs with however many workers it got. Stopping the pool because one thread could not
-    // be created would also disable the workers that started successfully.
-    size_t volume_space_workers_created = 0;
-    for (size_t i = 0; i < VOLUME_SPACE_WORKER_COUNT; i++) {
-        if (volume_space_start_worker(i))
-            volume_space_workers_created++;
-    }
-    if (!volume_space_workers_created)
+    if (!storage_worker_pool_start_initial(&volume_space_pool))
         volume_space_worker_stop = true;
     if (volume_space_worker_stop) {
         netdata_mutex_lock(&volume_space_mutex);
@@ -669,22 +1008,13 @@ static void initialize(void)
         netdata_mutex_unlock(&volume_space_mutex);
     }
 
-    memset(mount_points_worker_handles, 0, sizeof(mount_points_worker_handles));
-    memset(mount_points_worker_busy, 0, sizeof(mount_points_worker_busy));
-    memset(mount_points_worker_retired, 0, sizeof(mount_points_worker_retired));
-    memset(mount_points_worker_cancel_requested, 0, sizeof(mount_points_worker_cancel_requested));
-    memset(mount_points_worker_started_ut, 0, sizeof(mount_points_worker_started_ut));
+    storage_worker_pool_reset(&mount_points_pool);
     memset(mount_points_worker_results, 0, sizeof(mount_points_worker_results));
     memset(mount_points_worker_result_generation, 0, sizeof(mount_points_worker_result_generation));
     mount_points_pending_requests = 0;
     mount_points_next_generation = 0;
     mount_points_published_generation = 0;
-    size_t mount_points_workers_created = 0;
-    for (size_t i = 0; i < MOUNT_POINTS_WORKER_COUNT; i++) {
-        if (mount_points_start_worker(i))
-            mount_points_workers_created++;
-    }
-    if (!mount_points_workers_created)
+    if (!storage_worker_pool_start_initial(&mount_points_pool))
         mount_points_worker_stop = true;
     if (mount_points_worker_stop) {
         netdata_mutex_lock(&volume_space_mutex);
@@ -710,7 +1040,6 @@ static void initialize(void)
 #define METADATA_RETRY_EVERY_UT (60 * USEC_PER_SEC)
 #define SPACE_FAILURE_GRACE_UT (3 * MOUNT_POINTS_REFRESH_EVERY_UT)
 #define UNCERTAIN_MOUNT_POINT_GRACE_UT (3 * MOUNT_POINTS_REFRESH_EVERY_UT)
-#define VOLUME_SPACE_SHUTDOWN_TIMEOUT_MS 5000
 
 // Canonical form of a mount path: no trailing backslash, so "C:\" and "C:" are the same instance.
 // path_size bounds the scan so a non-null-terminated buffer cannot run past the end of the array.
@@ -837,25 +1166,8 @@ static bool volume_space(const char *name, uint64_t *total_bytes, uint64_t *free
 static void volume_space_worker(void *ptr __maybe_unused)
 {
     size_t worker_id = (size_t)(uintptr_t)ptr;
-    worker_register("WIN_PERFLIB_STORAGE_SPACE");
-
-    DWORD previous_error_mode = 0;
-    SetThreadErrorMode(SEM_FAILCRITICALERRORS, &previous_error_mode);
-    HANDLE worker_handle = NULL;
-    if (!DuplicateHandle(
-        GetCurrentProcess(),
-        GetCurrentThread(),
-        GetCurrentProcess(),
-        &worker_handle,
-        THREAD_ALL_ACCESS,
-        FALSE,
-        0)) {
-        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot duplicate the PerflibStorage volume-space worker handle");
-    }
-    netdata_mutex_lock(&volume_space_mutex);
-    volume_space_worker_handles[worker_id] = worker_handle;
-    netdata_mutex_unlock(&volume_space_mutex);
-    nd_thread_register_canceller(volume_space_cancel_io, (void *)(uintptr_t)worker_id);
+    struct storage_worker_slot *slot = &volume_space_pool.slots[worker_id];
+    DWORD previous_error_mode = storage_worker_enter(&volume_space_pool, worker_id);
 
     // Cleanup owns this worker's lifecycle. Registering it with SERVICE_COLLECTORS would allow the daemon's
     // generic shutdown drain to free the ND_THREAD wrapper before the Windows plugin cleanup can join it.
@@ -864,11 +1176,11 @@ static void volume_space_worker(void *ptr __maybe_unused)
         bool metadata = false;
         bool have_target = false;
         netdata_mutex_lock(&volume_space_mutex);
-        while (!volume_space_worker_stop && !volume_space_worker_retired[worker_id] &&
+        while (!volume_space_worker_stop && !slot->retired &&
                (!volume_space_request || !dictionary_entries(volume_space_request)))
             netdata_cond_wait(&volume_space_cond, &volume_space_mutex);
 
-        if (!volume_space_worker_stop && !volume_space_worker_retired[worker_id] && volume_space_request) {
+        if (!volume_space_worker_stop && !slot->retired && volume_space_request) {
             struct volume_space_request *request_value;
             dfe_start_write(volume_space_request, request_value)
             {
@@ -895,7 +1207,7 @@ static void volume_space_worker(void *ptr __maybe_unused)
             }
         }
         bool stopping = volume_space_worker_stop;
-        bool retired_now = volume_space_worker_retired[worker_id];
+        bool retired_now = slot->retired;
         netdata_mutex_unlock(&volume_space_mutex);
         if (stopping || retired_now)
             break;
@@ -903,9 +1215,7 @@ static void volume_space_worker(void *ptr __maybe_unused)
             continue;
 
         netdata_mutex_lock(&volume_space_mutex);
-        volume_space_worker_busy[worker_id] = true;
-        volume_space_worker_cancel_requested[worker_id] = false;
-        volume_space_worker_started_ut[worker_id] = now_monotonic_usec();
+        storage_worker_begin_locked(&volume_space_pool, worker_id);
         netdata_mutex_unlock(&volume_space_mutex);
 
         struct volume_space_result value = {0};
@@ -913,7 +1223,7 @@ static void volume_space_worker(void *ptr __maybe_unused)
         value.success = volume_space(name, &value.total_bytes, &value.free_bytes);
 
         netdata_mutex_lock(&volume_space_mutex);
-        bool space_query_cancelled = volume_space_worker_cancel_requested[worker_id];
+        bool space_query_cancelled = slot->cancel_requested;
         // re-read: the stop flag captured before the query may have changed while it ran
         stopping = volume_space_worker_stop;
         netdata_mutex_unlock(&volume_space_mutex);
@@ -933,15 +1243,14 @@ static void volume_space_worker(void *ptr __maybe_unused)
         }
 
         netdata_mutex_lock(&volume_space_mutex);
-        bool cancelled = volume_space_worker_cancel_requested[worker_id] || volume_space_worker_stop;
+        bool cancelled = slot->cancel_requested || volume_space_worker_stop;
         size_t owner = worker_id + 1;
         size_t *current_owner = dictionary_get(volume_space_inflight, name);
         bool result_superseded = current_owner && *current_owner != owner;
-        bool retired = volume_space_worker_retired[worker_id];
+        bool retired = slot->retired;
         if (!retired && current_owner && *current_owner == owner)
             dictionary_del(volume_space_inflight, name);
-        volume_space_worker_busy[worker_id] = false;
-        volume_space_worker_started_ut[worker_id] = 0;
+        storage_worker_end_locked(&volume_space_pool, worker_id);
         if (!retired)
             volume_space_worker_target[worker_id][0] = '\0';
         if (stopping) {
@@ -987,119 +1296,12 @@ static void volume_space_worker(void *ptr __maybe_unused)
             break;
     }
 
-    SetThreadErrorMode(previous_error_mode, NULL);
-    worker_unregister();
-    InterlockedExchange(&volume_space_worker_finished[worker_id], 1);
-}
-
-// A retired worker holds its slot only while its Windows call is still live. Once the thread has
-// actually exited - which is the normal outcome whenever CancelSynchronousIo() succeeds - the slot
-// must return to the pool. Without this, every timeout permanently shrinks the pool, so a single
-// slow volume eventually leaves no worker at all.
-static void volume_space_reclaim_retired(void)
-{
-    for (size_t i = 0; i < VOLUME_SPACE_WORKER_SLOT_COUNT; i++) {
-        netdata_mutex_lock(&volume_space_mutex);
-        bool reclaim = volume_space_threads[i] && volume_space_worker_retired[i] &&
-                       InterlockedCompareExchange(&volume_space_worker_finished[i], 1, 1);
-        netdata_mutex_unlock(&volume_space_mutex);
-        if (!reclaim)
-            continue;
-
-        if (nd_thread_join(volume_space_threads[i]))
-            continue;
-
-        netdata_mutex_lock(&volume_space_mutex);
-        if (volume_space_worker_target[i][0]) {
-            size_t owner = i + 1;
-            size_t *current_owner = dictionary_get(volume_space_inflight, volume_space_worker_target[i]);
-            if (current_owner && *current_owner == owner) {
-                struct volume_space_request request_value = { .metadata = volume_space_worker_metadata[i] };
-                dictionary_del(volume_space_inflight, volume_space_worker_target[i]);
-                if (!volume_space_request)
-                    volume_space_request = dictionary_create_advanced(
-                        DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct volume_space_request));
-                dictionary_set(volume_space_request, volume_space_worker_target[i], &request_value, sizeof(request_value));
-            }
-        }
-        if (volume_space_worker_handles[i]) {
-            CloseHandle(volume_space_worker_handles[i]);
-            volume_space_worker_handles[i] = NULL;
-        }
-        volume_space_threads[i] = NULL;
-        volume_space_worker_retired[i] = false;
-        volume_space_worker_busy[i] = false;
-        volume_space_worker_cancel_requested[i] = false;
-        volume_space_worker_started_ut[i] = 0;
-        volume_space_worker_target[i][0] = '\0';
-        volume_space_worker_metadata[i] = false;
-        volume_space_worker_generation[i] = 0;
-        size_t live = 0;
-        for (size_t j = 0; j < VOLUME_SPACE_WORKER_SLOT_COUNT; j++)
-            if (volume_space_threads[j] && !volume_space_worker_retired[j])
-                live++;
-        netdata_mutex_unlock(&volume_space_mutex);
-
-        // restore the configured width when retirement left the pool short of workers
-        if (live < VOLUME_SPACE_WORKER_COUNT)
-            volume_space_start_worker(i);
-    }
+    storage_worker_exit(&volume_space_pool, worker_id, previous_error_mode);
 }
 
 static void volume_space_cancel_expired(void)
 {
-    volume_space_reclaim_retired();
-    usec_t now_ut = now_monotonic_usec();
-    size_t replacements[VOLUME_SPACE_WORKER_SLOT_COUNT] = {0};
-    size_t replacements_count = 0;
-
-    netdata_mutex_lock(&volume_space_mutex);
-    for (size_t i = 0; i < VOLUME_SPACE_WORKER_SLOT_COUNT; i++) {
-        if (volume_space_worker_retired[i] || !volume_space_worker_busy[i] || !volume_space_worker_started_ut[i] ||
-            now_ut - volume_space_worker_started_ut[i] < VOLUME_SPACE_QUERY_TIMEOUT_UT)
-            continue;
-
-        volume_space_worker_cancel_requested[i] = true;
-        struct volume_space_result timeout_result = {
-            .generation = volume_space_worker_generation[i],
-            .success = false,
-        };
-        volume_space_publish_result_locked(volume_space_worker_target[i], &timeout_result);
-
-        if (!volume_space_last_timeout_log_ut ||
-            now_ut - volume_space_last_timeout_log_ut >= 60 * USEC_PER_SEC) {
-            volume_space_last_timeout_log_ut = now_ut;
-            nd_log(
-                NDLS_COLLECTORS,
-                NDLP_WARNING,
-                "PerflibStorage volume-space query timed out for '%s'; published a failure result",
-                volume_space_worker_target[i]);
-        }
-        HANDLE handle = volume_space_worker_handles[i];
-        if (handle && !CancelSynchronousIo(handle))
-            nd_log(
-                NDLS_COLLECTORS,
-                NDLP_WARNING,
-                "PerflibStorage could not cancel volume-space worker %zu (error: %lu); quarantining it",
-                i,
-                GetLastError());
-
-        volume_space_worker_retired[i] = true;
-        for (size_t j = 0; j < VOLUME_SPACE_WORKER_SLOT_COUNT; j++) {
-            bool already_reserved = false;
-            for (size_t k = 0; k < replacements_count; k++)
-                if (replacements[k] == j)
-                    already_reserved = true;
-            if (!volume_space_threads[j] && !already_reserved) {
-                replacements[replacements_count++] = j;
-                break;
-            }
-        }
-    }
-    netdata_mutex_unlock(&volume_space_mutex);
-
-    for (size_t i = 0; i < replacements_count; i++)
-        volume_space_start_worker(replacements[i]);
+    storage_worker_pool_cancel_expired(&volume_space_pool);
 }
 
 static void volume_space_add_target(DICTIONARY *request, const char *name, usec_t now_ut)
@@ -1114,13 +1316,7 @@ static void volume_space_submit(DICTIONARY *extra_targets, usec_t now_ut)
     DICTIONARY *request = dictionary_create_advanced(
         DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct volume_space_request));
 
-    bool workers_available = false;
-    for (size_t i = 0; i < VOLUME_SPACE_WORKER_SLOT_COUNT; i++) {
-        if (volume_space_threads[i] && !volume_space_worker_retired[i]) {
-            workers_available = true;
-            break;
-        }
-    }
+    bool workers_available = storage_worker_pool_available(&volume_space_pool);
     // Without a live worker no target is queried, so the affected charts gap without a failure result.
     // Report the transition, since the per-timeout warnings stop once every slot is quarantined.
     if (!workers_available) {
@@ -1634,56 +1830,36 @@ static struct mount_points_snapshot *mount_points_scan_with_ops(const struct mou
 static void mount_points_worker(void *ptr __maybe_unused)
 {
     size_t worker_id = (size_t)(uintptr_t)ptr;
-    worker_register("WIN_PERFLIB_STORAGE_DISCOVERY");
-
-    DWORD previous_error_mode = 0;
-    SetThreadErrorMode(SEM_FAILCRITICALERRORS, &previous_error_mode);
-    HANDLE worker_handle = NULL;
-    if (!DuplicateHandle(
-            GetCurrentProcess(),
-            GetCurrentThread(),
-            GetCurrentProcess(),
-            &worker_handle,
-            THREAD_ALL_ACCESS,
-            FALSE,
-            0)) {
-        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot duplicate the PerflibStorage discovery worker handle");
-    }
-    netdata_mutex_lock(&volume_space_mutex);
-    mount_points_worker_handles[worker_id] = worker_handle;
-    netdata_mutex_unlock(&volume_space_mutex);
-    nd_thread_register_canceller(mount_points_cancel_io, (void *)(uintptr_t)worker_id);
+    struct storage_worker_slot *slot = &mount_points_pool.slots[worker_id];
+    DWORD previous_error_mode = storage_worker_enter(&mount_points_pool, worker_id);
 
     while (true) {
         netdata_mutex_lock(&volume_space_mutex);
-        while (!mount_points_worker_stop && !mount_points_worker_retired[worker_id] &&
+        while (!mount_points_worker_stop && !slot->retired &&
                (!mount_points_pending_requests || mount_points_worker_results[worker_id]))
             netdata_cond_wait(&volume_space_cond, &volume_space_mutex);
 
-        if (mount_points_worker_stop || mount_points_worker_retired[worker_id]) {
+        if (mount_points_worker_stop || slot->retired) {
             netdata_mutex_unlock(&volume_space_mutex);
             break;
         }
 
         mount_points_pending_requests--;
-        mount_points_worker_busy[worker_id] = true;
-        mount_points_worker_cancel_requested[worker_id] = false;
-        mount_points_worker_started_ut[worker_id] = now_monotonic_usec();
+        storage_worker_begin_locked(&mount_points_pool, worker_id);
         uint64_t generation = ++mount_points_next_generation;
         netdata_mutex_unlock(&volume_space_mutex);
 
         struct mount_points_snapshot *snapshot = mount_points_scan_with_ops(&mount_points_production_scan_ops);
 
         netdata_mutex_lock(&volume_space_mutex);
-        bool cancelled = mount_points_worker_cancel_requested[worker_id];
+        bool cancelled = slot->cancel_requested;
         bool stopping = mount_points_worker_stop;
-        mount_points_worker_busy[worker_id] = false;
-        mount_points_worker_started_ut[worker_id] = 0;
+        storage_worker_end_locked(&mount_points_pool, worker_id);
         struct mount_points_snapshot *discard = NULL;
         if (stopping || mount_points_worker_results[worker_id])
             discard = snapshot;
         else {
-            if (cancelled || mount_points_worker_retired[worker_id]) {
+            if (cancelled || slot->retired) {
                 // A timed-out scan is incomplete, not worthless. Publishing it through the partial
                 // branch refreshes what was discovered while keeping eviction disabled. Discarding
                 // it means a host whose enumeration always exceeds the deadline never publishes
@@ -1703,9 +1879,7 @@ static void mount_points_worker(void *ptr __maybe_unused)
         mount_points_snapshot_destroy(discard);
     }
 
-    SetThreadErrorMode(previous_error_mode, NULL);
-    worker_unregister();
-    InterlockedExchange(&mount_points_worker_finished[worker_id], 1);
+    storage_worker_exit(&mount_points_pool, worker_id, previous_error_mode);
 }
 
 static void volume_space_discard_path_work(const char *name)
@@ -1953,89 +2127,9 @@ static void mount_points_refresh_with_ops(usec_t now_ut, const struct mount_poin
     mount_points_publish_snapshot(mount_points_scan_with_ops(ops));
 }
 
-// See volume_space_reclaim_retired(): a quarantined discovery slot is returned to the pool as soon
-// as its thread exits, so a timeout does not permanently reduce discovery capacity.
-static void mount_points_reclaim_retired(void)
-{
-    for (size_t i = 0; i < MOUNT_POINTS_WORKER_SLOT_COUNT; i++) {
-        netdata_mutex_lock(&volume_space_mutex);
-        bool reclaim = mount_points_threads[i] && mount_points_worker_retired[i] &&
-                       !mount_points_worker_results[i] &&
-                       InterlockedCompareExchange(&mount_points_worker_finished[i], 1, 1);
-        netdata_mutex_unlock(&volume_space_mutex);
-        if (!reclaim)
-            continue;
-
-        if (nd_thread_join(mount_points_threads[i]))
-            continue;
-
-        netdata_mutex_lock(&volume_space_mutex);
-        if (mount_points_worker_handles[i]) {
-            CloseHandle(mount_points_worker_handles[i]);
-            mount_points_worker_handles[i] = NULL;
-        }
-        mount_points_threads[i] = NULL;
-        mount_points_worker_retired[i] = false;
-        mount_points_worker_busy[i] = false;
-        mount_points_worker_cancel_requested[i] = false;
-        mount_points_worker_started_ut[i] = 0;
-        size_t live = 0;
-        for (size_t j = 0; j < MOUNT_POINTS_WORKER_SLOT_COUNT; j++)
-            if (mount_points_threads[j] && !mount_points_worker_retired[j])
-                live++;
-        netdata_mutex_unlock(&volume_space_mutex);
-
-        if (live < MOUNT_POINTS_WORKER_COUNT)
-            mount_points_start_worker(i);
-    }
-}
-
 static void mount_points_cancel_expired(void)
 {
-    mount_points_reclaim_retired();
-    usec_t now_ut = now_monotonic_usec();
-    size_t replacements[MOUNT_POINTS_WORKER_SLOT_COUNT] = {0};
-    size_t replacements_count = 0;
-
-    netdata_mutex_lock(&volume_space_mutex);
-    for (size_t i = 0; i < MOUNT_POINTS_WORKER_SLOT_COUNT; i++) {
-        if (mount_points_worker_retired[i] || !mount_points_worker_busy[i] || !mount_points_worker_started_ut[i] ||
-            now_ut - mount_points_worker_started_ut[i] < MOUNT_POINTS_QUERY_TIMEOUT_UT)
-            continue;
-
-        mount_points_worker_cancel_requested[i] = true;
-        HANDLE handle = mount_points_worker_handles[i];
-        if (handle && !CancelSynchronousIo(handle))
-            nd_log(
-                NDLS_COLLECTORS,
-                NDLP_WARNING,
-                "PerflibStorage could not cancel discovery worker %zu (error: %lu); quarantining it",
-                i,
-                GetLastError());
-
-        mount_points_worker_retired[i] = true;
-        for (size_t j = 0; j < MOUNT_POINTS_WORKER_SLOT_COUNT; j++) {
-            bool already_reserved = false;
-            for (size_t k = 0; k < replacements_count; k++)
-                if (replacements[k] == j)
-                    already_reserved = true;
-            if (!mount_points_threads[j] && !already_reserved) {
-                replacements[replacements_count++] = j;
-                mount_points_pending_requests++;
-                break;
-            }
-        }
-    }
-    netdata_mutex_unlock(&volume_space_mutex);
-
-    for (size_t i = 0; i < replacements_count; i++) {
-        if (!mount_points_start_worker(replacements[i])) {
-            netdata_mutex_lock(&volume_space_mutex);
-            if (mount_points_pending_requests)
-                mount_points_pending_requests--;
-            netdata_mutex_unlock(&volume_space_mutex);
-        }
-    }
+    storage_worker_pool_cancel_expired(&mount_points_pool);
 }
 
 static void mount_points_collect_results(void)
@@ -2087,7 +2181,8 @@ static void mount_points_refresh(usec_t now_ut)
     for (size_t i = 0; i < MOUNT_POINTS_WORKER_SLOT_COUNT; i++) {
         // a quarantined worker is not capacity: its busy flag never clears while its call is wedged,
         // and counting it would block every future refresh even with idle replacements available
-        if ((mount_points_worker_busy[i] && !mount_points_worker_retired[i]) || mount_points_worker_results[i])
+        struct storage_worker_slot *slot = &mount_points_pool.slots[i];
+        if ((slot->busy && !slot->retired) || mount_points_worker_results[i])
             active++;
     }
 
@@ -3448,6 +3543,363 @@ static int logical_disk_metadata_unittest_run(void)
 
 static int physical_disk_wmi_unittest_run(void);
 
+// --------------------------------------------------------------------------------------------------------------------
+// storage_worker_pool unittest
+//
+// Fake workers stand for the Windows calls: each takes a job and blocks until the test releases it, or for at most
+// STORAGE_WORKER_POOL_UT_WAIT_MS, so a broken pool fails the test instead of hanging it. The pool clock is the
+// test's, so expiry is decided by the test, never by scheduling.
+
+#define STORAGE_WORKER_POOL_UT_SLOTS 4
+#define STORAGE_WORKER_POOL_UT_TIMEOUT_UT (10 * USEC_PER_SEC)
+#define STORAGE_WORKER_POOL_UT_WAIT_MS 5000
+
+static struct {
+    netdata_mutex_t mutex;
+    netdata_cond_t cond;
+    usec_t now_ut;
+    bool stop;
+    size_t jobs;
+    bool release[STORAGE_WORKER_POOL_UT_SLOTS];
+    bool result_unread[STORAGE_WORKER_POOL_UT_SLOTS];
+    size_t expired;
+    size_t reclaimed;
+    size_t reserved;
+} storage_worker_pool_ut;
+
+static void storage_worker_pool_ut_worker(void *ptr);
+
+static usec_t storage_worker_pool_ut_now(void)
+{
+    return storage_worker_pool_ut.now_ut;
+}
+
+static bool storage_worker_pool_ut_can_reclaim_locked(size_t i)
+{
+    return !storage_worker_pool_ut.result_unread[i];
+}
+
+static void storage_worker_pool_ut_reclaimed_locked(size_t i __maybe_unused)
+{
+    storage_worker_pool_ut.reclaimed++;
+}
+
+static void storage_worker_pool_ut_expired_locked(size_t i __maybe_unused, usec_t now_ut __maybe_unused)
+{
+    storage_worker_pool_ut.expired++;
+}
+
+static void storage_worker_pool_ut_reserved_locked(void)
+{
+    storage_worker_pool_ut.reserved++;
+}
+
+static struct storage_worker_slot storage_worker_pool_ut_slots[STORAGE_WORKER_POOL_UT_SLOTS];
+static struct storage_worker_pool storage_worker_pool_ut_pool = {
+    .kind = "unittest",
+    .thread_tag = "WIN[storage pool ut]",
+    .worker_name = NULL,
+    .worker = storage_worker_pool_ut_worker,
+    .timeout_ut = STORAGE_WORKER_POOL_UT_TIMEOUT_UT,
+    .mutex = &storage_worker_pool_ut.mutex,
+    .now_ut = storage_worker_pool_ut_now,
+    .slots = storage_worker_pool_ut_slots,
+    .can_reclaim_locked = storage_worker_pool_ut_can_reclaim_locked,
+    .reclaimed_locked = storage_worker_pool_ut_reclaimed_locked,
+    .expired_locked = storage_worker_pool_ut_expired_locked,
+    .replacement_reserved_locked = storage_worker_pool_ut_reserved_locked,
+};
+
+static void storage_worker_pool_ut_worker(void *ptr)
+{
+    size_t i = (size_t)(uintptr_t)ptr;
+    struct storage_worker_pool *pool = &storage_worker_pool_ut_pool;
+    struct storage_worker_slot *slot = &pool->slots[i];
+    DWORD previous_error_mode = storage_worker_enter(pool, i);
+
+    netdata_mutex_lock(pool->mutex);
+    while (true) {
+        while (!storage_worker_pool_ut.stop && !slot->retired && !storage_worker_pool_ut.jobs)
+            netdata_cond_wait(&storage_worker_pool_ut.cond, pool->mutex);
+        if (storage_worker_pool_ut.stop || slot->retired)
+            break;
+
+        storage_worker_pool_ut.jobs--;
+        storage_worker_pool_ut.release[i] = false;
+        storage_worker_begin_locked(pool, i);
+
+        // the blocking call, bounded so that a premature join cannot hang the test
+        usec_t deadline_ut = now_monotonic_usec() + STORAGE_WORKER_POOL_UT_WAIT_MS * USEC_PER_MS;
+        while (!storage_worker_pool_ut.stop && !storage_worker_pool_ut.release[i] && now_monotonic_usec() < deadline_ut)
+            netdata_cond_timedwait(&storage_worker_pool_ut.cond, pool->mutex, 100 * NSEC_PER_MSEC);
+
+        storage_worker_end_locked(pool, i);
+    }
+    netdata_mutex_unlock(pool->mutex);
+
+    storage_worker_exit(pool, i, previous_error_mode);
+}
+
+// Waits until every started worker runs and has published its thread handle.
+static bool storage_worker_pool_ut_wait_entered(void)
+{
+    struct storage_worker_pool *pool = &storage_worker_pool_ut_pool;
+    for (int ms = 0; ms < STORAGE_WORKER_POOL_UT_WAIT_MS; ms++) {
+        bool entered = true;
+        netdata_mutex_lock(pool->mutex);
+        for (size_t i = 0; i < pool->slot_count; i++)
+            if (pool->slots[i].thread && !pool->slots[i].handle)
+                entered = false;
+        netdata_mutex_unlock(pool->mutex);
+        if (entered)
+            return true;
+        Sleep(1);
+    }
+    return false;
+}
+
+// Waits until slot 'i' (or 'or_i') is running a job.
+static bool storage_worker_pool_ut_wait_busy2(size_t i, size_t or_i)
+{
+    struct storage_worker_pool *pool = &storage_worker_pool_ut_pool;
+    for (int ms = 0; ms < STORAGE_WORKER_POOL_UT_WAIT_MS; ms++) {
+        netdata_mutex_lock(pool->mutex);
+        bool busy = pool->slots[i].busy || pool->slots[or_i].busy;
+        netdata_mutex_unlock(pool->mutex);
+        if (busy)
+            return true;
+        Sleep(1);
+    }
+    return false;
+}
+
+static bool storage_worker_pool_ut_wait_busy(size_t i)
+{
+    return storage_worker_pool_ut_wait_busy2(i, i);
+}
+
+static bool storage_worker_pool_ut_wait_finished(size_t i)
+{
+    for (int ms = 0; ms < STORAGE_WORKER_POOL_UT_WAIT_MS; ms++) {
+        if (InterlockedCompareExchange(&storage_worker_pool_ut_pool.slots[i].finished, 1, 1))
+            return true;
+        Sleep(1);
+    }
+    return false;
+}
+
+static void storage_worker_pool_ut_post(size_t jobs, int release_slot)
+{
+    netdata_mutex_lock(&storage_worker_pool_ut.mutex);
+    storage_worker_pool_ut.jobs += jobs;
+    if (release_slot >= 0)
+        storage_worker_pool_ut.release[release_slot] = true;
+    netdata_cond_broadcast(&storage_worker_pool_ut.cond);
+    netdata_mutex_unlock(&storage_worker_pool_ut.mutex);
+}
+
+// Expiry passes join retired workers, so one that joins a worker still in its call takes the bounded wait.
+static void storage_worker_pool_ut_cancel_expired(int *errors, const char *scenario)
+{
+    usec_t started_ut = now_monotonic_usec();
+    storage_worker_pool_cancel_expired(&storage_worker_pool_ut_pool);
+    if (now_monotonic_usec() - started_ut >= STORAGE_WORKER_POOL_UT_WAIT_MS * USEC_PER_MS / 2) {
+        fprintf(stderr, "perflib storage unittest: %s: an expiry pass joined a worker still in its call\n", scenario);
+        (*errors)++;
+    }
+}
+
+static void storage_worker_pool_ut_begin(size_t workers, size_t slot_count)
+{
+    storage_worker_pool_ut.now_ut = 1000 * USEC_PER_SEC;
+    storage_worker_pool_ut.stop = false;
+    storage_worker_pool_ut.jobs = 0;
+    memset(storage_worker_pool_ut.release, 0, sizeof(storage_worker_pool_ut.release));
+    memset(storage_worker_pool_ut.result_unread, 0, sizeof(storage_worker_pool_ut.result_unread));
+    storage_worker_pool_ut.expired = 0;
+    storage_worker_pool_ut.reclaimed = 0;
+    storage_worker_pool_ut.reserved = 0;
+
+    storage_worker_pool_ut_pool.workers = workers;
+    storage_worker_pool_ut_pool.slot_count = slot_count;
+    storage_worker_pool_reset(&storage_worker_pool_ut_pool);
+}
+
+// Stops and joins every worker. False when one could not be joined: its state must then be left alone.
+static bool storage_worker_pool_ut_end(int *errors, const char *scenario)
+{
+    char what[160];
+    snprintfz(what, sizeof(what), "%s: every started worker publishes its thread handle", scenario);
+    *errors += mount_points_unittest_expect(what, storage_worker_pool_ut_wait_entered());
+
+    netdata_mutex_lock(&storage_worker_pool_ut.mutex);
+    storage_worker_pool_ut.stop = true;
+    netdata_cond_broadcast(&storage_worker_pool_ut.cond);
+    netdata_mutex_unlock(&storage_worker_pool_ut.mutex);
+
+    storage_worker_pool_signal_cancel(&storage_worker_pool_ut_pool);
+    bool joined = storage_worker_pool_join(&storage_worker_pool_ut_pool);
+    for (size_t i = 0; i < storage_worker_pool_ut_pool.slot_count; i++)
+        joined = joined && !storage_worker_pool_ut_pool.slots[i].thread && !storage_worker_pool_ut_pool.slots[i].handle;
+
+    snprintfz(what, sizeof(what), "%s: every slot is joined at shutdown", scenario);
+    *errors += mount_points_unittest_expect(what, joined);
+    return joined;
+}
+
+#define POOL_UT_EXPECT(what, condition) (errors += mount_points_unittest_expect((what), (condition)))
+#define POOL_UT_REQUIRE(what, condition)                                                                               \
+    do {                                                                                                               \
+        if (mount_points_unittest_expect((what), (condition))) {                                                       \
+            errors++;                                                                                                  \
+            goto teardown;                                                                                             \
+        }                                                                                                              \
+    } while (0)
+
+// 1 worker, room for 1 replacement: expiry, quarantine, replacement, result-gated reclaim
+static int storage_worker_pool_ut_one_worker(bool *joined)
+{
+    const char *scenario = "one worker";
+    int errors = 0;
+    struct storage_worker_pool *pool = &storage_worker_pool_ut_pool;
+    struct storage_worker_slot *s = storage_worker_pool_ut_slots;
+
+    storage_worker_pool_ut_begin(1, 2);
+    POOL_UT_REQUIRE("pool starts its configured width", storage_worker_pool_start_initial(pool) == 1);
+    POOL_UT_EXPECT("only the configured width runs", s[0].thread && !s[1].thread);
+    storage_worker_pool_ut_post(1, -1);
+    POOL_UT_REQUIRE("worker takes the job", storage_worker_pool_ut_wait_busy(0));
+
+    storage_worker_pool_ut.now_ut = s[0].started_ut + STORAGE_WORKER_POOL_UT_TIMEOUT_UT - 1;
+    storage_worker_pool_ut_cancel_expired(&errors, scenario);
+    POOL_UT_EXPECT(
+        "a call within the timeout is left alone",
+        !s[0].retired && !s[0].cancel_requested && !storage_worker_pool_ut.expired);
+
+    storage_worker_pool_ut.now_ut += 1;
+    storage_worker_pool_ut_cancel_expired(&errors, scenario);
+    POOL_UT_EXPECT(
+        "an expired call is cancelled and retired",
+        s[0].retired && s[0].cancel_requested && storage_worker_pool_ut.expired == 1);
+    POOL_UT_EXPECT(
+        "a free slot replaces the retired one", s[1].thread && !s[1].retired && storage_worker_pool_ut.reserved == 1);
+    POOL_UT_EXPECT("the pool stays available", storage_worker_pool_available(pool));
+
+    storage_worker_pool_ut_cancel_expired(&errors, scenario);
+    POOL_UT_EXPECT(
+        "a retired slot expires only once and is not joined while in its call",
+        s[0].thread && storage_worker_pool_ut.expired == 1 && storage_worker_pool_ut.reserved == 1 &&
+            !storage_worker_pool_ut.reclaimed);
+
+    netdata_mutex_lock(pool->mutex);
+    storage_worker_pool_ut.result_unread[0] = true;
+    netdata_mutex_unlock(pool->mutex);
+    storage_worker_pool_ut_post(0, 0);
+    POOL_UT_REQUIRE("the retired worker exits once its call returns", storage_worker_pool_ut_wait_finished(0));
+    storage_worker_pool_ut_cancel_expired(&errors, scenario);
+    POOL_UT_EXPECT(
+        "a retired slot with an unread result is not reclaimed", s[0].thread && !storage_worker_pool_ut.reclaimed);
+
+    netdata_mutex_lock(pool->mutex);
+    storage_worker_pool_ut.result_unread[0] = false;
+    netdata_mutex_unlock(pool->mutex);
+    storage_worker_pool_ut_cancel_expired(&errors, scenario);
+    POOL_UT_EXPECT(
+        "a finished retired slot is reclaimed", !s[0].thread && !s[0].retired && storage_worker_pool_ut.reclaimed == 1);
+    POOL_UT_EXPECT("a full-width pool does not restart a reclaimed slot", !s[0].thread && s[1].thread);
+
+teardown:
+    *joined = storage_worker_pool_ut_end(&errors, scenario);
+    return errors;
+}
+
+// 2 workers, no spare slot: both expire at once, nothing replaces them, reclaim restores the width
+static int storage_worker_pool_ut_no_spare(bool *joined)
+{
+    const char *scenario = "no spare slot";
+    int errors = 0;
+    struct storage_worker_pool *pool = &storage_worker_pool_ut_pool;
+    struct storage_worker_slot *s = storage_worker_pool_ut_slots;
+
+    storage_worker_pool_ut_begin(2, 2);
+    POOL_UT_REQUIRE("pool starts two workers", storage_worker_pool_start_initial(pool) == 2);
+    storage_worker_pool_ut_post(2, -1);
+    POOL_UT_REQUIRE(
+        "both workers take a job", storage_worker_pool_ut_wait_busy(0) && storage_worker_pool_ut_wait_busy(1));
+    storage_worker_pool_ut.now_ut += STORAGE_WORKER_POOL_UT_TIMEOUT_UT;
+    storage_worker_pool_ut_cancel_expired(&errors, scenario);
+    POOL_UT_EXPECT(
+        "simultaneous expiries retire both slots", s[0].retired && s[1].retired && storage_worker_pool_ut.expired == 2);
+    POOL_UT_EXPECT(
+        "without a free slot no replacement is reserved",
+        !storage_worker_pool_ut.reserved && !storage_worker_pool_available(pool));
+    storage_worker_pool_ut_post(0, 0);
+    storage_worker_pool_ut_post(0, 1);
+    POOL_UT_REQUIRE(
+        "both retired workers exit", storage_worker_pool_ut_wait_finished(0) && storage_worker_pool_ut_wait_finished(1));
+    storage_worker_pool_ut_cancel_expired(&errors, scenario);
+    POOL_UT_EXPECT(
+        "reclaim restarts slots up to the configured width",
+        storage_worker_pool_ut.reclaimed == 2 && s[0].thread && !s[0].retired && s[1].thread && !s[1].retired);
+
+teardown:
+    *joined = storage_worker_pool_ut_end(&errors, scenario);
+    return errors;
+}
+
+// 2 workers, 2 spare slots: simultaneous expiries reserve distinct replacements; shutdown joins workers in a call
+static int storage_worker_pool_ut_spare_slots(bool *joined)
+{
+    const char *scenario = "spare slots";
+    int errors = 0;
+    struct storage_worker_pool *pool = &storage_worker_pool_ut_pool;
+    struct storage_worker_slot *s = storage_worker_pool_ut_slots;
+
+    storage_worker_pool_ut_begin(2, 4);
+    POOL_UT_REQUIRE("pool starts two workers of four slots", storage_worker_pool_start_initial(pool) == 2);
+    storage_worker_pool_ut_post(2, -1);
+    POOL_UT_REQUIRE(
+        "both workers take a job", storage_worker_pool_ut_wait_busy(0) && storage_worker_pool_ut_wait_busy(1));
+    storage_worker_pool_ut.now_ut += STORAGE_WORKER_POOL_UT_TIMEOUT_UT;
+    storage_worker_pool_ut_cancel_expired(&errors, scenario);
+    POOL_UT_EXPECT(
+        "each expiry reserves its own replacement",
+        storage_worker_pool_ut.reserved == 2 && s[2].thread && s[3].thread && !s[2].retired && !s[3].retired);
+    storage_worker_pool_ut_post(1, -1);
+    POOL_UT_EXPECT("a replacement takes new work", storage_worker_pool_ut_wait_busy2(2, 3));
+
+teardown:
+    *joined = storage_worker_pool_ut_end(&errors, scenario);
+    return errors;
+}
+
+#undef POOL_UT_EXPECT
+#undef POOL_UT_REQUIRE
+
+static int storage_worker_pool_unittest_run(void)
+{
+    int (*scenarios[])(bool *) = {
+        storage_worker_pool_ut_one_worker,
+        storage_worker_pool_ut_no_spare,
+        storage_worker_pool_ut_spare_slots,
+    };
+    int errors = 0;
+    bool joined = true;
+
+    netdata_mutex_init(&storage_worker_pool_ut.mutex);
+    netdata_cond_init(&storage_worker_pool_ut.cond);
+
+    for (size_t i = 0; i < _countof(scenarios) && joined; i++)
+        errors += scenarios[i](&joined);
+
+    // a worker that could not be joined may still use them
+    if (joined) {
+        netdata_cond_destroy(&storage_worker_pool_ut.cond);
+        netdata_mutex_destroy(&storage_worker_pool_ut.mutex);
+    }
+    return errors;
+}
+
 int perflib_storage_unittest(void)
 {
     int errors = 0;
@@ -3462,6 +3914,7 @@ int perflib_storage_unittest(void)
     errors += mount_points_excluded_carry_unittest_run();
     errors += mount_points_unittest_run();
     errors += physical_disk_wmi_unittest_run();
+    errors += storage_worker_pool_unittest_run();
 
     if (errors)
         fprintf(stderr, "perflib storage unittest: %d ERROR(S)\n", errors);
@@ -4014,78 +4467,6 @@ int do_PerflibStorage(int update_every, usec_t dt __maybe_unused)
     return 0;
 }
 
-static bool perflib_storage_join_workers(
-    ND_THREAD **threads, HANDLE *handles, volatile LONG *finished, size_t count, const char *kind)
-{
-    for (size_t i = 0; i < count; i++) {
-        if (!threads[i])
-            continue;
-
-        netdata_mutex_lock(&volume_space_mutex);
-        HANDLE worker_handle = handles[i];
-        netdata_mutex_unlock(&volume_space_mutex);
-        DWORD wait_result = worker_handle ?
-            WaitForSingleObject(worker_handle, VOLUME_SPACE_SHUTDOWN_TIMEOUT_MS) : WAIT_FAILED;
-        if (wait_result == WAIT_TIMEOUT) {
-            nd_log(
-                NDLS_COLLECTORS,
-                NDLP_ERR,
-                "PerflibStorage %s worker %zu did not stop within %u seconds; leaving its state intact",
-                kind,
-                i,
-                VOLUME_SPACE_SHUTDOWN_TIMEOUT_MS / 1000);
-            return false;
-        }
-
-        if (wait_result == WAIT_FAILED && !InterlockedCompareExchange(&finished[i], 1, 1)) {
-            nd_log(
-                NDLS_COLLECTORS,
-                NDLP_ERR,
-                "Cannot wait for the PerflibStorage %s worker %zu; retaining its state",
-                kind,
-                i);
-            return false;
-        }
-
-        int join_result = nd_thread_join(threads[i]);
-        if (join_result) {
-            nd_log(
-                NDLS_COLLECTORS,
-                NDLP_ERR,
-                "Cannot join the PerflibStorage %s worker %zu (error: %d)",
-                kind,
-                i,
-                join_result);
-
-            usec_t retry_started_ut = now_monotonic_usec();
-            while (!InterlockedCompareExchange(&finished[i], 1, 1) &&
-                   now_monotonic_usec() - retry_started_ut < VOLUME_SPACE_SHUTDOWN_TIMEOUT_MS * USEC_PER_MS) {
-                Sleep(1);
-            }
-
-            if (!InterlockedCompareExchange(&finished[i], 1, 1)) {
-                nd_log(
-                    NDLS_COLLECTORS,
-                    NDLP_ERR,
-                    "PerflibStorage %s worker %zu is still running; retaining its state",
-                    kind,
-                    i);
-                return false;
-            }
-        }
-
-        netdata_mutex_lock(&volume_space_mutex);
-        if (handles[i]) {
-            CloseHandle(handles[i]);
-            handles[i] = NULL;
-        }
-        netdata_mutex_unlock(&volume_space_mutex);
-        threads[i] = NULL;
-    }
-
-    return true;
-}
-
 void do_PerflibStorage_cleanup(void)
 {
     if (!storage_initialized)
@@ -4097,32 +4478,17 @@ void do_PerflibStorage_cleanup(void)
     netdata_cond_broadcast(&volume_space_cond);
     netdata_mutex_unlock(&volume_space_mutex);
 
-    for (size_t i = 0; i < VOLUME_SPACE_WORKER_SLOT_COUNT; i++)
-        if (volume_space_threads[i])
-            nd_thread_signal_cancel(volume_space_threads[i]);
-
-    for (size_t i = 0; i < MOUNT_POINTS_WORKER_SLOT_COUNT; i++)
-        if (mount_points_threads[i])
-            nd_thread_signal_cancel(mount_points_threads[i]);
+    storage_worker_pool_signal_cancel(&volume_space_pool);
+    storage_worker_pool_signal_cancel(&mount_points_pool);
 
     // With the other workers already cancelling their I/O, stop the disk metadata worker. It uses only its own
     // state, which disk_wmi_stop() keeps when the worker does not exit, so the rest of the cleanup does not depend on it.
     disk_wmi_stop();
 
-    if (!perflib_storage_join_workers(
-            volume_space_threads,
-            volume_space_worker_handles,
-            volume_space_worker_finished,
-            VOLUME_SPACE_WORKER_SLOT_COUNT,
-            "volume-space"))
+    if (!storage_worker_pool_join(&volume_space_pool))
         return;
 
-    if (!perflib_storage_join_workers(
-            mount_points_threads,
-            mount_points_worker_handles,
-            mount_points_worker_finished,
-            MOUNT_POINTS_WORKER_SLOT_COUNT,
-            "discovery"))
+    if (!storage_worker_pool_join(&mount_points_pool))
         return;
 
     netdata_mutex_lock(&volume_space_mutex);
