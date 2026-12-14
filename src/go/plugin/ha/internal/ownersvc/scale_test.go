@@ -5,10 +5,12 @@ package ownersvc
 import (
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
+	"github.com/stretchr/testify/require"
 )
 
 // scaleUnits is the design limit of units per group.
@@ -35,13 +37,30 @@ func scaleRequests() []*ownership.Request {
 	return reqs
 }
 
+func TestAdmissionAtTheUnitLimitWithoutPublication(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(Endpoint{}, nil)
+		reg := s.Register("dc1", func() {}) // The runtime never publishes.
+		start := time.Now()
+		for _, req := range scaleRequests() {
+			reply, ok := s.HandleOwnership(req)
+			require.True(t, ok)
+			for _, status := range reply.Statuses {
+				require.Equal(t, ownership.StatusPending, status)
+			}
+		}
+		// In virtual time any wait for a publication would advance the clock.
+		require.Zero(t, time.Since(start))
+		require.Len(t, reg.Units(time.Now()).Units, scaleUnits)
+	})
+}
+
 // BenchmarkRenewalAtTheUnitLimit renews scaleUnits units of one consumer that the service already holds: the steady
 // state of every renewal interval.
 func BenchmarkRenewalAtTheUnitLimit(b *testing.B) {
 	s := New(Endpoint{}, nil)
-	reg := s.Register("dc1", func() {})
+	s.Register("dc1", nil)
 	reqs := scaleRequests()
-	reg.Publish(1<<62, nil)
 	for _, req := range reqs {
 		s.HandleOwnership(req)
 	}
@@ -56,8 +75,7 @@ func BenchmarkRenewalAtTheUnitLimit(b *testing.B) {
 // BenchmarkUnitsAtTheUnitLimit reads the unit list a group runtime decides with, at scaleUnits units.
 func BenchmarkUnitsAtTheUnitLimit(b *testing.B) {
 	s := New(Endpoint{}, nil)
-	reg := s.Register("dc1", func() {})
-	reg.Publish(1<<62, nil)
+	reg := s.Register("dc1", nil)
 	for _, req := range scaleRequests() {
 		s.HandleOwnership(req)
 	}
@@ -70,16 +88,14 @@ func BenchmarkUnitsAtTheUnitLimit(b *testing.B) {
 }
 
 // BenchmarkRefusalOverTheUnitLimit answers one request of new units to a group that holds scaleUnits units with live
-// leases: a consumer that keeps sending units over the limit at every renewal. Every item is refused, and the group's
-// ended leases are looked for once per request, not once per item.
+// leases. Every item is refused without scanning leases before the first possible expiry.
 func BenchmarkRefusalOverTheUnitLimit(b *testing.B) {
 	s := New(Endpoint{}, logger.New())
 	s.log.Mute()
 	// The seed leases are never renewed: a fixed clock keeps them live however long the run lasts.
 	start := s.now()
 	s.now = func() time.Time { return start }
-	reg := s.Register("dc1", func() {})
-	reg.Publish(1<<62, nil)
+	s.Register("dc1", nil)
 	for _, req := range scaleRequests() {
 		s.HandleOwnership(req)
 	}

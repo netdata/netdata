@@ -27,10 +27,6 @@ const (
 	// because a configuration change replaces the runtime. It is shorter than the consumer's no-answer grace, so a
 	// unit of a group that does not exist is collected no later than a unit whose provider is absent.
 	undecidedGrace = 30 * time.Second
-	// answerWait bounds how long a request that changes a group's unit list waits for the group's next decision, so
-	// a new unit is answered at once instead of at the consumer's next renewal. It is well under the consumer's call
-	// timeout.
-	answerWait = time.Second
 	// serveRetry is how long the service waits before it opens again an endpoint it could not create or that stopped.
 	serveRetry = 5 * time.Second
 )
@@ -93,16 +89,18 @@ type groupEntry struct {
 	notify func()
 	// stopped is when the last runtime stopped; zero while one runs or before any ran.
 	stopped time.Time
-	// leasesPerUnit is the number of live leases per unit; its keys are the group's units on this member.
-	leasesPerUnit map[string]int
-	// version counts changes of the group's unit list and nodes; published is the version the runtime last decided
-	// with, and answers are its answers then.
-	version   uint64
-	published uint64
+	// Earliest possible expiry. Renewals can move the actual expiry later.
+	nextExpiry time.Time
+	// A publication may still cover other units when one leaves and rejoins.
+	units     map[string]membership
+	version   uint64 // unit list and node changes
+	published uint64 // version used to compute answers
 	answers   map[string]ownership.Status
-	// decided is closed and replaced at every publication and at the runtime's stop, so requests can wait for the
-	// next decision.
-	decided chan struct{}
+}
+
+type membership struct {
+	leases int
+	since  uint64 // first list version of this uninterrupted membership
 }
 
 // New returns a service that serves endpoint once a group registers.
@@ -205,7 +203,7 @@ func (s *Service) sweep() {
 		}
 	}
 	for name, g := range s.groups {
-		if g.token == 0 && len(g.leasesPerUnit) == 0 && !s.recentlyStopped(g, now) {
+		if g.token == 0 && len(g.units) == 0 && !s.recentlyStopped(g, now) {
 			delete(s.groups, name)
 		}
 	}
@@ -214,11 +212,7 @@ func (s *Service) sweep() {
 func (s *Service) groupLocked(name string) *groupEntry {
 	g := s.groups[name]
 	if g == nil {
-		g = &groupEntry{
-			leasesPerUnit: make(map[string]int),
-			answers:       make(map[string]ownership.Status),
-			decided:       make(chan struct{}),
-		}
+		g = &groupEntry{units: make(map[string]membership)}
 		s.groups[name] = g
 	}
 	return g

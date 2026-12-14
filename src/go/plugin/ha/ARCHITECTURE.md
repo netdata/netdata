@@ -168,7 +168,7 @@ sequenceDiagram
   - on every view change;
   - at the core's next deadline;
   - on an operator request;
-  - when the local unit list changes;
+  - when a local lease starts or its node or job labels change;
   - when a local lease ends.
 - A new takeover epoch is written durably before it is advertised, reported or answered.
 - Operator requests are served one at a time between evaluations.
@@ -290,16 +290,22 @@ sequenceDiagram
     participant D as Decision core
     participant P as Peers
 
-    C->>S: renew leases (every 5 s)
-    S->>S: route each unit to its group
-    alt a unit added or removed, or its node changed
-        S->>R: wake (wait up to 1 s)
+    C->>S: renew leases (normally every 5 s)
+    S->>S: apply leases and read published answers
+    opt a lease starts or ends, or its node or labels change
+        S-)R: wake without waiting for a decision
+    end
+    S-->>C: latest decision or PENDING per admitted unit
+    opt runtime processes a change
         R->>D: units, peers' lists
         D-->>R: owner of every unit
         R->>P: advertise units with nodes
         R->>S: publish answers
     end
-    S-->>C: OWNED, STANDBY or PENDING per unit
+    opt units entered PENDING
+        C->>S: one shared recheck after about 1 s
+        S-->>C: latest decision or PENDING
+    end
 ```
 
 #### What keeps running on a standby member
@@ -348,7 +354,7 @@ jobs, but two other paths keep running on every member:
 
 - The empty group and the explicit name of the only group are therefore one unit, with one lease per spelling.
 - The empty group is routed as soon as exactly one group runs, also within the start window, so the usual host with
-  one group answers its units at once. Answering `PENDING` for the whole window instead would leave every empty-group
+  one group can decide its units immediately. Answering `PENDING` for the whole window instead would leave every empty-group
   unit uncollected for 30 s at each start.
 - The consequence with several groups configured:
   - until a second group runs, a unit sent with an empty group is routed to the first group that started and gets that
@@ -383,7 +389,7 @@ jobs, but two other paths keep running on every member:
   - Too short: a unit of a group that is still loading is answered `NO_GROUP`, so its consumer collects and logs an
     error until the group runs, which can collect it twice meanwhile.
   - Too long: a unit of a group that is not configured on this host is answered `PENDING` for the whole window, so a
-    new unit stays uncollected that long (`PENDING` turns off the consumer's 60 s rule); then `NO_GROUP` collects it.
+    new unit stays uncollected that long. Each `PENDING` refreshes its grace. Then `NO_GROUP` starts collection.
 
 **Units refused**
 
@@ -408,19 +414,26 @@ jobs, but two other paths keep running on every member:
 |---|---|
 | `OWNED` | This member owns the unit. |
 | `STANDBY` | Another member owns it; and every local unit of a member in forced standby. |
-| `PENDING` | No owner is decided. On a member that is not held, this happens while no active member is visible, and for at most the failure timeout while a visible peer's unit list has not arrived, for a unit the active member lacks and no member collects. |
+| `PENDING` | The runtime has yet to publish for this membership, or it has yet to decide an owner. |
 
-- A member in forced standby answers `STANDBY` for every local unit, a new one and one only it has included, so its
+- A member outside forced standby leaves ownership undecided while no active member is visible. If the active
+  member lacks a unit and no member collects it, the decision can also wait up to the failure timeout for a
+  visible peer's unit list.
+- A member in forced standby publishes `STANDBY` for every local unit, including a unit only it has, so its
   consumers stop at their next renewal. Its peers do not see its units; a unit only it has has no owner.
 - The collecting flag a consumer reports is not used: a member claims only units its own decisions gave it, so a
   restarted coordinator claims nothing its consumers collect.
 
 **How fast an answer changes**
 
-- A renewal that adds or removes a unit, or changes its node, wakes the runtime and waits up to 1 s for its decision,
-  so a new unit is answered at once.
-- Other renewals get the latest published answers without waiting; a change of owner reaches a consumer at its next
-  renewal.
+- Each request updates leases and reads the latest published decisions. The runtime wakes when a lease starts or
+  ends, or its node or job labels change. A label change refreshes the local status view without invalidating the
+  ownership decision. The service answers without waiting for publication, so a slow evaluation cannot hold up
+  the consumer's remaining batches.
+- The last lease ending invalidates the unit's decision. A new membership gets `PENDING` until the runtime publishes
+  from a list that includes it. Other units retain their answers. A replacement runtime publishes its own answers.
+- When units enter `PENDING`, the consumer schedules one shared early renewal after about 1 s. If the decision
+  still has not arrived, it resumes the normal 5 s cadence.
 
 **Units without an owner**
 
@@ -446,7 +459,9 @@ jobs, but two other paths keep running on every member:
 **When the coordinator is down or a group is gone**
 
 - A hold takes effect only while the group's runtime runs:
-  - a coordinator that is down leaves its consumers on their last answer;
+  - a coordinator outage preserves an established decision, even across a subsequent `PENDING` reply.
+    A new unit without a decision starts collecting after 60 s of silence since addition or the last `PENDING`.
+    This can duplicate collection on a peer until the coordinator returns.
   - a group that is disabled or removed is answered `PENDING` for 30 s after it stops, then `NO_GROUP`, so its
     consumers collect.
 - Nothing fences a member.
@@ -1088,8 +1103,8 @@ machine (dev-machine trend figures, not CI gates):
 | Reading 10,000 units from the service; renewing them | About 2.4 ms; about 0.6 ms per renewal interval | `internal/ownersvc` benchmarks |
 | The `ha-status` units view of a group at the limit, three candidates and a local job per unit | About 3.9 MB of JSON, about 10 ms to build and encode; the Function's UI refreshes it every second while open | `BenchmarkUnitsViewAtTheUnitLimit` |
 
-- A consumer that starts with 10,000 units sends them in several requests. Each one that adds units triggers one
-  evaluation and one advertisement of the whole list; that burst happens once per start.
+- A consumer that starts with 10,000 units sends them in several requests. The runtime can coalesce notifications
+  from several requests into one evaluation and advertisement of the whole list.
 
 ## Configuration and outputs
 

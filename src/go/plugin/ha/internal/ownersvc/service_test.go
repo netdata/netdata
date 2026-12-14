@@ -46,66 +46,6 @@ func (c *testClock) Add(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// testRuntime stands in for a group runtime: at every notification it reads its units and publishes the answer
-// decide gives each of them.
-type testRuntime struct {
-	reg     *Registration
-	clock   *testClock
-	decide  func(Unit) ownership.Status
-	wake    chan struct{}
-	done    chan struct{}
-	mu      sync.Mutex
-	decided int
-}
-
-func startRuntime(t *testing.T, s *Service, clock *testClock, group string, decide func(Unit) ownership.Status) *testRuntime {
-	t.Helper()
-	rt := &testRuntime{clock: clock, decide: decide, wake: make(chan struct{}, 1), done: make(chan struct{})}
-	rt.reg = s.Register(group, func() {
-		select {
-		case rt.wake <- struct{}{}:
-		default:
-		}
-	})
-	go rt.run()
-	t.Cleanup(rt.stop)
-	return rt
-}
-
-func (rt *testRuntime) run() {
-	for {
-		select {
-		case <-rt.done:
-			return
-		case <-rt.wake:
-			rt.publish()
-		}
-	}
-}
-
-func (rt *testRuntime) publish() {
-	units := rt.reg.Units(rt.clock.Now())
-	answers := make(map[string]ownership.Status, len(units.Units))
-	for _, u := range units.Units {
-		answers[u.ID] = rt.decide(u)
-	}
-	rt.reg.Publish(units.Version, answers)
-	rt.mu.Lock()
-	rt.decided++
-	rt.mu.Unlock()
-}
-
-func (rt *testRuntime) stop() {
-	select {
-	case <-rt.done:
-	default:
-		close(rt.done)
-	}
-	rt.reg.Close()
-}
-
-func owned(Unit) ownership.Status { return ownership.StatusOwned }
-
 func renewal(group, id string) ownership.Item {
 	return ownership.Item{Unit: ownership.Unit{ID: id, Group: group, Module: "snmp", Job: "job-" + id}}
 }
@@ -154,13 +94,13 @@ func TestServiceRouting(t *testing.T) {
 			groups: []string{"dc1"},
 			after:  undecidedGrace,
 			items:  []ownership.Item{renewal("", "manual:a")},
-			want:   []ownership.Status{ownership.StatusOwned},
+			want:   []ownership.Status{ownership.StatusPending},
 		},
 		"known group": {
 			groups: []string{"dc1", "dc2"},
 			after:  undecidedGrace,
 			items:  []ownership.Item{renewal("dc2", "manual:a"), renewal("dc3", "manual:b")},
-			want:   []ownership.Status{ownership.StatusOwned, ownership.StatusNoGroup},
+			want:   []ownership.Status{ownership.StatusPending, ownership.StatusNoGroup},
 		},
 		"invalid unit": {
 			groups: []string{"dc1"},
@@ -177,7 +117,7 @@ func TestServiceRouting(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, clock := testService(t)
 			for _, g := range tc.groups {
-				startRuntime(t, s, clock, g, owned)
+				s.Register(g, nil)
 			}
 			clock.Add(tc.after)
 			assert.Equal(t, tc.want, ask(t, s, 1, tc.items...))
@@ -187,39 +127,104 @@ func TestServiceRouting(t *testing.T) {
 
 func TestServiceAnswersFromThePublishedDecision(t *testing.T) {
 	s, clock := testService(t)
-	var mu sync.Mutex
-	verdict := ownership.StatusStandby
-	rt := startRuntime(t, s, clock, "dc1", func(Unit) ownership.Status {
-		mu.Lock()
-		defer mu.Unlock()
-		return verdict
-	})
+	changes := 0
+	reg := s.Register("dc1", func() { changes++ })
+	a := renewal("dc1", "manual:a")
+	b := renewal("dc1", "manual:b")
 
-	// A new unit is decided before its first answer.
-	assert.Equal(t, []ownership.Status{ownership.StatusStandby}, ask(t, s, 1, renewal("dc1", "manual:a")))
-
-	// A renewal that changes nothing is answered from the latest publication without waiting for one.
-	mu.Lock()
-	verdict = ownership.StatusOwned
-	mu.Unlock()
-	assert.Equal(t, []ownership.Status{ownership.StatusStandby}, ask(t, s, 1, renewal("dc1", "manual:a")))
-	rt.publish()
-	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 1, renewal("dc1", "manual:a")))
+	// Several batches can register before the group even reads its units.
+	assert.Equal(t, []ownership.Status{ownership.StatusPending}, ask(t, s, 1, a))
+	assert.Equal(t, []ownership.Status{ownership.StatusPending}, ask(t, s, 1, b))
+	require.Equal(t, 2, changes)
+	units := reg.Units(clock.Now())
+	require.Equal(t, []string{"manual:a", "manual:b"}, units.IDs())
+	reg.Publish(units.Version, map[string]ownership.Status{"manual:a": ownership.StatusStandby, "manual:b": ownership.StatusOwned})
+	assert.Equal(t, []ownership.Status{ownership.StatusStandby, ownership.StatusOwned}, ask(t, s, 1, a, b))
+	assert.Equal(t, 2, changes, "plain renewals do not wake the group")
+	reg.Publish(units.Version, map[string]ownership.Status{"manual:a": ownership.StatusOwned})
+	assert.Equal(t, []ownership.Status{ownership.StatusOwned, ownership.StatusPending}, ask(t, s, 1, a, b))
 }
 
-func TestServiceAnswersPendingWithoutADecision(t *testing.T) {
-	s, _ := testService(t)
-	// A runtime that never publishes: the request waits answerWait at most, then the new unit is pending.
-	reg := s.Register("dc1", func() {})
-	defer reg.Close()
-	begin := time.Now()
-	assert.Equal(t, []ownership.Status{ownership.StatusPending}, ask(t, s, 1, renewal("dc1", "manual:a")))
-	assert.GreaterOrEqual(t, time.Since(begin), answerWait)
+func TestServiceWakesForLocalLabelsWithoutChangingOwnership(t *testing.T) {
+	s, clock := testService(t)
+	wakes := 0
+	reg := s.Register("dc1", func() { wakes++ })
+	item := renewal("dc1", "manual:a")
+	ask(t, s, 1, item)
+	version := reg.Units(clock.Now()).Version
+	reg.Publish(version, map[string]ownership.Status{"manual:a": ownership.StatusOwned})
+	owned := []ownership.Status{ownership.StatusOwned}
+	require.Equal(t, 1, wakes)
+
+	item.Unit.Job = "another"
+	assert.Equal(t, owned, ask(t, s, 1, item))
+	require.Equal(t, 2, wakes, "the displayed job changed")
+	assert.Equal(t, owned, ask(t, s, 1, item))
+	assert.Equal(t, 2, wakes, "an unchanged renewal needs no wake")
+
+	clock.Add(time.Second)
+	item.Unit.Module = "second"
+	assert.Equal(t, owned, ask(t, s, 2, item))
+	assert.Equal(t, 3, wakes, "a new holder can supply the displayed labels")
+	ask(t, s, 2, release("dc1", "manual:a"))
+	assert.Equal(t, 4, wakes, "the remaining holder supplies the labels again")
+	units := reg.Units(clock.Now())
+	assert.Equal(t, version, units.Version)
+	assert.Equal(t, []Unit{{ID: "manual:a", Module: "snmp", Job: "another"}}, units.Units)
+}
+
+func TestServiceDoesNotReuseWithdrawnDecisions(t *testing.T) {
+	s, clock := testService(t)
+	reg := s.Register("dc1", nil)
+	a, b := renewal("dc1", "manual:a"), renewal("dc1", "manual:b")
+	ask(t, s, 1, a, b)
+	before := reg.Units(clock.Now())
+	old := map[string]ownership.Status{"manual:a": ownership.StatusOwned, "manual:b": ownership.StatusStandby}
+	reg.Publish(before.Version, old)
+	// A second lease keeps the same decision alive.
+	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 2, a))
+	ask(t, s, 1, release("dc1", "manual:a"))
+	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 2, a))
+
+	ask(t, s, 2, release("dc1", "manual:a"))
+	want := []ownership.Status{ownership.StatusPending, ownership.StatusStandby}
+	assert.Equal(t, want, ask(t, s, 1, a, b))
+	reg.Publish(before.Version, old) // an evaluation started before the release
+	assert.Equal(t, want, ask(t, s, 1, a, b))
+	reg.Publish(reg.Units(clock.Now()).Version, map[string]ownership.Status{"manual:a": ownership.StatusStandby})
+	assert.Equal(t, []ownership.Status{ownership.StatusStandby}, ask(t, s, 1, a))
+
+	// A replacement registration cannot use its predecessor's cached answer.
+	s.Register("dc1", nil)
+	reg.Publish(before.Version, old)
+	assert.Equal(t, []ownership.Status{ownership.StatusPending}, ask(t, s, 1, a))
+}
+
+func TestServiceAdmissionAfterExpiry(t *testing.T) {
+	for name, keepSecond := range map[string]bool{"all leases expire": false, "another holder stays": true} {
+		t.Run(name, func(t *testing.T) {
+			s, clock := testService(t)
+			reg := s.Register("dc1", nil)
+			a := renewal("dc1", "manual:a")
+			ask(t, s, 1, a)
+			ask(t, s, 2, a)
+			reg.Publish(reg.Units(clock.Now()).Version, map[string]ownership.Status{"manual:a": ownership.StatusOwned})
+			want := ownership.StatusPending
+			clock.Add(ownership.DefaultLease / 2)
+			if keepSecond {
+				ask(t, s, 2, a)
+				want = ownership.StatusOwned
+			}
+			clock.Add(ownership.DefaultLease / 2)
+			// A new consumer arrives before the runtime has swept expired leases.
+			assert.Equal(t, []ownership.Status{want}, ask(t, s, 3, a))
+		})
+	}
 }
 
 func TestServiceUnits(t *testing.T) {
 	s, clock := testService(t)
-	rt := startRuntime(t, s, clock, "dc1", owned)
+	rt := s.Register("dc1", nil)
 	node := [16]byte{7}
 
 	a := renewal("dc1", "manual:a")
@@ -230,7 +235,7 @@ func TestServiceUnits(t *testing.T) {
 	clock.Add(time.Second)
 	ask(t, s, 2, aOther)
 
-	units := rt.reg.Units(clock.Now())
+	units := rt.Units(clock.Now())
 	assert.Equal(t, []Unit{
 		{ID: "manual:a", Module: "snmp", Job: "other", Node: node},
 		{ID: "manual:b", Module: "snmp", Job: "job-manual:b"},
@@ -240,51 +245,50 @@ func TestServiceUnits(t *testing.T) {
 
 	// One consumer's release keeps the unit; the last one's removes it.
 	assert.Equal(t, []ownership.Status{ownership.StatusReleased}, ask(t, s, 2, release("", "manual:a")))
-	assert.Equal(t, []string{"manual:a", "manual:b"}, rt.reg.Units(clock.Now()).IDs())
+	assert.Equal(t, []string{"manual:a", "manual:b"}, rt.Units(clock.Now()).IDs())
 	ask(t, s, 1, release("dc1", "manual:a"))
-	assert.Equal(t, []string{"manual:b"}, rt.reg.Units(clock.Now()).IDs())
+	assert.Equal(t, []string{"manual:b"}, rt.Units(clock.Now()).IDs())
 
 	// An unrenewed lease ends.
 	clock.Add(ownership.DefaultLease)
-	assert.Equal(t, Units{Version: rt.reg.Units(clock.Now()).Version, Units: []Unit{}}, rt.reg.Units(clock.Now()))
+	assert.Equal(t, Units{Version: rt.Units(clock.Now()).Version, Units: []Unit{}}, rt.Units(clock.Now()))
 }
 
 // A unit the group's peer unit list cannot carry is refused, so a member never holds a unit list it cannot advertise.
 func TestServiceRefusesUnitsPeersCannotCarry(t *testing.T) {
 	s, clock := testService(t)
-	rt := startRuntime(t, s, clock, "dc1", owned)
+	rt := s.Register("dc1", nil)
 
 	full := make([]ownership.Item, peer.MaxUnits)
 	for i := range full {
 		full[i] = renewal("dc1", fmt.Sprintf("manual:%05d", i))
 	}
 	for i, st := range ask(t, s, 1, full...) {
-		require.Equal(t, ownership.StatusOwned, st, "unit %d", i)
+		require.Equal(t, ownership.StatusPending, st, "unit %d", i)
 	}
 
+	rt.Publish(rt.Units(clock.Now()).Version, map[string]ownership.Status{full[0].Unit.ID: ownership.StatusOwned})
 	invalid := ownership.StatusInvalidUnit
 	assert.Equal(t, []ownership.Status{invalid}, ask(t, s, 2, renewal("dc1", "manual:\xff")), "not UTF-8")
 	assert.Equal(t, []ownership.Status{invalid}, ask(t, s, 2, renewal("dc1", "manual:extra")), "over the limit")
 	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 2, full[0]), "a unit the group holds")
-	assert.Len(t, rt.reg.Units(clock.Now()).Units, peer.MaxUnits)
+	assert.Len(t, rt.Units(clock.Now()).Units, peer.MaxUnits)
 
 	// Room made by a release takes a new unit.
 	ask(t, s, 1, release("dc1", "manual:00001"))
-	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 2, renewal("dc1", "manual:extra")))
-	assert.Len(t, rt.reg.Units(clock.Now()).Units, peer.MaxUnits)
+	assert.Equal(t, []ownership.Status{ownership.StatusPending}, ask(t, s, 2, renewal("dc1", "manual:extra")))
+	assert.Len(t, rt.Units(clock.Now()).Units, peer.MaxUnits)
 
 	// Room made by leases that ended takes a new unit before the runtime reads its units again.
 	clock.Add(ownership.DefaultLease)
-	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 2, renewal("dc1", "manual:after-expiry")))
-	assert.Equal(t, []string{"manual:after-expiry"}, rt.reg.Units(clock.Now()).IDs())
+	assert.Equal(t, []ownership.Status{ownership.StatusPending}, ask(t, s, 2, renewal("dc1", "manual:after-expiry")))
+	assert.Equal(t, []string{"manual:after-expiry"}, rt.Units(clock.Now()).IDs())
 }
 
 func TestServiceVersionFollowsUnitsAndNodes(t *testing.T) {
 	s, clock := testService(t)
 	reg := s.Register("dc1", func() {})
 	defer reg.Close()
-	// Answers are published up front so requests do not wait.
-	reg.Publish(1<<62, nil)
 	version := func() uint64 { return reg.Units(clock.Now()).Version }
 
 	v0 := version()
@@ -305,25 +309,28 @@ func TestServiceVersionFollowsUnitsAndNodes(t *testing.T) {
 func TestServiceRuntimeReplacement(t *testing.T) {
 	s, clock := testService(t)
 	clock.Add(undecidedGrace) // past the start window
-	rt := startRuntime(t, s, clock, "dc1", owned)
+	rt := s.Register("dc1", nil)
+	ask(t, s, 1, renewal("dc1", "manual:a"))
+	initial := rt.Units(clock.Now())
+	rt.Publish(initial.Version, map[string]ownership.Status{"manual:a": ownership.StatusOwned})
 	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 1, renewal("dc1", "manual:a")))
 
 	// While no runtime runs, the group's consumers are pending and keep their leases.
-	rt.stop()
+	rt.Close()
 	assert.Equal(t, []ownership.Status{ownership.StatusPending, ownership.StatusPending},
 		ask(t, s, 1, renewal("dc1", "manual:a"), renewal("", "manual:b")))
 
 	// The next runtime finds the leases.
-	next := startRuntime(t, s, clock, "dc1", owned)
-	assert.Equal(t, []string{"manual:a", "manual:b"}, next.reg.Units(clock.Now()).IDs())
+	next := s.Register("dc1", nil)
+	assert.Equal(t, []string{"manual:a", "manual:b"}, next.Units(clock.Now()).IDs())
 	// The replaced registration no longer affects the group.
-	rt.reg.Publish(1<<62, map[string]ownership.Status{"manual:a": ownership.StatusStandby})
-	rt.reg.Close()
-	next.publish()
+	rt.Publish(initial.Version, map[string]ownership.Status{"manual:a": ownership.StatusStandby})
+	rt.Close()
+	next.Publish(next.Units(clock.Now()).Version, map[string]ownership.Status{"manual:a": ownership.StatusOwned})
 	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 1, renewal("dc1", "manual:a")))
 
 	// A group gone for longer than the grace is unknown, and its consumers end with the answer.
-	next.stop()
+	next.Close()
 	clock.Add(undecidedGrace)
 	assert.Equal(t, []ownership.Status{ownership.StatusNoGroup}, ask(t, s, 1, renewal("dc1", "manual:a")))
 	s.mu.Lock()
@@ -335,16 +342,16 @@ func TestServiceRuntimeReplacement(t *testing.T) {
 func TestServiceEmptyGroupMovesWithTheOnlyGroup(t *testing.T) {
 	s, clock := testService(t)
 	clock.Add(undecidedGrace)
-	first := startRuntime(t, s, clock, "dc1", owned)
+	first := s.Register("dc1", nil)
 	ask(t, s, 1, renewal("", "manual:a"))
-	assert.Equal(t, []string{"manual:a"}, first.reg.Units(clock.Now()).IDs())
+	assert.Equal(t, []string{"manual:a"}, first.Units(clock.Now()).IDs())
 
 	// The only group is renamed: the empty group follows it at the next renewal.
-	first.stop()
+	first.Close()
 	clock.Add(undecidedGrace)
-	second := startRuntime(t, s, clock, "dc2", owned)
-	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 1, renewal("", "manual:a")))
-	assert.Equal(t, []string{"manual:a"}, second.reg.Units(clock.Now()).IDs())
+	second := s.Register("dc2", nil)
+	assert.Equal(t, []ownership.Status{ownership.StatusPending}, ask(t, s, 1, renewal("", "manual:a")))
+	assert.Equal(t, []string{"manual:a"}, second.Units(clock.Now()).IDs())
 	s.mu.Lock()
 	assert.Len(t, s.leases, 1)
 	s.mu.Unlock()
@@ -353,9 +360,9 @@ func TestServiceEmptyGroupMovesWithTheOnlyGroup(t *testing.T) {
 func TestServiceSweep(t *testing.T) {
 	s, clock := testService(t)
 	clock.Add(undecidedGrace)
-	rt := startRuntime(t, s, clock, "dc1", owned)
+	rt := s.Register("dc1", nil)
 	ask(t, s, 1, renewal("dc1", "manual:a"))
-	rt.stop()
+	rt.Close()
 
 	// Within the grace, the stopped group keeps its leases.
 	s.sweep()

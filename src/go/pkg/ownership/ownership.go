@@ -35,9 +35,8 @@ const (
 	DefaultRenew = 5 * time.Second
 	// MinRenew is the shortest renewal interval a consumer follows.
 	MinRenew = time.Second
-	// NoAnswerGrace is how long a consumer keeps a unit in standby when no
-	// authoritative answer has arrived for it since it was added; then it
-	// collects the unit.
+	// NoAnswerGrace is how long a unit awaiting its first decision stays
+	// in standby without a reply, measured from addition or the last PENDING.
 	NoAnswerGrace = 60 * time.Second
 )
 
