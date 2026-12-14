@@ -112,6 +112,8 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 	update := pgsmStatement("UPDATE orders SET status = $1 WHERE id = $2", 1)
 	roleDenied := pgsmStatement("SELECT count(*) FROM orders WHERE customer = 700", 1)
 	roleDenied.roleDecision = "denied"
+	databaseBlocked := pgsmStatement("SELECT count(*) FROM orders WHERE customer = 700", 1)
+	databaseBlocked.databaseBlocked = true
 	onePlan := []providerPlan{{id: "7", calls: 1, totalTime: 1, text: indexOnly, allTime: 1}}
 	// A plan choice is a plan shape, identified by the fingerprint Plan History events carry.
 	indexOnlyShape, subplanShape := pgsmFingerprint(indexOnly), pgsmFingerprint(subplan)
@@ -226,6 +228,16 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 		"auto shows the recorded plan of a statement whose role Netdata cannot assume": {
 			stmt:         roleDenied,
 			recordedOnly: reasonRoleCannotAssume,
+			plans:        onePlan,
+			status:       200,
+			wantRows:     explain.ParseText(indexOnly),
+			wantHelp:     []string{"Recorded plan " + indexOnlyShape + ":"},
+			wantPlans:    []string{planChoiceAuto, planChoiceGeneric, indexOnlyShape},
+			default_:     planChoiceAuto,
+		},
+		"auto shows a recorded plan without access to the statement database": {
+			stmt:         databaseBlocked,
+			recordedOnly: reasonCannotConnect,
 			plans:        onePlan,
 			status:       200,
 			wantRows:     explain.ParseText(indexOnly),

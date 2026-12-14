@@ -272,6 +272,7 @@ func planStatementColumns(src statsView, viewCols map[string]bool) ([]statementC
 	return append(cols,
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "roleOID"}, agg: aggKey, src: "userid"},
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "databaseOID"}, agg: aggCatalog, expr: "d.oid"},
+		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "datallowconn"}, agg: aggCatalog, expr: "d.datallowconn"},
 		statementColumn{
 			ColumnMeta: funcapi.ColumnMeta{Name: "startupName"},
 			agg:        aggCatalog,
