@@ -23,15 +23,16 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors the health status of storage devices by analyzing S.M.A.R.T. (Self-Monitoring, Analysis, and Reporting Technology) counters.
-          It relies on the `smartctl` CLI tool from smartmontools but avoids directly executing the binary.
-          Instead, it utilizes `ndsudo`, a Netdata helper specifically designed to run privileged commands securely within the Netdata environment.
-          This approach eliminates the need to use `sudo`, improving security and potentially simplifying permission management.
+          Monitor storage device health, temperature, errors, and SSD endurance with smartctl.
 
-          Executed commands:
-          -  `smartctl --json --scan`
-          -  `smartctl --json --all {deviceName} --device {deviceType} --nocheck {powerMode}`
-        method_description: ""
+          On SATA and SAS SSDs that report it, **SSD Endurance Used** shows the percentage of rated endurance consumed.
+          A reading of 0% is valid even after some use. At 100%, the drive has reached its rated endurance.
+          Readings can exceed 100%.
+        method_description: |
+          By default, Netdata polls each device every five minutes using `smartctl` from smartmontools.
+
+          - On Linux, BSD, and macOS, the `ndsudo` helper runs `smartctl --json --all --log ssd {deviceName} --device {deviceType} --nocheck {powerMode}`.
+          - On Windows, Netdata runs `smartctl --json --xall --device {deviceType} --nocheck {powerMode} {deviceName}` directly.
       supported_platforms:
         include: [Linux, BSD, Windows, macOS]
         exclude: []
@@ -40,11 +41,17 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            Netdata discovers devices with `smartctl --json --scan` at startup and every 15 minutes by default.
+            When `no_check_power_mode` is set to `never`, it uses `--scan-open` to identify devices.
         limits:
-          description: ""
+          description: |
+            The endurance chart requires page 7 of the ATA Device Statistics log or the SCSI Solid State Media log.
+            If the drive or controller never supplies a valid reading, the chart stays hidden.
+            A missing reading leaves a gap. Netdata does not estimate wear from vendor-specific attributes.
         performance_impact:
-          description: ""
+          description: |
+            Reading the SSD statistics can add device I/O during the regular poll. It does not require a separate `smartctl` invocation.
     setup:
       prerequisites:
         list:
@@ -179,8 +186,8 @@ modules:
       description: ""
       availability: []
       scopes:
-        - name: controller
-          description: These metrics refer to the Storage Device.
+        - name: device
+          description: Each instance represents one storage device monitored by smartctl.
           labels:
             - name: device_name
               description: Device name
@@ -222,6 +229,12 @@ modules:
               chart_type: line
               dimensions:
                 - name: power
+            - name: smartctl.device_percentage_used_endurance
+              description: SSD Endurance Used
+              unit: percentage
+              chart_type: line
+              dimensions:
+                - name: used
             - name: smartctl.device_read_errors_rate
               description: Device read errors
               unit: errors/s

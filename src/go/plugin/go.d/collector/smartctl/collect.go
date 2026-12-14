@@ -162,6 +162,20 @@ func (c *Collector) processDeviceResult(mx map[string]int64, result deviceInfoRe
 
 	c.collectSmartDevice(mx, dev, id, attached.smartAttrs)
 
+	// The optional log may first become readable on a later poll.
+	if used, ok := dev.percentageUsedEndurance(); ok {
+		chartID := id.prefix + "percentage_used_endurance"
+		if !attached.charts.Has(chartID) {
+			chart := newEnduranceChart(dev, chartID)
+			if err := c.Charts().Add(chart); err != nil {
+				return fmt.Errorf("failed to add endurance chart for device '%s': %w", scanDev.name, err)
+			}
+			attached.charts = append(attached.charts, chart)
+			c.attachedDevices[key] = attached
+		}
+		mx[chartID] = used
+	}
+
 	return nil
 }
 

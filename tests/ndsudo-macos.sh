@@ -96,7 +96,7 @@ run_expect_smartctl_json() {
 
     if ! printf '%s' "${output}" | jq -e --arg device "${expected_device}" \
         '(.smartctl.exit_status | type == "number") and
-         (.smartctl.argv == ["smartctl", "--json", "--all", $device, "--device", "nvme", "--nocheck", "standby"])' \
+         (.smartctl.argv == ["smartctl", "--json", "--all", "--log", "ssd", $device, "--device", "nvme", "--nocheck", "standby"])' \
         >/dev/null; then
         printf '%s\n' "${output}" >&2
         fail_command "normal invocation did not execute smartctl with the expected argv (exit code ${rc})" "$@"
@@ -127,6 +127,8 @@ run_expect_smartctl_json "${iokit_path}" "${ndsudo_as_netdata_cmd[@]}" smartctl-
     --deviceName "${iokit_path}" --deviceType nvme --powerMode standby
 run_expect 0 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \
     --deviceName "${iokit_path}" --deviceType nvme --powerMode standby
+run_expect 0 "${ndsudo_cmd[@]}" --test smartctl-json-sat-probe \
+    --deviceName "${iokit_path}" --powerMode standby
 run_expect 0 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \
     --deviceName /dev/disk0 --deviceType nvme --powerMode standby
 

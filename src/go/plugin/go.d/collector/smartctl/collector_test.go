@@ -1168,6 +1168,10 @@ func (m *mockSmartctlCliExec) scan(_ bool) (*gjson.Result, error) {
 	return &res, nil
 }
 
+func (m *mockSmartctlCliExec) probeSAT(deviceName, powerMode string) (*gjson.Result, error) {
+	return m.deviceInfo(deviceName, "sat", powerMode)
+}
+
 func (m *mockSmartctlCliExec) deviceInfo(deviceName, deviceType, powerMode string) (*gjson.Result, error) {
 	if m.deviceDataFunc == nil {
 		return nil, nil
