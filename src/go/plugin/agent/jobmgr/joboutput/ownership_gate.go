@@ -124,16 +124,18 @@ func (dcjc *DynCfgJobController) ownershipGate() OwnershipGate {
 // publishedStatus is the status a transition publishes. A job whose
 // committed activation waits for ownership stays accepted internally and is
 // published as standby while that activation stays parked; any new activation
-// clears the wait.
+// clears the wait, except the one a dependency change retains for a waiting
+// job (prepareDependentStop), which keeps the record waiting.
 func (dcjc *DynCfgJobController) publishedStatus(id string, status dyncfg.Status) dyncfg.Status {
 	return dcjc.ownershipStatus(id, status, false)
 }
 
 // restatedStatus is the status a frame restating an unchanged record
 // publishes. The record still waits for ownership whatever its activation
-// does meanwhile: a command's preflight suspends the parked activation, and
-// the resumed one decides again before it commits. Neither is a new
-// activation, so a restatement shows standby until a commit moves the record.
+// does meanwhile: a command's preflight suspends the parked activation, and a
+// dependency change retains a new one for it (prepareDependentStop); the
+// resumed activation decides again before it commits. Neither commits an
+// outcome, so a restatement shows standby until a commit moves the record.
 func (dcjc *DynCfgJobController) restatedStatus(id string, status dyncfg.Status) dyncfg.Status {
 	return dcjc.ownershipStatus(id, status, true)
 }

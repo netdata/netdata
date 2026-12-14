@@ -219,7 +219,8 @@ type candidateRecord struct {
 	Scope            candidateScope
 	Phase            candidatePhase
 	// OwnershipWait tells, in the waiting phase, that the wait is for
-	// collection ownership. A preflight that suspends the activation keeps it.
+	// collection ownership. A preflight that suspends the activation keeps it,
+	// and so does a dependency change that retains a new one.
 	OwnershipWait    bool
 	SearchClosed     bool
 	Entries          map[candidateKey]*candidateEntry
@@ -1880,6 +1881,23 @@ func (r *candidateRecord) withdrawTrust(withdrawals map[string]*sourceObservatio
 		}
 	}
 	return withdrewBinding
+}
+
+// prepareDependentStop adopts config as an accepted job that a dependency
+// change stops; the activation it starts is retained for the resumption. A
+// job that waits for ownership keeps its wait: the new activation decides
+// nothing before it resumes, and then asks the ownership gate again, so
+// until it commits an outcome the record is the ownership wait it was.
+func (c *candidateController) prepareDependentStop(config confgroup.Config, now int64) (*candidateDelta, error) {
+	d, err := c.prepareAdoptExact(config, true, dyncfg.StatusAccepted, true, candidateRetryPolicy{}, now)
+	if err != nil {
+		return nil, err
+	}
+	before, after := d.before, d.after
+	if before != nil && before.Phase == candidateWaitingPhase && before.OwnershipWait && after.Active != nil {
+		after.Phase, after.OwnershipWait = candidateWaitingPhase, true
+	}
+	return d, nil
 }
 
 // prepareAdoptExact combines interactive acceptance and its health projection.
