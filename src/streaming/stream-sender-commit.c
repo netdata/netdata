@@ -194,7 +194,7 @@ SENDER_COMPRESS_RC sender_pending_add_unsafe(struct sender_state *s, const char 
          // this message goes to the circular buffer directly (below), so what was queued must go first
          src_len >= SENDER_PENDING_MAX_SIZE ||
          // the queue and this message would not fit in one frame
-         buffer_strlen(s->thread.pending.wb) + src_len >= COMPRESSION_MAX_MSG_SIZE)) {
+         buffer_strlen(s->thread.pending.wb) + src_len >= SENDER_PENDING_FRAME_MAX_SIZE)) {
         sender_committer_compresses(s);
         rc = sender_pending_compress_unsafe(s);
         if (rc != SENDER_COMPRESS_OK)
@@ -541,12 +541,24 @@ static int unittest_sender_pending_one(compression_algorithm_t algorithm, const 
             // mostly small chart updates, some mid-sized ones that may not fit next to the queue,
             // some that bypass the queue but fit in a frame (they must still go after the queue),
             // and now and then a message larger than a frame
-            size_t target = (i % 500 == 499) ? COMPRESSION_MAX_MSG_SIZE * 3 :
-                            (i % 13 == 7)    ? SENDER_PENDING_MAX_SIZE + os_random32() % 4000 :
-                            (i % 11 == 5)    ? 4000 + os_random32() % 6000 :
-                                               1 + os_random32() % 2000;
-            while(buffer_strlen(msg) < target)
-                unittest_generate_message(msg, now_s, i);
+            if(i % 17 == 9 || i % 17 == 10) {
+                // two queued messages that do not compress, which together would fill a frame:
+                // batched into one, they would compress past what the receiver accepts
+                size_t target = SENDER_PENDING_FRAME_MAX_SIZE / 2 + os_random32() % 64;
+                while(buffer_strlen(msg) < target - 1) {
+                    char c = (char)(1 + os_random32() % 255);
+                    buffer_memcat(msg, &c, 1);
+                }
+                buffer_putc(msg, '\n');
+            }
+            else {
+                size_t target = (i % 500 == 499) ? COMPRESSION_MAX_MSG_SIZE * 3 :
+                                (i % 13 == 7)    ? SENDER_PENDING_MAX_SIZE + os_random32() % 4000 :
+                                (i % 11 == 5)    ? 4000 + os_random32() % 6000 :
+                                                   1 + os_random32() % 2000;
+                while(buffer_strlen(msg) < target)
+                    unittest_generate_message(msg, now_s, i);
+            }
         }
 
         buffer_memcat(expected, buffer_tostring(msg), buffer_strlen(msg));
@@ -629,6 +641,14 @@ static int unittest_sender_pending_one(compression_algorithm_t algorithm, const 
         pos += STREAM_COMPRESSION_SIGNATURE_SIZE;
         if(!clen || clen > wlen - pos) {
             fprintf(stderr, "%s: invalid frame length %zu at byte %zu\n", name, clen, pos);
+            errors++;
+            goto cleanup;
+        }
+
+        // the receiver rejects a compressed frame larger than this and disconnects
+        if(clen > COMPRESSION_MAX_MSG_SIZE) {
+            fprintf(stderr, "%s: frame %zu is %zu bytes compressed, the receiver accepts up to %zu\n",
+                    name, frames + 1, clen, (size_t)COMPRESSION_MAX_MSG_SIZE);
             errors++;
             goto cleanup;
         }

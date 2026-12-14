@@ -174,6 +174,10 @@ struct sender_state {
 // the queue is compressed by the committer once it reaches this size
 #define SENDER_PENDING_MAX_SIZE (COMPRESSION_MAX_MSG_SIZE * 2 / 3)
 
+// a queued frame stays this much below the receiver's limit on a compressed frame (COMPRESSION_MAX_MSG_SIZE):
+// data that does not compress comes out slightly larger (LZ4 adds up to n/255 + 16 bytes, the others less)
+#define SENDER_PENDING_FRAME_MAX_SIZE (COMPRESSION_MAX_MSG_SIZE - COMPRESSION_MAX_OVERHEAD)
+
 typedef enum {
     SENDER_COMPRESS_OK = 0,
     SENDER_COMPRESS_OVERFLOW,       // the circular buffer is full
