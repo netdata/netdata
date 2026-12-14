@@ -125,9 +125,20 @@ macro_rules! export {
 }
 pub(super) use export;
 
-// Private to Netdata's synchronous cursor. No table or sample layout changes for embedders.
+// Private to Netdata's HTTP sink and synchronous cursor. Public callback tables stay unchanged.
 #[cfg(feature = "netdata-provider")]
 export! {
+    fn netdata_promql_execute_http(
+        query: *const types::Query,
+        provider: *const types::Provider,
+        request: *const types::PreciseRequest,
+        control: *const types::Control,
+        output: *const types::Output,
+        report: *mut *mut types::Report,
+    ) {
+        unsafe { execute(query, provider, RawRequest::Precise(request), control, output, report, true) }
+    }
+
     fn netdata_promql_point_release(value: *const types::CallbackControl, out: *mut *mut i64) {
         let out = checked::object(out)?;
         let released = &unsafe { checked::callback(value) }?.released_through;
@@ -301,10 +312,12 @@ unsafe fn execute(
     raw_control: *const types::Control,
     raw_output: *const types::Output,
     out_report: *mut *mut types::Report,
+    retains_series_labels: bool,
 ) -> Result<u32, Invalid> {
     let out_report = checked::object(out_report)?;
     unsafe { out_report.write(std::ptr::null_mut()) };
     let mut sink = unsafe { output::Sink::new(raw_output) }?;
+    sink.retains_series_labels = retains_series_labels;
     let query = unsafe { borrow::<CompiledQuery, _>(query) }?;
     let account = query.execution_accounting();
     sink.bind(&account);
@@ -487,10 +500,10 @@ export! {
     }
     fn netdata_promql_query_release(value: *mut types::Query) { unsafe { release::<CompiledQuery, _>(value) } }
     fn netdata_promql_execute(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::Request, raw_control: *const types::Control, raw_output: *const types::Output, out_report: *mut *mut types::Report) {
-        unsafe { execute(query, raw_provider, RawRequest::Milliseconds(raw_request), raw_control, raw_output, out_report) }
+        unsafe { execute(query, raw_provider, RawRequest::Milliseconds(raw_request), raw_control, raw_output, out_report, false) }
     }
     fn netdata_promql_execute_precise(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::PreciseRequest, raw_control: *const types::Control, raw_output: *const types::Output, out_report: *mut *mut types::Report) {
-        unsafe { execute(query, raw_provider, RawRequest::Precise(raw_request), raw_control, raw_output, out_report) }
+        unsafe { execute(query, raw_provider, RawRequest::Precise(raw_request), raw_control, raw_output, out_report, false) }
     }
     fn netdata_promql_collect(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::Request, raw_control: *const types::Control, out_result: *mut *mut types::ResultHandle, out_report: *mut *mut types::Report) {
         unsafe { collect(query, raw_provider, RawRequest::Milliseconds(raw_request), raw_control, out_result, out_report) }

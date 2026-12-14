@@ -1792,6 +1792,10 @@ where
                     AccountedVec::new(self.run.account, MemoryKind::Workspace),
                 )
             });
+        // A stored projection is fixed for the roster. Remember only a dense
+        // prefix of delivered IDs. Holes cost a repeat projection, never a bitmap.
+        let reuse_labels = source_labels.is_some() && sink.retains_series_labels();
+        let mut delivered = 0;
         let snapshots = ctx.catalog.query().needs_row_snapshots();
         let mut tick = Some(self.run.plan.first);
         while let Some(time) = tick {
@@ -1910,9 +1914,13 @@ where
                             owned_labels = labels;
                             (id, &owned_labels)
                         } else if let Some((projection, labels)) = &mut source_labels {
-                            let series = &roster[sample.ordinal].value;
-                            collect_projected_labels(series, *projection, labels, control)?;
-                            (sample.ordinal, labels)
+                            if sample.ordinal < delivered {
+                                (sample.ordinal, &[])
+                            } else {
+                                let series = &roster[sample.ordinal].value;
+                                collect_projected_labels(series, *projection, labels, control)?;
+                                (sample.ordinal, labels)
+                            }
                         } else {
                             owned_labels = self.labels(runs, sample.ordinal, control, account)?;
                             (sample.ordinal, &owned_labels)
@@ -1929,6 +1937,9 @@ where
                             control,
                             account,
                         )?;
+                        if reuse_labels && series_id == delivered {
+                            delivered += 1;
+                        }
                         account.output(1);
                     }
                     Ok::<_, ExecutionError>(())

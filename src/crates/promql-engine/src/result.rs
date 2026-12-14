@@ -935,6 +935,12 @@ pub trait OutputSink {
     fn supports_final_identity(&self) -> bool {
         false
     }
+    /// The sink retains the first labels for each series ID until commit or abort.
+    /// Later chunks for that ID may then omit the identical labels.
+    #[doc(hidden)]
+    fn retains_series_labels(&self) -> bool {
+        false
+    }
     fn final_identity(
         &mut self,
         _source: usize,

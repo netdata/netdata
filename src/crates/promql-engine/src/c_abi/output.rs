@@ -150,6 +150,7 @@ fn fill_output_labels(
 pub(crate) struct Sink {
     table: types::Output,
     final_identity: Option<types::FinalIdentityCallback>,
+    pub(super) retains_series_labels: bool,
     finished: bool,
     account: Option<QueryAccounting>,
     labels: Option<AccountedVec<types::Label>>,
@@ -175,6 +176,7 @@ impl Sink {
         Ok(Self {
             table,
             final_identity,
+            retains_series_labels: false,
             finished: false,
             account: None,
             labels: None,
@@ -266,6 +268,10 @@ impl Drop for Sink {
     }
 }
 impl OutputSink for Sink {
+    fn retains_series_labels(&self) -> bool {
+        self.retains_series_labels
+    }
+
     fn supports_final_identity(&self) -> bool {
         self.final_identity.is_some()
     }

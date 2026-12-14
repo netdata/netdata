@@ -5189,16 +5189,30 @@ struct Transaction {
     points: usize,
     commits: usize,
     aborts: usize,
+    retain_labels: bool,
+    label_events: Option<Vec<(usize, usize)>>,
     require_closed: Option<std::sync::Arc<crate::test_storage::CursorCounts>>,
     cancel_on_chunk: Option<crate::storage::Cancellation>,
 }
 impl OutputSink for Transaction {
+    fn retains_series_labels(&self) -> bool {
+        self.retain_labels
+    }
+
     fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
         self.begins += 1;
         Ok(())
     }
     fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
-        if let OutputChunk::Series { points, .. } = chunk {
+        if let OutputChunk::Series {
+            series_id,
+            labels,
+            points,
+        } = chunk
+        {
+            if let Some(events) = &mut self.label_events {
+                events.push((series_id, labels.len()));
+            }
             if let Some(counts) = &self.require_closed {
                 assert_eq!(counts.active.load(Ordering::Relaxed), 0);
             }
@@ -5219,6 +5233,46 @@ impl OutputSink for Transaction {
     fn abort(&mut self) {
         self.aborts += 1;
     }
+}
+
+#[test]
+fn projected_labels_are_reused_only_for_an_interning_sink_and_a_delivered_id() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let query = engine
+        .compile(
+            b"avg_over_time(counter_total[1s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    for retain_labels in [false, true] {
+        let mut provider = FixtureProvider::new(3, 1, 3);
+        // The middle ordinal first appears at 2s. ID 2 cannot prove ID 1 was sent.
+        provider.series[1].source.count = 2;
+        provider.series[1].source.sample = |i| crate::test_storage::counter(i + 1);
+        let mut sink = Transaction {
+            retain_labels,
+            label_events: Some(Vec::new()),
+            ..Default::default()
+        };
+        let report = query.execute_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
+        report.result.unwrap();
+        provider.assert_closed();
+        // Average removes the metric name and keeps instance and job.
+        let repeat = if retain_labels { 0 } else { 2 };
+        assert_eq!(
+            sink.label_events.unwrap(),
+            [
+                (0, 2), (2, 2),
+                (0, repeat), (1, 2), (2, 2),
+                (0, repeat), (1, repeat), (2, repeat),
+            ]
+        );
+        assert_eq!((sink.commits, sink.aborts), (1, 0));
+    }
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]

@@ -311,6 +311,12 @@ static void prepare_output(void *context, void *handle __maybe_unused, const net
     }
 }
 
+// Private execution entry for output.c, which interns labels on the first
+// successful chunk of each ID. The public C API always sends full labels.
+extern uint32_t netdata_promql_execute_http(const netdata_promql_query_t *, const netdata_promql_provider_t *,
+                                            const netdata_promql_precise_request_t *, const netdata_promql_control_t *,
+                                            const netdata_promql_output_t *, netdata_promql_report_t **);
+
 static bool query(PROMQL_API_REQUEST *request, bool range) {
     if(!promql_api_limit(request)) return false;
     struct timespec now = {0};
@@ -380,8 +386,8 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     request->request.kind = range ? NETDATA_PROMQL_REQUEST_RANGE : NETDATA_PROMQL_REQUEST_INSTANT;
     report = NULL;
     request->execution_started = true;
-    status = netdata_promql_execute_precise(request->query, &provider, &request->request,
-                                           request->operation.control, &output, &report);
+    status = netdata_promql_execute_http(request->query, &provider, &request->request,
+                                        request->operation.control, &output, &report);
     promql_api_replace_report(request, report);
     if(status != NETDATA_PROMQL_OK) { promql_api_report_failure(request, status, NULL, source); return false; }
     request->body = promql_output_take_body(request->output);
