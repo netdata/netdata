@@ -397,7 +397,9 @@ modules:
           function_name: ha-standby
           name: High Availability Forced Standby
           description: |
-            Puts this member in forced standby. It gives up all units the group coordinates and takes no part in elections until `ha-resume` or `ha-takeover`, even across restarts. Jobs running without coordination can still collect. For a planned handover, run `ha-takeover` on the new member first to avoid a gap during the hold-down.
+            Puts this member in forced standby. It gives up all units the group coordinates and takes no part in elections until `ha-resume` or `ha-takeover`, even across restarts. Jobs running without coordination can still collect.
+
+            For a planned handover, check that `Candidates` in the Units view of `ha-status` lists the new member for each unit you want to move. Run `ha-takeover` on that member first to avoid a gap during the hold-down. Stop the old member only after `Owner` shows the new member for each of those units.
           parameters:
             - id: group
               name: Target group

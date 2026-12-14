@@ -668,8 +668,9 @@ sequenceDiagram
   - they stand by and stay held through the heal and through restarts, until `ha-resume` or `ha-takeover`;
   - each of them raises `ha_forced_standby` while held;
   - holding one standby member does not delay a takeover by the others: a held member is never waited for.
-- **Planned handover.** Run `ha-takeover` on the target member first. Holding the active member instead leaves the
-  group without a collector for the hold-down, until a peer takes over.
+- **Planned handover.** In the Units view of `ha-status`, check that `Candidates` lists the target member for
+  each unit you want to move. Run `ha-takeover` on that member, then verify that `Owner` shows it for each of
+  those units before stopping the old member. Holding the active member first leaves a gap during the hold-down.
 - **Access path.** The Functions need admin access through the Agent's Cloud sign-in; a member reachable only over SSH
   cannot be held, resumed or promoted from there.
 
