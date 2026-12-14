@@ -62,6 +62,47 @@
         "description": "Associates this once-per-cluster job with a Virtual Node. Functions stay attached to the physical Agent job.",
         "type": "string"
       },
+      "ha": {
+        "title": "High availability",
+        "description": "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "description": "Collect this job from one Agent of the group at a time. Every Agent of the group needs the same job.",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Unit name",
+            "description": "Optional. Jobs with the same unit name move between Agents together. Set the same name on every Agent. Leave empty to identify the job automatically.",
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9._-]+$"
+          },
+          "group": {
+            "title": "Group",
+            "description": "Optional. The high availability group to use when this Agent runs more than one.",
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "type": "object"
+            },
+            "then": {
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        ]
+      },
       "username": {
         "title": "Dashboard username",
         "description": "Username for the Ceph Dashboard JSON login, not HTTP basic authentication. Required with `password` unless a bearer token file is used.",
@@ -180,7 +221,29 @@
         "username",
         "password"
       ]
-    }
+    },
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "vnode": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "vnode"
+          ]
+        },
+        "then": {
+          "properties": {
+            "ha": {
+              "type": "null"
+            }
+          }
+        }
+      }
+    ]
   },
   "uiSchema": {
     "bearer_token_file": {
@@ -188,6 +251,17 @@
     },
     "vnode": {
       "ui:placeholder": "Create a Virtual Node first, then reference its name here."
+    },
+    "ha": {
+      "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
+      "ui:order": [
+        "enabled",
+        "name",
+        "group"
+      ],
+      "group": {
+        "ui:placeholder": "dc1"
+      }
     },
     "timeout": {
       "ui:help": "Accepts decimals, for example 2.5 seconds."
@@ -212,7 +286,8 @@
             "not_follow_redirects",
             "allowed_redirect_origins",
             "force_http2",
-            "vnode"
+            "vnode",
+            "ha"
           ]
         },
         {

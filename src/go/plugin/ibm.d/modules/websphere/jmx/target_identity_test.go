@@ -69,6 +69,7 @@ func TestCollector_TargetIdentity(t *testing.T) {
 		"local iiop naming service":    {jmxURL: "service:jmx:iiop://127.0.0.1:2809/jndi/JMXConnector", wantLocal: true},
 		"local rest connector":         {jmxURL: "service:jmx:rest://[::1]:9443/IBMJMXConnectorREST", wantLocal: true},
 		"encoded rmi stub":             {jmxURL: "service:jmx:rmi://192.0.2.10/stub/rO0ABXNy"},
+		"encoded iiop IOR":             {jmxURL: "service:jmx:iiop://192.0.2.10/ior/IOR:000000000000003b"},
 		"jndi name without a host":     {jmxURL: "service:jmx:rmi:///jndi/jmxrmi"},
 		"opaque jndi URL":              {jmxURL: "service:jmx:iiop:///jndi/corbaname:iiop:192.0.2.10:2809#JMXConnector"},
 		"not a JMX service URL":        {jmxURL: "rmi://192.0.2.10:9999/jmxrmi"},

@@ -8,10 +8,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/template"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 )
 
 // ModuleInfo contains metadata about a module
@@ -23,6 +26,10 @@ type ModuleInfo struct {
 	Icon            string
 	Categories      []string
 	Link            string
+	// HAIdentity says, in one sentence, how a job of the module is identified
+	// when Agents share it for high availability: the ha option's metadata
+	// row carries it.
+	HAIdentity string
 }
 
 // Config represents the YAML structure from contexts.yaml
@@ -195,9 +202,13 @@ func (g *DocGenerator) parseModuleInfo() (*ModuleInfo, error) {
 		Icon            string   `yaml:"icon"`
 		Categories      []string `yaml:"categories"`
 		Link            string   `yaml:"link"`
+		HAIdentity      string   `yaml:"ha_identity"`
 	}
 	if err := yaml.Unmarshal(data, &info); err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(info.HAIdentity) == "" {
+		return nil, fmt.Errorf("%s: ha_identity is required: one sentence on how a job of the module is identified for high availability", g.ModuleInfo)
 	}
 
 	return &ModuleInfo{
@@ -208,6 +219,7 @@ func (g *DocGenerator) parseModuleInfo() (*ModuleInfo, error) {
 		Icon:            info.Icon,
 		Categories:      info.Categories,
 		Link:            info.Link,
+		HAIdentity:      strings.TrimSpace(info.HAIdentity),
 	}, nil
 }
 
@@ -391,14 +403,17 @@ func (g *DocGenerator) generateMetadata(contexts *Config, moduleInfo *ModuleInfo
 	}).Parse(metadataTemplate))
 
 	// Prepare template data
+	haDescription, _ := ownershipunit.JobForm().Property["description"].(string)
 	data := struct {
-		ModuleInfo *ModuleInfo
-		Contexts   *Config
-		ModuleName string
+		ModuleInfo    *ModuleInfo
+		Contexts      *Config
+		ModuleName    string
+		HADescription string
 	}{
-		ModuleInfo: moduleInfo,
-		Contexts:   contexts,
-		ModuleName: g.ModuleName,
+		ModuleInfo:    moduleInfo,
+		Contexts:      contexts,
+		ModuleName:    g.ModuleName,
+		HADescription: haDescription,
 	}
 
 	// Create output file
@@ -507,6 +522,16 @@ func (g *DocGenerator) generateConfigSchema(fields []ConfigField) error {
 		}
 	}
 
+	// Every ibm.d module collects from a server it can reach on another host,
+	// so every form offers the high availability section, after vnode.
+	ha := ownershipunit.JobForm()
+	properties[ownershipunit.OptionKey] = ha.Property
+	fieldUIOptions[ownershipunit.OptionKey] = ha.UISchema
+	if _, ok := properties["vnode"]; ok {
+		schema["jsonSchema"].(map[string]any)["allOf"] = []any{ha.VnodeRule}
+	}
+	placeHA(groupOrder, groupFields)
+
 	schema["jsonSchema"].(map[string]any)["properties"] = properties
 	if len(required) > 0 {
 		schema["jsonSchema"].(map[string]any)["required"] = required
@@ -553,6 +578,21 @@ func (g *DocGenerator) generateConfigSchema(fields []ConfigField) error {
 	// Create output file
 	outFile := filepath.Join(g.OutputDir, "config_schema.json")
 	return os.WriteFile(outFile, data, 0644)
+}
+
+// placeHA lists the ha option right after vnode on vnode's tab, or last on the
+// first tab when the form has no vnode.
+func placeHA(groupOrder []string, groupFields map[string][]string) {
+	for _, group := range groupOrder {
+		fields := groupFields[group]
+		if i := slices.Index(fields, "vnode"); i >= 0 {
+			groupFields[group] = slices.Insert(fields, i+1, ownershipunit.OptionKey)
+			return
+		}
+	}
+	if len(groupOrder) > 0 {
+		groupFields[groupOrder[0]] = append(groupFields[groupOrder[0]], ownershipunit.OptionKey)
+	}
 }
 
 func (g *DocGenerator) generateReadme(contexts *Config, moduleInfo *ModuleInfo, fields []ConfigField) error {
@@ -648,6 +688,12 @@ modules:
               description: Connection endpoint.
               default_value: "dummy://localhost"
               required: false
+            - name: ha
+              description: {{yamlScalar .HADescription}}
+              default_value: ""
+              required: false
+              detailed_description: |
+{{ indent 16 .ModuleInfo.HAIdentity }}
         examples:
           folding:
             enabled: true
