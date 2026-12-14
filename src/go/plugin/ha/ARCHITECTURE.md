@@ -312,8 +312,8 @@ sequenceDiagram
 
 #### What keeps running on a standby member
 
-Only jobs follow ownership. A member whose shared jobs wait in `standby` sends nothing to their targets from those
-jobs, but two other paths keep running on every member:
+A member in `standby` can own units the active member lacks. Its jobs for those units collect normally. Jobs
+waiting for ownership send nothing to their targets. Two other paths keep running on every member:
 
 - Service discovery: every member runs its pipelines, including SNMP subnet probes at start and at every rescan
   (one probe per address without a cached device).
@@ -401,7 +401,8 @@ jobs, but two other paths keep running on every member:
   - its identifier is not valid UTF-8;
   - it is a new unit of a group that already holds 10,000 units with live leases.
 - The last two are what the member's peer unit list cannot carry, so the member's advertisement always encodes.
-- Its consumer collects the unit and logs an error, as for any unit coordination does not cover.
+- Its consumer logs an error and collects without coordination, even in forced standby. The service has no lease
+  for the refused unit, so the group's decision cannot put it on standby.
 - For the limit the service also logs a warning naming the group, at most once a minute.
 
 #### Decision and answers
@@ -415,13 +416,13 @@ jobs, but two other paths keep running on every member:
 | Answer | When |
 |---|---|
 | `OWNED` | This member owns the unit. |
-| `STANDBY` | Another member owns it; and every local unit of a member in forced standby. |
+| `STANDBY` | Another member owns it, or this member is in forced standby and the service admitted the unit. |
 | `PENDING` | The runtime has yet to publish for this membership, or it has yet to decide an owner. |
 
 - A member outside forced standby leaves ownership undecided while no active member is visible. If the active
   member lacks a unit and no member collects it, the decision can also wait up to the failure timeout for a
   visible peer's unit list.
-- A member in forced standby publishes `STANDBY` for every local unit, including a unit only it has, so its
+- A member in forced standby publishes `STANDBY` for every admitted local unit, even one only it has, so its
   consumers stop at their next renewal. Its peers do not see its units; a unit only it has has no owner.
 - The collecting flag a consumer reports is not used: a member claims only units its own decisions gave it, so a
   restarted coordinator claims nothing its consumers collect.
@@ -1096,8 +1097,11 @@ so that the steps of [failure detection](#failure-detection) fit in it.
 
 ## Size limit
 
-A group holds at most 10,000 units (the peer unit list's limit; the service refuses more). Measured on a development
-machine (dev-machine trend figures, not CI gates):
+Each member can hold up to 10,000 distinct units per group. The limit applies to the member's own unit list.
+Multiple leases for the same unit count once. At capacity the service refuses new units, and their consumers
+collect independently. They keep requesting ownership and rejoin coordination as slots become available.
+
+Measurements on a development machine (trend figures only):
 
 | Measured | Result | Source |
 |---|---|---|

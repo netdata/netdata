@@ -35,7 +35,7 @@ modules:
 
           :::
 
-          A group is one job of the `group` module, configured on every Agent that takes part (a *member*). The members elect one *active* member, which collects the shared jobs; the others stand by and take over within seconds when it fails. A collection job joins a group with its `ha` option, as the [High Availability Data Collection](/src/collectors/HIGH-AVAILABILITY.md) guide explains.
+          A group is one job of the `group` module, configured on every Agent that takes part (a *member*). The members elect one *active* member. It collects the shared jobs it has. A standby member can collect a target the active member lacks. A collection job joins a group with its `ha` option, as the [High Availability Data Collection](/src/collectors/HIGH-AVAILABILITY.md) guide explains.
 
           For each group you get:
 
@@ -44,7 +44,7 @@ modules:
           - how many active members are visible, so a split shows as two;
           - the shared targets (*units*) by owner, and those at risk: with only one possible collector, or without an owner for longer than an election takes.
 
-          The `ha-status` Function lists every member and unit, and three operator Functions move or hold this Agent's member.
+          The `ha-status` Function lists the members and units the group knows about, and three operator Functions move or hold this Agent's member.
         method_description: |
           The plugin runs inside the Netdata Agent on every member. Members of a group talk to each other on one port, UDP and TCP, that you choose with `listen`; there is no default port and no listener without it. Every message is encrypted and authenticated with the group's shared key, so members of another group or with another key are refused.
 
@@ -64,7 +64,7 @@ modules:
           description: ''
         limits:
           description: |
-            - A group holds at most 10,000 units; a plugin's request to add more is refused.
+            - Each member can coordinate up to 10,000 distinct units per group. Jobs in the same unit count once. At the limit, the group keeps coordinating existing units. Jobs for additional units collect independently, even in forced standby, so several members can poll the same target. Coordination resumes automatically when space becomes available.
             - Every member of a group needs the same plugin build and the same `hold_down` and `failure_timeout`.
         performance_impact:
           description: |
@@ -100,6 +100,9 @@ modules:
               Allow the `listen` port inbound, both UDP and TCP, from the other members only. On Windows the installer adds an inbound rule for `ha.plugin.exe` that allows any address, and an Agent update restores it if you change it. In Docker, use host networking, or publish the port for UDP and TCP and set `advertise` to the address the other members reach.
 
               With the port closed, members cannot see each other: each shows its peers as failed and takes the active role, so the shared jobs are collected more than once.
+          - title: Edit the group file on Windows
+            description: |
+              On Windows, open the [bundled MSYS2 shell](/packaging/windows/WINDOWS_INSTALLER.md#editing-configuration-files) as administrator. Run `cd /etc/netdata`, then `./edit-config ha/group.conf` without `sudo`. Use a Windows drive path for the key as shown in the two-member example.
       configuration:
         file:
           name: ha/group.conf
@@ -159,7 +162,7 @@ modules:
           list:
             - name: Two members
               description: |
-                A group of two pollers. Use the same file on both, changing nothing: each skips its own address in `peers`.
+                Both pollers can use the same `peers` list. Each skips its own address. Use a file reference with the local absolute path for `key`, for example `${file:C:\Program Files\Netdata\etc\netdata\ha-pollers.key}` on Windows.
               config: |
                 jobs:
                   - name: pollers
@@ -209,6 +212,10 @@ modules:
             cause: The member is reached through another address than the one it advertises, for example a second interface or address translation.
             fix: |
               Write the `Address` that the member's own row in its `ha-status` shows, or set `advertise` on that member to the address the others use.
+          - error: "group `name` holds 10000 units, the most a group can: unit `id` is refused"
+            cause: This member has reached the group limit. Its collection plugin logs `collecting without coordination` and polls the target independently.
+            fix: |
+              Remove unused units or split the units across groups on all members. With several groups, set `ha.group` on each shared job or its virtual node. After the plugins retry, check `Owner` and `Candidates` in the Units view of `ha-status`.
           - error: "group state `path`: takeover epoch is exhausted"
             cause: A key holder advertised an epoch at the largest possible value, so no member can take over.
             fix: |
@@ -293,7 +300,7 @@ modules:
           function_name: ha-status
           name: High Availability
           description: |
-            Shows every member of every running group as this Agent sees it, with its membership, role and takeover epoch, or with the Units view every shared target with its owner and the members that could collect it. Use it to check that a group formed, which member collects, and whether a target has only one possible collector.
+            The Members view shows each member's state, role and takeover epoch as this Agent sees them. The Units view shows the owner and candidates for each unit the group knows about. Check for units with only one candidate and for targets missing from the list.
           parameters:
             - id: view
               name: View
@@ -369,7 +376,7 @@ modules:
           function_name: ha-takeover
           name: High Availability Takeover
           description: |
-            Makes this Agent the active member of the chosen group. The previous active member steps down when it sees the takeover, about a second later; both collect until then. It also ends a forced standby. Use it for a planned handover: run it on the member that should collect.
+            Makes this Agent the active member of the chosen group. The previous active member steps down when it sees the takeover, about a second later; both collect until then. It also ends a forced standby. For a planned handover, check `Candidates` in the Units view of `ha-status` before the takeover, then verify `Owner` for each unit before stopping the previous active member.
           parameters:
             - id: group
               name: Target group
@@ -390,7 +397,7 @@ modules:
           function_name: ha-standby
           name: High Availability Forced Standby
           description: |
-            Holds this Agent's member out of the chosen group: it gives up the active role and every target it collects, and takes no part in elections until `ha-resume` or `ha-takeover`, across restarts. Use it to stop one side collecting during a network partition, or for maintenance. Peers take over after their hold-down, so for a planned handover run `ha-takeover` on the target member instead.
+            Puts this member in forced standby. It gives up all units the group coordinates and takes no part in elections until `ha-resume` or `ha-takeover`, even across restarts. Jobs running without coordination can still collect. For a planned handover, run `ha-takeover` on the new member first to avoid a gap during the hold-down.
           parameters:
             - id: group
               name: Target group
@@ -405,7 +412,7 @@ modules:
             columns: []
           require_cloud: true
           performance: Saves the hold to the group's state file.
-          security: Stops this Agent collecting the group's targets. Needs permission to edit the Agent's configuration.
+          security: Stops this Agent collecting units the group coordinates. Needs permission to edit the Agent's configuration.
           availability: Available while the plugin runs. A chosen group applies once; choose it again to repeat.
         - id: resume
           function_name: ha-resume
