@@ -1062,7 +1062,7 @@ impl ComputedWindowState {
             } else {
                 numeric::ranked_window(
                     false,
-                    false,
+                    numeric::Input::Computed,
                     window,
                     &mut typed.input,
                     grid,

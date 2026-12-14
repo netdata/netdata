@@ -58,6 +58,37 @@ impl Plan {
     }
 }
 
+// Until the population size is known both ranks admit the same keys. Count
+// their high digit once and retain the evidence for skipping a common prefix.
+#[derive(Default)]
+pub(crate) struct FirstPass {
+    counts: [u64; 16],
+    first: Option<u64>,
+    changed: u64,
+}
+
+impl FirstPass {
+    pub(crate) fn receive(&mut self, key: u64) {
+        self.counts[(key >> 60) as usize] += 1;
+        self.changed |= key ^ *self.first.get_or_insert(key);
+    }
+
+    pub(crate) fn only_key(&self) -> Option<u64> {
+        self.first.filter(|_| self.changed == 0)
+    }
+
+    pub(crate) fn selector(&self, plan: Plan) -> Selector {
+        Selector {
+            ranks: plan.ordinals,
+            prefixes: [self.first.expect("nonempty population"); 2],
+            counters: [self.counts; 2],
+            nibble: 0,
+            seen: 3,
+            common_length: self.changed.leading_zeros() as u8,
+        }
+    }
+}
+
 pub(crate) struct Selector {
     ranks: [u64; 2],
     prefixes: [u64; 2],

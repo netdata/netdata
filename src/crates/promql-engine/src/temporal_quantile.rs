@@ -6,7 +6,7 @@ use crate::{
     histogram_work::HistogramWork,
     numerical::quiet_nan,
     range_numeric::NumericRangeOutput,
-    range_quantile_rank::{NAN_KEY, Plan, Selector, ZERO_KEY, ordered_key, ordered_value},
+    range_quantile_rank::{FirstPass, NAN_KEY, Plan, Selector, ZERO_KEY, ordered_key, ordered_value},
     storage::{Control, StorageError},
     temporal_quantile_sort::all_nan_ordinal,
     value::{SampleRef, SampleValueRef},
@@ -20,26 +20,18 @@ struct Membership {
     nan_count: u64,
     below_zero: u64,
     histograms: bool,
-    first_key: Option<u64>,
-    one_class: bool,
     first_nan: Option<u64>,
     one_nan: bool,
     zero_signs: u8,
     first_nan_samples: Option<crate::statistics::OwnedSamples>,
 }
 impl Membership {
-    fn receive(&mut self, value: f64, account: &QueryAccounting) -> Result<(), StorageError> {
+    fn receive(&mut self, value: f64, account: &QueryAccounting) -> Result<u64, StorageError> {
         let count = self
             .count
             .checked_add(1)
             .ok_or(StorageError::Invalid("quantile sample count overflow"))?;
         let key = ordered_key(value);
-        if let Some(first) = self.first_key {
-            self.one_class &= first == key;
-        } else {
-            self.first_key = Some(key);
-            self.one_class = true;
-        }
         if value.is_nan() {
             self.nan_count += 1;
             let quiet = quiet_nan(value).to_bits();
@@ -57,7 +49,7 @@ impl Membership {
             self.below_zero += 1;
         }
         self.count = count;
-        Ok(())
+        Ok(key)
     }
 
     fn value(&self, key: u64) -> Option<f64> {
@@ -82,7 +74,7 @@ struct Selection {
 }
 
 enum Phase {
-    Membership,
+    Membership(FirstPass),
     Rank(Selector),
     Fetch {
         selections: [Option<Selection>; 2],
@@ -117,7 +109,7 @@ impl Step {
             _quantile_samples: crate::statistics::OwnedSamples::new(account, 1),
             membership: Membership::default(),
             plan: None,
-            phase: Phase::Membership,
+            phase: Phase::Membership(FirstPass::default()),
         }
     }
 
@@ -159,7 +151,11 @@ impl Step {
         work.charge(1);
         if let SampleValueRef::Float(value) = sample.value {
             match &mut self.phase {
-                Phase::Membership => self.membership.receive(value, work.account())?,
+                Phase::Membership(first) => {
+                    let key = self.membership.receive(value, work.account())?;
+                    work.charge(1);
+                    first.receive(key);
+                }
                 Phase::Rank(selector) => selector.receive_with(value, work),
                 Phase::Fetch {
                     selections,
@@ -186,7 +182,7 @@ impl Step {
                         .ok_or(StorageError::Invalid("quantile replay count overflow"))?;
                 }
             }
-        } else if matches!(self.phase, Phase::Membership) {
+        } else if matches!(self.phase, Phase::Membership(_)) {
             self.membership.histograms = true;
         }
         Ok(())
@@ -210,49 +206,48 @@ impl Step {
         account: &QueryAccounting,
     ) -> Result<Pass, StorageError> {
         control.check().map_err(StorageError::from)?;
-        match &mut self.phase {
-            Phase::Membership => {
-                if self.membership.count == 0 {
-                    return Ok(Pass::Complete(self.output(None, account)));
-                }
-                if !(0.0..=1.0).contains(&self.quantile) {
-                    let value = if self.quantile < 0.0 {
-                        f64::NEG_INFINITY
-                    } else if self.quantile > 1.0 {
-                        f64::INFINITY
-                    } else {
-                        SOURCE_NAN
-                    };
-                    return Ok(Pass::Complete(self.output(Some(value), account)));
-                }
-                let plan = Plan::new(self.quantile, self.membership.count);
-                self.plan = Some(plan);
-                let key = self.membership.first_key.expect("nonempty float window");
-                if self.membership.one_class {
-                    if let Some(value) = self.membership.value(key) {
-                        return Ok(Pass::Complete(
-                            self.output(Some(plan.interpolate([value; 2])), account),
-                        ));
-                    }
-                    let mut ordinals = plan.ordinals;
-                    if key == NAN_KEY {
-                        for ordinal in &mut ordinals {
-                            *ordinal =
-                                all_nan_ordinal(self.membership.count, *ordinal, control, account)?;
-                        }
-                    }
-                    self.phase = Phase::Fetch {
-                        selections: ordinals.map(|ordinal| Some(Selection { key: None, ordinal })),
-                        next: 0,
-                        seen: [0; 2],
-                        values: [None; 2],
-                        samples: [None, None],
-                    };
-                } else {
-                    self.phase = Phase::Rank(Selector::new(plan));
-                }
-                Ok(Pass::Replay)
+        if let Phase::Membership(first) = &mut self.phase {
+            if self.membership.count == 0 {
+                return Ok(Pass::Complete(self.output(None, account)));
             }
+            if !(0.0..=1.0).contains(&self.quantile) {
+                let value = if self.quantile < 0.0 {
+                    f64::NEG_INFINITY
+                } else if self.quantile > 1.0 {
+                    f64::INFINITY
+                } else {
+                    SOURCE_NAN
+                };
+                return Ok(Pass::Complete(self.output(Some(value), account)));
+            }
+            let plan = Plan::new(self.quantile, self.membership.count);
+            self.plan = Some(plan);
+            if let Some(key) = first.only_key() {
+                if let Some(value) = self.membership.value(key) {
+                    return Ok(Pass::Complete(
+                        self.output(Some(plan.interpolate([value; 2])), account),
+                    ));
+                }
+                let mut ordinals = plan.ordinals;
+                if key == NAN_KEY {
+                    for ordinal in &mut ordinals {
+                        *ordinal =
+                            all_nan_ordinal(self.membership.count, *ordinal, control, account)?;
+                    }
+                }
+                self.phase = Phase::Fetch {
+                    selections: ordinals.map(|ordinal| Some(Selection { key: None, ordinal })),
+                    next: 0,
+                    seen: [0; 2],
+                    values: [None; 2],
+                    samples: [None, None],
+                };
+                return Ok(Pass::Replay);
+            }
+            self.phase = Phase::Rank(first.selector(plan));
+        }
+        match &mut self.phase {
+            Phase::Membership(_) => unreachable!("completed membership"),
             Phase::Rank(selector) => {
                 let Some(keys) = selector.finish_pass(control, account)? else {
                     return Ok(Pass::Replay);

@@ -1969,9 +1969,7 @@ where
                         } else {
                             numeric::ranked_window(
                                 plan.statistics_only,
-                                plan.fixed.is_none()
-                                    && plan.schedule.width > 0
-                                    && plan.schedule.step_ms >= plan.schedule.width,
+                                numeric::Input::stored(plan),
                                 window,
                                 &mut self.readers[ordinal],
                                 grid,

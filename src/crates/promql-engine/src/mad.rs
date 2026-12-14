@@ -5,7 +5,7 @@ use crate::{
     accounting::QueryAccounting,
     annotations::AnnotationKind,
     range_numeric::{NumericRangeInput, NumericRangeOutput, scan},
-    range_quantile_rank::{NAN_KEY, Plan, Selector, ZERO_KEY, ordered_value},
+    range_quantile_rank::{FirstPass, NAN_KEY, Plan, Selector, ZERO_KEY, ordered_key, ordered_value},
     storage::{Control, Series, StorageError},
     value::{SampleRef, SampleValueRef},
 };
@@ -23,11 +23,11 @@ struct Median {
     selector: Selector,
 }
 impl Median {
-    fn new(count: u64, center: Option<f64>, account: &QueryAccounting) -> Self {
+    fn deviations(count: u64, center: f64, account: &QueryAccounting) -> Self {
         let plan = Plan::new(0.5, count);
         Self {
-            center,
-            _center_samples: center.map(|_| crate::statistics::OwnedSamples::new(account, 1)),
+            center: Some(center),
+            _center_samples: Some(crate::statistics::OwnedSamples::new(account, 1)),
             plan,
             selector: Selector::new(plan),
         }
@@ -52,12 +52,23 @@ impl Median {
     }
 }
 
+enum Phase {
+    Membership(FirstPass),
+    Rank(Median),
+}
+
+impl Default for Phase {
+    fn default() -> Self {
+        Self::Membership(FirstPass::default())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Step {
     count: u64,
     raw_nan: bool,
     histograms: bool,
-    median: Option<Median>,
+    phase: Phase,
     exact_bits: bool,
     zero_signs: u8,
     first_nan: Option<u64>,
@@ -92,18 +103,24 @@ impl Step {
         if sample.value.is_stale() {
             return Ok(());
         }
-        if let Some(median) = &mut self.median {
-            if let SampleValueRef::Float(value) = sample.value {
-                let value = median.receive_with(value, work);
-                self.observe(value);
+        match &mut self.phase {
+            Phase::Membership(first) => {
+                work.charge(1);
+                if let SampleValueRef::Float(value) = sample.value {
+                    self.count += 1;
+                    self.raw_nan |= value.is_nan();
+                    work.charge(2);
+                    first.receive(ordered_key(value));
+                    self.observe(value);
+                } else {
+                    self.histograms = true;
+                }
             }
-        } else {
-            work.charge(1);
-            if let SampleValueRef::Float(value) = sample.value {
-                self.count += 1;
-                self.raw_nan |= value.is_nan();
-            } else {
-                self.histograms = true;
+            Phase::Rank(median) => {
+                if let SampleValueRef::Float(value) = sample.value {
+                    let value = median.receive_with(value, work);
+                    self.observe(value);
+                }
             }
         }
         Ok(())
@@ -148,40 +165,38 @@ impl Step {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<crate::temporal_quantile::Pass, StorageError> {
-        let value = if let Some(median) = &mut self.median {
-            let Some(keys) = median.finish_pass(control, account)? else {
-                return Ok(crate::temporal_quantile::Pass::Replay);
-            };
-            let ambiguous_nan = self.mixed_nan && keys.contains(&NAN_KEY);
-            let ambiguous_zero = self.zero_signs == 3 && keys.contains(&ZERO_KEY);
-            if self.exact_bits && self.count > 12 && (ambiguous_nan || ambiguous_zero) {
-                return Ok(crate::temporal_quantile::Pass::Backing(
-                    crate::temporal_quantile::Backing {
-                        count: self.count,
-                        plan: median.plan,
-                    },
+        if let Phase::Membership(first) = &self.phase {
+            if self.count == 0 || self.raw_nan {
+                return Ok(crate::temporal_quantile::Pass::Complete(
+                    self.output(self.raw_nan.then_some(SOURCE_NAN), account),
                 ));
             }
-            let value = median.plan.interpolate(keys.map(ordered_value));
-            if median.center.is_none() {
-                self.median = Some(Median::new(self.count, Some(value), account));
-                self.reset_classes();
-                return Ok(crate::temporal_quantile::Pass::Replay);
-            }
-            Some(value)
-        } else if self.count == 0 {
-            None
-        } else if self.raw_nan {
-            Some(SOURCE_NAN)
-        } else {
-            // Complete membership precedes the shortcut and every median pass.
-            self.median = Some(Median::new(self.count, None, account));
-            self.reset_classes();
+            let plan = Plan::new(0.5, self.count);
+            self.phase = Phase::Rank(Median {
+                center: None,
+                _center_samples: None,
+                plan,
+                selector: first.selector(plan),
+            });
+        }
+        let Phase::Rank(median) = &mut self.phase else {
+            unreachable!("completed membership")
+        };
+        let Some(keys) = median.finish_pass(control, account)? else {
             return Ok(crate::temporal_quantile::Pass::Replay);
         };
-        Ok(crate::temporal_quantile::Pass::Complete(
-            self.output(value, account),
-        ))
+        let ambiguous_nan = self.mixed_nan && keys.contains(&NAN_KEY);
+        let ambiguous_zero = self.zero_signs == 3 && keys.contains(&ZERO_KEY);
+        if self.exact_bits && self.count > 12 && (ambiguous_nan || ambiguous_zero) {
+            return Ok(crate::temporal_quantile::Pass::Backing(
+                crate::temporal_quantile::Backing {
+                    count: self.count,
+                    plan: median.plan,
+                },
+            ));
+        }
+        let value = median.plan.interpolate(keys.map(ordered_value));
+        Ok(self.backed_output(value, account))
     }
 
     pub(crate) fn backed_output(
@@ -189,13 +204,8 @@ impl Step {
         value: f64,
         account: &QueryAccounting,
     ) -> crate::temporal_quantile::Pass {
-        let center = self
-            .median
-            .as_ref()
-            .and_then(|median| median.center)
-            .is_none();
-        if center {
-            self.median = Some(Median::new(self.count, Some(value), account));
+        if self.backing_center().is_none() {
+            self.phase = Phase::Rank(Median::deviations(self.count, value, account));
             self.reset_classes();
             crate::temporal_quantile::Pass::Replay
         } else {
@@ -204,7 +214,10 @@ impl Step {
     }
 
     pub(crate) fn backing_center(&self) -> Option<f64> {
-        self.median.as_ref().and_then(|median| median.center)
+        match &self.phase {
+            Phase::Membership(_) => None,
+            Phase::Rank(median) => median.center,
+        }
     }
 }
 
@@ -373,21 +386,23 @@ mod tests {
     #[test]
     fn long_histories_keep_one_page_and_constant_owned_workspace() {
         for page in [1, 17, 1024] {
+            // Exactly the center and deviation digits. Membership now shares
+            // the first center pass, removing one scan from each prior count.
             for (sample, scans, expected) in [
                 (
                     counter as fn(usize) -> Sample,
-                    [15, 17],
+                    [14, 16],
                     [512.0f64.to_bits(), 25_000.0f64.to_bits()],
                 ),
                 (
                     crate::test_storage::subnormal_counter,
-                    [9, 12],
+                    [8, 11],
                     [512, 25_000],
                 ),
-                (crate::test_storage::mad_prefix_ladder, [33, 33], [0; 2]),
+                (crate::test_storage::mad_prefix_ladder, [32, 32], [0; 2]),
                 (
                     crate::test_storage::two_classes,
-                    [4, 4],
+                    [3, 3],
                     [0.5f64.to_bits(); 2],
                 ),
             ] {
@@ -510,7 +525,9 @@ mod tests {
     #[test]
     fn errors_and_cancellation_release_every_median_replay_phase() {
         for page in [1, 17, 1024] {
-            for open in [1, 2, 17, 18, 33] {
+            // The ladder has one nonzero key at every nibble. A zero majority
+            // forces all 16 center digits and all 16 deviation digits.
+            for open in [1, 2, 16, 17, 32] {
                 for cancel in [false, true] {
                     let engine = EngineAccounting::default();
                     let account = engine.query();
@@ -552,10 +569,12 @@ mod tests {
     #[test]
     fn original_seek_target_survives_clipped_cursor_bounds() {
         for page in [1, 17, 1024] {
+            // Clipping preserves the digit choices. Each previous scan count
+            // loses the separate membership scan, including 16+16 for the ladder.
             for (sample, count, expected, scans) in [
-                (counter as fn(usize) -> Sample, 5, 1.0f64, 8),
-                (crate::test_storage::subnormal_counter, 5, 0.0, 5),
-                (crate::test_storage::mad_prefix_ladder, 35, 0.0, 33),
+                (counter as fn(usize) -> Sample, 5, 1.0f64, 7),
+                (crate::test_storage::subnormal_counter, 5, 0.0, 4),
+                (crate::test_storage::mad_prefix_ladder, 35, 0.0, 32),
             ] {
                 let engine = EngineAccounting::default();
                 let account = engine.query();

@@ -342,7 +342,7 @@ impl Plan {
                 };
                 let (result, units) = ranked_window(
                     self.statistics_only,
-                    self.schedule.width > 0 && self.schedule.step_ms >= self.schedule.width,
+                    Input::stored(self),
                     window,
                     &mut reader,
                     grid,
@@ -396,10 +396,25 @@ pub(super) fn first_window_view(sample: SampleRef<'_>, grid: Grid) -> SampleRef<
     at_tick(sample, first_tick)
 }
 
+pub(super) enum Input {
+    Stored { disjoint: bool },
+    Computed,
+}
+
+impl Input {
+    pub(super) fn stored(plan: &Plan) -> Self {
+        Self::Stored {
+            disjoint: plan.fixed.is_none()
+                && plan.schedule.width > 0
+                && plan.schedule.step_ms >= plan.schedule.width,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ranked_window(
     headers_only: bool,
-    disjoint: bool,
+    input: Input,
     window: NumericWindow,
     reader: &mut SeriesReader<impl SeriesSource>,
     grid: Grid,
@@ -417,10 +432,10 @@ pub(super) fn ranked_window(
     let mut distinct = 0;
     let arithmetic = Row::new(control, account);
     let outcome = (|| -> Result<(Output, u64), ExecutionError> {
-        // A disjoint numeric fold can release each input as soon as its contribution is made.
-        // Rank kernels and already acquired window members still need the retained interval.
-        let consume_forward = disjoint
-            && !matches!(window.kind, NumericRangeFunction::Quantile | NumericRangeFunction::Mad)
+        // A fresh stored interval supplies its own membership pass. A computed
+        // interval may have a second lane available only through window_row.
+        let ranked = matches!(window.kind, NumericRangeFunction::Quantile | NumericRangeFunction::Mad);
+        let consume_forward = matches!(input, Input::Stored { disjoint } if disjoint || ranked)
             && reader.scanned_to().is_none_or(|last| last < range.start_ms);
         let mut member = |sample: SampleRef<'_>| -> Result<(), ExecutionError> {
             if !sample.value.is_stale() {
@@ -455,7 +470,10 @@ pub(super) fn ranked_window(
                 if time >= range.start_ms && failure.is_none() {
                     failure = member(sample).err();
                 }
-                reader.release_inclusive_row(time, row)?;
+                // Ranks still need the live interval for narrower passes.
+                if !ranked || time < range.start_ms {
+                    reader.release_inclusive_row(time, row)?;
+                }
             }
         }
         if let Some(error) = failure {
@@ -598,6 +616,45 @@ mod tests {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
             value: SampleValue::Float(9. + index as f64 * 2.),
+        }
+    }
+
+    #[test]
+    fn fresh_ranked_windows_count_the_first_digit_on_delivery() {
+        // 1 and 2 have different high digits. A second pass proves the
+        // selected classes are singletons. Both deviations are exactly 0.5.
+        for (kind, expected, passes) in [
+            (NumericRangeFunction::Quantile, 1.5, 2),
+            (NumericRangeFunction::Mad, 0.5, 3),
+        ] {
+            for page in [1, 17] {
+                let account = EngineAccounting::default().query();
+                let window = NumericWindow { kind, parameters: [0.5, 0.] };
+                let source = GeneratedSeries::new(2, page, crate::test_storage::counter);
+                let mut results = Vec::new();
+                plan(window, 2000, 2000, &account)
+                    .scan_numeric(
+                        window,
+                        &source,
+                        TimeBounds { start_ms: 1, end_ms: 2000 },
+                        &Control::default(),
+                        &account,
+                        &mut AccountedVec::new(&account, MemoryKind::Workspace),
+                        &mut WindowWork::default(),
+                        &mut |_, result, units, _| {
+                            let Some(OwnedValue::Float(value)) = result.value else {
+                                panic!("expected numeric window");
+                            };
+                            results.push((value, units));
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(results, [(expected, 2)]);
+                assert_eq!(source.counters.samples_returned.load(Ordering::Relaxed), 2 * passes);
+                assert_eq!(account.snapshot().statistics.samples.samples_read, 2);
+                account.snapshot().assert_memory_released();
+            }
         }
     }
 
@@ -932,7 +989,7 @@ mod tests {
             let mut row = Row::new(&control, &account);
             let result = ranked_window(
                 false,
-                false,
+                Input::Stored { disjoint: true },
                 MEDIAN,
                 &mut reader,
                 Grid {
@@ -990,7 +1047,7 @@ mod tests {
         let mut row = Row::new(&control, &account);
         let result = ranked_window(
             false,
-            false,
+            Input::Stored { disjoint: true },
             MEDIAN,
             &mut reader,
             Grid {
@@ -1049,7 +1106,7 @@ mod tests {
         let mut scratch = AccountedVec::new(&account, MemoryKind::Workspace);
         let (output, units) = ranked_window(
             false,
-            false,
+            Input::Stored { disjoint: true },
             NumericWindow {
                 kind: NumericRangeFunction::Mad,
                 parameters: [0.0; 2],
@@ -1109,7 +1166,7 @@ mod tests {
         let mut row = Row::new(&control, &account);
         let result = ranked_window(
             false,
-            false,
+            Input::Stored { disjoint: true },
             NumericWindow {
                 kind: NumericRangeFunction::Mad,
                 parameters: [0.0; 2],
