@@ -140,6 +140,29 @@ static bool journal_pages_verified(struct rrdengine_journalfile *journal, const 
                                    bool verify_crc, const RRDENG_READ_OPERATION *operation,
                                    RRDENG_READ_ERROR *error, size_t *offset);
 
+// journal_pages_verified bounds the entire list before either search.
+// One guard covers its probes. Keep the operation poll at each probe.
+static bool journal_first_page(struct rrdengine_journalfile *journal, size_t offset, uint32_t entries,
+                               uint64_t base, time_t minimum, const RRDENG_READ_OPERATION *operation,
+                               uint32_t *position, struct journal_page_list *page) {
+    *position = entries;
+    if(!entries) return true;
+    uint8_t *start = (uint8_t *)journal->mmap.data + offset;
+    PROTECTED_ACCESS_SETUP(start, (size_t)entries * sizeof(*page), "dbengine journal", "read");
+    if(!no_signal_received) return false;
+    uint32_t lo = 0, hi = entries;
+    while(lo < hi) {
+        if(!rrdeng_read_operation_poll(operation)) return false;
+        uint32_t mid = lo + (hi - lo) / 2;
+        struct journal_page_list probe;
+        memcpy(&probe, start + (size_t)mid * sizeof(probe), sizeof(probe));
+        if(base + probe.delta_end_s < (uint64_t)minimum) lo = mid + 1;
+        else { hi = mid; *page = probe; }
+    }
+    *position = lo;
+    return true;
+}
+
 static bool journal_metric_overlaps(struct rrdengine_journalfile *journal,
                                     const struct journal_v2_header *header, const struct journal_metric_list *metric,
                                     time_t first, time_t last, bool *overlaps) {
@@ -149,16 +172,10 @@ static bool journal_metric_overlaps(struct rrdengine_journalfile *journal,
     if(!journal_pages_verified(journal, metric, true, NULL, &error, &offset))
         return false;
     uint64_t base = header->start_time_ut / USEC_PER_SEC;
-    uint32_t lo = 0, hi = metric->entries;
-    struct journal_page_list page = {0}, probe;
-    while(lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2;
-        if(!journal_copy(journal, offset + (size_t)mid * sizeof(probe), &probe, sizeof(probe)))
-            return false;
-        if(base + probe.delta_end_s < (uint64_t)first) lo = mid + 1;
-        else { hi = mid; page = probe; }
-    }
-    // The last probe can be below the selected right bound.
+    uint32_t lo;
+    struct journal_page_list page = {0};
+    if(!journal_first_page(journal, offset, metric->entries, base, first, NULL, &lo, &page))
+        return false;
     if(lo < metric->entries)
         *overlaps = base + page.delta_start_s <= (uint64_t)last;
     return true;
@@ -418,16 +435,10 @@ static bool journal_candidate(RRDENG_READER *reader, struct rrdengine_datafile *
     if(!reader->verified_page)
         remember_page_list(reader, file->fileno, metric.page_offset);
     time_t base = header.start_time_ut / USEC_PER_SEC;
-    uint32_t lo = 0, hi = metric.entries;
-    struct journal_page_list page = {0}, probe;
-    while(lo < hi) {
-        if(!rrdeng_read_operation_poll(operation) ||
-           !journal_copy(journal, offset + (size_t)(lo + (hi - lo) / 2) * sizeof(probe), &probe, sizeof(probe)))
-            return false;
-        uint32_t mid = lo + (hi - lo) / 2;
-        if((uint64_t)base + probe.delta_end_s < (uint64_t)minimum) lo = mid + 1;
-        else { hi = mid; page = probe; }
-    }
+    uint32_t lo;
+    struct journal_page_list page = {0};
+    if(!journal_first_page(journal, offset, metric.entries, (uint64_t)base, minimum, operation, &lo, &page))
+        return false;
     if(lo == metric.entries)
         return true;
     if(check) {
