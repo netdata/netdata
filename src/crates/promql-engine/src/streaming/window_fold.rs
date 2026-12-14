@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
-    window::{InstantTail, LiveSlots, window_function},
+    window::{InstantTail, LiveSlots, WindowUnits, window_function},
     *,
 };
 use crate::{
@@ -275,11 +275,11 @@ impl PrimedWindow {
 }
 
 pub(super) enum MovingFold {
-    Count(Option<AccountedBox<FoldSlots<Tally<1>>>>),
-    Present(Option<AccountedBox<FoldSlots<Tally<0>>>>),
-    Number(Option<AccountedBox<FoldSlots<Number>>>),
-    Extremum(Option<AccountedBox<FoldSlots<Extremum>>>),
-    Timestamp(Option<AccountedBox<FoldSlots<Timestamp>>>),
+    Count(Option<AccountedBox<WindowUnits<1>>>),
+    Present(Option<AccountedBox<WindowUnits>>),
+    Number(Option<AccountedBox<LiveSlots<Number>>>),
+    Extremum(Option<AccountedBox<LiveSlots<Extremum>>>),
+    Timestamp(Option<AccountedBox<LiveSlots<Timestamp>>>),
 }
 
 impl MovingFold {
@@ -373,8 +373,32 @@ impl MovingFold {
     }
 }
 
-pub(super) struct FoldSlots<T> {
-    windows: LiveSlots<T>,
+trait FoldSlots: Sized {
+    fn open(capacity: usize, kind: FoldKind, account: &QueryAccounting) -> Result<Self, ExecutionError>;
+    fn feed(
+        &mut self, offsets: std::ops::Range<usize>, kind: FoldKind,
+        sample: &SampleRef<'_>, units: u64, row: &Row,
+    );
+    fn close(&mut self, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError>;
+}
+
+impl<T: Slot> FoldSlots for LiveSlots<T> {
+    fn open(capacity: usize, kind: FoldKind, account: &QueryAccounting) -> Result<Self, ExecutionError> {
+        Self::new(capacity, || T::new(kind), account)
+    }
+
+    fn feed(
+        &mut self, offsets: std::ops::Range<usize>, kind: FoldKind,
+        sample: &SampleRef<'_>, units: u64, row: &Row,
+    ) {
+        for slot in self.live_mut(offsets.end).skip(offsets.start) {
+            slot.receive(kind, sample, units, row);
+        }
+    }
+
+    fn close(&mut self, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
+        self.settle(T::new(kind)).finish(kind, row)
+    }
 }
 
 trait Slot {
@@ -411,29 +435,22 @@ fn output(
     )
 }
 
-pub(super) struct Tally<const COUNT: usize> {
-    units: u64,
-    count: [u64; COUNT],
-}
-
-impl<const COUNT: usize> Slot for Tally<COUNT> {
-    fn new(_: FoldKind) -> Self {
-        Self {
-            units: 0,
-            count: [0; COUNT],
-        }
+impl<const COUNT: usize> FoldSlots for WindowUnits<COUNT> {
+    fn open(capacity: usize, _: FoldKind, account: &QueryAccounting) -> Result<Self, ExecutionError> {
+        Self::new(capacity, account)
     }
 
-    fn receive(&mut self, _: FoldKind, _: &SampleRef<'_>, units: u64, row: &Row) {
-        add_units(&mut self.units, units, row.account);
-        if let Some(count) = self.count.first_mut() {
-            add_units(count, 1, row.account);
-        }
+    fn feed(
+        &mut self, offsets: std::ops::Range<usize>, _: FoldKind,
+        _: &SampleRef<'_>, units: u64, row: &Row,
+    ) {
+        self.receive(units, offsets, row.account);
     }
 
-    fn finish(self, _: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
-        let value = (self.units != 0).then(|| self.count.first().copied().unwrap_or(1) as f64);
-        Ok(output(value, self.units, None, row.account))
+    fn close(&mut self, _: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
+        let (units, count) = self.settle();
+        let value = (units != 0).then(|| count.unwrap_or(1) as f64);
+        Ok(output(value, units, None, row.account))
     }
 }
 
@@ -597,8 +614,8 @@ fn fold_kind(operator: WindowOperator) -> FoldKind {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn receive<T: Slot>(
-    state: &mut Option<AccountedBox<FoldSlots<T>>>,
+fn receive<T: FoldSlots>(
+    state: &mut Option<AccountedBox<T>>,
     capacity: usize,
     kind: FoldKind,
     sample: &SampleRef<'_>,
@@ -609,23 +626,20 @@ fn receive<T: Slot>(
     work: &mut WindowWork,
 ) -> Result<(), ExecutionError> {
     if state.is_none() {
-        let windows = LiveSlots::new(capacity, || T::new(kind), row.account)?;
         *state = Some(AccountedBox::new(
-            FoldSlots { windows },
+            T::open(capacity, kind, row.account)?,
             &AllocationContext::new(row.account, MemoryKind::Workspace),
         ));
     }
     let state = state.as_mut().expect("active fold");
-    for slot in state.windows.live_mut(live).skip(skip) {
-        slot.receive(kind, sample, units, row);
-    }
+    state.feed(skip..live, kind, sample, units, row);
     work.max_windows = work.max_windows.max(live as u64);
     work.folds = work.folds.saturating_add((live - skip) as u64);
     Ok(())
 }
 
-fn settle<T: Slot>(
-    state: &mut Option<AccountedBox<FoldSlots<T>>>,
+fn settle<T: FoldSlots>(
+    state: &mut Option<AccountedBox<T>>,
     kind: FoldKind,
     final_tick: bool,
     row: &Row,
@@ -633,15 +647,15 @@ fn settle<T: Slot>(
     let Some(slots) = state else {
         return Ok((Output::default(), 0));
     };
-    let completed = slots.windows.settle(T::new(kind));
+    let completed = slots.close(kind, row);
     if final_tick {
         *state = None;
     }
-    completed.finish(kind, row)
+    completed
 }
 
-fn advance<S: SeriesSource, T: Slot>(
-    state: &mut Option<AccountedBox<FoldSlots<T>>>,
+fn advance<S: SeriesSource, T: FoldSlots>(
+    state: &mut Option<AccountedBox<T>>,
     scan: &MovingScan,
     operator: WindowOperator,
     reader: &mut SeriesReader<S>,

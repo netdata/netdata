@@ -221,7 +221,7 @@ impl ForwardWindow {
                         None => state.insert(AccountedBox::new(
                             ComputedInstant {
                                 tails: crate::range_rates::InstantStep::new(counter, start_timestamps),
-                                logical: window::LiveSlots::new(capacity, || 0, row.account)?,
+                                logical: window::WindowUnits::new(capacity, row.account)?,
                             },
                             &AllocationContext::new(row.account, MemoryKind::Workspace),
                         )),
@@ -293,7 +293,7 @@ enum WindowState {
 
 struct ComputedInstant {
     tails: crate::range_rates::InstantStep,
-    logical: window::LiveSlots<u64>,
+    logical: window::WindowUnits,
 }
 
 impl ComputedInstant {
@@ -301,9 +301,7 @@ impl ComputedInstant {
         -> Result<(), ExecutionError>
     {
         self.tails.receive_with(sample, crate::histogram_work::HistogramWork::streaming(row))?;
-        for units in self.logical.live_mut(live) {
-            crate::statistics::add_units(units, crate::statistics::weight(sample.value), row.account);
-        }
+        self.logical.receive(crate::statistics::weight(sample.value), 0..live, row.account);
         Ok(())
     }
 
@@ -316,7 +314,7 @@ impl ComputedInstant {
         row: &crate::streaming::Row,
         work: &mut WindowWork,
     ) -> Result<(Output, u64), ExecutionError> {
-        let units = self.logical.settle(0);
+        let (units, _) = self.logical.settle();
         let next = (!final_tick).then(|| physical + scan.schedule.step_ms);
         let lower = next.map_or(i64::MAX, |next| next - scan.schedule.width);
         let mut result: Output = self.tails.finish_window(lower, row.control, row.account)?.into();
@@ -1167,6 +1165,47 @@ mod tests {
         streaming::Row,
         value::SampleValueRef,
     };
+
+    #[test]
+    fn computed_tallies_expire_both_lanes_at_the_same_left_edge() {
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let row = Row::new(&control, &account);
+        let histogram = FloatHistogram { count: 4.0, zero_count: 4.0, ..Default::default() };
+        let companion = SampleRef {
+            time_ms: 2_000, start_time_ms: 0,
+            value: SampleValueRef::FloatHistogram(histogram.as_ref()),
+        };
+        let float = |time| SampleRef {
+            time_ms: time, start_time_ms: 0, value: SampleValueRef::Float(1.0),
+        };
+        let scan = MovingScan {
+            ticks: TimeBounds { start_ms: 2_000, end_ms: 4_000 },
+            schedule: WindowSchedule { width: 2_000, step_ms: 1_000, range_ns: 2_000_000_000, max_windows: 2 },
+            statistics_only: false,
+        };
+        for operator in [WindowOperator::Count, WindowOperator::Present] {
+            let forward = ForwardWindow { scan, operator: Operator::Window(operator) };
+            let mut state = forward.state().unwrap();
+            let mut work = WindowWork::default();
+            forward.receive(&mut state, 2_000, 2_000, [float(1_000)].into_iter(), &row, &mut work).unwrap();
+            forward.receive(&mut state, 2_000, 2_000, [float(2_000), companion].into_iter(), &row, &mut work).unwrap();
+            // Go engine.go:3120–3165 stops at the first lane at 2s. At 3s the
+            // 11-unit histogram joins the two floats. At 4s only the 3s float remains.
+            for (tick, expected, count) in [(2_000, 2, 2.0), (3_000, 13, 3.0), (4_000, 1, 1.0)] {
+                if tick == 3_000 {
+                    forward.receive(&mut state, tick, tick, [float(tick)].into_iter(), &row, &mut work).unwrap();
+                }
+                let WindowState::Fold(fold) = &mut state else { unreachable!() };
+                let (out, units) = fold.settle_computed(operator, tick == 4_000, &row).unwrap();
+                let expected_value = if matches!(operator, WindowOperator::Count) { count } else { 1.0 };
+                assert!(matches!(out.value, Some(OwnedValue::Float(value)) if value == expected_value));
+                assert_eq!(units, expected);
+            }
+            assert_eq!(work.folds, 6);
+        }
+        account.snapshot().assert_memory_released();
+    }
 
     #[test]
     fn computed_instant_tail_defers_the_exact_upper_histogram() {

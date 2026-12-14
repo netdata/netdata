@@ -50,10 +50,95 @@ impl<T> LiveSlots<T> {
         after_head.iter_mut().chain(before_head).take(live)
     }
 
+    pub(super) fn at_mut(&mut self, offset: usize) -> &mut T {
+        let length = self.slots.len();
+        debug_assert!(offset < length);
+        let index = self.head + offset;
+        &mut self.slots[if index < length { index } else { index - length }]
+    }
+
+    // Every member in [start, end) expires just after end - 1. Only a
+    // computed companion at the exact upper edge can start at offset one.
+    pub(super) fn credit(
+        &mut self,
+        total: &mut u64,
+        offsets: std::ops::Range<usize>,
+        amount: u64,
+        account: &QueryAccounting,
+        field: impl Fn(&mut T) -> &mut u64,
+    ) {
+        debug_assert!(offsets.start <= 1 && !offsets.is_empty());
+        if offsets.start == 0 {
+            add_units(total, amount, account);
+        } else {
+            // This row excludes the companion. Its net expiry can be
+            // negative. Encode the delta modulo 2^64, never the total.
+            let head = field(&mut self.slots[self.head]);
+            let mut next = total.wrapping_sub(*head);
+            add_units(&mut next, amount, account);
+            *head = total.wrapping_sub(next);
+        }
+        let expiry = field(self.at_mut(offsets.end - 1));
+        *expiry = expiry.saturating_add(amount);
+    }
+
+    // Called after rotating out the completed slot. An overflowing total
+    // loses its excess, so recover from the still-live buckets in that case.
+    pub(super) fn expire(
+        &self,
+        total: &mut u64,
+        expired: u64,
+        field: impl Fn(&T) -> u64,
+    ) -> u64 {
+        let done = *total;
+        *total = if done == u64::MAX {
+            self.slots.iter().map(field).fold(0, u64::saturating_add)
+        } else {
+            done.wrapping_sub(expired)
+        };
+        done
+    }
+
     pub(super) fn settle(&mut self, initial: T) -> T {
         let current = self.head;
-        self.head = (current + 1) % self.slots.len();
+        self.head = if current + 1 == self.slots.len() { 0 } else { current + 1 };
         std::mem::replace(&mut self.slots[current], initial)
+    }
+}
+
+// Count tracks both points and weighted units. Presence and instant rates
+// need only the units, so their count field takes no space.
+pub(super) struct WindowUnits<const COUNT: usize = 0> {
+    expiries: LiveSlots<(u64, [u64; COUNT])>,
+    units: u64,
+    count: [u64; COUNT],
+}
+
+impl<const COUNT: usize> WindowUnits<COUNT> {
+    pub(super) fn new(capacity: usize, account: &QueryAccounting) -> Result<Self, ExecutionError> {
+        Ok(Self {
+            expiries: LiveSlots::new(capacity, || (0, [0; COUNT]), account)?,
+            units: 0,
+            count: [0; COUNT],
+        })
+    }
+
+    pub(super) fn receive(
+        &mut self, units: u64, offsets: std::ops::Range<usize>, account: &QueryAccounting,
+    ) {
+        self.expiries.credit(&mut self.units, offsets.clone(), units, account, |n| &mut n.0);
+        if let Some(count) = self.count.first_mut() {
+            self.expiries.credit(count, offsets, 1, account, |n| &mut n.1[0]);
+        }
+    }
+
+    pub(super) fn settle(&mut self) -> (u64, Option<u64>) {
+        let expired = self.expiries.settle((0, [0; COUNT]));
+        let units = self.expiries.expire(&mut self.units, expired.0, |n| n.0);
+        let count = self.count.first_mut().map(|count| {
+            self.expiries.expire(count, expired.1[0], |n| n.1[0])
+        });
+        (units, count)
     }
 }
 
@@ -92,8 +177,12 @@ impl MovingScan {
 
     pub(super) fn live_memberships(&self, time: i64, lower: i64, capacity: usize) -> usize {
         // A point belongs to ticks T with sample <= T < sample + width.
-        let live = (time - lower - 1) / self.schedule.step_ms + 1;
-        usize::try_from(live).unwrap_or(usize::MAX).min(capacity)
+        // After the initial fill, most points reach the last possible opening.
+        let distance = time - lower;
+        if capacity <= 1 || distance > (capacity - 1) as i64 * self.schedule.step_ms {
+            return capacity;
+        }
+        ((distance - 1) / self.schedule.step_ms + 1) as usize
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -562,7 +651,7 @@ impl MovingScan {
 
 pub(super) struct InstantTail {
     points: [Option<InstantPoint>; 2],
-    units: LiveSlots<u64>,
+    units: WindowUnits,
     float_samples: OwnedSamples,
 }
 
@@ -570,7 +659,7 @@ impl InstantTail {
     fn new(capacity: usize, account: &QueryAccounting) -> Result<Self, ExecutionError> {
         Ok(Self {
             points: [None, None],
-            units: LiveSlots::new(capacity, || 0, account)?,
+            units: WindowUnits::new(capacity, account)?,
             float_samples: OwnedSamples::new(account, 0),
         })
     }
@@ -613,7 +702,7 @@ impl InstantTail {
         let Some(tail) = state else {
             return Ok((Output::default(), 0, None));
         };
-        let units = tail.units.settle(0);
+        let (units, _) = tail.units.settle();
         let next_lower = (tick != scan.ticks.end_ms)
             .then(|| tick + scan.schedule.step_ms - scan.schedule.width);
         let mut result = if let [Some(first), Some(last)] = &mut tail.points {
@@ -663,9 +752,7 @@ impl InstantTail {
         // A later window containing an older point necessarily contains these two.
         self.points[0] = self.points[1].take();
         self.points[1] = Some(current);
-        for weight in self.units.live_mut(live) {
-            add_units(weight, units, row.account);
-        }
+        self.units.receive(units, 0..live, row.account);
         Ok(())
     }
 }
@@ -682,6 +769,59 @@ fn source_starts(operator: WindowOperator) -> bool {
             start_timestamps, ..
         } => start_timestamps,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod expiry_tests {
+    use super::*;
+    use crate::accounting::EngineAccounting;
+
+    #[test]
+    fn membership_clips_at_the_last_opening_and_the_end_of_the_grid() {
+        for (width, step) in [(1, 3), (3, 3), (4, 3), (15, 3), (16, 3), (300, 1)] {
+            let scan = MovingScan {
+                ticks: TimeBounds { start_ms: -900, end_ms: 0 },
+                schedule: WindowSchedule {
+                    width,
+                    step_ms: step,
+                    range_ns: width * 1_000_000,
+                    max_windows: ((width - 1) / step + 1) as usize,
+                },
+                statistics_only: false,
+            };
+            for tick in [-900, -step * 2, -step, 0] {
+                let capacity = scan.live_capacity(tick);
+                for time in tick - width + 1..=tick {
+                    let expected = (tick..=0).step_by(step as usize)
+                        .take_while(|end| time > end - width).count();
+                    assert_eq!(scan.live_memberships(time, tick - width, capacity), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn expiry_recovers_after_saturation_and_exact_edge_deferral() {
+        let account = EngineAccounting::default().query();
+        {
+            let mut credits = WindowUnits::<1>::new(3, &account).unwrap();
+            credits.receive(u64::MAX - 3, 0..1, &account);
+            credits.receive(3, 0..2, &account);
+            // Only 3 survive to the next tick. The companion adds 11 there.
+            credits.receive(11, 1..3, &account);
+            assert!(!account.snapshot().counter_overflowed);
+            assert_eq!(credits.settle(), (u64::MAX, Some(2)));
+            assert_eq!(credits.settle(), (14, Some(2)));
+            credits.receive(u64::MAX, 0..2, &account);
+            assert!(account.snapshot().counter_overflowed);
+            assert_eq!(credits.settle(), (u64::MAX, Some(2)));
+            credits.receive(5, 0..2, &account);
+            assert_eq!(credits.settle(), (u64::MAX, Some(2)));
+            assert_eq!(credits.settle(), (5, Some(1)));
+            assert_eq!(credits.settle(), (0, Some(0)));
+        }
+        account.snapshot().assert_memory_released();
     }
 }
 
