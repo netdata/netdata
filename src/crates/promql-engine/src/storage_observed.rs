@@ -112,6 +112,9 @@ where
     parent: &'a ObservedSeries<'q, Q, S, P>,
 }
 impl<Q: QueryProvider> QueryProvider for ObservedQuery<Q> {
+    fn needs_row_snapshots(&self) -> bool {
+        self.value.needs_row_snapshots()
+    }
     fn requests_tier_plan(&self) -> bool {
         self.value.requests_tier_plan()
     }

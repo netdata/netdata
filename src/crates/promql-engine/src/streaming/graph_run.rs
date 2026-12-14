@@ -1772,6 +1772,7 @@ where
                     AccountedVec::new(self.run.account, MemoryKind::Workspace),
                 )
             });
+        let snapshots = ctx.catalog.query().needs_row_snapshots();
         let mut tick = Some(self.run.plan.first);
         while let Some(time) = tick {
             let mut fixed_unwrap_failed = false;
@@ -1924,18 +1925,20 @@ where
                     })
                     .map_or(Ok(()), Err)
             });
-            if let Some((_root, children)) = sync_order.split_last() {
-                for &id in children {
-                    if let Some(child) = &mut runs[id] {
+            if snapshots {
+                if let Some((_root, children)) = sync_order.split_last() {
+                    for &id in children {
+                        if let Some(child) = &mut runs[id] {
+                            child.sync_resources();
+                        }
+                    }
+                } else {
+                    for child in runs.iter_mut().flatten() {
                         child.sync_resources();
                     }
                 }
-            } else {
-                for child in runs.iter_mut().flatten() {
-                    child.sync_resources();
-                }
+                self.sync_resources();
             }
-            self.sync_resources();
             row.end();
             if fixed_unwrap_failed && tick_result.is_ok() {
                 let copies = self.run.plan.fixed.expect("fixed graph").copies;

@@ -15,6 +15,18 @@ use crate::{
 };
 use std::ffi::c_void;
 
+// Private opt-in for Netdata's allocation handles. A zero value returned by
+// an arbitrary callback says nothing about its next snapshot.
+#[cfg(any(test, feature = "netdata-provider"))]
+#[cfg_attr(feature = "netdata-provider", unsafe(no_mangle))]
+pub(super) extern "C" fn netdata_promql_accounted_resources(
+    _: *mut c_void,
+    _: *mut c_void,
+    _: *const types::AccountingContext,
+) -> types::Resources {
+    types::Resources::default()
+}
+
 impl From<Invalid> for StorageError {
     fn from(error: Invalid) -> Self {
         Self::Invalid(error.0)
@@ -348,6 +360,20 @@ impl storage::Provider for Provider<'_> {
     }
 }
 impl storage::QueryProvider for Query<'_> {
+    #[cfg(any(test, feature = "netdata-provider"))]
+    fn needs_row_snapshots(&self) -> bool {
+        let table = &self.owner.provider.table;
+        let accounted: types::ResourceCallback = netdata_promql_accounted_resources;
+        [
+            table.query_resources,
+            table.selection_resources,
+            table.series_resources,
+            table.cursor_resources,
+        ]
+        .into_iter()
+        .any(|slot| !slot.is_some_and(|f| std::ptr::fn_addr_eq(f, accounted)))
+    }
+
     fn requests_tier_plan(&self) -> bool {
         self.owner.provider.table.query_tier_plan.is_some()
     }

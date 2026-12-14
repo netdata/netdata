@@ -80,6 +80,88 @@ fn temporary_foreign_allocation_is_observed_before_a_zero_resource_snapshot() {
     }
 }
 
+#[test]
+fn only_a_fully_accounted_cursor_chain_can_skip_the_row_sweep() {
+    let collect = |external: Option<usize>| unsafe {
+        let engine = engine();
+        let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();
+        let query = compiled(engine, b"sum_over_time(m[2s])");
+        let mut fixture = Fixture::new(1);
+        let mut table = fixture.table();
+        table.query_open = Some(transient_open);
+        for (i, slot) in [
+            &mut table.query_resources,
+            &mut table.selection_resources,
+            &mut table.series_resources,
+            &mut table.cursor_resources,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            *slot = Some(if external == Some(i) {
+                empty_resources
+            } else {
+                provider::netdata_promql_accounted_resources
+            });
+        }
+        let request = types::Request {
+            kind: types::REQUEST_RANGE,
+            end_ms: 5000,
+            step_ms: 1000,
+            ..instant(2000)
+        };
+        let mut result = ptr::null_mut();
+        let mut report = ptr::null_mut();
+        assert_eq!(
+            netdata_promql_collect(
+                query,
+                &table,
+                &request,
+                ptr::null(),
+                &mut result,
+                &mut report
+            ),
+            types::OK
+        );
+        let mut observed = types::QueryObservations::default();
+        assert_eq!(
+            netdata_promql_report_observations(report, &mut observed),
+            types::OK
+        );
+        // The two consecutive seconds ending at t contain t-1 and t.
+        for i in 0..4 {
+            let mut point = types::PointInfo::default();
+            assert_eq!(
+                netdata_promql_result_point(result, 0, i, &mut point),
+                types::OK
+            );
+            assert_eq!(point.time_ms, (i as i64 + 2) * 1000);
+            assert_eq!(point.value_bits, ((2 * i + 3) as f64).to_bits());
+        }
+        assert_eq!(observed.statistics.samples.total_queryable_samples, 8);
+        assert_eq!(observed.statistics.samples.samples_read, 5);
+        assert_eq!(
+            observed.memory[MemoryKind::ProviderHeld as usize].peak,
+            TRANSIENT_BYTES as u64
+        );
+        assert_eq!(fixture.opened, fixture.closed);
+        assert_eq!(netdata_promql_result_release(result), types::OK);
+        assert_eq!(netdata_promql_report_release(report), types::OK);
+        assert_eq!(netdata_promql_query_release(query), types::OK);
+        assert_eq!(netdata_promql_engine_release(engine), types::OK);
+        account.snapshot().assert_memory_released();
+        observed
+    };
+    let native = collect(None);
+    for slot in 0..4 {
+        let external = collect(Some(slot));
+        assert_eq!(external.provider_calls, native.provider_calls);
+        assert_eq!(external.samples_fetched, native.samples_fetched);
+        // Any external owner requires the full sweep, even if it returned zero at open.
+        assert!(external.work > native.work);
+    }
+}
+
 pub(super) unsafe fn acquire(
     account: &QueryAccounting,
     kind: MemoryKind,

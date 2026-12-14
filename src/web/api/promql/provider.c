@@ -181,11 +181,9 @@ static void query_close(void *context __maybe_unused, void *handle,
     promql_free(query);
 }
 
-static netdata_promql_resources_t resources(void *context __maybe_unused, void *handle __maybe_unused,
-                                            const netdata_promql_accounting_context_t *account __maybe_unused) {
-    // Allocation handles already include every query-owned buffer and wrapper.
-    return (netdata_promql_resources_t){0};
-}
+// All native buffers and wrappers already carry allocation handles.
+extern netdata_promql_resources_t netdata_promql_accounted_resources(void *, void *,
+                                                                    const netdata_promql_accounting_context_t *);
 
 static uint32_t selection_open(void *context, void *query, const netdata_promql_selection_request_t *request,
                                 const netdata_promql_callback_control_t *control, void **out,
@@ -1138,6 +1136,7 @@ static void temporary_close(void *context __maybe_unused, void *handle,
 }
 
 netdata_promql_provider_t promql_provider(PROMQL_PROVIDER_CONTEXT *context) {
+    const netdata_promql_resource_callback_t resources = netdata_promql_accounted_resources;
     return (netdata_promql_provider_t){
         .header = {NETDATA_PROMQL_ABI_VERSION, sizeof(netdata_promql_provider_t)}, .context = context,
         .query_open = query_open, .query_close = query_close, .query_resources = resources,

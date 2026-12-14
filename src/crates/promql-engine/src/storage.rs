@@ -384,6 +384,11 @@ pub trait RetainedGauge {
     }
 }
 pub trait QueryProvider {
+    /// False only when allocation handles account for the entire cursor ownership chain.
+    #[doc(hidden)]
+    fn needs_row_snapshots(&self) -> bool {
+        true
+    }
     #[doc(hidden)]
     fn requests_tier_plan(&self) -> bool {
         false
