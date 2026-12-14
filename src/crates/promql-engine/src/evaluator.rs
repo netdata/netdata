@@ -192,15 +192,6 @@ pub(crate) struct EvaluatedSample<'a> {
     pub source_start_time_ms: i64,
     pub drop_name: bool,
 }
-impl EvaluatedSample<'_> {
-    pub(crate) fn into_parts(self) -> crate::statistics::ValueParts {
-        crate::statistics::ValueParts {
-            value: self.value,
-            float_samples: self.float_samples,
-        }
-    }
-}
-
 pub(crate) fn metadata(name: &[u8]) -> bool {
     matches!(name, b"__name__" | b"__type__" | b"__unit__")
 }

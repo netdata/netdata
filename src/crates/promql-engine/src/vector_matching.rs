@@ -4,7 +4,7 @@ use crate::{
     accounting::{AccountedBox, AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     binary_labels,
     binary_value::{self, Diagnostic},
-    evaluator::{EvaluatedSample, EvaluationError, EvaluationOptions},
+    evaluator::{EvaluationError, EvaluationOptions},
     evaluator_roster::Descriptor,
     frontend::{
         ast::{Cardinality, NodeId, VectorMatching},
@@ -19,7 +19,6 @@ use crate::{
 pub(crate) struct Side {
     pub(crate) rows: AccountedVec<Descriptor>,
     signatures: AccountedVec<usize>,
-    ordinal_positions: Option<AccountedBox<AccountedVec<usize>>>,
 }
 struct Key<'a> {
     labels: binary_labels::MatchingLabels<'a>,
@@ -93,47 +92,6 @@ pub(crate) struct Plan {
     pub(crate) sides: [Side; 2],
     signature_count: usize,
 }
-impl Side {
-    fn new(
-        rows: AccountedVec<Descriptor>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Self, Interrupted> {
-        let mut ordered = true;
-        for pair in rows.windows(2) {
-            control.check()?;
-            account.work(1);
-            ordered &= pair[0].ordinal <= pair[1].ordinal;
-        }
-        let ordinal_positions = if ordered {
-            None
-        } else {
-            let mut positions = AccountedVec::new(account, MemoryKind::Workspace);
-            for position in 0..rows.len() {
-                control.check()?;
-                account.work(1);
-                positions.push(position);
-            }
-            crate::evaluator_order::sort(&mut positions, control, account, |left, right| {
-                (rows[*left].ordinal, *left).cmp(&(rows[*right].ordinal, *right))
-            })?;
-            Some(AccountedBox::new(
-                positions,
-                &AllocationContext::new(account, MemoryKind::Workspace),
-            ))
-        };
-        Ok(Self {
-            rows,
-            signatures: AccountedVec::new(account, MemoryKind::Workspace),
-            ordinal_positions,
-        })
-    }
-    fn row_position(&self, position: usize) -> usize {
-        self.ordinal_positions
-            .as_ref()
-            .map_or(position, |rows| rows[position])
-    }
-}
 impl Plan {
     pub(crate) fn new(
         left: AccountedVec<Descriptor>,
@@ -142,10 +100,10 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, EvaluationError> {
-        let mut sides = [
-            Side::new(left, control, account)?,
-            Side::new(right, control, account)?,
-        ];
+        let mut sides = [left, right].map(|rows| Side {
+            rows,
+            signatures: AccountedVec::new(account, MemoryKind::Workspace),
+        });
         let signature_count = {
             let mut keys = AccountedVec::<Key<'_>>::new(account, MemoryKind::Workspace);
             let mut index = PositionIndex::new(account);
@@ -204,54 +162,18 @@ impl Plan {
             signature_count,
         })
     }
-    fn position(
-        &self,
-        side: usize,
-        sample: &EvaluatedSample<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<usize, EvaluationError> {
-        let side = &self.sides[side];
-        let (mut left, mut right) = (0, side.rows.len());
-        while left < right {
-            control.check()?;
-            account.work(1);
-            let middle = left + (right - left) / 2;
-            if side.rows[side.row_position(middle)].ordinal < sample.ordinal {
-                left = middle + 1;
-            } else {
-                right = middle;
-            }
-        }
-        for position in left..side.rows.len() {
-            control.check()?;
-            account.work(1);
-            let position = side.row_position(position);
-            let row = &side.rows[position];
-            if row.ordinal != sample.ordinal {
-                break;
-            }
-            if binary_labels::same(&row.labels, &sample.labels, control, account)? {
-                return Ok(position);
-            }
-        }
-        Err(EvaluationError::Invalid(
-            "binary child replay row is missing",
-        ))
-    }
 }
 
 #[derive(Clone, Copy)]
 struct Active {
     row: usize,
-    kind: u8,
     reserved: bool,
 }
 #[derive(Clone, Copy)]
 struct Operand {
     side: usize,
     row: usize,
-    kind: u8,
+    position: usize,
     fill: Option<f64>,
 }
 #[derive(Clone, Copy)]
@@ -281,9 +203,14 @@ enum Phase {
 pub(crate) enum Action<'a> {
     Child {
         side: usize,
-        ordinal: Option<&'a usize>,
+        position: Option<usize>,
     },
-    Sample(EvaluatedSample<'a>),
+    Sample {
+        labels: &'a OwnedLabels,
+        hash: u64,
+        parts: crate::statistics::ValueParts,
+        drop_name: bool,
+    },
     Done(Option<Diagnostic>),
 }
 pub(crate) struct Step<'a> {
@@ -339,33 +266,39 @@ impl<'a> Step<'a> {
         }
     }
 
-    pub(crate) fn receive(
+    // The graph supplies dense descriptors, including placeholders. Active rows
+    // retain tick order so a selected operand indexes the unchanged input directly.
+    pub(crate) fn activate(
         &mut self,
-        sample: EvaluatedSample<'_>,
+        side: usize,
+        ordinals: impl ExactSizeIterator<Item = usize>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
-        match self.phase {
-            Phase::Left | Phase::Right => {
-                let side = usize::from(matches!(self.phase, Phase::Right));
-                let row = self.plan.position(side, &sample, control, account)?;
-                self.active[side].push(Active {
-                    row,
-                    kind: sample.value.kind_bit(),
-                    reserved: false,
-                });
+        debug_assert_eq!(side, usize::from(matches!(self.phase, Phase::Right)));
+        self.active[side].reserve(ordinals.len());
+        for row in ordinals {
+            control.check()?;
+            account.work(1);
+            if !self.plan.sides[side].rows.get(row).is_some_and(|descriptor| {
+                descriptor.ordinal == row && descriptor.available()
+            }) {
+                return Err(EvaluationError::Invalid("binary child replay row is missing"));
             }
-            Phase::WaitLeft | Phase::WaitRight => {
-                let index = usize::from(matches!(self.phase, Phase::WaitRight));
-                let operand = self.operand(index).expect("pending pair operand");
-                if self.values[index].is_none() && sample.value.kind_bit() == operand.kind {
-                    self.values[index] = Some(sample.into_parts());
-                }
-            }
-            _ => unreachable!("binary phase consumes child"),
+            self.active[side].push(Active { row, reserved: false });
         }
         Ok(())
     }
+
+    pub(crate) fn receive(&mut self, value: crate::statistics::ValueParts) {
+        let index = match self.phase {
+            Phase::WaitLeft => 0,
+            Phase::WaitRight => 1,
+            _ => unreachable!("binary phase consumes value"),
+        };
+        self.values[index] = Some(value);
+    }
+
     fn signature(&self, side: usize, active: Active) -> usize {
         self.plan.sides[side].signatures[active.row]
     }
@@ -377,14 +310,6 @@ impl<'a> Step<'a> {
     }
     fn swapped(&self) -> bool {
         self.matching.cardinality == Cardinality::OneToMany
-    }
-    fn set_ordinal(&self, operand: Operand) -> usize {
-        operand.row
-            + if operand.side == 0 {
-                0
-            } else {
-                self.plan.sides[0].rows.len()
-            }
     }
     fn record_seen(
         &mut self,
@@ -442,7 +367,7 @@ impl<'a> Step<'a> {
         drop_name: bool,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(usize, OwnedLabels), EvaluationError> {
+    ) -> Result<usize, EvaluationError> {
         let (hash, position) = cache.position(
             &self.plan.sides,
             usize::from(self.swapped()),
@@ -452,14 +377,7 @@ impl<'a> Step<'a> {
             account,
         )?;
         if let Some(position) = position {
-            return Ok((
-                position,
-                cache.entries[position].labels.copy_checked(
-                    account,
-                    MemoryKind::Workspace,
-                    control,
-                )?,
-            ));
+            return Ok(position);
         }
         let key = if let Some(rows) = rows {
             CacheKey::Rows(rows)
@@ -482,7 +400,6 @@ impl<'a> Step<'a> {
             control,
             account,
         )?;
-        let copy = labels.copy_checked(account, MemoryKind::Workspace, control)?;
         let position = cache.entries.len();
         cache.entries.push(CacheEntry { key, hash, labels });
         cache.index.insert_new(
@@ -492,7 +409,7 @@ impl<'a> Step<'a> {
             control,
             account,
         )?;
-        Ok((position, copy))
+        Ok(position)
     }
 
     fn prepare_active(
@@ -707,7 +624,7 @@ impl<'a> Step<'a> {
                 self.choice = Some(Choice::Set(Operand {
                     side,
                     row: active.row,
-                    kind: active.kind,
+                    position: self.position - 1,
                     fill: None,
                 }));
                 return Ok(true);
@@ -728,7 +645,7 @@ impl<'a> Step<'a> {
             let own = Operand {
                 side,
                 row: active.row,
-                kind: active.kind,
+                position: self.position - 1,
                 fill: None,
             };
             let (left, right) = if self.retry {
@@ -737,25 +654,20 @@ impl<'a> Step<'a> {
                 }
                 let fake = Operand {
                     fill: self.matching.fill_left,
-                    kind: 1,
                     ..own
                 };
                 (fake, own)
             } else {
-                let matched = self
-                    .first_active(one, signature, control, account)?
-                    .map(|position| self.active[one][position]);
-                let right = if let Some(other) = matched {
+                let right = if let Some(position) = self.first_active(one, signature, control, account)? {
                     Operand {
                         side: one,
-                        row: other.row,
-                        kind: other.kind,
+                        row: self.active[one][position].row,
+                        position,
                         fill: None,
                     }
                 } else if let Some(fill) = self.matching.fill_right {
                     Operand {
                         fill: Some(fill),
-                        kind: 1,
                         ..own
                     }
                 } else {
@@ -771,13 +683,16 @@ impl<'a> Step<'a> {
             return Ok(true);
         }
     }
-    pub(crate) fn advance(
+    pub(crate) fn advance<'b>(
         &mut self,
         options: EvaluationOptions,
-        cache: &mut Cache,
+        cache: &'b mut Cache,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Action<'a>, EvaluationError> {
+    ) -> Result<Action<'b>, EvaluationError>
+    where
+        'a: 'b,
+    {
         loop {
             control.check()?;
             account.work(1);
@@ -786,7 +701,7 @@ impl<'a> Step<'a> {
                     self.phase = Phase::Left;
                     return Ok(Action::Child {
                         side: 0,
-                        ordinal: None,
+                        position: None,
                     });
                 }
                 Phase::Left => self.phase = Phase::StartRight,
@@ -794,7 +709,7 @@ impl<'a> Step<'a> {
                     self.phase = Phase::Right;
                     return Ok(Action::Child {
                         side: 1,
-                        ordinal: None,
+                        position: None,
                     });
                 }
                 Phase::Right => {
@@ -856,7 +771,7 @@ impl<'a> Step<'a> {
                         };
                         return Ok(Action::Child {
                             side: operand.side,
-                            ordinal: Some(&self.plan.sides[operand.side].rows[operand.row].ordinal),
+                            position: Some(operand.position),
                         });
                     }
                 }
@@ -874,20 +789,12 @@ impl<'a> Step<'a> {
                 Phase::Emit => {
                     self.phase = Phase::Pairs;
                     let value = self.values[0].take().expect("first replay value");
-                    let (ordinal, labels, parts, drop_name, hash) =
+                    let (labels, parts, drop_name, hash) =
                         match self.choice.expect("binary choice") {
                             Choice::Set(operand) => {
                                 let descriptor = &self.plan.sides[operand.side].rows[operand.row];
                                 control.check()?;
-                                let labels = SampleLabels::Borrowed(&descriptor.labels);
-                                let hash = label_hash::full(&labels, control, account)?;
-                                (
-                                    self.set_ordinal(operand),
-                                    labels,
-                                    value,
-                                    descriptor.drop_name,
-                                    hash,
-                                )
+                                (&descriptor.labels, value, descriptor.drop_name, descriptor.hash)
                             }
                             Choice::Pair {
                                 left,
@@ -923,7 +830,7 @@ impl<'a> Step<'a> {
                                 };
                                 let left = self.labels(left, control, account)?;
                                 let right = self.labels(right, control, account)?;
-                                let (ordinal, labels) = self.result_labels(
+                                let position = self.result_labels(
                                     cache,
                                     [left.as_ref(), right.as_ref()],
                                     rows,
@@ -931,8 +838,11 @@ impl<'a> Step<'a> {
                                     control,
                                     account,
                                 )?;
-                                let labels = SampleLabels::Owned(labels);
-                                let hash = label_hash::full(&labels, control, account)?;
+                                let hash = label_hash::full(
+                                    &cache.entries[position].labels,
+                                    control,
+                                    account,
+                                )?;
                                 self.reserve_pair(signature, hash, control, account)?;
                                 if self.return_bool {
                                     value = OwnedValue::Float(f64::from(pair.keep));
@@ -941,8 +851,7 @@ impl<'a> Step<'a> {
                                 }
                                 drop((lhs.float_samples, rhs.float_samples));
                                 (
-                                    ordinal,
-                                    labels,
+                                    &cache.entries[position].labels,
                                     crate::statistics::ValueParts::new(value, account),
                                     self.return_bool,
                                     hash,
@@ -950,15 +859,12 @@ impl<'a> Step<'a> {
                             }
                         };
                     self.record_seen(hash, control, account)?;
-                    return Ok(Action::Sample(EvaluatedSample {
-                        ordinal,
+                    return Ok(Action::Sample {
                         labels,
-                        float_samples: parts.float_samples,
-                        value: parts.value,
+                        hash,
+                        parts,
                         drop_name,
-                        source_time_ms: options.time_ms,
-                        source_start_time_ms: 0,
-                    }));
+                    });
                 }
                 Phase::Finished => {
                     if self.duplicate

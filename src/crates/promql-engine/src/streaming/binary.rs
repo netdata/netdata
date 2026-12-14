@@ -44,12 +44,10 @@ pub(crate) struct BinaryState {
     plan: crate::vector_matching::Plan,
     cache: crate::vector_matching::Cache,
     output: Option<TickVector>,
-    empty_labels: OwnedLabels,
     output_labels: AccountedVec<OwnedLabels>,
     output_names: OutputNames,
     output_hashes: AccountedVec<u64>,
     output_index: PositionIndex,
-    positions: [AccountedVec<usize>; 2],
     bounds: [usize; 2],
     matching_error: Option<AccountedBox<EvaluationError>>,
     complete: bool,
@@ -90,7 +88,6 @@ impl BinaryState {
             plan,
             cache: crate::vector_matching::Cache::new(account),
             output: None,
-            empty_labels: OwnedLabels::new(account, MemoryKind::Workspace),
             output_labels: AccountedVec::new(account, MemoryKind::Workspace),
             output_names: if inherit {
                 OutputNames::Operands(AccountedVec::new(account, MemoryKind::Workspace))
@@ -99,10 +96,6 @@ impl BinaryState {
             },
             output_hashes: AccountedVec::new(account, MemoryKind::Workspace),
             output_index: PositionIndex::new(account),
-            positions: [
-                AccountedVec::new(account, MemoryKind::Workspace),
-                AccountedVec::new(account, MemoryKind::Workspace),
-            ],
             bounds,
             matching_error: None,
             complete: false,
@@ -254,39 +247,6 @@ impl BinaryState {
         Ok(())
     }
 
-    pub(crate) fn feed(
-        plan: &crate::vector_matching::Plan,
-        step: &mut crate::vector_matching::Step<'_>,
-        side: usize,
-        input: &TickVector,
-        position: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
-        let sample = &input.samples[position];
-        let labels = &plan.sides[side].rows[sample.ordinal].labels;
-        let value = OwnedValue::from_sample_checked(
-            sample.value.as_ref(),
-            control,
-            account,
-            MemoryKind::Workspace,
-        )?;
-        step.receive(
-            crate::evaluator::EvaluatedSample {
-                ordinal: sample.ordinal,
-                labels: crate::sample_labels::SampleLabels::Borrowed(labels),
-                float_samples: crate::statistics::hold_float(account, value.as_ref()),
-                value,
-                source_time_ms: sample.source_time_ms,
-                source_start_time_ms: sample.value.start_ms(),
-                drop_name: sample.drop_name,
-            },
-            control,
-            account,
-        )?;
-        Ok(())
-    }
-
     pub(crate) fn evaluate<Q: QueryProvider>(
         &mut self,
         runs: &mut Runs<'_, '_, Q>,
@@ -304,20 +264,8 @@ impl BinaryState {
             self.output_mut().set_computed_time(time);
             return Ok(Produced::Vector(0));
         }
-        self.positions[0].clear();
-        self.positions[1].clear();
-        self.positions[0].resize(runs[self.left].as_ref().unwrap().cardinality(), usize::MAX);
-        self.positions[0].fill(usize::MAX);
-        self.positions[1].resize(runs[self.right].as_ref().unwrap().cardinality(), usize::MAX);
-        self.positions[1].fill(usize::MAX);
         let left_output = runs[self.left].as_ref().unwrap().output(left_owner);
-        for (position, sample) in left_output.samples.iter().enumerate() {
-            self.positions[0][sample.ordinal] = position;
-        }
         let right_output = runs[self.right].as_ref().unwrap().output(right_owner);
-        for (position, sample) in right_output.samples.iter().enumerate() {
-            self.positions[1][sample.ordinal] = position;
-        }
         let options = crate::evaluator::EvaluationOptions {
             time_ms: time,
             start_ms: scope_start(run),
@@ -357,59 +305,39 @@ impl BinaryState {
                 Err(error) => return Err(error.into()),
             };
             match action {
-                crate::vector_matching::Action::Child { side, ordinal } => {
-                    let ordinal = ordinal.copied();
+                crate::vector_matching::Action::Child { side, position } => {
                     let input = if side == 0 { left_output } else { right_output };
-                    if let Some(ordinal) = ordinal {
-                        let position = self.positions[side][ordinal];
-                        if position != usize::MAX {
-                            selected = (
-                                side,
-                                ordinal,
-                                input.samples[position].drop_name
-                                    || (!options.delayed_name_removal
-                                        && self.plan.sides[side].rows[ordinal].drop_name),
-                            );
-                            Self::feed(
-                                &self.plan,
-                                &mut step,
-                                side,
-                                input,
-                                position,
-                                run.control,
-                                run.account,
-                            )?;
-                        }
+                    if let Some(position) = position {
+                        let sample = &input.samples[position];
+                        selected = (
+                            side,
+                            sample.ordinal,
+                            sample.drop_name
+                                || (!options.delayed_name_removal
+                                    && self.plan.sides[side].rows[sample.ordinal].drop_name),
+                        );
+                        let value = OwnedValue::from_sample_checked(
+                            sample.value.as_ref(),
+                            run.control,
+                            run.account,
+                            MemoryKind::Workspace,
+                        )?;
+                        step.receive(crate::statistics::ValueParts::new(value, run.account));
                     } else {
-                        for position in 0..input.samples.len() {
-                            Self::feed(
-                                &self.plan,
-                                &mut step,
-                                side,
-                                input,
-                                position,
-                                run.control,
-                                run.account,
-                            )?;
-                        }
+                        step.activate(
+                            side,
+                            input.samples.iter().map(|sample| sample.ordinal),
+                            run.control,
+                            run.account,
+                        )?;
                     }
                 }
-                crate::vector_matching::Action::Sample(mut sample) => {
-                    let labels = std::mem::replace(
-                        &mut sample.labels,
-                        crate::sample_labels::SampleLabels::Borrowed(&self.empty_labels),
-                    )
-                    .into_owned(run.account, run.control)?;
-                    let hash = crate::label_hash::full(&labels, run.control, run.account)?;
+                crate::vector_matching::Action::Sample { labels, hash, parts, drop_name } => {
                     // A set chooses the current operand unchanged, including its name-removal mark.
-                    let drop_name = if self.operator.is_set() {
-                        selected.2
-                    } else {
-                        sample.drop_name
-                    };
+                    let drop_name = if self.operator.is_set() { selected.2 } else { drop_name };
                     let ordinal = if let Some(ordinal) = self.output_index.find(
                         hash,
-                        |prior| Ok(self.output_labels[prior].same(&labels)),
+                        |prior| Ok(self.output_labels[prior].same(labels)),
                         run.control,
                         run.account,
                     )? {
@@ -422,7 +350,11 @@ impl BinaryState {
                         ordinal
                     } else {
                         let ordinal = self.output_labels.len();
-                        self.output_labels.push(labels);
+                        self.output_labels.push(labels.copy_checked(
+                            run.account,
+                            MemoryKind::Workspace,
+                            run.control,
+                        )?);
                         self.output_names.push(drop_name, selected.0, selected.1);
                         self.output_hashes.push(hash);
                         self.output_index.insert_new(
@@ -434,11 +366,12 @@ impl BinaryState {
                         )?;
                         ordinal
                     };
-                    let mut sample = TickSample::computed(sample);
-                    sample.ordinal = ordinal;
-                    if self.operator.is_set() {
-                        sample.drop_name = self.output_names.get(ordinal);
-                    }
+                    let mut sample = TickSample::computed_value(ordinal, parts, time);
+                    sample.drop_name = if self.operator.is_set() {
+                        self.output_names.get(ordinal)
+                    } else {
+                        drop_name
+                    };
                     output.samples.push(sample);
                 }
                 crate::vector_matching::Action::Done(diagnostic) => {
@@ -456,7 +389,7 @@ impl BinaryState {
                 }
             }
         }
-        output.set_computed_time(time);
+        output.set_request_time(time);
         self.output = Some(output);
         self.complete = true;
         self.fixed_complete = runs[self.left].as_ref().unwrap().fixed_complete()

@@ -11840,6 +11840,39 @@ fn vector_binary_arithmetic_comparisons_and_parent_composition() {
 }
 
 #[test]
+fn binary_positions_follow_the_filtered_tick_on_both_sides() {
+    let engine = Engine::default();
+    let mut provider = binary_provider(2, 1, &[b"left", b"left", b"right", b"right"]);
+    // Only instance 1 survives on the left at 1s and only instance 0 at 2s.
+    // The right roster lists 1 before 0.
+    fn point<const SERIES: usize>(i: usize) -> Sample {
+        Sample {
+            time_ms: 1000 * (i as i64 + 1),
+            start_time_ms: 0,
+            value: SampleValue::Float([[0., 4.], [3., 0.], [10., 10.], [20., 20.]][SERIES][i]),
+        }
+    }
+    provider.series[0].source.sample = point::<0>;
+    provider.series[1].source.sample = point::<1>;
+    provider.series[2].source.sample = point::<2>;
+    provider.series[3].source.sample = point::<3>;
+    provider.series[2].labels[1].1 = b"1".to_vec();
+    provider.series[3].labels[1].1 = b"0".to_vec();
+    for expr in ["(left > 0) + on(instance) right", "right + on(instance) (left > 0)"] {
+        let query = engine
+            .compile(expr.as_bytes(), EngineOptions::default(), &Control::default())
+            .unwrap();
+        let (answer, observed) = collect(&query, &provider, range(1000, 2000, 1000));
+        // Matrix order is by output labels. Instance 0 has 4+20, instance 1 has 3+10.
+        assert_eq!(answer.series.len(), 2);
+        assert_eq!(floats(&answer.series[0]), [(2000, 24f64.to_bits())]);
+        assert_eq!(floats(&answer.series[1]), [(1000, 13f64.to_bits())]);
+        observed.assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn vector_binary_set_matching_grouping_and_fill_forms() {
     let engine = Engine::default();
     let control = Control::default();
