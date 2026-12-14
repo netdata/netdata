@@ -373,7 +373,6 @@ fn advance<S: SeriesSource, const STARTS: usize>(
     let capacity = scan.live_capacity(tick);
     let mut failure = None;
     scan.advance_members(reader, tick, row, false, |sample, units, lower, row| {
-        row.samples_read(units);
         if failure.is_none() {
             let live = scan.live_memberships(sample.time_ms, lower, capacity);
             failure = receive(

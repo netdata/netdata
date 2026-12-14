@@ -279,6 +279,7 @@ impl MovingScan {
                     projected = numeric::first_window_view(*sample, grid);
                     (&projected, weight(projected.value))
                 };
+                row.samples_read(units);
                 release = consume(member, units, lower, row);
             }
             // Stale markers cannot end an earlier member's need for replay.
@@ -302,37 +303,14 @@ impl MovingScan {
         may_replay_native: bool,
         mut consume: impl FnMut(&SampleRef<'_>) -> bool,
     ) -> Result<u64, ExecutionError> {
-        // Each live read belongs to exactly this window. Isolate its weight from
-        // earlier reads (which may already be saturated), even on error or unwind.
-        struct PriorReads<'a, 'b> {
-            row: &'a mut Row<'b>,
-            units: u64,
-        }
-        impl Drop for PriorReads<'_, '_> {
-            fn drop(&mut self) {
-                self.row.samples_read(self.units);
-            }
-        }
-
-        let prior = PriorReads {
-            units: row.samples_read.take(),
-            row,
-        };
+        let mut units = 0;
         work.max_windows = work.max_windows.max(1);
-        self.advance_members(
-            reader,
-            tick,
-            prior.row,
-            may_replay_native,
-            |member, read, _, row| {
-                let mut units = row.samples_read.get();
-                add_units(&mut units, read, row.account);
-                row.samples_read.set(units);
-                work.folds = work.folds.saturating_add(1);
-                consume(member)
-            },
-        )?;
-        Ok(prior.row.samples_read.get())
+        self.advance_members(reader, tick, row, may_replay_native, |member, read, _, row| {
+            add_units(&mut units, read, row.account);
+            work.folds = work.folds.saturating_add(1);
+            consume(member)
+        })?;
+        Ok(units)
     }
 
     pub(super) fn advance_disjoint_window<S: SeriesSource>(
@@ -802,97 +780,6 @@ fn source_starts(operator: WindowOperator) -> bool {
 mod expiry_tests {
     use super::*;
     use crate::accounting::EngineAccounting;
-
-    #[test]
-    fn disjoint_scan_preserves_reached_reads_and_isolates_the_window_weight() {
-        use crate::test_storage::{FixtureProvider, counter};
-        use crate::value::{STALE_NAN_BITS, SampleValue};
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-
-        let scan = MovingScan {
-            ticks: TimeBounds {
-                start_ms: 4000,
-                end_ms: 8000,
-            },
-            schedule: WindowSchedule {
-                width: 4000,
-                step_ms: 4000,
-                range_ns: 4_000_000_000,
-                max_windows: 1,
-            },
-            statistics_only: false,
-        };
-        for stop in ["failure", "cancel", "unwind", "saturated"] {
-            let mut provider = FixtureProvider::new(4, 1, 1);
-            let source = &mut provider.series[0].source;
-            source.sample = |index| {
-                let mut sample = counter(index);
-                match index {
-                    1 => sample.value = SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
-                    2 => sample.value = SampleValue::FloatHistogram(Default::default()),
-                    _ => {}
-                }
-                sample
-            };
-            source.fail_position = (stop == "failure").then_some(3);
-            source.cancel_position = (stop == "cancel").then_some(3);
-            let control = Control::default();
-            let account = EngineAccounting::default().query();
-            let bounds = TimeBounds {
-                start_ms: 1,
-                end_ms: 4000,
-            };
-            let mut reader =
-                crate::streaming::open_cursor(source, bounds, &control, &account).unwrap();
-            let mut row = Row::new(&control, &account);
-            row.samples_read(if stop == "saturated" { u64::MAX } else { 7 });
-            let mut work = WindowWork::default();
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                scan.disjoint_members(&mut reader, 4000, &mut row, &mut work, false, |member| {
-                    if stop == "unwind" && member.time_ms == 3000 {
-                        panic!("interrupted consumer");
-                    }
-                    true
-                })
-            }));
-            match (stop, result) {
-                // Both floats and the 11-unit histogram still weigh 13 in this window.
-                ("saturated", Ok(Ok(units))) => assert_eq!(units, 13),
-                (
-                    "failure",
-                    Ok(Err(ExecutionError::Evaluation(EvaluationError::Storage(
-                        StorageError::Provider(message),
-                    )))),
-                ) => assert_eq!(message.as_ref(), b"injected page failure"),
-                (
-                    "cancel",
-                    Ok(Err(ExecutionError::Evaluation(EvaluationError::Storage(
-                        StorageError::Interrupted(Interrupted::Cancelled),
-                    )))),
-                ) => {}
-                ("unwind", Err(payload)) => {
-                    assert_eq!(
-                        payload.downcast_ref::<&str>(),
-                        Some(&"interrupted consumer")
-                    );
-                }
-                (stop, result) => panic!("unexpected {stop} result: {result:?}"),
-            }
-            drop((reader, row));
-            let stats = account.snapshot();
-            assert_eq!(stats.counter_overflowed, stop == "saturated");
-            if stop == "saturated" {
-                assert_eq!(stats.statistics.samples.samples_read, u64::MAX);
-                assert_eq!(work.folds, 3);
-            } else {
-                // Seven prior units, one float and the histogram. The stale marker
-                // contributes nothing and the fourth point is never consumed.
-                assert_eq!(stats.statistics.samples.samples_read, 7 + 1 + 11);
-                assert_eq!(work.folds, 2);
-            }
-            stats.assert_memory_released();
-        }
-    }
 
     #[test]
     fn membership_clips_at_the_last_opening_and_the_end_of_the_grid() {

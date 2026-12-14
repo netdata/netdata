@@ -681,7 +681,6 @@ fn advance<S: SeriesSource, T: FoldSlots>(
     let capacity = scan.live_capacity(tick);
     let mut allocation_failure = None;
     scan.advance_members(reader, tick, row, false, |member, units, lower, row| {
-        row.samples_read(units);
         if allocation_failure.is_none() {
             let live = scan.live_memberships(member.time_ms, lower, capacity);
             allocation_failure = receive(state, capacity, kind, member, units, 0, live, row, work).err();
