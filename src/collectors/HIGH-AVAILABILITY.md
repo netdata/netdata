@@ -75,13 +75,43 @@ Agent's own collection plugins.
 
 ## Set up a group
 
-1. Generate the key once, and copy the same file to every member, readable by the `netdata` user only. The first
-   command creates the empty file with that owner and mode before the key is written into it:
+1. Generate the key once, and give every member the same key in a file only the Agent can read. Each command block
+   first creates the empty file with that access, and writes the key only if that succeeded. On the other members,
+   copy the key file over and use it in place of the generated key, as shown below each block.
+
+   On Linux, the file belongs to the `netdata` user with mode `0400`:
 
    ```bash
-   sudo install -m 0400 -o netdata -g netdata /dev/null /etc/netdata/ha-pollers.key
-   openssl rand -base64 32 | sudo tee /etc/netdata/ha-pollers.key >/dev/null
+   sudo install -m 0400 -o netdata -g netdata /dev/null /etc/netdata/ha-pollers.key &&
+     openssl rand -base64 32 | sudo tee /etc/netdata/ha-pollers.key >/dev/null
    ```
+
+   On the other members, replace `openssl rand -base64 32` with `cat` and the path of the copied file, then delete
+   the copy. A static install keeps its configuration in `/opt/netdata/etc/netdata`: there, use
+   `/opt/netdata/etc/netdata/ha-pollers.key` in these commands and in `key`.
+
+   On Windows, the Agent service runs as Local System. In PowerShell as administrator, create the file readable by
+   that account and by administrators only:
+
+   ```powershell
+   $KeyFile = 'C:\Program Files\Netdata\etc\netdata\ha-pollers.key'
+   if (New-Item -ItemType File -Path $KeyFile) {
+       icacls $KeyFile /inheritance:r /grant:r '*S-1-5-18:(R)' '*S-1-5-32-544:(F)'
+       if ($?) {
+           $bytes = New-Object byte[] 32
+           [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+           [IO.File]::WriteAllText($KeyFile, [Convert]::ToBase64String($bytes))
+       }
+   }
+   ```
+
+   The block stops with an error when the file already exists, because an existing file keeps the access it was
+   given before. To replace a key, delete the old file first.
+
+   On the other members, replace the three lines inside the inner `if` with
+   `[IO.File]::WriteAllText($KeyFile, [IO.File]::ReadAllText('<copied file>').Trim())`, then delete the copy. The
+   Agent ignores spaces and line endings around the key, but not the byte order mark or UTF-16 that `Out-File` and
+   `>` can write, so write the file this way.
 
 2. On every member, edit `ha/group.conf` with `sudo ./edit-config ha/group.conf` in the
    [config directory](/docs/netdata-agent/configuration/README.md#locate-your-config-directory), and add the same
@@ -96,6 +126,8 @@ Agent's own collection plugins.
          - 192.0.2.11
        key: ${file:/etc/netdata/ha-pollers.key}
    ```
+
+   On Windows, name the file without quotes: `key: ${file:C:\Program Files\Netdata\etc\netdata\ha-pollers.key}`.
 
    - `name` is the group name: lowercase letters, digits, `_` and `-`, starting with a letter or digit. Windows device
      names such as `con` or `nul` are refused.
