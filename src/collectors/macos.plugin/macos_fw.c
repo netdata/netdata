@@ -595,8 +595,7 @@ int do_macos_iokit(int update_every, usec_t dt) {
             collector_error("DISABLED: disk_inodes.X");
         } else {
             for (i = 0; i < mntsize; i++) {
-                if (mntbuf[i].f_flags == MNT_RDONLY ||
-                        mntbuf[i].f_blocks == 0 ||
+                if (mntbuf[i].f_blocks == 0 ||
                         // taken from gnulib/mountlist.c and shortened to FreeBSD related fstypes
                         strcmp(mntbuf[i].f_fstypename, "autofs") == 0 ||
                         strcmp(mntbuf[i].f_fstypename, "procfs") == 0 ||
@@ -608,6 +607,15 @@ int do_macos_iokit(int update_every, usec_t dt) {
                 if (simple_pattern_matches(excluded_mountpoints, mntbuf[i].f_mntonname)) {
                     continue;
                 }
+
+                // Skip read-only mounts (disk images, simulator runtimes), except the root filesystem:
+                // macOS mounts the system volume at / read-only. Keep charting a mount point that
+                // already has an active chart in this process (like freebsd.plugin).
+                if ((mntbuf[i].f_flags & MNT_RDONLY) &&
+                    !(mntbuf[i].f_flags & MNT_ROOTFS) &&
+                    !rrdset_find_active_bytype_localhost("disk_space", mntbuf[i].f_mntonname) &&
+                    !rrdset_find_active_bytype_localhost("disk_inodes", mntbuf[i].f_mntonname))
+                    continue;
 
                 // --------------------------------------------------------------------------
 
