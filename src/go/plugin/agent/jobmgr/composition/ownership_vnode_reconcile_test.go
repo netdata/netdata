@@ -91,6 +91,9 @@ func TestOwnershipNodeVnodeReshareRebuildsClaimWithoutNode(t *testing.T) {
 	code, _ = h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, `{"name":"old"}`))
 	require.Equal(t, 202, code)
 	h.waitGraph(dyncfg.StatusFailed)
+	// The graph can show failure while the claim carried across reload is
+	// still dormant. The job publishes the failure after reconciling the claim.
+	h.waitPublished(dyncfg.StatusFailed)
 	h.waitRegisteredNode(gateJobID, "manual:old", nodeGUIDA)
 	claim, _ := h.generation.dyncfg.OwnershipClaim(gateJobID)
 	require.True(t, claim.HoldsUnit() && !claim.HoldsNode() && !claim.Dormant, "claim %+v", claim)
