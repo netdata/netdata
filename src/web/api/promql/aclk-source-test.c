@@ -136,9 +136,11 @@ static int source_case(netdata_promql_engine_t *engine, const char *name, uint64
     if(source) {
         bytes = source->length;
         errors += source->window_size != PROMQL_BODY_WINDOW || !source->view(source->context, 777);
-        memset(id, 'z', id_length);
         char expected_headers[sizeof(headers)];
-        memcpy(expected_headers, headers, sizeof(headers)); memset(headers, 'x', sizeof(headers));
+        memcpy(expected_headers, headers, envelope.headers_length);
+        // The lifetime probe must invalidate both inputs even under LTO.
+        for(size_t i = 0; i < id_length; i++) ((volatile char *)id)[i] = 'z';
+        for(size_t i = 0; i < envelope.headers_length; i++) ((volatile char *)headers)[i] = 'x';
         errors += compare_source(source, expected, expected_headers, envelope.headers_length, length, gzip);
         netdata_promql_engine_observations_t observed = {0};
         errors += netdata_promql_engine_observations(engine, &observed) != NETDATA_PROMQL_OK;

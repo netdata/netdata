@@ -7,6 +7,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Make a borrowed result fail the ownership checks even in optimized builds.
+static void overwrite_input(void *data, size_t length)
+{
+    volatile unsigned char *bytes = data;
+    for (size_t i = 0; i < length; i++)
+        bytes[i] = 0;
+}
+
 static const char *label_value(const PPSeries *row, const char *name)
 {
     for (size_t i = 0; i < row->labels_len; i++)
@@ -43,14 +51,14 @@ static void *reader(void *unused)
         PPResult *other = pp_eval(&request);
         assert(other && other->kind == PP_VECTOR && other->rows_len == 1);
         for (size_t i = 0; i < 2; i++) {
-            memset((void *)labels[i].name, 'x', strlen(labels[i].name));
-            memset((void *)labels[i].value, 'x', strlen(labels[i].value));
+            overwrite_input((void *)labels[i].name, strlen(labels[i].name));
+            overwrite_input((void *)labels[i].value, strlen(labels[i].value));
             free((void *)labels[i].name);
             free((void *)labels[i].value);
         }
-        memset(points, 0, 3 * sizeof(*points));
-        memset(query, 'x', strlen(query));
-        memset(other_query, 'x', strlen(other_query));
+        overwrite_input(points, 3 * sizeof(*points));
+        overwrite_input(query, strlen(query));
+        overwrite_input(other_query, strlen(other_query));
         free(query);
         free(other_query);
         free(points);

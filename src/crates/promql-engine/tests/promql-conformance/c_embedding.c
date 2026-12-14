@@ -13,7 +13,6 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #if defined(__cplusplus)
@@ -428,17 +427,15 @@ static uint32_t cursor_window_next(void *context, void *handle, int64_t until_ms
     cursor *c = (cursor *)handle;
     uint32_t status = checked_control(control);
     if (status != NETDATA_PROMQL_OK) return status;
-    while (c->replay < f->rows) {
-        int64_t time_ms = (int64_t)(c->replay + 1) * 1000;
-        if (time_ms > c->bounds.end_ms || time_ms > c->to_ms || time_ms > until_ms) return NETDATA_PROMQL_END;
-        cursor_fill(c, c->replay, &c->point);
-        out->sample = c->point;
-        out->rollup_interval_s = 0;
-        c->replay++;
-        f->samples_returned++;
-        return NETDATA_PROMQL_OK;
-    }
-    return NETDATA_PROMQL_END;
+    if (c->replay >= f->rows) return NETDATA_PROMQL_END;
+    int64_t time_ms = (int64_t)(c->replay + 1) * 1000;
+    if (time_ms > c->bounds.end_ms || time_ms > c->to_ms || time_ms > until_ms) return NETDATA_PROMQL_END;
+    cursor_fill(c, c->replay, &c->point);
+    out->sample = c->point;
+    out->rollup_interval_s = 0;
+    c->replay++;
+    f->samples_returned++;
+    return NETDATA_PROMQL_OK;
 }
 
 static void init_fixture(fixture *f, uint64_t rows, uint64_t maximum) {
@@ -503,10 +500,9 @@ static uint32_t temporary_create(void *context, void *query, uint64_t count,
     uint32_t status = temporary_fault(f, 1, error);
     if (status != NETDATA_PROMQL_OK) return status;
     const char *directory = getenv("NETDATA_PROMQL_FIXTURE_SCRATCH");
-    struct stat info;
     assert(directory && directory[0] == '/' && strlen(directory) >= 10);
-    assert(stat(directory, &info) == 0 && S_ISDIR(info.st_mode));
     assert(count <= (uint64_t)INT64_MAX / 8);
+    // O_TMPFILE requires a directory and creates the anonymous file in one operation.
     int fd = open(directory, O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
     if (fd < 0) return temporary_os_error(f, error);
     if (ftruncate(fd, (off_t)(count * 8)) != 0) {
