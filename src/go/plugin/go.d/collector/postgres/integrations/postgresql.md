@@ -56,9 +56,12 @@ minutes, and estimated plans are unavailable meanwhile.
 :::
 
 Database load is one sample of `pg_stat_activity` per update interval. Query statistics come from
-`pg_stat_statements` in the DSN database, read about every 10 seconds without query text; query text is shown
-only by the [Top Queries](#top-queries) Function. A server with only `pg_stat_monitor` gets no query statistics
-charts, but Top Queries works there, and Query Plan with `pg_stat_monitor` 2.4 or later.
+`pg_stat_statements` in the DSN database, read about every 10 seconds without query text. Top Queries,
+Running Queries and Query Plan can show SQL text. When enabled, Plan History also stores statement text
+and plans on the Agent's disk. Both can contain literal values.
+
+A server with only `pg_stat_monitor` supports Top Queries and, with version 2.4 or later, Query Plan.
+Query statistics charts and Plan History require `pg_stat_statements`.
 
 <details><summary>How database load is sampled</summary>
 
@@ -137,7 +140,7 @@ This collector supports collecting metrics from multiple instances of this integ
 | `pg_monitor`, or `pg_read_all_stats` | Statistics of every role, and other roles' queries and sessions in the Functions. |
 | `CONNECT` on each database `collect_databases_matching` selects | Their tables and indexes. PostgreSQL grants it to `PUBLIC` unless it was revoked. |
 | `USAGE` on the schema of `pg_stat_statements` or `pg_stat_monitor`, and `SELECT` on its view | Query statistics and the Functions, when the extension sits in a schema the role cannot use. |
-| `USAGE` on the schemas and `SELECT` on the tables a statement reads | Estimated plans in Query Plan and Plan History. |
+| `CONNECT` on the statement's database, `USAGE` on its schemas and `SELECT` on the tables it reads | Generic estimates in Query Plan and Plan History. Reading a recorded plan needs no separate connection or table grants. |
 | `EXECUTE` on `pg_catalog.aurora_stat_plans` | Recorded plans on Aurora PostgreSQL. |
 | Superuser, or `EXECUTE` on `pg_catalog.pg_ls_dir(text)` on PostgreSQL 11 and later | Files per replication slot. |
 | Superuser | WAL file counts. Query Plan refuses `plan_all_statements` for a superuser, so prefer a dedicated role without it. |
@@ -255,16 +258,18 @@ created jobs connect again.
 
 #### Enable pg_stat_statements for query statistics (optional)
 
-Query statistics charts need the `pg_stat_statements` extension in the DSN database. Top Queries and Query
-Plan read it too, unless `pg_stat_monitor` is installed.
+Query statistics charts and Plan History need `pg_stat_statements` in the database named by `dsn`.
+Top Queries and Query Plan also use it unless `pg_stat_monitor` is installed there.
 
-1. Check `SHOW shared_preload_libraries`. If `pg_stat_statements` is missing, append it to the existing
-   list in `postgresql.conf` and restart PostgreSQL.
+1. Run `SHOW shared_preload_libraries`. If `pg_stat_statements` is missing, add it to the existing list.
+   On Aurora PostgreSQL, use the DB parameter group and reboot the affected instance if required.
+   On a self-managed server, edit `postgresql.conf` and restart PostgreSQL.
 
-2. In the DSN database, create the extension:
+2. Preloading the library collects statistics across the server. To make them available to Netdata,
+   connect to the DSN database as a role allowed to install extensions and run:
 
    ```sql
-   CREATE EXTENSION pg_stat_statements;
+   CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
    ```
 
 The collector detects the extension within five minutes; the job needs no restart.
@@ -418,6 +423,11 @@ superuser or belongs to a superuser, `pg_execute_server_program`, `pg_read_serve
 <a id="option-functions-functions-query-plan-timeout"></a>
 ##### functions.query_plan.timeout
 
+Query Plan makes several round trips to verify the statistics view, list statements and fetch or
+estimate a plan. On a high-latency connection, the whole request can time out (HTTP 504) even when
+individual metric queries succeed. In that case, raise `functions.query_plan.timeout` for the job
+without changing the metric query timeout.
+
 PostgreSQL stops planning at this limit, and waits for a table lock for at most half of it, so a request
 fails instead of queuing behind a schema change.
 
@@ -425,14 +435,17 @@ fails instead of queuing behind a schema change.
 <a id="option-functions-functions-query-plan-history"></a>
 ##### functions.query_plan.history
 
-Recording needs `max_statements` above 0 and follows the Query Plan `disabled`, `plan_all_statements`
-and `timeout` settings. With `pg_stat_monitor` installed in the DSN database, it needs version 2.4 or
-later. It takes the plans the server recorded (pg_stat_monitor records SELECT statements only; Aurora
-PostgreSQL also records writes and row locks) and estimates a generic plan for eligible reads that have
-none. A generic estimate can change even when the statement has not run again.
+Recording requires `pg_stat_statements` in the DSN database, `max_statements` above 0 and Query Plan
+enabled. If `pg_stat_monitor` is installed there, it must be version 2.4 or later. Capture follows
+the Query Plan `plan_all_statements` and `timeout` settings.
 
-A job logs each plan of a statement at most once per source in 24 hours; restarting the job or the Agent
-resets that limit. All jobs share a 1 GiB journal, and archived files expire 90 days after their newest
+Netdata reads plans recorded by `pg_stat_monitor` for `SELECT` statements or by Aurora PostgreSQL
+for reads, writes and row locks. For eligible reads without a recorded plan, Netdata estimates a
+generic plan. This estimate can change even if the statement has not run again.
+
+In 24 hours, a job logs each generic plan of a statement at most once. For each recorded plan it can
+log one `observed` event and one `changed` event per source. Restarting the job or the Agent resets
+these limits. All jobs share a 1 GiB journal. Archived files expire 90 days after their newest
 event. Plan and statement text can contain literal values.
 
 
@@ -609,6 +622,32 @@ jobs:
     functions:
       query_plan:
         history: yes
+
+```
+</details>
+
+###### Record plan history on Aurora PostgreSQL
+
+Replace the host with your Aurora endpoint and set the paths to the
+[RDS CA bundle for your Region](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/UsingWithRDS.SSL.html)
+and the Agent user's [password file](https://www.postgresql.org/docs/current/libpq-pgpass.html)
+(mode `0600`). Include an entry for the DSN database and each database where you want generic
+estimates. This example allows 15 seconds for Query Plan and keeps the default metric query timeout.
+
+
+<details open><summary>Config</summary>
+
+```yaml
+jobs:
+  - name: aurora
+    dsn: >-
+      host=aurora.example.com port=5432 dbname=postgres user=netdata
+      sslmode=verify-full sslrootcert=/etc/netdata/rds-ca-bundle.pem
+      passfile=/etc/netdata/postgres.pgpass
+    functions:
+      query_plan:
+        history: yes
+        timeout: 15
 
 ```
 </details>
@@ -1095,6 +1134,7 @@ says "recorded plans only".
 | Its text belongs to another user | Grant `pg_read_all_stats` to the monitoring user. |
 | `pg_stat_monitor` shortened its text | Raise `pg_stat_monitor.pgsm_query_max_len`. |
 | `pg_stat_monitor` recorded it in another encoding than the listing database's | Nothing. |
+| The monitoring login cannot connect to its database | Choose a recorded plan or a statement from an accessible database. Query Plan and Plan History skip generic estimates for databases that disallow connections or where the login lacks `CONNECT`. |
 | Its database or role no longer exists | Nothing. |
 
 </details>
@@ -1124,9 +1164,10 @@ says "recorded plans only".
 
 ##### Use a dedicated non-superuser monitoring role
 
-Query Plan is on by default. Give it a dedicated login that is not a superuser, and keep its session and
-effective roles equal to that login. By default it plans a statement only for a role that can assume this
-login: role membership on PostgreSQL 12 to 15, the right to `SET ROLE` on 16 and later.
+Query Plan is on by default. Use a dedicated non-superuser login and keep its session and effective
+roles equal to that login. `pg_monitor` lets it see other roles' statements. By default, Netdata
+estimates a generic plan only if the statement's role can assume the monitoring role. This requires
+role membership on PostgreSQL 12 to 15 and the right to `SET ROLE` on 16 and later.
 
 Turn on `functions.query_plan.plan_all_statements` only if you trust the authors of the views and
 functions in the monitored databases with the monitoring role's read privileges. Set
@@ -1204,20 +1245,26 @@ New sessions of that role then record the plans of their `SELECT` statements. Be
 with the literal values in a plan, a statement run with many different values can take one entry per
 value.
 
-On Aurora PostgreSQL 14.10, 15.5 and later, turn on `aurora_compute_plan_id` in the parameter group, as
-described in
+On Aurora PostgreSQL 14.10, 15.5 and later, check that `shared_preload_libraries` includes
+`pg_stat_statements` and that the extension is installed in the DSN database. Turn on
+`aurora_compute_plan_id` in the DB parameter group as described in
 [Monitoring query execution plans for Aurora PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraPostgreSQL.Monitoring.Query.Plans.html).
-The monitoring user needs `EXECUTE` on `aurora_stat_plans`.
+The monitoring login needs `EXECUTE` on `pg_catalog.aurora_stat_plans(boolean)`.
+Run `SHOW aurora_compute_plan_id` on the monitored instance to confirm it is `on`.
 
-To verify, request Query Plan for a statement that ran after the change: the Plan selector lists its
-recorded plans.
+To verify capture, run a `SELECT` after the change and open it from Top Queries. The Plan selector
+lists its recorded plans.
 
 
-##### Grant the monitoring user read access to the planned tables
+##### Grant access to application tables for generic estimates
 
-PostgreSQL checks table privileges when it plans a statement, so the monitoring user needs `SELECT` on
-the tables the statements read, and must be able to connect to their databases (`pg_hba.conf` and the
-`CONNECT` privilege). In each database, grant schema access and `SELECT` on the existing tables:
+Only generic estimates need a connection to the statement's database. Query Plan and Plan History
+read recorded plans from the DSN database, even when the monitoring login cannot connect to the
+statement's database. Leave access to Aurora's internal `rdsadmin` database unchanged.
+
+For generic estimates, the application database must accept connections from the monitoring login
+and the login needs `CONNECT`. In each such database, grant access to the schemas and tables the
+statements read. For example, to cover the existing tables in the `app` schema, run:
 
 ```sql
 GRANT USAGE ON SCHEMA app TO netdata;
@@ -1355,7 +1402,7 @@ Events stay readable after the jobs stop.
 | Require Cloud | yes |
 | Performance | Every five minutes: one read of the statistics view, one more query for each statement with recorded plans, and up to `max_statements` estimated plans, each on its own connection to the statement's database. Capture never uses the metrics connection and skips the round when no connection is free. |
 | Security | Statement text and plans, with their literal values, are stored on the Agent's disk and shown to anyone who can use this node's Functions. Turning capture off keeps the stored events until retention removes them. |
-| Availability | Appears once `go.d.plugin` finds the plan history journal, at startup or while a PostgreSQL job runs. A job records events only when the prerequisite below is met. |
+| Availability | Appears once `go.d.plugin` finds the plan history journal, at startup or while a PostgreSQL job runs. A job records events only when it meets the prerequisites below. |
 
 #### Prerequisites
 
@@ -1371,6 +1418,16 @@ also needs:
 - `pg_stat_monitor` 2.4 or later, when it is installed in the DSN database;
 - for recorded plans, plan capture on the server, and for estimated plans, read access to the planned
   tables, as the [Query Plan](#query-plan) prerequisites describe.
+
+
+##### Verify the first history event
+
+Keep a statement active enough to have its own chart. Netdata checks charted statements about
+every five minutes. On Aurora, the first read of a statement's recorded plans sets a baseline.
+Run the statement again after that read and keep it charted through the next capture.
+
+Plan History appears in Logs once the first event creates the journal. Check the **Plan Source**
+column for `aurora` or `pg_stat_monitor` for recorded plans, or `generic` for estimates.
 
 
 
@@ -1657,6 +1714,21 @@ Planning waits for a share lock on each table the statement reads, and the wait 
 Try again when the operation holding the lock finishes. To wait longer, raise `functions.query_plan.timeout`.
 
 
+#### Netdata does not explain this statement: the monitoring login cannot connect to its database
+
+**When**
+
+Query Plan needs an estimated generic plan for a statement from another database.
+
+**Cause**
+
+The database disallows connections or the monitoring login lacks `CONNECT` on it. Query Plan lists statements from across the cluster. The `collect_databases_matching` setting applies only to table and index metrics.
+
+**Fix**
+
+Choose a recorded plan if one is available, or select a statement from an accessible database. For an application database, check whether the monitoring login should have `CONNECT`. Leave access to Aurora's internal `rdsadmin` database unchanged.
+
+
 #### failed to connect to database `database`
 
 **When**
@@ -1665,7 +1737,7 @@ Query Plan connects to the statement's database.
 
 **Cause**
 
-PostgreSQL denied the connection through `pg_hba.conf` or because the monitoring user lacks `CONNECT`, or password authentication failed. Metrics of other databases use the password file entry of the `dsn` database, while Query Plan looks up the entry of the statement's database.
+PostgreSQL denied the connection through `pg_hba.conf`, access changed after Netdata listed the statements, or password authentication failed. Metrics of other databases use the password file entry of the `dsn` database, while Query Plan looks up the entry of the statement's database.
 
 **Fix**
 
