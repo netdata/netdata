@@ -1,7 +1,7 @@
 # High Availability Data Collection
 
-Several Netdata Agents can share collection jobs so that exactly one of them collects each shared target, and another
-takes over within seconds when it fails. Use it for targets you monitor remotely, such as network devices over SNMP,
+Several Netdata Agents can share collection jobs. Normally, one Agent collects each shared target and another
+takes over within seconds if it fails. Use it for targets you monitor remotely, such as network devices over SNMP,
 databases or APIs, where losing the one Agent that polls them would leave a gap.
 
 :::info
@@ -45,8 +45,10 @@ flowchart LR
   that sees no active member, is *pending* until the election ends.
 - **Units.** Each shared job belongs to a *unit*, the thing one member collects at a time. Jobs that write the same
   virtual node are one unit, so they move together.
-- **Takeover.** When the active member fails, or stops, another member takes over and starts the shared jobs it
-  already has. A member that returns stands by: there is no failback.
+- **Ownership.** The active member collects the units it has. A standby member can own a unit the active member
+  lacks. Check `Owner` in the Units view of `ha-status`.
+- **Takeover.** When the active member fails or stops, another member takes over and starts the shared jobs it
+  already has. A member that returns stands by.
 - **Members do not copy configuration.** Each member collects only the jobs configured on it.
 
 The `ha.plugin` plugin does the coordination. It runs inside the Agent and talks only to the other members and to the
@@ -69,7 +71,7 @@ Agent's own collection plugins.
 - **Docker.** Use host networking, or publish the port for UDP and TCP and set `advertise` to the address the other
   members reach.
 - **A shared key.** All members of a group use the same 32-byte key. Keep it in a file and reference it with a
-  [secret reference](/src/collectors/SECRETS.md) instead of writing it into the configuration.
+  [secret reference](/src/collectors/SECRETS.md). Each member uses its own absolute path to the file.
 - **Netdata Cloud for operator actions.** The Functions that move or hold a member need permission to edit the
   Agent's configuration, which a signed-in Netdata Cloud user with that role has.
 
@@ -114,8 +116,11 @@ Agent's own collection plugins.
    `>` can write, so write the file this way.
 
 2. On every member, edit `ha/group.conf` with `sudo ./edit-config ha/group.conf` in the
-   [config directory](/docs/netdata-agent/configuration/README.md#locate-your-config-directory), and add the same
-   group:
+   [Linux config directory](/docs/netdata-agent/configuration/README.md#locate-your-config-directory).
+   On Windows, open the [bundled MSYS2 shell](/packaging/windows/WINDOWS_INSTALLER.md#editing-configuration-files)
+   as administrator and run `cd /etc/netdata`, then `./edit-config ha/group.conf` without `sudo`.
+
+   Add the same group on every member. Use the local path to the key file in each member's `key` reference.
 
    ```yaml
    jobs:
@@ -132,7 +137,7 @@ Agent's own collection plugins.
    - `name` is the group name: lowercase letters, digits, `_` and `-`, starting with a letter or digit. Windows device
      names such as `con` or `nul` are refused.
    - `listen` is the address and port this member listens on. There is no default port.
-   - `peers` lists every member, this one included: each member skips its own address, so one file fits all.
+   - `peers` lists every member, including this one. Each member skips its own address.
    - `advertise` is needed only when the others reach this member at another address than it listens on (a
      wildcard `listen` on a host with several addresses, or a translated address).
 
@@ -174,10 +179,11 @@ How a job's unit is identified decides which jobs on different members are the s
 - `ha.name`, on the job or on its virtual node, overrides all of these.
 
 Jobs created by service discovery are shared when the discovery pipeline's template renders an `ha` option into them.
-Every member runs discovery and creates the same jobs; they wait in standby on the members that do not collect them.
+Every member runs discovery independently. If members discover different targets, their lists of units can differ.
 
-Check the result in the Units view of `ha-status`: each shared target should list every member as a candidate. A
-target with one candidate has no failover, and the `ha.unit_issues` chart counts it as `single_candidate`.
+Compare the Units view of `ha-status` with your list of targets. For each unit, check that `Candidates` includes
+every member you expect to collect it. A unit with one candidate has no failover, and the `ha.unit_issues` chart
+counts it as `single_candidate`.
 
 ## What to expect
 
@@ -195,8 +201,8 @@ and three members and jobs collecting every second. They show what to expect, no
 - **Timing options.** A failed active member is usually replaced within `failure_timeout` plus `hold_down` and a
   fraction of a second. While a higher-ranked member also waits to take over, a member waits up to twice `hold_down`
   before it does. With `hold_down` 30 s, the same host loss took about 33 s.
-- **No failback.** A member that returns stands by. After a network cut heals, the old active member stops collecting
-  within about 2 s and stands by.
+- **No failback.** A member that returns stands by. In the lab, the old active member stopped polling targets it
+  shared with the new active member within about 2 s of the network healing.
 - **Start-up.** When members start together, shared jobs wait for the election, at most twice `hold_down` (20 s with
   the defaults). In the lab, members started together waited 8 s and members started a few seconds apart up to 18 s.
 - **Plugin restarts.** When `ha.plugin` or a collection plugin on the active member stops or crashes and the Agent
@@ -218,8 +224,8 @@ sides, at the cost of duplicate collection.
 - When the network heals, one active member keeps the role and the others stand by. In the lab one member collected
   again about 3 to 5 s after the heal.
 
-To keep one side only collecting during a long split, hold the members of the other side with `ha-standby` (see
-below), and release them with `ha-resume` after the heal.
+To stop one side collecting the group's coordinated units during a long split, run `ha-standby` on each member
+on that side. Release them with `ha-resume` when the network heals.
 
 ## Operate a group
 
@@ -227,14 +233,23 @@ Four Functions run on each member, in the Agent's Functions view:
 
 | Function | What it does |
 |---|---|
-| `ha-status` | Lists every member of every group on this Agent with its role, or, in the Units view, every shared target with its owner and candidates. |
-| `ha-takeover` | Makes this member the active one. The previous active member stands by when it sees the change, about a second later; both collect until then. It also ends a hold. |
-| `ha-standby` | Holds this member out of the group: it stops collecting and takes no part in elections, across restarts, until `ha-resume` or `ha-takeover`. |
+| `ha-status` | Lists every member of every group on this Agent with its role, or, in the Units view, each unit the group knows about with its owner and candidates. |
+| `ha-takeover` | Makes this member active and ends any hold on it. The previous active member stands by when it sees the change, about a second later. |
+| `ha-standby` | Puts this member in forced standby. It gives up all units the group coordinates and takes no part in elections until `ha-resume` or `ha-takeover`, even across restarts. |
 | `ha-resume` | Ends a hold. The member stands by, or joins the next election; it never becomes active at once. |
 
-- **Planned handover.** Run `ha-takeover` on the member that should collect, **then** do your maintenance on the old
-  one. Holding the active member first leaves the targets uncollected for the hold-down, about 10 s, until another
-  member takes over; in a group of one, until `ha-resume`.
+- **When jobs switch.** Collection plugins check ownership at each lease renewal, every 5 s by default.
+  If a unit's last lease expires, the first renewal can return `PENDING`. Jobs keep their previous state
+  until the plugin receives the new decision on a later renewal.
+- **Single member.** In a group of one, forced standby stops coordinated collection. With `ha-resume`, the
+  member waits one hold-down (10 s by default) before becoming active. `ha-takeover` makes it active immediately.
+- **Planned handover.** Holding the active member first leaves a gap during the hold-down, about 10 s by default.
+  1. If the new member is in forced standby, run `ha-resume` on it so it can appear under `Candidates`.
+  2. In the Units view of `ha-status`, check that `Candidates` lists the new member for every unit you want to
+     move. If only the old member has a unit, taking it offline leaves that unit uncollected.
+  3. Run `ha-takeover` on the new member and verify that `Owner` lists it for each unit.
+  4. Confirm that each job produces fresh samples on the new member before stopping the old one. Polling can
+     briefly overlap or pause during the switch.
 - **Access.** `ha-takeover`, `ha-standby` and `ha-resume` need permission to edit the Agent's configuration, which
   only a signed-in Netdata Cloud user with that role has. A member you can reach only on the host, for example over
   SSH, cannot be held, resumed or promoted from there.
@@ -244,8 +259,14 @@ Four Functions run on each member, in the Agent's Functions view:
 
 ## What a standby member still does
 
-Shared jobs on a standby member wait and send nothing to their targets. Two other things keep running on every
-member:
+When every member has the same units, coordinated jobs on standby members wait. If the active member lacks a unit,
+a standby member can own it. For example, if A is active and only B and C discover a router, one of those two
+members polls the router while remaining on standby.
+
+A member in **forced standby** gives up all units the group coordinates. Jobs running without coordination can
+still collect, for example when the group exceeds its [size limit](#limitations).
+
+Two other activities continue on every member.
 
 - **Service discovery** runs on every member, including SNMP network scans at start and at every rescan.
 - **SNMP virtual node identity.** A member reads the device's system information for a shared SNMP-mode virtual node
@@ -269,7 +290,11 @@ Plan device access lists and rate limits for every member, not only the active o
 - **Nodes known only when a job collects.** A node that a collector creates only while it collects, without a
   configured virtual node, is not checked for jobs that write it from different units and is not reported to the
   group.
-- **Size.** A group holds at most 10,000 units.
+- **Size.** Each member can coordinate up to 10,000 distinct units per group. Jobs in the same unit count once.
+  Existing units stay coordinated. On a member at capacity, jobs for additional units collect without coordination,
+  even in forced standby. Several members can then poll the same target. Check the Agent logs for
+  `collecting without coordination`. If every member refuses a unit, it is missing from `ha-status`. Plugins retry
+  automatically. Coordination resumes on each member as space becomes available there.
 - **Trust.** Every holder of the key is a trusted member: it can claim the active role and change what the group
   sees. Protect the key like a password. If a key holder exhausts the takeover epoch (the job error
   `takeover epoch is exhausted`), stop the group on every member, delete its state file (`ha/<group>.json` under the
@@ -294,7 +319,7 @@ Override an alert as for any stock alert ([alert configuration](/src/health/REFE
 | `ha-status` shows a member alive and an extra `failed` row for the same member | Its `peers` entry names another address than the one the member advertises | Write the `Address` that the member's own `ha-status` row shows, or set `advertise` on that member |
 | Every member is `active` and shows its peers as failed | The port is closed between members, or the members use different keys | Open the port for UDP and TCP; use the same key file on every member |
 | The `Status` column shows `no private IP address found` | `listen` is a wildcard on a host with only public addresses | Set `advertise` to the address the others reach |
-| Two members collect the same target | The jobs differ in their identifying values, so they are two units; or a member has no running `ha.plugin` or no such group, and collects within about 60 s | Write the identifying values of the job's integration page the same on every member, or set the same `ha.name`; check that each member runs the group the job names |
+| Two members collect the same target | The jobs identify different units, a member has reached the [unit limit](#limitations), or a member has no running `ha.plugin` or no such group and collects within about 60 s | Use the same identifying values or `ha.name` on every member. Check that the group is running and check the logs for refused units. |
 | A target has no owner | Every member that has it is held, or no active member is visible | Run `ha-resume` on a held member, or check the members in `ha-status` |
 
 The [integration page](/src/go/plugin/ha/collector/group/integrations/high_availability_group.md) lists the

@@ -277,7 +277,7 @@ sequenceDiagram
   message reaches the peers. If it is lost, they find the stop by probing and the failure bound applies.
 - **Which member takes over.** The decision core's rank picks it; with several `pending` members the first-ranked
   takes over after the hold-down, any after twice the hold-down.
-- **Collection.** Consumers learn the new answer at their next renewal, within 5 s by default.
+- **Collection.** Consumers check ownership at each renewal, every 5 s by default.
 
 ### A plugin asks who collects a unit
 
@@ -312,8 +312,8 @@ sequenceDiagram
 
 #### What keeps running on a standby member
 
-Only jobs follow ownership. A member whose shared jobs wait in `standby` sends nothing to their targets from those
-jobs, but two other paths keep running on every member:
+A member in `standby` can own units the active member lacks. Its jobs for those units collect normally. Jobs
+waiting for ownership send nothing to their targets. Two other paths keep running on every member:
 
 - Service discovery: every member runs its pipelines, including SNMP subnet probes at start and at every rescan
   (one probe per address without a cached device).
@@ -401,7 +401,8 @@ jobs, but two other paths keep running on every member:
   - its identifier is not valid UTF-8;
   - it is a new unit of a group that already holds 10,000 units with live leases.
 - The last two are what the member's peer unit list cannot carry, so the member's advertisement always encodes.
-- Its consumer collects the unit and logs an error, as for any unit coordination does not cover.
+- Its consumer logs an error and collects without coordination, even in forced standby. The service has no lease
+  for the refused unit, so the group's decision cannot put it on standby.
 - For the limit the service also logs a warning naming the group, at most once a minute.
 
 #### Decision and answers
@@ -415,13 +416,13 @@ jobs, but two other paths keep running on every member:
 | Answer | When |
 |---|---|
 | `OWNED` | This member owns the unit. |
-| `STANDBY` | Another member owns it; and every local unit of a member in forced standby. |
+| `STANDBY` | Another member owns it, or this member is in forced standby and the service admitted the unit. |
 | `PENDING` | The runtime has yet to publish for this membership, or it has yet to decide an owner. |
 
 - A member outside forced standby leaves ownership undecided while no active member is visible. If the active
   member lacks a unit and no member collects it, the decision can also wait up to the failure timeout for a
   visible peer's unit list.
-- A member in forced standby publishes `STANDBY` for every local unit, including a unit only it has, so its
+- A member in forced standby publishes `STANDBY` for every admitted local unit, even one only it has, so its
   consumers stop at their next renewal. Its peers do not see its units; a unit only it has has no owner.
 - The collecting flag a consumer reports is not used: a member claims only units its own decisions gave it, so a
   restarted coordinator claims nothing its consumers collect.
@@ -503,7 +504,7 @@ Three operator Functions change this Agent's member of a running group.
 
 | Function | Effect | Result |
 |---|---|---|
-| `ha-takeover` | Handover: the member takes over with an epoch above every epoch it has seen, and the previous active member steps down when it sees it; both collect until then. It ends a forced standby in the same write. | `active` (with `forced standby ended` when it was held); `already active` changes nothing |
+| `ha-takeover` | The member takes over with an epoch above every epoch it has seen and ends a forced standby in the same write. The previous active member steps down when it sees the new epoch. | `active` (with `forced standby ended` when it was held); `already active` changes nothing |
 | `ha-standby` | Forced standby: the member gives up the active role and every unit, takes no part in the election and is never a unit's candidate, until `ha-resume` or `ha-takeover`. The hold survives restarts. | `forced standby`; `already in forced standby` changes nothing |
 | `ha-resume` | Ends a forced standby: the member is `standby` when it sees an active member, otherwise `pending`, waiting the hold-down from now. It never takes the active role at once, and it can win an election under way by its epoch. | `resumed: <role>`; `not in forced standby` changes nothing |
 
@@ -523,16 +524,18 @@ sequenceDiagram
     F->>F: admin check, then read the choice
     F->>R: control hook (between evaluations)
     R->>SF: save the hold, its end or the new epoch
-    R->>R: decide and publish (ha-status shows it at once)
+    R->>R: decide
     R->>S: publish answers
+    R->>R: publish the decision in ha-status
     R-->>F: role and epoch it left
     F-->>O: result, current role and epoch
-    C->>S: next renewal (within 5 s by default)
+    C->>S: check ownership at renewal (every 5 s by default)
 ```
 
 - Each Function answers once the runtime has saved and made the decision that follows.
 - Its table shows the named group's role and epoch then, and the other groups' current role.
-- Collection plugins learn the new answer at their next renewal, within 5 s by default.
+- Collection plugins normally learn the new answer at the next renewal. If the unit's last lease expired, the
+  first renewal can return `PENDING` until the runtime evaluates the unit again.
 
 #### Choosing a group
 
@@ -667,8 +670,11 @@ sequenceDiagram
   - they stand by and stay held through the heal and through restarts, until `ha-resume` or `ha-takeover`;
   - each of them raises `ha_forced_standby` while held;
   - holding one standby member does not delay a takeover by the others: a held member is never waited for.
-- **Planned handover.** Run `ha-takeover` on the target member first. Holding the active member instead leaves the
-  group without a collector for the hold-down, until a peer takes over.
+- **Planned handover.** If the target is in forced standby, run `ha-resume` on it so it can appear under
+  `Candidates`. In the Units view of `ha-status`, wait for it to appear for each unit you want to move.
+  Run `ha-takeover` on the target and verify that `Owner` lists it for each unit. The ownership decision can
+  precede the next consumer renewal. Confirm that each job produces fresh samples on the target before stopping
+  the old member. Holding the active member first leaves a gap during the hold-down.
 - **Access path.** The Functions need admin access through the Agent's Cloud sign-in; a member reachable only over SSH
   cannot be held, resumed or promoted from there.
 
@@ -1096,8 +1102,11 @@ so that the steps of [failure detection](#failure-detection) fit in it.
 
 ## Size limit
 
-A group holds at most 10,000 units (the peer unit list's limit; the service refuses more). Measured on a development
-machine (dev-machine trend figures, not CI gates):
+Each member can hold up to 10,000 distinct units per group. The limit applies to the member's own unit list.
+Multiple leases for the same unit count once. At capacity the service refuses new units, and their consumers
+collect independently. They keep requesting ownership and rejoin coordination as slots become available.
+
+Measurements on a development machine (trend figures only):
 
 | Measured | Result | Source |
 |---|---|---|
