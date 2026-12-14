@@ -9,10 +9,10 @@ Each Space can connect to one Slack workspace, and each workspace can connect to
 You need permission to manage Netdata AI in the Space and to install apps in the Slack workspace. If your workspace requires approval, ask a Slack administrator to approve the app.
 
 1. In Netdata Cloud, select the Space and open **Settings → AI → Chat Connections**.
-2. Select **Slack**. If you see a list of existing connections, select **Add connection** first when available.
+2. Select **Slack**. If Slack already appears in the list of connections, the Space is already linked. Skip to step 5 to check its status.
 3. In **Add Slack**, select **Add to Slack**.
 4. Check the workspace in Slack, review the requested permissions, and approve the installation. Stay signed in to the same Netdata Cloud account throughout setup.
-5. Back in **Chat Connections**, check that Slack shows **Connected**. The list shows the connection status without the workspace name.
+5. On the Slack details page, look for **Connected** beside **Unnamed connection**. Netdata Cloud hides the workspace name. To return to this page later, open **Chat Connections** and select the Slack row.
 
 ## Ask Netdata AI in Slack
 
@@ -33,26 +33,33 @@ For example, ask “Which nodes had the highest CPU usage in the last 30 minutes
 
 ## Choose a Room with `/netdata room`
 
-The `/netdata room` slash command is available only in workspaces where the Room picker is enabled. You can ask questions with a mention or DM even if the command is unavailable.
+The `/netdata room` slash command may not be available yet. You can still ask questions with a mention or DM.
+
+Anyone in the channel whose linked Netdata account can view the target Room and create AI reports there can change the Room for everyone using the app in that channel. In a shared Slack Connect channel, the command affects only the app installed in the workspace where you run it. In a DM, the change applies only to that DM.
 
 1. In the channel or DM you want to configure, wait for the welcome message. If you haven't received one, mention the app in the channel or send it a DM.
 2. Send `/netdata room` in that channel or DM.
 3. Under **Netdata room**, use **Search rooms** to find a Room you can access and create AI reports in. Select it and choose **Save**.
 4. Start a new thread to ask about nodes in that Room.
 
-The choice applies to everyone starting a new thread in that channel, or just to your DM if you ran the command there. Existing threads keep their original Room. Changing the Room doesn't change who can read Slack replies.
+The first authorized question to Netdata AI in a thread uses the current Room, even if the Slack discussion started earlier. Follow-up questions stay in that Room after you change the selection. Changing the Room doesn't change who can read Slack replies.
 
 ## Disconnect Slack
 
-Uninstall the app from the Slack workspace, or ask a Slack administrator to do so. This disconnects the entire workspace, including channels and DMs. Refresh **Chat Connections** to verify that Slack is no longer connected.
+Uninstalling the app disconnects the entire workspace and removes the Room selections and thread associations for all channels and DMs. If you reconnect, channels and DMs start in the default Room again.
+
+To disconnect, uninstall the app from the Slack workspace or ask a Slack administrator to do so. Refresh **Chat Connections** to verify that Slack is no longer connected.
 
 ## Troubleshooting
 
 | Problem | What to check |
 | --- | --- |
-| **Chat Connections** or **Slack** is missing | Open Netdata Cloud and check that you have permission to read AI reports in the Space. Chat Connections and Slack must both be enabled for Slack to appear. |
+| **Chat Connections** or **Slack** is missing | Open Netdata Cloud and check that you have permission to read AI reports in the Space. If you have access, check with Netdata Support whether Chat Connections and Slack are available for your Space. |
 | **Add to Slack** is missing | Check whether Slack is already connected. If it isn't, ask a Space administrator to check your permission to manage Netdata AI. |
+| “The account you selected is already connected.” | The Slack workspace is already linked to a Space. Check which Space your team uses, or restart setup and select a different workspace. |
 | Setup expired or you declined access | Check the connection status first. If Slack isn't connected, start again from **Chat Connections**. Each authorization link works once. |
 | Netdata AI can't find your account | Sign in to Netdata Cloud with your Slack email address or ask a Space administrator to invite that address. |
-| Netdata AI denies access after you changed Rooms | Check the Room where the thread started. Ask a Space administrator for permission to create AI reports there, or start a new thread in the selected Room. |
+| Netdata AI denies access after you changed Rooms | Check which Room Netdata AI first used in the thread. Ask a Space administrator for permission to create AI reports there, or start a new thread in the selected Room. |
+| Slack doesn't recognize `/netdata` | The command may not have rolled out yet, or an older installation may lack permission to use slash commands. Ask your Slack administrator to check the app permissions before considering a reinstall. Uninstalling removes Room selections and thread associations across the workspace. |
+| Netdata AI couldn't open the Room picker | Run `/netdata room` again in the same channel or DM after the welcome message. |
 | The Room picker says the connection changed | Close it and run `/netdata room` again in the same channel or DM. |
