@@ -548,9 +548,9 @@ func (st *unitState) answered(status Status, now time.Time) string {
 	prev := st.answer
 	st.answer = status
 	if status == StatusPending {
-		// A live provider may still be electing. Only silence before the
-		// first decision can start uncoordinated collection.
-		if !st.fallbackAt.IsZero() {
+		// A live provider may still be electing. If the grace elapsed
+		// during the call, leave the deadline for expire to act on.
+		if !st.fallbackAt.IsZero() && !now.After(st.fallbackAt) {
 			st.fallbackAt = now.Add(NoAnswerGrace)
 		}
 		return ""

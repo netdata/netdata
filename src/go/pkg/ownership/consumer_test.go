@@ -329,6 +329,36 @@ func TestConsumerPendingThenSilence(t *testing.T) {
 	assert.Equal(t, Decision{Answer: StatusStandby}, decision(t, c, "new"))
 }
 
+func TestConsumerReplyAfterSilenceDeadline(t *testing.T) {
+	e := newTestEndpoint(t, NewMemoryProvider())
+	clock := newFakeClock()
+	e.provider.SetPending(true)
+	e.startWith(providerFunc(func(req *Request) (Reply, bool) {
+		if e.provider.Calls() == 1 {
+			// The retry starts before the deadline but returns after it.
+			clock.Advance(2 * time.Second)
+		}
+		return e.provider.HandleOwnership(req)
+	}))
+	c, changes := newTestConsumer(t, e, clock)
+	ctx := context.Background()
+	c.Set("job", testUnit("manual:a"))
+	c.cycle(ctx)
+	require.Equal(t, Decision{Answer: StatusPending}, decision(t, c, "job"))
+	changes.take()
+	clock.Advance(NoAnswerGrace - time.Second)
+	c.cycle(ctx)
+	require.Equal(t, Decision{Collect: true, Answer: StatusPending}, decision(t, c, "job"))
+	assert.Equal(t, []string{"job collect=true pending"}, changes.take())
+	clock.Advance(DefaultRenew)
+	c.cycle(ctx)
+	assert.Empty(t, changes.take())
+	e.provider.SetPending(false)
+	e.provider.SetVerdict("dc1", "manual:a", StatusStandby)
+	c.cycle(ctx)
+	assert.Equal(t, Decision{Answer: StatusStandby}, decision(t, c, "job"))
+}
+
 func TestConsumerPendingRecheck(t *testing.T) {
 	e := newTestEndpoint(t, NewMemoryProvider())
 	e.provider.SetPending(true)

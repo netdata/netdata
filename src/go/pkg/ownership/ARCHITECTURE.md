@@ -80,7 +80,7 @@ flowchart LR
 | Situation | Consumer does |
 |---|---|
 | Unit added, no reply yet | Stays in standby for 60 s from addition, then collects |
-| Only `PENDING` replies so far | Each reply restarts the 60 s grace for that unit. If replies stop for 60 s, it collects |
+| Only `PENDING` replies so far | A reply by the deadline restarts the 60 s grace for that unit. A later `PENDING` leaves the expired grace in effect and the unit collects |
 | Provider replies `PENDING` after collection started or a decision arrived | Keeps the current decision |
 | Provider unreachable after a decision | Keeps the decision indefinitely and retries, even if the latest reply was `PENDING` |
 | Endpoint rejects the handshake (another token, for example a provider left from a previous Agent run) | Same as unreachable; the next cycle connects with a new session |
