@@ -54,8 +54,8 @@ void promql_operation_activate(PROMQL_OPERATION *operation) {
     if(operation->pending) {
         netdata_promql_control_state_t current, pending;
         bool keep_current = netdata_promql_control_state(operation->control, &current) == NETDATA_PROMQL_OK &&
-            netdata_promql_control_state(operation->pending, &pending) == NETDATA_PROMQL_OK &&
             (current.status == NETDATA_PROMQL_CANCELLED || (current.deadline_present &&
+             netdata_promql_control_state(operation->pending, &pending) == NETDATA_PROMQL_OK &&
              (current.status == NETDATA_PROMQL_DEADLINE || current.remaining.seconds < pending.remaining.seconds ||
               (current.remaining.seconds == pending.remaining.seconds &&
                current.remaining.nanoseconds <= pending.remaining.nanoseconds))));

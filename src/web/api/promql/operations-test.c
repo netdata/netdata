@@ -71,6 +71,15 @@ static int deadline_case(netdata_promql_engine_t *engine, bool caller_first) {
     errors += before.status != NETDATA_PROMQL_OK || after.status != NETDATA_PROMQL_OK || !after.deadline_present ||
         duration_after(after.remaining, before.remaining) || operation.pending != NULL;
     promql_operation_end(&operation);
+    if(!caller_first) {
+        // A URI timeout is the only deadline when the caller supplied none.
+        errors += promql_operation_begin(&operation, engine, -1, NULL) != NETDATA_PROMQL_OK;
+        errors += promql_operation_timeout(&operation, engine, INT64_C(10000000000)) != NETDATA_PROMQL_OK;
+        promql_operation_activate(&operation);
+        errors += netdata_promql_control_state(operation.control, &after) != NETDATA_PROMQL_OK ||
+            after.status != NETDATA_PROMQL_OK || !after.deadline_present || operation.pending != NULL;
+        promql_operation_end(&operation);
+    }
     return operation_result(caller_first ? "caller-deadline-first" : "uri-deadline-first", errors);
 }
 
