@@ -17,26 +17,35 @@ pub use crate::{
 pub use crate::{numerical_exponential::exp_dispatch, numerical_math::pow_dispatch};
 
 /// Neumaier's compensation preserves upstream's chronological arithmetic order.
-pub fn compensated_add(increment: f64, sum: f64, mut compensation: f64) -> (f64, f64) {
+#[inline]
+pub fn compensated_add(increment: f64, sum: f64, compensation: f64) -> (f64, f64) {
+    let total = sum + increment;
+    if !total.is_finite() || !compensation.is_finite() {
+        return exceptional_add(increment, sum, compensation);
+    }
+    // A finite total proves both inputs finite. Subtracting it from the
+    // larger magnitude cannot overflow. Keep Go's exact rounding order.
+    let residual = if sum.abs() >= increment.abs() {
+        (sum - total) + increment
+    } else {
+        sum + (increment - total)
+    };
+    (total, residual + compensation)
+}
+
+// Only this path needs the prescribed NaN sign and payload priority.
+#[cold]
+fn exceptional_add(increment: f64, sum: f64, compensation: f64) -> (f64, f64) {
     let total = source_add(sum, increment);
-    if total.is_finite() && compensation.is_finite() {
-        // A finite total proves both inputs finite. Subtracting it from the
-        // larger magnitude cannot overflow. Keep Go's exact rounding order.
-        let residual = if sum.abs() >= increment.abs() {
-            (sum - total) + increment
-        } else {
-            sum + (increment - total)
-        };
-        compensation = residual + compensation;
-    } else if total.is_infinite() {
-        compensation = 0.0;
+    let correction = if total.is_infinite() {
+        0.0
     } else if sum.abs() >= increment.abs() {
-        compensation = source_add(source_add(source_sub(sum, total), increment), compensation);
+        source_add(source_add(source_sub(sum, total), increment), compensation)
     } else {
         // Go adds the difference into the stored sum before the old correction.
-        compensation = source_add(source_add(sum, source_sub(increment, total)), compensation);
-    }
-    (total, compensation)
+        source_add(source_add(sum, source_sub(increment, total)), compensation)
+    };
+    (total, correction)
 }
 
 pub(crate) fn quiet_nan(value: f64) -> f64 {
