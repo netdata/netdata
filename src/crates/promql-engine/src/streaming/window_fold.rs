@@ -374,15 +374,20 @@ impl MovingFold {
 }
 
 trait FoldSlots: Sized {
+    type Completed;
+
     fn open(capacity: usize, kind: FoldKind, account: &QueryAccounting) -> Result<Self, ExecutionError>;
     fn feed(
         &mut self, offsets: std::ops::Range<usize>, kind: FoldKind,
         sample: &SampleRef<'_>, units: u64, row: &Row,
     );
-    fn close(&mut self, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError>;
+    fn close(&mut self, kind: FoldKind) -> Self::Completed;
+    fn finish(done: Self::Completed, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError>;
 }
 
 impl<T: Slot> FoldSlots for LiveSlots<T> {
+    type Completed = T;
+
     fn open(capacity: usize, kind: FoldKind, account: &QueryAccounting) -> Result<Self, ExecutionError> {
         Self::new(capacity, || T::new(kind), account)
     }
@@ -396,8 +401,12 @@ impl<T: Slot> FoldSlots for LiveSlots<T> {
         }
     }
 
-    fn close(&mut self, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
-        self.settle(T::new(kind)).finish(kind, row)
+    fn close(&mut self, kind: FoldKind) -> T {
+        self.settle(T::new(kind))
+    }
+
+    fn finish(done: T, kind: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
+        done.finish(kind, row)
     }
 }
 
@@ -436,6 +445,8 @@ fn output(
 }
 
 impl<const COUNT: usize> FoldSlots for WindowUnits<COUNT> {
+    type Completed = (u64, Option<u64>);
+
     fn open(capacity: usize, _: FoldKind, account: &QueryAccounting) -> Result<Self, ExecutionError> {
         Self::new(capacity, account)
     }
@@ -447,8 +458,11 @@ impl<const COUNT: usize> FoldSlots for WindowUnits<COUNT> {
         self.receive(units, offsets, row.account);
     }
 
-    fn close(&mut self, _: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
-        let (units, count) = self.settle();
+    fn close(&mut self, _: FoldKind) -> Self::Completed {
+        self.settle()
+    }
+
+    fn finish((units, count): Self::Completed, _: FoldKind, row: &Row) -> Result<(Output, u64), ExecutionError> {
         let value = (units != 0).then(|| count.unwrap_or(1) as f64);
         Ok(output(value, units, None, row.account))
     }
@@ -647,11 +661,11 @@ fn settle<T: FoldSlots>(
     let Some(slots) = state else {
         return Ok((Output::default(), 0));
     };
-    let completed = slots.close(kind, row);
+    let completed = slots.close(kind);
     if final_tick {
         *state = None;
     }
-    completed
+    T::finish(completed, kind, row)
 }
 
 fn advance<S: SeriesSource, T: FoldSlots>(

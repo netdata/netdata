@@ -2975,7 +2975,7 @@ fn overlapping_regressions_use_the_request_clock_with_a_source_offset() {
 }
 
 #[test]
-fn overlapping_instant_rates_keep_pair_operands_and_weighted_expiry() {
+fn overlapping_windows_expire_counts_pairs_and_first_operands_across_gaps() {
     fn sample(index: usize) -> Sample {
         Sample {
             time_ms: (index as i64 + 1) * 1000,
@@ -2987,9 +2987,20 @@ fn overlapping_instant_rates_keep_pair_operands_and_weighted_expiry() {
         }
     }
 
+    // The only fall is 5 -> 2, present at 7s and 8s. The middle window
+    // spans 4s to 5s with one second of extrapolation on each side.
+    // Other windows span three seconds plus a one second left gap.
+    // After adding the reset correction (5) the latter rises are 3.
     for (name, values) in [
         ("irate", [1.0_f64; 5]),
         ("idelta", [2.0, 1.0, 1.0, -3.0, 1.0]),
+        ("count_over_time", [3.0, 3.0, 2.0, 3.0, 3.0]),
+        ("present_over_time", [1.0; 5]),
+        ("changes", [2.0, 2.0, 1.0, 2.0, 2.0]),
+        ("resets", [0.0, 0.0, 0.0, 1.0, 1.0]),
+        ("delta", [4.0, 4.0, 3.0, -8.0 / 3.0, -8.0 / 3.0]),
+        ("increase", [4.0, 4.0, 3.0, 4.0, 4.0]),
+        ("rate", [1.0, 1.0, 0.75, 1.0, 1.0]),
     ] {
         let query = Engine::default().compile(
             format!("{name}(counter_total[4s])").as_bytes(),
@@ -3001,7 +3012,7 @@ fn overlapping_instant_rates_keep_pair_operands_and_weighted_expiry() {
             provider.series[0].source.sample = sample;
             let (answer, stats) = collect(&query, &provider, range(4000, 8000, 1000));
             let expected = values.map(f64::to_bits);
-            assert_eq!(floats(&answer.series[0]).iter().map(|point| point.1).collect::<Vec<_>>(), expected);
+            assert_eq!(floats(&answer.series[0]).iter().map(|point| point.1).collect::<Vec<_>>(), expected, "{name}");
             // The five windows have 3, 3, 2, 3 and 3 live members. All eight
             // stored positions are visited once. The two stale markers add no credits.
             assert_eq!(stats.statistics.samples.total_queryable_samples, 14);

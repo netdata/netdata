@@ -18,6 +18,7 @@ struct Transition {
 
 pub(super) struct Transitions {
     windows: LiveSlots<Transition>,
+    active: Transition,
     previous: Option<Previous>,
 }
 
@@ -80,12 +81,13 @@ impl Transitions {
             *state = Some(AccountedBox::new(
                 Self {
                     windows: LiveSlots::new(capacity, Transition::default, row.account)?,
+                    active: Transition::default(),
                     previous: None,
                 },
                 &AllocationContext::new(row.account, MemoryKind::Workspace),
             ));
         }
-        let state = state.as_mut().expect("transition slots");
+        let state = state.as_deref_mut().expect("transition slots");
         if state.previous.as_ref().is_some_and(|point| point.time_ms() <= lower) {
             state.previous = None;
         }
@@ -96,10 +98,20 @@ impl Transitions {
         // Only windows that still contain the predecessor count this transition.
         let changed_windows = previous.filter(|_| changed)
             .map_or(0, |time| scan.live_memberships(time, lower, capacity));
-        let units = weight(sample.value);
-        for (offset, window) in state.windows.live_mut(live).enumerate().skip(skip) {
-            add_units(&mut window.units, units, row.account);
-            window.changes = window.changes.wrapping_add(i64::from(offset < changed_windows));
+        state.windows.credit(
+            &mut state.active.units, skip..live, weight(sample.value), row.account, |slot| &mut slot.units,
+        );
+        if changed_windows > skip {
+            // The pair leaves when its first member expires. Go's signed
+            // change counter wraps independently of sample statistics.
+            if skip == 0 {
+                state.active.changes = state.active.changes.wrapping_add(1);
+            } else {
+                let head = &mut state.windows.at_mut(0).changes;
+                *head = head.wrapping_sub(1);
+            }
+            let expiry = &mut state.windows.at_mut(changed_windows - 1).changes;
+            *expiry = expiry.wrapping_add(1);
         }
         work.max_windows = work.max_windows.max(live as u64);
         work.folds = work.folds.saturating_add((live - skip) as u64);
@@ -138,10 +150,13 @@ impl Transitions {
         tick: i64,
         row: &Row,
     ) -> (Output, u64) {
-        let Some(slots) = state else {
+        let Some(slots) = state.as_deref_mut() else {
             return (Output::default(), 0);
         };
-        let done = slots.windows.settle(Transition::default());
+        let expired = slots.windows.settle(Transition::default());
+        let units = slots.windows.expire(&mut slots.active.units, expired.units, |slot| slot.units);
+        let changes = slots.active.changes;
+        slots.active.changes = changes.wrapping_sub(expired.changes);
         if tick == scan.ticks.end_ms {
             *state = None;
         } else {
@@ -154,7 +169,7 @@ impl Transitions {
                 slots.previous = None;
             }
         }
-        let value = (done.units != 0).then_some(OwnedValue::Float(done.changes as f64));
+        let value = (units != 0).then_some(OwnedValue::Float(changes as f64));
         let float_samples = value
             .as_ref()
             .and_then(|value| hold_float(row.account, value.as_ref()));
@@ -162,10 +177,10 @@ impl Transitions {
             Output {
                 value,
                 float_samples,
-                nonempty: done.units != 0,
+                nonempty: units != 0,
                 ..Output::default()
             },
-            done.units,
+            units,
         )
     }
 }

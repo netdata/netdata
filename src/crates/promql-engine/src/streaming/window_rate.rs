@@ -11,7 +11,7 @@ use crate::{
     histogram_work::HistogramWork,
     range_rates::{HistogramPoint, NativeRateEvents, NativeRateWindow, RateOutput},
     range_step::Output,
-    statistics::{add_units, weight},
+    statistics::weight,
     streaming::{Row, SeriesReader, SeriesSource},
 };
 
@@ -128,6 +128,8 @@ impl<const STARTS: usize> Default for RateSlot<STARTS> {
 
 pub(super) struct RateSlots<const STARTS: usize> {
     slots: LiveSlots<RateSlot<STARTS>>,
+    units: u64,
+    float_count: u64,
     last: Option<FloatPoint>,
     overlap_at: Option<i64>,
     native: Option<AccountedBox<NativeWindows>>,
@@ -149,6 +151,8 @@ impl<const STARTS: usize> RateSlots<STARTS> {
     fn new(capacity: usize, account: &QueryAccounting) -> Result<Self, ExecutionError> {
         Ok(Self {
             slots: LiveSlots::new(capacity, RateSlot::default, account)?,
+            units: 0,
+            float_count: 0,
             last: None,
             overlap_at: None,
             native: None,
@@ -197,42 +201,37 @@ impl<const STARTS: usize> RateSlots<STARTS> {
                 }
             }
         }
-        let float = match sample.value {
-            SampleValueRef::Float(value) => {
-                let current = FloatPoint::from_sample(sample, value, STARTS != 0);
-                if kind != RateKind::Delta
-                    && let Some(previous) = self.last.filter(|previous| previous.time > lower)
-                {
-                    if start_time_overlap(previous.start, previous.time, current.start) {
-                        self.overlap_at = Some(previous.time);
-                    }
-                    if previous.resets_at(current) {
-                        self.resets
-                            .try_push((previous.time, previous.value))
-                            .map_err(|_| allocation_error())?;
-                        work.max_resets = work
-                            .max_resets
-                            .max((self.resets.len() - self.reset_head) as u64);
-                    }
+        if let SampleValueRef::Float(value) = sample.value {
+            let current = FloatPoint::from_sample(sample, value, STARTS != 0);
+            let previous = self.last.filter(|previous| previous.time > lower);
+            if kind != RateKind::Delta && let Some(previous) = previous {
+                if start_time_overlap(previous.start, previous.time, current.start) {
+                    self.overlap_at = Some(previous.time);
                 }
-                self.last = Some(current);
-                Some(current)
-            }
-            _ => None,
-        };
-        for slot in self.slots.live_mut(live).skip(skip) {
-            add_units(&mut slot.units, units, account);
-            if let Some(point) = float {
-                if slot.float_count == 0 {
-                    slot.first_time = point.time;
-                    slot.first_value = point.value;
-                    if let Some(start) = slot.first_start.first_mut() {
-                        *start = point.start;
-                    }
+                if previous.resets_at(current) {
+                    self.resets
+                        .try_push((previous.time, previous.value))
+                        .map_err(|_| allocation_error())?;
+                    work.max_resets = work
+                        .max_resets
+                        .max((self.resets.len() - self.reset_head) as u64);
                 }
-                add_units(&mut slot.float_count, 1, account);
             }
+            // Exactly the openings that exclude the previous float need
+            // a new first operand. A gap may start several at once.
+            let filled = previous.map_or(0, |p| scan.live_memberships(p.time, lower, capacity));
+            for offset in filled.max(skip)..live {
+                let slot = self.slots.at_mut(offset);
+                slot.first_time = current.time;
+                slot.first_value = current.value;
+                if let Some(start) = slot.first_start.first_mut() {
+                    *start = current.start;
+                }
+            }
+            self.last = Some(current);
+            self.slots.credit(&mut self.float_count, skip..live, 1, account, |slot| &mut slot.float_count);
         }
+        self.slots.credit(&mut self.units, skip..live, units, account, |slot| &mut slot.units);
         work.max_windows = work.max_windows.max(live as u64);
         work.folds = work.folds.saturating_add((live - skip) as u64);
         Ok(())
@@ -245,8 +244,8 @@ impl<const STARTS: usize> RateSlots<STARTS> {
         row: &Row,
     ) -> Result<(RateResult, u64), ExecutionError> {
         let slot = self.slots.settle(RateSlot::default());
-        let units = slot.units;
-        let float_count = slot.float_count;
+        let units = self.slots.expire(&mut self.units, slot.units, |slot| slot.units);
+        let float_count = self.slots.expire(&mut self.float_count, slot.float_count, |slot| slot.float_count);
         let lower = input.window.start_ms;
         let mut overlap = false;
         let value = match (units, float_count) {
