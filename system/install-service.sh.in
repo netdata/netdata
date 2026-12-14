@@ -309,8 +309,9 @@ systemd_cmds() {
 # OpenRC support functions
 
 _check_openrc() {
-  # if /lib/rc/sh/functions.sh does not exist, it's not OpenRC
-  [ ! -f /lib/rc/sh/functions.sh ] && echo "NO" && return 0
+  # if OpenRC's shell function library does not exist, it's not OpenRC
+  # (/lib/rc on older layouts, /usr/libexec/rc on newer ones such as Alpine 3.22+)
+  [ ! -f /lib/rc/sh/functions.sh ] && [ ! -f /usr/libexec/rc/sh/functions.sh ] && echo "NO" && return 0
 
   # if there is no /etc/init.d, it's not OpenRC
   [ ! -d /etc/init.d ] && echo "NO" && return 0
