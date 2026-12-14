@@ -525,10 +525,12 @@ static void uncertain_mount_point_add(DICTIONARY *paths, const char *name, usec_
 // --------------------------------------------------------------------------------------------------------------------
 // cancellable worker pools
 //
-// The volume-space and discovery pools run blocking Windows calls on worker threads. A slot whose call outlives the
-// pool timeout is cancelled with CancelSynchronousIo() and retired (quarantined): a replacement takes over, and the
-// retired thread leaves as soon as its call returns. Only the collection thread starts, reclaims and joins slots, so
-// it reads 'thread' and 'retired' without the mutex; every other slot field is protected by the pool mutex.
+// The volume-space and discovery pools run blocking Windows calls on worker threads. When a slot's call outlives the
+// pool timeout, the pool tries to cancel it with CancelSynchronousIo() and retires (quarantines) the slot: a spare
+// slot, when there is one and its thread starts, takes over, and the retired thread leaves once its call returns.
+// While slots are in use: only the collection thread starts, reclaims and joins them and writes 'thread' and
+// 'retired', so it may read them without the mutex; workers read 'retired' under the mutex; 'finished' is accessed
+// with Interlocked operations; 'pool' is set once by the reset; every other slot field is protected by the mutex.
 
 #define STORAGE_WORKER_POOL_MAX_SLOTS 8
 
@@ -555,6 +557,7 @@ struct storage_worker_pool {
     usec_t timeout_ut;
     netdata_mutex_t *mutex;
     usec_t (*now_ut)(void);
+    BOOL (WINAPI *cancel_io)(HANDLE thread); // CancelSynchronousIo()
     struct storage_worker_slot *slots;
 
     // Optional hooks, called with the mutex held.
@@ -586,7 +589,7 @@ static void storage_worker_cancel_io(void *data)
     netdata_mutex_lock(slot->pool->mutex);
     HANDLE handle = slot->handle;
     if (handle)
-        CancelSynchronousIo(handle);
+        slot->pool->cancel_io(handle);
     netdata_mutex_unlock(slot->pool->mutex);
 }
 
@@ -737,7 +740,7 @@ static void storage_worker_pool_cancel_expired(struct storage_worker_pool *pool)
             pool->expired_locked(i, now_ut);
 
         HANDLE handle = slot->handle;
-        if (handle && !CancelSynchronousIo(handle))
+        if (handle && !pool->cancel_io(handle))
             nd_log(
                 NDLS_COLLECTORS,
                 NDLP_WARNING,
@@ -903,6 +906,7 @@ static struct storage_worker_pool volume_space_pool = {
     .timeout_ut = VOLUME_SPACE_QUERY_TIMEOUT_UT,
     .mutex = &volume_space_mutex,
     .now_ut = storage_worker_now_ut,
+    .cancel_io = CancelSynchronousIo,
     .slots = volume_space_slots,
     .reclaimed_locked = volume_space_reclaimed_locked,
     .expired_locked = volume_space_expired_locked,
@@ -938,6 +942,7 @@ static struct storage_worker_pool mount_points_pool = {
     .timeout_ut = MOUNT_POINTS_QUERY_TIMEOUT_UT,
     .mutex = &volume_space_mutex,
     .now_ut = storage_worker_now_ut,
+    .cancel_io = CancelSynchronousIo,
     .slots = mount_points_slots,
     .can_reclaim_locked = mount_points_can_reclaim_locked,
     .replacement_reserved_locked = mount_points_replacement_reserved_locked,
@@ -3547,12 +3552,15 @@ static int physical_disk_wmi_unittest_run(void);
 // storage_worker_pool unittest
 //
 // Fake workers stand for the Windows calls: each takes a job and blocks until the test releases it, or for at most
-// STORAGE_WORKER_POOL_UT_WAIT_MS, so a broken pool fails the test instead of hanging it. The pool clock is the
-// test's, so expiry is decided by the test, never by scheduling.
+// STORAGE_WORKER_POOL_UT_CALL_MS, so a reclaim that joins a worker still in its call fails the test instead of
+// hanging it. The pool clock is the test's, so which calls are expired is decided by the test, and the I/O
+// cancellation is recorded instead of issued. Only a multi-second stall of the test thread could disturb it. Not covered here: a replacement that fails to start, a shutdown join
+// that times out, and the volume-space and discovery hooks themselves (the live pools use them).
 
 #define STORAGE_WORKER_POOL_UT_SLOTS 4
 #define STORAGE_WORKER_POOL_UT_TIMEOUT_UT (10 * USEC_PER_SEC)
 #define STORAGE_WORKER_POOL_UT_WAIT_MS 5000
+#define STORAGE_WORKER_POOL_UT_CALL_MS 20000
 
 static struct {
     netdata_mutex_t mutex;
@@ -3565,13 +3573,36 @@ static struct {
     size_t expired;
     size_t reclaimed;
     size_t reserved;
+    size_t cancels;
+    HANDLE cancelled[8];
 } storage_worker_pool_ut;
+
+static struct storage_worker_slot storage_worker_pool_ut_slots[STORAGE_WORKER_POOL_UT_SLOTS];
 
 static void storage_worker_pool_ut_worker(void *ptr);
 
 static usec_t storage_worker_pool_ut_now(void)
 {
     return storage_worker_pool_ut.now_ut;
+}
+
+// Called with the pool mutex held, like CancelSynchronousIo() in the live pools.
+static BOOL WINAPI storage_worker_pool_ut_cancel_io(HANDLE thread)
+{
+    if (storage_worker_pool_ut.cancels < _countof(storage_worker_pool_ut.cancelled))
+        storage_worker_pool_ut.cancelled[storage_worker_pool_ut.cancels] = thread;
+    storage_worker_pool_ut.cancels++;
+    return TRUE;
+}
+
+// Whether the I/O of slot 'i' was the n-th cancellation.
+static bool storage_worker_pool_ut_cancelled(size_t n, size_t i)
+{
+    netdata_mutex_lock(&storage_worker_pool_ut.mutex);
+    bool ok = n < storage_worker_pool_ut.cancels && n < _countof(storage_worker_pool_ut.cancelled) &&
+              storage_worker_pool_ut_slots[i].handle && storage_worker_pool_ut.cancelled[n] == storage_worker_pool_ut_slots[i].handle;
+    netdata_mutex_unlock(&storage_worker_pool_ut.mutex);
+    return ok;
 }
 
 static bool storage_worker_pool_ut_can_reclaim_locked(size_t i)
@@ -3594,7 +3625,6 @@ static void storage_worker_pool_ut_reserved_locked(void)
     storage_worker_pool_ut.reserved++;
 }
 
-static struct storage_worker_slot storage_worker_pool_ut_slots[STORAGE_WORKER_POOL_UT_SLOTS];
 static struct storage_worker_pool storage_worker_pool_ut_pool = {
     .kind = "unittest",
     .thread_tag = "WIN[storage pool ut]",
@@ -3603,6 +3633,7 @@ static struct storage_worker_pool storage_worker_pool_ut_pool = {
     .timeout_ut = STORAGE_WORKER_POOL_UT_TIMEOUT_UT,
     .mutex = &storage_worker_pool_ut.mutex,
     .now_ut = storage_worker_pool_ut_now,
+    .cancel_io = storage_worker_pool_ut_cancel_io,
     .slots = storage_worker_pool_ut_slots,
     .can_reclaim_locked = storage_worker_pool_ut_can_reclaim_locked,
     .reclaimed_locked = storage_worker_pool_ut_reclaimed_locked,
@@ -3629,7 +3660,7 @@ static void storage_worker_pool_ut_worker(void *ptr)
         storage_worker_begin_locked(pool, i);
 
         // the blocking call, bounded so that a premature join cannot hang the test
-        usec_t deadline_ut = now_monotonic_usec() + STORAGE_WORKER_POOL_UT_WAIT_MS * USEC_PER_MS;
+        usec_t deadline_ut = now_monotonic_usec() + STORAGE_WORKER_POOL_UT_CALL_MS * USEC_PER_MS;
         while (!storage_worker_pool_ut.stop && !storage_worker_pool_ut.release[i] && now_monotonic_usec() < deadline_ut)
             netdata_cond_timedwait(&storage_worker_pool_ut.cond, pool->mutex, 100 * NSEC_PER_MSEC);
 
@@ -3644,33 +3675,35 @@ static void storage_worker_pool_ut_worker(void *ptr)
 static bool storage_worker_pool_ut_wait_entered(void)
 {
     struct storage_worker_pool *pool = &storage_worker_pool_ut_pool;
-    for (int ms = 0; ms < STORAGE_WORKER_POOL_UT_WAIT_MS; ms++) {
+    usec_t deadline_ut = now_monotonic_usec() + STORAGE_WORKER_POOL_UT_WAIT_MS * USEC_PER_MS;
+    while (true) {
+        bool timed_out = now_monotonic_usec() >= deadline_ut;
         bool entered = true;
         netdata_mutex_lock(pool->mutex);
         for (size_t i = 0; i < pool->slot_count; i++)
             if (pool->slots[i].thread && !pool->slots[i].handle)
                 entered = false;
         netdata_mutex_unlock(pool->mutex);
-        if (entered)
-            return true;
+        if (entered || timed_out)
+            return entered;
         Sleep(1);
     }
-    return false;
 }
 
 // Waits until slot 'i' (or 'or_i') is running a job.
 static bool storage_worker_pool_ut_wait_busy2(size_t i, size_t or_i)
 {
     struct storage_worker_pool *pool = &storage_worker_pool_ut_pool;
-    for (int ms = 0; ms < STORAGE_WORKER_POOL_UT_WAIT_MS; ms++) {
+    usec_t deadline_ut = now_monotonic_usec() + STORAGE_WORKER_POOL_UT_WAIT_MS * USEC_PER_MS;
+    while (true) {
+        bool timed_out = now_monotonic_usec() >= deadline_ut;
         netdata_mutex_lock(pool->mutex);
         bool busy = pool->slots[i].busy || pool->slots[or_i].busy;
         netdata_mutex_unlock(pool->mutex);
-        if (busy)
-            return true;
+        if (busy || timed_out)
+            return busy;
         Sleep(1);
     }
-    return false;
 }
 
 static bool storage_worker_pool_ut_wait_busy(size_t i)
@@ -3678,14 +3711,25 @@ static bool storage_worker_pool_ut_wait_busy(size_t i)
     return storage_worker_pool_ut_wait_busy2(i, i);
 }
 
+static usec_t storage_worker_pool_ut_started_ut(size_t i)
+{
+    netdata_mutex_lock(&storage_worker_pool_ut.mutex);
+    usec_t started_ut = storage_worker_pool_ut_slots[i].started_ut;
+    netdata_mutex_unlock(&storage_worker_pool_ut.mutex);
+    return started_ut;
+}
+
 static bool storage_worker_pool_ut_wait_finished(size_t i)
 {
-    for (int ms = 0; ms < STORAGE_WORKER_POOL_UT_WAIT_MS; ms++) {
+    usec_t deadline_ut = now_monotonic_usec() + STORAGE_WORKER_POOL_UT_WAIT_MS * USEC_PER_MS;
+    while (true) {
+        bool timed_out = now_monotonic_usec() >= deadline_ut;
         if (InterlockedCompareExchange(&storage_worker_pool_ut_pool.slots[i].finished, 1, 1))
             return true;
+        if (timed_out)
+            return false;
         Sleep(1);
     }
-    return false;
 }
 
 static void storage_worker_pool_ut_post(size_t jobs, int release_slot)
@@ -3703,7 +3747,7 @@ static void storage_worker_pool_ut_cancel_expired(int *errors, const char *scena
 {
     usec_t started_ut = now_monotonic_usec();
     storage_worker_pool_cancel_expired(&storage_worker_pool_ut_pool);
-    if (now_monotonic_usec() - started_ut >= STORAGE_WORKER_POOL_UT_WAIT_MS * USEC_PER_MS / 2) {
+    if (now_monotonic_usec() - started_ut >= STORAGE_WORKER_POOL_UT_CALL_MS * USEC_PER_MS / 2) {
         fprintf(stderr, "perflib storage unittest: %s: an expiry pass joined a worker still in its call\n", scenario);
         (*errors)++;
     }
@@ -3719,6 +3763,8 @@ static void storage_worker_pool_ut_begin(size_t workers, size_t slot_count)
     storage_worker_pool_ut.expired = 0;
     storage_worker_pool_ut.reclaimed = 0;
     storage_worker_pool_ut.reserved = 0;
+    storage_worker_pool_ut.cancels = 0;
+    memset(storage_worker_pool_ut.cancelled, 0, sizeof(storage_worker_pool_ut.cancelled));
 
     storage_worker_pool_ut_pool.workers = workers;
     storage_worker_pool_ut_pool.slot_count = slot_count;
@@ -3770,17 +3816,20 @@ static int storage_worker_pool_ut_one_worker(bool *joined)
     storage_worker_pool_ut_post(1, -1);
     POOL_UT_REQUIRE("worker takes the job", storage_worker_pool_ut_wait_busy(0));
 
-    storage_worker_pool_ut.now_ut = s[0].started_ut + STORAGE_WORKER_POOL_UT_TIMEOUT_UT - 1;
+    storage_worker_pool_ut.now_ut = storage_worker_pool_ut_started_ut(0) + STORAGE_WORKER_POOL_UT_TIMEOUT_UT - 1;
     storage_worker_pool_ut_cancel_expired(&errors, scenario);
     POOL_UT_EXPECT(
         "a call within the timeout is left alone",
-        !s[0].retired && !s[0].cancel_requested && !storage_worker_pool_ut.expired);
+        !s[0].retired && !s[0].cancel_requested && !storage_worker_pool_ut.expired && !storage_worker_pool_ut.cancels);
 
     storage_worker_pool_ut.now_ut += 1;
     storage_worker_pool_ut_cancel_expired(&errors, scenario);
     POOL_UT_EXPECT(
         "an expired call is cancelled and retired",
         s[0].retired && s[0].cancel_requested && storage_worker_pool_ut.expired == 1);
+    POOL_UT_EXPECT(
+        "the expired worker's own I/O is cancelled, once",
+        storage_worker_pool_ut_cancelled(0, 0) && storage_worker_pool_ut.cancels == 1);
     POOL_UT_EXPECT(
         "a free slot replaces the retired one", s[1].thread && !s[1].retired && storage_worker_pool_ut.reserved == 1);
     POOL_UT_EXPECT("the pool stays available", storage_worker_pool_available(pool));
@@ -3830,6 +3879,9 @@ static int storage_worker_pool_ut_no_spare(bool *joined)
     storage_worker_pool_ut_cancel_expired(&errors, scenario);
     POOL_UT_EXPECT(
         "simultaneous expiries retire both slots", s[0].retired && s[1].retired && storage_worker_pool_ut.expired == 2);
+    POOL_UT_EXPECT(
+        "each expired worker's I/O is cancelled",
+        storage_worker_pool_ut_cancelled(0, 0) && storage_worker_pool_ut_cancelled(1, 1) && storage_worker_pool_ut.cancels == 2);
     POOL_UT_EXPECT(
         "without a free slot no replacement is reserved",
         !storage_worker_pool_ut.reserved && !storage_worker_pool_available(pool));
