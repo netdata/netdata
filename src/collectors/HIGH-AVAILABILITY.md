@@ -266,11 +266,15 @@ members polls the router while remaining on standby.
 A member in **forced standby** gives up all units the group coordinates. Jobs running without coordination can
 still collect, for example when the group exceeds its [size limit](#limitations).
 
-Two other activities continue on every member.
+Three other activities continue on every member.
 
 - **Service discovery** runs on every member, including SNMP network scans at start and at every rescan.
 - **SNMP virtual node identity.** A member reads the device's system information for a shared SNMP-mode virtual node
   at start, every hour, every 10 s while that fails, and after an edit of its SNMP settings.
+- **SNMP trap listeners.** Trap listener jobs (`snmp_traps`) are not shared: every member that runs one receives
+  traps, so send each device's traps to every member. Only the member that collects the device's SNMP job attributes
+  its traps to the device's node. The other members record them under the listener job's own node, and a takeover
+  moves the attribution with the device.
 
 Plan device access lists and rate limits for every member, not only the active one.
 
