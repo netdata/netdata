@@ -21,6 +21,8 @@ func (s *Service) Register(group string, notify func()) *Registration {
 	s.nextToken++
 	g := s.groupLocked(group)
 	g.token = s.nextToken
+	g.answers = nil
+	g.published = 0
 	g.notify = notify
 	g.stopped = time.Time{}
 	select {
@@ -110,8 +112,10 @@ func (r *Registration) Units(now time.Time) Units {
 			a.unit.Node = l.node
 		}
 	}
+	g := s.groupLocked(r.group)
+	g.nextExpiry = next
 	out := Units{
-		Version:    s.groupLocked(r.group).version,
+		Version:    g.version,
 		NextExpiry: next,
 		Units:      make([]Unit, 0, len(units)),
 	}
@@ -128,12 +132,11 @@ func (r *Registration) Publish(version uint64, answers map[string]ownership.Stat
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g := s.groups[r.group]
-	if g == nil || g.token != r.token {
+	if g == nil || g.token != r.token || version < g.published {
 		return
 	}
-	g.published = max(g.published, version)
+	g.published = version
 	g.answers = answers
-	g.wake()
 }
 
 // Close removes the registration. Consumers of the group are answered PENDING for undecidedGrace, so a runtime
@@ -150,12 +153,6 @@ func (r *Registration) Close() {
 		g.token = 0
 		g.notify = nil
 		g.stopped = s.now()
-		g.answers = make(map[string]ownership.Status)
-		g.wake()
+		g.answers = nil
 	})
-}
-
-func (g *groupEntry) wake() {
-	close(g.decided)
-	g.decided = make(chan struct{})
 }

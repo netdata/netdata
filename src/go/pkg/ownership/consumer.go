@@ -18,8 +18,7 @@ import (
 	ipc "github.com/netdata/plugin-ipc/src/go/pkg/netipc/service/collection_ownership"
 )
 
-// callTimeout bounds one call, so a stuck provider delays a renewal cycle by
-// at most this much.
+// callTimeout bounds each call in a renewal cycle.
 const callTimeout = 5 * time.Second
 
 // idleWait is how long Run sleeps with no unit and no pending release; Set
@@ -78,9 +77,10 @@ type Consumer struct {
 	lease    time.Duration
 	renew    time.Duration
 
-	// client is used only by the goroutine that runs cycles.
-	client *ipc.Client
-	outage bool
+	// Only the goroutine running renewal cycles uses these fields.
+	client  *ipc.Client
+	outage  bool
+	recheck time.Time // one early cycle shared by all newly pending units
 }
 
 type consumerJob struct {
@@ -91,9 +91,12 @@ type consumerJob struct {
 
 type unitState struct {
 	// unit is the unit as sent: see report.
-	unit  Unit
-	jobs  map[string]*consumerJob
-	added time.Time
+	unit Unit
+	jobs map[string]*consumerJob
+	// Armed until a definitive answer or uncoordinated collection starts.
+	fallbackAt time.Time
+	// A replacement created while a request is in flight was not in its snapshot.
+	inSnapshot bool
 	// answer is the last answer; collect follows the rules from it.
 	answer  Status
 	collect bool
@@ -179,7 +182,10 @@ func (c *Consumer) Set(key string, u Unit) Decision {
 
 	st, ok := c.units[u.key()]
 	if !ok {
-		st = &unitState{unit: u, jobs: make(map[string]*consumerJob), added: c.now(), answer: StatusNone}
+		st = &unitState{
+			unit: u, jobs: make(map[string]*consumerJob),
+			fallbackAt: c.now().Add(NoAnswerGrace), answer: StatusNone,
+		}
 		c.units[u.key()] = st
 		delete(c.releases, u.key())
 		c.signal()
@@ -303,9 +309,8 @@ func (c *Consumer) Run(ctx context.Context) {
 	}
 }
 
-// nextWait returns the time until the next cycle: one renew interval after
-// the start of the cycle that began at started, or earlier when a unit's
-// no-answer grace runs out first.
+// nextWait takes the earliest of regular renewal, a pending recheck and
+// the end of any unit's grace period.
 func (c *Consumer) nextWait(started time.Time) time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -313,11 +318,12 @@ func (c *Consumer) nextWait(started time.Time) time.Duration {
 		return idleWait
 	}
 	next := started.Add(c.renew)
+	if !c.recheck.IsZero() && c.recheck.Before(next) {
+		next = c.recheck
+	}
 	for _, st := range c.units {
-		if st.answer == StatusNone && !st.collect {
-			if grace := st.added.Add(NoAnswerGrace); grace.Before(next) {
-				next = grace
-			}
+		if !st.fallbackAt.IsZero() && st.fallbackAt.Before(next) {
+			next = st.fallbackAt
 		}
 	}
 	return max(next.Sub(c.now()), 0)
@@ -332,13 +338,18 @@ func (c *Consumer) closeClient() {
 
 // cycle sends every unit and pending release once and applies the answers.
 func (c *Consumer) cycle(ctx context.Context) {
+	if !c.now().Before(c.recheck) {
+		c.recheck = time.Time{}
+	}
 	items := c.snapshot()
 	if len(items) == 0 {
+		c.recheck = time.Time{}
 		c.closeClient()
 		return
 	}
 	err := c.send(ctx, items)
 	if err != nil {
+		c.recheck = time.Time{}
 		if !c.outage {
 			c.log.Warningf("collection ownership: provider unreachable, keeping the current decisions: %v", err)
 		}
@@ -355,14 +366,20 @@ func (c *Consumer) cycle(ctx context.Context) {
 func (c *Consumer) snapshot() []protocol.OwnershipRequestItem {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Releases go first: the provider applies items in order, so a renewal
-	// of the same provider lease (an empty group and its explicit name) in
-	// the same request wins.
+	// This snapshot includes every change that signaled before we took the
+	// lock, even when the timer and wake channel were ready together.
+	select {
+	case <-c.wake:
+	default:
+	}
+
+	// Releases go first so they can free capacity for new units.
 	items := make([]protocol.OwnershipRequestItem, 0, len(c.units)+len(c.releases))
 	for _, rel := range c.releases {
 		items = append(items, wireItem(rel.unit, protocol.OwnershipIntentRelease))
 	}
 	for _, st := range c.units {
+		st.inSnapshot = true
 		item := wireItem(st.unit, protocol.OwnershipIntentRenew)
 		for _, job := range st.jobs {
 			if job.collecting {
@@ -492,6 +509,7 @@ func (c *Consumer) apply(items []protocol.OwnershipRequestItem, statuses []Statu
 	c.lease = time.Duration(leaseMs) * time.Millisecond
 	c.renew = min(max(time.Duration(renewMs)*time.Millisecond, MinRenew), max(c.lease/2, MinRenew))
 
+	now := c.now()
 	for i, item := range items {
 		key := unitKey{group: string(item.Group), id: string(item.Unit)}
 		if item.Intent == protocol.OwnershipIntentRelease {
@@ -499,11 +517,16 @@ func (c *Consumer) apply(items []protocol.OwnershipRequestItem, statuses []Statu
 			continue
 		}
 		st := c.units[key]
-		if st == nil {
+		if st == nil || !st.inSnapshot {
 			continue
 		}
 		before := st.decision()
-		if msg := st.answered(statuses[i]); msg != "" {
+		// Publication runs independently of the request. Recheck a transition
+		// once, without polling faster throughout a long election.
+		if statuses[i] == StatusPending && before.Answer != StatusPending && c.recheck.IsZero() {
+			c.recheck = now.Add(MinRenew)
+		}
+		if msg := st.answered(statuses[i], now); msg != "" {
 			job := st.unit.jobLabel()
 			logs = append(logs, func() { c.log.Errorf("collection ownership: unit %q (job %q): %s", key.id, job, msg) })
 		}
@@ -521,9 +544,18 @@ func (c *Consumer) apply(items []protocol.OwnershipRequestItem, statuses []Statu
 
 // answered applies one answer and returns an error message when the unit
 // starts to collect without coordination.
-func (st *unitState) answered(status Status) string {
+func (st *unitState) answered(status Status, now time.Time) string {
 	prev := st.answer
 	st.answer = status
+	if status == StatusPending {
+		// A live provider may still be electing. Only silence before the
+		// first decision can start uncoordinated collection.
+		if !st.fallbackAt.IsZero() {
+			st.fallbackAt = now.Add(NoAnswerGrace)
+		}
+		return ""
+	}
+	st.fallbackAt = time.Time{}
 	switch status {
 	case StatusOwned:
 		st.collect = true
@@ -542,10 +574,9 @@ func (st *unitState) appendChanges(changes []string) []string {
 	return append(changes, slices.Sorted(maps.Keys(st.jobs))...)
 }
 
-// expire applies the time rules: a unit with no answer collects after
-// NoAnswerGrace, and a release that could not be sent is dropped once the
-// lease it ends has run out on the provider anyway. It reports whether
-// nothing is left to send.
+// expire starts undecided units after NoAnswerGrace of silence and drops
+// unsent releases once their leases have ended. It reports whether nothing
+// is left to send.
 func (c *Consumer) expire() (idle bool) {
 	var changes []string
 	var started []Unit
@@ -553,7 +584,8 @@ func (c *Consumer) expire() (idle bool) {
 	c.mu.Lock()
 	now := c.now()
 	for _, st := range c.units {
-		if st.answer == StatusNone && !st.collect && now.Sub(st.added) >= NoAnswerGrace {
+		if !st.fallbackAt.IsZero() && !now.Before(st.fallbackAt) {
+			st.fallbackAt = time.Time{}
 			st.collect = true
 			started = append(started, st.unit)
 			changes = st.appendChanges(changes)

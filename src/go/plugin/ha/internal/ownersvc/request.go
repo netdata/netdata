@@ -9,44 +9,20 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
 )
 
-// HandleOwnership implements ownership.Provider. It admits every item under the service's lock, lets the groups
-// whose unit list changed decide, and answers from their decisions.
+// HandleOwnership applies leases and reads the latest published decisions under one lock.
+// Waiting for a group here would stall every subsequent request in the consumer's renewal cycle.
 func (s *Service) HandleOwnership(req *ownership.Request) (ownership.Reply, bool) {
 	statuses := make([]ownership.Status, len(req.Items))
-	// routed holds the group of every renewal routed to one; its answer is read after the group decides.
-	routed := make([]string, len(req.Items))
-
 	s.mu.Lock()
-	a := admission{
-		now:      s.now(),
-		consumer: req.ConsumerID,
-		changed:  make(map[string]uint64),
-	}
+	a := admission{now: s.now(), consumer: req.ConsumerID}
 	for i, item := range req.Items {
-		routed[i], statuses[i] = s.admitLocked(&a, item)
-	}
-	notify := s.notifiersLocked(a.changed)
-	s.mu.Unlock()
-
-	for _, fn := range notify {
-		fn()
-	}
-	s.awaitDecisions(a.changed)
-
-	s.mu.Lock()
-	for i, group := range routed {
-		if group == "" {
-			continue
-		}
-		statuses[i] = ownership.StatusPending
-		if g := s.groups[group]; g != nil && g.token != 0 {
-			if st, ok := g.answers[req.Items[i].Unit.ID]; ok {
-				statuses[i] = st
-			}
-		}
+		statuses[i] = s.admitLocked(&a, item)
 	}
 	s.mu.Unlock()
 
+	for _, notify := range a.notify {
+		notify()
+	}
 	return ownership.Reply{
 		ProviderInstance: s.instance,
 		Lease:            s.leaseTerm,
@@ -59,56 +35,62 @@ func (s *Service) HandleOwnership(req *ownership.Request) (ownership.Reply, bool
 type admission struct {
 	now      time.Time
 	consumer uint64
-	// changed holds the version each changed group must decide with before the request is answered.
-	changed map[string]uint64
-	// expired holds the groups whose ended leases the request already dropped: a full group is scanned once per
-	// request, however many of its items are over the limit.
-	expired map[string]bool
+	// At most one wake per affected group, after dropping the service lock.
+	notify map[*groupEntry]func()
 }
 
-// admitLocked applies one item of a request: a release drops its lease, a renewal starts or renews it. It returns the
-// group a renewal is routed to, whose answer is read once the group decides, or empty and the item's status.
-func (s *Service) admitLocked(a *admission, item ownership.Item) (string, ownership.Status) {
+func (a *admission) changed(g *groupEntry) {
+	if g.notify == nil {
+		return
+	}
+	if a.notify == nil {
+		a.notify = make(map[*groupEntry]func())
+	}
+	a.notify[g] = g.notify
+}
+
+// admitLocked applies items in request order. A new membership must wait for
+// a decision based on a snapshot that includes it, even if the ID was reused.
+func (s *Service) admitLocked(a *admission, item ownership.Item) ownership.Status {
 	key := leaseKey{consumer: a.consumer, spelling: item.Unit.Group, unit: item.Unit.ID}
 	l := s.leases[key]
 	if item.Release {
 		if l != nil {
-			s.dropAndMarkLocked(key, l, a.changed)
+			s.dropAndMarkLocked(a, key, l)
 		}
-		return "", ownership.StatusReleased
+		return ownership.StatusReleased
 	}
 	// The member's unit list goes to its peers, so a unit the list cannot carry is refused rather than held.
 	if !ownership.ValidUnitID(item.Unit.ID) || peer.CheckUnitID(item.Unit.ID) != nil {
-		return "", ownership.StatusInvalidUnit
+		return ownership.StatusInvalidUnit
 	}
 	group, status := s.resolveLocked(item.Unit.Group, a.now)
-	if l != nil && l.group != group {
-		// The spelling no longer routes to the lease's group: the empty spelling resolved anew, or the group
-		// is gone.
-		s.dropAndMarkLocked(key, l, a.changed)
+	if l != nil && (l.group != group || !a.now.Before(l.expires)) {
+		// A changed route or expired lease ends the old membership if this was its last holder.
+		s.dropAndMarkLocked(a, key, l)
 		l = nil
 	}
 	if group == "" {
-		return "", status
+		return status
 	}
-	if g := s.groups[group]; l == nil && g.leasesPerUnit[key.unit] == 0 && len(g.leasesPerUnit) >= peer.MaxUnits {
-		if !a.expired[group] {
-			if a.expired == nil {
-				a.expired = make(map[string]bool)
-			}
-			a.expired[group] = true
-			s.expireLocked(group, a.now, a.changed)
+	g := s.groups[group]
+	// The runtime may not have processed its expiry timer yet. A joining
+	// consumer must not inherit a decision from holders that have all left.
+	if l == nil && !g.nextExpiry.IsZero() && !a.now.Before(g.nextExpiry) {
+		s.expireLocked(a, group)
+	}
+	if l == nil && g.units[key.unit].leases == 0 && len(g.units) >= peer.MaxUnits {
+		s.log.Limit("ha-ownership-limit:"+group, 1, time.Minute).Warningf(
+			"group %s holds %d units, the most a group can: unit %s is refused", group, peer.MaxUnits, item.Unit.ID)
+		return ownership.StatusInvalidUnit
+	}
+	s.renewLocked(a, key, l, group, item)
+	if g.published >= g.units[key.unit].since {
+		if status, ok := g.answers[key.unit]; ok {
+			return status
 		}
-		if len(g.leasesPerUnit) >= peer.MaxUnits {
-			s.log.Limit("ha-ownership-limit:"+group, 1, time.Minute).Warningf(
-				"group %s holds %d units, the most a group can: unit %s is refused", group, peer.MaxUnits, item.Unit.ID)
-			return "", ownership.StatusInvalidUnit
-		}
 	}
-	if s.renewLocked(key, l, group, item, a.now) {
-		a.changed[group] = s.groups[group].version
-	}
-	return group, 0
+	return ownership.StatusPending
 }
 
 // resolveLocked routes a group spelling. It returns the group, or empty with the answer for a unit that cannot be
@@ -148,100 +130,69 @@ func (s *Service) resolveLocked(spelling string, now time.Time) (string, ownersh
 	return "", ownership.StatusNoGroup
 }
 
-// expireLocked drops the group's leases that ended, which otherwise stay until its runtime reads its units.
-// It scans every lease of the service.
-func (s *Service) expireLocked(group string, now time.Time, changed map[string]uint64) {
+// expireLocked scans at most once per group in an admission. Every surviving
+// lease, including those added by this request, expires after a.now.
+func (s *Service) expireLocked(a *admission, group string) {
+	var next time.Time
 	for key, l := range s.leases {
-		if l.group == group && !now.Before(l.expires) {
-			s.dropAndMarkLocked(key, l, changed)
+		if l.group != group {
+			continue
+		}
+		if !a.now.Before(l.expires) {
+			s.dropAndMarkLocked(a, key, l)
+		} else if next.IsZero() || l.expires.Before(next) {
+			next = l.expires
 		}
 	}
+	s.groups[group].nextExpiry = next
 }
 
-// renewLocked starts or renews a lease of group and reports whether the group's unit list or nodes changed.
-func (s *Service) renewLocked(key leaseKey, l *lease, group string, item ownership.Item, now time.Time) bool {
-	g := s.groupLocked(group)
-	changed := false
+func (s *Service) renewLocked(a *admission, key leaseKey, l *lease, group string, item ownership.Item) {
+	g := s.groups[group]
+	node := peer.NodeID(item.Unit.NodeID)
 	if l == nil {
 		l = &lease{group: group}
 		s.leases[key] = l
-		g.leasesPerUnit[key.unit]++
-		changed = g.leasesPerUnit[key.unit] == 1
+		if g.nextExpiry.IsZero() {
+			g.nextExpiry = a.now.Add(s.leaseTerm)
+		}
+		m := g.units[key.unit]
+		if m.leases == 0 {
+			g.version++
+			m.since = g.version
+			a.changed(g)
+			l.node = node
+		}
+		m.leases++
+		g.units[key.unit] = m
 	}
-	node := peer.NodeID(item.Unit.NodeID)
-	changed = changed || node != l.node
-	l.module, l.job = item.Unit.Module, item.Unit.Job
-	l.node = node
-	l.renewed = now
-	l.expires = now.Add(s.leaseTerm)
-	if changed {
+	if node != l.node {
 		g.version++
+		a.changed(g)
+		l.node = node
 	}
-	return changed
+	l.module, l.job = item.Unit.Module, item.Unit.Job
+	l.renewed = a.now
+	l.expires = a.now.Add(s.leaseTerm)
 }
 
-// dropAndMarkLocked removes a lease and, when its unit left the group, records the group as changed.
-func (s *Service) dropAndMarkLocked(key leaseKey, l *lease, changed map[string]uint64) {
+func (s *Service) dropAndMarkLocked(a *admission, key leaseKey, l *lease) {
 	if s.dropLocked(key, l) {
-		changed[l.group] = s.groups[l.group].version
+		a.changed(s.groups[l.group])
 	}
 }
 
-// dropLocked removes a lease and reports whether its unit left the group.
+// dropLocked reports whether the last lease of the unit ended.
 func (s *Service) dropLocked(key leaseKey, l *lease) bool {
 	delete(s.leases, key)
 	g := s.groups[l.group]
-	g.leasesPerUnit[key.unit]--
-	if g.leasesPerUnit[key.unit] > 0 {
+	m := g.units[key.unit]
+	m.leases--
+	if m.leases > 0 {
+		g.units[key.unit] = m
 		return false
 	}
-	delete(g.leasesPerUnit, key.unit)
+	delete(g.units, key.unit)
 	g.version++
 	return true
-}
-
-// notifiersLocked returns the notifications of the changed groups that have a running runtime; groups without one
-// are dropped from changed, as nobody decides for them.
-func (s *Service) notifiersLocked(changed map[string]uint64) []func() {
-	var notify []func()
-	for name := range changed {
-		g := s.groups[name]
-		if g.token == 0 {
-			delete(changed, name)
-			continue
-		}
-		if g.notify != nil {
-			notify = append(notify, g.notify)
-		}
-	}
-	return notify
-}
-
-// awaitDecisions waits, at most answerWait, until every changed group has published a decision at least as new as
-// its change, or its runtime stopped.
-func (s *Service) awaitDecisions(changed map[string]uint64) {
-	if len(changed) == 0 {
-		return
-	}
-	timeout := time.NewTimer(answerWait)
-	defer timeout.Stop()
-	for {
-		s.mu.Lock()
-		var wait <-chan struct{}
-		for name, version := range changed {
-			if g := s.groups[name]; g != nil && g.token != 0 && g.published < version {
-				wait = g.decided
-				break
-			}
-		}
-		s.mu.Unlock()
-		if wait == nil {
-			return
-		}
-		select {
-		case <-wait:
-		case <-timeout.C:
-			return
-		}
-	}
 }

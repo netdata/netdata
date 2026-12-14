@@ -1012,10 +1012,11 @@ collects.
   the claim: the same configuration holds it again, so an unchanged job keeps its unit; a job the reload drops is
   released at its own deadline, which a later reload does not extend. The Agent replays saved configurations without
   an end marker, so a fixed bound decides.
-- **Uncoordinated decisions collect.** With no provider, a unit past the no-answer grace, an invalid unit or an
-  unknown group collects. The consumer logs each unit's change to one of the last two answers, and the start of
-  collection after the no-answer grace, naming the unit and its job; the gate warns when a job registers on a unit
-  that already has one, with the reason for a unit the consumer cannot send.
+- **Uncoordinated decisions collect.** Before its first decision, a unit collects after 60 s without a reply
+  since registration or the last `PENDING`. An outage leaves established decisions in place. An invalid unit or
+  an unknown group collects immediately. The consumer logs each change to either answer and the start of collection
+  after the grace period, naming the unit and its job. The gate warns when a job registers on a unit that already
+  has one, with the reason for a unit the consumer cannot send.
 - **No I/O under the gate's locks.** The consumer's change callback takes only the change bookkeeping lock, the
   worker that submits ownership checks writes no warnings, and the registration warning is written after the gate
   mutex is released, so a stalled log sink cannot hold back the gate's loss checks. The consumer writes its own

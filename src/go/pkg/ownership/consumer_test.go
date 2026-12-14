@@ -40,7 +40,12 @@ func newTestEndpoint(t *testing.T, provider *MemoryProvider) *testEndpoint {
 
 func (e *testEndpoint) start() {
 	e.t.Helper()
-	e.server = NewServer(e.runDir, testToken, e.provider, mutedLogger())
+	e.startWith(e.provider)
+}
+
+func (e *testEndpoint) startWith(provider Provider) {
+	e.t.Helper()
+	e.server = NewServer(e.runDir, testToken, provider, mutedLogger())
 	e.done = make(chan error, 1)
 	server := e.server
 	go func() { e.done <- server.Run() }()
@@ -283,6 +288,133 @@ func TestConsumerWithoutProvider(t *testing.T) {
 	assert.Equal(t, Decision{Collect: false, Answer: StatusStandby}, decision(t, c, "j1"))
 }
 
+func TestConsumerPendingThenSilence(t *testing.T) {
+	e := newTestEndpoint(t, NewMemoryProvider())
+	e.start()
+	clock := newFakeClock()
+	c, changes := newTestConsumer(t, e, clock)
+	ctx := context.Background()
+	for id, status := range map[string]Status{"new": StatusPending, "active": StatusOwned, "idle": StatusStandby} {
+		e.provider.SetVerdict("dc1", "manual:"+id, status)
+		c.Set(id, testUnit("manual:"+id))
+	}
+	c.cycle(ctx)
+	e.provider.SetPending(true)
+	// A live election can last much longer than the grace.
+	for range 3 {
+		clock.Advance(NoAnswerGrace)
+		c.cycle(ctx)
+		require.Equal(t, Decision{Answer: StatusPending}, decision(t, c, "new"))
+	}
+	changes.take()
+	e.stop()
+	clock.Advance(NoAnswerGrace - time.Second)
+	c.cycle(ctx)
+	assert.Equal(t, time.Second, c.nextWait(clock.Now()))
+	assert.Empty(t, changes.take())
+	clock.Advance(time.Second)
+	c.cycle(ctx)
+	assert.Equal(t, Decision{Collect: true, Answer: StatusPending}, decision(t, c, "new"))
+	assert.Equal(t, Decision{Collect: true, Answer: StatusPending}, decision(t, c, "active"))
+	assert.Equal(t, Decision{Answer: StatusPending}, decision(t, c, "idle"))
+	assert.Equal(t, []string{"new collect=true pending"}, changes.take())
+	clock.Advance(NoAnswerGrace)
+	c.cycle(ctx)
+	assert.Empty(t, changes.take())
+
+	e.provider.SetPending(false)
+	e.provider.SetVerdict("dc1", "manual:new", StatusStandby)
+	e.start()
+	c.cycle(ctx)
+	assert.Equal(t, Decision{Answer: StatusStandby}, decision(t, c, "new"))
+}
+
+func TestConsumerPendingRecheck(t *testing.T) {
+	e := newTestEndpoint(t, NewMemoryProvider())
+	e.provider.SetPending(true)
+	e.start()
+	clock := newFakeClock()
+	c, _ := newTestConsumer(t, e, clock)
+	ctx := context.Background()
+	// More than one request, but only one early cycle.
+	for i := range 1000 {
+		id := fmt.Sprintf("manual:%04d", i)
+		c.Set(id, testUnit(id))
+	}
+	c.cycle(ctx)
+	require.Greater(t, e.provider.Calls(), 1)
+	require.Equal(t, MinRenew, c.nextWait(clock.Now()))
+	clock.Advance(MinRenew / 2)
+	c.Set("extra", testUnit("manual:extra"))
+	c.cycle(ctx)
+	assert.Equal(t, MinRenew/2, c.nextWait(clock.Now()), "a new job cannot postpone the recheck")
+	clock.Advance(MinRenew / 2)
+	c.cycle(ctx)
+	assert.Equal(t, DefaultRenew, c.nextWait(clock.Now()), "repeated pending uses the usual cadence")
+	e.provider.SetPending(false)
+	clock.Advance(DefaultRenew)
+	c.cycle(ctx)
+	require.Equal(t, Decision{Collect: true, Answer: StatusOwned}, decision(t, c, "extra"))
+	e.provider.SetPending(true)
+	clock.Advance(DefaultRenew)
+	c.cycle(ctx)
+	assert.Equal(t, MinRenew, c.nextWait(clock.Now()), "a restarted coordinator can need a new decision")
+	e.stop()
+	c.cycle(ctx)
+	assert.Equal(t, DefaultRenew, c.nextWait(clock.Now()), "do not accelerate retries during an outage")
+}
+
+func TestConsumerPartialRenewalRefreshesOnlyAnsweredUnits(t *testing.T) {
+	e := newTestEndpoint(t, NewMemoryProvider())
+	e.provider.SetPending(true)
+	e.startWith(providerFunc(func(req *Request) (Reply, bool) {
+		reply, ok := e.provider.HandleOwnership(req)
+		e.provider.SetFail(true) // Only the first batch gets a reply.
+		return reply, ok
+	}))
+	clock := newFakeClock()
+	c, _ := newTestConsumer(t, e, clock)
+	for i := range 1000 {
+		id := fmt.Sprintf("manual:%04d", i)
+		c.Set(id, testUnit(id))
+	}
+	clock.Advance(NoAnswerGrace - time.Second)
+	c.cycle(context.Background())
+	require.True(t, c.outage)
+	require.Greater(t, e.provider.Calls(), 1)
+	clock.Advance(time.Second)
+	c.cycle(context.Background())
+	var pending, collecting int
+	for i := range 1000 {
+		switch d := decision(t, c, fmt.Sprintf("manual:%04d", i)); d {
+		case Decision{Answer: StatusPending}:
+			pending++
+		case Decision{Answer: StatusNone, Collect: true}:
+			collecting++
+		default:
+			t.Fatalf("unexpected decision %+v", d)
+		}
+	}
+	assert.Positive(t, pending)
+	assert.Positive(t, collecting)
+}
+
+func TestConsumerIgnoresAnswerForRemovedUnit(t *testing.T) {
+	e := newTestEndpoint(t, NewMemoryProvider())
+	c, _ := newTestConsumer(t, e, newFakeClock())
+	unit := testUnit("manual:a")
+	c.Set("old", unit)
+	e.startWith(providerFunc(func(req *Request) (Reply, bool) {
+		// The same ID reappears after the last holder leaves, with the old call in flight.
+		c.Remove("old")
+		c.Set("new", unit)
+		return e.provider.HandleOwnership(req)
+	}))
+	c.cycle(context.Background())
+	require.False(t, c.outage)
+	assert.Equal(t, Decision{Answer: StatusNone}, decision(t, c, "new"))
+}
+
 func TestConsumerKeepsStateWhileUnreachable(t *testing.T) {
 	e := newTestEndpoint(t, NewMemoryProvider())
 	e.provider.SetVerdict("dc1", "manual:b", StatusStandby)
@@ -490,21 +622,11 @@ type providerFunc func(*Request) (Reply, bool)
 func (f providerFunc) HandleOwnership(req *Request) (Reply, bool) { return f(req) }
 
 func TestConsumerTreatsContractViolationsAsUnreachable(t *testing.T) {
-	runDir := shortTempDir(t)
-	server := NewServer(runDir, testToken, providerFunc(func(req *Request) (Reply, bool) {
+	e := newTestEndpoint(t, nil)
+	e.startWith(providerFunc(func(req *Request) (Reply, bool) {
 		return Reply{ProviderInstance: 1, Lease: DefaultLease, Renew: DefaultRenew}, true // no statuses
-	}), mutedLogger())
-	done := make(chan error, 1)
-	go func() { done <- server.Run() }()
-	t.Cleanup(func() {
-		server.Stop()
-		require.NoError(t, <-done)
-	})
-	<-server.Listening()
-
-	c, err := NewConsumer(ConsumerConfig{RunDir: runDir, AuthToken: testToken, Name: "go.d", Log: mutedLogger()})
-	require.NoError(t, err)
-	t.Cleanup(c.closeClient)
+	}))
+	c, _ := newTestConsumer(t, e, newFakeClock())
 	c.Set("j1", testUnit("manual:a"))
 	c.cycle(context.Background())
 	assert.True(t, c.outage)
