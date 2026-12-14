@@ -24,7 +24,7 @@ which data type it produces, or how the closest existing collectors in its domai
 | `ibm.d.plugin` | Go + CGO | Linux, IBM i | `src/go/plugin/ibm.d/modules/` | IBM workloads (DB2, IBM i / AS-400, IBM MQ, WebSphere) |
 | `scripts.d.plugin` | Go (no CGO) | All | `src/go/plugin/scripts.d/` | Nagios-compatible check scripts (`nagios` module) |
 | `statsd.plugin` (Go) | Go (no CGO) | All | `src/go/plugin/statsd/` | **Experimental**, opt-in (`ENABLE_PLUGIN_STATSD`): StatsD UDP/TCP ingestion (`listen` module) |
-| `ha.plugin` | Go (no CGO) | All | `src/go/plugin/ha/` | **Experimental**, opt-in (`ENABLE_PLUGIN_HA`): high availability groups (`group` module); not a collector |
+| `ha.plugin` | Go (no CGO) | All | `src/go/plugin/ha/` | **Experimental**, built by default on Linux and Windows (`ENABLE_PLUGIN_HA`), package `netdata-plugin-ha`: high availability groups (`group` module); not a collector |
 | `netflow-plugin` | Rust | Linux | `src/crates/netflow-plugin/` | NetFlow v5/v9, IPFIX, sFlow |
 | `otelcol.plugin` | Go (no CGO) | Linux | `src/go/plugin/otelcol/`, `src/go/otel-collector/` | Opt-in (`[plugins] otelcol` in `netdata.conf`): runs one bundled OpenTelemetry Collector per enabled `pipeline` job, using the native pipeline file that job selects |
 | `otel-plugin` | Rust | Linux | `src/crates/otel-plugin/` | OpenTelemetry metrics + logs ingestion (logs queryable via the `otel-logs` Function) |
