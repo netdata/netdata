@@ -1448,8 +1448,9 @@ static NEVER_INLINE_COLD bool slot_failure(RRDENG_READER *reader, const READER_P
     return false;
 }
 
-static inline bool read_slot(RRDENG_READER *reader, const READER_PAGE *pin, PGDC *cursor, uint32_t position,
-                             STORAGE_POINT *point, double *origin, NETDATA_DOUBLE *gauge, RRDENG_READ_ERROR *error) {
+// The projection is fixed by the caller. Specialize before the LTO partition boundary.
+static ALWAYS_INLINE bool read_slot(RRDENG_READER *reader, const READER_PAGE *pin, PGDC *cursor, uint32_t position,
+                                    STORAGE_POINT *point, double *origin, NETDATA_DOUBLE *gauge, RRDENG_READ_ERROR *error) {
     // Demand acquisition and the root output row own cancellation cadence, not each decoded point.
     if(unlikely(reader->error.code || !pin || position >= pin->geometry.entries || !rrdeng_read_promise_valid(reader->promise)))
         return slot_failure(reader, NULL, 0, error);
