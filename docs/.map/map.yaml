@@ -1060,12 +1060,19 @@ sidebar:
       - meta:
           label: Chat Connections
           edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/chat-connections.md
-          description: Connect Slack to a Netdata Cloud Space, ask Netdata AI questions in channels and direct messages, and choose a Room for new threads.
+          description: Connect chat apps to a Netdata Cloud Space so your team can ask Netdata AI about nodes in a Room.
           keywords:
             - chat connections
-            - Slack
-            - slash commands
-            - /netdata room
+            - Netdata AI
+        items:
+          - meta:
+              label: Slack
+              edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/chat-connections/slack.md
+              description: Connect Slack to Netdata AI, ask questions in channels and direct messages, and choose a Room with /netdata room.
+              keywords:
+                - Slack
+                - slash commands
+                - /netdata room
       - meta:
           label: Infrastructure Knowledge
           edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/infrastructure-knowledge.md
