@@ -261,7 +261,7 @@ modules:
               required: false
               group: Base
               detailed_description: |
-                A job is identified by the host and port in `dsn`, or by the host and instance name when the DSN names an instance without a port. A DSN in the `odbc:` form or with quoted values, or one that connects through named pipes, is identified by the job name.
+                A job is identified by the host and port in `dsn`, or by the host and instance name when the DSN names an instance without a port. A DSN in the `odbc:` form or with quoted values, or one that connects through named pipes or the dedicated admin connection, is identified by the job name.
 
             - name: collect_disabled_jobs
               description: Also create execution charts for disabled SQL Server Agent jobs. The enabled/disabled status chart always covers every job.
