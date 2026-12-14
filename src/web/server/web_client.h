@@ -172,7 +172,6 @@ struct response {
     size_t sent;            // current data length sent to output
 #ifdef ENABLE_PROMQL
     struct promql_body *promql_body;
-    struct netdata_promql_allocation_handle_t *promql_window;
     uint64_t promql_sent;
 #endif
     short int code;         // the HTTP response code

@@ -793,8 +793,8 @@ Ordinary tier0 assertions use its decoded retained value, including existing cod
 
 The cold-read process also exercises the live contexts bridge, alias/origin sharing, tier seams and replay,
 discovery bounds, original metadata pointer reuse through field replacement, archived label loading/cache reuse,
-form parsing, native handlers and ordinary API dispatch. Output checks cover bounded plain/gzip backing, refused
-backing, native send windows and immediate pooled-client release. Controlled MQTT/ACLK sources cover short writes,
+form parsing, native handlers and ordinary API dispatch. Output checks cover accounted plain and gzip bodies,
+allocation failures, partial writes from sealed blocks, retries and pooled-client release. Controlled MQTT/ACLK sources cover short writes,
 packet ceilings, acknowledgement/discard ownership and errors. Operation checks cover socket retirement, copied IDs, descriptor reuse, deadline
 precedence, watcher retirement and shutdown.
 

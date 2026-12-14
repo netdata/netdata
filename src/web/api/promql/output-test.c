@@ -351,23 +351,30 @@ static int native_delivery(PROMQL_BODY *body, uint64_t points) {
     while(!errors && offset < length) {
         if(++iterations > length + 1024) { errors++; break; }
         if(client->response.promql_body) {
+            size_t available;
+            const uint8_t *span = promql_body_span(body, sent, &available);
             ssize_t written = web_client_send(client);
-            if(written < 0) { errors++; break; }
+            if(written < 0 || (size_t)written > available) { errors++; break; }
+            short_write |= written > 0 && (size_t)written < available;
+            if(!written && available) {
+                size_t retry;
+                errors += promql_body_span(body, client->response.promql_sent, &retry) != span || retry != available;
+            }
             sent += (uint64_t)written;
+            if(client->response.promql_body) errors += sent != client->response.promql_sent;
         }
-        short_write |= client->response.sent > 0 && client->response.sent < client->response.data->len;
         ssize_t bytes = recv(pair[1], received, sizeof(received), MSG_DONTWAIT);
         if(bytes < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         int error = 0;
         if(bytes <= 0 || !promql_body_read(body, offset, expected, (size_t)bytes, NULL, &error) ||
            memcmp(received, expected, (size_t)bytes)) { errors++; break; }
         offset += (uint64_t)bytes;
-        errors += client->response.data->len > PROMQL_BODY_WINDOW || client->response.promql_sent > length;
+        errors += client->response.data->len != 0 || client->response.sent != 0 || client->response.promql_sent > length;
     }
     errors += !short_write || offset != length || sent != length;
     if(!errors) {
         if(client->response.promql_body) errors += web_client_send(client) != 0;
-        if(keepalive) errors += client->response.promql_body != NULL || client->response.promql_window != NULL;
+        if(keepalive) errors += client->response.promql_body != NULL;
         else errors += !web_client_flag_check(client, WEB_CLIENT_FLAG_DEAD);
     }
 done:
@@ -375,7 +382,7 @@ done:
     if(pair[0] >= 0) close(pair[0]);
     if(pair[1] >= 0) close(pair[1]);
     errors += native_memory != 0;
-    // An unfinished response must also release its body and transfer-window lease.
+    // An unfinished response must also release its body.
     client = web_client_create(&native_memory);
     if(promql_body_acquire(body)) {
         if(!web_client_attach_promql_body(client, body)) { promql_body_release(body); errors++; }

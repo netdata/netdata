@@ -24,24 +24,10 @@ uint64_t web_client_response_length(const struct web_client *w) {
 }
 
 #ifdef ENABLE_PROMQL
-typedef struct { netdata_promql_allocation_handle_t *lease; uint32_t status; } PROMQL_SEND_WINDOW;
-
-static void promql_send_window_account(void *context, void *handle __maybe_unused,
-                                       const netdata_promql_accounting_context_t *account) {
-    PROMQL_SEND_WINDOW *window = context;
-    window->status = netdata_promql_allocation_acquire(account, NETDATA_PROMQL_MEMORY_BORROWED_VIEW,
-                                                       PROMQL_BODY_WINDOW, &window->lease);
-}
-
 bool web_client_attach_promql_body(struct web_client *w, struct promql_body *body) {
     if(!promql_body_is_sealed(body)) return false;
-    PROMQL_SEND_WINDOW window = {0};
-    if(promql_body_accounted(body, promql_send_window_account, &window, NULL) != NETDATA_PROMQL_OK ||
-       window.status != NETDATA_PROMQL_OK) return false;
-    if(w->response.promql_window) netdata_promql_allocation_release(w->response.promql_window);
     promql_body_release(w->response.promql_body);
     w->response.promql_body = body;
-    w->response.promql_window = window.lease;
     w->response.promql_sent = 0;
     w->response.sent = 0;
     if(w->response.zinitialized) {
@@ -51,13 +37,10 @@ bool web_client_attach_promql_body(struct web_client *w, struct promql_body *bod
     w->response.zoutput = false;
     web_client_flag_clear(w, WEB_CLIENT_CHUNKED_TRANSFER);
     buffer_flush(w->response.data);
-    buffer_need_bytes(w->response.data, PROMQL_BODY_WINDOW + 1);
     return true;
 }
 
 void web_client_clear_promql_response(struct web_client *w) {
-    if(w->response.promql_window) netdata_promql_allocation_release(w->response.promql_window);
-    w->response.promql_window = NULL;
     promql_body_release(w->response.promql_body);
     w->response.promql_body = NULL;
     w->response.promql_sent = 0;
@@ -1982,22 +1965,17 @@ static ssize_t web_client_send_promql(struct web_client *w) {
         else web_client_request_done(w);
         return 0;
     }
-    if(w->response.sent == w->response.data->len) {
-        size_t count = (size_t)MIN(length - w->response.promql_sent, (uint64_t)PROMQL_BODY_WINDOW);
-        int error;
-        if(!promql_body_read(w->response.promql_body, w->response.promql_sent, w->response.data->buffer, count, NULL, &error)) {
-            WEB_CLIENT_IS_DEAD(w);
-            return -1;
-        }
-        w->response.sent = 0;
-        w->response.data->len = count;
-        w->response.data->buffer[count] = 0;
+    // The sealed body owns this block. Until a write succeeds, TLS retries
+    // see the same pointer and length at the same offset.
+    size_t count;
+    const uint8_t *span = promql_body_span(w->response.promql_body, w->response.promql_sent, &count);
+    if(unlikely(!span || !count)) {
+        WEB_CLIENT_IS_DEAD(w);
+        return -1;
     }
-    ssize_t bytes = web_client_send_data(w, w->response.data->buffer + w->response.sent,
-                                          w->response.data->len - w->response.sent, MSG_DONTWAIT);
+    ssize_t bytes = web_client_send_data(w, span, count, MSG_DONTWAIT);
     if(bytes > 0) {
         w->statistics.sent_bytes += (uint64_t)bytes;
-        w->response.sent += (size_t)bytes;
         w->response.promql_sent += (uint64_t)bytes;
     }
     else if(bytes < 0) WEB_CLIENT_IS_DEAD(w);
