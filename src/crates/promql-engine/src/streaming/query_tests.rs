@@ -2997,6 +2997,9 @@ fn overlapping_windows_expire_counts_pairs_and_first_operands_across_gaps() {
         ("idelta", [2.0, 1.0, 1.0, -3.0, 1.0]),
         ("count_over_time", [3.0, 3.0, 2.0, 3.0, 3.0]),
         ("present_over_time", [1.0; 5]),
+        // The markers at 3s and 6s cannot open or end a live interval.
+        ("first_over_time", [1.0, 2.0, 4.0, 4.0, 5.0]),
+        ("last_over_time", [4.0, 5.0, 5.0, 2.0, 3.0]),
         ("changes", [2.0, 2.0, 1.0, 2.0, 2.0]),
         ("resets", [0.0, 0.0, 0.0, 1.0, 1.0]),
         ("delta", [4.0, 4.0, 2.5, -8.0 / 3.0, -8.0 / 3.0]),

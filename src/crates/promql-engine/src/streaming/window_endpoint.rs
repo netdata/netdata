@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{window::LiveSlots, *};
+use super::{
+    window::{LiveSlots, WindowUnits},
+    *,
+};
 use crate::{
     accounting::AccountedBox,
     histogram_work::HistogramWork,
@@ -7,7 +10,7 @@ use crate::{
     range_step::Output,
     result::{OwnedHistogram, OwnedValue},
     shared::Strong,
-    statistics::{OwnedSamples, ValueParts, add_units, weight},
+    statistics::{OwnedSamples, ValueParts, weight},
     streaming::{Row, SeriesReader, SeriesSource},
 };
 
@@ -69,7 +72,7 @@ impl MovingEndpoint {
             Self::Last(state) => {
                 if let Some(current) = current {
                     let state = state.as_mut().expect("mixed last endpoint");
-                    let units = state.units.settle(0);
+                    let (units, _) = state.units.settle();
                     Ok((endpoint_output((units != 0).then_some(current), units), units))
                 } else {
                     settle(state, next, row)
@@ -160,12 +163,13 @@ impl FirstValue {
 #[derive(Default)]
 struct FirstSlot {
     first: Option<FirstValue>,
-    units: u64,
+    expiry: u64,
 }
 
 pub(super) struct First {
     slots: LiveSlots<FirstSlot>,
     floats: OwnedSamples,
+    units: u64,
 }
 
 impl Endpoint for First {
@@ -173,6 +177,7 @@ impl Endpoint for First {
         Ok(Self {
             slots: LiveSlots::new(capacity, FirstSlot::default, account)?,
             floats: OwnedSamples::new(account, 0),
+            units: 0,
         })
     }
 
@@ -184,21 +189,28 @@ impl Endpoint for First {
         live: usize,
         row: &Row,
     ) -> Result<(), ExecutionError> {
-        let mut captured = None;
-        let mut floats = 0;
-        for slot in self.slots.live_mut(live).skip(skip) {
-            add_units(&mut slot.units, units, row.account);
-            if slot.first.is_none() {
-                if captured.is_none() {
-                    captured = Some(FirstValue::capture(sample, row)?);
-                }
-                floats += u64::from(matches!(captured, Some(FirstValue::Float(_))));
-                // Several newly occupied windows can have the same first histogram.
-                slot.first = captured.clone();
-            }
+        self.slots.credit(&mut self.units, skip..live, units, row.account, |s| &mut s.expiry);
+        // A point that filled a future window also filled every earlier
+        // future window. Only the head can differ on an exact-edge tie.
+        let head = skip == 0 && self.slots.at_mut(0).first.is_none();
+        if !head && self.slots.at_mut(live - 1).first.is_some() {
+            return Ok(());
         }
-        if floats != 0 {
-            self.floats.add(floats);
+        let first = FirstValue::capture(sample, row)?;
+        let mut count = u64::from(head);
+        for index in (1..live).rev() {
+            let slot = self.slots.at_mut(index);
+            if slot.first.is_some() {
+                break;
+            }
+            slot.first = Some(first.clone());
+            count += 1;
+        }
+        if matches!(first, FirstValue::Float(_)) {
+            self.floats.add(count);
+        }
+        if head {
+            self.slots.at_mut(0).first = Some(first);
         }
         Ok(())
     }
@@ -209,25 +221,26 @@ impl Endpoint for First {
         row: &Row,
     ) -> Result<(Option<ValueParts>, u64), ExecutionError> {
         let slot = self.slots.settle(FirstSlot::default());
+        let units = self.slots.expire(&mut self.units, slot.expiry, |s| s.expiry);
         if matches!(slot.first, Some(FirstValue::Float(_))) {
             self.floats.resize(self.floats.units() - 1);
         }
         Ok((
             slot.first.map(|value| value.finish(row)).transpose()?,
-            slot.units,
+            units,
         ))
     }
 }
 
 pub(super) struct Last {
-    units: LiveSlots<u64>,
+    units: WindowUnits,
     last: SelectedEndpoint,
 }
 
 impl Endpoint for Last {
     fn new(capacity: usize, account: &QueryAccounting) -> Result<Self, ExecutionError> {
         Ok(Self {
-            units: LiveSlots::new(capacity, || 0, account)?,
+            units: WindowUnits::new(capacity, account)?,
             last: SelectedEndpoint::default(),
         })
     }
@@ -242,9 +255,7 @@ impl Endpoint for Last {
     ) -> Result<(), ExecutionError> {
         self.last
             .update_with(FoldKind::Last, sample, HistogramWork::streaming(row))?;
-        for credit in self.units.live_mut(live).skip(skip) {
-            add_units(credit, units, row.account);
-        }
+        self.units.receive(units, skip..live, row.account);
         Ok(())
     }
 
@@ -253,7 +264,7 @@ impl Endpoint for Last {
         next_lower: Option<i64>,
         row: &Row,
     ) -> Result<(Option<ValueParts>, u64), ExecutionError> {
-        let units = self.units.settle(0);
+        let (units, _) = self.units.settle();
         if units == 0 {
             return Ok((None, 0));
         }
