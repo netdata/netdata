@@ -51,8 +51,7 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			dsn:  "DATABASE=sample;HOSTNAME=2001:DB8::1;PORT=50000",
 			want: target("2001:db8::1", "50000", "SAMPLE"),
 		},
-		// Without DATABASE the client connects to the server's default
-		// database, the same on every Agent.
+		// A DSN without DATABASE still names the host and port.
 		"no database": {
 			dsn:  "HOSTNAME=192.0.2.10;PORT=50000;UID=monitor",
 			want: target("192.0.2.10", "50000", ""),
