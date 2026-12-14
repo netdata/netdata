@@ -52,6 +52,8 @@ size_t simple_pattern_exact_entries(SIMPLE_PATTERN *p, size_t max_len);
 // check if string contains pattern wildcards (*, ! prefix, or separators)
 bool simple_pattern_contains_wildcards(const char *str, const char *separators);
 
+int simple_pattern_unittest(void);
+
 #define SIMPLE_PATTERN_DEFAULT_WEB_SEPARATORS ",|\t\r\n\f\v"
 
 #define is_valid_sp(x) ((x) && *(x) && !((x)[0] == '*' && (x)[1] == '\0'))
