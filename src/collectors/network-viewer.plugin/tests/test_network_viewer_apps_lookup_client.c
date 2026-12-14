@@ -375,10 +375,10 @@ static bool run_roundtrip_test(const char *run_dir)
         goto cleanup_client;
 
     uint64_t worker_le_50ms =
-        counter_value(&apps_lookup_worker_duration_le_1ms) +
-        counter_value(&apps_lookup_worker_duration_le_5ms) +
-        counter_value(&apps_lookup_worker_duration_le_10ms) +
-        counter_value(&apps_lookup_worker_duration_le_50ms);
+        ipc_latency_histogram_get(&apps_lookup_worker_duration, 0) +
+        ipc_latency_histogram_get(&apps_lookup_worker_duration, 1) +
+        ipc_latency_histogram_get(&apps_lookup_worker_duration, 2) +
+        ipc_latency_histogram_get(&apps_lookup_worker_duration, 3);
     if (!expect_ok(worker_le_50ms >= 2, "mock worker requests exceeded the local 50ms bucket"))
         goto cleanup_client;
 
@@ -395,8 +395,8 @@ static bool run_roundtrip_test(const char *run_dir)
             "stable known PID cache hits triggered extra APPS_LOOKUP requests"))
         goto cleanup_client;
     uint64_t handler_le_5ms =
-        counter_value(&apps_lookup_handler_overhead_le_1ms) +
-        counter_value(&apps_lookup_handler_overhead_le_5ms);
+        ipc_latency_histogram_get(&apps_lookup_handler_overhead, 0) +
+        ipc_latency_histogram_get(&apps_lookup_handler_overhead, 1);
     if (!expect_ok(handler_le_5ms >= 12, "Function handler overhead exceeded the local 5ms bucket"))
         goto cleanup_client;
 

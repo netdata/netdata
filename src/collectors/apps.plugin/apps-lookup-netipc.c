@@ -6,20 +6,14 @@
 #ifdef OS_LINUX
 
 #include "libnetdata/netipc/netipc_netdata.h"
+#include "collectors/collectors-ipc/ipc-latency-histogram.h"
 
 static nipc_managed_server_t apps_lookup_server;
 static ND_THREAD *apps_lookup_netipc_thread = NULL;
 
 static uint64_t apps_lookup_requests_responded = 0;
 static uint64_t apps_lookup_requests_error = 0;
-static uint64_t apps_lookup_duration_le_1ms = 0;
-static uint64_t apps_lookup_duration_le_5ms = 0;
-static uint64_t apps_lookup_duration_le_10ms = 0;
-static uint64_t apps_lookup_duration_le_50ms = 0;
-static uint64_t apps_lookup_duration_le_100ms = 0;
-static uint64_t apps_lookup_duration_le_500ms = 0;
-static uint64_t apps_lookup_duration_le_1000ms = 0;
-static uint64_t apps_lookup_duration_gt_1000ms = 0;
+static IPC_LATENCY_HISTOGRAM apps_lookup_duration = { 0 };
 
 #ifdef NETDATA_APPS_LOOKUP_TEST_HOOKS
 static usec_t apps_lookup_test_lock_started_ut = 0;
@@ -69,28 +63,6 @@ static void apps_lookup_counter_inc(uint64_t *counter)
 static uint64_t apps_lookup_counter_get(uint64_t *counter)
 {
     return __atomic_load_n(counter, __ATOMIC_RELAXED);
-}
-
-static void apps_lookup_duration_observe(usec_t duration_ut)
-{
-    uint64_t duration_ms = duration_ut / USEC_PER_MS;
-
-    if (duration_ms <= 1)
-        apps_lookup_counter_inc(&apps_lookup_duration_le_1ms);
-    else if (duration_ms <= 5)
-        apps_lookup_counter_inc(&apps_lookup_duration_le_5ms);
-    else if (duration_ms <= 10)
-        apps_lookup_counter_inc(&apps_lookup_duration_le_10ms);
-    else if (duration_ms <= 50)
-        apps_lookup_counter_inc(&apps_lookup_duration_le_50ms);
-    else if (duration_ms <= 100)
-        apps_lookup_counter_inc(&apps_lookup_duration_le_100ms);
-    else if (duration_ms <= 500)
-        apps_lookup_counter_inc(&apps_lookup_duration_le_500ms);
-    else if (duration_ms <= 1000)
-        apps_lookup_counter_inc(&apps_lookup_duration_le_1000ms);
-    else
-        apps_lookup_counter_inc(&apps_lookup_duration_gt_1000ms);
 }
 
 struct apps_lookup_staged_label {
@@ -292,7 +264,7 @@ static bool apps_lookup_handler(
         apps_lookup_free_staged_pid(&staged[i]);
     freez(staged);
 
-    apps_lookup_duration_observe(now_monotonic_usec() - started_ut);
+    ipc_latency_histogram_observe(&apps_lookup_duration, now_monotonic_usec() - started_ut);
 
     if (ok)
         apps_lookup_counter_inc(&apps_lookup_requests_responded);
@@ -377,46 +349,27 @@ void apps_lookup_netipc_send_charts_to_netdata(usec_t dt)
         fprintf(stdout,
                 "CHART netdata.collector_ipc_apps_lookup_server_requests '' 'Apps Plugin APPS_LOOKUP Server Requests' 'requests/s' apps.plugin netdata.collector.ipc.apps_lookup.server.requests line 140030 %d\n"
                 "DIMENSION requests_responded '' incremental 1 1\n"
-                "DIMENSION requests_error '' incremental 1 1\n"
-                "CHART netdata.collector_ipc_apps_lookup_server_duration '' 'Apps Plugin APPS_LOOKUP Server Request Duration' 'requests/s' apps.plugin netdata.collector.ipc.apps_lookup.server.request_duration_ms stacked 140031 %d\n"
-                "DIMENSION le_1ms '' incremental 1 1\n"
-                "DIMENSION le_5ms '' incremental 1 1\n"
-                "DIMENSION le_10ms '' incremental 1 1\n"
-                "DIMENSION le_50ms '' incremental 1 1\n"
-                "DIMENSION le_100ms '' incremental 1 1\n"
-                "DIMENSION le_500ms '' incremental 1 1\n"
-                "DIMENSION le_1000ms '' incremental 1 1\n"
-                "DIMENSION gt_1000ms '' incremental 1 1\n",
-                update_every, update_every);
+                "DIMENSION requests_error '' incremental 1 1\n",
+                update_every);
+        ipc_latency_histogram_chart_definition(
+            "netdata.collector_ipc_apps_lookup_server_duration",
+            "Apps Plugin APPS_LOOKUP Server Request Duration",
+            "requests/s",
+            "apps.plugin",
+            "netdata.collector.ipc.apps_lookup.server.request_duration_ms",
+            140031,
+            update_every);
     }
 
     fprintf(stdout,
             "BEGIN netdata.collector_ipc_apps_lookup_server_requests %" PRIu64 "\n"
             "SET requests_responded = %" PRIu64 "\n"
             "SET requests_error = %" PRIu64 "\n"
-            "END\n"
-            "BEGIN netdata.collector_ipc_apps_lookup_server_duration %" PRIu64 "\n"
-            "SET le_1ms = %" PRIu64 "\n"
-            "SET le_5ms = %" PRIu64 "\n"
-            "SET le_10ms = %" PRIu64 "\n"
-            "SET le_50ms = %" PRIu64 "\n"
-            "SET le_100ms = %" PRIu64 "\n"
-            "SET le_500ms = %" PRIu64 "\n"
-            "SET le_1000ms = %" PRIu64 "\n"
-            "SET gt_1000ms = %" PRIu64 "\n"
             "END\n",
             dt,
             apps_lookup_counter_get(&apps_lookup_requests_responded),
-            apps_lookup_counter_get(&apps_lookup_requests_error),
-            dt,
-            apps_lookup_counter_get(&apps_lookup_duration_le_1ms),
-            apps_lookup_counter_get(&apps_lookup_duration_le_5ms),
-            apps_lookup_counter_get(&apps_lookup_duration_le_10ms),
-            apps_lookup_counter_get(&apps_lookup_duration_le_50ms),
-            apps_lookup_counter_get(&apps_lookup_duration_le_100ms),
-            apps_lookup_counter_get(&apps_lookup_duration_le_500ms),
-            apps_lookup_counter_get(&apps_lookup_duration_le_1000ms),
-            apps_lookup_counter_get(&apps_lookup_duration_gt_1000ms));
+            apps_lookup_counter_get(&apps_lookup_requests_error));
+    ipc_latency_histogram_chart_values("netdata.collector_ipc_apps_lookup_server_duration", dt, &apps_lookup_duration);
 }
 
 #endif /* OS_LINUX */
