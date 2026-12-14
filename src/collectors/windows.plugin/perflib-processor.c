@@ -404,6 +404,10 @@ do_processors(PERF_DATA_BLOCK *pDataBlock, const char *object_name, bool process
             interrupts_read = true;
         }
 
+        // The processor count does not depend on the _Total chart's sample.
+        if (is_total && !cpus_var)
+            cpus_var = rrdvar_host_variable_add_and_acquire(localhost, "active_processors");
+
         // The dimensions are percentages of the sum of their deltas: one missing (zeroed) counter would make the
         // others fill 100% (idle missing: 100% busy), and on its return its whole counter would be one delta. Skip
         // the sample instead, so the next one spans the gap for every dimension.
@@ -439,8 +443,6 @@ do_processors(PERF_DATA_BLOCK *pDataBlock, const char *object_name, bool process
 
             if (!is_total)
                 rrdlabels_add(p->st->rrdlabels, "cpu", windows_shared_buffer, RRDLABEL_SRC_AUTO);
-            else
-                cpus_var = rrdvar_host_variable_add_and_acquire(localhost, "active_processors");
         }
 
         uint64_t user = p->percentUserTime.current.Data;
