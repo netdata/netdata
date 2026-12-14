@@ -18,7 +18,8 @@ use std::ffi::c_void;
 // Private opt-in for Netdata's allocation handles. A zero value returned by
 // an arbitrary callback says nothing about its next snapshot.
 #[cfg(any(test, feature = "netdata-provider"))]
-#[cfg_attr(feature = "netdata-provider", unsafe(no_mangle))]
+// Tests also need one address across independently optimized codegen units.
+#[unsafe(no_mangle)]
 pub(super) extern "C" fn netdata_promql_accounted_resources(
     _: *mut c_void,
     _: *mut c_void,

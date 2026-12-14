@@ -314,9 +314,11 @@ mod tests {
                     "case{case}/page{page}"
                 );
                 assert_eq!(result.annotation, None);
+                // Membership supplies the first center digit, saving one scan.
+                // Raw NaNs still finish in the membership pass alone.
                 assert_eq!(
                     source.counters.opened.load(Ordering::Relaxed),
-                    [4, 4, 5, 1, 1, 1, 3, 3][case]
+                    [3, 3, 4, 1, 1, 1, 2, 2][case]
                 );
                 assert_eq!(source.counters.peak.load(Ordering::Relaxed), 1);
                 assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);

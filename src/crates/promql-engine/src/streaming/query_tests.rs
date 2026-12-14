@@ -9715,7 +9715,7 @@ fn grouped_window_keeps_float_order_across_a_mixed_tick() {
         provider.series[1].source.sample = point::<2>;
         provider.series[2].source.sample = point::<3>;
         // (1, 2, 3) and (3, 6, 9) survive. The middle mixed group warns once.
-        let (answer, observed) = collect(&query, &provider, range(1000, 3000, 1000));
+        let (answer, _, account) = collect_with_account(&query, &provider, range(1000, 3000, 1000));
         assert_eq!(answer.series.len(), 1);
         assert_eq!(
             floats(&answer.series[0]),
@@ -9726,7 +9726,8 @@ fn grouped_window_keeps_float_order_across_a_mixed_tick() {
             answer.annotations.iter().next().unwrap().kind,
             AnnotationKind::MixedFloatsHistogramsAggregation
         );
-        observed.assert_memory_released();
+        drop(answer);
+        account.snapshot().assert_memory_released();
     }
     engine.accounting.snapshot().assert_memory_released();
 }
