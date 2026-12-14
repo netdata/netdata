@@ -165,7 +165,7 @@ Metrics:
 | ipv6.udppackets | IPv6 UDP Packets | received, sent | packets/s |
 | ipv6.icmp | IPv6 ICMP Packets | received, sent | packets/s |
 | ipv6.errors | IPv6 Errors | InDiscards, OutDiscards, InHdrErrors, InAddrErrors, InUnknownProtos, OutNoRoutes | packets/s |
-| ipv6.icmpmsg | IPv6 ICMP Packets | InEchoReps, OutEchoReps, InDestUnreachs, OutDestUnreachs, InRedirects, OutRedirects, InEchos, OutEchos, InTimeExcds, OutTimeExcds, InParmProbs, OutParmProbs, InTimestamps, OutTimestamps, InTimestampReps, OutTimestampReps | packets/s |
+| ipv6.icmpmsg | IPv6 ICMP Packets | InEchoReps, OutEchoReps, InDestUnreachs, OutDestUnreachs, InRedirects, OutRedirects, InEchos, OutEchos, InTimeExcds, OutTimeExcds, InParmProbs, OutParmProbs | packets/s |
 
 
 ### Per network device
