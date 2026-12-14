@@ -807,8 +807,7 @@ static uint32_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms,
     PROMQL_PROJECTION *forward = &cursor->forward;
     if(cursor->page_limit && !forward->pos.ended) {
         const RRDENG_DEMAND_PAGE *page = &cursor->forward_page;
-        uint64_t position = page_position(page, forward->pos.next);
-        if(position < cursor->page_limit) {
+        for(uint64_t position = page_position(page, forward->pos.next); position < cursor->page_limit; position++) {
             // Page binding proved the cursor and span bounds, which also bound this conversion.
             time_t timestamp = likely(page->cadence == 1) ? forward->pos.next :
                 page->first + (time_t)position * page->cadence;
@@ -849,7 +848,6 @@ static uint32_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms,
                 forward->pos.ended = true;
             }
             else forward->pos.next = timestamp + 1;
-            write_point(out, time_ms, bits);
             cursor->to_ms = time_ms;
             // A peer may inspect the counters before this reader asks for another page.
             if(position + 1 == cursor->page_limit)
@@ -859,7 +857,10 @@ static uint32_t cursor_next_point(PROMQL_CURSOR *cursor, int64_t until_ms,
                 cursor->from_ms = time_ms + 1;
                 rrdeng_reader_window_trim(forward->reader, forward->pos.next);
                 *released = time_ms;
+                // Unit cadence and a bound successor are guaranteed by consume.
+                if(bits == PROMQL_STALE_BITS && time_ms < until_ms) continue;
             }
+            write_point(out, time_ms, bits);
             return NETDATA_PROMQL_OK;
         }
     }
