@@ -606,7 +606,7 @@ This section documents every field type, option, and behavior for quick referenc
 ```json
 {
   "type": "bar-with-integer", // Progress bars with values
-  "max": 100,                 // Required for bars
+  "max": 100,                 // Value that fills the bar; omit it to use the highest returned value
   "units": "%"
 }
 ```
@@ -1094,7 +1094,7 @@ if (tail_mode) {
 
 ### For Simple Tables
 1. Always include one `unique_key` column
-2. Use `bar-with-integer` for metrics with `max` values
+2. Use `bar-with-integer` for metrics shown as bars; set `max` when the scale is fixed, such as 100 for percentages
 3. Add `filter: "range"` for numbers, `"multiselect"` for categories
 4. Use `rowOptions` for status indication
 5. Set meaningful `default_sort_column`

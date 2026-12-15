@@ -20,7 +20,7 @@ const (
 	FieldTypeString
 	// FieldTypeDetailString is used when the UI expects the detail-string type.
 	FieldTypeDetailString
-	// FieldTypeBarWithInteger is for progress-style values; set Max for bars.
+	// FieldTypeBarWithInteger is for progress-style values; set Max when the scale is fixed.
 	FieldTypeBarWithInteger
 	// FieldTypeDuration is for duration values paired with a duration transform.
 	FieldTypeDuration
