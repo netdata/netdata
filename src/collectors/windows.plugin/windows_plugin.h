@@ -36,6 +36,7 @@ void windows_plugin_instance_chart_id(
 
 // Windows API
 int do_GetSystemUptime(int update_every, usec_t dt);
+int do_GetRebootRequired(int update_every, usec_t dt);
 int do_GetSystemRAM(int update_every, usec_t dt);
 int do_GetPowerSupply(int update_every, usec_t dt);
 int do_GetServicesStatus(int update_every, usec_t dt);
