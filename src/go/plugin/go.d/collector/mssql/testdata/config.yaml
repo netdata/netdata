@@ -11,6 +11,10 @@ functions:
     disabled: no
     limit: 500
     time_window_days: 7
+  query_history:
+    disabled: yes
+    timeout: 20
+    limit: 1000
   error_info:
     disabled: no
     session_name: "netdata_errors"

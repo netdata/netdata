@@ -384,9 +384,9 @@ func (f *funcTopQueries) buildTopQueriesSQL(source statsSource, cols []queryColu
 	if source == statsSourcePlanCache {
 		return f.buildPlanCacheSQL(cols, sortColumn, timeWindowDays, limit)
 	}
-	filter := ""
+	var filter queryStoreFilter
 	if timeWindowDays > 0 {
-		filter = fmt.Sprintf("WHERE rsi.start_time >= DATEADD(day, -%d, GETUTCDATE())", timeWindowDays)
+		filter = queryStoreLastDays(timeWindowDays)
 	}
 	return f.router.queryStore.buildSQL(cols, sortColumn, filter, limit)
 }

@@ -145,7 +145,7 @@ func TestQueryStoreColumns_AzureSQLDatabaseUsesCurrentDatabase(t *testing.T) {
 
 func TestQueryStoreSQL_QuotesDatabaseLabel(t *testing.T) {
 	store := newQueryStore(&testDeps{})
-	query := store.buildSQL([]queryColumn{queryColumns[2], queryColumns[3]}, "calls", "", 10)
+	query := store.buildSQL([]queryColumn{queryColumns[2], queryColumns[3]}, "calls", queryStoreFilter{}, 10)
 
 	assert.Contains(t, query, "QUOTENAME(name, '''')")
 	assert.NotContains(t, query, "''' + name + N'''")
@@ -164,7 +164,7 @@ func TestQueryStore_LeavesOutDatabasesThatCannotBeOpened(t *testing.T) {
 
 	_, err = store.columns(context.Background())
 	assert.ErrorIs(t, err, errQueryStoreNotEnabled)
-	assert.Contains(t, store.buildSQL(queryColumns[:4], "calls", "", 10), queryStoreDatabases)
+	assert.Contains(t, store.buildSQL(queryColumns[:4], "calls", queryStoreFilter{}, 10), queryStoreDatabases)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -176,7 +176,7 @@ func TestQueryStoreSQL_AzureSQLDatabaseUsesCurrentDatabase(t *testing.T) {
 		},
 	})
 
-	query := store.buildSQL([]queryColumn{queryColumns[2], queryColumns[3]}, "calls", "", 10)
+	query := store.buildSQL([]queryColumn{queryColumns[2], queryColumns[3]}, "calls", queryStoreFilter{}, 10)
 
 	assert.Contains(t, query, "DB_NAME() AS [database]")
 	assert.Contains(t, query, "FROM sys.query_store_query q")

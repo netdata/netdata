@@ -93,13 +93,14 @@ func newRouter(deps Deps, log *logger.Logger, cfg FunctionsConfig) *router {
 		handlers:   make(map[string]funcapi.MethodHandler),
 	}
 	r.handlers[topQueriesMethodID] = newFuncTopQueries(r)
+	r.handlers[queryHistoryMethodID] = newFuncQueryHistory(r)
 	r.handlers[deadlockInfoMethodID] = newFuncDeadlockInfo(r)
 	r.handlers[errorInfoMethodID] = newFuncErrorInfo(r)
 	return r
 }
 
 // Compile-time interface check.
-var _ funcapi.MethodHandler = (*router)(nil)
+var _ funcapi.RawMethodHandler = (*router)(nil)
 
 func (r *router) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
 	if h, ok := r.handlers[method]; ok {
@@ -115,6 +116,14 @@ func (r *router) Handle(ctx context.Context, method string, params funcapi.Resol
 	return funcapi.NotFoundResponse(method)
 }
 
+// HandleRaw serves the methods that declare RawRequest.
+func (r *router) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	if h, ok := r.handlers[req.Method].(funcapi.RawMethodHandler); ok {
+		return h.HandleRaw(ctx, req)
+	}
+	return funcapi.NotFoundResponse(req.Method)
+}
+
 func (r *router) Cleanup(ctx context.Context) {
 	for _, h := range r.handlers {
 		h.Cleanup(ctx)
@@ -124,6 +133,7 @@ func (r *router) Cleanup(ctx context.Context) {
 func Methods() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{
 		topQueriesFunctionConfig(),
+		queryHistoryFunctionConfig(),
 		deadlockInfoFunctionConfig(),
 		errorInfoFunctionConfig(),
 	}

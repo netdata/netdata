@@ -17,48 +17,18 @@ import (
 func TestMSSQLMethods(t *testing.T) {
 	methods := Methods()
 
-	req := require.New(t)
-	req.Len(methods, 3)
-
-	topIdx := -1
-	deadlockIdx := -1
-	errorIdx := -1
-	for i := range methods {
-		switch methods[i].ID {
-		case "top-queries":
-			topIdx = i
-		case "deadlock-info":
-			deadlockIdx = i
-		case "error-info":
-			errorIdx = i
-		}
+	ids := make([]string, 0, len(methods))
+	for _, method := range methods {
+		ids = append(ids, method.ID)
 	}
+	assert.Equal(t, []string{"top-queries", "query-history", "deadlock-info", "error-info"}, ids)
 
-	req.NotEqual(-1, topIdx, "expected top-queries method")
-	req.NotEqual(-1, deadlockIdx, "expected deadlock-info method")
-	req.NotEqual(-1, errorIdx, "expected error-info method")
-
-	topMethod := methods[topIdx]
-	req.Equal("Top Queries", topMethod.Name)
-	req.NotEmpty(topMethod.RequiredParams)
-
-	deadlockMethod := methods[deadlockIdx]
-	req.Equal("Deadlock Info", deadlockMethod.Name)
-	req.Empty(deadlockMethod.RequiredParams)
-
-	errorMethod := methods[errorIdx]
-	req.Equal("Error Info", errorMethod.Name)
-	req.Empty(errorMethod.RequiredParams)
-
-	var sortParam *funcapi.ParamConfig
-	for i := range topMethod.RequiredParams {
-		if topMethod.RequiredParams[i].ID == "__sort" {
-			sortParam = &topMethod.RequiredParams[i]
-			break
-		}
+	// The sort options must be known before any job runs.
+	for _, method := range methods[:2] {
+		require.Len(t, method.RequiredParams, 1, method.ID)
+		assert.Equal(t, paramSort, method.RequiredParams[0].ID, method.ID)
+		assert.NotEmpty(t, method.RequiredParams[0].Options, method.ID)
 	}
-	req.NotNil(sortParam, "expected __sort required param")
-	req.NotEmpty(sortParam.Options)
 }
 
 // planCacheProbeColumns is the subset a SQL Server 2014 instance exposes for the columns
