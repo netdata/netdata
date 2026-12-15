@@ -4,6 +4,7 @@ package mssql
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -51,20 +52,35 @@ func planMetrics(t *testing.T, c *Collector, e *chartengine.Engine) chartengine.
 }
 
 func TestCollector_Check(t *testing.T) {
-	for name, tc := range map[string]struct{ permissionDenied, missingView bool }{
+	for name, tc := range map[string]struct {
+		permissionDenied, missingView bool
+		missingCounter                string
+	}{
 		"ready":                       {},
 		"performance counters denied": {permissionDenied: true},
 		"instance views unavailable":  {missingView: true},
+		"missing batch requests":      {missingCounter: queryBatchRequests},
+		"missing errors":              {missingCounter: querySQLErrors},
+		"missing page splits":         {missingCounter: queryAccessMethods},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, m := mockCollector(t)
 			m.ExpectQuery(queryVersion).
 				WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("16.0", 3))
-			batch := m.ExpectQuery(queryBatchRequests)
-			if tc.permissionDenied {
-				batch.WillReturnError(errors.New("access denied"))
-			} else {
-				batch.WillReturnRows(sqlmock.NewRows([]string{"requests"}).AddRow(313))
+			for _, query := range []string{queryBatchRequests, querySQLErrors, queryAccessMethods} {
+				q := m.ExpectQuery(query)
+				if tc.permissionDenied {
+					q.WillReturnError(errors.New("access denied"))
+					break
+				}
+				rows := sqlmock.NewRows([]string{"value"})
+				if tc.missingCounter == query {
+					q.WillReturnRows(rows)
+					break
+				}
+				q.WillReturnRows(rows.AddRow(313))
+			}
+			if !tc.permissionDenied && tc.missingCounter == "" {
 				views := m.ExpectExec(queryCheckInstanceViews)
 				if tc.missingView {
 					views.WillReturnError(errors.New("missing view"))
@@ -73,8 +89,16 @@ func TestCollector_Check(t *testing.T) {
 				}
 			}
 			err := c.Check(t.Context())
-			if tc.permissionDenied || tc.missingView {
-				require.Error(t, err)
+			if tc.missingCounter != "" {
+				require.ErrorIs(t, err, sql.ErrNoRows)
+				return
+			}
+			if tc.permissionDenied {
+				require.ErrorContains(t, err, "access denied")
+				return
+			}
+			if tc.missingView {
+				require.ErrorContains(t, err, "missing view")
 				return
 			}
 			require.NoError(t, err)

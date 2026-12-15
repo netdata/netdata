@@ -39,12 +39,19 @@ func (c *Collector) ensureConnection(ctx context.Context) error {
 	return nil
 }
 
-// Probe the performance counter permission and the instance views missing on Azure SQL Database.
-// The full poll also reads optional stores like msdb and distribution, which are not startup requirements.
+// A missing scalar counter aborts collection even if other performance counters are readable.
+// Check those rows and access to required views without polling optional stores like msdb.
 func (c *Collector) checkMetrics(ctx context.Context) error {
-	if _, err := c.batchRequests(ctx); err != nil {
+	if _, err := c.readCounter(ctx, queryBatchRequests, "batch requests"); err != nil {
 		return err
 	}
+	if _, err := c.readCounter(ctx, querySQLErrors, "sql errors"); err != nil {
+		return err
+	}
+	if _, err := c.readCounter(ctx, queryAccessMethods, "access methods"); err != nil {
+		return err
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
 	defer cancel()
 	if _, err := c.db.ExecContext(ctx, queryCheckInstanceViews); err != nil {

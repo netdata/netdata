@@ -15,7 +15,7 @@ func (c *Collector) collectInstanceMetrics(ctx context.Context) error {
 	if err := c.collectBlockedProcesses(ctx); err != nil {
 		return err
 	}
-	requests, err := c.batchRequests(ctx)
+	requests, err := c.readCounter(ctx, queryBatchRequests, "batch requests")
 	if err != nil {
 		return err
 	}
@@ -23,18 +23,23 @@ func (c *Collector) collectInstanceMetrics(ctx context.Context) error {
 	if err := c.collectCompilations(ctx); err != nil {
 		return err
 	}
-	if err := c.collectSQLErrors(ctx); err != nil {
+	sqlErrors, err := c.readCounter(ctx, querySQLErrors, "sql errors")
+	if err != nil {
 		return err
 	}
+	c.metrics.sqlErrorsTotal.ObserveTotal(float64(sqlErrors))
 	if err := c.collectBufferManager(ctx); err != nil {
 		return err
 	}
 	if err := c.collectMemoryManager(ctx); err != nil {
 		return err
 	}
-	if err := c.collectAccessMethods(ctx); err != nil {
+	pageSplits, err := c.readCounter(ctx, queryAccessMethods, "access methods")
+	if err != nil {
 		return err
 	}
+	c.metrics.pageSplits.ObserveTotal(float64(pageSplits))
+
 	// Process and OS memory metrics (always collected)
 	if err := c.collectProcessMemory(ctx); err != nil {
 		return err
@@ -79,14 +84,14 @@ func (c *Collector) collectBlockedProcesses(ctx context.Context) error {
 	return nil
 }
 
-func (c *Collector) batchRequests(ctx context.Context) (int64, error) {
+func (c *Collector) readCounter(ctx context.Context, query, name string) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
 	defer cancel()
 
 	var value int64
-	err := c.db.QueryRowContext(ctx, queryBatchRequests).Scan(&value)
+	err := c.db.QueryRowContext(ctx, query).Scan(&value)
 	if err != nil {
-		return 0, fmt.Errorf("batch requests query failed: %w", err)
+		return 0, fmt.Errorf("%s query failed: %w", name, err)
 	}
 
 	return value, nil
@@ -206,36 +211,6 @@ func (c *Collector) collectMemoryManager(ctx context.Context) error {
 	}
 
 	return rows.Err()
-}
-
-func (c *Collector) collectAccessMethods(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
-
-	var value int64
-	err := c.db.QueryRowContext(ctx, queryAccessMethods).Scan(&value)
-	if err != nil {
-		return fmt.Errorf("access methods query failed: %w", err)
-	}
-
-	c.metrics.pageSplits.ObserveTotal(float64(value))
-
-	return nil
-}
-
-func (c *Collector) collectSQLErrors(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
-
-	var value int64
-	err := c.db.QueryRowContext(ctx, querySQLErrors).Scan(&value)
-	if err != nil {
-		return fmt.Errorf("sql errors query failed: %w", err)
-	}
-
-	c.metrics.sqlErrorsTotal.ObserveTotal(float64(value))
-
-	return nil
 }
 
 func (c *Collector) collectProcessMemory(ctx context.Context) error {
