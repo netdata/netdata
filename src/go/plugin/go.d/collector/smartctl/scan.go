@@ -34,6 +34,11 @@ func (c *Collector) rescanDevices(now time.Time) error {
 			c.templatesChanged = true
 		}
 	}
+	for key := range c.reports {
+		if _, ok := devices[key]; !ok {
+			delete(c.reports, key)
+		}
+	}
 
 	c.forceDevicePoll = !maps.EqualFunc(c.scannedDevices, devices, func(left, right *scanDevice) bool {
 		return *left == *right

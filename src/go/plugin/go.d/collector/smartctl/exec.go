@@ -182,14 +182,22 @@ func exitStatusHasAnyBit(r *gjson.Result, bit int, bits ...int) bool {
 // isDeviceInLowPowerMode reports whether smartctl skipped the device because
 // of --nocheck.
 func isDeviceInLowPowerMode(r *gjson.Result) bool {
-	if !exitStatusHasAnyBit(r, 1) {
-		return false
-	}
+	return lowPowerMessage(r) != ""
+}
 
-	return slices.ContainsFunc(r.Get("smartctl.messages").Array(), func(msg gjson.Result) bool {
+// lowPowerMessage returns the smartctl message saying that it skipped a
+// device in a low-power mode, or an empty string.
+func lowPowerMessage(r *gjson.Result) string {
+	if !exitStatusHasAnyBit(r, 1) {
+		return ""
+	}
+	for _, msg := range r.Get("smartctl.messages").Array() {
 		text := msg.Get("string").String()
-		return strings.HasPrefix(text, "Device is in") && strings.Contains(text, "mode")
-	})
+		if strings.HasPrefix(text, "Device is in") && strings.Contains(text, "mode") {
+			return text
+		}
+	}
+	return ""
 }
 
 func isDeviceOpenFailedNoSuchDevice(r *gjson.Result) bool {
