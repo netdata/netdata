@@ -38,7 +38,11 @@ func TestMSSQLFunctions_SharedServerInfo(t *testing.T) {
 				}, c.Logger, c.Functions)
 				if loadedByMetrics {
 					// The router must observe properties populated after its construction.
-					c.setServerProperties(tc.version, tc.edition)
+					c.serverInfo.Store(&serverInfo{
+						version:       tc.version,
+						majorVersion:  parseMajorVersion(tc.version),
+						engineEdition: tc.edition,
+					})
 				} else {
 					mock.ExpectQuery("ProductVersion.*EngineEdition").
 						WillReturnRows(sqlmock.NewRows([]string{"version", "engine_edition"}).AddRow(tc.version, tc.edition))
@@ -51,10 +55,8 @@ func TestMSSQLFunctions_SharedServerInfo(t *testing.T) {
 					assert.Equal(t, 403, response.Status, response.Message)
 					assert.Contains(t, response.Message, tc.permission)
 				}
-				version, _, edition, loaded := c.serverProperties()
-				assert.True(t, loaded)
-				assert.Equal(t, tc.version, version)
-				assert.Equal(t, tc.edition, edition)
+				assert.Equal(t, tc.version, c.currentServerInfo().version)
+				assert.Equal(t, tc.edition, c.currentServerInfo().engineEdition)
 				assert.Nil(t, c.db, "Functions must not open a metrics pool")
 				require.NoError(t, mock.ExpectationsWereMet())
 			}

@@ -2,14 +2,14 @@
 
 package mssql
 
-// queryVersion retrieves SQL Server version info
-const queryVersion = `
+const queryServerInfo = `
 SELECT
   CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')) AS version,
   CONVERT(int, SERVERPROPERTY('EngineEdition')) AS engine_edition;
 `
 
-// Fail detection when required instance-level views are unavailable without fetching their contents.
+// queryCheckInstanceViews fails when an instance-level view that collection needs is not
+// readable. It returns no rows.
 const queryCheckInstanceViews = `
 SELECT TOP (0) 1 FROM sys.dm_os_process_memory;
 SELECT TOP (0) 1 FROM sys.dm_os_sys_memory;
@@ -22,22 +22,19 @@ SELECT TOP (0) 1 FROM sys.databases;
 SELECT TOP (0) 1 FROM sys.master_files;
 `
 
-// queryUserConnections counts user vs system connections
-const queryUserConnections = `
+const querySessions = `
 SELECT
   SUM(CASE WHEN is_user_process = 1 THEN 1 ELSE 0 END) AS user_connections,
   SUM(CASE WHEN is_user_process = 0 THEN 1 ELSE 0 END) AS system_connections
 FROM sys.dm_exec_sessions;
 `
 
-// queryBlockedProcesses counts blocked sessions
 const queryBlockedProcesses = `
 SELECT COUNT(DISTINCT session_id) AS blocked_sessions
 FROM sys.dm_exec_requests
 WHERE blocking_session_id <> 0;
 `
 
-// queryBatchRequests gets batch request rate from performance counters
 const queryBatchRequests = `
 SELECT cntr_value
 FROM sys.dm_os_performance_counters
@@ -45,7 +42,6 @@ WHERE counter_name = 'Batch Requests/sec'
   AND object_name LIKE '%SQL Statistics%';
 `
 
-// queryCompilations gets SQL compilation metrics
 const queryCompilations = `
 SELECT counter_name, cntr_value
 FROM sys.dm_os_performance_counters
@@ -59,7 +55,14 @@ WHERE object_name LIKE '%SQL Statistics%'
   );
 `
 
-// queryBufferManager gets buffer manager metrics
+const querySQLErrors = `
+SELECT cntr_value
+FROM sys.dm_os_performance_counters
+WHERE object_name LIKE '%SQL Errors%'
+  AND instance_name = '_Total'
+  AND counter_name = 'Errors/sec';
+`
+
 const queryBufferManager = `
 SELECT counter_name, cntr_value
 FROM sys.dm_os_performance_counters
@@ -76,7 +79,6 @@ WHERE object_name LIKE '%Buffer Manager%'
   );
 `
 
-// queryMemoryManager gets memory manager metrics
 const queryMemoryManager = `
 SELECT counter_name, cntr_value
 FROM sys.dm_os_performance_counters
@@ -89,15 +91,31 @@ WHERE object_name LIKE '%Memory Manager%'
   );
 `
 
-// queryAccessMethods gets access method metrics
-const queryAccessMethods = `
+const queryPageSplits = `
 SELECT cntr_value
 FROM sys.dm_os_performance_counters
 WHERE object_name LIKE '%Access Methods%'
   AND counter_name = 'Page Splits/sec';
 `
 
-// queryDatabaseCounters gets per-database performance counters
+const queryProcessMemory = `
+SELECT
+  physical_memory_in_use_kb * 1024 AS resident_memory_bytes,
+  virtual_address_space_committed_kb * 1024 AS virtual_memory_bytes,
+  memory_utilization_percentage,
+  page_fault_count
+FROM sys.dm_os_process_memory;
+`
+
+const queryOSMemory = `
+SELECT
+  (total_physical_memory_kb - available_physical_memory_kb) * 1024 AS os_memory_used_bytes,
+  available_physical_memory_kb * 1024 AS os_memory_available_bytes,
+  (total_page_file_kb - available_page_file_kb) * 1024 AS os_pagefile_used_bytes,
+  available_page_file_kb * 1024 AS os_pagefile_available_bytes
+FROM sys.dm_os_sys_memory;
+`
+
 const queryDatabaseCounters = `
 SELECT
   RTRIM(instance_name) AS database_name,
@@ -116,7 +134,42 @@ WHERE object_name LIKE '%Databases%'
   );
 `
 
-// queryDatabaseLogCounters gets per-database transaction log size and activity counters
+const queryDatabaseSize = `
+SELECT
+  DB_NAME(database_id) AS database_name,
+  SUM(CAST(size AS BIGINT)) * 8 * 1024 AS size_bytes
+FROM sys.master_files
+WHERE type = 0 -- data files only
+  AND database_id > 4 -- exclude system databases
+GROUP BY database_id;
+`
+
+const queryDatabaseStatus = `
+SELECT name, state, is_read_only
+FROM sys.databases;
+`
+
+const queryDatabaseIOStall = `
+SELECT
+  DB_NAME(a.database_id) AS database_name,
+  SUM(io_stall_read_ms) AS io_stall_read_ms,
+  SUM(io_stall_write_ms) AS io_stall_write_ms
+FROM sys.dm_io_virtual_file_stats(NULL, NULL) a
+INNER JOIN sys.master_files b ON a.database_id = b.database_id AND a.file_id = b.file_id
+WHERE a.database_id > 4
+GROUP BY a.database_id;
+`
+
+const queryDatabaseLogGrowths = `
+SELECT
+  RTRIM(instance_name) AS database_name,
+  cntr_value
+FROM sys.dm_os_performance_counters
+WHERE object_name LIKE '%Databases%'
+  AND counter_name = 'Log Growths'
+  AND instance_name NOT IN ('_Total', 'mssqlsystemresource');
+`
+
 const queryDatabaseLogCounters = `
 SELECT
   RTRIM(pc.instance_name) AS database_name,
@@ -136,10 +189,10 @@ WHERE pc.object_name LIKE '%Databases%'
   );
 `
 
-// queryDatabaseLocks gets per-database lock metrics
-const queryDatabaseLocks = `
+// queryLockStats reads counters whose instance is a lock resource type, not a database.
+const queryLockStats = `
 SELECT
-  RTRIM(instance_name) AS database_name,
+  RTRIM(instance_name) AS resource_type,
   counter_name,
   cntr_value
 FROM sys.dm_os_performance_counters
@@ -153,18 +206,6 @@ WHERE object_name LIKE '%Locks%'
   );
 `
 
-// queryDatabaseSize gets the size of data files for each database
-const queryDatabaseSize = `
-SELECT
-  DB_NAME(database_id) AS database_name,
-  SUM(CAST(size AS BIGINT)) * 8 * 1024 AS size_bytes
-FROM sys.master_files
-WHERE type = 0 -- data files only
-  AND database_id > 4 -- exclude system databases
-GROUP BY database_id;
-`
-
-// queryLocksByResource gets lock counts grouped by resource type
 const queryLocksByResource = `
 SELECT
   resource_type,
@@ -174,7 +215,7 @@ WHERE resource_database_id > 4 -- exclude system databases
 GROUP BY resource_type;
 `
 
-// queryWaitStats gets wait statistics with category mapping
+// queryWaitStats leaves out idle and background waits, which would hide the waits of the workload.
 const queryWaitStats = `
 SELECT
   ws.[wait_type],
@@ -221,7 +262,6 @@ WHERE ws.[waiting_tasks_count] > 0
 ORDER BY ws.[wait_time_ms] DESC;
 `
 
-// queryJobs gets SQL Agent job configuration status.
 const queryJobs = `
 SELECT
   CONVERT(varchar(36), job_id) AS job_id,
@@ -231,7 +271,8 @@ FROM msdb.dbo.sysjobs
 ORDER BY name, job_id;
 `
 
-// queryJobLastExecutions gets the latest completed SQL Agent job execution.
+// The history queries return the latest finished execution of each job and whether one of its
+// steps failed. They avoid functions that need SQL Server 2012 or later.
 const queryJobLastExecutionsHead = `
 WITH final_summary_rows AS (
   SELECT
@@ -325,13 +366,16 @@ LEFT JOIN failed_steps AS fs
   ON fs.job_id = ls.job_id;
 `
 
+// queryJobLastExecutions covers enabled jobs, queryJobLastExecutionsAll every job.
 const queryJobLastExecutions = queryJobLastExecutionsHead + `  AND j.enabled = 1
 ` + queryJobLastExecutionsTail
 
 const queryJobLastExecutionsAll = queryJobLastExecutionsHead + queryJobLastExecutionsTail
 
-// queryJobCurrentExecutions gets current SQL Agent job execution runtime.
-const queryJobCurrentExecutionsHead = `
+// The activity queries return the runtime of each job in the latest SQL Server Agent session,
+// zero when the job is not running. queryJobCurrentExecutions covers enabled jobs,
+// queryJobCurrentExecutionsAll every job.
+const queryJobCurrentExecutionsAll = `
 WITH latest_session AS (
   SELECT MAX(session_id) AS session_id
   FROM msdb.dbo.sysjobactivity
@@ -351,31 +395,10 @@ JOIN msdb.dbo.sysjobs AS j
 WHERE ja.session_id = (SELECT session_id FROM latest_session)
 `
 
-const queryJobCurrentExecutionsTail = `;
+const queryJobCurrentExecutions = queryJobCurrentExecutionsAll + `  AND j.enabled = 1
 `
 
-const queryJobCurrentExecutions = queryJobCurrentExecutionsHead + `  AND j.enabled = 1
-` + queryJobCurrentExecutionsTail
-
-const queryJobCurrentExecutionsAll = queryJobCurrentExecutionsHead + queryJobCurrentExecutionsTail
-
-// querySQLErrors gets SQL error counts from performance counters
-const querySQLErrors = `
-SELECT cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%SQL Errors%'
-  AND instance_name = '_Total'
-  AND counter_name = 'Errors/sec';
-`
-
-// queryDatabaseStatus gets database state and read-only status
-const queryDatabaseStatus = `
-SELECT name, state, is_read_only
-FROM sys.databases;
-`
-
-// queryReplicationStatus gets replication publication status (if configured)
-// Groups by publication to aggregate across agent types and excludes 'ALL' placeholder
+// queryReplicationStatus aggregates the agents of a publication and leaves out the 'ALL' placeholder.
 const queryReplicationStatus = `
 SELECT
   publisher_db,
@@ -391,7 +414,6 @@ WHERE publication != 'ALL'
 GROUP BY publisher_db, publication;
 `
 
-// querySubscriptionCount gets subscription counts per publication
 const querySubscriptionCount = `
 SELECT
   p.publisher_db,
@@ -403,56 +425,10 @@ LEFT JOIN distribution.dbo.MSsubscriptions s
 GROUP BY p.publisher_db, p.publication;
 `
 
-// queryIOStall gets I/O stall (latency) metrics per database from sys.dm_io_virtual_file_stats
-const queryIOStall = `
-SELECT
-  DB_NAME(a.database_id) AS database_name,
-  SUM(io_stall_read_ms) AS io_stall_read_ms,
-  SUM(io_stall_write_ms) AS io_stall_write_ms,
-  SUM(io_stall) AS io_stall_total_ms
-FROM sys.dm_io_virtual_file_stats(NULL, NULL) a
-INNER JOIN sys.master_files b ON a.database_id = b.database_id AND a.file_id = b.file_id
-WHERE a.database_id > 4
-GROUP BY a.database_id;
-`
-
-// queryProcessMemory gets SQL Server process memory metrics from sys.dm_os_process_memory
-const queryProcessMemory = `
-SELECT
-  physical_memory_in_use_kb * 1024 AS resident_memory_bytes,
-  virtual_address_space_committed_kb * 1024 AS virtual_memory_bytes,
-  memory_utilization_percentage,
-  page_fault_count
-FROM sys.dm_os_process_memory;
-`
-
-// queryOSMemory gets OS memory metrics from sys.dm_os_sys_memory
-const queryOSMemory = `
-SELECT
-  (total_physical_memory_kb - available_physical_memory_kb) * 1024 AS os_memory_used_bytes,
-  available_physical_memory_kb * 1024 AS os_memory_available_bytes,
-  (total_page_file_kb - available_page_file_kb) * 1024 AS os_pagefile_used_bytes,
-  available_page_file_kb * 1024 AS os_pagefile_available_bytes
-FROM sys.dm_os_sys_memory;
-`
-
-// queryLogGrowths gets log growth events per database from performance counters
-const queryLogGrowths = `
-SELECT
-  RTRIM(instance_name) AS database_name,
-  cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%Databases%'
-  AND counter_name = 'Log Growths'
-  AND instance_name NOT IN ('_Total', 'mssqlsystemresource');
-`
-
-// queryHadrEnabled checks if Always On Availability Groups is enabled
 const queryHadrEnabled = `
 SELECT CAST(SERVERPROPERTY('IsHadrEnabled') AS int);
 `
 
-// queryAGHealth gets AG-level health rollup
 const queryAGHealth = `
 SELECT
   ag.name AS ag_name,
@@ -464,8 +440,7 @@ INNER JOIN sys.dm_hadr_availability_group_states AS ags
   ON ag.group_id = ags.group_id;
 `
 
-// queryAGReplicaStates gets per-replica role, connectivity, and sync health
-const queryAGReplicaStates = `
+const queryAGReplicas = `
 SELECT
   ag.name AS ag_name,
   ar.replica_server_name,
@@ -481,9 +456,9 @@ INNER JOIN sys.dm_hadr_availability_replica_states AS ars
   ON ar.replica_id = ars.replica_id;
 `
 
-// queryAGDatabaseReplicasPre16 gets per-database replica metrics (SQL Server 2012-2014)
-// No secondary_lag_seconds
-const queryAGDatabaseReplicasPre16 = `
+// queryAGDatabasesPre2016 is queryAGDatabases2016 without secondary_lag_seconds, which
+// SQL Server 2016 added.
+const queryAGDatabasesPre2016 = `
 SELECT
   ag.name AS ag_name,
   ar.replica_server_name,
@@ -503,9 +478,7 @@ INNER JOIN sys.availability_groups AS ag
   ON drs.group_id = ag.group_id;
 `
 
-// queryAGDatabaseReplicas16 gets per-database replica metrics (SQL Server 2016+)
-// Adds secondary_lag_seconds
-const queryAGDatabaseReplicas16 = `
+const queryAGDatabases2016 = `
 SELECT
   ag.name AS ag_name,
   ar.replica_server_name,
@@ -525,14 +498,12 @@ INNER JOIN sys.availability_groups AS ag
   ON drs.group_id = ag.group_id;
 `
 
-// queryAGCluster gets WSFC cluster quorum state
 const queryAGCluster = `
 SELECT
   quorum_state
 FROM sys.dm_hadr_cluster;
 `
 
-// queryAGClusterMembers gets WSFC cluster member states
 const queryAGClusterMembers = `
 SELECT
   member_name,
@@ -541,7 +512,6 @@ SELECT
 FROM sys.dm_hadr_cluster_members;
 `
 
-// queryAGFailoverReadiness gets per-database failover readiness
 const queryAGFailoverReadiness = `
 SELECT
   ag.name AS ag_name,
@@ -556,8 +526,7 @@ INNER JOIN sys.availability_groups AS ag
   ON ar.group_id = ag.group_id;
 `
 
-// queryAGAutoPageRepair gets page repair event counts per database
-const queryAGAutoPageRepair = `
+const queryAGPageRepair = `
 SELECT
   DB_NAME(database_id) AS database_name,
   SUM(CASE WHEN page_status = 4 THEN 1 ELSE 0 END) AS successful_repairs,
@@ -566,7 +535,7 @@ FROM sys.dm_hadr_auto_page_repair
 GROUP BY database_id;
 `
 
-// queryAGThreads gets AG thread usage (SQL Server 2019+ only)
+// queryAGThreads needs SQL Server 2019 or later.
 const queryAGThreads = `
 SELECT
   name AS ag_name,
@@ -575,316 +544,3 @@ SELECT
   num_parallel_redo_threads
 FROM sys.dm_hadr_ag_threads;
 `
-
-// waitTypeCategories maps wait types to their categories
-var waitTypeCategories = map[string]string{
-	"ASYNC_IO_COMPLETION":              "Other Disk IO",
-	"ASYNC_NETWORK_IO":                 "Network IO",
-	"BACKUPIO":                         "Other Disk IO",
-	"BACKUPBUFFER":                     "Other Disk IO",
-	"BROKER_DISPATCHER":                "Service Broker",
-	"BROKER_FORWARDER":                 "Service Broker",
-	"BROKER_INIT":                      "Service Broker",
-	"BROKER_MASTERSTART":               "Service Broker",
-	"BROKER_REGISTERALLENDPOINTS":      "Service Broker",
-	"BROKER_SERVICE":                   "Service Broker",
-	"BROKER_SHUTDOWN":                  "Service Broker",
-	"CXPACKET":                         "Parallelism",
-	"CXCONSUMER":                       "Parallelism",
-	"DBMIRROR_DBM_MUTEX":               "Mirroring",
-	"DBMIRROR_SEND":                    "Mirroring",
-	"DTC":                              "Transaction",
-	"DTC_ABORT_REQUEST":                "Transaction",
-	"DTC_RESOLVE":                      "Transaction",
-	"DTC_STATE":                        "Transaction",
-	"DTC_TMDOWN_REQUEST":               "Transaction",
-	"DTC_WAITFOR_OUTCOME":              "Transaction",
-	"FT_COMPROWSET_RWLOCK":             "Full Text Search",
-	"FT_IFTS_RWLOCK":                   "Full Text Search",
-	"FT_IFTS_SCHEDULER_IDLE_WAIT":      "Full Text Search",
-	"FT_IFTSHC_MUTEX":                  "Full Text Search",
-	"FT_MASTER_MERGE":                  "Full Text Search",
-	"IO_COMPLETION":                    "Other Disk IO",
-	"IO_QUEUE_LIMIT":                   "Other Disk IO",
-	"IO_RETRY":                         "Other Disk IO",
-	"LATCH_DT":                         "Latch",
-	"LATCH_EX":                         "Latch",
-	"LATCH_KP":                         "Latch",
-	"LATCH_NL":                         "Latch",
-	"LATCH_SH":                         "Latch",
-	"LATCH_UP":                         "Latch",
-	"LCK_M_BU":                         "Lock",
-	"LCK_M_IS":                         "Lock",
-	"LCK_M_IU":                         "Lock",
-	"LCK_M_IX":                         "Lock",
-	"LCK_M_RIn_NL":                     "Lock",
-	"LCK_M_RIn_S":                      "Lock",
-	"LCK_M_RIn_U":                      "Lock",
-	"LCK_M_RIn_X":                      "Lock",
-	"LCK_M_RS_S":                       "Lock",
-	"LCK_M_RS_U":                       "Lock",
-	"LCK_M_RX_S":                       "Lock",
-	"LCK_M_RX_U":                       "Lock",
-	"LCK_M_RX_X":                       "Lock",
-	"LCK_M_S":                          "Lock",
-	"LCK_M_SCH_M":                      "Lock",
-	"LCK_M_SCH_S":                      "Lock",
-	"LCK_M_SIU":                        "Lock",
-	"LCK_M_SIX":                        "Lock",
-	"LCK_M_U":                          "Lock",
-	"LCK_M_UIX":                        "Lock",
-	"LCK_M_X":                          "Lock",
-	"LOGBUFFER":                        "Tran Log IO",
-	"LOGMGR":                           "Tran Log IO",
-	"LOGMGR_FLUSH":                     "Tran Log IO",
-	"LOGMGR_PMM_LOG":                   "Tran Log IO",
-	"LOGMGR_RESERVE_APPEND":            "Tran Log IO",
-	"MSQL_DQ":                          "Network IO",
-	"MSQL_XP":                          "Network IO",
-	"NET_WAITFOR_PACKET":               "Network IO",
-	"OLEDB":                            "Network IO",
-	"PAGELATCH_DT":                     "Buffer Latch",
-	"PAGELATCH_EX":                     "Buffer Latch",
-	"PAGELATCH_KP":                     "Buffer Latch",
-	"PAGELATCH_NL":                     "Buffer Latch",
-	"PAGELATCH_SH":                     "Buffer Latch",
-	"PAGELATCH_UP":                     "Buffer Latch",
-	"PAGEIOLATCH_DT":                   "Buffer IO",
-	"PAGEIOLATCH_EX":                   "Buffer IO",
-	"PAGEIOLATCH_KP":                   "Buffer IO",
-	"PAGEIOLATCH_NL":                   "Buffer IO",
-	"PAGEIOLATCH_SH":                   "Buffer IO",
-	"PAGEIOLATCH_UP":                   "Buffer IO",
-	"PARALLEL_BACKUP_QUEUE":            "Backup",
-	"PARALLEL_REDO_DRAIN_WORKER":       "Backup",
-	"PARALLEL_REDO_LOG_CACHE":          "Backup",
-	"PARALLEL_REDO_TRAN_LIST":          "Backup",
-	"PARALLEL_REDO_WORKER_SYNC":        "Backup",
-	"PARALLEL_REDO_WORKER_WAIT_WORK":   "Backup",
-	"PREEMPTIVE_ABR":                   "Preemptive",
-	"PREEMPTIVE_AUDIT_ACCESS_EVENTLOG": "Preemptive",
-	"PREEMPTIVE_AUDIT_ACCESS_SECLOG":   "Preemptive",
-	"PREEMPTIVE_CLOSEBACKUPMEDIA":      "Preemptive",
-	"PREEMPTIVE_CLOSEBACKUPTAPE":       "Preemptive",
-	"PREEMPTIVE_CLOSEBACKUPVDIDEVICE":  "Preemptive",
-	"PREEMPTIVE_CLUSAPI_CLUSTERRESOURCECONTROL":    "Preemptive",
-	"PREEMPTIVE_COM_COCREATEINSTANCE":              "Preemptive",
-	"PREEMPTIVE_COM_COGETCLASSOBJECT":              "Preemptive",
-	"PREEMPTIVE_COM_CREATEACCESSOR":                "Preemptive",
-	"PREEMPTIVE_COM_DELETEROWS":                    "Preemptive",
-	"PREEMPTIVE_COM_GETCOMMANDTEXT":                "Preemptive",
-	"PREEMPTIVE_COM_GETDATA":                       "Preemptive",
-	"PREEMPTIVE_COM_GETNEXTROWS":                   "Preemptive",
-	"PREEMPTIVE_COM_GETRESULT":                     "Preemptive",
-	"PREEMPTIVE_COM_GETROWSBYBOOKMARK":             "Preemptive",
-	"PREEMPTIVE_COM_LBFLUSH":                       "Preemptive",
-	"PREEMPTIVE_COM_LBLOCKREGION":                  "Preemptive",
-	"PREEMPTIVE_COM_LBREADAT":                      "Preemptive",
-	"PREEMPTIVE_COM_LBSETSIZE":                     "Preemptive",
-	"PREEMPTIVE_COM_LBSTAT":                        "Preemptive",
-	"PREEMPTIVE_COM_LBUNLOCKREGION":                "Preemptive",
-	"PREEMPTIVE_COM_LBWRITEAT":                     "Preemptive",
-	"PREEMPTIVE_COM_QUERYINTERFACE":                "Preemptive",
-	"PREEMPTIVE_COM_RELEASE":                       "Preemptive",
-	"PREEMPTIVE_COM_RELEASEACCESSOR":               "Preemptive",
-	"PREEMPTIVE_COM_RELEASEROWS":                   "Preemptive",
-	"PREEMPTIVE_COM_RELEASESESSION":                "Preemptive",
-	"PREEMPTIVE_COM_RESTARTPOSITION":               "Preemptive",
-	"PREEMPTIVE_COM_SEQITHROW":                     "Preemptive",
-	"PREEMPTIVE_COM_SETDATAFAILURE":                "Preemptive",
-	"PREEMPTIVE_COM_SETPARAMETERINFO":              "Preemptive",
-	"PREEMPTIVE_COM_SETPARAMETERPROPERTIES":        "Preemptive",
-	"PREEMPTIVE_CONSOLEWRITE":                      "Preemptive",
-	"PREEMPTIVE_CREATEPARAM":                       "Preemptive",
-	"PREEMPTIVE_DEBUG":                             "Preemptive",
-	"PREEMPTIVE_DFSADDLINK":                        "Preemptive",
-	"PREEMPTIVE_DFSLINKEXISTCHECK":                 "Preemptive",
-	"PREEMPTIVE_DFSLINKHEALTHCHECK":                "Preemptive",
-	"PREEMPTIVE_DFSREMOVELINK":                     "Preemptive",
-	"PREEMPTIVE_DFSREMOVEROOT":                     "Preemptive",
-	"PREEMPTIVE_DFSROOTFOLDERCHECK":                "Preemptive",
-	"PREEMPTIVE_DFSROOTINIT":                       "Preemptive",
-	"PREEMPTIVE_DFSROOTSHARECHECK":                 "Preemptive",
-	"PREEMPTIVE_DTC_ABORT":                         "Preemptive",
-	"PREEMPTIVE_DTC_ABORTREQUESTDONE":              "Preemptive",
-	"PREEMPTIVE_DTC_BEGINTRANSACTION":              "Preemptive",
-	"PREEMPTIVE_DTC_COMMITREQUESTDONE":             "Preemptive",
-	"PREEMPTIVE_DTC_ENLIST":                        "Preemptive",
-	"PREEMPTIVE_DTC_PREPAREREQUESTDONE":            "Preemptive",
-	"PREEMPTIVE_FILESIZEGET":                       "Preemptive",
-	"PREEMPTIVE_FSAREATEFILLBACKUP":                "Preemptive",
-	"PREEMPTIVE_FSACREATERESTORE":                  "Preemptive",
-	"PREEMPTIVE_FSAFREEHEAP":                       "Preemptive",
-	"PREEMPTIVE_FSGETTARGETCOMPLETE":               "Preemptive",
-	"PREEMPTIVE_FSGETTARGETPREPARE":                "Preemptive",
-	"PREEMPTIVE_FSQUERYALLOCATEDRANGES":            "Preemptive",
-	"PREEMPTIVE_GETRMIDENTITY":                     "Preemptive",
-	"PREEMPTIVE_LOCKMONITOR":                       "Preemptive",
-	"PREEMPTIVE_MSS_RELEASE":                       "Preemptive",
-	"PREEMPTIVE_ODBCOPS":                           "Preemptive",
-	"PREEMPTIVE_OLE_UNINIT":                        "Preemptive",
-	"PREEMPTIVE_OTHER_ABORT":                       "Preemptive",
-	"PREEMPTIVE_OTHER_ALERTREGISTER":               "Preemptive",
-	"PREEMPTIVE_OTHER_ALERTSIGNAL":                 "Preemptive",
-	"PREEMPTIVE_OTHER_ALERTWAIT":                   "Preemptive",
-	"PREEMPTIVE_OTHER_ABORTTRANSACTION":            "Preemptive",
-	"PREEMPTIVE_OTHER_CREATETHREAD":                "Preemptive",
-	"PREEMPTIVE_OTHER_PREPARETOENLIST":             "Preemptive",
-	"PREEMPTIVE_OTHER_RECOVER":                     "Preemptive",
-	"PREEMPTIVE_OTHER_SCHEMAUNLOCK":                "Preemptive",
-	"PREEMPTIVE_OTHER_TRANSIMPORT":                 "Preemptive",
-	"PREEMPTIVE_OS_ACCEPTSECURITYCONTEXT":          "Preemptive",
-	"PREEMPTIVE_OS_ACQUIRECREDENTIALSHANDLE":       "Preemptive",
-	"PREEMPTIVE_OS_AUTHZGETINFORMATIONFROMCONTEXT": "Preemptive",
-	"PREEMPTIVE_OS_AUTHZINITIALIZERESOURCEMANAGER": "Preemptive",
-	"PREEMPTIVE_OS_BACKUPREAD":                     "Preemptive",
-	"PREEMPTIVE_OS_CLOSEHANDLE":                    "Preemptive",
-	"PREEMPTIVE_OS_CLUSTEROPS":                     "Preemptive",
-	"PREEMPTIVE_OS_COMOPS":                         "Preemptive",
-	"PREEMPTIVE_OS_COMPLETEAUTHTOKEN":              "Preemptive",
-	"PREEMPTIVE_OS_COPYFILE":                       "Preemptive",
-	"PREEMPTIVE_OS_CREATEDIRECTORY":                "Preemptive",
-	"PREEMPTIVE_OS_CREATEFILE":                     "Preemptive",
-	"PREEMPTIVE_OS_CRYPTOPS":                       "Preemptive",
-	"PREEMPTIVE_OS_DECRYPTMESSAGE":                 "Preemptive",
-	"PREEMPTIVE_OS_DELETEFILE":                     "Preemptive",
-	"PREEMPTIVE_OS_DELETESECURITYCONTEXT":          "Preemptive",
-	"PREEMPTIVE_OS_DEVICEIOCONTROL":                "Preemptive",
-	"PREEMPTIVE_OS_DEVICEOPS":                      "Preemptive",
-	"PREEMPTIVE_OS_DIABORPC":                       "Preemptive",
-	"PREEMPTIVE_OS_DOMAINSERVICEOPS":               "Preemptive",
-	"PREEMPTIVE_OS_DSGETDCNAME":                    "Preemptive",
-	"PREEMPTIVE_OS_DTCOPS":                         "Preemptive",
-	"PREEMPTIVE_OS_ENCRYPTMESSAGE":                 "Preemptive",
-	"PREEMPTIVE_OS_FILEOPS":                        "Preemptive",
-	"PREEMPTIVE_OS_FINDFILE":                       "Preemptive",
-	"PREEMPTIVE_OS_FLUSHFILEBUFFERS":               "Preemptive",
-	"PREEMPTIVE_OS_FORMATMESSAGE":                  "Preemptive",
-	"PREEMPTIVE_OS_FREECREDENTIALSHANDLE":          "Preemptive",
-	"PREEMPTIVE_OS_FREELIBRARY":                    "Preemptive",
-	"PREEMPTIVE_OS_GENERICOPS":                     "Preemptive",
-	"PREEMPTIVE_OS_GETADDRINFO":                    "Preemptive",
-	"PREEMPTIVE_OS_GETCOMPRESSEDFILESIZE":          "Preemptive",
-	"PREEMPTIVE_OS_GETDISKFREESPACE":               "Preemptive",
-	"PREEMPTIVE_OS_GETFILEATTRIBUTES":              "Preemptive",
-	"PREEMPTIVE_OS_GETFILESIZE":                    "Preemptive",
-	"PREEMPTIVE_OS_GETFINALFILEPATHBYHANDLE":       "Preemptive",
-	"PREEMPTIVE_OS_GETLONGPATHNAME":                "Preemptive",
-	"PREEMPTIVE_OS_GETTEMPPATHNAME":                "Preemptive",
-	"PREEMPTIVE_OS_GETVOLUMEPATHNAMEOFNAME":        "Preemptive",
-	"PREEMPTIVE_OS_INITIALIZESECURITYCONTEXT":      "Preemptive",
-	"PREEMPTIVE_OS_LIBRARYOPS":                     "Preemptive",
-	"PREEMPTIVE_OS_LOADLIBRARY":                    "Preemptive",
-	"PREEMPTIVE_OS_LOGONUSER":                      "Preemptive",
-	"PREEMPTIVE_OS_LOOKUPACCOUNTSID":               "Preemptive",
-	"PREEMPTIVE_OS_MESSAGEQUEUEOPS":                "Preemptive",
-	"PREEMPTIVE_OS_MOVEFILE":                       "Preemptive",
-	"PREEMPTIVE_OS_NETGROUPGETUSERS":               "Preemptive",
-	"PREEMPTIVE_OS_NETLOCALGROUPGETMEMBERS":        "Preemptive",
-	"PREEMPTIVE_OS_NETUSERGETGROUPS":               "Preemptive",
-	"PREEMPTIVE_OS_NETUSERGETLOCALGROUPS":          "Preemptive",
-	"PREEMPTIVE_OS_NETUSERMODALSGET":               "Preemptive",
-	"PREEMPTIVE_OS_NETVALIDATEPASSWORDPOLICY":      "Preemptive",
-	"PREEMPTIVE_OS_NETVALIDATEPASSWORDPOLICYFREE":  "Preemptive",
-	"PREEMPTIVE_OS_OPENDIRECTORY":                  "Preemptive",
-	"PREEMPTIVE_OS_PABORPC":                        "Preemptive",
-	"PREEMPTIVE_OS_PIPEOPS":                        "Preemptive",
-	"PREEMPTIVE_OS_PROCESSOPS":                     "Preemptive",
-	"PREEMPTIVE_OS_QUERYREGISTRY":                  "Preemptive",
-	"PREEMPTIVE_OS_QUERYSECURITYCONTEXTTOKEN":      "Preemptive",
-	"PREEMPTIVE_OS_READFILE":                       "Preemptive",
-	"PREEMPTIVE_OS_REMOVEDIRECTORY":                "Preemptive",
-	"PREEMPTIVE_OS_REPORTEVENT":                    "Preemptive",
-	"PREEMPTIVE_OS_REVERTTOSELF":                   "Preemptive",
-	"PREEMPTIVE_OS_RABORPC":                        "Preemptive",
-	"PREEMPTIVE_OS_SABORPC":                        "Preemptive",
-	"PREEMPTIVE_OS_SECURITYOPS":                    "Preemptive",
-	"PREEMPTIVE_OS_SERVICEOPS":                     "Preemptive",
-	"PREEMPTIVE_OS_SETENDOFFILE":                   "Preemptive",
-	"PREEMPTIVE_OS_SETFILEPOINTER":                 "Preemptive",
-	"PREEMPTIVE_OS_SETFILEVALIDDATA":               "Preemptive",
-	"PREEMPTIVE_OS_SQLTHREADOPS":                   "Preemptive",
-	"PREEMPTIVE_OS_VERIFYSIGNATURE":                "Preemptive",
-	"PREEMPTIVE_OS_WAITFORSINGLEOBJECT":            "Preemptive",
-	"PREEMPTIVE_OS_WINSOCKOPS":                     "Preemptive",
-	"PREEMPTIVE_OS_WRITEFILE":                      "Preemptive",
-	"PREEMPTIVE_OS_WRITEFILEGATHER":                "Preemptive",
-	"PREEMPTIVE_REENLIST":                          "Preemptive",
-	"PREEMPTIVE_RESIZELOG":                         "Preemptive",
-	"PREEMPTIVE_ROLLFORWARDREDO":                   "Preemptive",
-	"PREEMPTIVE_ROLLFORWARDUNDO":                   "Preemptive",
-	"PREEMPTIVE_SB_STOPENDPOINT":                   "Preemptive",
-	"PREEMPTIVE_SERVER_STARTUP":                    "Preemptive",
-	"PREEMPTIVE_SETRMIDENTITY":                     "Preemptive",
-	"PREEMPTIVE_SHAREDMEM_GETDATA":                 "Preemptive",
-	"PREEMPTIVE_SNIOPEN":                           "Preemptive",
-	"PREEMPTIVE_SOSHOST":                           "Preemptive",
-	"PREEMPTIVE_SOSTESTING":                        "Preemptive",
-	"PREEMPTIVE_SP_SERVER_DIAGNOSTICS":             "Preemptive",
-	"PREEMPTIVE_STARTRM":                           "Preemptive",
-	"PREEMPTIVE_STREAMFCB_CHECKPOINT":              "Preemptive",
-	"PREEMPTIVE_STREAMFCB_RECOVER":                 "Preemptive",
-	"PREEMPTIVE_STRESSDRIVER":                      "Preemptive",
-	"PREEMPTIVE_TESTING":                           "Preemptive",
-	"PREEMPTIVE_TRANSIMPORT":                       "Preemptive",
-	"PREEMPTIVE_UNMARSHALPROPAGATIONTOKEN":         "Preemptive",
-	"PREEMPTIVE_VSS_CREATESNAPSHOT":                "Preemptive",
-	"PREEMPTIVE_VSS_CREATEVOLUMESNAPSHOT":          "Preemptive",
-	"PREEMPTIVE_XE_CALLBACKEXECUTE":                "Preemptive",
-	"PREEMPTIVE_XE_CX_FILE_OPEN":                   "Preemptive",
-	"PREEMPTIVE_XE_CX_HTTP_CALL":                   "Preemptive",
-	"PREEMPTIVE_XE_DISPATCHER":                     "Preemptive",
-	"PREEMPTIVE_XE_ENGINEINIT":                     "Preemptive",
-	"PREEMPTIVE_XE_GETTARGETSTATE":                 "Preemptive",
-	"PREEMPTIVE_XE_SESSIONCOMMIT":                  "Preemptive",
-	"PREEMPTIVE_XE_TARGETFINALIZE":                 "Preemptive",
-	"PREEMPTIVE_XE_TARGETINIT":                     "Preemptive",
-	"PREEMPTIVE_XE_TIMERRUN":                       "Preemptive",
-	"PREEMPTIVE_XETESTING":                         "Preemptive",
-	"PWAIT_HADR_ACTION_COMPLETED":                  "Replication",
-	"PWAIT_HADR_CHANGE_NOTIFIER_TERMINATION_SYNC":  "Replication",
-	"PWAIT_HADR_CLUSTER_INTEGRATION":               "Replication",
-	"PWAIT_HADR_FAILOVER_COMPLETED":                "Replication",
-	"PWAIT_HADR_JOIN":                              "Replication",
-	"PWAIT_HADR_OFFLINE_COMPLETED":                 "Replication",
-	"PWAIT_HADR_ONLINE_COMPLETED":                  "Replication",
-	"PWAIT_HADR_POST_ONLINE_COMPLETED":             "Replication",
-	"PWAIT_HADR_SERVER_READY_CONNECTIONS":          "Replication",
-	"PWAIT_HADR_WORKITEM_COMPLETED":                "Replication",
-	"REPLICA_WRITES":                               "Replication",
-	"RESOURCE_SEMAPHORE":                           "Memory",
-	"RESOURCE_SEMAPHORE_MUTEX":                     "Memory",
-	"RESOURCE_SEMAPHORE_QUERY_COMPILE":             "Compilation",
-	"RESOURCE_SEMAPHORE_SMALL_QUERY":               "Memory",
-	"SOS_PHYS_PAGE_CACHE":                          "Memory",
-	"SOS_RESERVEDMEMBLOCKLIST":                     "Memory",
-	"SOS_SCHEDULER_YIELD":                          "CPU",
-	"SOS_VIRTUALMEMORY_LOW":                        "Memory",
-	"SOS_WORK_DISPATCHER":                          "Worker Thread",
-	"SQLCLR_APPDOMAIN":                             "SQL CLR",
-	"SQLCLR_ASSEMBLY":                              "SQL CLR",
-	"SQLCLR_DEADLOCK_DETECTION":                    "SQL CLR",
-	"SQLCLR_QUANTUM_PUNISHMENT":                    "SQL CLR",
-	"THREADPOOL":                                   "Worker Thread",
-	"TRACEWRITE":                                   "Tracing",
-	"TRAN_MARKLATCH_DT":                            "Transaction",
-	"TRAN_MARKLATCH_EX":                            "Transaction",
-	"TRAN_MARKLATCH_KP":                            "Transaction",
-	"TRAN_MARKLATCH_NL":                            "Transaction",
-	"TRAN_MARKLATCH_SH":                            "Transaction",
-	"TRAN_MARKLATCH_UP":                            "Transaction",
-	"TRANSACTION_MUTEX":                            "Transaction",
-	"WRITELOG":                                     "Tran Log IO",
-	"XACTLOCKINFO":                                 "Transaction",
-	"XACT_OWN_TRANSACTION":                         "Transaction",
-	"XACT_RECLAIM_SESSION":                         "Transaction",
-	"XACT_SNAPSHOT":                                "Transaction",
-}
-
-// getWaitCategory returns the category for a wait type, or "OTHER" if unknown
-func getWaitCategory(waitType string) string {
-	if cat, ok := waitTypeCategories[waitType]; ok {
-		return cat
-	}
-	return "OTHER"
-}

@@ -4,247 +4,164 @@ package mssql
 
 import (
 	"context"
-	"fmt"
-	"strings"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) collectInstanceMetrics(ctx context.Context) error {
-	if err := c.collectUserConnections(ctx); err != nil {
-		return err
-	}
-	if err := c.collectBlockedProcesses(ctx); err != nil {
-		return err
-	}
-	requests, err := c.readCounter(ctx, queryBatchRequests, "batch requests")
-	if err != nil {
-		return err
-	}
-	c.metrics.batchRequests.ObserveTotal(float64(requests))
-	if err := c.collectCompilations(ctx); err != nil {
-		return err
-	}
-	sqlErrors, err := c.readCounter(ctx, querySQLErrors, "sql errors")
-	if err != nil {
-		return err
-	}
-	c.metrics.sqlErrorsTotal.ObserveTotal(float64(sqlErrors))
-	if err := c.collectBufferManager(ctx); err != nil {
-		return err
-	}
-	if err := c.collectMemoryManager(ctx); err != nil {
-		return err
-	}
-	pageSplits, err := c.readCounter(ctx, queryAccessMethods, "access methods")
-	if err != nil {
-		return err
-	}
-	c.metrics.pageSplits.ObserveTotal(float64(pageSplits))
-
-	// Process and OS memory metrics (always collected)
-	if err := c.collectProcessMemory(ctx); err != nil {
-		return err
-	}
-	if err := c.collectOSMemory(ctx); err != nil {
-		return err
-	}
-
-	return nil
+func (c *Collector) collectInstance(ctx context.Context) error {
+	return runInOrder(ctx,
+		c.collectSessions,
+		c.collectBlockedProcesses,
+		c.collectBatchRequests,
+		c.collectCompilations,
+		c.collectSQLErrors,
+		c.collectBufferManager,
+		c.collectMemoryManager,
+		c.collectPageSplits,
+		c.collectProcessMemory,
+		c.collectOSMemory,
+	)
 }
 
-func (c *Collector) collectUserConnections(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
-
-	var userConns, sysConns int64
-	err := c.db.QueryRowContext(ctx, queryUserConnections).Scan(&userConns, &sysConns)
-	if err != nil {
-		return fmt.Errorf("user connections query failed: %w", err)
+func (c *Collector) collectSessions(ctx context.Context) error {
+	var user, internal int64
+	if err := c.queryRow(ctx, querySessions, "sessions", &user, &internal); err != nil {
+		return err
 	}
 
-	c.metrics.userConnections.Observe(float64(userConns))
-	// Session connections: user vs internal (system)
-	c.metrics.sessionConnectionsUser.Observe(float64(userConns))
-	c.metrics.sessionConnectionsInternal.Observe(float64(sysConns))
-
+	m := &c.metrics.instance
+	m.userConnections.Observe(float64(user))
+	m.userSessions.Observe(float64(user))
+	m.internalSessions.Observe(float64(internal))
 	return nil
 }
 
 func (c *Collector) collectBlockedProcesses(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
-
 	var blocked int64
-	err := c.db.QueryRowContext(ctx, queryBlockedProcesses).Scan(&blocked)
-	if err != nil {
-		return fmt.Errorf("blocked processes query failed: %w", err)
+	if err := c.queryRow(ctx, queryBlockedProcesses, "blocked processes", &blocked); err != nil {
+		return err
 	}
 
-	c.metrics.blockedProcesses.Observe(float64(blocked))
-
+	c.metrics.instance.blockedProcesses.Observe(float64(blocked))
 	return nil
 }
 
-func (c *Collector) readCounter(ctx context.Context, query, name string) (int64, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
+func (c *Collector) collectBatchRequests(ctx context.Context) error {
+	return c.collectCounter(ctx, queryBatchRequests, "batch requests", c.metrics.instance.batchRequests)
+}
 
-	var value int64
-	err := c.db.QueryRowContext(ctx, query).Scan(&value)
+func (c *Collector) collectSQLErrors(ctx context.Context) error {
+	return c.collectCounter(ctx, querySQLErrors, "sql errors", c.metrics.instance.sqlErrors)
+}
+
+func (c *Collector) collectPageSplits(ctx context.Context) error {
+	return c.collectCounter(ctx, queryPageSplits, "page splits", c.metrics.instance.pageSplits)
+}
+
+func (c *Collector) collectCounter(ctx context.Context, query, name string, metric metrix.SnapshotCounter) error {
+	value, err := c.queryCounter(ctx, query, name)
 	if err != nil {
-		return 0, fmt.Errorf("%s query failed: %w", name, err)
+		return err
 	}
 
-	return value, nil
+	metric.ObserveTotal(float64(value))
+	return nil
 }
 
 func (c *Collector) collectCompilations(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
-
-	rows, err := c.db.QueryContext(ctx, queryCompilations)
-	if err != nil {
-		return fmt.Errorf("compilations query failed: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var counterName string
-		var value int64
-		if err := rows.Scan(&counterName, &value); err != nil {
-			continue
-		}
-
-		counterName = strings.TrimSpace(counterName)
-		switch counterName {
+	m := &c.metrics.instance
+	return c.queryCounters(ctx, queryCompilations, "compilations", func(counter string, value int64) {
+		switch counter {
 		case "SQL Compilations/sec":
-			c.metrics.sqlCompilations.ObserveTotal(float64(value))
+			m.compilations.ObserveTotal(float64(value))
 		case "SQL Re-Compilations/sec":
-			c.metrics.sqlRecompilations.ObserveTotal(float64(value))
+			m.recompilations.ObserveTotal(float64(value))
 		case "Auto-Param Attempts/sec":
-			c.metrics.autoParamAttempts.ObserveTotal(float64(value))
+			m.autoParamAttempts.ObserveTotal(float64(value))
 		case "Safe Auto-Params/sec":
-			c.metrics.autoParamSafe.ObserveTotal(float64(value))
+			m.autoParamSafe.ObserveTotal(float64(value))
 		case "Failed Auto-Params/sec":
-			c.metrics.autoParamFailed.ObserveTotal(float64(value))
+			m.autoParamFailed.ObserveTotal(float64(value))
 		}
-	}
-
-	return rows.Err()
+	})
 }
 
 func (c *Collector) collectBufferManager(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
-
-	rows, err := c.db.QueryContext(ctx, queryBufferManager)
-	if err != nil {
-		return fmt.Errorf("buffer manager query failed: %w", err)
-	}
-	defer rows.Close()
-
-	var cacheHitRatio, cacheHitRatioBase int64
-
-	for rows.Next() {
-		var counterName string
-		var value int64
-		if err := rows.Scan(&counterName, &value); err != nil {
-			continue
-		}
-
-		counterName = strings.TrimSpace(counterName)
-		switch counterName {
+	m := &c.metrics.instance
+	var hits, hitsBase int64
+	err := c.queryCounters(ctx, queryBufferManager, "buffer manager", func(counter string, value int64) {
+		switch counter {
 		case "Page reads/sec":
-			c.metrics.bufferPageReads.ObserveTotal(float64(value))
+			m.bufferPageReads.ObserveTotal(float64(value))
 		case "Page writes/sec":
-			c.metrics.bufferPageWrites.ObserveTotal(float64(value))
+			m.bufferPageWrites.ObserveTotal(float64(value))
 		case "Buffer cache hit ratio":
-			cacheHitRatio = value
+			hits = value
 		case "Buffer cache hit ratio base":
-			cacheHitRatioBase = value
+			hitsBase = value
 		case "Checkpoint pages/sec":
-			c.metrics.bufferCheckpointPages.ObserveTotal(float64(value))
+			m.bufferCheckpointPages.ObserveTotal(float64(value))
 		case "Page life expectancy":
-			c.metrics.bufferPageLifeExpectancy.Observe(float64(value))
+			m.bufferPageLifeExpectancy.Observe(float64(value))
 		case "Lazy writes/sec":
-			c.metrics.bufferLazyWrites.ObserveTotal(float64(value))
+			m.bufferLazyWrites.ObserveTotal(float64(value))
 		case "Page lookups/sec":
-			c.metrics.bufferPageLookups.ObserveTotal(float64(value))
+			m.bufferPageLookups.ObserveTotal(float64(value))
 		}
+	})
+	if err != nil {
+		return err
 	}
 
-	// Calculate hit ratio as percentage
-	if cacheHitRatioBase > 0 {
-		c.metrics.bufferCacheHitRatio.Observe(float64((cacheHitRatio * 100) / cacheHitRatioBase))
+	// The ratio counter is only meaningful relative to its base counter.
+	if hitsBase > 0 {
+		m.bufferCacheHitRatio.Observe(float64(hits * 100 / hitsBase))
 	}
-
-	return rows.Err()
+	return nil
 }
 
 func (c *Collector) collectMemoryManager(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
-
-	rows, err := c.db.QueryContext(ctx, queryMemoryManager)
-	if err != nil {
-		return fmt.Errorf("memory manager query failed: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var counterName string
-		var value int64
-		if err := rows.Scan(&counterName, &value); err != nil {
-			continue
-		}
-
-		counterName = strings.TrimSpace(counterName)
-		switch counterName {
+	m := &c.metrics.instance
+	return c.queryCounters(ctx, queryMemoryManager, "memory manager", func(counter string, value int64) {
+		switch counter {
 		case "Total Server Memory (KB)":
-			c.metrics.memoryTotal.Observe(float64(value * 1024))
+			m.memoryTotal.Observe(float64(value * 1024))
 		case "Connection Memory (KB)":
-			c.metrics.memoryConnection.Observe(float64(value * 1024))
+			m.memoryConnection.Observe(float64(value * 1024))
 		case "Memory Grants Pending":
-			c.metrics.memoryPendingGrants.Observe(float64(value))
+			m.memoryPendingGrants.Observe(float64(value))
 		case "External benefit of memory":
-			c.metrics.memoryExternalBenefit.Observe(float64(value))
+			m.memoryExternalBenefit.Observe(float64(value))
 		}
-	}
-
-	return rows.Err()
+	})
 }
 
 func (c *Collector) collectProcessMemory(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
-
 	var resident, virtual, utilization, pageFaults int64
-	err := c.db.QueryRowContext(ctx, queryProcessMemory).Scan(&resident, &virtual, &utilization, &pageFaults)
+	err := c.queryRow(ctx, queryProcessMemory, "process memory", &resident, &virtual, &utilization, &pageFaults)
 	if err != nil {
-		return fmt.Errorf("process memory query failed: %w", err)
+		return err
 	}
 
-	c.metrics.processMemoryResident.Observe(float64(resident))
-	c.metrics.processMemoryVirtual.Observe(float64(virtual))
-	c.metrics.processMemoryUtilization.Observe(float64(utilization))
-	c.metrics.processPageFaults.ObserveTotal(float64(pageFaults))
-
+	m := &c.metrics.instance
+	m.processMemoryResident.Observe(float64(resident))
+	m.processMemoryVirtual.Observe(float64(virtual))
+	m.processMemoryUtilization.Observe(float64(utilization))
+	m.processPageFaults.ObserveTotal(float64(pageFaults))
 	return nil
 }
 
 func (c *Collector) collectOSMemory(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
-
-	var memUsed, memAvailable, pagefileUsed, pagefileAvailable int64
-	err := c.db.QueryRowContext(ctx, queryOSMemory).Scan(&memUsed, &memAvailable, &pagefileUsed, &pagefileAvailable)
+	var used, available, pagefileUsed, pagefileAvailable int64
+	err := c.queryRow(ctx, queryOSMemory, "OS memory", &used, &available, &pagefileUsed, &pagefileAvailable)
 	if err != nil {
-		return fmt.Errorf("OS memory query failed: %w", err)
+		return err
 	}
 
-	c.metrics.osMemoryUsed.Observe(float64(memUsed))
-	c.metrics.osMemoryAvailable.Observe(float64(memAvailable))
-	c.metrics.osPagefileUsed.Observe(float64(pagefileUsed))
-	c.metrics.osPagefileAvailable.Observe(float64(pagefileAvailable))
-
+	m := &c.metrics.instance
+	m.osMemoryUsed.Observe(float64(used))
+	m.osMemoryAvailable.Observe(float64(available))
+	m.osPagefileUsed.Observe(float64(pagefileUsed))
+	m.osPagefileAvailable.Observe(float64(pagefileAvailable))
 	return nil
 }

@@ -22,16 +22,15 @@ func (d functionDeps) DB() mssqlfunc.Queryer {
 }
 
 func (d functionDeps) ServerInfo() mssqlfunc.ServerInfo {
-	_, major, edition, _ := d.collector.serverProperties()
+	info := d.collector.currentServerInfo()
 	return mssqlfunc.ServerInfo{
-		MajorVersion:     major,
-		AzureSQLDatabase: edition == engineEditionAzureSQLDatabase,
+		MajorVersion:     info.majorVersion,
+		AzureSQLDatabase: info.engineEdition == engineEditionAzureSQLDatabase,
 	}
 }
 
 func (d functionDeps) EnsureServerInfo(ctx context.Context) error {
-	_, err := d.collector.ensureEngineEdition(ctx)
-	return err
+	return d.collector.ensureServerInfo(ctx, d.collector.functionDB)
 }
 
 func mssqlFunctionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {

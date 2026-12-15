@@ -1,7 +1,8 @@
 version: v1
 context_namespace: mssql
 
-# Keep established priorities and dimension order. Only SQL Agent jobs have authoritative removal.
+# Priorities are the published chart order; do not renumber them.
+# Only SQL Server Agent jobs have an inventory that confirms removal, so only their charts expire.
 groups:
   - family: connections
     metrics:
@@ -472,20 +473,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'database_state{database_state="online"}'
-            name: online
-          - selector: 'database_state{database_state="restoring"}'
-            name: restoring
-          - selector: 'database_state{database_state="recovering"}'
-            name: recovering
-          - selector: 'database_state{database_state="pending"}'
-            name: pending
-          - selector: 'database_state{database_state="suspect"}'
-            name: suspect
-          - selector: 'database_state{database_state="emergency"}'
-            name: emergency
-          - selector: 'database_state{database_state="offline"}'
-            name: offline
+          - selector: database_state
       - context: database_read_only
         title: Database read-only status
         units: status
@@ -493,10 +481,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'database_access_mode{database_access_mode="read_only"}'
-            name: read_only
-          - selector: 'database_access_mode{database_access_mode="read_write"}'
-            name: read_write
+          - selector: database_access_mode
 
   - family: db io
     chart_defaults:
@@ -620,15 +605,6 @@ groups:
         dimensions:
           - selector: wait_signal_ms
             name: duration
-      - context: wait_count
-        title: Wait count
-        units: waits/s
-        priority: 70047
-        lifecycle:
-          expire_after_cycles: 0
-        dimensions:
-          - selector: wait_tasks
-            name: waits
       - context: wait_max_time
         title: Maximum wait time
         units: ms
@@ -638,6 +614,15 @@ groups:
         dimensions:
           - selector: wait_max_ms
             name: max_time
+      - context: wait_count
+        title: Wait count
+        units: waits/s
+        priority: 70047
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: wait_tasks
+            name: waits
 
   - family: jobs
     chart_defaults:
@@ -732,18 +717,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'replication_status{replication_status="started"}'
-            name: started
-          - selector: 'replication_status{replication_status="succeeded"}'
-            name: succeeded
-          - selector: 'replication_status{replication_status="in_progress"}'
-            name: in_progress
-          - selector: 'replication_status{replication_status="idle"}'
-            name: idle
-          - selector: 'replication_status{replication_status="retrying"}'
-            name: retrying
-          - selector: 'replication_status{replication_status="failed"}'
-            name: failed
+          - selector: replication_status
       - context: replication_warning
         title: Replication warnings
         units: flags
@@ -751,20 +725,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'replication_warning_status{replication_warning_status="expiration"}'
-            name: expiration
-          - selector: 'replication_warning_status{replication_warning_status="latency"}'
-            name: latency
-          - selector: 'replication_warning_status{replication_warning_status="merge_expiration"}'
-            name: merge_expiration
-          - selector: 'replication_warning_status{replication_warning_status="merge_slow_duration"}'
-            name: merge_slow_duration
-          - selector: 'replication_warning_status{replication_warning_status="merge_fast_duration"}'
-            name: merge_fast_duration
-          - selector: 'replication_warning_status{replication_warning_status="merge_fast_speed"}'
-            name: merge_fast_speed
-          - selector: 'replication_warning_status{replication_warning_status="merge_slow_speed"}'
-            name: merge_slow_speed
+          - selector: replication_warning_status
       - context: replication_latency
         title: Replication latency
         units: seconds
@@ -805,12 +766,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'ag_sync_health_status{ag_sync_health_status="not_healthy"}'
-            name: not_healthy
-          - selector: 'ag_sync_health_status{ag_sync_health_status="partially_healthy"}'
-            name: partially_healthy
-          - selector: 'ag_sync_health_status{ag_sync_health_status="healthy"}'
-            name: healthy
+          - selector: ag_sync_health_status
       - context: ag_recovery_health
         title: Availability group recovery health
         units: state
@@ -818,14 +774,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'ag_recovery_status{ag_recovery_status="primary_online"}'
-            name: primary_online
-          - selector: 'ag_recovery_status{ag_recovery_status="primary_in_progress"}'
-            name: primary_in_progress
-          - selector: 'ag_recovery_status{ag_recovery_status="secondary_online"}'
-            name: secondary_online
-          - selector: 'ag_recovery_status{ag_recovery_status="secondary_in_progress"}'
-            name: secondary_in_progress
+          - selector: ag_recovery_status
 
   - family: ag replicas
     chart_defaults:
@@ -843,14 +792,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'ag_replica_role_state{ag_replica_role_state="primary"}'
-            name: primary
-          - selector: 'ag_replica_role_state{ag_replica_role_state="secondary"}'
-            name: secondary
-          - selector: 'ag_replica_role_state{ag_replica_role_state="resolving"}'
-            name: resolving
-          - selector: 'ag_replica_role_state{ag_replica_role_state="unknown"}'
-            name: unknown
+          - selector: ag_replica_role_state
       - context: ag_replica_connected_state
         title: Availability group replica connected state
         units: state
@@ -858,12 +800,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'ag_replica_connected_state{ag_replica_connected_state="connected"}'
-            name: connected
-          - selector: 'ag_replica_connected_state{ag_replica_connected_state="disconnected"}'
-            name: disconnected
-          - selector: 'ag_replica_connected_state{ag_replica_connected_state="unknown"}'
-            name: unknown
+          - selector: ag_replica_connected_state
       - context: ag_replica_sync_health
         title: Availability group replica synchronization health
         units: state
@@ -871,12 +808,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'ag_replica_sync_health_status{ag_replica_sync_health_status="not_healthy"}'
-            name: not_healthy
-          - selector: 'ag_replica_sync_health_status{ag_replica_sync_health_status="partially_healthy"}'
-            name: partially_healthy
-          - selector: 'ag_replica_sync_health_status{ag_replica_sync_health_status="healthy"}'
-            name: healthy
+          - selector: ag_replica_sync_health_status
 
   - family: ag databases
     chart_defaults:
@@ -901,16 +833,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'ag_db_sync_state{ag_db_sync_state="not_synchronizing"}'
-            name: not_synchronizing
-          - selector: 'ag_db_sync_state{ag_db_sync_state="synchronizing"}'
-            name: synchronizing
-          - selector: 'ag_db_sync_state{ag_db_sync_state="synchronized"}'
-            name: synchronized
-          - selector: 'ag_db_sync_state{ag_db_sync_state="reverting"}'
-            name: reverting
-          - selector: 'ag_db_sync_state{ag_db_sync_state="initializing"}'
-            name: initializing
+          - selector: ag_db_sync_state
       - context: ag_db_log_send_queue
         title: AG database log send queue size
         units: bytes
@@ -972,10 +895,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'ag_db_suspension_status{ag_db_suspension_status="active"}'
-            name: active
-          - selector: 'ag_db_suspension_status{ag_db_suspension_status="suspended"}'
-            name: suspended
+          - selector: ag_db_suspension_status
       - context: ag_db_failover_readiness
         title: AG database failover readiness
         units: state
@@ -983,10 +903,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'ag_db_failover_status{ag_db_failover_status="ready"}'
-            name: ready
-          - selector: 'ag_db_failover_status{ag_db_failover_status="not_ready"}'
-            name: not_ready
+          - selector: ag_db_failover_status
       - context: ag_db_joined_state
         title: AG database joined state
         units: state
@@ -994,10 +911,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'ag_db_joined_state{ag_db_joined_state="joined"}'
-            name: joined
-          - selector: 'ag_db_joined_state{ag_db_joined_state="not_joined"}'
-            name: not_joined
+          - selector: ag_db_joined_state
 
   - family: ag cluster
     metrics:
@@ -1010,12 +924,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'ag_cluster_quorum_state{ag_cluster_quorum_state="normal"}'
-            name: normal
-          - selector: 'ag_cluster_quorum_state{ag_cluster_quorum_state="forced"}'
-            name: forced
-          - selector: 'ag_cluster_quorum_state{ag_cluster_quorum_state="unknown"}'
-            name: unknown
+          - selector: ag_cluster_quorum_state
 
   - family: ag cluster
     chart_defaults:
@@ -1032,10 +941,7 @@ groups:
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: 'ag_cluster_member_state{ag_cluster_member_state="up"}'
-            name: up
-          - selector: 'ag_cluster_member_state{ag_cluster_member_state="down"}'
-            name: down
+          - selector: ag_cluster_member_state
       - context: ag_cluster_member_quorum_votes
         title: WSFC cluster member quorum votes
         units: votes
@@ -1045,26 +951,6 @@ groups:
         dimensions:
           - selector: ag_cluster_member_quorum_votes
             name: votes
-
-  - family: ag page repair
-    chart_defaults:
-      instances:
-        by_labels: [database]
-    metrics:
-      - ag_page_repair_successful
-      - ag_page_repair_failed
-    charts:
-      - context: ag_page_repair
-        title: AG automatic page repair events
-        units: repairs
-        priority: 70074
-        lifecycle:
-          expire_after_cycles: 0
-        dimensions:
-          - selector: ag_page_repair_successful
-            name: successful
-          - selector: ag_page_repair_failed
-            name: failed
 
   - family: ag threads
     chart_defaults:
@@ -1088,3 +974,23 @@ groups:
             name: redo
           - selector: ag_parallel_redo_threads
             name: parallel_redo
+
+  - family: ag page repair
+    chart_defaults:
+      instances:
+        by_labels: [database]
+    metrics:
+      - ag_page_repair_successful
+      - ag_page_repair_failed
+    charts:
+      - context: ag_page_repair
+        title: AG automatic page repair events
+        units: repairs
+        priority: 70074
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_page_repair_successful
+            name: successful
+          - selector: ag_page_repair_failed
+            name: failed

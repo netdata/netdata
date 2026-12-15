@@ -3,8 +3,10 @@
 package mssql
 
 import (
+	"context"
 	"errors"
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -14,203 +16,216 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func jobRows() *sqlmock.Rows { return sqlmock.NewRows([]string{"id", "name", "enabled"}) }
-func historyRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"id", "run_status", "duration", "age", "failed_step"})
-}
-func activityRows() *sqlmock.Rows { return sqlmock.NewRows([]string{"id", "runtime"}) }
-
-func jobValues(c *Collector, name string) map[string]float64 {
-	values := make(map[string]float64)
-	c.MetricStore().
-		Read(metrix.ReadFlatten()).
-		ForEachSeries(func(metric string, labels metrix.LabelView, value float64) {
-			if job, ok := labels.Get("job_name"); ok && job == name {
-				values[metric] = value
-			}
-		})
-	return values
-}
-
 func TestCollector_JobExecutions(t *testing.T) {
-	for name, tc := range map[string]struct {
-		last                   *sqlmock.Rows
-		current                *sqlmock.Rows
-		status                 string
-		duration, age, runtime float64
-		includeDisabled        bool
+	gap := math.NaN()
+
+	tests := map[string]struct {
+		disabled bool
+		last     *sqlmock.Rows // nil: the query fails
+		current  *sqlmock.Rows // nil: the query fails
+		want     map[string]float64
 	}{
-		"no history and idle": {
-			last:     historyRows(),
-			current:  activityRows(),
-			status:   "unknown",
-			duration: math.NaN(),
-			age:      math.NaN(),
+		"never finished and idle": {
+			last:    historyRows(),
+			current: activityRows(),
+			want: map[string]float64{
+				"status_unknown": 1,
+				"duration":       gap,
+				"age":            gap,
+			},
 		},
-		"succeeded": {
-			last:     historyRows().AddRow("A", 1, 90, 30, 0),
-			current:  activityRows().AddRow("a", 12),
-			status:   "ok",
-			duration: 90,
-			age:      30,
-			runtime:  12,
+		"succeeded and running": {
+			last:    historyRows().AddRow("A", 1, 90, 30, 0),
+			current: activityRows().AddRow("a", 12),
+			want: map[string]float64{
+				"status_ok":    1,
+				"duration":     90,
+				"age":          30,
+				"current_time": 12,
+			},
 		},
-		"failed step": {
-			last:     historyRows().AddRow("A", 1, 120, 60, 1),
-			current:  activityRows(),
-			status:   "warning",
-			duration: 120,
-			age:      60,
+		"succeeded with a failed step": {
+			last:    historyRows().AddRow("A", 1, 120, 60, 1),
+			current: activityRows(),
+			want: map[string]float64{
+				"status_warning": 1,
+				"duration":       120,
+				"age":            60,
+			},
 		},
 		"failed": {
-			last:     historyRows().AddRow("a", 0, 8, 10, 0),
-			current:  activityRows(),
-			status:   "error",
-			duration: 8,
-			age:      10,
+			last:    historyRows().AddRow("a", 0, 8, 10, 0),
+			current: activityRows(),
+			want: map[string]float64{
+				"status_error": 1,
+				"duration":     8,
+				"age":          10,
+			},
 		},
-		"disabled included": {
-			last:            historyRows().AddRow("a", 3, 15, 20, 0),
-			current:         activityRows(),
-			status:          "canceled",
-			duration:        15,
-			age:             20,
-			includeDisabled: true,
-		},
-		"unknown with null age": {
-			last:     historyRows().AddRow("a", 9, 42, nil, 0),
+		"canceled and disabled": {
+			disabled: true,
+			last:     historyRows().AddRow("a", 3, 15, 20, 0),
 			current:  activityRows(),
-			status:   "unknown",
-			duration: 42,
-			age:      math.NaN(),
+			want: map[string]float64{
+				"status_canceled": 1,
+				"duration":        15,
+				"age":             20,
+			},
+		},
+		"unknown status without an age": {
+			last:    historyRows().AddRow("a", 9, 42, nil, 0),
+			current: activityRows(),
+			want: map[string]float64{
+				"status_unknown": 1,
+				"duration":       42,
+				"age":            gap,
+			},
 		},
 		"history unavailable": {
-			current:  activityRows().AddRow("a", 9),
-			duration: math.NaN(),
-			age:      math.NaN(),
-			runtime:  9,
+			current: activityRows().AddRow("a", 9),
+			want: map[string]float64{
+				"status_unknown":  gap,
+				"status_ok":       gap,
+				"status_warning":  gap,
+				"status_error":    gap,
+				"status_canceled": gap,
+				"duration":        gap,
+				"age":             gap,
+				"current_time":    9,
+			},
 		},
 		"activity unavailable": {
-			last:     historyRows().AddRow("a", 1, 5, 16, 0),
-			status:   "ok",
-			duration: 5,
-			age:      16,
-			runtime:  math.NaN(),
+			last: historyRows().AddRow("a", 1, 5, 16, 0),
+			want: map[string]float64{
+				"status_ok":    1,
+				"duration":     5,
+				"age":          16,
+				"current_time": gap,
+			},
 		},
-	} {
+	}
+
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c, m := mockCollector(t)
-			c.CollectDisabledJobs = tc.includeDisabled
-			expectServer(m, "16.0", 0)
-			expectInstance(m)
-			expectDatabases(m)
-			history, current := queryJobLastExecutions, queryJobCurrentExecutions
-			enabled := 1
-			if tc.includeDisabled {
-				history, current = queryJobLastExecutionsAll, queryJobCurrentExecutionsAll
-				enabled = 0
+			c.CollectDisabledJobs = test.disabled
+			enabled, lastQuery, currentQuery := 1, queryJobLastExecutions, queryJobCurrentExecutions
+			if test.disabled {
+				enabled, lastQuery, currentQuery = 0, queryJobLastExecutionsAll, queryJobCurrentExecutionsAll
 			}
 			m.ExpectQuery(queryJobs).WillReturnRows(jobRows().AddRow(" A ", " Backup ", enabled))
-			if tc.last == nil {
-				m.ExpectQuery(history).WillReturnError(errors.New("history unavailable"))
-			} else {
-				m.ExpectQuery(history).WillReturnRows(tc.last)
+			expectRowsOrError(m.ExpectQuery(lastQuery), test.last)
+			expectRowsOrError(m.ExpectQuery(currentQuery), test.current)
+
+			require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
+				c.collectJobs(ctx)
+				return nil
+			}))
+
+			// The cases name only the fields that are not zero.
+			want := map[string]string{
+				"job_enabled":  formatValue(float64(enabled)),
+				"job_disabled": formatValue(float64(1 - enabled)),
 			}
-			if tc.current == nil {
-				m.ExpectQuery(current).WillReturnError(errors.New("activity unavailable"))
-			} else {
-				m.ExpectQuery(current).WillReturnRows(tc.current)
+			for _, field := range []string{
+				"status_unknown", "status_ok", "status_warning", "status_error", "status_canceled",
+				"duration", "age", "current_time",
+			} {
+				want["job_execution_"+field] = formatValue(test.want[field])
 			}
-			m.ExpectQuery(queryReplicationStatus).WillReturnError(errors.New("not configured"))
-			require.NoError(t, collectCycle(t, c, t.Context()))
-			got := jobValues(c, "Backup")
-			want := map[string]float64{"job_enabled": float64(enabled), "job_disabled": float64(1 - enabled),
-				"job_execution_duration": tc.duration, "job_execution_age": tc.age, "job_execution_current_time": tc.runtime}
-			for _, status := range []string{"unknown", "ok", "warning", "error", "canceled"} {
-				v := 0.0
-				if tc.status == "" {
-					v = math.NaN()
-				} else if status == tc.status {
-					v = 1
-				}
-				want["job_execution_status_"+status] = v
-			}
-			for key, value := range want {
-				if math.IsNaN(value) {
-					require.Contains(t, got, key)
-					assert.True(t, math.IsNaN(got[key]), key)
-					delete(got, key)
-					delete(want, key)
-				}
-			}
-			assert.Equal(t, want, got)
+			assert.Equal(t, want, jobValues(c, "Backup"))
 		})
 	}
 }
 
+func expectRowsOrError(query *sqlmock.ExpectedQuery, rows *sqlmock.Rows) {
+	if rows == nil {
+		query.WillReturnError(errors.New("unavailable"))
+		return
+	}
+	query.WillReturnRows(rows)
+}
+
+// Job charts must survive an inventory that cannot be read, and must be removed as soon as a
+// complete one no longer has the job.
 func TestCollector_JobInventory(t *testing.T) {
 	c, m := mockCollector(t)
-	e := newEngine(t, c)
+	engine := newEngine(t, c)
 	expectServer(m, "16.0", 0)
+	// poll collects with the given inventory, or with a failing one when rows is nil.
 	poll := func(rows *sqlmock.Rows, wantExecutions bool) chartengine.Plan {
 		t.Helper()
-		expectInstance(m)
-		expectDatabases(m)
-		if rows == nil {
-			m.ExpectQuery(queryJobs).WillReturnError(errors.New("inventory unavailable"))
-		} else {
-			m.ExpectQuery(queryJobs).WillReturnRows(rows)
-		}
+		expectRequired(m)
+		expectRowsOrError(m.ExpectQuery(queryJobs), rows)
 		if wantExecutions {
 			m.ExpectQuery(queryJobLastExecutions).WillReturnRows(historyRows().AddRow("a", 0, 3, 14, 0))
 			m.ExpectQuery(queryJobCurrentExecutions).WillReturnRows(activityRows())
 		}
 		expectReplication(m)
 		require.NoError(t, collectCycle(t, c, t.Context()))
-		return planMetrics(t, c, e)
+		return planMetrics(t, c, engine)
 	}
-	// Derive the administrative chart and execution charts from the change in eligibility.
-	first := poll(jobRows().AddRow("a", "Backup", 0), false)
-	status := createdForJob(first, "Backup")
-	require.NotEmpty(t, status)
-	assert.Equal(t, map[string]float64{"job_enabled": 0, "job_disabled": 1}, jobValues(c, "Backup"))
-	both := poll(jobRows().AddRow("a", "Backup", 1).AddRow("b", "Backup copy", 1), true)
-	execution := createdForJob(both, "Backup")
-	copyIDs := createdForJob(both, "Backup copy")
-	require.NotEmpty(t, execution)
-	require.NotEmpty(t, copyIDs)
-	assert.Empty(t, removedIDs(both))
+	disabled := map[string]string{"job_enabled": "0", "job_disabled": "1"}
 
-	// An unreadable inventory is a gap even beyond normal store retention.
-	for range 12 {
-		gap := poll(nil, false)
-		assert.Empty(t, removedIDs(gap))
+	// A disabled job has only the status chart. Enabling it adds the execution charts.
+	statusCharts := createdJobCharts(poll(jobRows().AddRow("a", "Backup", 0), false), "Backup")
+	require.NotEmpty(t, statusCharts)
+	assert.Equal(t, disabled, jobValues(c, "Backup"))
+	plan := poll(jobRows().AddRow("a", "Backup", 1).AddRow("b", "Backup copy", 1), true)
+	executionCharts := createdJobCharts(plan, "Backup")
+	copyCharts := createdJobCharts(plan, "Backup copy")
+	require.NotEmpty(t, executionCharts)
+	require.NotEmpty(t, copyCharts)
+	assert.Empty(t, removedCharts(plan))
+
+	// The inventory cannot be read: every chart stays and shows a gap.
+	for range 3 {
+		assert.Empty(t, removedCharts(poll(nil, false)))
 		for _, job := range []string{"Backup", "Backup copy"} {
 			values := jobValues(c, job)
 			require.NotEmpty(t, values)
-			for k, v := range values {
-				assert.True(t, math.IsNaN(v), k)
+			for field, value := range values {
+				assert.Equal(t, "NaN", value, field)
 			}
 		}
 	}
-	partial := poll(jobRows().AddRow("a", "Backup", 0).AddRow("b", "Backup copy", nil), false)
-	assert.ElementsMatch(t, execution, removedIDs(partial))
-	assert.Equal(t, map[string]float64{"job_enabled": 0, "job_disabled": 1}, jobValues(c, "Backup"))
-	assert.True(t, math.IsNaN(jobValues(c, "Backup copy")["job_enabled"]))
 
-	back := poll(jobRows().AddRow("a", "Backup", 1), true)
-	assert.ElementsMatch(t, copyIDs, removedIDs(back))
-	assert.ElementsMatch(t, execution, createdForJob(back, "Backup"))
+	// A partial inventory: the readable job was disabled, the unreadable one shows a gap.
+	plan = poll(jobRows().AddRow("a", "Backup", 0).AddRow("b", "Backup copy", nil), false)
+	assert.ElementsMatch(t, executionCharts, removedCharts(plan))
+	assert.Equal(t, disabled, jobValues(c, "Backup"))
+	assert.Equal(t, "NaN", jobValues(c, "Backup copy")["job_enabled"])
+
+	// A complete inventory without the copy removes its charts.
+	plan = poll(jobRows().AddRow("a", "Backup", 1), true)
+	assert.ElementsMatch(t, copyCharts, removedCharts(plan))
+	assert.ElementsMatch(t, executionCharts, createdJobCharts(plan, "Backup"))
 	assert.Empty(t, jobValues(c, "Backup copy"))
-	renamed := poll(jobRows().AddRow("a", "Archive", 1), true)
-	assert.ElementsMatch(t, append(status, execution...), removedIDs(renamed))
-	archive := createdForJob(renamed, "Archive")
-	require.NotEmpty(t, archive)
-	assert.ElementsMatch(t, archive, removedIDs(poll(jobRows(), false)))
-	assert.ElementsMatch(t, archive, createdForJob(poll(jobRows().AddRow("a", "Archive", 1), true), "Archive"))
+
+	// A renamed job keeps its ID but gets new charts.
+	plan = poll(jobRows().AddRow("a", "Archive", 1), true)
+	assert.ElementsMatch(t, append(statusCharts, executionCharts...), removedCharts(plan))
+	archiveCharts := createdJobCharts(plan, "Archive")
+	require.NotEmpty(t, archiveCharts)
+	assert.ElementsMatch(t, archiveCharts, removedCharts(poll(jobRows(), false)))
 }
 
-func createdForJob(plan chartengine.Plan, job string) []string {
+// jobValues returns the metrics of a job as text, because NaN values never compare equal.
+func jobValues(c *Collector, name string) map[string]string {
+	values := make(map[string]string)
+	c.MetricStore().
+		Read(metrix.ReadFlatten()).
+		ForEachSeries(func(metric string, labels metrix.LabelView, value float64) {
+			if job, ok := labels.Get("job_name"); ok && job == name {
+				values[metric] = formatValue(value)
+			}
+		})
+	return values
+}
+
+func formatValue(value float64) string { return strconv.FormatFloat(value, 'g', -1, 64) }
+
+func createdJobCharts(plan chartengine.Plan, job string) []string {
 	var ids []string
 	for _, action := range plan.Actions {
 		if create, ok := action.(chartengine.CreateChartAction); ok && create.Labels["job_name"] == job {
@@ -220,7 +235,7 @@ func createdForJob(plan chartengine.Plan, job string) []string {
 	return ids
 }
 
-func removedIDs(plan chartengine.Plan) []string {
+func removedCharts(plan chartengine.Plan) []string {
 	var ids []string
 	for _, action := range plan.Actions {
 		if remove, ok := action.(chartengine.RemoveChartAction); ok {

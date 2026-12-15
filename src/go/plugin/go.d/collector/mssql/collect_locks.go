@@ -4,105 +4,41 @@ package mssql
 
 import (
 	"context"
-	"fmt"
-	"strings"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"database/sql"
 )
 
-func (c *Collector) collectLockStatsByResourceType(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
-
-	rows, err := c.db.QueryContext(ctx, queryDatabaseLocks)
-	if err != nil {
-		return fmt.Errorf("lock stats query failed: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var resourceType, counterName string
-		var value int64
-		if err := rows.Scan(&resourceType, &counterName, &value); err != nil {
-			continue
-		}
-
-		resourceType = strings.TrimSpace(resourceType)
-		counterName = strings.TrimSpace(counterName)
-
-		// The Locks counter reports the resource type in instance_name.
-		labels := c.metrics.meter.LabelSet(metrix.Label{Key: "resource", Value: resourceType})
-		switch counterName {
-		case "Number of Deadlocks/sec":
-			c.metrics.lockStatsDeadlocks.ObserveTotal(float64(value), labels)
-		case "Lock Waits/sec":
-			c.metrics.lockStatsWaits.ObserveTotal(float64(value), labels)
-		case "Lock Timeouts/sec":
-			c.metrics.lockStatsTimeouts.ObserveTotal(float64(value), labels)
-		case "Lock Requests/sec":
-			c.metrics.lockStatsRequests.ObserveTotal(float64(value), labels)
-		}
-	}
-
-	return rows.Err()
+func (c *Collector) collectLocks(ctx context.Context) error {
+	return runInOrder(ctx, c.collectLockStats, c.collectCurrentLocks)
 }
 
-func (c *Collector) collectLockMetrics(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
+// collectLockStats reads the lock activity counters of each lock resource type.
+func (c *Collector) collectLockStats(ctx context.Context) error {
+	m := &c.metrics.lock
+	return c.queryInstanceCounters(ctx, queryLockStats, "lock stats",
+		func(resource, counter string, value int64) {
+			labels := c.metrics.lockResourceLabels(resource)
+			switch counter {
+			case "Number of Deadlocks/sec":
+				m.deadlocks.ObserveTotal(float64(value), labels)
+			case "Lock Waits/sec":
+				m.waits.ObserveTotal(float64(value), labels)
+			case "Lock Timeouts/sec":
+				m.timeouts.ObserveTotal(float64(value), labels)
+			case "Lock Requests/sec":
+				m.requests.ObserveTotal(float64(value), labels)
+			}
+		})
+}
 
-	rows, err := c.db.QueryContext(ctx, queryLocksByResource)
-	if err != nil {
-		return fmt.Errorf("locks by resource query failed: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var resourceType string
+// collectCurrentLocks counts the locks that are granted or waited for right now.
+func (c *Collector) collectCurrentLocks(ctx context.Context) error {
+	return c.queryRows(ctx, queryLocksByResource, "locks by resource", func(rows *sql.Rows) error {
+		var resource string
 		var count int64
-		if err := rows.Scan(&resourceType, &count); err != nil {
-			continue
+		if err := rows.Scan(&resource, &count); err != nil {
+			return err
 		}
-
-		resourceType = strings.TrimSpace(resourceType)
-
-		labels := c.metrics.meter.LabelSet(metrix.Label{Key: "resource", Value: resourceType})
-		c.metrics.locksCount.Observe(float64(count), labels)
-	}
-
-	return rows.Err()
-}
-
-func (c *Collector) collectWaitStats(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
-
-	rows, err := c.db.QueryContext(ctx, queryWaitStats)
-	if err != nil {
-		return fmt.Errorf("wait stats query failed: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var waitType string
-		var totalWait, resourceWait, signalWait, maxWait, waitingTasks int64
-		if err := rows.Scan(&waitType, &totalWait, &resourceWait, &signalWait, &maxWait, &waitingTasks); err != nil {
-			continue
-		}
-
-		waitType = strings.TrimSpace(waitType)
-		waitCategory := getWaitCategory(waitType)
-
-		labels := c.metrics.meter.LabelSet(
-			metrix.Label{Key: "wait_type", Value: waitType},
-			metrix.Label{Key: "wait_category", Value: waitCategory},
-		)
-		c.metrics.waitTotalMS.ObserveTotal(float64(totalWait), labels)
-		c.metrics.waitResourceMS.ObserveTotal(float64(resourceWait), labels)
-		c.metrics.waitSignalMS.ObserveTotal(float64(signalWait), labels)
-		c.metrics.waitMaxMS.Observe(float64(maxWait), labels)
-		c.metrics.waitTasks.ObserveTotal(float64(waitingTasks), labels)
-	}
-
-	return rows.Err()
+		c.metrics.lock.current.Observe(float64(count), c.metrics.lockResourceLabels(resource))
+		return nil
+	})
 }

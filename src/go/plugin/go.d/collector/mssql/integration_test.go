@@ -58,14 +58,16 @@ func TestIntegration_FullCollection(t *testing.T) {
 			assert.GreaterOrEqual(t, life, 0.0)
 		}
 		for _, name := range []string{"master", "tempdb", "msdb", "model"} {
-			_, ok := reader.StateSet("database_state", metrix.Labels{"database": name})
+			_, ok := reader.StateSet("database_state", metrix.Labels{
+				"database": name,
+			})
 			assert.True(t, ok, name)
 		}
 		reader.ForEachByName("wait_tasks", func(labels metrix.LabelView, value float64) {
 			wait, _ := labels.Get("wait_type")
 			category, _ := labels.Get("wait_category")
 			assert.NotEmpty(t, wait)
-			assert.Equal(t, getWaitCategory(wait), category)
+			assert.Equal(t, waitCategory(wait), category)
 			assert.Positive(t, value)
 		})
 	}

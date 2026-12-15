@@ -1537,13 +1537,13 @@ modules:
               unit: state
               chart_type: line
               dimensions:
-                - name: online
-                - name: restoring
-                - name: recovering
-                - name: pending
-                - name: suspect
                 - name: emergency
                 - name: offline
+                - name: online
+                - name: pending
+                - name: recovering
+                - name: restoring
+                - name: suspect
             - name: mssql.database_read_only
               description: Database read-only status
               unit: status
@@ -1695,12 +1695,12 @@ modules:
               unit: status
               chart_type: line
               dimensions:
+                - name: failed
+                - name: idle
+                - name: in_progress
+                - name: retrying
                 - name: started
                 - name: succeeded
-                - name: in_progress
-                - name: idle
-                - name: retrying
-                - name: failed
             - name: mssql.replication_warning
               description: Replication warnings
               unit: flags
@@ -1709,9 +1709,9 @@ modules:
                 - name: expiration
                 - name: latency
                 - name: merge_expiration
-                - name: merge_slow_duration
                 - name: merge_fast_duration
                 - name: merge_fast_speed
+                - name: merge_slow_duration
                 - name: merge_slow_speed
             - name: mssql.replication_latency
               description: Replication latency
@@ -1739,18 +1739,18 @@ modules:
               unit: state
               chart_type: line
               dimensions:
+                - name: healthy
                 - name: not_healthy
                 - name: partially_healthy
-                - name: healthy
             - name: mssql.ag_recovery_health
               description: Availability group recovery health
               unit: state
               chart_type: line
               dimensions:
-                - name: primary_online
                 - name: primary_in_progress
-                - name: secondary_online
+                - name: primary_online
                 - name: secondary_in_progress
+                - name: secondary_online
             - name: mssql.ag_threads
               description: Availability group threads
               unit: threads
@@ -1777,8 +1777,8 @@ modules:
               chart_type: line
               dimensions:
                 - name: primary
-                - name: secondary
                 - name: resolving
+                - name: secondary
                 - name: unknown
             - name: mssql.ag_replica_connected_state
               description: Availability group replica connected state
@@ -1793,9 +1793,9 @@ modules:
               unit: state
               chart_type: line
               dimensions:
+                - name: healthy
                 - name: not_healthy
                 - name: partially_healthy
-                - name: healthy
         - name: availability group database replica
           description: One database within an availability group replica; secondary lag requires SQL Server 2016+, and redo rate averages bytes redone over active redo time since SQL Server startup.
           labels:
@@ -1811,11 +1811,11 @@ modules:
               unit: state
               chart_type: line
               dimensions:
-                - name: not_synchronizing
-                - name: synchronizing
-                - name: synchronized
-                - name: reverting
                 - name: initializing
+                - name: not_synchronizing
+                - name: reverting
+                - name: synchronized
+                - name: synchronizing
             - name: mssql.ag_db_log_send_queue
               description: AG database log send queue size
               unit: bytes
@@ -1864,8 +1864,8 @@ modules:
               unit: state
               chart_type: line
               dimensions:
-                - name: ready
                 - name: not_ready
+                - name: ready
             - name: mssql.ag_db_joined_state
               description: AG database joined state
               unit: state
@@ -1882,8 +1882,8 @@ modules:
               unit: state
               chart_type: line
               dimensions:
-                - name: normal
                 - name: forced
+                - name: normal
                 - name: unknown
         - name: WSFC cluster member
           description: One node of the failover cluster.
@@ -1896,8 +1896,8 @@ modules:
               unit: state
               chart_type: line
               dimensions:
-                - name: up
                 - name: down
+                - name: up
             - name: mssql.ag_cluster_member_quorum_votes
               description: WSFC cluster member quorum votes
               unit: votes
