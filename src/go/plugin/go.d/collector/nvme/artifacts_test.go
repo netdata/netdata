@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/nvme/nvmefunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +29,16 @@ func TestArtifacts(t *testing.T) {
 		collecttest.ConfigSchemaCheck{
 			Defaults: true,
 		})
+
+	c, _ := fixtureCollector(t, "v2.11", "nvme-smart-log.json")
+	require.NoError(t, collectCycle(t.Context(), c))
+	collecttest.AssertMetadataDocumentsFunctions(t, metadata, collecttest.MetadataFunctionsCheck{
+		Context:       t.Context(),
+		Module:        "nvme",
+		Methods:       nvmefunc.Methods(),
+		Handler:       c.funcRouter,
+		JobSelectable: true,
+	})
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {

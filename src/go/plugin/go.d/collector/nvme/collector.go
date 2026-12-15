@@ -6,11 +6,14 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/nvme/nvmefunc"
 )
 
 //go:embed "config_schema.json"
@@ -25,20 +28,26 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 10,
 		},
-		CreateV2: func() collectorapi.CollectorV2 { return New() },
-		Config:   func() any { return &Config{} },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
+		Config:          func() any { return &Config{} },
+		SharedFunctions: nvmefunc.Methods,
+		MethodHandler:   nvmeFunctionHandler,
 	})
 }
 
 func New() *Collector {
 	store := metrix.NewCollectorStore()
-	return &Collector{
+	c := &Collector{
 		Config: Config{
 			Timeout: confopt.Duration(time.Second * 2),
 		},
 		store:   store,
 		metrics: newControllerMetrics(store),
 	}
+	c.funcRouter = nvmefunc.NewRouter(functionDeps{
+		snapshot: &c.snapshot,
+	})
+	return c
 }
 
 type Config struct {
@@ -55,9 +64,14 @@ type Collector struct {
 	metrics controllerMetrics
 	cli     nvmeCLI
 
-	// controllers maps each controller device path to the labels of its charts.
-	controllers map[string]metrix.LabelSet
+	// controllers maps each controller device path to its chart labels and table row.
+	controllers map[string]*controller
+	listedAt    time.Time
 	nextList    time.Time
+
+	// snapshot is the latest collection, served by the NVMe Devices Function.
+	snapshot   atomic.Pointer[nvmefunc.Snapshot]
+	funcRouter funcapi.MethodHandler
 }
 
 func (c *Collector) Configuration() any {
@@ -79,10 +93,21 @@ func (c *Collector) Check(ctx context.Context) error {
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	return c.poll(ctx, false)
+	err := c.poll(ctx, false)
+	// A failed collection is published too, so the table shows the controllers
+	// whose health log was not read instead of their last values.
+	if ctx.Err() == nil {
+		c.snapshot.Store(c.newSnapshot())
+	}
+	return err
 }
 
-func (c *Collector) Cleanup(context.Context) {}
+func (c *Collector) Cleanup(ctx context.Context) {
+	c.snapshot.Store(nil)
+	if c.funcRouter != nil {
+		c.funcRouter.Cleanup(ctx)
+	}
+}
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 

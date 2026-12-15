@@ -256,3 +256,138 @@ modules:
               chart_type: line
               dimensions:
                 - name: temp2
+    functions:
+      description: |
+        The collector offers a table of its NVMe controllers in the Live tab and through the Functions API. Opening it runs no `nvme` command: it shows the latest collection.
+      list:
+        - id: devices
+          function_name: nvme-devices
+          name: NVMe Devices
+          description: |
+            One row per NVMe controller with its identity and SMART health: model, serial, firmware, temperature, wear, spare, data written, power-on time and error counters. Use it to compare drives at a glance, find the one that needs replacing, or get a serial number for a support case without opening each chart. Rows are red when the drive reports a critical warning and yellow when its health log was not read.
+          parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the NVMe collection job.
+              required: false
+              default: First available job
+              options: []
+          returns:
+            description: One row per controller the collector monitors. Values come from the latest collection; a controller whose health log was not read has empty health values.
+            columns:
+              - name: Device
+                type: string
+                unit: ''
+                description: 'Controller device name, such as `nvme0`.'
+              - name: Health
+                type: string
+                unit: ''
+                description: '`OK`, or the critical warnings the controller reports: available spare, temperature threshold, NVM subsystem reliability, read-only, volatile memory backup failed, persistent memory read-only.'
+              - name: Model
+                type: string
+                unit: ''
+                description: 'Model number, as in the `model_number` chart label.'
+              - name: Serial
+                type: string
+                unit: ''
+                description: 'Serial number.'
+              - name: Firmware
+                type: string
+                unit: ''
+                description: 'Firmware revision.'
+              - name: Namespace capacity
+                type: integer
+                unit: 'bytes'
+                description: 'Total size of the controller''s namespaces. Space not allocated to a namespace is not counted, so this can be less than the drive''s capacity.'
+              - name: Namespaces
+                type: integer
+                unit: 'namespaces'
+                visibility: hidden
+                description: 'Number of namespaces listed for the controller.'
+              - name: Transport
+                type: string
+                unit: ''
+                visibility: hidden
+                description: 'Controller transport, such as `pcie`. Listed by nvme-cli 2.11 and later.'
+              - name: Address
+                type: string
+                unit: ''
+                visibility: hidden
+                description: 'Controller address, such as its PCI address. Listed by nvme-cli 2.11 and later.'
+              - name: Temperature
+                type: integer
+                unit: 'Celsius'
+                description: 'Composite temperature.'
+              - name: Used
+                type: integer
+                unit: '%'
+                description: 'Estimated share of the rated endurance used. It can exceed 100.'
+              - name: Available spare
+                type: integer
+                unit: '%'
+                description: 'Remaining spare capacity.'
+              - name: Spare threshold
+                type: integer
+                unit: '%'
+                visibility: hidden
+                description: 'Available spare below which the controller reports the available spare warning.'
+              - name: Data read
+                type: integer
+                unit: 'bytes'
+                visibility: hidden
+                description: 'Data read over the controller''s lifetime.'
+              - name: Data written
+                type: integer
+                unit: 'bytes'
+                description: 'Data written over the controller''s lifetime.'
+              - name: Power-on time
+                type: duration
+                unit: 'seconds'
+                description: 'Time powered on over the controller''s lifetime.'
+              - name: Power cycles
+                type: integer
+                unit: 'cycles'
+                visibility: hidden
+                description: 'Power cycles over the controller''s lifetime.'
+              - name: Unsafe shutdowns
+                type: integer
+                unit: 'shutdowns'
+                description: 'Power losses without a shutdown notification.'
+              - name: Media errors
+                type: integer
+                unit: 'errors'
+                description: 'Unrecovered data integrity errors.'
+              - name: Error log entries
+                type: integer
+                unit: 'entries'
+                description: 'Entries added to the controller''s error log over its lifetime. Many healthy drives report a non-zero count.'
+              - name: Warning temp time
+                type: duration
+                unit: 'seconds'
+                visibility: hidden
+                description: 'Time above the warning composite temperature threshold.'
+              - name: Critical temp time
+                type: duration
+                unit: 'seconds'
+                visibility: hidden
+                description: 'Time above the critical composite temperature threshold.'
+              - name: Health log
+                type: string
+                unit: ''
+                visibility: hidden
+                description: '`read`, `unreadable` when `nvme smart-log` failed, or `not read` when `nvme list` failed in that collection.'
+              - name: Updated
+                type: timestamp
+                unit: ''
+                visibility: hidden
+                description: 'When the collection that read the row ended.'
+              - name: rowOptions
+                type: none
+                unit: ''
+                visibility: hidden
+                description: 'Row presentation: critical when the controller reports a critical warning, warning when its health log was not read.'
+          performance: Reads the latest collection; runs no command. Response size grows with the number of controllers.
+          security: Read-only. Needs no permission beyond access to the Agent, like the `block-devices` Function, which also shows drive models and serials.
+          availability: Published while the collection job is running. Before the first collection it returns HTTP 503.
+          require_cloud: false
