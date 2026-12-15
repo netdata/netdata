@@ -37,7 +37,7 @@ func TestStatementChartIdentitySurvivesNameChanges(t *testing.T) {
 `))
 	h.cycle(readInterval)
 	renderer.plan(t, h.c)
-	originalCharts := make(map[string]*manifestChart)
+	originalCharts := make(map[string]*renderedChart)
 	for id, chart := range renderer.charts {
 		if chart.Context == "postgres.statement_calls_rate" {
 			originalCharts[id] = chart
@@ -90,7 +90,7 @@ func TestStatementChartIdentitySurvivesNameChanges(t *testing.T) {
 			rate: 1,
 		},
 	}, got)
-	currentCharts := make(map[string]*manifestChart)
+	currentCharts := make(map[string]*renderedChart)
 	for id, chart := range renderer.charts {
 		if chart.Context == "postgres.statement_calls_rate" {
 			currentCharts[id] = chart
