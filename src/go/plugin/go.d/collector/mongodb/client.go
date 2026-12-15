@@ -17,29 +17,26 @@ const (
 )
 
 type mongoConn interface {
-	serverStatus() (*documentServerStatus, error)
-	listDatabaseNames() ([]string, error)
-	dbStats(name string) (*documentDBStats, error)
-	isReplicaSet() bool
-	isMongos() bool
-	replSetGetStatus() (*documentReplSetStatus, error)
-	shardNodes() (*documentShardNodesResult, error)
-	shardDatabasesPartitioning() (*documentPartitionedResult, error)
-	shardCollectionsPartitioning() (*documentPartitionedResult, error)
-	shardChunks() (map[string]int64, error)
-	initClient(uri string, timeout time.Duration) error
-	close() error
+	serverStatus(ctx context.Context) (*documentServerStatus, error)
+	listDatabaseNames(ctx context.Context) ([]string, error)
+	dbStats(ctx context.Context, name string) (*documentDBStats, error)
+	database(name string) *mongo.Database
+	replSetGetStatus(ctx context.Context) (*documentReplSetStatus, error)
+	shardNodes(ctx context.Context) (*documentShardNodesResult, error)
+	shardDatabasesPartitioning(ctx context.Context) (*documentPartitionedResult, error)
+	shardCollectionsPartitioning(ctx context.Context) (*documentPartitionedResult, error)
+	shardChunks(ctx context.Context) ([]documentShardChunks, error)
+	initClient(ctx context.Context, uri string, timeout time.Duration) error
+	close(ctx context.Context) error
 }
 
 type mongoClient struct {
-	client         *mongo.Client
-	timeout        time.Duration
-	replicaSetFlag *bool
-	mongosFlag     *bool
+	client  *mongo.Client
+	timeout time.Duration
 }
 
-func (c *mongoClient) serverStatus() (*documentServerStatus, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+func (c *mongoClient) serverStatus(ctx context.Context) (*documentServerStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
 	cmd := bson.D{
@@ -73,24 +70,21 @@ func (c *mongoClient) serverStatus() (*documentServerStatus, error) {
 		return nil, err
 	}
 
-	isReplSet := status.Repl != nil
-	c.replicaSetFlag = &isReplSet
-
-	isMongos := status.Process == mongos
-	c.mongosFlag = &isMongos
-
-	return status, err
+	return status, nil
 }
 
-func (c *mongoClient) listDatabaseNames() ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+func (c *mongoClient) listDatabaseNames(ctx context.Context) ([]string, error) {
+	if c.client == nil {
+		return nil, fmt.Errorf("client not initialized")
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
 	return c.client.ListDatabaseNames(ctx, bson.M{})
 }
 
-func (c *mongoClient) dbStats(name string) (*documentDBStats, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+func (c *mongoClient) dbStats(ctx context.Context, name string) (*documentDBStats, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
 	cmd := bson.M{"dbStats": 1}
@@ -103,34 +97,15 @@ func (c *mongoClient) dbStats(name string) (*documentDBStats, error) {
 	return &stats, nil
 }
 
-func (c *mongoClient) isReplicaSet() bool {
-	if c.replicaSetFlag != nil {
-		return *c.replicaSetFlag
+func (c *mongoClient) database(name string) *mongo.Database {
+	if c.client == nil {
+		return nil
 	}
-
-	status, err := c.serverStatus()
-	if err != nil {
-		return false
-	}
-
-	return status.Repl != nil
+	return c.client.Database(name)
 }
 
-func (c *mongoClient) isMongos() bool {
-	if c.mongosFlag != nil {
-		return *c.mongosFlag
-	}
-
-	status, err := c.serverStatus()
-	if err != nil {
-		return false
-	}
-
-	return status.Process == mongos
-}
-
-func (c *mongoClient) replSetGetStatus() (*documentReplSetStatus, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+func (c *mongoClient) replSetGetStatus(ctx context.Context) (*documentReplSetStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
 	var status *documentReplSetStatus
@@ -141,14 +116,14 @@ func (c *mongoClient) replSetGetStatus() (*documentReplSetStatus, error) {
 		return nil, err
 	}
 
-	return status, err
+	return status, nil
 }
 
-func (c *mongoClient) shardNodes() (*documentShardNodesResult, error) {
+func (c *mongoClient) shardNodes(ctx context.Context) (*documentShardNodesResult, error) {
 	collection := "shards"
 	groupStage := bson.D{{Key: "$sortByCount", Value: "$state"}}
 
-	nodesByState, err := c.shardCollectAggregation(collection, []bson.D{groupStage})
+	nodesByState, err := c.shardCollectAggregation(ctx, collection, []bson.D{groupStage})
 	if err != nil {
 		return nil, err
 	}
@@ -156,11 +131,11 @@ func (c *mongoClient) shardNodes() (*documentShardNodesResult, error) {
 	return &documentShardNodesResult{nodesByState.True, nodesByState.False}, nil
 }
 
-func (c *mongoClient) shardDatabasesPartitioning() (*documentPartitionedResult, error) {
+func (c *mongoClient) shardDatabasesPartitioning(ctx context.Context) (*documentPartitionedResult, error) {
 	collection := "databases"
 	groupStage := bson.D{{Key: "$sortByCount", Value: "$partitioned"}}
 
-	partitioning, err := c.shardCollectAggregation(collection, []bson.D{groupStage})
+	partitioning, err := c.shardCollectAggregation(ctx, collection, []bson.D{groupStage})
 	if err != nil {
 		return nil, err
 	}
@@ -168,12 +143,14 @@ func (c *mongoClient) shardDatabasesPartitioning() (*documentPartitionedResult, 
 	return &documentPartitionedResult{partitioning.True, partitioning.False}, nil
 }
 
-func (c *mongoClient) shardCollectionsPartitioning() (*documentPartitionedResult, error) {
+func (c *mongoClient) shardCollectionsPartitioning(ctx context.Context) (*documentPartitionedResult, error) {
 	collection := "collections"
 	matchStage := bson.D{{Key: "$match", Value: bson.D{{Key: "dropped", Value: false}}}}
-	countStage := bson.D{{Key: "$sortByCount", Value: bson.D{{Key: "$eq", Value: bson.A{"$distributionMode", "sharded"}}}}}
+	countStage := bson.D{
+		{Key: "$sortByCount", Value: bson.D{{Key: "$eq", Value: bson.A{"$distributionMode", "sharded"}}}},
+	}
 
-	partitioning, err := c.shardCollectAggregation(collection, []bson.D{matchStage, countStage})
+	partitioning, err := c.shardCollectAggregation(ctx, collection, []bson.D{matchStage, countStage})
 	if err != nil {
 		return nil, err
 	}
@@ -181,8 +158,12 @@ func (c *mongoClient) shardCollectionsPartitioning() (*documentPartitionedResult
 	return &documentPartitionedResult{partitioning.True, partitioning.False}, nil
 }
 
-func (c *mongoClient) shardCollectAggregation(collection string, aggr []bson.D) (*documentAggrResult, error) {
-	rows, err := c.dbAggregate(collection, aggr)
+func (c *mongoClient) shardCollectAggregation(
+	ctx context.Context,
+	collection string,
+	aggr []bson.D,
+) (*documentAggrResult, error) {
+	rows, err := c.dbAggregate(ctx, collection, aggr)
 	if err != nil {
 		return nil, err
 	}
@@ -197,11 +178,11 @@ func (c *mongoClient) shardCollectAggregation(collection string, aggr []bson.D) 
 		}
 	}
 
-	return result, err
+	return result, nil
 }
 
-func (c *mongoClient) shardChunks() (map[string]int64, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+func (c *mongoClient) shardChunks(ctx context.Context) ([]documentShardChunks, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
 	col := c.client.Database("config").Collection("chunks")
@@ -211,50 +192,45 @@ func (c *mongoClient) shardChunks() (map[string]int64, error) {
 		return nil, err
 	}
 
-	var shards []bson.M
-	if err = cursor.All(ctx, &shards); err != nil {
+	defer func() { _ = cursor.Close(ctx) }()
+	var rows []bson.M
+	if err := cursor.All(ctx, &rows); err != nil {
 		return nil, err
 	}
-
-	defer func() { _ = cursor.Close(ctx) }()
-
-	result := map[string]int64{}
-
-	for _, row := range shards {
-		k, ok := row["_id"].(string)
+	shards := make([]documentShardChunks, 0, len(rows))
+	for _, row := range rows {
+		name, ok := row["_id"].(string)
 		if !ok {
-			return nil, fmt.Errorf("shard name is not a string: %v", row["_id"])
+			return nil, fmt.Errorf("invalid shard name type %T", row["_id"])
 		}
-		v, ok := row["count"].(int32)
+		count, ok := row["count"].(int32)
 		if !ok {
-			return nil, fmt.Errorf("shard chunk count is not a int32: %v", row["count"])
+			return nil, fmt.Errorf("invalid shard chunk count type %T", row["count"])
 		}
-		result[k] = int64(v)
+		shards = append(shards, documentShardChunks{Shard: name, Chunks: int64(count)})
 	}
-
-	return result, err
+	return shards, nil
 }
 
-func (c *mongoClient) initClient(uri string, timeout time.Duration) error {
+func (c *mongoClient) initClient(ctx context.Context, uri string, timeout time.Duration) error {
 	if c.client != nil {
 		return nil
 	}
 
 	c.timeout = timeout
 
-	ctxConn, cancelConn := context.WithTimeout(context.Background(), c.timeout)
-	defer cancelConn()
-
 	client, err := mongo.Connect(options.Client().ApplyURI(uri))
 	if err != nil {
 		return err
 	}
 
-	ctxPing, cancelPing := context.WithTimeout(context.Background(), c.timeout)
+	ctxPing, cancelPing := context.WithTimeout(ctx, c.timeout)
 	defer cancelPing()
 
 	if err := client.Ping(ctxPing, nil); err != nil {
-		_ = client.Disconnect(ctxConn)
+		closeCtx, cancel := context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+		_ = client.Disconnect(closeCtx)
 		return err
 	}
 
@@ -263,12 +239,12 @@ func (c *mongoClient) initClient(uri string, timeout time.Duration) error {
 	return nil
 }
 
-func (c *mongoClient) close() error {
+func (c *mongoClient) close(ctx context.Context) error {
 	if c.client == nil {
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
 	if err := c.client.Disconnect(ctx); err != nil {
@@ -280,8 +256,12 @@ func (c *mongoClient) close() error {
 	return nil
 }
 
-func (c *mongoClient) dbAggregate(collection string, aggr []bson.D) ([]documentAggrResults, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+func (c *mongoClient) dbAggregate(
+	ctx context.Context,
+	collection string,
+	aggr []bson.D,
+) ([]documentAggrResults, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
 	cursor, err := c.client.Database("config").Collection(collection).Aggregate(ctx, aggr)

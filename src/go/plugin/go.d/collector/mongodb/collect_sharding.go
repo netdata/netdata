@@ -3,100 +3,59 @@
 package mongo
 
 import (
+	"context"
 	"fmt"
-	"strings"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) collectSharding(mx map[string]int64) error {
-	nodes, err := c.conn.shardNodes()
+func (c *Collector) collectSharding(ctx context.Context, s *snapshot) error {
+	var err error
+	s.nodes, err = c.conn.shardNodes(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("shard nodes: %w", err)
 	}
-
-	mx["shard_nodes_aware"] = nodes.ShardAware
-	mx["shard_nodes_unaware"] = nodes.ShardUnaware
-
-	dbPart, err := c.conn.shardDatabasesPartitioning()
+	s.dbPartitioning, err = c.conn.shardDatabasesPartitioning(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("shard database partitioning: %w", err)
 	}
-
-	mx["shard_databases_partitioned"] = dbPart.Partitioned
-	mx["shard_databases_unpartitioned"] = dbPart.UnPartitioned
-
-	collPart, err := c.conn.shardCollectionsPartitioning()
+	s.collectionPartitioning, err = c.conn.shardCollectionsPartitioning(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("shard collection partitioning: %w", err)
 	}
-
-	mx["shard_collections_partitioned"] = collPart.Partitioned
-	mx["shard_collections_unpartitioned"] = collPart.UnPartitioned
-
-	chunksPerShard, err := c.conn.shardChunks()
+	s.chunks, err = c.conn.shardChunks(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("shard chunks: %w", err)
 	}
-
-	seen := make(map[string]bool)
-
-	for shard, count := range chunksPerShard {
-		seen[shard] = true
-		mx["shard_id_"+shard+"_chunks"] = count
-	}
-
-	for id := range seen {
-		if !c.shards[id] {
-			c.shards[id] = true
-			c.addShardCharts(id)
-		}
-	}
-
-	for id := range c.shards {
-		if !seen[id] {
-			delete(c.shards, id)
-			c.removeShardCharts(id)
-		}
-	}
-
+	s.chunksComplete = true
 	return nil
 }
 
-func (c *Collector) addShardCharts(id string) {
-	charts := chartsTmplShardingShard.Copy()
-
-	for _, chart := range *charts {
-		chart.ID = fmt.Sprintf(chart.ID, id)
-		chart.Labels = []collectorapi.Label{
-			{Key: "shard_id", Value: id},
-		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, id)
-		}
+func (m *mongoMetrics) observeSharding(shards []string, s snapshot) {
+	if n := s.nodes; n != nil {
+		m.nodes.ObserveFields(map[string]float64{"aware": float64(n.ShardAware), "unaware": float64(n.ShardUnaware)})
+	} else {
+		m.nodes.ObservePoint(m.nodes.gap)
 	}
+	m.observePartitioning(m.shardDatabases, s.dbPartitioning)
+	m.observePartitioning(m.shardCollections, s.collectionPartitioning)
 
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
-	}
-
-}
-
-func (c *Collector) removeShardCharts(id string) {
-	px := fmt.Sprintf("%s%s_", chartPxShard, id)
-
-	for _, chart := range *c.Charts() {
-		if strings.HasPrefix(chart.ID, px) {
-			chart.MarkRemove()
-			chart.MarkNotCreated()
+	for i, shard := range shards {
+		labels := m.meter.LabelSet(metrix.Label{Key: "shard_id", Value: shard})
+		if !s.chunksComplete {
+			m.shard.ObservePoint(m.shard.gap, labels)
+			continue
 		}
+		m.shard.ObserveFields(map[string]float64{"chunks": float64(s.chunks[i].Chunks)}, labels)
 	}
 }
 
-func (c *Collector) addShardingCharts() {
-	charts := chartsSharding.Copy()
-
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
+func (m *mongoMetrics) observePartitioning(g metricGroup, v *documentPartitionedResult) {
+	if v == nil {
+		g.ObservePoint(g.gap)
+		return
 	}
+	g.ObserveFields(
+		map[string]float64{"partitioned": float64(v.Partitioned), "unpartitioned": float64(v.UnPartitioned)},
+	)
 }

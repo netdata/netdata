@@ -3,98 +3,60 @@
 package mongo
 
 import (
+	"context"
 	"fmt"
-	"strings"
+	"slices"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) collectDbStats(mx map[string]int64) error {
-	if c.dbSelector == nil {
-		c.Debug("'database' selector not set, skip collecting database statistics")
-		return nil
-	}
-
-	allDBs, err := c.conn.listDatabaseNames()
+func (c *Collector) selectedDatabases(ctx context.Context) ([]string, error) {
+	names, err := c.conn.listDatabaseNames(ctx)
 	if err != nil {
-		return fmt.Errorf("cannot get database names: %v", err)
+		return nil, fmt.Errorf("list databases: %w", err)
 	}
+	if c.dbSelector != nil {
+		names = slices.DeleteFunc(names, func(db string) bool { return !c.dbSelector.MatchString(db) })
+	}
+	return names, nil
+}
 
-	c.Debugf("all databases on the server: '%v'", allDBs)
-
-	var dbs []string
-	for _, db := range allDBs {
-		if c.dbSelector.MatchString(db) {
-			dbs = append(dbs, db)
+func (c *Collector) collectDBStats(ctx context.Context, s *snapshot) error {
+	names, err := c.selectedDatabases(ctx)
+	if err != nil {
+		return err
+	}
+	s.databases = make(map[string]*documentDBStats, len(names))
+	for _, db := range names {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-	}
-
-	if len(allDBs) != len(dbs) {
-		c.Debugf("databases remaining after filtering: %v", dbs)
-	}
-
-	seen := make(map[string]bool)
-	for _, db := range dbs {
-		s, err := c.conn.dbStats(db)
+		stats, err := c.conn.dbStats(ctx, db)
 		if err != nil {
-			return fmt.Errorf("dbStats command failed: %v", err)
+			return fmt.Errorf("dbStats command failed: %w", err)
 		}
-
-		seen[db] = true
-
-		mx["database_"+db+"_collections"] = s.Collections
-		mx["database_"+db+"_views"] = s.Views
-		mx["database_"+db+"_indexes"] = s.Indexes
-		mx["database_"+db+"_documents"] = s.Objects
-		mx["database_"+db+"_data_size"] = s.DataSize
-		mx["database_"+db+"_index_size"] = s.IndexSize
-		mx["database_"+db+"_storage_size"] = s.StorageSize
+		s.databases[db] = stats
 	}
-
-	for db := range seen {
-		if !c.databases[db] {
-			c.databases[db] = true
-			c.Debugf("new database '%s': creating charts", db)
-			c.addDatabaseCharts(db)
-		}
-	}
-
-	for db := range c.databases {
-		if !seen[db] {
-			delete(c.databases, db)
-			c.Debugf("stale database '%s': removing charts", db)
-			c.removeDatabaseCharts(db)
-		}
-	}
-
+	s.databasesComplete = true
 	return nil
 }
 
-func (c *Collector) addDatabaseCharts(name string) {
-	charts := chartsTmplDatabase.Copy()
-
-	for _, chart := range *charts {
-		chart.ID = fmt.Sprintf(chart.ID, name)
-		chart.Labels = []collectorapi.Label{
-			{Key: "database", Value: name},
+func (m *mongoMetrics) observeDatabases(names []string, stats map[string]*documentDBStats) {
+	for _, name := range names {
+		labels := m.meter.LabelSet(metrix.Label{Key: "database", Value: name})
+		s := stats[name]
+		if s == nil {
+			m.database.ObservePoint(m.database.gap, labels)
+			continue
 		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, name)
-		}
-	}
-
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
-	}
-}
-
-func (c *Collector) removeDatabaseCharts(name string) {
-	px := fmt.Sprintf("%s%s_", chartPxDatabase, name)
-
-	for _, chart := range *c.Charts() {
-		if strings.HasPrefix(chart.ID, px) {
-			chart.MarkRemove()
-			chart.MarkNotCreated()
-		}
+		m.database.ObserveFields(map[string]float64{
+			"collections":  float64(s.Collections),
+			"indexes":      float64(s.Indexes),
+			"views":        float64(s.Views),
+			"documents":    float64(s.Objects),
+			"data_size":    float64(s.DataSize),
+			"index_size":   float64(s.IndexSize),
+			"storage_size": float64(s.StorageSize),
+		}, labels)
 	}
 }

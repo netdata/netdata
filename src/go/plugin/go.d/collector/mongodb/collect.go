@@ -2,35 +2,91 @@
 
 package mongo
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
-func (c *Collector) collect() (map[string]int64, error) {
-	if err := c.conn.initClient(c.URI, c.Timeout.Duration()); err != nil {
-		return nil, fmt.Errorf("init mongo conn: %v", err)
+type snapshot struct {
+	status                                 *documentServerStatus
+	databases                              map[string]*documentDBStats
+	databasesComplete                      bool
+	replicaSet                             *documentReplSetStatus
+	nodes                                  *documentShardNodesResult
+	dbPartitioning, collectionPartitioning *documentPartitionedResult
+	chunks                                 []documentShardChunks
+	chunksComplete                         bool
+}
+
+// Stop at the first error. Check requires all configured commands, while Collect
+// can publish everything read before a secondary command failed.
+func (c *Collector) collect(ctx context.Context) (snapshot, error) {
+	var s snapshot
+	if err := ctx.Err(); err != nil {
+		return s, err
 	}
-
-	mx := make(map[string]int64)
-
-	if err := c.collectServerStatus(mx); err != nil {
-		return nil, fmt.Errorf("couldn't collect server status metrics: %v", err)
+	if err := c.conn.initClient(ctx, c.URI, c.Timeout.Duration()); err != nil {
+		return s, fmt.Errorf("init mongo conn: %w", err)
 	}
-
-	if err := c.collectDbStats(mx); err != nil {
-		return mx, fmt.Errorf("couldn't collect dbstats metrics: %v", err)
+	status, err := c.conn.serverStatus(ctx)
+	if err != nil {
+		return s, fmt.Errorf("serverStatus command failed: %w", err)
 	}
-
-	if c.conn.isReplicaSet() {
-		if err := c.collectReplSetStatus(mx); err != nil {
-			return mx, fmt.Errorf("couldn't collect documentReplSetStatus metrics: %v", err)
+	s.status = status
+	if c.dbSelector != nil {
+		if err := c.collectDBStats(ctx, &s); err != nil {
+			return s, err
 		}
 	}
-
-	if c.conn.isMongos() {
-		c.addShardingChartsOnce.Do(c.addShardingCharts)
-		if err := c.collectSharding(mx); err != nil {
-			return mx, fmt.Errorf("couldn't collect sharding metrics: %v", err)
+	if status.Repl != nil {
+		rs, err := c.conn.replSetGetStatus(ctx)
+		if err != nil {
+			return s, fmt.Errorf("replSetGetStatus command failed: %w", err)
+		}
+		s.replicaSet = rs
+	}
+	if status.Process == mongos {
+		if err := c.collectSharding(ctx, &s); err != nil {
+			return s, err
 		}
 	}
+	return s, ctx.Err()
+}
 
-	return mx, nil
+// Keep only identities from complete inventories, never a previous measurement.
+// A failed or skipped command leaves gaps. A successful empty list retires its charts.
+type inventory struct {
+	databases []string
+	members   []memberIdentity
+	sharded   bool
+	shards    []string
+}
+
+type memberIdentity struct {
+	name string
+	self bool
+}
+
+func (inv *inventory) update(s snapshot) {
+	if s.databasesComplete {
+		inv.databases = make([]string, 0, len(s.databases))
+		for db := range s.databases {
+			inv.databases = append(inv.databases, db)
+		}
+	}
+	if s.replicaSet != nil {
+		inv.members = make([]memberIdentity, len(s.replicaSet.Members))
+		for i, m := range s.replicaSet.Members {
+			inv.members[i] = memberIdentity{name: m.Name, self: m.Self != nil}
+		}
+	}
+	if s.status.Process == mongos {
+		inv.sharded = true
+	}
+	if s.chunksComplete {
+		inv.shards = make([]string, len(s.chunks))
+		for i, row := range s.chunks {
+			inv.shards[i] = row.Shard
+		}
+	}
 }

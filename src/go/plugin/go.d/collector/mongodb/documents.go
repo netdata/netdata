@@ -7,70 +7,70 @@ import "time"
 // https://www.mongodb.com/docs/manual/reference/command/serverStatus
 type documentServerStatus struct {
 	Process      string                  `bson:"process"` // mongod|mongos
-	OpCounters   documentOpCounters      `bson:"opcounters" stm:"operations"`
-	OpLatencies  *documentOpLatencies    `bson:"opLatencies" stm:"operations_latencies"` // mongod only
-	Connections  documentConnections     `bson:"connections" stm:"connections"`
-	Network      documentNetwork         `bson:"network" stm:"network"`
-	Memory       documentMemory          `bson:"mem" stm:"memory"`
-	Metrics      documentMetrics         `bson:"metrics" stm:"metrics"`
-	ExtraInfo    documentExtraInfo       `bson:"extra_info" stm:"extra_info"`
-	Asserts      documentAsserts         `bson:"asserts" stm:"asserts"`
-	Transactions *documentTransactions   `bson:"transactions" stm:"txn"` // mongod in 3.6.3+ and on mongos in 4.2+
-	GlobalLock   *documentGlobalLock     `bson:"globalLock" stm:"global_lock"`
-	Tcmalloc     *documentTCMallocStatus `bson:"tcmalloc" stm:"tcmalloc"`
-	Locks        *documentLocks          `bson:"locks" stm:"locks"`
-	WiredTiger   *documentWiredTiger     `bson:"wiredTiger" stm:"wiredtiger"`
+	OpCounters   documentOpCounters      `bson:"opcounters"`
+	OpLatencies  *documentOpLatencies    `bson:"opLatencies"` // mongod only
+	Connections  documentConnections     `bson:"connections"`
+	Network      documentNetwork         `bson:"network"`
+	Memory       documentMemory          `bson:"mem"`
+	Metrics      documentMetrics         `bson:"metrics"`
+	ExtraInfo    documentExtraInfo       `bson:"extra_info"`
+	Asserts      documentAsserts         `bson:"asserts"`
+	Transactions *documentTransactions   `bson:"transactions"` // mongod in 3.6.3+ and on mongos in 4.2+
+	GlobalLock   *documentGlobalLock     `bson:"globalLock"`
+	Tcmalloc     *documentTCMallocStatus `bson:"tcmalloc"`
+	Locks        *documentLocks          `bson:"locks"`
+	WiredTiger   *documentWiredTiger     `bson:"wiredTiger"`
 	Repl         any                     `bson:"repl"`
 }
 
 type (
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#opcounters
 	documentOpCounters struct {
-		Insert  int64 `bson:"insert" stm:"insert"`
-		Query   int64 `bson:"query" stm:"query"`
-		Update  int64 `bson:"update" stm:"update"`
-		Delete  int64 `bson:"delete" stm:"delete"`
-		GetMore int64 `bson:"getmore" stm:"getmore"`
-		Command int64 `bson:"command" stm:"command"`
+		Insert  int64 `bson:"insert"`
+		Query   int64 `bson:"query"`
+		Update  int64 `bson:"update"`
+		Delete  int64 `bson:"delete"`
+		GetMore int64 `bson:"getmore"`
+		Command int64 `bson:"command"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#oplatencies
 	documentOpLatencies struct {
-		Reads    documentLatencyStats `bson:"reads" stm:"reads"`
-		Writes   documentLatencyStats `bson:"writes" stm:"writes"`
-		Commands documentLatencyStats `bson:"commands" stm:"commands"`
+		Reads    documentLatencyStats `bson:"reads"`
+		Writes   documentLatencyStats `bson:"writes"`
+		Commands documentLatencyStats `bson:"commands"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/operator/aggregation/collStats/#latencystats-document
 	documentLatencyStats struct {
-		Latency int64 `bson:"latency" stm:"latency"`
-		Ops     int64 `bson:"ops" stm:"ops"`
+		Latency int64 `bson:"latency"`
+		Ops     int64 `bson:"ops"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#connections
 	documentConnections struct {
-		Current                 int64  `bson:"current" stm:"current"`
-		Available               int64  `bson:"available" stm:"available"`
-		TotalCreated            int64  `bson:"totalCreated" stm:"total_created"`
-		Active                  *int64 `bson:"active" stm:"active"`
-		Threaded                *int64 `bson:"threaded" stm:"threaded"`
-		ExhaustIsMaster         *int64 `bson:"exhaustIsMaster" stm:"exhaust_is_master"`
-		ExhaustHello            *int64 `bson:"exhaustHello" stm:"exhaust_hello"`
-		AwaitingTopologyChanges *int64 `bson:"awaitingTopologyChanges" stm:"awaiting_topology_changes"`
+		Current                 int64  `bson:"current"`
+		Available               int64  `bson:"available"`
+		TotalCreated            int64  `bson:"totalCreated"`
+		Active                  *int64 `bson:"active"`
+		Threaded                *int64 `bson:"threaded"`
+		ExhaustIsMaster         *int64 `bson:"exhaustIsMaster"`
+		ExhaustHello            *int64 `bson:"exhaustHello"`
+		AwaitingTopologyChanges *int64 `bson:"awaitingTopologyChanges"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#network
 	documentNetwork struct {
-		BytesIn              int64  `bson:"bytesIn" stm:"bytes_in"`
-		BytesOut             int64  `bson:"bytesOut" stm:"bytes_out"`
-		NumRequests          int64  `bson:"numRequests" stm:"requests"`
-		NumSlowDNSOperations *int64 `bson:"numSlowDNSOperations" stm:"slow_dns_operations"` // 4.4+
-		NumSlowSSLOperations *int64 `bson:"numSlowSSLOperations" stm:"slow_ssl_operations"` // 4.4+
+		BytesIn              int64  `bson:"bytesIn"`
+		BytesOut             int64  `bson:"bytesOut"`
+		NumRequests          int64  `bson:"numRequests"`
+		NumSlowDNSOperations *int64 `bson:"numSlowDNSOperations"` // 4.4+
+		NumSlowSSLOperations *int64 `bson:"numSlowSSLOperations"` // 4.4+
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#mem
 	documentMemory struct {
-		Resident int64 `bson:"resident" stm:"resident,1048576,1"`
-		Virtual  int64 `bson:"virtual" stm:"virtual,1048576,1"`
+		Resident int64 `bson:"resident"`
+		Virtual  int64 `bson:"virtual"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#extra_info
 	documentExtraInfo struct {
-		PageFaults int64 `bson:"page_faults" stm:"page_faults"`
+		PageFaults int64 `bson:"page_faults"`
 	}
 	// Values:
 	//  - mongodb: https://github.com/mongodb/mongo/blob/54e1be7d98aa154e1676d6d652b4d2d1a1073b07/src/mongo/util/tcmalloc_server_status_section.cpp#L88
@@ -80,145 +80,131 @@ type (
 	//  - https://github.com/google/tcmalloc/blob/927c1433141daa1f0bcf920e6d71bf64795cc2c2/tcmalloc/global_stats.cc#L208
 	documentTCMallocStatus struct {
 		Generic *struct {
-			CurrentAllocatedBytes int64 `bson:"current_allocated_bytes" stm:"current_allocated_bytes"`
-			HeapSize              int64 `bson:"heap_size" stm:"heap_size"`
-		} `bson:"generic" stm:"generic"`
+			CurrentAllocatedBytes int64 `bson:"current_allocated_bytes"`
+		} `bson:"generic"`
 		Tcmalloc *struct {
-			PageheapFreeBytes            int64 `bson:"pageheap_free_bytes" stm:"pageheap_free_bytes"`
-			PageheapUnmappedBytes        int64 `bson:"pageheap_unmapped_bytes" stm:"pageheap_unmapped_bytes"`
-			MaxTotalThreadCacheBytes     int64 `bson:"max_total_thread_cache_bytes" stm:"max_total_thread_cache_bytes"`
-			CurrentTotalThreadCacheBytes int64 `bson:"current_total_thread_cache_bytes" stm:"current_total_thread_cache_bytes"`
-			TotalFreeBytes               int64 `bson:"total_free_bytes" stm:"total_free_bytes"`
-			CentralCacheFreeBytes        int64 `bson:"central_cache_free_bytes" stm:"central_cache_free_bytes"`
-			TransferCacheFreeBytes       int64 `bson:"transfer_cache_free_bytes" stm:"transfer_cache_free_bytes"`
-			ThreadCacheFreeBytes         int64 `bson:"thread_cache_free_bytes" stm:"thread_cache_free_bytes"`
-			AggressiveMemoryDecommit     int64 `bson:"aggressive_memory_decommit" stm:"aggressive_memory_decommit"`
-			PageheapCommittedBytes       int64 `bson:"pageheap_committed_bytes" stm:"pageheap_committed_bytes"`
-			PageheapScavengeBytes        int64 `bson:"pageheap_scavenge_bytes" stm:"pageheap_scavenge_bytes"`
-			PageheapCommitCount          int64 `bson:"pageheap_commit_count" stm:"pageheap_commit_count"`
-			PageheapTotalCommitBytes     int64 `bson:"pageheap_total_commit_bytes" stm:"pageheap_total_commit_bytes"`
-			PageheapDecommitCount        int64 `bson:"pageheap_decommit_count" stm:"pageheap_decommit_count"`
-			PageheapTotalDecommitBytes   int64 `bson:"pageheap_total_decommit_bytes" stm:"pageheap_total_decommit_bytes"`
-			PageheapReserveCount         int64 `bson:"pageheap_reserve_count" stm:"pageheap_reserve_count"`
-			PageheapTotalReserveBytes    int64 `bson:"pageheap_total_reserve_bytes" stm:"pageheap_total_reserve_bytes"`
-			SpinlockTotalDelayNs         int64 `bson:"spinlock_total_delay_ns" stm:"spinlock_total_delay_ns"`
-		} `bson:"tcmalloc" stm:""`
+			PageheapFreeBytes      int64 `bson:"pageheap_free_bytes"`
+			PageheapUnmappedBytes  int64 `bson:"pageheap_unmapped_bytes"`
+			CentralCacheFreeBytes  int64 `bson:"central_cache_free_bytes"`
+			TransferCacheFreeBytes int64 `bson:"transfer_cache_free_bytes"`
+			ThreadCacheFreeBytes   int64 `bson:"thread_cache_free_bytes"`
+		} `bson:"tcmalloc"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#metrics
 	documentMetrics struct {
 		Cursor struct {
-			TotalOpened *int64 `bson:"totalOpened" stm:"total_opened"`
-			TimedOut    *int64 `bson:"timedOut" stm:"timed_out"`
+			TotalOpened *int64 `bson:"totalOpened"`
+			TimedOut    *int64 `bson:"timedOut"`
 			Open        struct {
-				NoTimeout *int64 `bson:"noTimeout" stm:"no_timeout"`
-				Total     *int64 `bson:"total" stm:"total"`
-			} `bson:"open" stm:"open"`
+				NoTimeout *int64 `bson:"noTimeout"`
+				Total     *int64 `bson:"total"`
+			} `bson:"open"`
 			Lifespan *struct {
-				GreaterThanOrEqual10Minutes int64 `bson:"greaterThanOrEqual10Minutes" stm:"greater_than_or_equal_10_minutes"`
-				LessThan10Minutes           int64 `bson:"lessThan10Minutes" stm:"less_than_10_minutes"`
-				LessThan15Seconds           int64 `bson:"lessThan15Seconds" stm:"less_than_15_seconds"`
-				LessThan1Minute             int64 `bson:"lessThan1Minute" stm:"less_than_1_minute"`
-				LessThan1Second             int64 `bson:"lessThan1Second" stm:"less_than_1_second"`
-				LessThan30Seconds           int64 `bson:"lessThan30Seconds" stm:"less_than_30_seconds"`
-				LessThan5Seconds            int64 `bson:"lessThan5Seconds" stm:"less_than_5_seconds"`
-			} `bson:"lifespan" stm:"lifespan"`
-		} `bson:"cursor" stm:"cursor"`
+				GreaterThanOrEqual10Minutes int64 `bson:"greaterThanOrEqual10Minutes"`
+				LessThan10Minutes           int64 `bson:"lessThan10Minutes"`
+				LessThan15Seconds           int64 `bson:"lessThan15Seconds"`
+				LessThan1Minute             int64 `bson:"lessThan1Minute"`
+				LessThan1Second             int64 `bson:"lessThan1Second"`
+				LessThan30Seconds           int64 `bson:"lessThan30Seconds"`
+				LessThan5Seconds            int64 `bson:"lessThan5Seconds"`
+			} `bson:"lifespan"`
+		} `bson:"cursor"`
 		Document struct {
-			Deleted  int64 `bson:"deleted" stm:"deleted"`
-			Inserted int64 `bson:"inserted" stm:"inserted"`
-			Returned int64 `bson:"returned" stm:"returned"`
-			Updated  int64 `bson:"updated" stm:"updated"`
-		} `bson:"document" stm:"document"`
+			Deleted  int64 `bson:"deleted"`
+			Inserted int64 `bson:"inserted"`
+			Returned int64 `bson:"returned"`
+			Updated  int64 `bson:"updated"`
+		} `bson:"document"`
 		QueryExecutor struct {
-			Scanned        int64 `bson:"scanned" stm:"scanned"`
-			ScannedObjects int64 `bson:"scannedObjects" stm:"scanned_objects"`
-		} `bson:"queryExecutor" stm:"query_executor"`
+			Scanned        int64 `bson:"scanned"`
+			ScannedObjects int64 `bson:"scannedObjects"`
+		} `bson:"queryExecutor"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#asserts
 	documentAsserts struct {
-		Regular   int64 `bson:"regular" stm:"regular"`
-		Warning   int64 `bson:"warning" stm:"warning"`
-		Msg       int64 `bson:"msg" stm:"msg"`
-		User      int64 `bson:"user" stm:"user"`
-		Tripwire  int64 `bson:"tripwire" stm:"tripwire"`
-		Rollovers int64 `bson:"rollovers" stm:"rollovers"`
+		Regular   int64 `bson:"regular"`
+		Warning   int64 `bson:"warning"`
+		Msg       int64 `bson:"msg"`
+		User      int64 `bson:"user"`
+		Tripwire  int64 `bson:"tripwire"`
+		Rollovers int64 `bson:"rollovers"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#transactions
 	documentTransactions struct {
-		CurrentActive   *int64                           `bson:"currentActive" stm:"active"`           // mongod in 4.0.2+ and mongos in 4.2.1+
-		CurrentInactive *int64                           `bson:"currentInactive" stm:"inactive"`       // mongod in 4.0.2+ and mongos in 4.2.1+
-		CurrentOpen     *int64                           `bson:"currentOpen" stm:"open"`               // mongod in 4.0.2+ and mongos in 4.2.1+
-		CurrentPrepared *int64                           `bson:"currentPrepared" stm:"prepared"`       // 4.2+ mongod only
-		TotalAborted    *int64                           `bson:"totalAborted" stm:"total_aborted"`     // mongod in 4.0.2+ and mongos in 4.2+
-		TotalCommitted  *int64                           `bson:"totalCommitted" stm:"total_committed"` // mongod in 4.0.2+ and mongos in 4.2+
-		TotalStarted    *int64                           `bson:"totalStarted" stm:"total_started"`     // mongod in 4.0.2+ and mongos in 4.2+
-		TotalPrepared   *int64                           `bson:"totalPrepared" stm:"total_prepared"`   // mongod in 4.0.2+ and mongos in 4.2+
-		CommitTypes     *documentTransactionsCommitTypes `bson:"commitTypes" stm:"commit_types"`       // mongos only
+		CurrentActive   *int64                           `bson:"currentActive"`   // mongod in 4.0.2+ and mongos in 4.2.1+
+		CurrentInactive *int64                           `bson:"currentInactive"` // mongod in 4.0.2+ and mongos in 4.2.1+
+		CurrentOpen     *int64                           `bson:"currentOpen"`     // mongod in 4.0.2+ and mongos in 4.2.1+
+		CurrentPrepared *int64                           `bson:"currentPrepared"` // 4.2+ mongod only
+		TotalAborted    *int64                           `bson:"totalAborted"`    // mongod in 4.0.2+ and mongos in 4.2+
+		TotalCommitted  *int64                           `bson:"totalCommitted"`  // mongod in 4.0.2+ and mongos in 4.2+
+		TotalStarted    *int64                           `bson:"totalStarted"`    // mongod in 4.0.2+ and mongos in 4.2+
+		TotalPrepared   *int64                           `bson:"totalPrepared"`   // mongod in 4.0.2+ and mongos in 4.2+
+		CommitTypes     *documentTransactionsCommitTypes `bson:"commitTypes"`     // mongos only
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#mongodb-serverstatus-serverstatus.transactions.commitTypes
 	documentTransactionsCommitTypes struct {
-		NoShards         documentTransactionsCommitType `bson:"noShards" stm:"no_shards"`
-		SingleShard      documentTransactionsCommitType `bson:"singleShard" stm:"single_shard"`
-		SingleWriteShard documentTransactionsCommitType `bson:"singleWriteShard" stm:"single_write_shard"`
-		ReadOnly         documentTransactionsCommitType `bson:"readOnly" stm:"read_only"`
-		TwoPhaseCommit   documentTransactionsCommitType `bson:"twoPhaseCommit" stm:"two_phase_commit"`
-		RecoverWithToken documentTransactionsCommitType `bson:"recoverWithToken" stm:"recover_with_token"`
+		NoShards         documentTransactionsCommitType `bson:"noShards"`
+		SingleShard      documentTransactionsCommitType `bson:"singleShard"`
+		SingleWriteShard documentTransactionsCommitType `bson:"singleWriteShard"`
+		ReadOnly         documentTransactionsCommitType `bson:"readOnly"`
+		TwoPhaseCommit   documentTransactionsCommitType `bson:"twoPhaseCommit"`
+		RecoverWithToken documentTransactionsCommitType `bson:"recoverWithToken"`
 	}
 	documentTransactionsCommitType struct {
-		Initiated                int64 `json:"initiated" stm:"initiated"`
-		Successful               int64 `json:"successful" stm:"successful"`
-		SuccessfulDurationMicros int64 `json:"successfulDurationMicros" stm:"successful_duration_micros"`
+		Initiated                int64 `bson:"initiated"`
+		Successful               int64 `bson:"successful"`
+		SuccessfulDurationMicros int64 `bson:"successfulDurationMicros"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#globallock
 	documentGlobalLock struct {
 		CurrentQueue *struct {
-			Readers int64 `bson:"readers" stm:"readers"`
-			Writers int64 `bson:"writers" stm:"writers"`
-		} `bson:"currentQueue" stm:"current_queue"`
+			Readers int64 `bson:"readers"`
+			Writers int64 `bson:"writers"`
+		} `bson:"currentQueue"`
 		ActiveClients *struct {
-			Readers int64 `bson:"readers" stm:"readers"`
-			Writers int64 `bson:"writers" stm:"writers"`
-		} `bson:"activeClients" stm:"active_clients"`
+			Readers int64 `bson:"readers"`
+			Writers int64 `bson:"writers"`
+		} `bson:"activeClients"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#mongodb-serverstatus-serverstatus.locks
 	documentLocks struct {
-		Global     *documentLockType `bson:"Global" stm:"global"`
-		Database   *documentLockType `bson:"Database" stm:"database"`
-		Collection *documentLockType `bson:"Collection" stm:"collection"`
-		Mutex      *documentLockType `bson:"Mutex" stm:"mutex"`
-		Metadata   *documentLockType `bson:"Metadata" stm:"metadata"`
-		Oplog      *documentLockType `bson:"oplog" stm:"oplog"`
+		Global     *documentLockType `bson:"Global"`
+		Database   *documentLockType `bson:"Database"`
+		Collection *documentLockType `bson:"Collection"`
+		Mutex      *documentLockType `bson:"Mutex"`
+		Metadata   *documentLockType `bson:"Metadata"`
+		Oplog      *documentLockType `bson:"oplog"`
 	}
 	documentLockType struct {
-		AcquireCount documentLockModes `bson:"acquireCount" stm:"acquire"`
+		AcquireCount documentLockModes `bson:"acquireCount"`
 	}
 	documentLockModes struct {
-		Shared          int64 `bson:"R" stm:"shared"`
-		Exclusive       int64 `bson:"W" stm:"exclusive"`
-		IntentShared    int64 `bson:"r" stm:"intent_shared"`
-		IntentExclusive int64 `bson:"w" stm:"intent_exclusive"`
+		Shared          int64 `bson:"R"`
+		Exclusive       int64 `bson:"W"`
+		IntentShared    int64 `bson:"r"`
+		IntentExclusive int64 `bson:"w"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#wiredtiger
 	documentWiredTiger struct {
 		ConcurrentTransaction struct {
 			Write struct {
-				Out       int `bson:"out" stm:"out"`
-				Available int `bson:"available" stm:"available"`
-			} `bson:"write" stm:"write"`
+				Out       int `bson:"out"`
+				Available int `bson:"available"`
+			} `bson:"write"`
 			Read struct {
-				Out       int `bson:"out" stm:"out"`
-				Available int `bson:"available" stm:"available"`
-			} `bson:"read" stm:"read"`
-		} `bson:"concurrentTransactions" stm:"concurrent_txn"`
+				Out       int `bson:"out"`
+				Available int `bson:"available"`
+			} `bson:"read"`
+		} `bson:"concurrentTransactions"`
 		Cache struct {
-			BytesCurrentlyInCache    int `bson:"bytes currently in the cache" stm:"currently_in_cache_bytes"`
-			MaximumBytesConfigured   int `bson:"maximum bytes configured" stm:"maximum_configured_bytes"`
-			TrackedDirtyBytesInCache int `bson:"tracked dirty bytes in the cache" stm:"tracked_dirty_in_the_cache_bytes"`
-			UnmodifiedPagesEvicted   int `bson:"unmodified pages evicted" stm:"unmodified_evicted_pages"`
-			ModifiedPagesEvicted     int `bson:"modified pages evicted" stm:"modified_evicted_pages"`
-			PagesReadIntoCache       int `bson:"pages read into cache" stm:"read_into_cache_pages"`
-			PagesWrittenFromCache    int `bson:"pages written from cache" stm:"written_from_cache_pages"`
-		} `bson:"cache" stm:"cache"`
+			BytesCurrentlyInCache int `bson:"bytes currently in the cache"`
+
+			TrackedDirtyBytesInCache int `bson:"tracked dirty bytes in the cache"`
+			UnmodifiedPagesEvicted   int `bson:"unmodified pages evicted"`
+			ModifiedPagesEvicted     int `bson:"modified pages evicted"`
+			PagesReadIntoCache       int `bson:"pages read into cache"`
+			PagesWrittenFromCache    int `bson:"pages written from cache"`
+		} `bson:"cache"`
 	}
 )
 
@@ -241,12 +227,12 @@ type documentReplSetStatus struct {
 
 type (
 	documentReplSetMember struct {
-		Name              string     `bson:"name"`
-		Self              *bool      `bson:"self"`
-		State             int        `bson:"state"`
-		Health            int        `bson:"health"`
-		OptimeDate        time.Time  `bson:"optimeDate"`
-		LastHeartbeat     *time.Time `bson:"lastHeartbeat"`
+		Name       string    `bson:"name"`
+		Self       *bool     `bson:"self"`
+		State      int       `bson:"state"`
+		Health     int       `bson:"health"`
+		OptimeDate time.Time `bson:"optimeDate"`
+
 		LastHeartbeatRecv *time.Time `bson:"lastHeartbeatRecv"`
 		PingMs            *int64     `bson:"pingMs"`
 		Uptime            int64      `bson:"uptime"`
@@ -273,4 +259,9 @@ type documentPartitionedResult struct {
 type documentShardNodesResult struct {
 	ShardAware   int64
 	ShardUnaware int64
+}
+
+type documentShardChunks struct {
+	Shard  string
+	Chunks int64
 }

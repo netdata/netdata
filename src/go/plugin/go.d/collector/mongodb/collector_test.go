@@ -6,15 +6,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 var (
@@ -53,7 +58,7 @@ func TestCollector_Init(t *testing.T) {
 			wantFail: false,
 			config:   New().Config,
 		},
-		"fails on unset 'address'": {
+		"fails on empty URI": {
 			wantFail: true,
 			config: Config{
 				URI: "",
@@ -84,528 +89,261 @@ func TestCollector_Init(t *testing.T) {
 	}
 }
 
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+func TestCollector_Cleanup(t *testing.T) {
+	New().Cleanup(t.Context())
+	m := caseMongod()
+	c := newTestCollector(t, m)
+	require.NoError(t, c.Check(t.Context()))
+	c.Cleanup(t.Context())
+	assert.True(t, m.closeCalled)
+	m.closeCalled = false
+	c.Cleanup(t.Context())
+	assert.False(t, m.closeCalled)
 }
 
-func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare   func(t *testing.T) *Collector
-		wantClose bool
-	}{
-		"client not initialized": {
-			wantClose: false,
-			prepare: func(t *testing.T) *Collector {
-				return New()
-			},
-		},
-		"client initialized": {
-			wantClose: true,
-			prepare: func(t *testing.T) *Collector {
-				collr := New()
-				collr.conn = caseMongod()
-				_ = collr.conn.initClient("", 0)
+func newTestCollector(t *testing.T, m *mockMongoClient) *Collector {
+	t.Helper()
+	c := prepareMongo()
+	c.conn = m
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
+}
 
-				return collr
-			},
-		},
+func collectCycle(ctx context.Context, c *Collector) error {
+	store, _ := metrix.AsCycleManagedStore(c.MetricStore())
+	cycle := store.CycleController()
+	cycle.BeginCycle()
+	if err := c.Collect(ctx); err != nil {
+		cycle.AbortCycle()
+		return err
 	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare(t)
-
-			require.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-			if test.wantClose {
-				collr, ok := collr.conn.(*mockMongoClient)
-				require.True(t, ok)
-				assert.True(t, collr.closeCalled)
-			}
-		})
-	}
+	return cycle.CommitCycleSuccess()
 }
 
 func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepare  func() *mockMongoClient
-		wantFail bool
-	}{
-		"success on Mongod (v6)": {
-			wantFail: false,
-			prepare:  caseMongod,
-		},
-		"success on Mongod Replicas Set(v6)": {
-			wantFail: false,
-			prepare:  caseMongodReplicaSet,
-		},
-		"success on Mongos (v6)": {
-			wantFail: false,
-			prepare:  caseMongos,
-		},
-	}
-
-	for name, test := range tests {
+	for name, m := range map[string]*mockMongoClient{
+		"connection":        {errOnInitClient: true},
+		"server":            {errOnServerStatus: true},
+		"list databases":    {errOnListDatabaseNames: true},
+		"database":          {errOnDbStats: true},
+		"replica status":    {replicaSet: true, errOnReplSetGetStatus: true},
+		"shard nodes":       {mongos: true, errOnShardNodes: true},
+		"shard databases":   {mongos: true, errOnShardDatabasesPartitioning: true},
+		"shard collections": {mongos: true, errOnShardCollectionsPartitioning: true},
+		"shard chunks":      {mongos: true, errOnShardChunks: true},
+	} {
 		t.Run(name, func(t *testing.T) {
-			collr := prepareMongo()
-			defer collr.Cleanup(context.Background())
-			collr.conn = test.prepare()
-
-			require.NoError(t, collr.Init(context.Background()))
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
+			c := newTestCollector(t, m)
+			require.Error(t, c.Check(t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepare       func() *mockMongoClient
-		wantCollected map[string]int64
-	}{
-		"success on Mongod (v6)": {
-			prepare: caseMongod,
-			wantCollected: map[string]int64{
-				"asserts_msg":                                              0,
-				"asserts_regular":                                          0,
-				"asserts_rollovers":                                        0,
-				"asserts_tripwire":                                         0,
-				"asserts_user":                                             246,
-				"asserts_warning":                                          0,
-				"connections_active":                                       7,
-				"connections_available":                                    838841,
-				"connections_awaiting_topology_changes":                    5,
-				"connections_current":                                      19,
-				"connections_exhaust_hello":                                2,
-				"connections_exhaust_is_master":                            1,
-				"connections_threaded":                                     19,
-				"connections_total_created":                                77,
-				"database_admin_collections":                               3,
-				"database_admin_data_size":                                 796,
-				"database_admin_documents":                                 5,
-				"database_admin_index_size":                                81920,
-				"database_admin_indexes":                                   4,
-				"database_admin_storage_size":                              61440,
-				"database_admin_views":                                     0,
-				"database_config_collections":                              3,
-				"database_config_data_size":                                796,
-				"database_config_documents":                                5,
-				"database_config_index_size":                               81920,
-				"database_config_indexes":                                  4,
-				"database_config_storage_size":                             61440,
-				"database_config_views":                                    0,
-				"database_local_collections":                               3,
-				"database_local_data_size":                                 796,
-				"database_local_documents":                                 5,
-				"database_local_index_size":                                81920,
-				"database_local_indexes":                                   4,
-				"database_local_storage_size":                              61440,
-				"database_local_views":                                     0,
-				"extra_info_page_faults":                                   0,
-				"global_lock_active_clients_readers":                       0,
-				"global_lock_active_clients_writers":                       0,
-				"global_lock_current_queue_readers":                        0,
-				"global_lock_current_queue_writers":                        0,
-				"locks_collection_acquire_exclusive":                       6,
-				"locks_collection_acquire_intent_exclusive":                172523,
-				"locks_collection_acquire_intent_shared":                   336370,
-				"locks_collection_acquire_shared":                          0,
-				"locks_database_acquire_exclusive":                         3,
-				"locks_database_acquire_intent_exclusive":                  172539,
-				"locks_database_acquire_intent_shared":                     50971,
-				"locks_database_acquire_shared":                            0,
-				"locks_global_acquire_exclusive":                           6,
-				"locks_global_acquire_intent_exclusive":                    174228,
-				"locks_global_acquire_intent_shared":                       437905,
-				"locks_global_acquire_shared":                              0,
-				"locks_mutex_acquire_exclusive":                            0,
-				"locks_mutex_acquire_intent_exclusive":                     0,
-				"locks_mutex_acquire_intent_shared":                        245077,
-				"locks_mutex_acquire_shared":                               0,
-				"locks_oplog_acquire_exclusive":                            0,
-				"locks_oplog_acquire_intent_exclusive":                     1,
-				"locks_oplog_acquire_intent_shared":                        16788,
-				"locks_oplog_acquire_shared":                               0,
-				"memory_resident":                                          193986560,
-				"memory_virtual":                                           3023044608,
-				"metrics_cursor_lifespan_greater_than_or_equal_10_minutes": 0,
-				"metrics_cursor_lifespan_less_than_10_minutes":             0,
-				"metrics_cursor_lifespan_less_than_15_seconds":             0,
-				"metrics_cursor_lifespan_less_than_1_minute":               0,
-				"metrics_cursor_lifespan_less_than_1_second":               0,
-				"metrics_cursor_lifespan_less_than_30_seconds":             0,
-				"metrics_cursor_lifespan_less_than_5_seconds":              0,
-				"metrics_cursor_open_no_timeout":                           0,
-				"metrics_cursor_open_total":                                1,
-				"metrics_cursor_timed_out":                                 0,
-				"metrics_cursor_total_opened":                              1,
-				"metrics_document_deleted":                                 7,
-				"metrics_document_inserted":                                0,
-				"metrics_document_returned":                                1699,
-				"metrics_document_updated":                                 52,
-				"metrics_query_executor_scanned":                           61,
-				"metrics_query_executor_scanned_objects":                   1760,
-				"network_bytes_in":                                         38851356,
-				"network_bytes_out":                                        706335836,
-				"network_requests":                                         130530,
-				"network_slow_dns_operations":                              0,
-				"network_slow_ssl_operations":                              0,
-				"operations_command":                                       125531,
-				"operations_delete":                                        7,
-				"operations_getmore":                                       5110,
-				"operations_insert":                                        0,
-				"operations_latencies_commands_latency":                    46432082,
-				"operations_latencies_commands_ops":                        125412,
-				"operations_latencies_reads_latency":                       1009868,
-				"operations_latencies_reads_ops":                           5111,
-				"operations_latencies_writes_latency":                      0,
-				"operations_latencies_writes_ops":                          0,
-				"operations_query":                                         76,
-				"operations_update":                                        59,
-				"tcmalloc_aggressive_memory_decommit":                      0,
-				"tcmalloc_central_cache_free_bytes":                        406680,
-				"tcmalloc_current_total_thread_cache_bytes":                2490832,
-				"tcmalloc_generic_current_allocated_bytes":                 109050648,
-				"tcmalloc_generic_heap_size":                               127213568,
-				"tcmalloc_max_total_thread_cache_bytes":                    1073741824,
-				"tcmalloc_pageheap_commit_count":                           376,
-				"tcmalloc_pageheap_committed_bytes":                        127086592,
-				"tcmalloc_pageheap_decommit_count":                         122,
-				"tcmalloc_pageheap_free_bytes":                             13959168,
-				"tcmalloc_pageheap_reserve_count":                          60,
-				"tcmalloc_pageheap_scavenge_bytes":                         0,
-				"tcmalloc_pageheap_total_commit_bytes":                     229060608,
-				"tcmalloc_pageheap_total_decommit_bytes":                   101974016,
-				"tcmalloc_pageheap_total_reserve_bytes":                    127213568,
-				"tcmalloc_pageheap_unmapped_bytes":                         126976,
-				"tcmalloc_spinlock_total_delay_ns":                         33426251,
-				"tcmalloc_thread_cache_free_bytes":                         2490832,
-				"tcmalloc_total_free_bytes":                                4076776,
-				"tcmalloc_transfer_cache_free_bytes":                       1179264,
-				"txn_active":                                               0,
-				"txn_inactive":                                             0,
-				"txn_open":                                                 0,
-				"txn_prepared":                                             0,
-				"txn_total_aborted":                                        0,
-				"txn_total_committed":                                      0,
-				"txn_total_prepared":                                       0,
-				"txn_total_started":                                        0,
-				"wiredtiger_cache_currently_in_cache_bytes":                814375,
-				"wiredtiger_cache_maximum_configured_bytes":                7854882816,
-				"wiredtiger_cache_modified_evicted_pages":                  0,
-				"wiredtiger_cache_read_into_cache_pages":                   108,
-				"wiredtiger_cache_tracked_dirty_in_the_cache_bytes":        456446,
-				"wiredtiger_cache_unmodified_evicted_pages":                0,
-				"wiredtiger_cache_written_from_cache_pages":                3177,
-				"wiredtiger_concurrent_txn_read_available":                 128,
-				"wiredtiger_concurrent_txn_read_out":                       0,
-				"wiredtiger_concurrent_txn_write_available":                128,
-				"wiredtiger_concurrent_txn_write_out":                      0,
-			},
-		},
-		"success on Mongod Replica Set (v6)": {
-			prepare: caseMongodReplicaSet,
-			wantCollected: map[string]int64{
-				"asserts_msg":                                                0,
-				"asserts_regular":                                            0,
-				"asserts_rollovers":                                          0,
-				"asserts_tripwire":                                           0,
-				"asserts_user":                                               246,
-				"asserts_warning":                                            0,
-				"connections_active":                                         7,
-				"connections_available":                                      838841,
-				"connections_awaiting_topology_changes":                      5,
-				"connections_current":                                        19,
-				"connections_exhaust_hello":                                  2,
-				"connections_exhaust_is_master":                              1,
-				"connections_threaded":                                       19,
-				"connections_total_created":                                  77,
-				"database_admin_collections":                                 3,
-				"database_admin_data_size":                                   796,
-				"database_admin_documents":                                   5,
-				"database_admin_index_size":                                  81920,
-				"database_admin_indexes":                                     4,
-				"database_admin_storage_size":                                61440,
-				"database_admin_views":                                       0,
-				"database_config_collections":                                3,
-				"database_config_data_size":                                  796,
-				"database_config_documents":                                  5,
-				"database_config_index_size":                                 81920,
-				"database_config_indexes":                                    4,
-				"database_config_storage_size":                               61440,
-				"database_config_views":                                      0,
-				"database_local_collections":                                 3,
-				"database_local_data_size":                                   796,
-				"database_local_documents":                                   5,
-				"database_local_index_size":                                  81920,
-				"database_local_indexes":                                     4,
-				"database_local_storage_size":                                61440,
-				"database_local_views":                                       0,
-				"extra_info_page_faults":                                     0,
-				"global_lock_active_clients_readers":                         0,
-				"global_lock_active_clients_writers":                         0,
-				"global_lock_current_queue_readers":                          0,
-				"global_lock_current_queue_writers":                          0,
-				"locks_collection_acquire_exclusive":                         6,
-				"locks_collection_acquire_intent_exclusive":                  172523,
-				"locks_collection_acquire_intent_shared":                     336370,
-				"locks_collection_acquire_shared":                            0,
-				"locks_database_acquire_exclusive":                           3,
-				"locks_database_acquire_intent_exclusive":                    172539,
-				"locks_database_acquire_intent_shared":                       50971,
-				"locks_database_acquire_shared":                              0,
-				"locks_global_acquire_exclusive":                             6,
-				"locks_global_acquire_intent_exclusive":                      174228,
-				"locks_global_acquire_intent_shared":                         437905,
-				"locks_global_acquire_shared":                                0,
-				"locks_mutex_acquire_exclusive":                              0,
-				"locks_mutex_acquire_intent_exclusive":                       0,
-				"locks_mutex_acquire_intent_shared":                          245077,
-				"locks_mutex_acquire_shared":                                 0,
-				"locks_oplog_acquire_exclusive":                              0,
-				"locks_oplog_acquire_intent_exclusive":                       1,
-				"locks_oplog_acquire_intent_shared":                          16788,
-				"locks_oplog_acquire_shared":                                 0,
-				"memory_resident":                                            193986560,
-				"memory_virtual":                                             3023044608,
-				"metrics_cursor_lifespan_greater_than_or_equal_10_minutes":   0,
-				"metrics_cursor_lifespan_less_than_10_minutes":               0,
-				"metrics_cursor_lifespan_less_than_15_seconds":               0,
-				"metrics_cursor_lifespan_less_than_1_minute":                 0,
-				"metrics_cursor_lifespan_less_than_1_second":                 0,
-				"metrics_cursor_lifespan_less_than_30_seconds":               0,
-				"metrics_cursor_lifespan_less_than_5_seconds":                0,
-				"metrics_cursor_open_no_timeout":                             0,
-				"metrics_cursor_open_total":                                  1,
-				"metrics_cursor_timed_out":                                   0,
-				"metrics_cursor_total_opened":                                1,
-				"metrics_document_deleted":                                   7,
-				"metrics_document_inserted":                                  0,
-				"metrics_document_returned":                                  1699,
-				"metrics_document_updated":                                   52,
-				"metrics_query_executor_scanned":                             61,
-				"metrics_query_executor_scanned_objects":                     1760,
-				"network_bytes_in":                                           38851356,
-				"network_bytes_out":                                          706335836,
-				"network_requests":                                           130530,
-				"network_slow_dns_operations":                                0,
-				"network_slow_ssl_operations":                                0,
-				"operations_command":                                         125531,
-				"operations_delete":                                          7,
-				"operations_getmore":                                         5110,
-				"operations_insert":                                          0,
-				"operations_latencies_commands_latency":                      46432082,
-				"operations_latencies_commands_ops":                          125412,
-				"operations_latencies_reads_latency":                         1009868,
-				"operations_latencies_reads_ops":                             5111,
-				"operations_latencies_writes_latency":                        0,
-				"operations_latencies_writes_ops":                            0,
-				"operations_query":                                           76,
-				"operations_update":                                          59,
-				"repl_set_member_mongodb-primary:27017_health_status_down":   0,
-				"repl_set_member_mongodb-primary:27017_health_status_up":     1,
-				"repl_set_member_mongodb-primary:27017_replication_lag":      4572,
-				"repl_set_member_mongodb-primary:27017_state_arbiter":        0,
-				"repl_set_member_mongodb-primary:27017_state_down":           0,
-				"repl_set_member_mongodb-primary:27017_state_primary":        1,
-				"repl_set_member_mongodb-primary:27017_state_recovering":     0,
-				"repl_set_member_mongodb-primary:27017_state_removed":        0,
-				"repl_set_member_mongodb-primary:27017_state_rollback":       0,
-				"repl_set_member_mongodb-primary:27017_state_secondary":      0,
-				"repl_set_member_mongodb-primary:27017_state_startup":        0,
-				"repl_set_member_mongodb-primary:27017_state_startup2":       0,
-				"repl_set_member_mongodb-primary:27017_state_unknown":        0,
-				"repl_set_member_mongodb-secondary:27017_health_status_down": 0,
-				"repl_set_member_mongodb-secondary:27017_health_status_up":   1,
-				"repl_set_member_mongodb-secondary:27017_heartbeat_latency":  1359,
-				"repl_set_member_mongodb-secondary:27017_ping_rtt":           0,
-				"repl_set_member_mongodb-secondary:27017_replication_lag":    4572,
-				"repl_set_member_mongodb-secondary:27017_state_arbiter":      0,
-				"repl_set_member_mongodb-secondary:27017_state_down":         0,
-				"repl_set_member_mongodb-secondary:27017_state_primary":      0,
-				"repl_set_member_mongodb-secondary:27017_state_recovering":   0,
-				"repl_set_member_mongodb-secondary:27017_state_removed":      0,
-				"repl_set_member_mongodb-secondary:27017_state_rollback":     0,
-				"repl_set_member_mongodb-secondary:27017_state_secondary":    1,
-				"repl_set_member_mongodb-secondary:27017_state_startup":      0,
-				"repl_set_member_mongodb-secondary:27017_state_startup2":     0,
-				"repl_set_member_mongodb-secondary:27017_state_unknown":      0,
-				"repl_set_member_mongodb-secondary:27017_uptime":             192370,
-				"tcmalloc_aggressive_memory_decommit":                        0,
-				"tcmalloc_central_cache_free_bytes":                          406680,
-				"tcmalloc_current_total_thread_cache_bytes":                  2490832,
-				"tcmalloc_generic_current_allocated_bytes":                   109050648,
-				"tcmalloc_generic_heap_size":                                 127213568,
-				"tcmalloc_max_total_thread_cache_bytes":                      1073741824,
-				"tcmalloc_pageheap_commit_count":                             376,
-				"tcmalloc_pageheap_committed_bytes":                          127086592,
-				"tcmalloc_pageheap_decommit_count":                           122,
-				"tcmalloc_pageheap_free_bytes":                               13959168,
-				"tcmalloc_pageheap_reserve_count":                            60,
-				"tcmalloc_pageheap_scavenge_bytes":                           0,
-				"tcmalloc_pageheap_total_commit_bytes":                       229060608,
-				"tcmalloc_pageheap_total_decommit_bytes":                     101974016,
-				"tcmalloc_pageheap_total_reserve_bytes":                      127213568,
-				"tcmalloc_pageheap_unmapped_bytes":                           126976,
-				"tcmalloc_spinlock_total_delay_ns":                           33426251,
-				"tcmalloc_thread_cache_free_bytes":                           2490832,
-				"tcmalloc_total_free_bytes":                                  4076776,
-				"tcmalloc_transfer_cache_free_bytes":                         1179264,
-				"txn_active":                                                 0,
-				"txn_inactive":                                               0,
-				"txn_open":                                                   0,
-				"txn_prepared":                                               0,
-				"txn_total_aborted":                                          0,
-				"txn_total_committed":                                        0,
-				"txn_total_prepared":                                         0,
-				"txn_total_started":                                          0,
-				"wiredtiger_cache_currently_in_cache_bytes":                  814375,
-				"wiredtiger_cache_maximum_configured_bytes":                  7854882816,
-				"wiredtiger_cache_modified_evicted_pages":                    0,
-				"wiredtiger_cache_read_into_cache_pages":                     108,
-				"wiredtiger_cache_tracked_dirty_in_the_cache_bytes":          456446,
-				"wiredtiger_cache_unmodified_evicted_pages":                  0,
-				"wiredtiger_cache_written_from_cache_pages":                  3177,
-				"wiredtiger_concurrent_txn_read_available":                   128,
-				"wiredtiger_concurrent_txn_read_out":                         0,
-				"wiredtiger_concurrent_txn_write_available":                  128,
-				"wiredtiger_concurrent_txn_write_out":                        0,
-			},
-		},
-		"success on Mongos (v6)": {
-			prepare: caseMongos,
-			wantCollected: map[string]int64{
-				"asserts_msg":                                                    0,
-				"asserts_regular":                                                0,
-				"asserts_rollovers":                                              0,
-				"asserts_tripwire":                                               0,
-				"asserts_user":                                                   352,
-				"asserts_warning":                                                0,
-				"connections_active":                                             5,
-				"connections_available":                                          838842,
-				"connections_awaiting_topology_changes":                          4,
-				"connections_current":                                            18,
-				"connections_exhaust_hello":                                      3,
-				"connections_exhaust_is_master":                                  0,
-				"connections_threaded":                                           18,
-				"connections_total_created":                                      89,
-				"database_admin_collections":                                     3,
-				"database_admin_data_size":                                       796,
-				"database_admin_documents":                                       5,
-				"database_admin_index_size":                                      81920,
-				"database_admin_indexes":                                         4,
-				"database_admin_storage_size":                                    61440,
-				"database_admin_views":                                           0,
-				"database_config_collections":                                    3,
-				"database_config_data_size":                                      796,
-				"database_config_documents":                                      5,
-				"database_config_index_size":                                     81920,
-				"database_config_indexes":                                        4,
-				"database_config_storage_size":                                   61440,
-				"database_config_views":                                          0,
-				"database_local_collections":                                     3,
-				"database_local_data_size":                                       796,
-				"database_local_documents":                                       5,
-				"database_local_index_size":                                      81920,
-				"database_local_indexes":                                         4,
-				"database_local_storage_size":                                    61440,
-				"database_local_views":                                           0,
-				"extra_info_page_faults":                                         526,
-				"memory_resident":                                                84934656,
-				"memory_virtual":                                                 2596274176,
-				"metrics_document_deleted":                                       0,
-				"metrics_document_inserted":                                      0,
-				"metrics_document_returned":                                      0,
-				"metrics_document_updated":                                       0,
-				"metrics_query_executor_scanned":                                 0,
-				"metrics_query_executor_scanned_objects":                         0,
-				"network_bytes_in":                                               57943348,
-				"network_bytes_out":                                              247343709,
-				"network_requests":                                               227310,
-				"network_slow_dns_operations":                                    0,
-				"network_slow_ssl_operations":                                    0,
-				"operations_command":                                             227283,
-				"operations_delete":                                              0,
-				"operations_getmore":                                             0,
-				"operations_insert":                                              0,
-				"operations_query":                                               10,
-				"operations_update":                                              0,
-				"shard_collections_partitioned":                                  1,
-				"shard_collections_unpartitioned":                                1,
-				"shard_databases_partitioned":                                    1,
-				"shard_databases_unpartitioned":                                  1,
-				"shard_id_shard0_chunks":                                         1,
-				"shard_id_shard1_chunks":                                         1,
-				"shard_nodes_aware":                                              1,
-				"shard_nodes_unaware":                                            1,
-				"tcmalloc_aggressive_memory_decommit":                            0,
-				"tcmalloc_central_cache_free_bytes":                              736960,
-				"tcmalloc_current_total_thread_cache_bytes":                      1638104,
-				"tcmalloc_generic_current_allocated_bytes":                       13519784,
-				"tcmalloc_generic_heap_size":                                     24576000,
-				"tcmalloc_max_total_thread_cache_bytes":                          1042284544,
-				"tcmalloc_pageheap_commit_count":                                 480,
-				"tcmalloc_pageheap_committed_bytes":                              24518656,
-				"tcmalloc_pageheap_decommit_count":                               127,
-				"tcmalloc_pageheap_free_bytes":                                   5697536,
-				"tcmalloc_pageheap_reserve_count":                                15,
-				"tcmalloc_pageheap_scavenge_bytes":                               0,
-				"tcmalloc_pageheap_total_commit_bytes":                           84799488,
-				"tcmalloc_pageheap_total_decommit_bytes":                         60280832,
-				"tcmalloc_pageheap_total_reserve_bytes":                          24576000,
-				"tcmalloc_pageheap_unmapped_bytes":                               57344,
-				"tcmalloc_spinlock_total_delay_ns":                               96785212,
-				"tcmalloc_thread_cache_free_bytes":                               1638104,
-				"tcmalloc_total_free_bytes":                                      5301336,
-				"tcmalloc_transfer_cache_free_bytes":                             2926272,
-				"txn_active":                                                     0,
-				"txn_commit_types_no_shards_initiated":                           0,
-				"txn_commit_types_no_shards_successful":                          0,
-				"txn_commit_types_no_shards_successful_duration_micros":          0,
-				"txn_commit_types_no_shards_unsuccessful":                        0,
-				"txn_commit_types_read_only_initiated":                           0,
-				"txn_commit_types_read_only_successful":                          0,
-				"txn_commit_types_read_only_successful_duration_micros":          0,
-				"txn_commit_types_read_only_unsuccessful":                        0,
-				"txn_commit_types_recover_with_token_initiated":                  0,
-				"txn_commit_types_recover_with_token_successful":                 0,
-				"txn_commit_types_recover_with_token_successful_duration_micros": 0,
-				"txn_commit_types_recover_with_token_unsuccessful":               0,
-				"txn_commit_types_single_shard_initiated":                        0,
-				"txn_commit_types_single_shard_successful":                       0,
-				"txn_commit_types_single_shard_successful_duration_micros":       0,
-				"txn_commit_types_single_shard_unsuccessful":                     0,
-				"txn_commit_types_single_write_shard_initiated":                  0,
-				"txn_commit_types_single_write_shard_successful":                 0,
-				"txn_commit_types_single_write_shard_successful_duration_micros": 0,
-				"txn_commit_types_single_write_shard_unsuccessful":               0,
-				"txn_commit_types_two_phase_commit_initiated":                    0,
-				"txn_commit_types_two_phase_commit_successful":                   0,
-				"txn_commit_types_two_phase_commit_successful_duration_micros":   0,
-				"txn_commit_types_two_phase_commit_unsuccessful":                 0,
-				"txn_inactive":                                                   0,
-				"txn_open":                                                       0,
-				"txn_total_aborted":                                              0,
-				"txn_total_committed":                                            0,
-				"txn_total_started":                                              0,
-			},
-		},
-	}
-
-	for name, test := range tests {
+	for name, m := range map[string]*mockMongoClient{"standalone": caseMongod(), "replica set": caseMongodReplicaSet(), "mongos": caseMongos()} {
 		t.Run(name, func(t *testing.T) {
-			collr := prepareMongo()
-			defer collr.Cleanup(context.Background())
-			collr.conn = test.prepare()
+			c := newTestCollector(t, m)
+			require.NoError(t, c.Check(t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+			require.NoError(t, collectCycle(t.Context(), c))
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+			assert.Equal(t, map[string]float64{
+				"database_collections": 3, "database_indexes": 4, "database_views": 0, "database_documents": 5,
+				"database_data_size": 796, "database_index_size": 81920, "database_storage_size": 61440,
+			}, measurements(c, "database", "admin"))
+			if m.mongos {
+				assertSamples(t, c, map[string]float64{
+					"operations_command": 227283, "connections_active": 5, "network_bytes_out": 247343709,
+					"memory_page_faults": 526, "shard_nodes_aware": 1, "shard_collections_partitioned": 1,
+					"txn_prepared": math.NaN(), "txn_total_prepared": math.NaN(), "txn_total_started": 0,
+				})
+				assert.Equal(t, map[string]float64{"shard_chunks": 1}, measurements(c, "shard_id", "shard1"))
+				return
+			}
+			assertSamples(t, c, map[string]float64{
+				"operations_command": 125531, "operations_query": 76, "documents_returned": 1699, "indexes_scanned": 61,
+				"documents_scanned": 1760, "latency_reads_ops": 5111, "latency_reads_micros": 1009868,
+				"memory_resident": 185 << 20, "memory_virtual": 2883 << 20, "connections_current": 19,
+				"connections_created": 77, "asserts_user": 246, "network_bytes_in": 38851356,
+				"network_requests": 130530, "cursors_opened_total": 1, "wiredtiger_cache_dirty": 456446,
+				"wiredtiger_pages_written": 3177, "tcmalloc_allocated": 109050648, "txn_prepared": 0,
+			})
+			assert.Equal(t, map[string]float64{
+				"lock_shared": 0, "lock_exclusive": 6, "lock_intent_shared": 437905, "lock_intent_exclusive": 174228,
+			}, measurements(c, "lock_type", "global"))
+			primary := measurements(c, "repl_set_member", "mongodb-primary:27017")
+			if !m.replicaSet {
+				assert.Empty(t, primary)
+				return
+			}
+			assert.Equal(t, float64(1), primary["member_primary"])
+			assert.NotContains(t, primary, "peer_uptime")
+			assert.NotContains(t, primary, "peer_ping_rtt")
+			assert.NotContains(t, primary, "peer_heartbeat_latency")
+			peer := measurements(c, "repl_set_member", "mongodb-secondary:27017")
+			assert.Equal(t, float64(1), peer["member_secondary"])
+			assert.Equal(t, float64(1), peer["member_health_up"])
+			assert.Equal(t, float64(4572), peer["member_replication_lag"])
+			assert.Equal(t, float64(1359), peer["peer_heartbeat_latency"])
+			assert.Equal(t, float64(192370), peer["peer_uptime"])
+			require.Contains(t, peer, "peer_ping_rtt")
+			assert.Zero(t, peer["peer_ping_rtt"])
+		})
+	}
+}
 
-			require.NoError(t, collr.Init(context.Background()))
+func measurements(c *Collector, key, value string) map[string]float64 {
+	out := map[string]float64{}
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, v float64) {
+		if label, ok := labels.Get(key); ok && label == value {
+			out[name] = v
+		}
+	})
+	return out
+}
 
-			mx := collr.Collect(context.Background())
+func assertSamples(t *testing.T, c *Collector, want map[string]float64) {
+	t.Helper()
+	got := map[string]float64{}
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, _ metrix.LabelView, v float64) {
+		if _, ok := want[name]; ok {
+			got[name] = v
+		}
+	})
+	for name, v := range want {
+		require.Contains(t, got, name)
+		if math.IsNaN(v) {
+			assert.True(t, math.IsNaN(got[name]), name)
+		} else {
+			assert.Equal(t, v, got[name], name)
+		}
+	}
+}
 
-			assert.Equal(t, test.wantCollected, mx)
+func TestCollector_Abort(t *testing.T) {
+	for name, m := range map[string]*mockMongoClient{
+		"connection": {errOnInitClient: true}, "status": {errOnServerStatus: true}, "cancelled during dbStats": {errOnDbStats: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			if m.errOnDbStats {
+				ctx, m.cancel = context.WithCancel(ctx)
+				defer m.cancel()
+			}
+			c := newTestCollector(t, m)
+			err := collectCycle(ctx, c)
+			require.Error(t, err)
+			if m.cancel != nil {
+				require.ErrorIs(t, err, context.Canceled)
+			}
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+			m.cancel = nil
+			m.errOnInitClient = false
+			m.errOnServerStatus = false
+			m.errOnDbStats = false
+			require.NoError(t, collectCycle(t.Context(), c))
+			assert.Equal(t, uint64(1), c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+		})
+	}
+}
+
+func TestCollector_PartialDatabaseRead(t *testing.T) {
+	m := caseMongodReplicaSet()
+	c := newTestCollector(t, m)
+	require.NoError(t, c.Check(t.Context()))
+	m.failDB = "config"
+	m.skipOptional = true
+	require.NoError(t, collectCycle(t.Context(), c))
+	assertSamples(
+		t,
+		c,
+		map[string]float64{
+			"operations_query":            76,
+			"latency_reads_ops":           math.NaN(),
+			"network_slow_dns_operations": math.NaN(),
+		},
+	)
+	assert.Equal(t, float64(3), measurements(c, "database", "admin")["database_collections"])
+	for _, db := range []string{"config", "local"} {
+		assert.True(t, math.IsNaN(measurements(c, "database", db)["database_collections"]))
+	}
+	assert.True(t, math.IsNaN(measurements(c, "repl_set_member", "mongodb-primary:27017")["member_primary"]))
+	m.failDB = ""
+	m.skipOptional = false
+	m.noPing = true
+	require.NoError(t, collectCycle(t.Context(), c))
+	assertSamples(t, c, map[string]float64{"latency_reads_ops": 5111, "network_slow_dns_operations": 0})
+	peer := measurements(c, "repl_set_member", "mongodb-secondary:27017")
+	assert.True(t, math.IsNaN(peer["peer_ping_rtt"]))
+	assert.True(t, math.IsNaN(peer["peer_heartbeat_latency"]))
+	assert.Equal(t, float64(1), peer["member_secondary"])
+}
+
+func TestCollector_CommitTypes(t *testing.T) {
+	m := caseMongos()
+	m.changeStatus = func(s *documentServerStatus) {
+		s.Transactions.CommitTypes.SingleWriteShard = documentTransactionsCommitType{
+			Initiated:                12,
+			Successful:               7,
+			SuccessfulDurationMicros: 3100,
+		}
+	}
+	c := newTestCollector(t, m)
+	require.NoError(t, collectCycle(t.Context(), c))
+	assert.Equal(
+		t,
+		map[string]float64{"commit_success": 7, "commit_fail": 5, "commit_duration_micros": 3100},
+		measurements(c, "commit_type", "singleWriteShard"),
+	)
+	assert.Equal(
+		t,
+		map[string]float64{"commit_success": 0, "commit_fail": 0, "commit_duration_micros": 0},
+		measurements(c, "commit_type", "singleShard"),
+	)
+}
+
+func TestCollector_UnrecognizedMemberState(t *testing.T) {
+	m := caseMongodReplicaSet()
+	m.changeMember = func(member *documentReplSetMember) { member.State = 42; member.Health = 0 }
+	c := newTestCollector(t, m)
+	require.NoError(t, collectCycle(t.Context(), c))
+	peer := measurements(c, "repl_set_member", "mongodb-secondary:27017")
+	assert.Equal(t, float64(1), peer["member_health_down"])
+	assert.Zero(t, peer["member_health_up"])
+	for name, v := range peer {
+		if strings.HasPrefix(name, "member_") && name != "member_health_down" && name != "member_replication_lag" {
+			assert.Zero(t, v, name)
+		}
+	}
+}
+
+func TestCollector_DatabaseSelection(t *testing.T) {
+	for name, tc := range map[string]struct {
+		selector  matcher.SimpleExpr
+		want      []string
+		wantStats bool
+	}{
+		"no selector skips stats only": {want: []string{"one", "two"}},
+		"explicit selection applies to stats and queries": {
+			selector: matcher.SimpleExpr{Includes: []string{"* *"}, Excludes: []string{"* one"}},
+			want:     []string{"two"}, wantStats: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.conn = &mockMongoClient{names: []string{"one", "two"}, errOnDbStats: !tc.wantStats}
+			c.Databases = tc.selector
+			require.NoError(t, c.Init(t.Context()))
+			t.Cleanup(func() { c.Cleanup(context.Background()) })
+			require.NoError(t, c.Check(t.Context()))
+			require.NoError(t, collectCycle(t.Context(), c))
+			assert.Empty(t, measurements(c, "database", "one"))
+			assert.Equal(t, tc.wantStats, len(measurements(c, "database", "two")) > 0)
+			names, err := (funcDeps{c}).ListDatabaseNames(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, names)
 		})
 	}
 }
@@ -629,6 +367,17 @@ func caseMongos() *mockMongoClient {
 }
 
 type mockMongoClient struct {
+	names        []string
+	failDB       string
+	skipOptional bool
+	changeStatus func(*documentServerStatus)
+	changeMember func(*documentReplSetMember)
+	noMembers    bool
+	noShards     bool
+	noPing       bool
+
+	cancel context.CancelFunc
+
 	replicaSet                        bool
 	mongos                            bool
 	errOnServerStatus                 bool
@@ -644,7 +393,7 @@ type mockMongoClient struct {
 	closeCalled                       bool
 }
 
-func (m *mockMongoClient) serverStatus() (*documentServerStatus, error) {
+func (m *mockMongoClient) serverStatus(context.Context) (*documentServerStatus, error) {
 	if !m.clientInited {
 		return nil, errors.New("mock.serverStatus() error: mongo client not inited")
 	}
@@ -662,24 +411,41 @@ func (m *mockMongoClient) serverStatus() (*documentServerStatus, error) {
 		return nil, err
 	}
 
+	if !m.replicaSet {
+		s.Repl = nil
+	}
+	if m.changeStatus != nil {
+		m.changeStatus(&s)
+	}
+	if m.skipOptional {
+		s.OpLatencies = nil
+		s.Network.NumSlowDNSOperations = nil
+		s.Locks = nil
+	}
 	return &s, nil
 }
 
-func (m *mockMongoClient) listDatabaseNames() ([]string, error) {
+func (m *mockMongoClient) listDatabaseNames(context.Context) ([]string, error) {
 	if !m.clientInited {
 		return nil, errors.New("mock.listDatabaseNames() error: mongo client not inited")
 	}
 	if m.errOnListDatabaseNames {
 		return nil, errors.New("mock.listDatabaseNames() error")
 	}
+	if m.names != nil {
+		return slices.Clone(m.names), nil
+	}
 	return []string{"admin", "config", "local"}, nil
 }
 
-func (m *mockMongoClient) dbStats(_ string) (*documentDBStats, error) {
+func (m *mockMongoClient) dbStats(_ context.Context, name string) (*documentDBStats, error) {
 	if !m.clientInited {
 		return nil, errors.New("mock.dbStats() error: mongo client not inited")
 	}
-	if m.errOnDbStats {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	if m.errOnDbStats || name == m.failDB {
 		return nil, errors.New("mock.dbStats() error")
 	}
 
@@ -691,15 +457,7 @@ func (m *mockMongoClient) dbStats(_ string) (*documentDBStats, error) {
 	return &s, nil
 }
 
-func (m *mockMongoClient) isReplicaSet() bool {
-	return m.replicaSet
-}
-
-func (m *mockMongoClient) isMongos() bool {
-	return m.mongos
-}
-
-func (m *mockMongoClient) replSetGetStatus() (*documentReplSetStatus, error) {
+func (m *mockMongoClient) replSetGetStatus(context.Context) (*documentReplSetStatus, error) {
 	if !m.clientInited {
 		return nil, errors.New("mock.replSetGetStatus() error: mongo client not inited")
 	}
@@ -718,10 +476,20 @@ func (m *mockMongoClient) replSetGetStatus() (*documentReplSetStatus, error) {
 		return nil, err
 	}
 
+	if m.changeMember != nil {
+		m.changeMember(&s.Members[1])
+	}
+	if m.noMembers {
+		s.Members = nil
+	}
+	if m.noPing && len(s.Members) > 1 {
+		s.Members[1].PingMs = nil
+		s.Members[1].LastHeartbeatRecv = nil
+	}
 	return &s, nil
 }
 
-func (m *mockMongoClient) shardNodes() (*documentShardNodesResult, error) {
+func (m *mockMongoClient) shardNodes(context.Context) (*documentShardNodesResult, error) {
 	if !m.clientInited {
 		return nil, errors.New("mock.shardNodes() error: mongo client not inited")
 	}
@@ -741,7 +509,7 @@ func (m *mockMongoClient) shardNodes() (*documentShardNodesResult, error) {
 	}, nil
 }
 
-func (m *mockMongoClient) shardDatabasesPartitioning() (*documentPartitionedResult, error) {
+func (m *mockMongoClient) shardDatabasesPartitioning(context.Context) (*documentPartitionedResult, error) {
 	if !m.clientInited {
 		return nil, errors.New("mock.shardDatabasesPartitioning() error: mongo client not inited")
 	}
@@ -761,7 +529,7 @@ func (m *mockMongoClient) shardDatabasesPartitioning() (*documentPartitionedResu
 	}, nil
 }
 
-func (m *mockMongoClient) shardCollectionsPartitioning() (*documentPartitionedResult, error) {
+func (m *mockMongoClient) shardCollectionsPartitioning(context.Context) (*documentPartitionedResult, error) {
 	if !m.clientInited {
 		return nil, errors.New("mock.shardCollectionsPartitioning() error: mongo client not inited")
 	}
@@ -781,7 +549,7 @@ func (m *mockMongoClient) shardCollectionsPartitioning() (*documentPartitionedRe
 	}, nil
 }
 
-func (m *mockMongoClient) shardChunks() (map[string]int64, error) {
+func (m *mockMongoClient) shardChunks(context.Context) ([]documentShardChunks, error) {
 	if !m.clientInited {
 		return nil, errors.New("mock.shardChunks() error: mongo client not inited")
 	}
@@ -795,13 +563,15 @@ func (m *mockMongoClient) shardChunks() (map[string]int64, error) {
 		return nil, errors.New("mock.shardChunks() error")
 	}
 
-	return map[string]int64{
-		"shard0": 1,
-		"shard1": 1,
-	}, nil
+	if m.noShards {
+		return nil, nil
+	}
+	return []documentShardChunks{{Shard: "shard0", Chunks: 1}, {Shard: "shard1", Chunks: 1}}, nil
 }
 
-func (m *mockMongoClient) initClient(_ string, _ time.Duration) error {
+func (m *mockMongoClient) database(string) *mongo.Database { return nil }
+
+func (m *mockMongoClient) initClient(_ context.Context, _ string, _ time.Duration) error {
 	if m.errOnInitClient {
 		return errors.New("mock.initClient() error")
 	}
@@ -809,9 +579,10 @@ func (m *mockMongoClient) initClient(_ string, _ time.Duration) error {
 	return nil
 }
 
-func (m *mockMongoClient) close() error {
+func (m *mockMongoClient) close(context.Context) error {
 	if m.clientInited {
 		m.closeCalled = true
+		m.clientInited = false
 	}
 	return nil
 }

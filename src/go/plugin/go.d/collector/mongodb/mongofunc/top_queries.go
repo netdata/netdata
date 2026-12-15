@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mongo
+package mongofunc
 
 import (
 	"context"
@@ -8,19 +8,20 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 const (
 	topQueriesMethodID      = "top-queries"
 	topQueriesMaxTextLength = 4096
-	topQueriesDefaultLimit  = 500
 	topQueriesHelpText      = "Top queries from MongoDB Profiler (system.profile). " +
 		"WARNING: Query text may contain unmasked literals (potential PII). " +
 		"Requires profiling enabled on target databases (db.setProfilingLevel)."
@@ -138,14 +139,32 @@ type topQueriesProfileDocument struct {
 	QueryShapeHash     string `bson:"queryShapeHash"`     // 8.0+
 }
 
-// funcTopQueries implements funcapi.MethodHandler for MongoDB top-queries.
-// All function-related logic is encapsulated here, keeping Collector focused on metrics collection.
-type funcTopQueries struct {
-	router *funcRouter
+// Deps provides access to the running job's client and selected databases.
+type Deps interface {
+	Database(string) *mongo.Database
+	ListDatabaseNames(context.Context) ([]string, error)
+	Debugf(string, ...any)
 }
 
-func newFuncTopQueries(r *funcRouter) *funcTopQueries {
-	return &funcTopQueries{router: r}
+type Config struct {
+	Disabled bool
+	Limit    int
+	Timeout  time.Duration
+}
+
+type funcTopQueries struct {
+	deps   Deps
+	cfg    Config
+	colsMu sync.RWMutex
+	cols   map[string]bool
+}
+
+func Methods() []funcapi.FunctionConfig {
+	return []funcapi.FunctionConfig{topQueriesFunctionConfig()}
+}
+
+func New(deps Deps, cfg Config) funcapi.MethodHandler {
+	return &funcTopQueries{deps: deps, cfg: cfg}
 }
 
 // Compile-time interface check.
@@ -155,12 +174,12 @@ func (f *funcTopQueries) Cleanup(ctx context.Context) {}
 
 // MethodParams implements funcapi.MethodHandler.
 func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
-	if f.router.collector.conn == nil {
+	if f.deps == nil {
 		return nil, fmt.Errorf("collector is still initializing")
 	}
 	switch method {
 	case topQueriesMethodID:
-		if f.router.collector.Functions.TopQueries.Disabled {
+		if f.cfg.Disabled {
 			return nil, fmt.Errorf("top-queries function disabled in configuration")
 		}
 		return f.methodParams(ctx)
@@ -171,16 +190,16 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]fun
 
 // Handle implements funcapi.MethodHandler.
 func (f *funcTopQueries) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	if f.router.collector.conn == nil {
+	if f.deps == nil {
 		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
 	}
 
 	switch method {
 	case topQueriesMethodID:
-		if f.router.collector.Functions.TopQueries.Disabled {
+		if f.cfg.Disabled {
 			return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 		}
-		queryCtx, cancel := context.WithTimeout(ctx, f.router.collector.topQueriesTimeout())
+		queryCtx, cancel := context.WithTimeout(ctx, f.cfg.Timeout)
 		defer cancel()
 		return f.collectData(queryCtx, params.Column(topQueriesParamSort))
 	default:
@@ -189,8 +208,7 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 }
 
 func (f *funcTopQueries) methodParams(ctx context.Context) ([]funcapi.ParamConfig, error) {
-
-	databases, err := f.getDatabases()
+	databases, err := f.getDatabases(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +224,7 @@ func (f *funcTopQueries) methodParams(ctx context.Context) ([]funcapi.ParamConfi
 }
 
 func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *funcapi.FunctionResponse {
-	limit := f.router.collector.topQueriesLimit()
+	limit := f.cfg.Limit
 
 	// Build valid sort columns map from metadata
 	validSortCols := make(map[string]bool)
@@ -219,7 +237,7 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 		sortColumn = "millis" // safe default
 	}
 
-	databases, err := f.getDatabases()
+	databases, err := f.getDatabases(ctx)
 	if err != nil {
 		return &funcapi.FunctionResponse{
 			Status:  500,
@@ -230,7 +248,7 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 	// Detect available fields (with caching)
 	availableFields, err := f.detectProfileFields(ctx, databases)
 	if err != nil {
-		f.router.collector.Debugf("failed to detect profile fields: %v", err)
+		f.deps.Debugf("failed to detect profile fields: %v", err)
 	}
 	availableCols := f.buildAvailableColumns(availableFields)
 	cs := f.columnSet(availableCols)
@@ -249,7 +267,7 @@ func (f *funcTopQueries) collectData(ctx context.Context, sortColumn string) *fu
 			if ctx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) {
 				return &funcapi.FunctionResponse{Status: 504, Message: "query timed out"}
 			}
-			f.router.collector.Debugf("failed to query system.profile in %s: %v", dbName, err)
+			f.deps.Debugf("failed to query system.profile in %s: %v", dbName, err)
 			failedDBs = append(failedDBs, dbName)
 			continue
 		}
@@ -411,8 +429,8 @@ func (f *funcTopQueries) columnSet(cols []topQueriesColumn) funcapi.ColumnSet[to
 	return funcapi.Columns(cols, func(c topQueriesColumn) funcapi.ColumnMeta { return c.ColumnMeta })
 }
 
-func (f *funcTopQueries) getDatabases() ([]string, error) {
-	databases, err := f.router.collector.conn.listDatabaseNames()
+func (f *funcTopQueries) getDatabases(ctx context.Context) ([]string, error) {
+	databases, err := f.deps.ListDatabaseNames(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -420,9 +438,6 @@ func (f *funcTopQueries) getDatabases() ([]string, error) {
 	var filteredDBs []string
 	for _, dbName := range databases {
 		if dbName == "admin" || dbName == "local" || dbName == "config" {
-			continue
-		}
-		if f.router.collector.dbSelector != nil && !f.router.collector.dbSelector.MatchString(dbName) {
 			continue
 		}
 		filteredDBs = append(filteredDBs, dbName)
@@ -434,26 +449,21 @@ func (f *funcTopQueries) getDatabases() ([]string, error) {
 // detectProfileFields detects available fields in system.profile using double-checked locking
 func (f *funcTopQueries) detectProfileFields(ctx context.Context, databases []string) (map[string]bool, error) {
 	// Fast path: return cached
-	f.router.collector.topQueriesColsMu.RLock()
-	if f.router.collector.topQueriesCols != nil {
-		cols := f.router.collector.topQueriesCols
-		f.router.collector.topQueriesColsMu.RUnlock()
+	f.colsMu.RLock()
+	if f.cols != nil {
+		cols := f.cols
+		f.colsMu.RUnlock()
 		return cols, nil
 	}
-	f.router.collector.topQueriesColsMu.RUnlock()
+	f.colsMu.RUnlock()
 
 	// Slow path: detect and cache
-	f.router.collector.topQueriesColsMu.Lock()
-	defer f.router.collector.topQueriesColsMu.Unlock()
+	f.colsMu.Lock()
+	defer f.colsMu.Unlock()
 
 	// Double-check after acquiring write lock
-	if f.router.collector.topQueriesCols != nil {
-		return f.router.collector.topQueriesCols, nil
-	}
-
-	client, ok := f.router.collector.conn.(*mongoClient)
-	if !ok || client == nil || client.client == nil {
-		return nil, fmt.Errorf("client not initialized")
+	if f.cols != nil {
+		return f.cols, nil
 	}
 
 	available := make(map[string]bool)
@@ -466,9 +476,13 @@ func (f *funcTopQueries) detectProfileFields(ctx context.Context, databases []st
 
 	// Sample documents from system.profile to detect available fields
 	for _, dbName := range databases {
-		queryCtx, cancel := context.WithTimeout(ctx, f.router.collector.topQueriesTimeout())
+		db := f.deps.Database(dbName)
+		if db == nil {
+			return nil, fmt.Errorf("client not initialized")
+		}
+		queryCtx, cancel := context.WithTimeout(ctx, f.cfg.Timeout)
 
-		collection := client.client.Database(dbName).Collection("system.profile")
+		collection := db.Collection("system.profile")
 		opts := options.FindOne().SetSort(bson.D{{Key: "$natural", Value: -1}})
 
 		var doc bson.M
@@ -485,7 +499,7 @@ func (f *funcTopQueries) detectProfileFields(ctx context.Context, databases []st
 		}
 	}
 
-	f.router.collector.topQueriesCols = available
+	f.cols = available
 	return available, nil
 }
 
@@ -503,19 +517,19 @@ func (f *funcTopQueries) buildAvailableColumns(available map[string]bool) []topQ
 
 // querySystemProfile queries the system.profile collection for a specific database
 func (f *funcTopQueries) querySystemProfile(ctx context.Context, dbName, sortColumn string, limit int) ([]topQueriesProfileDocument, bool, error) {
-	client, ok := f.router.collector.conn.(*mongoClient)
-	if !ok || client == nil || client.client == nil {
+	db := f.deps.Database(dbName)
+	if db == nil {
 		return nil, false, fmt.Errorf("client not initialized")
 	}
 
-	queryCtx, cancel := context.WithTimeout(ctx, f.router.collector.topQueriesTimeout())
+	queryCtx, cancel := context.WithTimeout(ctx, f.cfg.Timeout)
 	defer cancel()
 
 	// Check if profiling is enabled for this database
 	var profilingStatus struct {
 		Was int `bson:"was"`
 	}
-	err := client.client.Database(dbName).RunCommand(queryCtx, bson.D{{Key: "profile", Value: -1}}).Decode(&profilingStatus)
+	err := db.RunCommand(queryCtx, bson.D{{Key: "profile", Value: -1}}).Decode(&profilingStatus)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to check profiling status: %w", err)
 	}
@@ -525,7 +539,7 @@ func (f *funcTopQueries) querySystemProfile(ctx context.Context, dbName, sortCol
 	}
 
 	// Query system.profile
-	collection := client.client.Database(dbName).Collection("system.profile")
+	collection := db.Collection("system.profile")
 
 	// Build sort order (descending for all except timestamp which can be either)
 	sortOrder := -1 // descending by default

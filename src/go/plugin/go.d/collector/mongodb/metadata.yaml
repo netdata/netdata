@@ -467,8 +467,8 @@ modules:
               unit: operations
               chart_type: line
               dimensions:
-                - name: reads
-                - name: writes
+                - name: readers
+                - name: writers
             - name: mongodb.cursors_open_count
               description: Open cursors
               unit: cursors
@@ -560,7 +560,7 @@ modules:
             - name: mongodb.network_traffic_rate
               description: Network traffic
               unit: bytes/s
-              chart_type: stacked
+              chart_type: area
               dimensions:
                 - name: in
                 - name: out
@@ -628,7 +628,7 @@ modules:
             - name: mongodb.wiredtiger_cache_usage
               description: Wired Tiger cache usage
               unit: bytes
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: used
             - name: mongodb.wiredtiger_cache_dirty_space_size
@@ -696,7 +696,7 @@ modules:
             - name: mongodb.transactions_commits_rate
               description: Transactions commits
               unit: commits/s
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: success
                 - name: fail
@@ -712,7 +712,7 @@ modules:
             - name: database
               description: database name
           metrics:
-            - name: mongodb.database_collection_count
+            - name: mongodb.database_collections_count
               description: Database collections
               unit: collections
               chart_type: line

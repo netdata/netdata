@@ -1,0 +1,947 @@
+version: v1
+context_namespace: mongodb
+# MeasureSet fields supply dimensions. Sparse totals use
+# incremental charts so missing fields can remain gaps.
+groups:
+  - family: operations
+    chart_defaults:
+      label_promotion: []
+    metrics:
+      - latency_reads_ops
+      - latency_writes_ops
+      - latency_commands_ops
+      - latency_reads_micros
+      - latency_writes_micros
+      - latency_commands_micros
+      - operations_insert
+      - operations_query
+      - operations_update
+      - operations_delete
+      - operations_getmore
+      - operations_command
+      - documents_inserted
+      - documents_deleted
+      - documents_returned
+      - documents_updated
+      - indexes_scanned
+      - documents_scanned
+    charts:
+      - context: operations_rate
+        title: Operations rate
+        units: operations/s
+        algorithm: incremental
+        dimensions:
+          - selector: latency_reads_ops
+            name: reads
+          - selector: latency_writes_ops
+            name: writes
+          - selector: latency_commands_ops
+            name: commands
+      - context: operations_latency_time
+        title: Operations Latency
+        units: milliseconds
+        priority: 70001
+        algorithm: incremental
+        dimensions:
+          - selector: latency_reads_micros
+            name: reads
+            options:
+              divisor: 1000
+          - selector: latency_writes_micros
+            name: writes
+            options:
+              divisor: 1000
+          - selector: latency_commands_micros
+            name: commands
+            options:
+              divisor: 1000
+      - context: operations_by_type_rate
+        title: Operations by type
+        units: operations/s
+        priority: 70002
+        dimensions:
+          - selector: operations_insert
+            name: insert
+          - selector: operations_query
+            name: query
+          - selector: operations_update
+            name: update
+          - selector: operations_delete
+            name: delete
+          - selector: operations_getmore
+            name: getmore
+          - selector: operations_command
+            name: command
+      - context: document_operations_rate
+        title: Document operations
+        units: operations/s
+        type: stacked
+        priority: 70003
+        dimensions:
+          - selector: documents_inserted
+            name: inserted
+          - selector: documents_deleted
+            name: deleted
+          - selector: documents_returned
+            name: returned
+          - selector: documents_updated
+            name: updated
+      - context: scanned_indexes_rate
+        title: Scanned indexes
+        units: indexes/s
+        priority: 70004
+        dimensions:
+          - selector: indexes_scanned
+            name: scanned
+      - context: scanned_documents_rate
+        title: Scanned documents
+        units: documents/s
+        priority: 70005
+        dimensions:
+          - selector: documents_scanned
+            name: scanned
+  - family: clients
+    chart_defaults:
+      label_promotion: []
+    metrics:
+      - global_lock_active_readers
+      - global_lock_active_writers
+      - global_lock_queued_readers
+      - global_lock_queued_writers
+    charts:
+      - context: active_clients_count
+        title: Connected clients
+        units: clients
+        priority: 70006
+        dimensions:
+          - selector: global_lock_active_readers
+            name: readers
+          - selector: global_lock_active_writers
+            name: writers
+      - context: queued_operations_count
+        title: Queued operations because of a lock
+        units: operations
+        priority: 70007
+        dimensions:
+          - selector: global_lock_queued_readers
+            name: readers
+          - selector: global_lock_queued_writers
+            name: writers
+  # The lock and commit variants share contexts but have distinct titles or priorities.
+  - family: locks
+    chart_defaults:
+      label_promotion: []
+      instances:
+        by_labels: [lock_type]
+    metrics:
+      - lock_shared
+      - lock_exclusive
+      - lock_intent_shared
+      - lock_intent_exclusive
+    charts:
+      - context: lock_acquisitions_rate
+        title: Global lock acquisitions
+        units: acquisitions/s
+        priority: 70008
+        algorithm: incremental
+        dimensions:
+          - selector: lock_shared{lock_type="global"}
+            name: shared
+          - selector: lock_exclusive{lock_type="global"}
+            name: exclusive
+          - selector: lock_intent_shared{lock_type="global"}
+            name: intent_shared
+          - selector: lock_intent_exclusive{lock_type="global"}
+            name: intent_exclusive
+      - context: lock_acquisitions_rate
+        title: Database lock acquisitions
+        units: acquisitions/s
+        priority: 70009
+        algorithm: incremental
+        dimensions:
+          - selector: lock_shared{lock_type="database"}
+            name: shared
+          - selector: lock_exclusive{lock_type="database"}
+            name: exclusive
+          - selector: lock_intent_shared{lock_type="database"}
+            name: intent_shared
+          - selector: lock_intent_exclusive{lock_type="database"}
+            name: intent_exclusive
+      - context: lock_acquisitions_rate
+        title: Collection lock acquisitions
+        units: acquisitions/s
+        priority: 70010
+        algorithm: incremental
+        dimensions:
+          - selector: lock_shared{lock_type="collection"}
+            name: shared
+          - selector: lock_exclusive{lock_type="collection"}
+            name: exclusive
+          - selector: lock_intent_shared{lock_type="collection"}
+            name: intent_shared
+          - selector: lock_intent_exclusive{lock_type="collection"}
+            name: intent_exclusive
+      - context: lock_acquisitions_rate
+        title: Mutex lock acquisitions
+        units: acquisitions/s
+        priority: 70011
+        algorithm: incremental
+        dimensions:
+          - selector: lock_shared{lock_type="mutex"}
+            name: shared
+          - selector: lock_exclusive{lock_type="mutex"}
+            name: exclusive
+          - selector: lock_intent_shared{lock_type="mutex"}
+            name: intent_shared
+          - selector: lock_intent_exclusive{lock_type="mutex"}
+            name: intent_exclusive
+      - context: lock_acquisitions_rate
+        title: Metadata lock acquisitions
+        units: acquisitions/s
+        priority: 70012
+        algorithm: incremental
+        dimensions:
+          - selector: lock_shared{lock_type="metadata"}
+            name: shared
+          - selector: lock_exclusive{lock_type="metadata"}
+            name: exclusive
+          - selector: lock_intent_shared{lock_type="metadata"}
+            name: intent_shared
+          - selector: lock_intent_exclusive{lock_type="metadata"}
+            name: intent_exclusive
+      - context: lock_acquisitions_rate
+        title: Operations log lock acquisitions
+        units: acquisitions/s
+        priority: 70013
+        algorithm: incremental
+        dimensions:
+          - selector: lock_shared{lock_type="oplog"}
+            name: shared
+          - selector: lock_exclusive{lock_type="oplog"}
+            name: exclusive
+          - selector: lock_intent_shared{lock_type="oplog"}
+            name: intent_shared
+          - selector: lock_intent_exclusive{lock_type="oplog"}
+            name: intent_exclusive
+  - family: cursors
+    chart_defaults:
+      label_promotion: []
+    metrics:
+      - cursors_open_total
+      - cursors_open_no_timeout_value
+      - cursors_opened_total
+      - cursors_timed_out_total
+      - cursor_lifespan_le_1s
+      - cursor_lifespan_1s_5s
+      - cursor_lifespan_5s_15s
+      - cursor_lifespan_15s_30s
+      - cursor_lifespan_30s_1m
+      - cursor_lifespan_1m_10m
+      - cursor_lifespan_ge_10m
+    charts:
+      - context: cursors_open_count
+        title: Open cursors
+        units: cursors
+        priority: 70014
+        dimensions:
+          - selector: cursors_open_total
+            name: open
+      - context: cursors_open_no_timeout_count
+        title: Open cursors with disabled timeout
+        units: cursors
+        priority: 70015
+        dimensions:
+          - selector: cursors_open_no_timeout_value
+            name: open_no_timeout
+      - context: cursors_opened_rate
+        title: Opened cursors rate
+        units: cursors/s
+        priority: 70016
+        dimensions:
+          - selector: cursors_opened_total
+            name: opened
+      - context: cursors_timed_out_rate
+        title: Timed-out cursors
+        units: cursors/s
+        priority: 70017
+        dimensions:
+          - selector: cursors_timed_out_total
+            name: timed_out
+      - context: cursors_by_lifespan_count
+        title: Cursors lifespan
+        units: cursors
+        type: stacked
+        priority: 70018
+        dimensions:
+          - selector: cursor_lifespan_le_1s
+            name: le_1s
+          - selector: cursor_lifespan_1s_5s
+            name: 1s_5s
+          - selector: cursor_lifespan_5s_15s
+            name: 5s_15s
+          - selector: cursor_lifespan_15s_30s
+            name: 15s_30s
+          - selector: cursor_lifespan_30s_1m
+            name: 30s_1m
+          - selector: cursor_lifespan_1m_10m
+            name: 1m_10m
+          - selector: cursor_lifespan_ge_10m
+            name: ge_10m
+  - family: transactions
+    chart_defaults:
+      label_promotion: []
+    metrics:
+      - txn_active
+      - txn_inactive
+      - txn_open
+      - txn_prepared
+      - txn_total_started
+      - txn_total_aborted
+      - txn_total_committed
+      - txn_total_prepared
+      - commit_success
+      - commit_fail
+      - commit_duration_micros
+    charts:
+      - context: transactions_count
+        title: Current transactions
+        units: transactions
+        priority: 70019
+        dimensions:
+          - selector: txn_active
+            name: active
+          - selector: txn_inactive
+            name: inactive
+          - selector: txn_open
+            name: open
+          - selector: txn_prepared
+            name: prepared
+      - context: transactions_rate
+        title: Transactions rate
+        units: transactions/s
+        priority: 70020
+        algorithm: incremental
+        dimensions:
+          - selector: txn_total_started
+            name: started
+          - selector: txn_total_aborted
+            name: aborted
+          - selector: txn_total_committed
+            name: committed
+          - selector: txn_total_prepared
+            name: prepared
+      - context: transactions_commits_rate
+        instances:
+          by_labels: [commit_type]
+        title: Transactions commits
+        units: commits/s
+        type: stacked
+        priority: 70021
+        algorithm: incremental
+        dimensions:
+          - selector: commit_success{commit_type="noShards"}
+            name: success
+          - selector: commit_fail{commit_type="noShards"}
+            name: fail
+      - context: transactions_commits_duration_time
+        instances:
+          by_labels: [commit_type]
+        title: Transactions successful commits duration
+        units: milliseconds
+        priority: 70022
+        algorithm: incremental
+        dimensions:
+          - selector: commit_duration_micros{commit_type="noShards"}
+            name: commits
+            options:
+              divisor: 1000
+      - context: transactions_commits_rate
+        instances:
+          by_labels: [commit_type]
+        title: Transactions commits
+        units: commits/s
+        type: stacked
+        priority: 70023
+        algorithm: incremental
+        dimensions:
+          - selector: commit_success{commit_type="singleShard"}
+            name: success
+          - selector: commit_fail{commit_type="singleShard"}
+            name: fail
+      - context: transactions_commits_duration_time
+        instances:
+          by_labels: [commit_type]
+        title: Transactions successful commits duration
+        units: milliseconds
+        priority: 70024
+        algorithm: incremental
+        dimensions:
+          - selector: commit_duration_micros{commit_type="singleShard"}
+            name: commits
+            options:
+              divisor: 1000
+      - context: transactions_commits_rate
+        instances:
+          by_labels: [commit_type]
+        title: Transactions commits
+        units: commits/s
+        type: stacked
+        priority: 70025
+        algorithm: incremental
+        dimensions:
+          - selector: commit_success{commit_type="singleWriteShard"}
+            name: success
+          - selector: commit_fail{commit_type="singleWriteShard"}
+            name: fail
+      - context: transactions_commits_duration_time
+        instances:
+          by_labels: [commit_type]
+        title: Transactions successful commits duration
+        units: milliseconds
+        priority: 70026
+        algorithm: incremental
+        dimensions:
+          - selector: commit_duration_micros{commit_type="singleWriteShard"}
+            name: commits
+            options:
+              divisor: 1000
+      - context: transactions_commits_rate
+        instances:
+          by_labels: [commit_type]
+        title: Transactions commits
+        units: commits/s
+        type: stacked
+        priority: 70027
+        algorithm: incremental
+        dimensions:
+          - selector: commit_success{commit_type="readOnly"}
+            name: success
+          - selector: commit_fail{commit_type="readOnly"}
+            name: fail
+      - context: transactions_commits_duration_time
+        instances:
+          by_labels: [commit_type]
+        title: Transactions successful commits duration
+        units: milliseconds
+        priority: 70028
+        algorithm: incremental
+        dimensions:
+          - selector: commit_duration_micros{commit_type="readOnly"}
+            name: commits
+            options:
+              divisor: 1000
+      - context: transactions_commits_rate
+        instances:
+          by_labels: [commit_type]
+        title: Transactions commits
+        units: commits/s
+        type: stacked
+        priority: 70029
+        algorithm: incremental
+        dimensions:
+          - selector: commit_success{commit_type="twoPhaseCommit"}
+            name: success
+          - selector: commit_fail{commit_type="twoPhaseCommit"}
+            name: fail
+      - context: transactions_commits_duration_time
+        instances:
+          by_labels: [commit_type]
+        title: Transactions successful commits duration
+        units: milliseconds
+        priority: 70030
+        algorithm: incremental
+        dimensions:
+          - selector: commit_duration_micros{commit_type="twoPhaseCommit"}
+            name: commits
+            options:
+              divisor: 1000
+      - context: transactions_commits_rate
+        instances:
+          by_labels: [commit_type]
+        title: Transactions commits
+        units: commits/s
+        type: stacked
+        priority: 70031
+        algorithm: incremental
+        dimensions:
+          - selector: commit_success{commit_type="recoverWithToken"}
+            name: success
+          - selector: commit_fail{commit_type="recoverWithToken"}
+            name: fail
+      - context: transactions_commits_duration_time
+        instances:
+          by_labels: [commit_type]
+        title: Transactions successful commits duration
+        units: milliseconds
+        priority: 70032
+        algorithm: incremental
+        dimensions:
+          - selector: commit_duration_micros{commit_type="recoverWithToken"}
+            name: commits
+            options:
+              divisor: 1000
+  - family: connections
+    chart_defaults:
+      label_promotion: []
+    metrics:
+      - connections_available
+      - connections_current
+      - connections_active
+      - connections_threaded
+      - connections_exhaust_is_master
+      - connections_exhaust_hello
+      - connections_awaiting_topology_changes
+      - connections_created
+    charts:
+      - context: connections_usage
+        title: Connections usage
+        units: connections
+        type: stacked
+        priority: 70033
+        dimensions:
+          - selector: connections_available
+            name: available
+          - selector: connections_current
+            name: used
+      - context: connections_by_state_count
+        title: Connections By State
+        units: connections
+        priority: 70034
+        dimensions:
+          - selector: connections_active
+            name: active
+          - selector: connections_threaded
+            name: threaded
+          - selector: connections_exhaust_is_master
+            name: exhaust_is_master
+          - selector: connections_exhaust_hello
+            name: exhaust_hello
+          - selector: connections_awaiting_topology_changes
+            name: awaiting_topology_changes
+      - context: connections_rate
+        title: Connections Rate
+        units: connections/s
+        priority: 70035
+        dimensions:
+          - selector: connections_created
+            name: created
+  - family: asserts
+    metrics:
+      - asserts_regular
+      - asserts_warning
+      - asserts_msg
+      - asserts_user
+      - asserts_tripwire
+      - asserts_rollovers
+    charts:
+      - context: asserts_rate
+        title: Raised assertions
+        units: asserts/s
+        type: stacked
+        priority: 70036
+        dimensions:
+          - selector: asserts_regular
+            name: regular
+          - selector: asserts_warning
+            name: warning
+          - selector: asserts_msg
+            name: msg
+          - selector: asserts_user
+            name: user
+          - selector: asserts_tripwire
+            name: tripwire
+          - selector: asserts_rollovers
+            name: rollovers
+  - family: network
+    chart_defaults:
+      label_promotion: []
+    metrics:
+      - network_bytes_in
+      - network_bytes_out
+      - network_requests
+      - network_slow_dns_operations
+      - network_slow_ssl_operations
+    charts:
+      - context: network_traffic_rate
+        title: Network traffic
+        units: bytes/s
+        type: area
+        priority: 70037
+        dimensions:
+          - selector: network_bytes_in
+            name: in
+          - selector: network_bytes_out
+            name: out
+      - context: network_requests_rate
+        title: Network Requests
+        units: requests/s
+        priority: 70038
+        dimensions:
+          - selector: network_requests
+            name: requests
+      - context: network_slow_dns_resolutions_rate
+        title: Slow DNS resolution operations
+        units: resolutions/s
+        priority: 70039
+        algorithm: incremental
+        dimensions:
+          - selector: network_slow_dns_operations
+            name: slow_dns
+      - context: network_slow_ssl_handshakes_rate
+        title: Slow SSL handshake operations
+        units: handshakes/s
+        priority: 70040
+        algorithm: incremental
+        dimensions:
+          - selector: network_slow_ssl_operations
+            name: slow_ssl
+  - family: memory
+    chart_defaults:
+      label_promotion: []
+    metrics:
+      - memory_resident
+      - memory_virtual
+      - memory_page_faults
+      - tcmalloc_allocated
+      - tcmalloc_central_cache
+      - tcmalloc_transfer_cache
+      - tcmalloc_thread_cache
+      - tcmalloc_pageheap_free
+      - tcmalloc_pageheap_unmapped
+    charts:
+      - context: memory_resident_size
+        title: Used resident memory
+        units: bytes
+        priority: 70041
+        dimensions:
+          - selector: memory_resident
+            name: used
+      - context: memory_virtual_size
+        title: Used virtual memory
+        units: bytes
+        priority: 70042
+        dimensions:
+          - selector: memory_virtual
+            name: used
+      - context: memory_page_faults_rate
+        title: Memory page faults
+        units: pgfaults/s
+        priority: 70043
+        dimensions:
+          - selector: memory_page_faults
+            name: pgfaults
+      - context: memory_tcmalloc_stats
+        title: TCMalloc statistics
+        units: bytes
+        priority: 70044
+        dimensions:
+          - selector: tcmalloc_allocated
+            name: allocated
+          - selector: tcmalloc_central_cache
+            name: central_cache_freelist
+          - selector: tcmalloc_transfer_cache
+            name: transfer_cache_freelist
+          - selector: tcmalloc_thread_cache
+            name: thread_cache_freelists
+          - selector: tcmalloc_pageheap_free
+            name: pageheap_freelist
+          - selector: tcmalloc_pageheap_unmapped
+            name: pageheap_unmapped
+  - family: wiredtiger
+    chart_defaults:
+      label_promotion: []
+    metrics:
+      - wiredtiger_read_available
+      - wiredtiger_read_out
+      - wiredtiger_write_available
+      - wiredtiger_write_out
+      - wiredtiger_cache_used
+      - wiredtiger_cache_dirty
+      - wiredtiger_pages_read
+      - wiredtiger_pages_written
+      - wiredtiger_unmodified_evicted
+      - wiredtiger_modified_evicted
+    charts:
+      - context: wiredtiger_concurrent_read_transactions_usage
+        title: Wired Tiger concurrent read transactions usage
+        units: transactions
+        type: stacked
+        priority: 70045
+        dimensions:
+          - selector: wiredtiger_read_available
+            name: available
+          - selector: wiredtiger_read_out
+            name: used
+      - context: wiredtiger_concurrent_write_transactions_usage
+        title: Wired Tiger concurrent write transactions usage
+        units: transactions
+        type: stacked
+        priority: 70046
+        dimensions:
+          - selector: wiredtiger_write_available
+            name: available
+          - selector: wiredtiger_write_out
+            name: used
+      - context: wiredtiger_cache_usage
+        title: Wired Tiger cache usage
+        units: bytes
+        type: stacked
+        priority: 70047
+        dimensions:
+          - selector: wiredtiger_cache_used
+            name: used
+      - context: wiredtiger_cache_dirty_space_size
+        title: Wired Tiger cache dirty space size
+        units: bytes
+        priority: 70048
+        dimensions:
+          - selector: wiredtiger_cache_dirty
+            name: dirty
+      - context: wiredtiger_cache_io_rate
+        title: Wired Tiger IO activity
+        units: pages/s
+        priority: 70049
+        algorithm: incremental
+        dimensions:
+          - selector: wiredtiger_pages_read
+            name: read
+          - selector: wiredtiger_pages_written
+            name: written
+      - context: wiredtiger_cache_evictions_rate
+        title: Wired Tiger cache evictions
+        units: pages/s
+        type: stacked
+        priority: 70050
+        algorithm: incremental
+        dimensions:
+          - selector: wiredtiger_unmodified_evicted
+            name: unmodified
+          - selector: wiredtiger_modified_evicted
+            name: modified
+  - family: databases
+    chart_defaults:
+      label_promotion: []
+      instances:
+        by_labels: [database]
+    metrics:
+      - database_collections
+      - database_indexes
+      - database_views
+      - database_documents
+      - database_data_size
+      - database_storage_size
+      - database_index_size
+    charts:
+      - context: database_collections_count
+        title: Database collections
+        units: collections
+        priority: 70051
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: database_collections
+            name: collections
+      - context: database_indexes_count
+        title: Database indexes
+        units: indexes
+        priority: 70052
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: database_indexes
+            name: indexes
+      - context: database_views_count
+        title: Database views
+        units: views
+        priority: 70053
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: database_views
+            name: views
+      - context: database_documents_count
+        title: Database documents
+        units: documents
+        priority: 70054
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: database_documents
+            name: documents
+      - context: database_data_size
+        title: Database data size
+        units: bytes
+        priority: 70055
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: database_data_size
+            name: data_size
+      - context: database_storage_size
+        title: Database storage size
+        units: bytes
+        priority: 70056
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: database_storage_size
+            name: storage_size
+      - context: database_index_size
+        title: Database index size
+        units: bytes
+        priority: 70057
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: database_index_size
+            name: index_size
+  - family: replica sets
+    chart_defaults:
+      label_promotion: []
+      instances:
+        by_labels: [repl_set_member]
+    metrics:
+      - member_primary
+      - member_startup
+      - member_secondary
+      - member_recovering
+      - member_startup2
+      - member_unknown
+      - member_arbiter
+      - member_down
+      - member_rollback
+      - member_removed
+      - member_health_up
+      - member_health_down
+      - member_replication_lag
+      - peer_heartbeat_latency
+      - peer_ping_rtt
+      - peer_uptime
+    charts:
+      - context: repl_set_member_state
+        title: Replica Set member state
+        units: state
+        priority: 70058
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: member_primary
+            name: primary
+          - selector: member_startup
+            name: startup
+          - selector: member_secondary
+            name: secondary
+          - selector: member_recovering
+            name: recovering
+          - selector: member_startup2
+            name: startup2
+          - selector: member_unknown
+            name: unknown
+          - selector: member_arbiter
+            name: arbiter
+          - selector: member_down
+            name: down
+          - selector: member_rollback
+            name: rollback
+          - selector: member_removed
+            name: removed
+      - context: repl_set_member_health_status
+        title: Replica Set member health status
+        units: status
+        priority: 70059
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: member_health_up
+            name: up
+          - selector: member_health_down
+            name: down
+      - context: repl_set_member_replication_lag_time
+        title: Replica Set member replication lag
+        units: milliseconds
+        priority: 70060
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: member_replication_lag
+            name: replication_lag
+      - context: repl_set_member_heartbeat_latency_time
+        title: Replica Set member heartbeat latency
+        units: milliseconds
+        priority: 70061
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_heartbeat_latency
+            name: heartbeat_latency
+      - context: repl_set_member_ping_rtt_time
+        title: Replica Set member ping RTT
+        units: milliseconds
+        priority: 70062
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_ping_rtt
+            name: ping_rtt
+      - context: repl_set_member_uptime
+        title: Replica Set member uptime
+        units: seconds
+        priority: 70063
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: peer_uptime
+            name: uptime
+  - family: sharding
+    chart_defaults:
+      label_promotion: []
+    metrics:
+      - shard_nodes_aware
+      - shard_nodes_unaware
+      - shard_databases_partitioned
+      - shard_databases_unpartitioned
+      - shard_collections_partitioned
+      - shard_collections_unpartitioned
+      - shard_chunks
+    charts:
+      - context: sharding_nodes_count
+        title: Sharding Nodes
+        units: nodes
+        type: stacked
+        priority: 70064
+        dimensions:
+          - selector: shard_nodes_aware
+            name: shard_aware
+          - selector: shard_nodes_unaware
+            name: shard_unaware
+      - context: sharding_sharded_databases_count
+        title: Sharded databases
+        units: databases
+        type: stacked
+        priority: 70065
+        dimensions:
+          - selector: shard_databases_partitioned
+            name: partitioned
+          - selector: shard_databases_unpartitioned
+            name: unpartitioned
+      - context: sharding_sharded_collections_count
+        title: Sharded collections
+        units: collections
+        type: stacked
+        priority: 70066
+        dimensions:
+          - selector: shard_collections_partitioned
+            name: partitioned
+          - selector: shard_collections_unpartitioned
+            name: unpartitioned
+      - context: sharding_shard_chunks_count
+        title: Shard chunks
+        units: chunks
+        priority: 70067
+        instances:
+          by_labels: [shard_id]
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: shard_chunks
+            name: chunks
