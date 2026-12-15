@@ -6,7 +6,7 @@
     "properties": {
       "device_selector": {
         "title": "Device selector",
-        "description": "[Simple pattern](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) matched against the device names `smartctl --scan` reports, such as `/dev/sda [SAT]`. Only matching devices are monitored.",
+        "description": "[Simple pattern](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) matched against the device names `smartctl --scan` reports, such as `/dev/sda [SAT]`. Only matching scanned devices are monitored; extra devices are not filtered.",
         "type": "string",
         "default": "*"
       },
@@ -116,7 +116,7 @@
       ]
     },
     "device_selector": {
-      "ui:help": "Leave empty or use `*` to monitor every device. Patterns are separated by spaces and the first match wins; prefix a pattern with `!` to exclude, for example `!/dev/sdb* *`."
+      "ui:help": "Leave empty or use `*` to monitor every scanned device. Patterns are separated by spaces and the first match wins; prefix a pattern with `!` to exclude, for example `!/dev/sdb* *`."
     },
     "extra_devices": {
       "ui:listFlavour": "list",

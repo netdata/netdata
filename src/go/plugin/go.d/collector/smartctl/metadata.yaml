@@ -126,7 +126,7 @@ modules:
             enabled: true
           list:
             - name: device_selector
-              description: "[Simple pattern](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) matched against the device names `smartctl --scan` reports, such as `/dev/sda [SAT]`. Only matching devices are monitored."
+              description: "[Simple pattern](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) matched against the device names `smartctl --scan` reports, such as `/dev/sda [SAT]`. Only matching scanned devices are monitored; extra devices are not filtered."
               default_value: "*"
               required: false
               group: Devices
