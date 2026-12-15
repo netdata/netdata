@@ -92,8 +92,8 @@ github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.16 h1:GKg9uZFENcaQv
 github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.16/go.mod h1:cDIIFdJj5KFfQ4Mhq+GRxFKmCdF7+3ryQ0GdIhbh+IY=
 github.com/aws/aws-sdk-go-v2/service/rds v1.137.1 h1:ZRYbOyJdNAdzpSQXjO/p8HdhQk6ItmJBqZWPMop3xP0=
 github.com/aws/aws-sdk-go-v2/service/rds v1.137.1/go.mod h1:eejdVlkbs2ib9WYbCMZnJ7TlJqU74e2c3F7gHAxdebU=
-github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi v1.42.3 h1:fSUt0xCvYIHER6wa1pKDz7E8vB4LxTFv+9MibFnZmP8=
-github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi v1.42.3/go.mod h1:ElIN6CLpQ13yR2sFe6DiHQzhBnI4yugKwBu/PhtiVxw=
+github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi v1.43.1 h1:A3q/qqOXtXm2iObZrk7ko3/cFvj93BLJYieTu+mKfCg=
+github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi v1.43.1/go.mod h1:pA6WHH3ApZDgVMUF2azGNHld2+A3Qs7mCo6x4nmmghs=
 github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1 h1:R0Xnivzu7mXHaadWNKV356uX3dEjmIVrMMGDtSKifu0=
 github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1/go.mod h1:qoe00IK5vVqQ3IwUN/99OS93RSzSRsD2WfT5jU7Q47I=
 github.com/aws/aws-sdk-go-v2/service/signin v1.15.0 h1:KLnCFWwJU61kKbyd/iNjVmAGGLrDfgNoaK1M2S7Mrpw=
