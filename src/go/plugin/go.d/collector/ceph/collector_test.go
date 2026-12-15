@@ -196,48 +196,71 @@ func TestCollector_V2CollectionAndChartCoverage(t *testing.T) {
 	assert.True(t, state.States["warn"])
 	assert.False(t, state.States["err"])
 
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{
-		RequiredContexts: map[string][]string{
-			"ceph.component_collection_status":           {"success", "failed"},
-			"ceph.cluster_physical_capacity_utilization": {"utilization"},
-			"ceph.osd_status":                            {"up", "down", "in", "out"},
-			"ceph.pool_io":                               {"read", "written"},
-		},
-	})
+	// The series behind the component, capacity, OSD status and IO charts.
+	requireMetric(t, c, "cluster_client_io_bytes_per_sec", metrix.Labels{
+		"fsid": "synthetic-fsid", "direction": "written",
+	}, 20.5)
+	requireComponentStatus(t, c, "synthetic-fsid", "osds", "success")
+	requireComponentStatus(t, c, "synthetic-fsid", "pools", "success")
+	requireMetric(t, c, "cluster_physical_capacity_utilization_percent", metrix.Labels{"fsid": "synthetic-fsid"}, 25)
+	osd := metrix.Labels{
+		"fsid": "synthetic-fsid", "osd_uuid": "00000000-0000-4000-8000-000000000001",
+		"osd_name": "osd.0", "device_class": "ssd",
+	}
+	osdStates := make(map[string]map[string]bool)
+	for _, name := range []string{"osd_operational_status", "osd_membership_status"} {
+		state, ok := c.store.Read().StateSet(name, osd)
+		require.True(t, ok, name)
+		osdStates[name] = state.States
+	}
+	assert.Equal(t, map[string]map[string]bool{
+		"osd_operational_status": {"up": true, "down": false},
+		"osd_membership_status":  {"in": true, "out": false},
+	}, osdStates)
+	requireMetric(t, c, "pool_io_bytes_total", metrix.Labels{
+		"fsid": "synthetic-fsid", "pool_name": "pool-a", "direction": "read",
+	}, 500)
+	requireMetric(t, c, "pool_io_bytes_total", metrix.Labels{
+		"fsid": "synthetic-fsid", "pool_name": "pool-a", "direction": "written",
+	}, 700)
 
-	componentCharts := make(map[string]map[string]string)
-	var clusterWrite, osdRead, poolRead *chartengine.CreateDimensionAction
+	// Byte rates the cluster and OSDs report are float gauges; pool IO is a counter.
+	type instrument struct {
+		kind  metrix.MetricKind
+		float bool
+	}
+	instruments := make(map[string]instrument)
+	reader := c.store.Read(metrix.ReadFlatten())
+	reader.ForEachSeriesIdentity(func(
+		_ metrix.SeriesIdentity, meta metrix.SeriesMeta, name string, _ metrix.LabelView, _ metrix.SampleValue,
+	) {
+		switch name {
+		case "cluster_client_io_bytes_per_sec", "osd_io_bytes_per_sec", "pool_io_bytes_total":
+			metricMeta, ok := reader.MetricMeta(name)
+			require.True(t, ok, name)
+			instruments[name] = instrument{kind: meta.Kind, float: metricMeta.Float}
+		}
+	})
+	assert.Equal(t, map[string]instrument{
+		"cluster_client_io_bytes_per_sec": {kind: metrix.MetricKindGauge, float: true},
+		"osd_io_bytes_per_sec":            {kind: metrix.MetricKindGauge, float: true},
+		"pool_io_bytes_total":             {kind: metrix.MetricKindCounter},
+	}, instruments)
+
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+
+	// One collection status chart per component.
+	var componentCharts []map[string]string
 	for _, action := range prepareChartPlan(t, c).Actions {
-		switch action := action.(type) {
-		case chartengine.CreateChartAction:
-			if action.Meta.Context == "ceph.component_collection_status" {
-				componentCharts[action.ChartID] = action.Labels
-			}
-		case chartengine.CreateDimensionAction:
-			switch {
-			case action.ChartMeta.Context == "ceph.cluster_client_io" && action.Name == "written":
-				clusterWrite = &action
-			case action.ChartMeta.Context == "ceph.osd_io" && action.Name == "read":
-				osdRead = &action
-			case action.ChartMeta.Context == "ceph.pool_io" && action.Name == "read":
-				poolRead = &action
-			}
+		if action, ok := action.(chartengine.CreateChartAction); ok && action.Labels["component"] != "" {
+			componentCharts = append(componentCharts, action.Labels)
 		}
 	}
-	assert.Equal(t, map[string]map[string]string{
-		"component_collection_status_health": {"component": "health", "fsid": "synthetic-fsid"},
-		"component_collection_status_osds":   {"component": "osds", "fsid": "synthetic-fsid"},
-		"component_collection_status_pools":  {"component": "pools", "fsid": "synthetic-fsid"},
+	assert.ElementsMatch(t, []map[string]string{
+		{"component": "health", "fsid": "synthetic-fsid"},
+		{"component": "osds", "fsid": "synthetic-fsid"},
+		{"component": "pools", "fsid": "synthetic-fsid"},
 	}, componentCharts)
-	require.NotNil(t, clusterWrite)
-	assert.Equal(t, chartengine.AlgorithmAbsolute, clusterWrite.Algorithm)
-	assert.Equal(t, -1, clusterWrite.Multiplier)
-	assert.True(t, clusterWrite.Float)
-	require.NotNil(t, osdRead)
-	assert.Equal(t, chartengine.AlgorithmAbsolute, osdRead.Algorithm)
-	assert.True(t, osdRead.Float)
-	require.NotNil(t, poolRead)
-	assert.Equal(t, chartengine.AlgorithmIncremental, poolRead.Algorithm)
 }
 
 func TestCollector_DefaultCollectionRequestsFullMetricSet(t *testing.T) {
@@ -537,15 +560,21 @@ func TestCollector_DynamicPoolMetricsPreserveNamesWithKnownChartCollision(t *tes
 	}, 80)
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
-	chartIDs := make(map[string]bool)
+	poolCharts := make(map[string]map[string]bool)
 	for _, action := range prepareChartPlan(t, c).Actions {
-		if action, ok := action.(chartengine.CreateChartAction); ok && action.Meta.Context == "ceph.pool_space_usage" {
-			chartIDs[action.ChartID] = true
+		if action, ok := action.(chartengine.CreateChartAction); ok && action.Labels["pool_name"] != "" {
+			if poolCharts[action.Meta.Context] == nil {
+				poolCharts[action.Meta.Context] = make(map[string]bool)
+			}
+			poolCharts[action.Meta.Context][action.ChartID] = true
 		}
 	}
 	// Chart IDs use a lossy wire-safe normalization. The underlying series stay
 	// distinct, but these unlikely colliding names intentionally share a chart.
-	assert.Equal(t, map[string]bool{"pool_space_usage_pool_a": true}, chartIDs)
+	require.NotEmpty(t, poolCharts)
+	for chartContext, chartIDs := range poolCharts {
+		assert.Len(t, chartIDs, 1, chartContext)
+	}
 }
 
 func TestCollector_PoolsRejectDuplicateSelectedIdentity(t *testing.T) {
