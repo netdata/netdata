@@ -5017,7 +5017,7 @@ modules:
               dimensions:
                 - name: success
                 - name: failure
-            - name: adfs.oauth_token_requests_success
+            - name: adfs.oauth_token_requests
               description: Successful RP token requests over OAuth protocol
               unit: requests/s
               chart_type: line
