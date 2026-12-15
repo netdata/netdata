@@ -655,7 +655,8 @@ modules:
               - The database is offline, held in single-user mode, or on an Always On secondary that the login cannot
                 read.
             fix: |
-              Select a timeframe that ends later. If the query is still missing, check the Query Store settings and state of the database:
+              Select a timeframe that ends later. If the query is still missing, check the Query Store settings and state of
+              the database:
 
               ```sql
               USE [YourDatabaseName];
