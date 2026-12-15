@@ -257,7 +257,7 @@ modules:
         list:
           - error: "init mongo conn: server selection error: context deadline exceeded, current topology: ... dial tcp `address`: connect: connection refused"
             cause: Nothing accepts connections at that address. MongoDB is stopped, or listens on another address or port.
-            fix: Check that MongoDB is running and that `uri` has its address and port. A remote server must listen on an address that Netdata can reach: see `net.bindIp` in its `mongod.conf`.
+            fix: Check that MongoDB is running and that `uri` has its address and port. A remote server must listen on an address that Netdata can reach, which `net.bindIp` in its `mongod.conf` sets.
           - error: "init mongo conn: server selection error: context deadline exceeded, current topology: ... ReplicaSetNoPrimary ... lookup `host`: no such host"
             when: The host in `uri` is a replica set member.
             cause: Netdata connects to the members by the host names in the replica set configuration, and cannot resolve them. This is common with containers.
