@@ -519,22 +519,32 @@ int stream_receiver_accept_connection(struct web_client *w, char *decoded_query_
         return stream_receiver_response_permission_denied(w);
     }
 
-    // The API key names a stream.conf section; [stream] configures this agent's own sending, it is not an API key.
-    // Keys that are not UUIDs are accepted when configured (stream_conf_load() warns about them).
-    if (strcmp(rpt->key, CONFIG_SECTION_STREAM) == 0) {
+    if (!rrdhost_machine_guid_is_valid(rpt->machine_guid)) {
         stream_receiver_log_status(
             rpt,
-            "rejecting streaming connection; API key is not valid (use the command uuidgen to generate one)",
+            "rejecting streaming connection; machine UUID is not a valid UUID",
             STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
 
         stream_receiver_free(rpt);
         return stream_receiver_response_permission_denied(w);
     }
 
-    if (!rrdhost_machine_guid_is_valid(rpt->machine_guid)) {
+    // the API key names a stream.conf section; keys that are not UUIDs are accepted when configured
+    // (stream_conf_load() warns about them)
+    if(stream_conf_api_key_is_reserved(rpt->key)) {
         stream_receiver_log_status(
             rpt,
-            "rejecting streaming connection; machine UUID is not a valid UUID",
+            "rejecting streaming connection; API key names the [stream] section of stream.conf, which is not an API key",
+            STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
+
+        stream_receiver_free(rpt);
+        return stream_receiver_response_permission_denied(w);
+    }
+
+    if(!stream_conf_api_key_is_configured(rpt->key)) {
+        stream_receiver_log_status(
+            rpt,
+            "rejecting streaming connection; API key is not enabled in stream.conf",
             STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
 
         stream_receiver_free(rpt);

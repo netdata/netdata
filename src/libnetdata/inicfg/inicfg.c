@@ -64,29 +64,33 @@ bool stream_conf_needs_dbengine(struct config *root) {
     return ret;
 }
 
-// counts the enabled api key sections whose name is not a UUID, using the rules of stream_conf_has_api_enabled()
+bool inicfg_section_exists(struct config *root, const char *section) {
+    return inicfg_section_find(root, section) != NULL;
+}
+
+// an enabled api key section of stream.conf: a missing 'type' means 'api', a missing 'enabled' means 'no'
+static bool stream_conf_section_is_enabled_api_key(struct config_section *sect) {
+    struct config_option *opt = inicfg_option_find(sect, "type");
+    if(opt && string_strcmp(opt->value, "api") != 0)
+        return false;
+
+    opt = inicfg_option_find(sect, "enabled");
+    return opt && inicfg_test_boolean_value(string2str(opt->value));
+}
+
+// counts the enabled api key sections whose name is not a UUID; [stream] configures sending, it is not an api key
 size_t stream_conf_api_keys_not_uuid(struct config *root) {
-    struct config_section *sect = NULL;
-    struct config_option *opt;
     size_t count = 0;
 
     APPCONFIG_LOCK(root);
-    for (sect = root->sections; sect; sect = sect->next) {
+    for (struct config_section *sect = root->sections; sect; sect = sect->next) {
         nd_uuid_t uuid;
 
-        // [stream] configures sending, it is not an api key
         if (string_strcmp(sect->name, CONFIG_SECTION_STREAM) == 0 || uuid_parse(string2str(sect->name), uuid) == 0)
             continue;
 
-        opt = inicfg_option_find(sect, "type");
-        if(opt && string_strcmp(opt->value, "api") != 0)
-            continue;
-
-        opt = inicfg_option_find(sect, "enabled");
-        if(!opt || !inicfg_test_boolean_value(string2str(opt->value)))
-            continue;
-
-        count++;
+        if (stream_conf_section_is_enabled_api_key(sect))
+            count++;
     }
     APPCONFIG_UNLOCK(root);
 
@@ -94,29 +98,19 @@ size_t stream_conf_api_keys_not_uuid(struct config *root) {
 }
 
 bool stream_conf_has_api_enabled(struct config *root) {
-    struct config_section *sect = NULL;
-    struct config_option *opt;
     bool is_parent = false;
 
     APPCONFIG_LOCK(root);
-    for (sect = root->sections; sect; sect = sect->next) {
+    for (struct config_section *sect = root->sections; sect; sect = sect->next) {
         nd_uuid_t uuid;
 
         if (uuid_parse(string2str(sect->name), uuid) != 0)
             continue;
 
-        opt = inicfg_option_find(sect, "type");
-        // when the 'type' is missing, we assume it is 'api'
-        if(opt && string_strcmp(opt->value, "api") != 0)
-            continue;
-
-        opt = inicfg_option_find(sect, "enabled");
-        // when the 'enabled' is missing, we assume it is 'false'
-        if(!opt || !inicfg_test_boolean_value(string2str(opt->value)))
-            continue;
-
-        is_parent = true;
-        break;
+        if (stream_conf_section_is_enabled_api_key(sect)) {
+            is_parent = true;
+            break;
+        }
     }
     APPCONFIG_UNLOCK(root);
 
