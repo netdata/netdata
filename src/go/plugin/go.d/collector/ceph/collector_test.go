@@ -399,8 +399,7 @@ func TestCollector_PartialFailureCommitsDataAndComponentStatus(t *testing.T) {
 	requireComponentStatus(t, c, "synthetic-fsid", "pools", "success")
 	_, ok := c.store.Read().StateSet("cluster_health_status", metrix.Labels{"fsid": "synthetic-fsid"})
 	assert.True(t, ok)
-	assert.Equal(t, map[string]float64{"success": 0, "failed": 1},
-		chartUpdateValues(t, prepareChartPlan(t, c), "component_collection_status_osds"))
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 }
 
 func TestCollector_FullyFailedCycleAbortsWithoutPublishingMetrics(t *testing.T) {
@@ -904,28 +903,6 @@ func requireComponentStatus(t *testing.T, c *Collector, fsid, component, want st
 		"success": want == "success",
 		"failed":  want == "failed",
 	}, state.States)
-}
-
-func chartUpdateValues(t *testing.T, plan chartengine.Plan, chartID string) map[string]float64 {
-	t.Helper()
-	for _, action := range plan.Actions {
-		update, ok := action.(chartengine.UpdateChartAction)
-		if !ok || update.ChartID != chartID {
-			continue
-		}
-		values := make(map[string]float64, len(update.Values))
-		for _, value := range update.Values {
-			require.False(t, value.IsEmpty, value.Name)
-			if value.IsFloat {
-				values[value.Name] = value.Float64
-			} else {
-				values[value.Name] = float64(value.Int64)
-			}
-		}
-		return values
-	}
-	require.FailNow(t, "chart update not found", chartID)
-	return nil
 }
 
 func mustCycleController(t *testing.T, store metrix.CollectorStore) metrix.CycleController {
