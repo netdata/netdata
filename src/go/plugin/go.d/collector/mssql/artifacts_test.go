@@ -6,50 +6,45 @@ import (
 	"os"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/require"
 )
 
-// The integration page mirrors the shipped artifacts: option rows equal the DynCfg form and metric rows
-// equal the chart definitions. (The health configuration's consistency with the charts is not asserted
-// here: its alert units use `%` where the charts say `percentage`.)
 func TestArtifacts(t *testing.T) {
-	read := func(path string) []byte { data, err := os.ReadFile(path); require.NoError(t, err); return data }
+	read := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return data
+	}
 	metadata := read("metadata.yaml")
+	health := read("../../../../../health/health.d/mssql.conf")
+	template := New().ChartTemplateYAML()
+	collecttest.AssertChartTemplateSchema(t, template)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(
+		t,
+		"config_schema.json",
+		"metadata.yaml",
+		collecttest.ConfigSchemaCheck{Defaults: true},
+	)
 
-	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml", collecttest.ConfigSchemaCheck{Defaults: true})
-
+	// Health spells the transaction log chart's percentage unit as "%".
+	alerts := collecttest.ParseHealthAlerts(health)
+	for i, a := range alerts {
+		if a.Units == "%" {
+			alerts[i].Units = "percentage"
+		}
+	}
 	module, err := collecttest.DecodeMetadataModule(metadata, "")
 	require.NoError(t, err)
-	require.NoError(t, collecttest.CheckMetadataMetricsMatchCharts(module.Metrics, everyChartByContext(t), nil))
-}
-
-// everyChartByContext instantiates one chart from every template the collector can create, on a
-// SQL Server version new enough to pass every version gate, and returns them keyed by context.
-func everyChartByContext(t *testing.T) map[string]charttpl.Chart {
-	t.Helper()
-
-	c := New()
-	c.setServerProperties("16.0.4175.1", 0)
-
-	c.addDatabaseCharts("db")
-	c.addDatabaseLogCharts("db")
-	c.addWaitTypeCharts("PAGEIOLATCH_SH", "io")
-	c.addLockResourceCharts("OBJECT")
-	c.addLockStatsCharts("OBJECT")
-	job := sqlAgentJob{id: "job-1", name: "nightly", chartID: "nightly", enabled: true}
-	c.ensureJobStatusChart(job)
-	c.ensureJobExecutionCharts(job)
-	c.addReplicationCharts("db", "pub")
-	c.addAGCharts("ag")
-	c.addAGReplicaCharts("ag", "node1", "SYNCHRONOUS_COMMIT", "AUTOMATIC")
-	c.addAGDatabaseReplicaCharts("ag", "node1", "db")
-	require.NoError(t, c.Charts().Add(agClusterQuorumStateChart.Copy()))
-	c.addAGClusterMemberCharts("node1")
-	c.addAGPageRepairCharts("db")
-
-	charts, err := collecttest.V1ChartsByContext(*c.Charts())
-	require.NoError(t, err)
-	return charts
+	require.NoError(
+		t,
+		collecttest.CheckHealthAlertsMatchMetadataMetrics(
+			alerts,
+			module.Metrics,
+			collecttest.HealthAlertsCheck{ChartTemplate: template},
+		),
+	)
 }

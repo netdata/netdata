@@ -9,6 +9,19 @@ SELECT
   CONVERT(int, SERVERPROPERTY('EngineEdition')) AS engine_edition;
 `
 
+// Fail detection when required instance-level views are unavailable without fetching their contents.
+const queryCheckInstanceViews = `
+SELECT TOP (0) 1 FROM sys.dm_os_process_memory;
+SELECT TOP (0) 1 FROM sys.dm_os_sys_memory;
+SELECT TOP (0) 1 FROM sys.dm_exec_sessions;
+SELECT TOP (0) 1 FROM sys.dm_exec_requests;
+SELECT TOP (0) 1 FROM sys.dm_tran_locks;
+SELECT TOP (0) 1 FROM sys.dm_os_wait_stats;
+SELECT TOP (0) 1 FROM sys.dm_io_virtual_file_stats(NULL, NULL);
+SELECT TOP (0) 1 FROM sys.databases;
+SELECT TOP (0) 1 FROM sys.master_files;
+`
+
 // queryUserConnections counts user vs system connections
 const queryUserConnections = `
 SELECT

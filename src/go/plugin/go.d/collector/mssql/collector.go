@@ -12,6 +12,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
@@ -29,7 +30,7 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 10,
 		},
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 		SharedFunctions: mssqlfunc.Methods,
 		MethodHandler:   mssqlFunctionHandler,
@@ -37,6 +38,7 @@ func init() {
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			DSN:                 "sqlserver://localhost:1433",
@@ -50,44 +52,32 @@ func New() *Collector {
 			},
 		},
 
-		charts: instanceCharts.Copy(),
-
-		seenDatabases:        make(map[string]bool),
-		seenDatabasesWithLog: make(map[string]bool),
-		seenWaitTypes:        make(map[string]bool),
-		seenLockTypes:        make(map[string]bool),
-		seenLockStatsTypes:   make(map[string]bool),
-		jobChartIDs:          make(map[string]string),
-		activeJobs:           make(map[string]string),
-		seenReplications:     make(map[string]bool),
-
-		seenAGs:                make(map[string]bool),
-		seenAGReplicas:         make(map[string]bool),
-		seenAGDatabaseReplicas: make(map[string]bool),
-		seenAGClusterMembers:   make(map[string]bool),
-		seenAGPageRepairDBs:    make(map[string]bool),
+		store:   store,
+		metrics: newMetrics(store),
 	}
 }
 
 type Config struct {
-	Vnode               string                    `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery         int                       `yaml:"update_every,omitempty" json:"update_every"`
+	Vnode               string                    `yaml:"vnode,omitempty"               json:"vnode"`
+	UpdateEvery         int                       `yaml:"update_every,omitempty"        json:"update_every"`
 	AutoDetectionRetry  int                       `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	DSN                 string                    `yaml:"dsn" json:"dsn"`
-	Timeout             confopt.Duration          `yaml:"timeout,omitempty" json:"timeout"`
-	CollectDisabledJobs bool                      `yaml:"collect_disabled_jobs" json:"collect_disabled_jobs"`
-	CloudAuth           cloudauth.Config          `yaml:"cloud_auth" json:"cloud_auth"`
-	Functions           mssqlfunc.FunctionsConfig `yaml:"functions,omitempty" json:"functions"`
+	DSN                 string                    `yaml:"dsn"                           json:"dsn"`
+	Timeout             confopt.Duration          `yaml:"timeout,omitempty"             json:"timeout"`
+	CollectDisabledJobs bool                      `yaml:"collect_disabled_jobs"         json:"collect_disabled_jobs"`
+	CloudAuth           cloudauth.Config          `yaml:"cloud_auth"                    json:"cloud_auth"`
+	Functions           mssqlfunc.FunctionsConfig `yaml:"functions,omitempty"           json:"functions"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	store   metrix.CollectorStore
+	metrics metrics
+	jobs    map[string]sqlAgentJob
 
 	// Metrics and Functions use separate single-connection pools so a slow diagnostic
-	// query never delays metric collection. db is opened lazily by the first collect;
+	// query never delays metric collection. db connects on the first check or poll;
 	// functionDB is created in Init and never replaced by a request.
 	db         *sql.DB
 	functionDB *sql.DB
@@ -98,24 +88,8 @@ type Collector struct {
 	majorVersion           int // parsed from version string (11=2012, 12=2014, 13=2016, etc.)
 	engineEdition          int
 
-	seenDatabases        map[string]bool
-	seenDatabasesWithLog map[string]bool
-	seenWaitTypes        map[string]bool
-	seenLockTypes        map[string]bool
-	seenLockStatsTypes   map[string]bool
-	jobChartIDs          map[string]string
-	activeJobs           map[string]string
-	seenReplications     map[string]bool
-
 	hadrEnabled bool // true if Always On AG is enabled on this instance
 	hadrChecked bool // true after the HADR check has been performed
-
-	seenAGs                map[string]bool // key: ag_name
-	seenAGReplicas         map[string]bool // key: ag_name + "_" + replica_server_name
-	seenAGDatabaseReplicas map[string]bool // key: ag_name + "_" + replica_server_name + "_" + db_name
-	seenAGClusterMembers   map[string]bool // key: member_name
-	seenAGPageRepairDBs    map[string]bool // key: database_name
-	agClusterChartAdded    bool            // true after cluster quorum chart has been added
 
 	funcRouter funcapi.MethodHandler
 }
@@ -213,28 +187,19 @@ func (c *Collector) Init(context.Context) error {
 	return nil
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
-	if err != nil {
+func (c *Collector) Check(ctx context.Context) error {
+	if err := c.ensureConnection(ctx); err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-	return nil
+	return c.checkMetrics(ctx)
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
-		return nil
-	}
-	return mx
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
+
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {
