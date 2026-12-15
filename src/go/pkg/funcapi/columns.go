@@ -4,7 +4,7 @@ package funcapi
 
 // ValueOptions defines how the UI should format values in this column.
 type ValueOptions struct {
-	// Transform controls value formatting (number, duration, datetime, text, xml).
+	// Transform controls value formatting (number, duration, datetime, text, xml, sql).
 	Transform FieldTransform
 	// DecimalPoints sets numeric precision when using number formatting.
 	DecimalPoints int

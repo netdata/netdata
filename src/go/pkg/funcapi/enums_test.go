@@ -78,6 +78,7 @@ func TestFieldTransform_StringAndJSON(t *testing.T) {
 		{FieldTransformDatetimeUsec, "datetime_usec"},
 		{FieldTransformText, "text"},
 		{FieldTransformXML, "xml"},
+		{FieldTransformSQL, "sql"},
 		{FieldTransform(250), "none"},
 	}
 

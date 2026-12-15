@@ -124,6 +124,8 @@ const (
 	FieldTransformText
 	// FieldTransformXML selects the xml transform.
 	FieldTransformXML
+	// FieldTransformSQL marks SQL text, which the UI may highlight. The value stays plain text.
+	FieldTransformSQL
 )
 
 // String returns the UI keyword used for this transform.
@@ -141,6 +143,8 @@ func (t FieldTransform) String() string {
 		return "text"
 	case FieldTransformXML:
 		return "xml"
+	case FieldTransformSQL:
+		return "sql"
 	default:
 		return "none"
 	}
