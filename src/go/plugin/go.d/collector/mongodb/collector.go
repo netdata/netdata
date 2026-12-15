@@ -155,7 +155,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 	c.metrics.observeServer(s.status)
 	c.metrics.observeOptional(s.status, false)
 	c.metrics.observeDatabases(c.inventory.databases, s.databases)
-	c.metrics.observeMembers(c.inventory.members, s.replicaSet)
+	c.metrics.observeMembers(c.inventory.memberPeerCharts, s.replicaSet)
 	if c.inventory.sharded {
 		c.metrics.observeSharding(c.inventory.shards, s)
 	}

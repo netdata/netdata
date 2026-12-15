@@ -306,7 +306,10 @@ func TestCollector_CommitTypes(t *testing.T) {
 
 func TestCollector_UnrecognizedMemberState(t *testing.T) {
 	m := caseMongodReplicaSet()
-	m.changeMember = func(member *documentReplSetMember) { member.State = 42; member.Health = 0 }
+	m.changeMembers = func(members []documentReplSetMember) {
+		members[1].State = 42
+		members[1].Health = 0
+	}
 	c := newTestCollector(t, m)
 	require.NoError(t, collectCycle(t.Context(), c))
 	peer := measurements(c, "repl_set_member", "mongodb-secondary:27017")
@@ -367,14 +370,14 @@ func caseMongos() *mockMongoClient {
 }
 
 type mockMongoClient struct {
-	names        []string
-	failDB       string
-	skipOptional bool
-	changeStatus func(*documentServerStatus)
-	changeMember func(*documentReplSetMember)
-	noMembers    bool
-	noShards     bool
-	noPing       bool
+	names         []string
+	failDB        string
+	skipOptional  bool
+	changeStatus  func(*documentServerStatus)
+	changeMembers func([]documentReplSetMember)
+	noMembers     bool
+	noShards      bool
+	noPing        bool
 
 	cancel context.CancelFunc
 
@@ -476,8 +479,8 @@ func (m *mockMongoClient) replSetGetStatus(context.Context) (*documentReplSetSta
 		return nil, err
 	}
 
-	if m.changeMember != nil {
-		m.changeMember(&s.Members[1])
+	if m.changeMembers != nil {
+		m.changeMembers(s.Members)
 	}
 	if m.noMembers {
 		s.Members = nil

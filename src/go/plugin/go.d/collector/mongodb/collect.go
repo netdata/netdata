@@ -56,15 +56,10 @@ func (c *Collector) collect(ctx context.Context) (snapshot, error) {
 // Keep only identities from complete inventories, never a previous measurement.
 // A failed or skipped command leaves gaps. A successful empty list retires its charts.
 type inventory struct {
-	databases []string
-	members   []memberIdentity
-	sharded   bool
-	shards    []string
-}
-
-type memberIdentity struct {
-	name string
-	self bool
+	databases        []string
+	memberPeerCharts map[string]bool
+	sharded          bool
+	shards           []string
 }
 
 func (inv *inventory) update(s snapshot) {
@@ -75,10 +70,17 @@ func (inv *inventory) update(s snapshot) {
 		}
 	}
 	if s.replicaSet != nil {
-		inv.members = make([]memberIdentity, len(s.replicaSet.Members))
-		for i, m := range s.replicaSet.Members {
-			inv.members[i] = memberIdentity{name: m.Name, self: m.Self != nil}
+		// A member's first appearance determines its peer charts until it
+		// leaves the set. Following a new primary only changes the readings.
+		peers := make(map[string]bool, len(s.replicaSet.Members))
+		for _, member := range s.replicaSet.Members {
+			enabled, known := inv.memberPeerCharts[member.Name]
+			if !known {
+				enabled = member.Self == nil
+			}
+			peers[member.Name] = enabled
 		}
+		inv.memberPeerCharts = peers
 	}
 	if s.status.Process == mongos {
 		inv.sharded = true

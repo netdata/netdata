@@ -4,6 +4,7 @@ package mongo
 
 import (
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -184,6 +185,48 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 			assert.Equal(t, ids, returned)
 		})
 	}
+}
+
+func TestCollector_ReplicaFailover(t *testing.T) {
+	const (
+		originalSelf = "mongodb-primary:27017"
+		originalPeer = "mongodb-secondary:27017"
+	)
+	m := caseMongodReplicaSet()
+	c := newTestCollector(t, m)
+	require.NoError(t, c.Check(t.Context()))
+	e := newEngine(t, c)
+	collectPlan(t, c, e)
+	require.Positive(t, measurements(c, "repl_set_member", originalPeer)["peer_uptime"])
+
+	// Follow a new primary. The same names now appear in the opposite order.
+	m.changeMembers = func(members []documentReplSetMember) {
+		members[0].Name, members[1].Name = members[1].Name, members[0].Name
+	}
+	for _, action := range collectPlan(t, c, e).Actions {
+		switch a := action.(type) {
+		case chartengine.RemoveChartAction:
+			t.Errorf("removed %s during failover", a.ChartID)
+		case chartengine.CreateChartAction:
+			t.Errorf("created %s during failover", a.ChartID)
+		}
+	}
+	self := measurements(c, "repl_set_member", originalPeer)
+	peer := measurements(c, "repl_set_member", originalSelf)
+	assert.Equal(t, float64(1), self["member_primary"])
+	assert.Equal(t, float64(1), peer["member_secondary"])
+	for _, key := range []string{"peer_uptime", "peer_ping_rtt", "peer_heartbeat_latency"} {
+		assert.True(t, math.IsNaN(self[key]), key)
+		assert.NotContains(t, peer, key)
+	}
+
+	// A fresh membership uses the new roles to select peer charts.
+	m.noMembers = true
+	collectPlan(t, c, e)
+	m.noMembers = false
+	collectPlan(t, c, e)
+	assert.Positive(t, measurements(c, "repl_set_member", originalSelf)["peer_uptime"])
+	assert.NotContains(t, measurements(c, "repl_set_member", originalPeer), "peer_uptime")
 }
 
 func TestCollector_ChartTemplate(t *testing.T) {

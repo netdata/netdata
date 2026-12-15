@@ -14,19 +14,20 @@ var memberStates = [...]string{
 	6: "unknown", 7: "arbiter", 8: "down", 9: "rollback", 10: "removed",
 }
 
-// The inventory follows the order of the successful status response. With no
-// response, even a member's state and health are unavailable, not "down".
-func (m *mongoMetrics) observeMembers(members []memberIdentity, rs *documentReplSetStatus) {
-	for i, member := range members {
-		labels := m.meter.LabelSet(metrix.Label{Key: "repl_set_member", Value: member.name})
-		if rs == nil {
+func (m *mongoMetrics) observeMembers(peerCharts map[string]bool, rs *documentReplSetStatus) {
+	if rs == nil {
+		// A missing response leaves even state and health unknown.
+		for name, peer := range peerCharts {
+			labels := m.meter.LabelSet(metrix.Label{Key: "repl_set_member", Value: name})
 			m.member.ObservePoint(m.member.gap, labels)
-			if !member.self {
+			if peer {
 				m.peer.ObservePoint(m.peer.gap, labels)
 			}
-			continue
 		}
-		v := rs.Members[i]
+		return
+	}
+	for _, v := range rs.Members {
+		labels := m.meter.LabelSet(metrix.Label{Key: "repl_set_member", Value: v.Name})
 		values := map[string]float64{
 			"replication_lag": float64(rs.Date.Sub(v.OptimeDate).Milliseconds()),
 			"health_up":       flag(v.Health == 1),
@@ -38,7 +39,11 @@ func (m *mongoMetrics) observeMembers(members []memberIdentity, rs *documentRepl
 			}
 		}
 		m.member.ObserveFields(values, labels)
-		if member.self {
+		if !peerCharts[v.Name] {
+			continue
+		}
+		if v.Self != nil {
+			m.peer.ObservePoint(m.peer.gap, labels)
 			continue
 		}
 		heartbeat := math.NaN()
