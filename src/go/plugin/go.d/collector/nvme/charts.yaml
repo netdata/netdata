@@ -1,0 +1,238 @@
+version: v1
+context_namespace: nvme
+groups:
+  - chart_defaults:
+      instances:
+        by_labels: [device]
+      # Keep the internal MeasureSet field label off the charts.
+      label_promotion: [model_number]
+    # A listed controller always has a snapshot, even when its SMART read failed.
+    # Only a controller missing from the inventory should expire.
+    groups:
+      - family: endurance
+        metrics:
+          - smart_percentage_used
+        charts:
+          - context: device_estimated_endurance_perc
+            title: Estimated endurance
+            units: percentage
+            priority: 2051
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_percentage_used
+                name: used
+      - family: spare
+        metrics:
+          - smart_available_spare
+        charts:
+          - context: device_available_spare_perc
+            title: Remaining spare capacity
+            units: percentage
+            priority: 2052
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_available_spare
+                name: spare
+      - family: temperature
+        metrics:
+          - smart_temperature
+        charts:
+          - context: device_composite_temperature
+            title: Composite temperature
+            units: celsius
+            priority: 2053
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_temperature
+                name: temperature
+      - family: transferred data
+        metrics:
+          - smart_data_units_read
+          - smart_data_units_written
+        charts:
+          - context: device_io_transferred_count
+            title: Amount of data transferred to and from device
+            units: bytes
+            priority: 2054
+            type: area
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_data_units_read
+                name: read
+              - selector: smart_data_units_written
+                name: written
+                options:
+                  multiplier: -1
+      - family: power cycles
+        metrics:
+          - smart_power_cycles
+        charts:
+          - context: device_power_cycles_count
+            title: Power cycles
+            units: cycles
+            priority: 2055
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_power_cycles
+                name: power
+      - family: power-on time
+        metrics:
+          - smart_power_on_time
+        charts:
+          - context: device_power_on_time
+            title: Power-on time
+            units: seconds
+            priority: 2056
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_power_on_time
+                name: power-on
+      - family: shutdowns
+        metrics:
+          - smart_unsafe_shutdowns
+        charts:
+          - context: device_unsafe_shutdowns_count
+            title: Unsafe shutdowns
+            units: shutdowns
+            priority: 2057
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_unsafe_shutdowns
+                name: unsafe
+      - family: critical warnings
+        metrics:
+          - smart_critical_warning_available_spare
+          - smart_critical_warning_temp_threshold
+          - smart_critical_warning_nvm_subsystem_reliability
+          - smart_critical_warning_read_only
+          - smart_critical_warning_volatile_mem_backup_failed
+          - smart_critical_warning_persistent_memory_read_only
+        charts:
+          - context: device_critical_warnings_state
+            title: Critical warnings state
+            units: state
+            priority: 2058
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_critical_warning_available_spare
+                name: available_spare
+              - selector: smart_critical_warning_temp_threshold
+                name: temp_threshold
+              - selector: smart_critical_warning_nvm_subsystem_reliability
+                name: nvm_subsystem_reliability
+              - selector: smart_critical_warning_read_only
+                name: read_only
+              - selector: smart_critical_warning_volatile_mem_backup_failed
+                name: volatile_mem_backup_failed
+              - selector: smart_critical_warning_persistent_memory_read_only
+                name: persistent_memory_read_only
+      - family: media errors
+        metrics:
+          - smart_media_errors
+        charts:
+          - context: device_media_errors_rate
+            title: Media and data integrity errors
+            units: errors/s
+            priority: 2059
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_media_errors
+                name: media
+      - family: error log
+        metrics:
+          - smart_num_err_log_entries
+        charts:
+          - context: device_error_log_entries_rate
+            title: Error log entries
+            units: entries/s
+            priority: 2060
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_num_err_log_entries
+                name: error_log
+      - family: warn temp time
+        metrics:
+          - smart_warning_temp_time
+        charts:
+          - context: device_warning_composite_temperature_time
+            title: Warning composite temperature time
+            units: seconds
+            priority: 2061
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_warning_temp_time
+                name: wctemp
+      - family: crit temp time
+        metrics:
+          - smart_critical_comp_time
+        charts:
+          - context: device_critical_composite_temperature_time
+            title: Critical composite temperature time
+            units: seconds
+            priority: 2062
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_critical_comp_time
+                name: cctemp
+      - family: thermal mgmt transitions
+        metrics:
+          - smart_thm_temp1_trans_count
+          - smart_thm_temp2_trans_count
+        charts:
+          - context: device_thermal_mgmt_temp1_transitions_rate
+            title: Thermal management temp1 transitions
+            units: transitions/s
+            priority: 2063
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_thm_temp1_trans_count
+                name: temp1
+          - context: device_thermal_mgmt_temp2_transitions_rate
+            title: Thermal management temp2 transitions
+            units: transitions/s
+            priority: 2064
+            algorithm: incremental
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_thm_temp2_trans_count
+                name: temp2
+      - family: thermal mgmt time
+        metrics:
+          - smart_thm_temp1_total_time
+          - smart_thm_temp2_total_time
+        charts:
+          - context: device_thermal_mgmt_temp1_time
+            title: Thermal management temp1 time
+            units: seconds
+            priority: 2065
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_thm_temp1_total_time
+                name: temp1
+          - context: device_thermal_mgmt_temp2_time
+            title: Thermal management temp1 time
+            units: seconds
+            priority: 2066
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: smart_thm_temp2_total_time
+                name: temp2

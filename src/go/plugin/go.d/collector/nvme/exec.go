@@ -5,7 +5,6 @@ package nvme
 import (
 	"bytes"
 	"encoding/json"
-	"strconv"
 	"strings"
 	"time"
 
@@ -84,49 +83,41 @@ func (n *nvmeDeviceList) UnmarshalJSON(b []byte) error {
 // See "Health Information Log Page" in the Current Specification Version
 // https://nvmexpress.org/developers/nvme-specification/
 type nvmeDeviceSmartLog struct {
-	CriticalWarningValue nvmeNumber
-	CriticalWarning      json.RawMessage `json:"critical_warning"`
-	Temperature          nvmeNumber      `json:"temperature"`
-	AvailSpare           nvmeNumber      `json:"avail_spare"`
-	SpareThresh          nvmeNumber      `json:"spare_thresh"`
-	PercentUsed          nvmeNumber      `json:"percent_used"`
-	DataUnitsRead        nvmeNumber      `json:"data_units_read"`
-	DataUnitsWritten     nvmeNumber      `json:"data_units_written"`
-	HostReadCommands     nvmeNumber      `json:"host_read_commands"`
-	HostWriteCommands    nvmeNumber      `json:"host_write_commands"`
-	ControllerBusyTime   nvmeNumber      `json:"controller_busy_time"`
-	PowerCycles          nvmeNumber      `json:"power_cycles"`
-	PowerOnHours         nvmeNumber      `json:"power_on_hours"`
-	UnsafeShutdowns      nvmeNumber      `json:"unsafe_shutdowns"`
-	MediaErrors          nvmeNumber      `json:"media_errors"`
-	NumErrLogEntries     nvmeNumber      `json:"num_err_log_entries"`
-	WarningTempTime      nvmeNumber      `json:"warning_temp_time"`
-	CriticalCompTime     nvmeNumber      `json:"critical_comp_time"`
-	ThmTemp1TransCount   nvmeNumber      `json:"thm_temp1_trans_count"`
-	ThmTemp2TransCount   nvmeNumber      `json:"thm_temp2_trans_count"`
-	ThmTemp1TotalTime    nvmeNumber      `json:"thm_temp1_total_time"`
-	ThmTemp2TotalTime    nvmeNumber      `json:"thm_temp2_total_time"`
+	CriticalWarning    criticalWarning `json:"critical_warning"`
+	Temperature        nvmeNumber      `json:"temperature"`
+	AvailSpare         nvmeNumber      `json:"avail_spare"`
+	SpareThresh        nvmeNumber      `json:"spare_thresh"`
+	PercentUsed        nvmeNumber      `json:"percent_used"`
+	DataUnitsRead      nvmeNumber      `json:"data_units_read"`
+	DataUnitsWritten   nvmeNumber      `json:"data_units_written"`
+	HostReadCommands   nvmeNumber      `json:"host_read_commands"`
+	HostWriteCommands  nvmeNumber      `json:"host_write_commands"`
+	ControllerBusyTime nvmeNumber      `json:"controller_busy_time"`
+	PowerCycles        nvmeNumber      `json:"power_cycles"`
+	PowerOnHours       nvmeNumber      `json:"power_on_hours"`
+	UnsafeShutdowns    nvmeNumber      `json:"unsafe_shutdowns"`
+	MediaErrors        nvmeNumber      `json:"media_errors"`
+	NumErrLogEntries   nvmeNumber      `json:"num_err_log_entries"`
+	WarningTempTime    nvmeNumber      `json:"warning_temp_time"`
+	CriticalCompTime   nvmeNumber      `json:"critical_comp_time"`
+	ThmTemp1TransCount nvmeNumber      `json:"thm_temp1_trans_count"`
+	ThmTemp2TransCount nvmeNumber      `json:"thm_temp2_trans_count"`
+	ThmTemp1TotalTime  nvmeNumber      `json:"thm_temp1_total_time"`
+	ThmTemp2TotalTime  nvmeNumber      `json:"thm_temp2_total_time"`
 }
 
-func (n *nvmeDeviceSmartLog) UnmarshalJSON(b []byte) error {
-	type plain nvmeDeviceSmartLog
+// nvme-cli 2.11 wraps the warning mask in an object. Earlier versions
+// return the mask directly, sometimes as a quoted number.
+type criticalWarning struct {
+	Value nvmeNumber `json:"value"`
+}
 
-	if err := json.Unmarshal(b, (*plain)(n)); err != nil {
-		return err
+func (w *criticalWarning) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '{' {
+		type plain criticalWarning
+		return json.Unmarshal(b, (*plain)(w))
 	}
-
-	if n.CriticalWarning != nil {
-		var v211Format struct {
-			Value int `json:"value"`
-		}
-		if err := json.Unmarshal(n.CriticalWarning, &v211Format); err == nil {
-			n.CriticalWarningValue = nvmeNumber(strconv.Itoa(v211Format.Value))
-		} else {
-			n.CriticalWarningValue = nvmeNumber(n.CriticalWarning)
-		}
-	}
-
-	return nil
+	return w.Value.UnmarshalJSON(b)
 }
 
 // nvme-cli 2.1.1 exposes some values as strings
