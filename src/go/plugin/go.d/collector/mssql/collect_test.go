@@ -34,17 +34,98 @@ func TestCollector_Collect(t *testing.T) {
 	}
 
 	reader := c.MetricStore().Read()
-	for name, want := range map[string]float64{
-		"user_connections":             15,
-		"session_connections_internal": 26,
-		"batch_requests":               502,
-		"buffer_cache_hit_ratio":       86,
-		"memory_total":                 1024 * 1024,
-		"memory_connection":            78 * 1024,
+	for _, area := range []struct {
+		labels metrix.Labels
+		want   map[string]float64
+	}{
+		{
+			want: map[string]float64{
+				"user_connections":             15,
+				"session_connections_user":     15,
+				"session_connections_internal": 26,
+				"blocked_processes":            4,
+				"batch_requests":               502,
+				"sql_compilations":             20,
+				"sql_recompilations":           9,
+				"auto_param_attempts":          15,
+				"auto_param_safe":              12,
+				"auto_param_failed":            3,
+				"sql_errors_total":             52,
+				"page_splits":                  161,
+				"buffer_cache_hit_ratio":       86,
+				"buffer_page_life_expectancy":  333,
+				"buffer_page_reads":            15,
+				"buffer_page_writes":           22,
+				"buffer_page_lookups":          222,
+				"buffer_checkpoint_pages":      25,
+				"buffer_lazy_writes":           17,
+				"memory_total":                 1024 * 1024,
+				"memory_connection":            78 * 1024,
+				"memory_pending_grants":        5,
+				"memory_external_benefit":      7,
+				"process_memory_resident":      352,
+				"process_memory_virtual":       440,
+				"process_memory_utilization":   80,
+				"process_page_faults":          4000,
+				"os_memory_used":               765,
+				"os_memory_available":          235,
+				"os_pagefile_used":             510,
+				"os_pagefile_available":        490,
+			},
+		},
+		{
+			labels: metrix.Labels{
+				"database": "AppDB",
+			},
+			want: map[string]float64{
+				"database_active_transactions":       13,
+				"database_transactions":              241,
+				"database_write_transactions":        84,
+				"database_backup_restore_throughput": 555,
+				"database_data_file_size":            9000,
+				"database_io_stall_read":             25,
+				"database_io_stall_write":            30,
+				"database_log_flushes":               7,
+				"database_log_flushed":               290,
+				"database_log_growths":               94,
+				"database_log_truncations":           3,
+				"database_log_shrinks":               2,
+				"database_log_size_used":             257 * 1024,
+				"database_log_size_free":             (1024 - 257) * 1024,
+				"database_log_percent_used":          2509, // hundredths of a percent
+			},
+		},
+		{
+			labels: metrix.Labels{
+				"resource": "OBJECT",
+			},
+			want: map[string]float64{
+				"lock_stats_deadlocks": 9,
+				"lock_stats_waits":     20,
+				"lock_stats_timeouts":  8,
+				"lock_stats_requests":  301,
+				"locks_count":          32,
+			},
+		},
+		{
+			labels: metrix.Labels{
+				"wait_type":     "PAGEIOLATCH_SH",
+				"wait_category": "Buffer IO",
+			},
+			want: map[string]float64{
+				"wait_total_ms":    700,
+				"wait_resource_ms": 600,
+				"wait_signal_ms":   100,
+				"wait_max_ms":      14,
+				"wait_tasks":       500,
+			},
+		},
 	} {
-		got, ok := reader.Value(name, nil)
-		require.True(t, ok, name)
-		assert.Equal(t, want, got, name)
+		for name, want := range area.want {
+			got, ok := reader.Value(name, area.labels)
+			require.True(t, ok, name)
+			assert.Equal(t, want, got, name)
+		}
 	}
 	database, ok := reader.StateSet("database_state", metrix.Labels{
 		"database": "AppDB",

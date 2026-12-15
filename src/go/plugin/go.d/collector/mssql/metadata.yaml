@@ -51,7 +51,7 @@ modules:
           | Locks and waits | For every lock resource type and wait type observed |
           | SQL Server Agent jobs: enabled state, last execution result, duration, age, current run time | When the instance has SQL Server Agent (not on Express) and the login can read `msdb` |
           | Replication: publication status, warnings, latency, subscriptions | When the instance is a distributor and the login can read the `distribution` database |
-          | Always On Availability Groups: group, replica, database replica, WSFC cluster health, automatic page repair | When Always On is enabled on the instance and the login has `VIEW ANY DEFINITION` |
+          | Always On Availability Groups: group, replica, database replica, WSFC cluster health, automatic page repair | When Always On is enabled on the instance; the group, replica and database replica charts need `VIEW ANY DEFINITION` |
 
           Three Functions add on-demand troubleshooting from the dashboard: `top-queries` lists the most expensive query
           patterns from Query Store or the plan cache, `deadlock-info` shows the most recent deadlock graph, and
@@ -114,11 +114,11 @@ modules:
           | Grant | Needed for |
           |:------|:-----------|
           | `VIEW SERVER STATE` | All metrics (dynamic management views and performance counters). On SQL Server 2022 and later the narrower `VIEW SERVER PERFORMANCE STATE` can be granted instead. |
-          | `VIEW ANY DEFINITION` | Data file size and I/O stall charts (`sys.master_files`), and Always On Availability Group charts (availability group catalog views) |
+          | `VIEW ANY DEFINITION` | Data file size and I/O stall charts (`sys.master_files`), and the Always On group, replica and database replica charts (availability group catalog views) |
           | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
           | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
           | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |
-          | `VIEW DATABASE STATE` (SQL Server 2016 to 2019) or `VIEW DATABASE PERFORMANCE STATE` (2022 and later) in each user database with Query Store on | Query Store history in `top-queries`; without it the Function reads the plan cache |
+          | A database user for the login in each user database with Query Store on | Query Store history in `top-queries`; without any the Function reads the plan cache |
 
           The login only reads. No `ALTER`, `EXECUTE`, or write permission is needed.
       supported_platforms:
@@ -558,11 +558,12 @@ modules:
               GRANT SELECT ON dbo.sysjobhistory TO netdata_user;
               GRANT SELECT ON dbo.sysjobactivity TO netdata_user;
               ```
-          - error: "No data file size, I/O stall or Always On Availability Group charts"
+          - error: "No data file size, I/O stall or availability group charts"
             cause: |
               SQL Server returns these rows only to logins with `VIEW ANY DEFINITION`. Without it the queries succeed with
-              no rows, and nothing is logged. Availability group charts are also missing when Always On was enabled after
-              the job started.
+              no rows, and nothing is logged. On Always On instances this affects the group, replica and database replica
+              charts; the cluster charts still appear. All Always On charts are missing when it was enabled after the job
+              started.
             fix: |
               ```sql
               GRANT VIEW ANY DEFINITION TO netdata_user;
@@ -574,11 +575,16 @@ modules:
               Opening `top-queries` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message
               names `VIEW SERVER PERFORMANCE STATE` and `VIEW DATABASE PERFORMANCE STATE`.
             cause: |
-              The login can collect metrics but lacks the permission the query statistics source needs: Query Store is
-              read per database, the plan cache at server level.
+              Usually the login has a user in some of the databases with Query Store on, but not in all of them. Query
+              Store is read from every one in a single query, and SQL Server rejects the whole query.
             fix: |
-              Grant the permission the message names, following the `top-queries` prerequisites under Live Data. For
-              Query Store, the login needs a user and the database-level grant in every user database it should cover.
+              Create the missing users. The [Top Queries prerequisites](#give-access-to-query-store-history) list the
+              databases that need one:
+
+              ```sql
+              USE [YourDatabaseName];
+              CREATE USER [netdata_user] FOR LOGIN [netdata_user];
+              ```
           - error: "`deadlock-info requires VIEW SERVER STATE permission. Grant with: GRANT VIEW SERVER STATE TO [netdata_user];`"
             when: |
               Opening `deadlock-info` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message
@@ -658,7 +664,7 @@ modules:
               default: totalTime
               options: []
           returns:
-            description: One row per query pattern, with totals across its executions in the time window.
+            description: One row per query; what a row covers depends on the source, as described above.
             columns:
               - name: Source
                 type: string
@@ -1009,21 +1015,18 @@ modules:
                      ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;
                      ```
 
-                  3. Give the monitoring login access to **every** user database that has Query Store on. With access to
-                     only some of them, the Function can fail with HTTP 403.
+                  3. Create a user for the monitoring login in **every** user database that has Query Store on. The
+                     server-level grant of the login covers the rest. With a user in only some of the databases, the
+                     Function can fail with HTTP 403.
 
                      ```sql
                      USE [YourDatabaseName];
                      CREATE USER [netdata_user] FOR LOGIN [netdata_user];
-                     -- SQL Server 2022 and later, Azure SQL Managed Instance
-                     GRANT VIEW DATABASE PERFORMANCE STATE TO [netdata_user];
-                     -- SQL Server 2016 to 2019
-                     GRANT VIEW DATABASE STATE TO [netdata_user];
                      ```
 
                   To verify, open Top Queries: the `Source` column is hidden when Query Store answers.
           availability: |
-            Needs SQL Server 2008 or later, or Azure SQL Managed Instance. Returns HTTP 403 when a grant is missing, HTTP 503 while the job is connecting or when the Function is turned off, and HTTP 504 when the query exceeds `functions.top_queries.timeout`.
+            Needs SQL Server 2008 or later, or Azure SQL Managed Instance. Returns HTTP 403 when a grant is missing, HTTP 503 when the Function is turned off, and HTTP 504 when the query exceeds `functions.top_queries.timeout`.
           require_cloud: true
         - id: deadlock-info
           name: Deadlock Info
@@ -1093,7 +1096,7 @@ modules:
           security: |
             Query text and wait resources can hold literal values and object names. Restrict access to authorized people, or turn the Function off with `functions.deadlock_info.disabled`.
           availability: |
-            Needs no more than the grants of the monitoring login. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 while the job is connecting or when the Function is turned off, and HTTP 504 when the query exceeds `functions.deadlock_info.timeout`.
+            Needs no more than the grants of the monitoring login. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off, and HTTP 504 when the query exceeds `functions.deadlock_info.timeout`.
           require_cloud: true
         - id: error-info
           name: Error Info
@@ -1206,7 +1209,7 @@ modules:
                   To verify, run a query that fails, such as `SELECT 1/0`, and open Error Info after about 30 seconds: the
                   error is listed with `configured-session` as its source.
           availability: |
-            Needs SQL Server 2012 or later, or Azure SQL Managed Instance. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 while the job is connecting, when the Function is turned off, or when neither session can be read, and HTTP 504 when the query exceeds `functions.error_info.timeout`.
+            Needs SQL Server 2012 or later, or Azure SQL Managed Instance. Returns HTTP 403 when `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later) is missing, HTTP 503 when the Function is turned off or neither session can be read, and HTTP 504 when the query exceeds `functions.error_info.timeout`.
           require_cloud: true
     metrics:
       folding:
