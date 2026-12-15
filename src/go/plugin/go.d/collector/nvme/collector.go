@@ -16,6 +16,9 @@ import (
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("nvme", collectorapi.Creator{
 		JobConfigSchema: configSchema,
@@ -34,13 +37,14 @@ func New() *Collector {
 			Timeout: confopt.Duration(time.Second * 2),
 		},
 		store:   store,
-		metrics: newDeviceMetrics(store),
+		metrics: newControllerMetrics(store),
 	}
 }
 
 type Config struct {
-	UpdateEvery int              `yaml:"update_every,omitempty" json:"update_every"`
-	Timeout     confopt.Duration `yaml:"timeout,omitempty"      json:"timeout"`
+	UpdateEvery        int              `yaml:"update_every,omitempty"        json:"update_every"`
+	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
+	Timeout            confopt.Duration `yaml:"timeout,omitempty"             json:"timeout"`
 }
 
 type Collector struct {
@@ -48,11 +52,12 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store   metrix.CollectorStore
-	metrics deviceMetrics
-	exec    nvmeCli
+	metrics controllerMetrics
+	cli     nvmeCLI
 
-	devices  map[string]metrix.LabelSet
-	nextList time.Time
+	// controllers maps each controller device path to the labels of its charts.
+	controllers map[string]metrix.LabelSet
+	nextList    time.Time
 }
 
 func (c *Collector) Configuration() any {
@@ -60,11 +65,11 @@ func (c *Collector) Configuration() any {
 }
 
 func (c *Collector) Init(context.Context) error {
-	nvmeExec, err := c.initNVMeCLIExec()
+	cli, err := c.initNVMeCLI()
 	if err != nil {
 		return fmt.Errorf("init nvme-cli exec: %w", err)
 	}
-	c.exec = nvmeExec
+	c.cli = cli
 
 	return nil
 }
@@ -80,3 +85,5 @@ func (c *Collector) Collect(ctx context.Context) error {
 func (c *Collector) Cleanup(context.Context) {}
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }

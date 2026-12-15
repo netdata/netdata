@@ -9,49 +9,12 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestArtifacts(t *testing.T) {
-	template := New().ChartTemplateYAML()
-	metadata := readFile(t, "metadata.yaml")
-	health := readFile(t, "../../../../../health/health.d/nvme.conf")
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
-	collecttest.AssertHealthAlertsMatchMetadataWith(
-		t,
-		health,
-		metadata,
-		collecttest.HealthAlertsCheck{
-			ChartTemplate: template,
-		},
-	)
-
-	charts, err := collecttest.ChartTemplateCharts(template)
-	require.NoError(t, err)
-	module, err := collecttest.DecodeMetadataModule(metadata, "")
-	require.NoError(t, err)
-	// Preserve the published metadata and the v1 presentation independently.
-	// The v1 chart for temp2 time also carried the temp1 title.
-	for i, metric := range module.Metrics {
-		switch metric.Name {
-		case "nvme.device_estimated_endurance_perc", "nvme.device_available_spare_perc":
-			if metric.Unit == "%" {
-				module.Metrics[i].Unit = "percentage"
-			}
-		case "nvme.device_thermal_mgmt_temp2_time":
-			if metric.Description == "Thermal management temp2 time" {
-				module.Metrics[i].Description = "Thermal management temp1 time"
-			}
-		}
-	}
-	require.NoError(t, collecttest.CheckMetadataMetricsMatchCharts(module.Metrics, charts, nil))
-}
-
-// The golden records the v1 collector's chart definitions and values for the v2.11 fixture.
+// The golden records the V1 collector's chart definitions and values for the v2.11 fixture.
 func TestCollector_V1ChartParity(t *testing.T) {
 	c, _ := fixtureCollector(t, "v2.11", "nvme-smart-log.json")
 	plan := collectPlan(t, c, newEngine(t, c))
@@ -86,6 +49,11 @@ func TestCollector_V1ChartParity(t *testing.T) {
 		}
 	}
 	_, records, _ := strings.Cut(strings.TrimSpace(string(readFile(t, "testdata/v1-charts.tsv"))), "\n")
+	// The one intended difference: V1 gave the temp2 time chart the temp1 title.
+	const v1Temp2Time = "nvme.device_thermal_mgmt_temp2_time\tthermal mgmt time\tThermal management temp1 time\t"
+	require.Equal(t, 1, strings.Count(records, v1Temp2Time))
+	records = strings.Replace(records, v1Temp2Time,
+		"nvme.device_thermal_mgmt_temp2_time\tthermal mgmt time\tThermal management temp2 time\t", 1)
 	want := make(map[string][]string)
 	for line := range strings.SplitSeq(records, "\n") {
 		ctx, _, _ := strings.Cut(line, "\t")

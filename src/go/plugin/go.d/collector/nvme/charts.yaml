@@ -4,10 +4,11 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [device]
-      # Keep the internal MeasureSet field label off the charts.
+      # Keep the MeasureSet field label (measure_field) off the charts.
       label_promotion: [model_number]
-    # A listed controller always has a snapshot, even when its SMART read failed.
-    # Only a controller missing from the inventory should expire.
+    # Every listed controller is written each cycle, with gaps when its log cannot
+    # be read. A chart missing for one cycle belongs to a controller that left the
+    # list, so its charts expire right away.
     groups:
       - family: endurance
         metrics:
@@ -228,7 +229,7 @@ groups:
               - selector: smart_thm_temp1_total_time
                 name: temp1
           - context: device_thermal_mgmt_temp2_time
-            title: Thermal management temp1 time
+            title: Thermal management temp2 time
             units: seconds
             priority: 2066
             lifecycle:

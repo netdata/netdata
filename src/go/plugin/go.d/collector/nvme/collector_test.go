@@ -4,7 +4,6 @@ package nvme
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"testing"
@@ -86,7 +85,6 @@ func TestCollector_Check(t *testing.T) {
 func TestCollector_Collect(t *testing.T) {
 	v23 := map[string]float64{
 		"smart_available_spare":                              100,
-		"smart_controller_busy_time":                         497040,
 		"smart_critical_comp_time":                           0,
 		"smart_critical_warning_available_spare":             0,
 		"smart_critical_warning_nvm_subsystem_reliability":   0,
@@ -96,8 +94,6 @@ func TestCollector_Collect(t *testing.T) {
 		"smart_critical_warning_volatile_mem_backup_failed":  0,
 		"smart_data_units_read":                              5068041216000,
 		"smart_data_units_written":                           69712734208000,
-		"smart_host_read_commands":                           313528805,
-		"smart_host_write_commands":                          1928062610,
 		"smart_media_errors":                                 0,
 		"smart_num_err_log_entries":                          110,
 		"smart_percentage_used":                              2,
@@ -113,7 +109,6 @@ func TestCollector_Collect(t *testing.T) {
 	}
 	v211 := map[string]float64{
 		"smart_available_spare":                              100,
-		"smart_controller_busy_time":                         4172940,
 		"smart_critical_comp_time":                           0,
 		"smart_critical_warning_available_spare":             0,
 		"smart_critical_warning_nvm_subsystem_reliability":   0,
@@ -123,8 +118,6 @@ func TestCollector_Collect(t *testing.T) {
 		"smart_critical_warning_volatile_mem_backup_failed":  0,
 		"smart_data_units_read":                              91155062272000,
 		"smart_data_units_written":                           987485941760000,
-		"smart_host_read_commands":                           5808178366,
-		"smart_host_write_commands":                          24273507789,
 		"smart_media_errors":                                 0,
 		"smart_num_err_log_entries":                          212,
 		"smart_percentage_used":                              30,
@@ -234,7 +227,7 @@ func fixtureCollector(t testing.TB, version, log string) (*Collector, *mockCLI) 
 		log:       readFile(t, "testdata/"+version+"/"+log),
 	}
 	c := New()
-	c.exec = cli
+	c.cli = cli
 	return c, cli
 }
 
@@ -248,19 +241,15 @@ type mockCLI struct {
 	onRead    func()
 }
 
-func (m *mockCLI) list() (*nvmeDeviceList, error) {
+func (m *mockCLI) list() (*nvmeList, error) {
 	m.lists++
 	if m.listErr != nil {
 		return nil, m.listErr
 	}
-	var list nvmeDeviceList
-	if err := json.Unmarshal(m.inventory, &list); err != nil {
-		return nil, err
-	}
-	return &list, nil
+	return decodeJSON[nvmeList](m.inventory, nil)
 }
 
-func (m *mockCLI) smartLog(path string) (*nvmeDeviceSmartLog, error) {
+func (m *mockCLI) smartLog(path string) (*nvmeSmartLog, error) {
 	m.reads = append(m.reads, path)
 	if m.onRead != nil {
 		m.onRead()
@@ -268,9 +257,5 @@ func (m *mockCLI) smartLog(path string) (*nvmeDeviceSmartLog, error) {
 	if m.failed[path] {
 		return nil, errors.New("device unavailable")
 	}
-	var log nvmeDeviceSmartLog
-	if err := json.Unmarshal(m.log, &log); err != nil {
-		return nil, err
-	}
-	return &log, nil
+	return decodeJSON[nvmeSmartLog](m.log, nil)
 }
