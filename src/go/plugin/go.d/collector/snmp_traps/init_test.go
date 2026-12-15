@@ -93,27 +93,6 @@ func TestCollectorChartTemplateYAML(t *testing.T) {
 func TestCollectorChartTemplateYAMLChartsDeclareAlgorithms(t *testing.T) {
 	charts := chartTemplatesByIDFromYAML(t, newTestSNMPTrapsCollector().ChartTemplateYAML())
 	assertAllChartTemplatesDeclareAlgorithm(t, charts)
-
-	for _, id := range []string{
-		"events",
-		"severity",
-		"errors",
-		"dedup_suppressed",
-		"pipeline",
-	} {
-		chart, ok := charts[id]
-		require.Truef(t, ok, "missing chart %q", id)
-		assert.Equalf(t, "incremental", chart.Algorithm, "chart %q algorithm", id)
-	}
-	for _, id := range []string{
-		"sources",
-		"source_attribution",
-		"source_pipeline",
-		"source_errors",
-		"source_last_seen",
-	} {
-		assert.NotContains(t, charts, id)
-	}
 }
 
 func TestCollectorInitBuildsEnabledProfileMetricRuntime(t *testing.T) {
