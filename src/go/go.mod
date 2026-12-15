@@ -64,7 +64,7 @@ require (
 	github.com/miekg/dns v1.1.74
 	github.com/mitchellh/go-homedir v1.1.0
 	github.com/moby/moby/api v1.57.1
-	github.com/moby/moby/client v0.6.3
+	github.com/moby/moby/client v0.6.4
 	github.com/netdata/gosnmp v0.0.0-20261112121521-088919090b99
 	github.com/netdata/plugin-ipc/src/go v0.0.0-20261214145441-49430fcd11f6
 	github.com/netdata/systemd-journal-sdk/go v0.10.1-0.20261208131022-cc954211daf1
