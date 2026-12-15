@@ -246,7 +246,7 @@ Netdata monitors the full infrastructure stack — operating systems, processes,
 
 **Functions** (live inspection, on demand)
 - System: `processes`, `containers-vms`, `systemd-services`, `systemd-list-units`, `mount-points`, `block-devices`, `network-interfaces`, `network-connections`, `network-protocols`, `dns-queries`, `topology:network-connections`
-- Hardware: `sensors`, `ipmi-sensors`, `redfish:sensors`, `redfish:hardware`, `redfish:logs`, `smbios-memory-inventory`
+- Hardware: `sensors`, `ipmi-sensors`, `redfish:sensors`, `redfish:hardware`, `redfish:logs`, `smbios-memory-inventory`, `smartctl:disks`, `smartctl:attributes`
 - Containers, storage, virtualization: `docker:container-ls`, `ceph:osds`, `ceph:pools`, `vsphere:readiness`, `topology:vsphere`
 - Network: `snmp:interfaces`, `snmp:bgp-peers`, `snmp:licenses`, `snmp:traps`, `flows:netflow`, `topology:snmp` (see Network Performance Monitoring)
 - Netdata itself: `netdata-streaming`, `topology:streaming`, `netdata-api-calls`, `netdata-metrics-cardinality`, `config`

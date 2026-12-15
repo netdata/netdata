@@ -110,3 +110,26 @@ func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
 	want.UpdateEvery = collectorapi.DefaultRegistry["smartctl"].Defaults.UpdateEvery
 	assert.Equal(t, want, fromSchema)
 }
+
+// The functions section mirrors the Functions: ids, parameters and returned
+// columns. No device matches the selector, so the device options are the
+// static ones the section documents.
+func TestMetadataDocumentsFunctions(t *testing.T) {
+	metadata, err := os.ReadFile("metadata.yaml")
+	require.NoError(t, err)
+	collr := New()
+	collr.DeviceSelector = "/dev/none"
+	sr, err := collr.initDeviceSelector()
+	require.NoError(t, err)
+	collr.deviceSr = sr
+	collr.exec = prepareMockOkTypeSata()
+	_, err = newTestJob(t, collr).cycle(t)
+	require.ErrorContains(t, err, "no metrics collected") // the snapshot is published before this check
+	collecttest.AssertMetadataDocumentsFunctions(t, metadata, collecttest.MetadataFunctionsCheck{
+		Context:       t.Context(),
+		Module:        "smartctl",
+		Methods:       smartctlMethods(),
+		Handler:       collr.funcRouter,
+		JobSelectable: true,
+	})
+}

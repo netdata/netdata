@@ -7,31 +7,39 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/smartctl/internal/disks"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/smartctl/smartctlfunc"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
 
+const defaultUpdateEvery = 10
+
 func init() {
 	collectorapi.Register("smartctl", collectorapi.Creator{
 		JobConfigSchema: configSchema,
 		Defaults: collectorapi.Defaults{
-			UpdateEvery: 10,
+			UpdateEvery: defaultUpdateEvery,
 		},
-		CreateV2: func() collectorapi.CollectorV2 { return New() },
-		Config:   func() any { return &Config{} },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
+		Config:          func() any { return &Config{} },
+		SharedFunctions: smartctlMethods,
+		MethodHandler:   smartctlFunctionHandler,
 	})
 }
 
 func New() *Collector {
-	return &Collector{
+	c := &Collector{
 		Config: Config{
 			Timeout:          confopt.Duration(time.Second * 5),
 			ScanEvery:        confopt.Duration(time.Minute * 15),
@@ -44,7 +52,12 @@ func New() *Collector {
 		forceScan:       true,
 		deviceSr:        matcher.TRUE(),
 		attachedDevices: make(map[string]*attachedDevice),
+		reports:         make(map[string]*deviceReport),
 	}
+	c.funcRouter = smartctlfunc.NewRouter(functionDeps{
+		snapshot: &c.snapshot,
+	})
+	return c
 }
 
 type Collector struct {
@@ -67,6 +80,10 @@ type Collector struct {
 
 	attachedDevices  map[string]*attachedDevice // by scanDevice.key()
 	templatesChanged bool
+
+	reports    map[string]*deviceReport // by scanDevice.key()
+	snapshot   atomic.Pointer[disks.Snapshot]
+	funcRouter funcapi.MethodHandler
 }
 
 func (c *Collector) Configuration() any {

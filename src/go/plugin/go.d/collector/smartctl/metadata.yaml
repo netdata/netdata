@@ -345,3 +345,256 @@ modules:
               chart_type: line
               dimensions:
                 - name: '{attribute_name}'
+    functions:
+      description: |
+        Inspect every monitored disk and its SMART attributes as tables through Live Data or the Functions API. The tables show the result of the last device poll. Opening them runs no `smartctl` command, so it does not wake a sleeping disk.
+      list:
+        - id: disks
+          name: SMART Disks
+          description: Compare the identity, health and wear of every monitored disk in one table, and see the problems each disk reports and how current its values are. Use the row link to open the disk's SMART attributes.
+          parameters:
+            - id: __job
+              name: Instance
+              description: Select the smartctl collection job.
+              type: select
+              required: false
+              default: First available job
+              options: []
+          returns:
+            description: |
+              One row per monitored disk. Values come from the disk's last successful read and stay in place while later polls skip or fail; State and Read at say how current they are. A value the disk does not report is blank. Nothing is kept across Agent restarts.
+            columns:
+              - name: Key
+                type: string
+                unit: ''
+                visibility: hidden
+                description: Device name and type, unique within the collection job. Commas, spaces and percent signs are percent-encoded so the value can select the device in SMART Attributes.
+              - name: Device
+                type: string
+                unit: ''
+                description: Device name that smartctl reads, such as `/dev/sda`.
+              - name: Type
+                type: string
+                unit: ''
+                visibility: hidden
+                description: Device type passed to smartctl, such as `sat`, `nvme` or `scsi`.
+              - name: Protocol
+                type: string
+                unit: ''
+                visibility: hidden
+                description: Protocol smartctl uses for the device, ATA, SCSI or NVMe.
+              - name: Model
+                type: string
+                unit: ''
+                description: Device model.
+              - name: Serial
+                type: string
+                unit: ''
+                description: Device serial number.
+              - name: Firmware
+                type: string
+                unit: ''
+                description: Firmware version.
+              - name: Capacity
+                type: integer
+                unit: bytes
+                description: User capacity.
+              - name: Media
+                type: string
+                unit: ''
+                visibility: hidden
+                description: HDD for a rotating disk; SSD for a solid-state or NVMe device. Blank when the device does not say.
+              - name: Rotation rate
+                type: integer
+                unit: rpm
+                visibility: hidden
+                description: Rotation rate of a hard disk; blank for a solid-state device.
+              - name: SMART health
+                type: string
+                unit: ''
+                description: The disk's overall SMART health self-assessment, Passed or Failed.
+              - name: Problems
+                type: string
+                unit: ''
+                description: Problems the disk itself reports, most severe first. A failed health check, an ATA attribute failing now, an NVMe critical warning and a failed self-test make the row critical; an attribute that failed only in the past makes it a warning. None when the disk reports no problem.
+              - name: Temperature
+                type: integer
+                unit: Celsius
+                description: Current temperature.
+              - name: Power-on time
+                type: duration
+                unit: seconds
+                description: Time the disk has been powered on.
+              - name: Endurance used
+                type: integer
+                unit: '%'
+                description: Percentage of the rated endurance used, from the ATA Device Statistics log, the SCSI Solid State Media log or the NVMe health log. It can exceed 100.
+              - name: Power cycles
+                type: integer
+                unit: cycles
+                visibility: hidden
+                description: Power cycles, or the accumulated start-stop cycles of a SCSI disk.
+              - name: Error log entries
+                type: integer
+                unit: entries
+                visibility: hidden
+                description: ATA SMART error log count or NVMe error log entries.
+              - name: Last self-test
+                type: string
+                unit: ''
+                visibility: hidden
+                description: ATA status of the last or current self-test.
+              - name: Available spare
+                type: integer
+                unit: '%'
+                visibility: hidden
+                description: Spare capacity an NVMe device has left.
+              - name: Media errors
+                type: integer
+                unit: errors
+                visibility: hidden
+                description: Unrecovered data integrity errors an NVMe device has seen.
+              - name: Grown defects
+                type: integer
+                unit: defects
+                visibility: hidden
+                description: Defects a SCSI disk has added to its defect list.
+              - name: WWN
+                type: string
+                unit: ''
+                visibility: hidden
+                description: World Wide Name of an ATA disk, as smartctl prints it, or the logical unit ID of a SCSI disk.
+              - name: Link speed
+                type: string
+                unit: ''
+                visibility: hidden
+                description: Negotiated SATA link speed.
+              - name: Max link speed
+                type: string
+                unit: ''
+                visibility: hidden
+                description: Fastest SATA link speed the disk supports.
+              - name: State
+                type: string
+                unit: ''
+                description: Outcome of the last poll. OK when it read the disk, Low power when it skipped a sleeping disk so it would not spin up, Failed when it could not read the disk.
+              - name: Message
+                type: string
+                unit: ''
+                visibility: hidden
+                description: Why the last poll skipped or could not read the disk.
+              - name: Read at
+                type: timestamp
+                unit: ''
+                description: When the values shown were read; blank when no poll has read the disk.
+              - name: Checked at
+                type: timestamp
+                unit: ''
+                visibility: hidden
+                description: When the last poll ran.
+              - name: rowOptions
+                type: none
+                unit: ''
+                visibility: hidden
+                description: Row severity derived from Problems, or a warning when the last poll failed.
+          require_cloud: false
+          performance: Reads the last poll's snapshot. It runs no `smartctl` command and causes no disk I/O.
+          security: Shows device models, serial numbers and World Wide Names.
+          availability: Available while the collection job runs. Returns HTTP 503 until the first device scan.
+        - id: attributes
+          name: SMART Attributes
+          description: Review the ATA SMART attributes of one disk or of all disks with their normalized values, failure thresholds and raw values, and find the attributes that are failing now or failed in the past.
+          parameters:
+            - id: __job
+              name: Instance
+              description: Select the smartctl collection job.
+              type: select
+              required: false
+              default: First available job
+              options: []
+            - id: device
+              name: Device
+              description: Show the attributes of one device. Besides All devices, there is one option per monitored device of the selected job. The SMART Disks row link selects the row's device.
+              type: select
+              required: false
+              default: all
+              options:
+                - {id: all, name: All devices, default: true}
+          returns:
+            description: |
+              One row per attribute in each disk's last successful read. NVMe and SCSI devices have no ATA attribute table; their health is in SMART Disks. An attribute fails when its normalized value is at or below a nonzero threshold.
+            columns:
+              - name: Key
+                type: string
+                unit: ''
+                visibility: hidden
+                description: Device Key from SMART Disks and the attribute ID, unique within the collection job.
+              - name: Device
+                type: string
+                unit: ''
+                description: Device name that smartctl reads.
+              - name: Model
+                type: string
+                unit: ''
+                visibility: hidden
+                description: Device model.
+              - name: ID
+                type: integer
+                unit: ''
+                description: Attribute ID.
+              - name: Attribute
+                type: string
+                unit: ''
+                description: Attribute name from the smartctl drive database.
+              - name: Value
+                type: integer
+                unit: ''
+                description: Normalized value; higher is better.
+              - name: Worst
+                type: integer
+                unit: ''
+                description: Lowest normalized value the disk has recorded.
+              - name: Threshold
+                type: integer
+                unit: ''
+                description: The attribute fails at or below this value. A threshold of 0 never fails.
+              - name: Margin
+                type: integer
+                unit: ''
+                description: Value minus the threshold; blank when the threshold is 0.
+              - name: Raw
+                type: string
+                unit: ''
+                description: Raw value as smartctl prints it. Its meaning depends on the vendor.
+              - name: Raw value
+                type: integer
+                unit: ''
+                visibility: hidden
+                description: Leading number of the raw value, as the attribute charts show it.
+              - name: Type
+                type: string
+                unit: ''
+                description: Pre-fail when failing predicts imminent failure; Old age when failing means wear.
+              - name: Updated
+                type: string
+                unit: ''
+                visibility: hidden
+                description: Always when the disk updates the attribute during normal operation; Offline when only offline data collection updates it.
+              - name: When failed
+                type: string
+                unit: ''
+                description: Now when the value is at or below the threshold; In the past when it was before; blank otherwise.
+              - name: Read at
+                type: timestamp
+                unit: ''
+                visibility: hidden
+                description: When these values were read.
+              - name: rowOptions
+                type: none
+                unit: ''
+                visibility: hidden
+                description: Row severity, critical for an attribute failing now and a warning for one that failed in the past.
+          require_cloud: false
+          performance: Reads the last poll's snapshot. It runs no `smartctl` command and causes no disk I/O.
+          security: Read-only SMART data of the monitored disks.
+          availability: Available while the collection job runs. Returns HTTP 503 until the first device scan.
