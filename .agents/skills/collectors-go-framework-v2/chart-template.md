@@ -197,7 +197,9 @@ a *leaf* is the innermost family that holds charts.
   Derive chart and dimension expectations from a plan of the live template and store instead. Upstream alert rules
   with a recorded mapping are an independent oracle, not a restatement. A V1 parity golden is one only while a
   migration is in development: it and its comparison test leave before the migration merges, and `charts.yaml` is the
-  source of truth afterwards (`src/go/plugin/go.d/docs/migrate-v1-to-v2.md#parity-during-development`).
+  source of truth afterwards (`src/go/plugin/go.d/docs/migrate-v1-to-v2.md#parity-during-development`). A collector
+  that builds its templates in Go has no such artifact: a regenerable snapshot of its chart output (`smartctl`
+  `TestCollector_ChartSnapshot`) is the reviewed record instead.
 - **V1 collectors.** `collecttest.V1ChartsByContext` presents V1 charts (a static list or the templates the collector
   instantiates) as the V1 renderer sends them, so the same metadata checks apply through
   `collecttest.CheckMetadataMetricsMatchCharts` (the `elasticsearch` and `mssql` artifacts tests).
