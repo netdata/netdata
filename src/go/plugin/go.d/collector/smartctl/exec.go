@@ -144,7 +144,8 @@ func parseOutput(cmdStr string, bs []byte, log *logger.Logger) (*gjson.Result, e
 		return nil, fmt.Errorf("'%s' returned unexpected data", cmdStr)
 	}
 
-	// smartctl also reports errors next to valid data. Only a fatal exit status fails the command.
+	// smartctl also reports errors next to valid data. Only a fatal exit status with an error message
+	// fails the command.
 	if exitStatusHasAnyBit(&res, 0, 1) {
 		for _, msg := range res.Get("smartctl.messages").Array() {
 			if msg.Get("severity").String() == "error" {

@@ -33,7 +33,7 @@ modules:
         metrics_description: |
           Monitor storage device health, temperature, errors, and SSD endurance with smartctl.
 
-          Every device gets its SMART overall status, temperature, power-on time, and power cycle count. Each device type adds the details it reports:
+          Each device gets the common charts for the readings it reports: SMART overall status, temperature, power-on time, and power cycle count. Device types add their own details:
 
           | Device type | Additional charts |
           |-------------|-------------------|
@@ -146,7 +146,7 @@ modules:
               required: true
               group: Devices
             - name: scan_every
-              description: "How often to look for added or removed devices with `smartctl --scan`, in seconds. Zero scans only at startup."
+              description: "How often to look for added or removed devices with `smartctl --scan`, in seconds. Zero scans only at startup and when a device disappears."
               default_value: 900
               required: false
               group: Devices
@@ -236,6 +236,13 @@ modules:
             when: On Linux, BSD, or macOS.
             cause: "`smartctl` did not finish reading the device within `timeout`. Slow USB bridges and busy or failing disks can take longer."
             fix: Raise `timeout`, for example to `15`.
+          - error: "failed to get device info for '`device`' type '`type`': '`command`' execution failed: RunNDSudo: `command`: a previous run that timed out has not exited (stderr: )"
+            when: On Linux, BSD, or macOS.
+            cause: "An earlier `smartctl` run for this device timed out and is still running, so Netdata does not start another one. A disk that stops answering can keep `smartctl` waiting."
+            fix: "Check the disk and the kernel log (`dmesg`). Polls of the device resume once the earlier run exits. If the disk is only slow, raise `timeout`."
+          - error: "attach device '`name`' type '`type`': device identity collides with already attached device '`name`|`type`'"
+            cause: "Two entries, from the scan or `extra_devices`, reach the same disk: `smartctl` reports the same device name and type for both. The collector monitors the disk through the first entry and skips the other."
+            fix: Remove the duplicate from `extra_devices`, or exclude it from the scan with `device_selector`.
           - error: no metrics collected
             cause: "No device returned a reading. The scan found no device (none present, none matching `device_selector`, or, in a container, none mapped), every device was skipped in a low-power mode, or every poll failed. When this happens at startup, the job does not start."
             fix: "Run `smartctl --scan` as root to see the devices the collector finds, and check `device_selector`. Look in the log for `failed to get device info` warnings. If the disks were asleep, restart the job when they are awake, or set `no_check_power_mode` to `never`, which reads them even if that spins them up."

@@ -38,11 +38,10 @@ func TestMetadataDocumentsCharts(t *testing.T) {
 			for _, group := range entry.Groups {
 				for _, chart := range group.Charts {
 					context := entry.ContextNamespace + "." + chart.Context
-					switch chart.Context {
-					case attrPrefix + attrContext, attrPrefix + attrContext + "_normalized":
+					switch {
+					case strings.HasPrefix(chart.Context, attrPrefix+attrContext):
 						attribute[context] = chart
-					}
-					if !strings.HasPrefix(chart.Context, attrPrefix) {
+					case !strings.HasPrefix(chart.Context, attrPrefix):
 						fixed[context] = chart
 					}
 				}

@@ -60,7 +60,8 @@ func (c *Collector) refreshTemplates() error {
 }
 
 // newAttachedDevice defines the charts and metrics for the readings the
-// device reports in its first usable response.
+// device reports in its first usable response, and for SSD endurance, which
+// can become readable later.
 func (c *Collector) newAttachedDevice(dev *smartDevice, id deviceIdentity) (*attachedDevice, error) {
 	meter := deviceMeter(c.store, dev)
 	d := &attachedDevice{id: id}

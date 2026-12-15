@@ -44,7 +44,7 @@
       },
       "scan_every": {
         "title": "Scan interval",
-        "description": "How often to look for added or removed devices with `smartctl --scan`, in seconds. Zero scans only at startup.",
+        "description": "How often to look for added or removed devices with `smartctl --scan`, in seconds. Zero scans only at startup and when a device disappears.",
         "type": "number",
         "minimum": 0,
         "default": 900
@@ -120,7 +120,7 @@
     },
     "extra_devices": {
       "ui:listFlavour": "list",
-      "ui:help": "The device selector does not apply to extra devices. A device that the scan also finds, with the same name and type, is monitored once.",
+      "ui:help": "The device selector does not apply to extra devices. List only disks the scan misses; a disk listed twice is monitored once.",
       "items": {
         "name": {
           "ui:placeholder": "/dev/sdc"

@@ -138,7 +138,8 @@ func (m *deviceMetrics) readSCSIErrors(dev *smartDevice) bool {
 	return available
 }
 
-// Attribute IDs remain stable even if a later poll renames or omits a row.
+// readAttributes reads attributes by ID, which stays stable even if a later
+// poll renames or omits a row.
 func (m *deviceMetrics) readAttributes(dev *smartDevice) bool {
 	available := false
 	attrs, _ := dev.ataSmartAttributeTable()
