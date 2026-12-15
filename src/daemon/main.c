@@ -548,6 +548,7 @@ int netdata_main(int argc, char **argv) {
                             if (unit_test_buffer()) return 1;
                             if (unit_test_str2ld()) return 1;
                             if (buffer_unittest()) return 1;
+                            if (simple_pattern_unittest()) return 1;
                             if (url_unittest()) return 1;
                             if (command_argument_sanitization_tests()) return 1;
                             if (api_v1_allmetrics_json_unittest()) return 1;
@@ -750,6 +751,10 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "buffertest") == 0) {
                             unittest_running = true;
                             return buffer_unittest();
+                        }
+                        else if(strcmp(optarg, "simplepatterntest") == 0) {
+                            unittest_running = true;
+                            return simple_pattern_unittest();
                         }
                         else if(strcmp(optarg, "ringbuffertest") == 0) {
                             unittest_running = true;
