@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
 // fakeSmartctlEnv makes the test binary act as smartctl (see runFakeSmartctl) instead of running the tests.
@@ -31,8 +34,22 @@ func TestMain(m *testing.M) {
 //     when N has a fatal bit (0 or 1) set; then exit with N.
 //   - "silent": exit 0 without output.
 //   - "hang": sleep without output.
+//   - "sat": act as ndsudo for a SATA device initially reported as SCSI.
 func runFakeSmartctl(behavior string, args []string) int {
 	switch behavior {
+	case "sat":
+		switch {
+		case slices.Equal(args, []string{"smartctl-json-scan"}):
+			fmt.Println(`{"smartctl":{"exit_status":0},"devices":[{"name":"/dev/sda","type":"scsi"}]}`)
+		case slices.Equal(args, []string{"smartctl-json-sat-probe", "--deviceName", "/dev/sda", "--powerMode", "standby"}):
+			fmt.Println(`{"smartctl":{"exit_status":0},"ata_smart_attributes":{"table":[{"id":233}]}}`)
+		case slices.Equal(args, []string{"smartctl-json-device-info", "--deviceName", "/dev/sda", "--deviceType", "sat", "--powerMode", "standby"}):
+			fmt.Println(`{"smartctl":{"exit_status":4},"device":{"name":"/dev/sda","type":"sat"},"temperature":{"current":32}}`)
+			return 4
+		default:
+			return 1
+		}
+		return 0
 	case "silent":
 		return 0
 	case "hang":
@@ -58,6 +75,16 @@ func runFakeSmartctl(behavior string, args []string) int {
 		return 125
 	}
 	return status
+}
+
+func TestCollector_SATDiscoverySurvivesOptionalLogFailure(t *testing.T) {
+	t.Setenv(fakeSmartctlEnv, "sat")
+	t.Cleanup(ndexec.SetRunnerPathsForTests("", os.Args[0]))
+	c := New()
+	c.exec = newNdsudoSmartctlCli(30*time.Second, c.Logger)
+
+	assert.Equal(t, map[string]int64{"device_sda_type_sat_temperature": 32}, c.Collect(t.Context()))
+	assert.Len(t, *c.Charts(), 1)
 }
 
 func TestDirectSmartctlCli(t *testing.T) {
@@ -91,6 +118,13 @@ func TestDirectSmartctlCli(t *testing.T) {
 			fake:     "exit=0",
 			run:      deviceInfo,
 			wantArgv: deviceInfoArgv,
+		},
+		"SAT probe excludes optional logs": {
+			fake: "exit=0",
+			run: func(cli *directSmartctlCli) (*gjson.Result, error) {
+				return cli.probeSAT("/dev/sda", "standby")
+			},
+			wantArgv: []string{"smartctl", "--json", "--all", "--device", "sat", "--nocheck", "standby", "/dev/sda"},
 		},
 		"disk health status bits keep the output": {
 			fake:     "exit=4",

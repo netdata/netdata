@@ -20,6 +20,7 @@ import (
 
 type smartctlCli interface {
 	scan(open bool) (*gjson.Result, error)
+	probeSAT(deviceName, powerMode string) (*gjson.Result, error)
 	deviceInfo(deviceName, deviceType, powerMode string) (*gjson.Result, error)
 }
 
@@ -42,6 +43,10 @@ func (e *ndsudoSmartctlCli) scan(open bool) (*gjson.Result, error) {
 		return e.execute("smartctl-json-scan-open")
 	}
 	return e.execute("smartctl-json-scan")
+}
+
+func (e *ndsudoSmartctlCli) probeSAT(deviceName, powerMode string) (*gjson.Result, error) {
+	return e.execute("smartctl-json-sat-probe", "--deviceName", deviceName, "--powerMode", powerMode)
 }
 
 func (e *ndsudoSmartctlCli) deviceInfo(deviceName, deviceType, powerMode string) (*gjson.Result, error) {
@@ -85,6 +90,10 @@ func (e *directSmartctlCli) scan(open bool) (*gjson.Result, error) {
 		args = append(args, "--scan-open")
 	}
 	return e.execute(args...)
+}
+
+func (e *directSmartctlCli) probeSAT(deviceName, powerMode string) (*gjson.Result, error) {
+	return e.execute("--json", "--all", "--device", "sat", "--nocheck", powerMode, deviceName)
 }
 
 func (e *directSmartctlCli) deviceInfo(deviceName, deviceType, powerMode string) (*gjson.Result, error) {

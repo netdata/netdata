@@ -128,8 +128,16 @@ struct command {
         },
     },
     {
+        .name = "smartctl-json-sat-probe",
+        .params = "--json --all {{deviceName}} --device sat --nocheck {{powerMode}}",
+        .search = {
+            [0] = "smartctl",
+            [1] = NULL,
+        },
+    },
+    {
         .name = "smartctl-json-device-info",
-        .params = "--json --all {{deviceName}} --device {{deviceType}} --nocheck {{powerMode}}",
+        .params = "--json --all --log ssd {{deviceName}} --device {{deviceType}} --nocheck {{powerMode}}",
         .search = {
             [0] = "smartctl",
             [1] = NULL,
@@ -432,7 +440,7 @@ static bool check_macos_iokit_device_path(const char *str, size_t index, char *e
 bool check_params(const char *cmd, int argc, char **argv, char *err, size_t err_size) {
 #ifdef __APPLE__
     int macos_iokit_device_path_index = -1;
-    if (strcmp(cmd, "smartctl-json-device-info") == 0) {
+    if (strcmp(cmd, "smartctl-json-device-info") == 0 || strcmp(cmd, "smartctl-json-sat-probe") == 0) {
         for (int i = 1; i < argc - 1; i++) {
             if (strcmp(argv[i], "--deviceName") == 0) {
                 macos_iokit_device_path_index = i + 1;
@@ -666,7 +674,7 @@ void show_help() {
     fprintf(stdout, "VALUE can include letters, digits, spaces, underscores, hyphens, slashes, periods, commas, colons, and equals signs.\n");
     fprintf(stdout, "VALUE must not start with '-', unless the command lists the variable under \"May start with '-'\".\n");
 #ifdef __APPLE__
-    fprintf(stdout, "For smartctl-json-device-info, --deviceName also accepts @, (, and ) in IOService:/ paths up to 511 bytes.\n");
+    fprintf(stdout, "For smartctl-json-device-info and smartctl-json-sat-probe, --deviceName also accepts @, (, and ) in IOService:/ paths up to 511 bytes.\n");
 #endif
     fprintf(stdout, "\n");
 }

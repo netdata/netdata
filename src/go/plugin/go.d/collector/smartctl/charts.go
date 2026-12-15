@@ -22,6 +22,7 @@ const (
 
 	prioDeviceSmartAttributeDecoded
 	prioDeviceSmartAttributeNormalized
+	prioDevicePercentageUsedEndurance
 )
 
 var deviceChartsTmpl = collectorapi.Charts{
@@ -206,6 +207,22 @@ func removeDeviceCharts(charts collectorapi.Charts) {
 	for _, chart := range charts {
 		chart.MarkRemove()
 		chart.MarkNotCreated()
+	}
+}
+
+func newEnduranceChart(dev *smartDevice, id string) *collectorapi.Chart {
+	return &collectorapi.Chart{
+		ID:       id,
+		Title:    "SSD Endurance Used",
+		Units:    "percentage",
+		Fam:      "endurance",
+		Ctx:      "smartctl.device_percentage_used_endurance",
+		Type:     collectorapi.Line,
+		Priority: prioDevicePercentageUsedEndurance,
+		Labels:   deviceChartLabels(dev),
+		Dims: collectorapi.Dims{
+			{ID: id, Name: "used"},
+		},
 	}
 }
 
