@@ -226,6 +226,10 @@ shape. Older V2 collectors can supply local patterns, but check for stale style 
 
 - Temporary V1-to-V2 parity bridges MAY be used during development, but the
   finished collector MUST NOT keep a runtime V1 map-to-`metrix` bridge.
+- The V1 parity golden and its comparison test MUST be removed before the
+  migration merges; `charts.yaml` is the source of truth afterwards, and
+  intended differences are recorded in the compatibility manifest and PR
+  (`src/go/plugin/go.d/docs/migrate-v1-to-v2.md#parity-during-development`).
 - For migrations, first create a compatibility manifest covering chart IDs,
   contexts, dimension IDs/names, labels, config keys, DynCfg schema keys,
   stock config, alerts, docs, and lifecycle behavior.
