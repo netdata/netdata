@@ -251,6 +251,7 @@ The following options can be defined globally: `update_every`, `autodetection_re
 |  | [dsn](#option-base-dsn) | Connection string in [go-mssqldb DSN format](https://github.com/microsoft/go-mssqldb#connection-parameters-and-dsn), such as `sqlserver://user:password@host:1433`. With `cloud_auth.provider` set to `azure_ad`, only the `sqlserver://` URL form is accepted. | sqlserver://localhost:1433 | yes |
 |  | timeout | Query timeout, in seconds. | 5 | no |
 |  | vnode | Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes). |  | no |
+|  | [ha](#option-base-ha) | Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group. |  | no |
 | **SQL Agent** | [collect_disabled_jobs](#option-sql-agent-collect-disabled-jobs) | Also create execution charts for disabled SQL Server Agent jobs. The enabled/disabled status chart always covers every job. | no | no |
 | **Cloud Auth** | cloud_auth.provider | Authentication provider for Azure SQL Managed Instance. `none` uses the credentials in `dsn`; `azure_ad` signs in with a Microsoft Entra ID token. | none | no |
 |  | [cloud_auth.azure_ad.mode](#option-cloud-auth-cloud-auth-azure-ad-mode) | How Netdata obtains the Microsoft Entra ID token. `service_principal` uses an app registration with a client secret, `managed_identity` the identity of the Azure resource running Netdata, and `default` the Azure SDK credential chain. | default | yes |
@@ -286,6 +287,30 @@ The URL form covers the common cases:
 The password may come from a secret store instead of the file, for example `${env:MSSQL_PASSWORD}`.
 Percent-encode reserved characters in a literal password (`@` as `%40`).
 
+
+<a id="option-base-ha"></a>
+##### ha
+
+`ha` shares this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and
+another takes over when that Agent stops. Configure the same job on every Agent of the group. See
+[High Availability Data Collection](https://github.com/netdata/netdata/blob/master/src/collectors/HIGH-AVAILABILITY.md#share-jobs).
+
+| Key | Meaning |
+|:----|:--------|
+| `enabled` | `yes` shares the job; `no` keeps it on this Agent. |
+| `name` | Optional. Jobs with the same `name` move between Agents together. Set it the same on every Agent. |
+| `group` | Optional. The group to use when this Agent runs more than one. |
+
+The Agents treat jobs as the same when they have the same identity. A job whose `vnode` option names a virtual node is
+shared with that node: set `ha` on the virtual node instead. A job that creates its own node sets `ha` itself.
+`name` sets the identity yourself. Otherwise:
+A job is identified by the host and port in `dsn`, or by the host and instance name when the DSN names an instance without a port. A DSN in the `odbc:` form or with quoted values, or one that connects through named pipes or the dedicated admin connection, is identified by the job name.
+
+
+A target on the Agent's own host (`localhost`, a loopback address or a Unix socket) is a different service on every
+Agent, so do not share such a job. A collector that recognizes such a target refuses to share the job unless `name` is
+set: set `name` only when that address reaches the same service on every Agent. For most collectors, a value that
+names no target, such as a secret reference, leaves the job identified by its name.
 
 <a id="option-sql-agent-collect-disabled-jobs"></a>
 ##### collect_disabled_jobs

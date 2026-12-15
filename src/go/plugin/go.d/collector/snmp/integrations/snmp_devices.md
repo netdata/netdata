@@ -211,6 +211,7 @@ The following options can be defined globally: update_every, autodetection_retry
 | **Virtual node** | create_vnode | Create a Virtual Node for this SNMP device when no named vnode reference is set. A named reference takes precedence, including when this option is true. | true | no |
 |  | vnode_device_down_threshold | Number of consecutive failed data collections before marking a collector-generated vnode as down. Named vnodes use their own stale_after setting. A value below 1 uses the default. | 3 | no |
 |  | [vnode](#option-virtual-node-vnode) | Name of a centrally configured Virtual Node to attach this job to. Takes precedence over local vnode creation. |  | no |
+|  | [ha](#option-virtual-node-ha) | Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group. |  | no |
 |  | [local_vnode](#option-virtual-node-local-vnode) | Configuration for the Virtual Node created by this job when create_vnode is enabled and no named vnode reference is set. |  | no |
 |  | local_vnode.guid | A unique identifier for the Virtual Node. If not set, a GUID will be automatically generated from the device's IP address. |  | no |
 |  | local_vnode.hostname | The hostname that will be used for the Virtual Node. If not set, the device's hostname will be used. |  | no |
@@ -272,6 +273,30 @@ job's own address, credentials, and metric profiles. It takes precedence over `c
 Use `local_vnode` to configure a vnode created by this job. Legacy inline `vnode` objects remain
 accepted; opening them through dynamic configuration returns the same settings under `local_vnode`.
 
+
+<a id="option-virtual-node-ha"></a>
+##### ha
+
+`ha` shares this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and
+another takes over when that Agent stops. Configure the same job on every Agent of the group. See
+[High Availability Data Collection](https://github.com/netdata/netdata/blob/master/src/collectors/HIGH-AVAILABILITY.md#share-jobs).
+
+| Key | Meaning |
+|:----|:--------|
+| `enabled` | `yes` shares the job; `no` keeps it on this Agent. |
+| `name` | Optional. Jobs with the same `name` move between Agents together. Set it the same on every Agent. |
+| `group` | Optional. The group to use when this Agent runs more than one. |
+
+The Agents treat jobs as the same when they have the same identity. A job whose `vnode` option names a virtual node is
+shared with that node: set `ha` on the virtual node instead. A job that creates its own node sets `ha` itself.
+`name` sets the identity yourself. Otherwise:
+A job that creates its own device node is identified by that node: `local_vnode.guid`, else the GUID derived from `hostname`. Otherwise it is identified by `hostname` and `options.port` as written. Write the hostname the same way on every Agent.
+
+
+A target on the Agent's own host (`localhost`, a loopback address or a Unix socket) is a different service on every
+Agent, so do not share such a job. A collector that recognizes such a target refuses to share the job unless `name` is
+set: set `name` only when that address reaches the same service on every Agent. For most collectors, a value that
+names no target, such as a secret reference, leaves the job identified by its name.
 
 <a id="option-virtual-node-local-vnode"></a>
 ##### local_vnode

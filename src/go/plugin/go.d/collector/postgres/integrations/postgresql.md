@@ -311,6 +311,7 @@ The following options can be defined globally: update_every, autodetection_retry
 |  | [dsn](#option-base-dsn) | PostgreSQL connection string, in [key/value](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-KEYWORD-VALUE) or [URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS) format. Its database is the one the collector reads query statistics from. | postgres://postgres:postgres@127.0.0.1:5432/postgres | yes |
 |  | timeout | Query timeout, in seconds. It also limits Function requests that set no timeout of their own. | 2 | no |
 |  | vnode | Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes). |  | no |
+|  | [ha](#option-base-ha) | Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group. |  | no |
 | **Cloud Auth** | cloud_auth.provider | Authentication provider for Azure Database for PostgreSQL. `none` uses the credentials in `dsn`; `azure_ad` signs in with a Microsoft Entra ID token. | none | no |
 |  | [cloud_auth.azure_ad.mode](#option-cloud-auth-cloud-auth-azure-ad-mode) | How Netdata obtains the Microsoft Entra ID token. `service_principal` uses an app registration with a client secret, `managed_identity` the identity of the Azure resource running Netdata, and `default` the Azure SDK credential chain. | default | yes |
 |  | cloud_auth.azure_ad.mode_service_principal.tenant_id | Directory (tenant) ID of the Microsoft Entra tenant that holds the service principal. Required in `service_principal` mode. |  | no |
@@ -344,6 +345,30 @@ The URI form covers the common cases:
 
 Percent-encode reserved characters in a URI password (`@` as `%40`).
 
+
+<a id="option-base-ha"></a>
+##### ha
+
+`ha` shares this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and
+another takes over when that Agent stops. Configure the same job on every Agent of the group. See
+[High Availability Data Collection](https://github.com/netdata/netdata/blob/master/src/collectors/HIGH-AVAILABILITY.md#share-jobs).
+
+| Key | Meaning |
+|:----|:--------|
+| `enabled` | `yes` shares the job; `no` keeps it on this Agent. |
+| `name` | Optional. Jobs with the same `name` move between Agents together. Set it the same on every Agent. |
+| `group` | Optional. The group to use when this Agent runs more than one. |
+
+The Agents treat jobs as the same when they have the same identity. A job whose `vnode` option names a virtual node is
+shared with that node: set `ha` on the virtual node instead. A job that creates its own node sets `ha` itself.
+`name` sets the identity yourself. Otherwise:
+A job is identified by the host and port in `dsn` (default port 5432). A DSN with `service`, `hostaddr` or several hosts, or one that leaves the host or port to `PGHOST`, `PGPORT` or `PGSERVICE`, is identified by the job name.
+
+
+A target on the Agent's own host (`localhost`, a loopback address or a Unix socket) is a different service on every
+Agent, so do not share such a job. A collector that recognizes such a target refuses to share the job unless `name` is
+set: set `name` only when that address reaches the same service on every Agent. For most collectors, a value that
+names no target, such as a secret reference, leaves the job identified by its name.
 
 <a id="option-cloud-auth-cloud-auth-azure-ad-mode"></a>
 ##### cloud_auth.azure_ad.mode
