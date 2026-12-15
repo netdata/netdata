@@ -73,6 +73,7 @@ modules:
         limits:
           description: |
             - MongoDB 4.4 or later is required.
+            - The TCMalloc chart shows the memory of per-CPU caches only for MongoDB 8.0 or later on Linux with an x86_64 or ARM64 processor. Other servers do not report it.
             - Database statistics are not collected until you select databases with `databases`.
             - Top Queries needs a job that connects to a `mongod`. A `mongos` does not record operations.
         performance_impact:
@@ -508,8 +509,11 @@ modules:
         A chart appears only when the server reports its values:
 
         - Transaction commit and sharding charts need a job connected to [`mongos`](https://www.mongodb.com/docs/manual/reference/program/mongos/).
-        - Cursor lifespan, lock, client, WiredTiger, and TCMalloc charts depend on the server type, version, and storage engine.
+        - Document operation, scan, and WiredTiger charts need a job connected to a `mongod`. A `mongos` does not report these values.
+        - Cursor lifespan, lock, client, and TCMalloc charts depend on the server type and version. A lock has a chart after the server takes it for the first time.
         - Replica set charts need a job connected to a replica set member.
+
+        In the sharding charts, a database is partitioned when it has at least one sharded collection. The number of sharded collections includes `config.system.sessions`, which MongoDB shards on its own.
       scopes:
         - name: global
           description: The MongoDB server the job is connected to. Sharding metrics describe the whole cluster.
@@ -717,6 +721,7 @@ modules:
                 - name: central_cache_freelist
                 - name: transfer_cache_freelist
                 - name: thread_cache_freelists
+                - name: cpu_cache_freelists
                 - name: pageheap_freelist
                 - name: pageheap_unmapped
             - name: mongodb.wiredtiger_concurrent_read_transactions_usage
@@ -779,7 +784,6 @@ modules:
               chart_type: stacked
               dimensions:
                 - name: partitioned
-                - name: unpartitioned
         - name: lock type
           description: A type of lock on the server.
           labels:

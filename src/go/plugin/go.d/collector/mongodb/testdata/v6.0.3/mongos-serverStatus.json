@@ -32,16 +32,6 @@
   "metrics": {
     "cursor": {
       "open": {}
-    },
-    "document": {
-      "deleted": 0,
-      "inserted": 0,
-      "returned": 0,
-      "updated": 0
-    },
-    "queryExecutor": {
-      "scanned": 0,
-      "scannedObjects": 0
     }
   },
   "extra_info": {

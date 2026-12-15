@@ -26,8 +26,10 @@ type mongoConn interface {
 
 	// The config database of a sharded cluster, through mongos.
 	shardNodes(ctx context.Context) (*shardNodes, error)
-	shardDatabases(ctx context.Context) (*partitioning, error)
-	shardCollections(ctx context.Context) (*partitioning, error)
+	// clusterDatabases returns the names of the databases the cluster knows, without admin, config and local.
+	clusterDatabases(ctx context.Context) ([]string, error)
+	// shardedCollections returns the number of sharded collections by database. Databases without any are missing.
+	shardedCollections(ctx context.Context) (map[string]int64, error)
 	shardChunks(ctx context.Context) (map[string]int64, error)
 }
 
@@ -148,8 +150,10 @@ func (c *mongoClient) replSetGetStatus(ctx context.Context) (*documentReplSetSta
 }
 
 func (c *mongoClient) shardNodes(ctx context.Context) (*shardNodes, error) {
-	// A shard that takes part in sharding has state 1.
-	counts, err := countByKey[bool](ctx, c, "shards", bson.D{{Key: "$sortByCount", Value: "$state"}})
+	// A shard that takes part in sharding has state 1. MongoDB 8.3 and later do not store the state, because every
+	// shard of a cluster takes part.
+	isAware := bson.D{{Key: "$ne", Value: bson.A{"$state", 0}}}
+	counts, err := countByKey[bool](ctx, c, "shards", bson.D{{Key: "$sortByCount", Value: isAware}})
 	if err != nil {
 		return nil, err
 	}
@@ -159,30 +163,34 @@ func (c *mongoClient) shardNodes(ctx context.Context) (*shardNodes, error) {
 	}, nil
 }
 
-func (c *mongoClient) shardDatabases(ctx context.Context) (*partitioning, error) {
-	counts, err := countByKey[bool](ctx, c, "databases", bson.D{{Key: "$sortByCount", Value: "$partitioned"}})
-	if err != nil {
+func (c *mongoClient) clusterDatabases(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
+	names := []string{}
+	result := c.client.Database("config").Collection("databases").Distinct(ctx, "_id", bson.D{})
+	if err := result.Decode(&names); err != nil {
 		return nil, err
 	}
-	return &partitioning{
-		partitioned:   counts[true],
-		unpartitioned: counts[false],
-	}, nil
+	return names, nil
 }
 
-func (c *mongoClient) shardCollections(ctx context.Context) (*partitioning, error) {
-	isSharded := bson.D{{Key: "$eq", Value: bson.A{"$distributionMode", "sharded"}}}
-	counts, err := countByKey[bool](ctx, c, "collections",
-		bson.D{{Key: "$match", Value: bson.D{{Key: "dropped", Value: false}}}},
-		bson.D{{Key: "$sortByCount", Value: isSharded}},
-	)
-	if err != nil {
-		return nil, err
+func (c *mongoClient) shardedCollections(ctx context.Context) (map[string]int64, error) {
+	// The cluster lists its sharded collections, with two exceptions.
+	isSharded := bson.D{
+		// Unsharded collections moved to another shard, in MongoDB 8.0 and later.
+		{Key: "unsplittable", Value: bson.D{{Key: "$ne", Value: true}}},
+		// Dropped collections, in MongoDB 4.4.
+		{Key: "dropped", Value: bson.D{{Key: "$ne", Value: true}}},
 	}
-	return &partitioning{
-		partitioned:   counts[true],
-		unpartitioned: counts[false],
-	}, nil
+	// The name is <database>.<collection>, and only the collection can have more dots.
+	nameParts := bson.D{{Key: "$split", Value: bson.A{"$_id", "."}}}
+	database := bson.D{{Key: "$arrayElemAt", Value: bson.A{nameParts, 0}}}
+
+	return countByKey[string](ctx, c, "collections",
+		bson.D{{Key: "$match", Value: isSharded}},
+		bson.D{{Key: "$sortByCount", Value: database}},
+	)
 }
 
 func (c *mongoClient) shardChunks(ctx context.Context) (map[string]int64, error) {

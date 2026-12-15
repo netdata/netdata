@@ -15,14 +15,17 @@ type collectorMetrics struct {
 
 	// serverStatus values that every server reports.
 	operations         metrix.SnapshotMeasureSetCounter
-	documents          metrix.SnapshotMeasureSetCounter
-	indexesScanned     metrix.SnapshotCounter
 	connections        gaugeSet
 	connectionsCreated metrix.SnapshotCounter
 	network            metrix.SnapshotMeasureSetCounter
 	memory             gaugeSet
 	memoryPageFaults   metrix.SnapshotCounter
 	asserts            metrix.SnapshotMeasureSetCounter
+
+	// serverStatus values that every mongod reports, and no mongos.
+	documents        metrix.SnapshotMeasureSetCounter
+	documentsScanned metrix.SnapshotCounter
+	indexesScanned   metrix.SnapshotCounter
 
 	// serverStatus sections that depend on the server version and role.
 	latency              optionalGaugeSet
@@ -38,6 +41,8 @@ type collectorMetrics struct {
 	globalLock           optionalGaugeSet
 	locks                [len(lockTypes)]optionalGaugeSet
 	tcmalloc             optionalGaugeSet
+	tcmallocCPUCache     optionalGaugeSet
+	tickets              optionalGaugeSet
 	wiredTiger           optionalGaugeSet
 
 	database gaugeSet
@@ -103,9 +108,6 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 
 		operations: meter.MeasureSetCounter("operations",
 			measureFields("insert", "query", "update", "delete", "getmore", "command")),
-		documents: meter.MeasureSetCounter("documents",
-			measureFields("inserted", "deleted", "returned", "updated", "scanned")),
-		indexesScanned: meter.Counter("indexes_scanned"),
 		connections: newGaugeSet(
 			meter,
 			"connections",
@@ -124,6 +126,11 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 		asserts: meter.MeasureSetCounter("asserts",
 			measureFields("regular", "warning", "msg", "user", "tripwire", "rollovers")),
 
+		documents: meter.MeasureSetCounter("documents",
+			measureFields("inserted", "deleted", "returned", "updated")),
+		documentsScanned: meter.Counter("documents_scanned"),
+		indexesScanned:   meter.Counter("indexes_scanned"),
+
 		latency: newOptionalGaugeSet(meter, "latency",
 			"reads_ops", "writes_ops", "commands_ops", "reads_micros", "writes_micros", "commands_micros"),
 		networkSlowDNS:       newOptionalGaugeSet(meter, "network_slow_dns", "value"),
@@ -141,9 +148,11 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 			"active_readers", "active_writers", "queued_readers", "queued_writers"),
 		tcmalloc: newOptionalGaugeSet(meter, "tcmalloc",
 			"allocated", "central_cache", "transfer_cache", "thread_cache", "pageheap_free", "pageheap_unmapped"),
+		tcmallocCPUCache: newOptionalGaugeSet(meter, "tcmalloc_cpu_cache", "value"),
+		tickets: newOptionalGaugeSet(meter, "tickets",
+			"read_available", "read_out", "write_available", "write_out"),
 		wiredTiger: newOptionalGaugeSet(meter, "wiredtiger",
-			"read_available", "read_out", "write_available", "write_out", "cache_used", "cache_dirty",
-			"pages_read", "pages_written", "unmodified_evicted", "modified_evicted"),
+			"cache_used", "cache_dirty", "pages_read", "pages_written", "unmodified_evicted", "modified_evicted"),
 
 		database: newGaugeSet(meter, "database",
 			"collections", "indexes", "views", "documents", "data_size", "index_size", "storage_size"),
@@ -153,7 +162,7 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 
 		shardNodes:       newGaugeSet(meter, "shard_nodes", "aware", "unaware"),
 		shardDatabases:   newGaugeSet(meter, "shard_databases", "partitioned", "unpartitioned"),
-		shardCollections: newGaugeSet(meter, "shard_collections", "partitioned", "unpartitioned"),
+		shardCollections: newGaugeSet(meter, "shard_collections", "partitioned"),
 		shard:            newGaugeSet(meter, "shard", "chunks"),
 	}
 
@@ -225,9 +234,14 @@ func newOptionalGaugeSet(meter metrix.SnapshotMeter, name string, fields ...stri
 	}
 }
 
-// note remembers that the server reports the section. nil values mean it did not.
+// note remembers that the server reports the section, which it does when at least one value is not a gap.
 func (g *optionalGaugeSet) note(values map[string]metrix.SampleValue) {
-	g.reported = g.reported || values != nil
+	for _, value := range values {
+		if !math.IsNaN(value) {
+			g.reported = true
+			return
+		}
+	}
 }
 
 func (g *optionalGaugeSet) observe(values map[string]metrix.SampleValue) {

@@ -14,13 +14,19 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
-// mockConn answers like a MongoDB 6.0.3 server of one role. Like the server, it refuses the commands of other roles.
+// mockConn answers like a MongoDB server of one role, by default 6.0.3. Like the server, it refuses the commands of
+// other roles.
 type mockConn struct {
 	replicaSet bool // a mongod that is a replica set member
 	mongos     bool
 
+	status    []byte // the reply to serverStatus
 	databases []string
-	chunks    map[string]int64 // by shard
+
+	// The config database of the cluster.
+	clusterDBs  []string
+	collections map[string]int64 // sharded ones, by database
+	chunks      map[string]int64 // by shard
 
 	// failing holds the methods that return an error, "dbStats <database>" for one database.
 	failing map[string]bool
@@ -36,6 +42,7 @@ type mockConn struct {
 
 func newMockStandalone() *mockConn {
 	return &mockConn{
+		status:    dataVer6MongodServerStatus,
 		databases: []string{"admin", "config", "local"},
 		failing:   make(map[string]bool),
 	}
@@ -50,6 +57,10 @@ func newMockReplicaSet() *mockConn {
 func newMockMongos() *mockConn {
 	m := newMockStandalone()
 	m.mongos = true
+	m.status = dataVer6MongosServerStatus
+	m.clusterDBs = []string{"archive", "logs", "shop"}
+	// The config database is not in the list of databases, but the server shards its collection of sessions.
+	m.collections = map[string]int64{"config": 1, "logs": 1, "shop": 3}
 	m.chunks = map[string]int64{"shard0": 2, "shard1": 3}
 	return m
 }
@@ -77,11 +88,7 @@ func (m *mockConn) serverStatus(context.Context) (*documentServerStatus, error) 
 		return nil, err
 	}
 
-	data := dataVer6MongodServerStatus
-	if m.mongos {
-		data = dataVer6MongosServerStatus
-	}
-	status, err := decodeReply[documentServerStatus](data)
+	status, err := decodeReply[documentServerStatus](m.status)
 	if err != nil {
 		return nil, err
 	}
@@ -138,24 +145,18 @@ func (m *mockConn) shardNodes(context.Context) (*shardNodes, error) {
 	}, nil
 }
 
-func (m *mockConn) shardDatabases(context.Context) (*partitioning, error) {
-	if err := m.refuse("shardDatabases", m.mongos); err != nil {
+func (m *mockConn) clusterDatabases(context.Context) ([]string, error) {
+	if err := m.refuse("clusterDatabases", m.mongos); err != nil {
 		return nil, err
 	}
-	return &partitioning{
-		partitioned:   3,
-		unpartitioned: 4,
-	}, nil
+	return slices.Clone(m.clusterDBs), nil
 }
 
-func (m *mockConn) shardCollections(context.Context) (*partitioning, error) {
-	if err := m.refuse("shardCollections", m.mongos); err != nil {
+func (m *mockConn) shardedCollections(context.Context) (map[string]int64, error) {
+	if err := m.refuse("shardedCollections", m.mongos); err != nil {
 		return nil, err
 	}
-	return &partitioning{
-		partitioned:   5,
-		unpartitioned: 6,
-	}, nil
+	return maps.Clone(m.collections), nil
 }
 
 func (m *mockConn) shardChunks(context.Context) (map[string]int64, error) {
