@@ -107,8 +107,12 @@ Runtime path means any code reachable from `Init(ctx)`, `Check(ctx)`, `Collect(c
 execution. V1 collection logic MUST NOT remain reachable from that runtime path, regardless of function names or return
 types.
 
-If parity helpers are useful long term, keep only `_test.go` helpers or fixtures under `testdata/`. Before finishing,
-audit imports and prove no non-test file imports the old V1 path or parity bridge.
+The parity test and its V1 golden (the frozen V1 output it compares against) prove the migration during development.
+They and any V1-only test helpers MUST be removed before the migration merges. Afterwards `charts.yaml` is the source
+of truth: kept tests prove collector behavior and MUST NOT restate the template
+(`.agents/skills/collectors-go-framework-v2/chart-template.md`, "Never restate an artifact"). Record each intended
+difference from V1 in the compatibility manifest and the PR description, not in a kept test. Before finishing, audit
+imports and prove no non-test file imports the old V1 path or parity bridge.
 
 From `src/go`, run an import audit for the migrated collector:
 
@@ -219,8 +223,9 @@ Use typed `metrix` instruments and `charts.yaml`.
   float gauges, as `postgres.db_transactions_ratio` does) and adding the algorithm to the framework first.
 - A native V2 histogram renders a heatmap with one incrementing range per upper bound. Its dimensions use the numeric
   bounds in the source unit (for example `0.1` for seconds) and `+Inf`. If this changes a V1 chart's presentation or
-  dimension names, record the approved change in the parity test, as the `postgres` duration charts do. When the V1
-  chart type and bound names must be preserved, use a counter per range and declare the corresponding dimensions.
+  dimension names, record the approved change in the compatibility manifest and the PR description (the `postgres`
+  duration charts made this change). When the V1 chart type and bound names must be preserved, use a counter per
+  range and declare the corresponding dimensions.
 
 When adding labels during migration, verify they are bounded and do not alter chart identity unexpectedly. Labels that
 improve filtering are acceptable only when they do not break existing chart/dimension contracts.
@@ -298,8 +303,8 @@ full V1-to-V2 chart identity parity.
 The non-negotiable minimum is alert-observable parity. The migration MUST prove that health alert `on:` contexts,
 referenced dimensions, referenced variables, and dimension algorithms/units used by alerts still resolve after
 migration, which the chart-template and health-alert checks below prove, and that the chart variables alerts read keep
-their V1 values, which the [parity manifest](#parity-manifest-recipe) proves: a variable that resolves but is written in
-another unit still breaks its alerts.
+their V1 values, which the [parity manifest](#parity-manifest-recipe) proves during development: a variable that
+resolves but is written in another unit still breaks its alerts.
 
 Compiled presentation compatibility is broader: title, family, type, priority, multiplier, divisor, hidden, float
 flags, label promotion, and lifecycle policy. If existing exported helpers cannot observe those fields, either add a
@@ -341,12 +346,14 @@ Prefer table-driven tests using `map[string]struct{}` keyed by case name when ca
 
 When compatibility checks need the compiled fields above and no shared helper observes them, this is a concrete form
 of that "manual comparison recipe": prove context/dimension/value parity by rendering BOTH collectors into one manifest
-shape, without depending on chart-ID string equality.
+shape, without depending on chart-ID string equality. It is a development proof: the golden and the comparison test
+leave before the migration merges (see [Parity During Development](#parity-during-development)).
 
 1. Freeze the V1 output as a golden manifest. For representative fixtures, run the V1 `Collect()` + `Charts()` and
    serialize, per chart: context, identifying labels, type, family, units, priority, per dimension the name,
    algorithm, and de-scaled value (the V1 `map[string]int64` value divided by the dimension `Div`), and per chart
-   variable the name and value (the map value of its `Var.ID`). Commit the goldens under `testdata/`.
+   variable the name and value (the map value of its `Var.ID`). Keep the goldens under `testdata/` while the
+   migration is in development.
 2. Render the V2 path into the same shape. Load the collector's LIVE `ChartTemplateYAML()` into a real `chartengine`,
    run a cycle through the real `Collect()` and `metrix` store, plan against the store, and read the plan's
    create/update actions, including `UpdateChartAction.Variables`, into the same per-chart structure.
@@ -396,7 +403,9 @@ Prefer small coherent commits:
 3. Convert charts to `charts.yaml` while preserving contexts, dimension names and the other contracts in "What Must
    Stay Stable".
 4. Update synchronized integration artifacts.
-5. Add follow-up enrichment only in a separate batch.
+5. Once parity is proven, remove the V1 comparison test, its golden and any V1-only test helpers, and record the
+   result and any intended differences in the PR description.
+6. Add follow-up enrichment only in a separate batch.
 
 If the migration requires a framework change, stop and follow `src/go/plugin/framework/docs/changing-framework-code.md`
 before implementing collector-local glue.
@@ -408,6 +417,7 @@ before implementing collector-local glue.
 - Adding labels, host scopes, topology, or Functions in the same commit as the compatibility migration without a product
   decision.
 - Shipping a V1-to-bridge-to-V2 runtime path after the V2 store is in place.
+- Merging a V1 comparison test or golden, or a test that pins chart or dimension counts taken from `charts.yaml`.
 - Hiding framework gaps in collector-local helpers.
 - Treating generated integration pages or README symlinks as authoring sources.
 - Claiming compatibility without a manifest and tests.

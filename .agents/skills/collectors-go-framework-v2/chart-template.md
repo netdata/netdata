@@ -191,10 +191,13 @@ a *leaf* is the innermost family that holds charts.
   documented dimensions, built-ins, alert names, qualified references or, with `HealthAlertsCheck.ChartTemplate`, chart
   variables the template declares on the alert's chart. Page alert tables are derived, not checked
   (`.agents/skills/collectors-metadata-yaml/alerts-and-meta.md`, section 1).
-- **Never restate an artifact.** A test that names one of the template's own contexts, dimension lists or families, or
-  pins an alert's thresholds, lookup, cadence or recipients, restates what the artifact said when it was written and
-  MUST NOT exist; health.d owns alert policy. An independent oracle, such as a V1 parity manifest during a migration or
-  upstream alert rules with a recorded mapping, is not a restatement.
+- **Never restate an artifact.** A test that names one of the template's own contexts, dimension lists or families,
+  pins the number of charts or dimensions the template produces, or pins an alert's thresholds, lookup, cadence or
+  recipients, restates what the artifact said when it was written and MUST NOT exist; health.d owns alert policy.
+  Derive chart and dimension expectations from a plan of the live template and store instead. Upstream alert rules
+  with a recorded mapping are an independent oracle, not a restatement. A V1 parity golden is one only while a
+  migration is in development: it and its comparison test leave before the migration merges, and `charts.yaml` is the
+  source of truth afterwards (`src/go/plugin/go.d/docs/migrate-v1-to-v2.md#parity-during-development`).
 - **V1 collectors.** `collecttest.V1ChartsByContext` presents V1 charts (a static list or the templates the collector
   instantiates) as the V1 renderer sends them, so the same metadata checks apply through
   `collecttest.CheckMetadataMetricsMatchCharts` (the `elasticsearch` and `mssql` artifacts tests).
