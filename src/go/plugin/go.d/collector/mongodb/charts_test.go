@@ -5,6 +5,7 @@ package mongodb
 import (
 	"math"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -108,6 +109,30 @@ func TestCollector_ChartsAfterElection(t *testing.T) {
 	for _, name := range peerMetrics {
 		assert.NotContains(t, seriesOf(collr, "repl_set_member", testSecondary), name)
 		assert.Contains(t, seriesOf(collr, "repl_set_member", testPrimary), name)
+	}
+}
+
+// Most totals are gauges, so a chart of a rate shows the total unless the template sets the incremental algorithm.
+func TestCollector_RateChartsAreIncremental(t *testing.T) {
+	for name, conn := range map[string]*mockConn{
+		"replica set member": newMockReplicaSet(),
+		"mongos":             newMockMongos(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			collr := newTestCollector(t, conn)
+			plan := collectPlan(t, collr, newChartEngine(t, collr))
+
+			var rates int
+			for _, action := range plan.Actions {
+				dim, ok := action.(chartengine.CreateDimensionAction)
+				if !ok || !strings.HasSuffix(dim.ChartMeta.Units, "/s") {
+					continue
+				}
+				rates++
+				assert.EqualValues(t, "incremental", dim.Algorithm, "%s: %s", dim.ChartID, dim.Name)
+			}
+			assert.NotZero(t, rates)
+		})
 	}
 }
 

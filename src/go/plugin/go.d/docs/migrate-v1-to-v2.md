@@ -270,11 +270,6 @@ context namespaces, and chart context leaves. V2 autogen also has `engine.autoge
 The migration MUST prove that contexts and dimension names match the old contract, including dynamically generated
 instances. Chart and dimension IDs follow "Chart And Dimension IDs"; changed IDs alone are not a migration blocker.
 
-When several V1 charts share a context but have distinct titles or priorities, use separate template entries with
-selectors for each variant. A label constrained by a dimension selector is excluded from label promotion, even when
-explicitly listed. If that label identifies the instance, include it in `instances.by_labels` and check the labels
-on the rendered plan. See the lock and commit charts in `../collector/mongodb/charts.yaml`.
-
 ## Config Rules
 
 Migrations MUST keep existing YAML and JSON field names. Do not rename config keys to match new code style.

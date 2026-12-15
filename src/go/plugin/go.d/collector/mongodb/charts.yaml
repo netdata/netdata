@@ -126,7 +126,6 @@ groups:
                 name: readers
               - selector: global_lock_queued_writers
                 name: writers
-      # The lock and commit variants share contexts but have distinct titles or priorities.
       - family: locks
         chart_defaults:
           instances:
@@ -138,88 +137,18 @@ groups:
           - lock_intent_exclusive
         charts:
           - context: lock_acquisitions_rate
-            title: Global lock acquisitions
+            title: Lock acquisitions
             units: acquisitions/s
             priority: 70008
             algorithm: incremental
             dimensions:
-              - selector: lock_shared{lock_type="global"}
+              - selector: lock_shared
                 name: shared
-              - selector: lock_exclusive{lock_type="global"}
+              - selector: lock_exclusive
                 name: exclusive
-              - selector: lock_intent_shared{lock_type="global"}
+              - selector: lock_intent_shared
                 name: intent_shared
-              - selector: lock_intent_exclusive{lock_type="global"}
-                name: intent_exclusive
-          - context: lock_acquisitions_rate
-            title: Database lock acquisitions
-            units: acquisitions/s
-            priority: 70009
-            algorithm: incremental
-            dimensions:
-              - selector: lock_shared{lock_type="database"}
-                name: shared
-              - selector: lock_exclusive{lock_type="database"}
-                name: exclusive
-              - selector: lock_intent_shared{lock_type="database"}
-                name: intent_shared
-              - selector: lock_intent_exclusive{lock_type="database"}
-                name: intent_exclusive
-          - context: lock_acquisitions_rate
-            title: Collection lock acquisitions
-            units: acquisitions/s
-            priority: 70010
-            algorithm: incremental
-            dimensions:
-              - selector: lock_shared{lock_type="collection"}
-                name: shared
-              - selector: lock_exclusive{lock_type="collection"}
-                name: exclusive
-              - selector: lock_intent_shared{lock_type="collection"}
-                name: intent_shared
-              - selector: lock_intent_exclusive{lock_type="collection"}
-                name: intent_exclusive
-          - context: lock_acquisitions_rate
-            title: Mutex lock acquisitions
-            units: acquisitions/s
-            priority: 70011
-            algorithm: incremental
-            dimensions:
-              - selector: lock_shared{lock_type="mutex"}
-                name: shared
-              - selector: lock_exclusive{lock_type="mutex"}
-                name: exclusive
-              - selector: lock_intent_shared{lock_type="mutex"}
-                name: intent_shared
-              - selector: lock_intent_exclusive{lock_type="mutex"}
-                name: intent_exclusive
-          - context: lock_acquisitions_rate
-            title: Metadata lock acquisitions
-            units: acquisitions/s
-            priority: 70012
-            algorithm: incremental
-            dimensions:
-              - selector: lock_shared{lock_type="metadata"}
-                name: shared
-              - selector: lock_exclusive{lock_type="metadata"}
-                name: exclusive
-              - selector: lock_intent_shared{lock_type="metadata"}
-                name: intent_shared
-              - selector: lock_intent_exclusive{lock_type="metadata"}
-                name: intent_exclusive
-          - context: lock_acquisitions_rate
-            title: Operations log lock acquisitions
-            units: acquisitions/s
-            priority: 70013
-            algorithm: incremental
-            dimensions:
-              - selector: lock_shared{lock_type="oplog"}
-                name: shared
-              - selector: lock_exclusive{lock_type="oplog"}
-                name: exclusive
-              - selector: lock_intent_shared{lock_type="oplog"}
-                name: intent_shared
-              - selector: lock_intent_exclusive{lock_type="oplog"}
+              - selector: lock_intent_exclusive
                 name: intent_exclusive
       - family: cursors
         metrics:
@@ -253,6 +182,7 @@ groups:
             title: Opened cursors rate
             units: cursors/s
             priority: 70016
+            algorithm: incremental
             dimensions:
               - selector: cursors_opened_value
                 name: opened
@@ -260,6 +190,7 @@ groups:
             title: Timed-out cursors
             units: cursors/s
             priority: 70017
+            algorithm: incremental
             dimensions:
               - selector: cursors_timed_out_value
                 name: timed_out
@@ -333,9 +264,9 @@ groups:
             priority: 70021
             algorithm: incremental
             dimensions:
-              - selector: commit_success{commit_type="noShards"}
+              - selector: commit_success
                 name: success
-              - selector: commit_fail{commit_type="noShards"}
+              - selector: commit_fail
                 name: fail
           - context: transactions_commits_duration_time
             instances:
@@ -345,132 +276,7 @@ groups:
             priority: 70022
             algorithm: incremental
             dimensions:
-              - selector: commit_duration_micros{commit_type="noShards"}
-                name: commits
-                options:
-                  divisor: 1000
-          - context: transactions_commits_rate
-            instances:
-              by_labels: [commit_type]
-            title: Transactions commits
-            units: commits/s
-            type: stacked
-            priority: 70023
-            algorithm: incremental
-            dimensions:
-              - selector: commit_success{commit_type="singleShard"}
-                name: success
-              - selector: commit_fail{commit_type="singleShard"}
-                name: fail
-          - context: transactions_commits_duration_time
-            instances:
-              by_labels: [commit_type]
-            title: Transactions successful commits duration
-            units: milliseconds
-            priority: 70024
-            algorithm: incremental
-            dimensions:
-              - selector: commit_duration_micros{commit_type="singleShard"}
-                name: commits
-                options:
-                  divisor: 1000
-          - context: transactions_commits_rate
-            instances:
-              by_labels: [commit_type]
-            title: Transactions commits
-            units: commits/s
-            type: stacked
-            priority: 70025
-            algorithm: incremental
-            dimensions:
-              - selector: commit_success{commit_type="singleWriteShard"}
-                name: success
-              - selector: commit_fail{commit_type="singleWriteShard"}
-                name: fail
-          - context: transactions_commits_duration_time
-            instances:
-              by_labels: [commit_type]
-            title: Transactions successful commits duration
-            units: milliseconds
-            priority: 70026
-            algorithm: incremental
-            dimensions:
-              - selector: commit_duration_micros{commit_type="singleWriteShard"}
-                name: commits
-                options:
-                  divisor: 1000
-          - context: transactions_commits_rate
-            instances:
-              by_labels: [commit_type]
-            title: Transactions commits
-            units: commits/s
-            type: stacked
-            priority: 70027
-            algorithm: incremental
-            dimensions:
-              - selector: commit_success{commit_type="readOnly"}
-                name: success
-              - selector: commit_fail{commit_type="readOnly"}
-                name: fail
-          - context: transactions_commits_duration_time
-            instances:
-              by_labels: [commit_type]
-            title: Transactions successful commits duration
-            units: milliseconds
-            priority: 70028
-            algorithm: incremental
-            dimensions:
-              - selector: commit_duration_micros{commit_type="readOnly"}
-                name: commits
-                options:
-                  divisor: 1000
-          - context: transactions_commits_rate
-            instances:
-              by_labels: [commit_type]
-            title: Transactions commits
-            units: commits/s
-            type: stacked
-            priority: 70029
-            algorithm: incremental
-            dimensions:
-              - selector: commit_success{commit_type="twoPhaseCommit"}
-                name: success
-              - selector: commit_fail{commit_type="twoPhaseCommit"}
-                name: fail
-          - context: transactions_commits_duration_time
-            instances:
-              by_labels: [commit_type]
-            title: Transactions successful commits duration
-            units: milliseconds
-            priority: 70030
-            algorithm: incremental
-            dimensions:
-              - selector: commit_duration_micros{commit_type="twoPhaseCommit"}
-                name: commits
-                options:
-                  divisor: 1000
-          - context: transactions_commits_rate
-            instances:
-              by_labels: [commit_type]
-            title: Transactions commits
-            units: commits/s
-            type: stacked
-            priority: 70031
-            algorithm: incremental
-            dimensions:
-              - selector: commit_success{commit_type="recoverWithToken"}
-                name: success
-              - selector: commit_fail{commit_type="recoverWithToken"}
-                name: fail
-          - context: transactions_commits_duration_time
-            instances:
-              by_labels: [commit_type]
-            title: Transactions successful commits duration
-            units: milliseconds
-            priority: 70032
-            algorithm: incremental
-            dimensions:
-              - selector: commit_duration_micros{commit_type="recoverWithToken"}
+              - selector: commit_duration_micros
                 name: commits
                 options:
                   divisor: 1000
