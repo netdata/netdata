@@ -3,6 +3,8 @@
 package smartctl
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"os"
@@ -23,13 +25,23 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-func TestCollector_V1ChartParity(t *testing.T) {
-	data, err := os.ReadFile("testdata/v1-charts.tsv")
-	require.NoError(t, err)
-	want := make(map[string][]string)
-	for row := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
-		key, _, _ := strings.Cut(row, "\t")
-		want[key] = append(want[key], row)
+// The chart snapshot pins what the dashboard shows: chart IDs, titles, families,
+// priorities, units, dimension algorithms and values. smartctl builds its
+// charts in Go, so no charts.yaml diff shows these changes. After an intended
+// chart change, regenerate the snapshot and review its diff:
+//
+//	go test ./plugin/go.d/collector/smartctl/ -run TestCollector_ChartSnapshot -update-chart-snapshot
+var updateChartSnapshot = flag.Bool("update-chart-snapshot", false, "rewrite "+chartSnapshotFile)
+
+const (
+	chartSnapshotFile   = "testdata/chart-snapshot.tsv"
+	chartSnapshotHeader = "fixture\tchart\tcontext\tfamily\ttitle\ttype\tunits\tpriority\torder\tdimension\talgorithm\tmultiplier\tdivisor\thidden\tfloat\tvalue"
+)
+
+func TestCollector_ChartSnapshot(t *testing.T) {
+	want, err := readChartSnapshot()
+	if !*updateChartSnapshot {
+		require.NoError(t, err)
 	}
 	sata := map[string][]byte{"sda": dataTypeSataDeviceHDDSda, "sdc": dataTypeSataDeviceSSDSdc}
 	nvme := map[string][]byte{"nvme0": dataTypeNvmeDeviceNvme0, "nvme1": dataTypeNvmeDeviceNvme1}
@@ -40,15 +52,15 @@ func TestCollector_V1ChartParity(t *testing.T) {
 		mock       func() *mockSmartctlCliExec
 		concurrent int
 		devices    map[string][]byte
-		wantCharts int
 	}{
-		"sata":                   {"sata", prepareMockOkTypeSata, 0, sata, 68},
-		"concurrent sata":        {"sata", prepareMockOkTypeSata, 2, sata, 68},
-		"nonfatal exit":          {"sata", prepareMockOkTypeSataNonFatalExitStatus, 0, sata, 68},
-		"nvme with extra device": {"nvme", prepareMockOkTypeNvme, 0, nvme, 8},
-		"scsi":                   {"scsi", prepareMockOkTypeScsi, 0, scsi, 7},
-		"ata and sas endurance":  {"ssd", prepareMockSSD, 2, ssd, 3},
+		"sata":                   {"sata", prepareMockOkTypeSata, 0, sata},
+		"concurrent sata":        {"sata", prepareMockOkTypeSata, 2, sata},
+		"nonfatal exit":          {"sata", prepareMockOkTypeSataNonFatalExitStatus, 0, sata},
+		"nvme with extra device": {"nvme", prepareMockOkTypeNvme, 0, nvme},
+		"scsi":                   {"scsi", prepareMockOkTypeScsi, 0, scsi},
+		"ata and sas endurance":  {"ssd", prepareMockSSD, 2, ssd},
 	}
+	got := make(map[string][]string)
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -64,8 +76,13 @@ func TestCollector_V1ChartParity(t *testing.T) {
 			clock := setManualClock(collr)
 			job := newTestJob(t, collr)
 			first := job.collect(t)
-			require.Len(t, first.created, test.wantCharts)
-			assert.Equal(t, want[test.fixture], first.parityRows(t, test.fixture))
+			rows := first.snapshotRows(t, test.fixture)
+			if !*updateChartSnapshot {
+				assert.Equal(t, want[test.fixture], rows)
+			} else if prev, ok := got[test.fixture]; ok {
+				require.Equal(t, prev, rows, "cases sharing a fixture must publish the same charts")
+			}
+			got[test.fixture] = rows
 			for _, chart := range first.created {
 				name, _, ok := strings.Cut(strings.TrimPrefix(chart.ChartID, "device_"), "_type_")
 				require.True(t, ok, chart.ChartID)
@@ -96,6 +113,51 @@ func TestCollector_V1ChartParity(t *testing.T) {
 			assert.Equal(t, first.values, next.values)
 		})
 	}
+
+	// The snapshot holds exactly the table's fixtures. An update keeps the stored
+	// rows of fixtures that a filtered run skipped.
+	fixtures := make(map[string][]string)
+	for _, test := range tests {
+		fixtures[test.fixture] = want[test.fixture]
+	}
+	if !*updateChartSnapshot {
+		assert.ElementsMatch(t, slices.Collect(maps.Keys(fixtures)), slices.Collect(maps.Keys(want)), "fixtures in %s", chartSnapshotFile)
+		return
+	}
+	if t.Failed() {
+		return // a failing run must not rewrite the snapshot
+	}
+	maps.Copy(fixtures, got)
+	writeChartSnapshot(t, fixtures)
+}
+
+func readChartSnapshot() (map[string][]string, error) {
+	data, err := os.ReadFile(chartSnapshotFile)
+	if err != nil {
+		return nil, err
+	}
+	header, body, _ := strings.Cut(string(data), "\n")
+	if header != chartSnapshotHeader {
+		return nil, errors.New("unexpected snapshot header: " + header)
+	}
+	rows := make(map[string][]string)
+	for row := range strings.SplitSeq(strings.TrimSpace(body), "\n") {
+		fixture, _, _ := strings.Cut(row, "\t")
+		rows[fixture] = append(rows[fixture], row)
+	}
+	return rows, nil
+}
+
+func writeChartSnapshot(t *testing.T, rows map[string][]string) {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString(chartSnapshotHeader + "\n")
+	for _, fixture := range slices.Sorted(maps.Keys(rows)) {
+		for _, row := range rows[fixture] {
+			b.WriteString(row + "\n")
+		}
+	}
+	require.NoError(t, os.WriteFile(chartSnapshotFile, []byte(b.String()), 0o644))
 }
 
 func TestCollector_CollectDeviceNameWithWhitespace(t *testing.T) {
@@ -531,9 +593,10 @@ func (job *testJob) collect(t *testing.T) publication {
 	return out
 }
 
-// Captured from the V1 collector at 4d466761d2 using the same device fixtures.
-// Include dimension order and distinguish an empty sample from a measured zero.
-func (out publication) parityRows(t *testing.T, fixture string) []string {
+// snapshotRows renders one row per published dimension value, with the
+// dimension's position in its chart. An empty sample fails the test, so a gap
+// cannot pass as a measured zero.
+func (out publication) snapshotRows(t *testing.T, fixture string) []string {
 	t.Helper()
 	var rows []string
 	dims := make(map[[2]string]chartengine.CreateDimensionAction)
