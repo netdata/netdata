@@ -21,14 +21,19 @@ var errQueryStoreNotEnabled = errors.New("Query Store is not enabled on any read
 const sqlUnixEpoch = "DATETIMEOFFSETFROMPARTS(1970, 1, 1, 0, 0, 0, 0, 0, 0, 7)"
 
 // queryStoreDatabases selects the user databases to read. One that cannot be opened fails the whole statement, so it
-// leaves out databases that are not online and Always On secondaries that do not accept reads. A database that only
-// lacks a user for the login stays in and fails with a permission error.
+// leaves out databases that are not online, that another session holds in single-user mode, and that are on an Always On
+// secondary this login cannot read. Any other database the login has no user in stays in and fails with a permission
+// error, which tells the operator what to grant. The secondary is the exception, because SQL Server does not tell there
+// whether the replica refuses reads or only the user is missing.
 const queryStoreDatabases = `
 FROM sys.databases
 WHERE is_query_store_on = 1
   AND state_desc = 'ONLINE'
   AND name NOT IN ('master', 'tempdb', 'model', 'msdb')
-  AND (HAS_DBACCESS(name) = 1 OR replica_id IS NULL OR DATABASEPROPERTYEX(name, 'Updateability') <> 'READ_ONLY')`
+  AND (HAS_DBACCESS(name) = 1 OR (
+    user_access_desc = 'MULTI_USER'
+    AND (replica_id IS NULL OR CONVERT(NVARCHAR(60), DATABASEPROPERTYEX(name, 'Updateability')) <> N'READ_ONLY')
+  ))`
 
 // queryStoreFilter selects the runtime statistics (rs) and their intervals (rsi) to aggregate.
 // The zero value selects all history.
