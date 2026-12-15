@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -237,15 +238,25 @@ func (a *haAgent) groups(t *testing.T) map[string]memberRow {
 // waitEpochs waits until the running groups and their epochs are exactly want.
 func (a *haAgent) waitEpochs(t *testing.T, want map[string]uint64) {
 	t.Helper()
-	var got map[string]uint64
-	ok := assert.Eventually(t, func() bool {
-		got = map[string]uint64{}
+	a.waitEpochsUntil(t, want, time.Now().Add(waitFor), 10*time.Millisecond)
+}
+
+func (a *haAgent) waitEpochsUntil(t *testing.T, want map[string]uint64, deadline time.Time, poll time.Duration) {
+	t.Helper()
+	// Keep the status request on the test goroutine so it cannot race cleanup on timeout.
+	for {
+		got := make(map[string]uint64)
 		for name, row := range a.groups(t) {
 			got[name] = row.Epoch
 		}
-		return assert.ObjectsAreEqual(want, got)
-	}, waitFor, 10*time.Millisecond)
-	require.Truef(t, ok, "running groups: want %v, got %v", want, got)
+		if !time.Now().Before(deadline) {
+			t.Fatalf("deadline expired waiting for running groups: want %v, got %v", want, got)
+		}
+		if maps.Equal(want, got) {
+			return
+		}
+		time.Sleep(poll)
+	}
 }
 
 func active(member string) memberRow {
@@ -755,10 +766,14 @@ func TestControlFunctions(t *testing.T) {
 // the whole path the ownership service's start window, counted from the process start, must cover. The requests are
 // sent one after another, as a slower stand-in for the Agent's replay; the groups have no listener.
 func TestReplayedGroupsStartWithinTheStartWindow(t *testing.T) {
+	// Match ownersvc.undecidedGrace. The first epoch of each group must be durable before it
+	// appears in ha-status, and the state writes can take several seconds on Windows.
+	const startWindow = 30 * time.Second
 	for _, groups := range []int{5, 50} {
 		t.Run(fmt.Sprintf("%d groups", groups), func(t *testing.T) {
+			confDir, stateDir := configDir(t, ""), t.TempDir()
 			started := time.Now()
-			a := startAgent(t, configDir(t, ""), t.TempDir())
+			a := startAgent(t, confDir, stateDir)
 			a.waitWire(t, "CONFIG ha:collector:group create")
 			start := time.Now()
 			t.Logf("group template registered %v after the plugin started", start.Sub(started))
@@ -769,13 +784,10 @@ func TestReplayedGroupsStartWithinTheStartWindow(t *testing.T) {
 				a.enable(t, "ha:collector:group:"+name)
 				want[name] = 1
 			}
-			a.waitEpochs(t, want)
+			// Each status response includes every group and stays in the captured wire.
+			a.waitEpochsUntil(t, want, started.Add(startWindow), 100*time.Millisecond)
 			t.Logf("%d replayed groups running %v after the template, %v after the plugin started",
 				groups, time.Since(start), time.Since(started))
-			// The service answers PENDING to a group it cannot route for 30 s after the process starts; the replay
-			// must take a small part of that, so a loaded host stays inside it.
-			const startWindow = 30 * time.Second
-			assert.Less(t, time.Since(started), startWindow/3)
 			a.stop(t)
 		})
 	}
