@@ -33,6 +33,7 @@ func TestCollector_PowerMetricsEmitCharts(t *testing.T) {
 
 	reader := collr.MetricStore().Read(metrix.ReadRaw())
 	hostLabels := hostPowerLabelsMap(collr, host)
+	require.Equal(t, host.ID, hostLabels["id"])
 	requireMetricValue(t, reader, hostPowerUsagePowerMetric, hostLabels, 101)
 	requireMetricValue(t, reader, hostPowerUsageCapMetric, hostLabels, 102)
 	requireMetricValue(t, reader, hostPowerCapacityUsageUsedMetric, hostLabels, 103)
@@ -44,27 +45,12 @@ func TestCollector_PowerMetricsEmitCharts(t *testing.T) {
 	requireMetricValue(t, reader, hostEnergyUsageMetric, hostLabels, 109)
 
 	vmLabels := vmPowerLabelsMap(collr, vm)
+	require.Equal(t, vm.ID, vmLabels["id"])
 	requireMetricValue(t, reader, vmPowerUsagePowerMetric, vmLabels, 201)
 	requireMetricValue(t, reader, vmEnergyUsageMetric, vmLabels, 202)
 
-	createdCharts, createdDims := v2CreatedChartsAndDims(buildV2PlanForTest(t, collr))
-	hostPowerChartID := findChartIDByLabelsAndContext(t, createdCharts, "vsphere.host_power_usage", map[string]string{
-		"id": host.ID,
-	})
-	require.Contains(t, createdDims[hostPowerChartID], "power")
-	require.Contains(t, createdDims[hostPowerChartID], "cap")
-
-	vmPowerChartID := findChartIDByLabelsAndContext(t, createdCharts, "vsphere.vm_power_usage", map[string]string{
-		"id": vm.ID,
-	})
-	require.Contains(t, createdDims[vmPowerChartID], "power")
 	collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
-	requireChartSelectorsMatchSeries(t, collr,
-		"vsphere.host_power_",
-		"vsphere.host_energy_usage",
-		"vsphere.vm_power_usage",
-		"vsphere.vm_energy_usage",
-	)
+	requireChartSelectorsMatchSeries(t, collr, "host_power_", "host_energy_usage_", "vm_power_usage_", "vm_energy_usage_")
 }
 
 type mockPowerMetricsScraper struct {

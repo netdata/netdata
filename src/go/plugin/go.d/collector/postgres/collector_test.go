@@ -807,8 +807,7 @@ func TestCollector_ChartCoverage(t *testing.T) {
 		max:               5000,
 		blockSize:         8192,
 	}
-	sc := manifestScenarios["superuser standby with replication, three cycles"]
-	for i, expect := range sc.cycles {
+	for i, expect := range superuserStandbyCycles {
 		expect(t, mock)
 		expectStatementFixtureRead(t, mock, fx, src, i, i == 0)
 		if i == 1 {
@@ -822,7 +821,7 @@ func TestCollector_ChartCoverage(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 
 	// The bloat ratio charts exist only for relations the bloat estimate covers, while their size variables come from
-	// series every relation has; TestChartManifestV2 checks those charts and their variables.
+	// series every relation has; TestBloatAlertSizeVariables checks those charts and their variables.
 	collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{
 		ExcludeContextPatterns: []string{"postgres.table_bloat_size_perc", "postgres.index_bloat_size_perc"},
 		RequiredContexts: map[string][]string{
@@ -853,23 +852,116 @@ func TestCollector_TransactionsRatioFirstSample(t *testing.T) {
 	require.NoError(t, collr.Init(context.Background()))
 	collr.dbSelector = matcher.TRUE()
 
-	sc := manifestScenarios["superuser standby with replication, three cycles"]
-	sc.cycles[0](t, mock)
+	superuserStandbyCycles[0](t, mock)
 	require.NoError(t, collr.Check(context.Background()))
 
 	commit, rollback := `db_xact_commit_perc{database="postgres"}`, `db_xact_rollback_perc{database="postgres"}`
-	sc.cycles[1](t, mock)
+	superuserStandbyCycles[1](t, mock)
 	expectStatementsNotInstalled(t, mock)
 	require.NoError(t, collectCycle(t, collr))
 	mx := committedSeries(collr)
 	assert.Equal(t, map[string]float64{commit: 0, rollback: 0}, map[string]float64{commit: mx[commit], rollback: mx[rollback]})
 
 	// The second Collect: 100 commits and 3 rollbacks since the first.
-	sc.cycles[2](t, mock)
+	superuserStandbyCycles[2](t, mock)
 	require.NoError(t, collectCycle(t, collr))
 	mx = committedSeries(collr)
 	assert.InDelta(t, 100*100.0/103, mx[commit], 1e-9)
 	assert.InDelta(t, 100*3.0/103, mx[rollback], 1e-9)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// In the cycles after the first: readings refreshed less often than every cycle (settings, bloat estimates, null
+// columns) carry over, so no series of the first cycle goes missing; a ratio of two counters is their increase since
+// the previous cycle, as a whole percentage; and a reading a relation starts reporting appears then. Each cycle after
+// the first adds counterBumps once more.
+func TestCollector_LaterCycles(t *testing.T) {
+	db, mock := newMock(t)
+
+	collr := New()
+	collr.db = db
+	collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
+	require.NoError(t, collr.Init(context.Background()))
+	collr.dbSelector = matcher.TRUE()
+
+	perc := func(part, total int64) float64 { return float64(part * 100 / total) }
+	database := func(metric string) string { return seriesKey(metric, "database", "postgres") }
+	// The I/O bumps apply to this table (relid 1003); the statistics bumps apply to every table of the database.
+	table := func(metric string) string { return tableSeries(metric, "postgres", "public", "pgbench_tellers") }
+	stats := counterBumps["database_stats"]["postgres"]
+	tableStats := counterBumps["stat_user_tables"]["postgres"]
+	io := counterBumps["statio_user_tables"]["1003"]
+	ioRatio := func(pair string) float64 {
+		read := io[pair+"_blks_read_bytes"]
+		return perc(read, read+io[pair+"_blks_hit_bytes"])
+	}
+	// TOAST and TOAST index I/O and the autovacuum and autoanalyze ages are first reported in the second cycle.
+	firstReported := []string{
+		table("table_toast_blks_read"),
+		table("table_toast_blks_hit"),
+		table("table_tidx_blks_read"),
+		table("table_tidx_blks_hit"),
+		table("table_last_autovacuum_ago"),
+		table("table_last_autoanalyze_ago"),
+	}
+	lateRatios := []string{table("table_toast_blks_read_perc"), table("table_tidx_blks_read_perc")}
+
+	var first map[string]float64
+	for i, expect := range superuserStandbyCycles {
+		expect(t, mock)
+		if i == 0 {
+			expectStatementsNotInstalled(t, mock)
+		}
+		require.NoError(t, collectCycle(t, collr))
+		mx := committedSeries(collr)
+
+		if i == 0 {
+			first = mx
+			for _, key := range append(firstReported, lateRatios...) {
+				assert.NotContains(t, mx, key, "cycle 1")
+			}
+			continue
+		}
+		var missing []string
+		for key := range first {
+			if _, ok := mx[key]; !ok {
+				missing = append(missing, key)
+			}
+		}
+		assert.Empty(t, missing, "cycle %d: series of the first cycle", i+1)
+
+		bumps := int64(i)
+		want := map[string]float64{
+			database("db_blks_read_perc"): perc(stats["blks_read_bytes"],
+				stats["blks_read_bytes"]+stats["blks_hit_bytes"]),
+			database("db_tup_fetched_perc"):     perc(stats["tup_fetched"], stats["tup_returned"]),
+			table("table_n_tup_hot_upd_perc"):   perc(tableStats["n_tup_hot_upd"], tableStats["n_tup_upd"]),
+			table("table_heap_blks_read_perc"):  ioRatio("heap"),
+			table("table_idx_blks_read_perc"):   ioRatio("idx"),
+			table("table_toast_blks_read"):      float64(bumps * io["toast_blks_read_bytes"]),
+			table("table_toast_blks_hit"):       float64(bumps * io["toast_blks_hit_bytes"]),
+			table("table_tidx_blks_read"):       float64(bumps * io["tidx_blks_read_bytes"]),
+			table("table_tidx_blks_hit"):        float64(bumps * io["tidx_blks_hit_bytes"]),
+			table("table_last_autovacuum_ago"):  float64(bumps * tableStats["last_autovacuum"]),
+			table("table_last_autoanalyze_ago"): float64(bumps * tableStats["last_autoanalyze"]),
+			table("table_toast_blks_read_perc"): ioRatio("toast"),
+			table("table_tidx_blks_read_perc"):  ioRatio("tidx"),
+		}
+		if i == 1 {
+			// A pair's first observation is only its baseline.
+			for _, key := range lateRatios {
+				assert.NotContains(t, mx, key, "cycle 2")
+				delete(want, key)
+			}
+		}
+		got := make(map[string]float64, len(want))
+		for key := range want {
+			if v, ok := mx[key]; ok {
+				got[key] = v
+			}
+		}
+		assert.Equal(t, want, got, "cycle %d", i+1)
+	}
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

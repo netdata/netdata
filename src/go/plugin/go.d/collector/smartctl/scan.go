@@ -4,6 +4,8 @@ package smartctl
 
 import (
 	"fmt"
+	"maps"
+	"time"
 )
 
 type scanDevice struct {
@@ -16,6 +18,35 @@ type scanDevice struct {
 
 func (s *scanDevice) key() string {
 	return fmt.Sprintf("%s|%s", s.name, s.typ)
+}
+
+// rescanDevices replaces the scanned inventory and detaches the devices it no
+// longer lists. A changed inventory forces a device poll.
+func (c *Collector) rescanDevices(now time.Time) error {
+	devices, err := c.scanDevices()
+	if err != nil {
+		return err
+	}
+
+	for key := range c.attachedDevices {
+		if _, ok := devices[key]; !ok {
+			delete(c.attachedDevices, key)
+			c.templatesChanged = true
+		}
+	}
+	for key := range c.reports {
+		if _, ok := devices[key]; !ok {
+			delete(c.reports, key)
+		}
+	}
+
+	c.forceDevicePoll = !maps.EqualFunc(c.scannedDevices, devices, func(left, right *scanDevice) bool {
+		return *left == *right
+	})
+	c.scannedDevices = devices
+	c.lastScanTime = now
+	c.forceScan = false
+	return nil
 }
 
 func (c *Collector) scanDevices() (map[string]*scanDevice, error) {
@@ -57,7 +88,7 @@ func (c *Collector) scanDevices() (map[string]*scanDevice, error) {
 			// Using the wrong type can lead to issues.
 			// For example, using 'scsi' for 'sat' devices prevents `smartctl` from issuing the necessary ATA commands.
 
-			c.handleGuessedScsiScannedDevice(dev)
+			c.resolveGuessedScsiType(dev)
 		}
 
 		c.Debugf("smartctl scan found device '%s' type '%s' info_name '%s'", dev.name, dev.typ, dev.infoName)
@@ -78,7 +109,10 @@ func (c *Collector) scanDevices() (map[string]*scanDevice, error) {
 	return devices, nil
 }
 
-func (c *Collector) handleGuessedScsiScannedDevice(dev *scanDevice) {
+// resolveGuessedScsiType switches a device that `smartctl --scan` reported as
+// "scsi" to "sat" when a SAT probe returns ATA SMART attributes. The previous
+// scan's decision is reused unless that probe could not decide.
+func (c *Collector) resolveGuessedScsiType(dev *scanDevice) {
 	if dev.typ != "scsi" {
 		return
 	}
@@ -92,8 +126,9 @@ func (c *Collector) handleGuessedScsiScannedDevice(dev *scanDevice) {
 		return
 	}
 
-	resp, _ := c.exec.deviceInfo(dev.name, "sat", c.NoCheckPowerMode)
-	if resp == nil || isDeviceInLowerPowerMode(resp) || isExitStatusHasAnyBit(resp, 0, 1, 2) {
+	// A failed optional SSD log read also sets bit 2. Keep it out of the SAT probe.
+	resp, _ := c.exec.probeSAT(dev.name, c.NoCheckPowerMode)
+	if resp == nil || isDeviceInLowPowerMode(resp) || exitStatusHasAnyBit(resp, 0, 1, 2) {
 		dev.typeUnresolved = true
 		return
 	}

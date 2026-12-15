@@ -261,6 +261,31 @@ int stream_conf_unittest(void) {
 
     inicfg_free(&config);
 
+    // api keys that are not UUIDs: only enabled api sections count, never [stream]
+    struct config keys = APPCONFIG_INITIALIZER;
+    inicfg_set(&keys, CONFIG_SECTION_STREAM, "enabled", "yes");
+    inicfg_set(&keys, "11111111-2222-3333-4444-555555555555", "enabled", "yes");
+    inicfg_set(&keys, "my-parent-key", "enabled", "yes");
+    inicfg_set(&keys, "typed-key", "type", "api");
+    inicfg_set(&keys, "typed-key", "enabled", "yes");
+    inicfg_set(&keys, "disabled-key", "enabled", "no");
+    inicfg_set(&keys, "no-enabled-key", "allow from", "*");
+    inicfg_set(&keys, "machine-section", "type", "machine");
+    inicfg_set(&keys, "machine-section", "enabled", "yes");
+    size_t not_uuid = stream_conf_api_keys_not_uuid(&keys);
+    if(not_uuid != 2) {
+        fprintf(stderr, "stream_conf_api_keys_not_uuid() returned %zu, expected 2\n", not_uuid);
+        errors++;
+    }
+    if(!stream_conf_has_api_enabled(&keys))
+        errors++;
+    if(!inicfg_section_exists(&keys, "my-parent-key") || inicfg_section_exists(&keys, "unknown-key"))
+        errors++;
+    if(!stream_conf_api_key_is_reserved(CONFIG_SECTION_STREAM) ||
+       stream_conf_api_key_is_reserved("Stream") || stream_conf_api_key_is_reserved("my-parent-key"))
+        errors++;
+    inicfg_free(&keys);
+
     if(errors)
         fprintf(stderr, "STREAM CONF TESTS FAILED: %d error(s)\n", errors);
     else
@@ -401,6 +426,15 @@ void stream_conf_load() {
         stream_send.enabled = false;
     }
 
+    // the key is a shared secret and the section name is the key, so only the count is logged
+    size_t not_uuid = stream_conf_api_keys_not_uuid(&stream_config);
+    if(not_uuid)
+        nd_log_daemon(
+            NDLP_WARNING,
+            "STREAM [receive]: %zu enabled API key(s) in stream.conf are not UUIDs. Streaming remains enabled; "
+            "to replace a key, generate one with uuidgen and update the parent and its children.",
+            not_uuid);
+
     stream_conf_is_parent(true);
 }
 
@@ -510,6 +544,18 @@ void stream_conf_receiver_config(struct receiver_state *rpt, struct stream_recei
     config->tcp_keepalive.enabled = keepalive.enabled;
     config->tcp_keepalive.automatic = keepalive.automatic;
     config->tcp_keepalive.idle_s = keepalive.idle_s;
+}
+
+// the API key a child sends names a stream.conf section; [stream] configures this agent's own sending,
+// so it is never an API key
+bool stream_conf_api_key_is_reserved(const char *api_key) {
+    return strcmp(api_key, CONFIG_SECTION_STREAM) == 0;
+}
+
+// a key without a section cannot be enabled; checking first keeps the getters below
+// from creating a section for every key a client sends
+bool stream_conf_api_key_is_configured(const char *api_key) {
+    return inicfg_section_exists(&stream_config, api_key);
 }
 
 bool stream_conf_is_key_type(const char *api_key, const char *type) {

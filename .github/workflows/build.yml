@@ -747,6 +747,21 @@ jobs:
         id: linker-check
         if: needs.file-check.outputs.run == 'true'
         run: ./.github/scripts/windows-linker-check.ps1
+      - name: Check high availability firewall rule
+        id: ha-firewall-check
+        if: needs.file-check.outputs.run == 'true'
+        run: ./.github/scripts/windows-ha-firewall-check.ps1
+      - name: Uninstall Netdata and check the firewall rule is removed
+        id: ha-firewall-uninstall
+        if: needs.file-check.outputs.run == 'true'
+        run: |
+          $uninstallProc = Start-Process "msiexec" "/qn /norestart /x `"$PWD\dist-artifacts\netdata-x64.msi`" /l* `"$PWD\msi-uninstall.log`"" -Wait -NoNewWindow -PassThru
+          Write-Output "Exit Code: $($uninstallProc.ExitCode)"
+          if ($uninstallProc.ExitCode -notin @(0, 3010)) {
+              Get-Content "$PWD\msi-uninstall.log"
+              exit 1
+          }
+          ./.github/scripts/windows-ha-firewall-check.ps1 -Absent
       - name: Failure Notification
         uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
@@ -761,6 +776,8 @@ jobs:
               Fetch Windows installers: ${{ steps.fetch-windows.outcome }}
               Install Netdata: ${{ steps.install-netdata.outcome }}
               Check agent linking: ${{ steps.linker-check.outcome }}
+              Check high availability firewall rule: ${{ steps.ha-firewall-check.outcome }}
+              Uninstall and check the rule is removed: ${{ steps.ha-firewall-uninstall.outcome }}
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
         if: >-
           ${{
@@ -1056,6 +1073,7 @@ jobs:
           check_plugin_permissions scripts.d.plugin 750
           check_plugin_permissions dem.plugin 755
           check_plugin_permissions wmi.plugin 750
+          check_plugin_permissions ha.plugin 750
           check_plugin_permissions otelcol.plugin 750
           check_plugin_permissions netdata-otelcol 750
           CHECK

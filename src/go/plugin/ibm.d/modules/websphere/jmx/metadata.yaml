@@ -62,6 +62,12 @@ modules:
               description: Connection endpoint.
               default_value: "dummy://localhost"
               required: false
+            - name: ha
+              description: 'Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.'
+              default_value: ""
+              required: false
+              detailed_description: |
+                A job is identified by the host and port of the naming service URL that follows `/jndi/` in `jmx_url`, else by the host and port of the service URL itself. A URL that carries an encoded stub or IOR is identified by the job name.
         examples:
           folding:
             enabled: true

@@ -3,8 +3,10 @@
 `ha.plugin` coordinates high availability groups on a Netdata Agent: the members of a group find each other, detect
 failure and agree on which member holds the active role.
 
-- **Status.** It is experimental. Source builds include it only with `ENABLE_PLUGIN_HA` (installer:
-  `--enable-plugin-ha`); default builds and packages do not ship it, and it has no integration page.
+- **Status.** It is experimental. Builds include it by default on Linux and Windows (`ENABLE_PLUGIN_HA`, installer
+  `--disable-plugin-ha` to leave it out); native packages ship it as `netdata-plugin-ha`, which `netdata` recommends,
+  and the static, Docker and Windows installers include it. Its user-facing pages are
+  `collector/group/metadata.yaml` and `src/collectors/HIGH-AVAILABILITY.md`.
 - **Network.** A group without a `listen` address has one member, the local Agent, and opens no socket. A group with
   one runs a peer listener (UDP and TCP on one port) over `hashicorp/memberlist`, encrypted and authenticated with the
   group's key.
@@ -275,7 +277,7 @@ sequenceDiagram
   message reaches the peers. If it is lost, they find the stop by probing and the failure bound applies.
 - **Which member takes over.** The decision core's rank picks it; with several `pending` members the first-ranked
   takes over after the hold-down, any after twice the hold-down.
-- **Collection.** Consumers learn the new answer at their next renewal, within 5 s by default.
+- **Collection.** Consumers check ownership at each renewal, every 5 s by default.
 
 ### A plugin asks who collects a unit
 
@@ -310,8 +312,8 @@ sequenceDiagram
 
 #### What keeps running on a standby member
 
-Only jobs follow ownership. A member whose shared jobs wait in `standby` sends nothing to their targets from those
-jobs, but two other paths keep running on every member:
+A member in `standby` can own units the active member lacks. Its jobs for those units collect normally. Jobs
+waiting for ownership send nothing to their targets. Two other paths keep running on every member:
 
 - Service discovery: every member runs its pipelines, including SNMP subnet probes at start and at every rescan
   (one probe per address without a cached device).
@@ -399,7 +401,8 @@ jobs, but two other paths keep running on every member:
   - its identifier is not valid UTF-8;
   - it is a new unit of a group that already holds 10,000 units with live leases.
 - The last two are what the member's peer unit list cannot carry, so the member's advertisement always encodes.
-- Its consumer collects the unit and logs an error, as for any unit coordination does not cover.
+- Its consumer logs an error and collects without coordination, even in forced standby. The service has no lease
+  for the refused unit, so the group's decision cannot put it on standby.
 - For the limit the service also logs a warning naming the group, at most once a minute.
 
 #### Decision and answers
@@ -413,13 +416,13 @@ jobs, but two other paths keep running on every member:
 | Answer | When |
 |---|---|
 | `OWNED` | This member owns the unit. |
-| `STANDBY` | Another member owns it; and every local unit of a member in forced standby. |
+| `STANDBY` | Another member owns it, or this member is in forced standby and the service admitted the unit. |
 | `PENDING` | The runtime has yet to publish for this membership, or it has yet to decide an owner. |
 
 - A member outside forced standby leaves ownership undecided while no active member is visible. If the active
   member lacks a unit and no member collects it, the decision can also wait up to the failure timeout for a
   visible peer's unit list.
-- A member in forced standby publishes `STANDBY` for every local unit, including a unit only it has, so its
+- A member in forced standby publishes `STANDBY` for every admitted local unit, even one only it has, so its
   consumers stop at their next renewal. Its peers do not see its units; a unit only it has has no owner.
 - The collecting flag a consumer reports is not used: a member claims only units its own decisions gave it, so a
   restarted coordinator claims nothing its consumers collect.
@@ -501,7 +504,7 @@ Three operator Functions change this Agent's member of a running group.
 
 | Function | Effect | Result |
 |---|---|---|
-| `ha-takeover` | Handover: the member takes over with an epoch above every epoch it has seen, and the previous active member steps down when it sees it; both collect until then. It ends a forced standby in the same write. | `active` (with `forced standby ended` when it was held); `already active` changes nothing |
+| `ha-takeover` | The member takes over with an epoch above every epoch it has seen and ends a forced standby in the same write. The previous active member steps down when it sees the new epoch. | `active` (with `forced standby ended` when it was held); `already active` changes nothing |
 | `ha-standby` | Forced standby: the member gives up the active role and every unit, takes no part in the election and is never a unit's candidate, until `ha-resume` or `ha-takeover`. The hold survives restarts. | `forced standby`; `already in forced standby` changes nothing |
 | `ha-resume` | Ends a forced standby: the member is `standby` when it sees an active member, otherwise `pending`, waiting the hold-down from now. It never takes the active role at once, and it can win an election under way by its epoch. | `resumed: <role>`; `not in forced standby` changes nothing |
 
@@ -521,16 +524,18 @@ sequenceDiagram
     F->>F: admin check, then read the choice
     F->>R: control hook (between evaluations)
     R->>SF: save the hold, its end or the new epoch
-    R->>R: decide and publish (ha-status shows it at once)
+    R->>R: decide
     R->>S: publish answers
+    R->>R: publish the decision in ha-status
     R-->>F: role and epoch it left
     F-->>O: result, current role and epoch
-    C->>S: next renewal (within 5 s by default)
+    C->>S: check ownership at renewal (every 5 s by default)
 ```
 
 - Each Function answers once the runtime has saved and made the decision that follows.
 - Its table shows the named group's role and epoch then, and the other groups' current role.
-- Collection plugins learn the new answer at their next renewal, within 5 s by default.
+- Collection plugins normally learn the new answer at the next renewal. If the unit's last lease expired, the
+  first renewal can return `PENDING` until the runtime evaluates the unit again.
 
 #### Choosing a group
 
@@ -665,8 +670,11 @@ sequenceDiagram
   - they stand by and stay held through the heal and through restarts, until `ha-resume` or `ha-takeover`;
   - each of them raises `ha_forced_standby` while held;
   - holding one standby member does not delay a takeover by the others: a held member is never waited for.
-- **Planned handover.** Run `ha-takeover` on the target member first. Holding the active member instead leaves the
-  group without a collector for the hold-down, until a peer takes over.
+- **Planned handover.** If the target is in forced standby, run `ha-resume` on it so it can appear under
+  `Candidates`. In the Units view of `ha-status`, wait for it to appear for each unit you want to move.
+  Run `ha-takeover` on the target and verify that `Owner` lists it for each unit. The ownership decision can
+  precede the next consumer renewal. Confirm that each job produces fresh samples on the target before stopping
+  the old member. Holding the active member first leaves a gap during the hold-down.
 - **Access path.** The Functions need admin access through the Agent's Cloud sign-in; a member reachable only over SSH
   cannot be held, resumed or promoted from there.
 
@@ -727,14 +735,14 @@ sequenceDiagram
 |---|---|
 | `cmd/haplugin` | The process: resolves the state directory, this Agent's identity, the run directory and the auth token of the ownership endpoint, and runs the shared Go plugin framework |
 | `ha.go` | Composition: the status registry shared by the `group` module and the Functions, and the ownership service |
-| `collector/group` | The `group` module: one job is one group; its runtime, state file, options and charts |
+| `collector/group` | The `group` module: one job is one group; its runtime, state file, options and charts, and the integration page (`metadata.yaml`) |
 | `internal/decision` | The policy: role, takeover epoch and unit ownership from what a member sees |
 | `internal/peer` | Peer membership over memberlist: wire codec, failure detection, joins and rejoins |
 | `internal/ownersvc` | The ownership service: the local endpoint, the consumers' leases, routing to groups, the published answers |
 | `internal/status` | The status registry: what each running group publishes, and its control hook |
 | `statusfunc` | The `ha-status` process Function |
 | `controlfunc` | The operator Functions `ha-takeover`, `ha-standby` and `ha-resume` |
-| `config/` | Stock `config/ha.conf` (module toggles), `config/ha/group.conf` (no group by default) and the stock alerts `config/health.d/ha.conf` |
+| `config/` | Stock `config/ha.conf` (module toggles) and `config/ha/group.conf` (no group by default); the stock alerts are the repository's `src/health/health.d/ha.conf` |
 
 Once per process, `ha.New` creates the status registry and the ownership service, and the `group` module's `Creator`
 creates the listener and carry-over registries. Every group job shares them:
@@ -940,7 +948,9 @@ on, compression on, `UDPBufferSize` (1400 bytes), no `CIDRsAllowed` filter.
   - A member whose port is closed may not be reached.
   - With the port closed on every member, no member joins another, each shows its configured peers as failed, and each
     takes the active role.
-  - The Windows installer adds no firewall rule, so on Windows the port has to be opened by hand.
+  - The Windows installer adds an inbound rule for `ha.plugin.exe` (any port, protocol and remote address, every
+    profile), recreates it on every upgrade and removes it on uninstall. It skips the rule when the firewall service
+    is not running, and an Agent installed without the rule needs the port opened by hand.
 - **Same build.** Every member of a group is expected to run the same build.
 
 What members send each other:
@@ -1092,8 +1102,11 @@ so that the steps of [failure detection](#failure-detection) fit in it.
 
 ## Size limit
 
-A group holds at most 10,000 units (the peer unit list's limit; the service refuses more). Measured on a development
-machine (dev-machine trend figures, not CI gates):
+Each member can hold up to 10,000 distinct units per group. The limit applies to the member's own unit list.
+Multiple leases for the same unit count once. At capacity the service refuses new units, and their consumers
+collect independently. They keep requesting ownership and rejoin coordination as slots become available.
+
+Measurements on a development machine (trend figures only):
 
 | Measured | Result | Source |
 |---|---|---|
@@ -1175,9 +1188,9 @@ machine (dev-machine trend figures, not CI gates):
 
 ### Alerts
 
-Stock alerts, in `config/health.d/ha.conf`, installed with the plugin (the `plugin-ha` component) into the stock
-health directory. Each template applies per group, evaluates every 10 s, is sent to `sysadmin` and keeps a non-finite
-lookup `UNDEFINED`.
+Stock alerts, in the repository's `src/health/health.d/ha.conf`, installed on every Agent with the other stock alerts;
+without the plugin they match no chart. The integration page lists them. Each template applies per group, evaluates
+every 10 s, is sent to `sysadmin` and keeps a non-finite lookup `UNDEFINED`.
 
 | Alert | Severity | Chart | Raised when | Timing at the defaults |
 |---|---|---|---|---|
@@ -1312,11 +1325,12 @@ Each package tests its own contract; a test file's name says which part.
 | `controlfunc`, `statusfunc` | Declarations, access, validation and the tables of the Functions |
 | `cmd/haplugin` | The whole plugin over the plugins.d wire, as the Agent drives it: DynCfg, secrets, logs, epochs across a restart and the Functions, checked against `src/plugins.d/FUNCTION_UI_SCHEMA.json` |
 
-`config/health.d/ha.conf`:
+The stock alerts (`src/health/health.d/ha.conf`):
 
-- No integration owns the alerts yet, so `integrations/tests/test_health_alerts.py` does not read this directory.
-- Check a change by parsing it with `load_stock_rules` and `check_classification` from `integrations/health_alerts.py`,
-  and each lookup against recorded chart samples of the scenario it is meant for.
+- `integrations/tests/test_health_alerts.py` checks their owner (the `group` module's `metadata.yaml`), classification
+  and the dimensions they read; `collector/group` tests check their targets against the chart template, and their
+  units and dimensions against the integration page.
+- Check a lookup change against recorded chart samples of the scenario it is meant for.
 
 Tests other sections cite:
 

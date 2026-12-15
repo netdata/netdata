@@ -163,7 +163,7 @@ func TestPeerStateLabelsStayTheSame(t *testing.T) {
 // The alert text names the peer by its configured entry, the same for a peer seen before and one never seen; every
 // label it references is on every instance. The Agent adds _collect_job.
 func TestPeerUnreachableAlertText(t *testing.T) {
-	healthConfig, err := os.ReadFile(filepath.Join("..", "..", "config", "health.d", "ha.conf"))
+	healthConfig, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "health", "health.d", "ha.conf"))
 	require.NoError(t, err)
 	fields := alertFields(t, string(healthConfig), "ha_peer_unreachable")
 	require.Equal(t, peerStateContext, fields["on"])

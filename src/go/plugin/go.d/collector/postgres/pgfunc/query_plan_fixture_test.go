@@ -289,14 +289,18 @@ var auroraPlanFunctionColumns = []string{"userid", "dbid", "toplevel", "queryid"
 	"mean_exec_time", "rows", "planid", "explain_plan", "plan_type", "plan_captured_time"}
 
 func (pt *planTest) expectAuroraPlans(fn *auroraPlans) {
-	rows := sqlmock.NewRows([]string{"can_execute", "setting", "name"})
-	if fn != nil {
-		for _, name := range fn.columns {
-			rows.AddRow(fn.canExecute, fn.setting, name)
-		}
+	rows := sqlmock.NewRows([]string{"can_execute", "setting"})
+	if fn == nil {
+		rows.AddRow(nil, nil)
+	} else {
+		rows.AddRow(fn.canExecute, fn.setting)
 	}
-	pt.mock.ExpectQuery(`^SELECT pg_catalog\.has_function_privilege\(p\.oid, 'EXECUTE'\).*p\.proname = 'aurora_stat_plans'`).
+	pt.mock.ExpectQuery(`pg_catalog\.to_regprocedure\('pg_catalog\.aurora_stat_plans\(pg_catalog\.bool\)'\), 'EXECUTE'\)`).
 		WillReturnRows(rows).RowsWillBeClosed()
+	if fn != nil && fn.canExecute && fn.setting == "on" {
+		pt.mock.ExpectQuery(`^SELECT \* FROM pg_catalog\.aurora_stat_plans\(false\) LIMIT 0$`).
+			WillReturnRows(sqlmock.NewRows(fn.columns)).RowsWillBeClosed()
+	}
 }
 
 // expectStatementList scripts provider verification and the statement list, which may be followed by a by-ID lookup.
@@ -311,11 +315,11 @@ func (pt *planTest) expectStatements(stmts ...providerStatement) {
 }
 
 func newStatementRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "startupName", "verified", "unsupportedEncoding", "previewOnly", "recordedPlans", "statementDBID", "queryID", "calls", "totalTime", "own", "queryPlanRowId"})
+	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "canConnect", "roleOID", "databaseOID", "startupName", "verified", "unsupportedEncoding", "previewOnly", "recordedPlans", "statementDBID", "queryID", "calls", "totalTime", "own", "queryPlanRowId"})
 }
 
 func emptyStatementRows(verified bool) *sqlmock.Rows {
-	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, nil, verified, nil, nil, 0, nil, nil, nil, nil, nil, nil)
+	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, nil, nil, verified, nil, nil, 0, nil, nil, nil, nil, nil, nil)
 }
 
 // providerStatement describes one verified row from the statistics view.
@@ -327,6 +331,7 @@ type providerStatement struct {
 	roleName            *string
 	sourceBytes         int
 	roleDecision        string
+	databaseBlocked     bool
 	roleOID             *int
 	databaseOID         *int
 	startupName         driver.Value
@@ -365,7 +370,7 @@ func statementRows(stmts ...providerStatement) *sqlmock.Rows {
 		if queryPlanRowID == "" {
 			queryPlanRowID = stmt.rowID
 		}
-		rows.AddRow(stmt.rowID, stmt.text, stmt.database, stmt.roleName, stmt.sourceBytes, stmt.roleDecision,
+		rows.AddRow(stmt.rowID, stmt.text, stmt.database, stmt.roleName, stmt.sourceBytes, stmt.roleDecision, !stmt.databaseBlocked,
 			stmt.roleOID, stmt.databaseOID, stmt.startupName, true, stmt.unsupportedEncoding, stmt.previewOnly, stmt.recordedPlans,
 			stmt.statementDBID, stmt.queryID, stmt.calls, stmt.totalTime, stmt.own, queryPlanRowID)
 	}

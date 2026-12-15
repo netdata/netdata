@@ -348,7 +348,8 @@ do_processors(PERF_DATA_BLOCK *pDataBlock, const char *object_name, bool process
 
     static const RRDVAR_ACQUIRED *cpus_var = NULL;
     int cores_found = 0;
-    uint64_t totalIPC = 0;
+    uint64_t interrupts = 0;
+    bool interrupts_read = false;
     bool topology_refresh_attempted = false;
     bool topology_mapping_failed = false;
 
@@ -395,13 +396,28 @@ do_processors(PERF_DATA_BLOCK *pDataBlock, const char *object_name, bool process
         }
 
         perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentProcessorTime);
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentUserTime);
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentPrivilegedTime);
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentDPCTime);
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentInterruptTime);
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentIdleTime);
 
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->interruptsPerSec);
+        // _Total already counts every CPU. A failed read zeroes the counter: skip the sample, or the drop and the
+        // return would chart a burst of interrupts.
+        if (is_total && perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->interruptsPerSec)) {
+            interrupts = p->interruptsPerSec.current.Data;
+            interrupts_read = true;
+        }
+
+        // The processor count does not depend on the _Total chart's sample.
+        if (is_total && !cpus_var)
+            cpus_var = rrdvar_host_variable_add_and_acquire(localhost, "active_processors");
+
+        // The dimensions are percentages of the sum of their deltas: one missing (zeroed) counter would make the
+        // others fill 100% (idle missing: 100% busy), and on its return its whole counter would be one delta. Skip
+        // the sample instead, so the next one spans the gap for every dimension.
+        bool all_read = perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentUserTime);
+        all_read = perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentPrivilegedTime) && all_read;
+        all_read = perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentDPCTime) && all_read;
+        all_read = perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentInterruptTime) && all_read;
+        all_read = perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->percentIdleTime) && all_read;
+        if (!all_read)
+            continue;
 
         if (!p->st) {
             p->st = rrdset_create_localhost(
@@ -427,8 +443,6 @@ do_processors(PERF_DATA_BLOCK *pDataBlock, const char *object_name, bool process
 
             if (!is_total)
                 rrdlabels_add(p->st->rrdlabels, "cpu", windows_shared_buffer, RRDLABEL_SRC_AUTO);
-            else
-                cpus_var = rrdvar_host_variable_add_and_acquire(localhost, "active_processors");
         }
 
         uint64_t user = p->percentUserTime.current.Data;
@@ -436,8 +450,6 @@ do_processors(PERF_DATA_BLOCK *pDataBlock, const char *object_name, bool process
         uint64_t dpc = p->percentDPCTime.current.Data;
         uint64_t irq = p->percentInterruptTime.current.Data;
         uint64_t idle = p->percentIdleTime.current.Data;
-
-        totalIPC += p->interruptsPerSec.current.Data;
 
         rrddim_set_by_pointer(p->st, p->rd_user, (collected_number)user);
         rrddim_set_by_pointer(p->st, p->rd_system, (collected_number)system);
@@ -458,7 +470,8 @@ do_processors(PERF_DATA_BLOCK *pDataBlock, const char *object_name, bool process
     if (cpus_var)
         rrdvar_host_variable_set(localhost, cpus_var, cores_found);
 
-    common_interrupts(totalIPC, update_every, NULL);
+    if (interrupts_read)
+        common_interrupts(interrupts, update_every, NULL);
 
     return true;
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/joboutput"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
@@ -22,8 +23,10 @@ import (
 // Configuration() to the form (src/go/plugin/agent/jobmgr/joboutput/config_factory.go). A top-level
 // form property the config struct does not hold is dropped there: the form opens without the value
 // and saving the job removes it. A failure is fixed in the collector's config struct, never here.
+// The keys DynCfg carries from the job's own configuration (joboutput.CarriedKeys) need no field.
 func TestConfigSchemaPropertiesSurviveConfigurationReadBack(t *testing.T) {
 	registry, _ := NewRegistry(t.TempDir())
+	carried := joboutput.CarriedKeys()
 
 	for _, module := range slices.Sorted(maps.Keys(registry)) {
 		creator := registry[module]
@@ -35,6 +38,9 @@ func TestConfigSchemaPropertiesSurviveConfigurationReadBack(t *testing.T) {
 		resolver := collecttest.NewSchemaResolver(mapField(doc["jsonSchema"]))
 
 		for _, property := range slices.Sorted(maps.Keys(resolver.Properties(resolver.Root()))) {
+			if slices.Contains(carried, property) {
+				continue
+			}
 			problem := configReadBackProblem(t, module, creator, property)
 			assert.Emptyf(t, problem, "%s: schema property %q %s", module, property, problem)
 		}

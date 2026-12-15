@@ -245,12 +245,14 @@ expect_args '[-m][eth0]' ethtool-module-info --devname eth0
 expect_args '[-1][-t][off][-n][]' varnishstat-stats --instanceName ''
 expect_args '[-1][-t][off][-n][/var/lib/varnish/node1]' varnishstat-stats --instanceName /var/lib/varnish/node1
 expect_args '[--json][--all][/dev/sda][--device][sat][--nocheck][standby]' \
+    smartctl-json-sat-probe --deviceName /dev/sda --powerMode standby
+expect_args '[--json][--all][--log][ssd][/dev/sda][--device][sat][--nocheck][standby]' \
     smartctl-json-device-info --deviceName /dev/sda --deviceType sat --powerMode standby
-expect_args '[--json][--all][/dev/bus/0][--device][megaraid,0][--nocheck][never]' \
+expect_args '[--json][--all][--log][ssd][/dev/bus/0][--device][megaraid,0][--nocheck][never]' \
     smartctl-json-device-info --deviceName /dev/bus/0 --deviceType megaraid,0 --powerMode never
-expect_args '[--json][--all][/dev/nvme0][--device][nvme][--nocheck][idle]' \
+expect_args '[--json][--all][--log][ssd][/dev/nvme0][--device][nvme][--nocheck][idle]' \
     smartctl-json-device-info --deviceName /dev/nvme0 --deviceType nvme --powerMode idle
-expect_args '[--json][--all][/dev/sdb][--device][auto][--nocheck][sleep]' \
+expect_args '[--json][--all][--log][ssd][/dev/sdb][--device][auto][--nocheck][sleep]' \
     smartctl-json-device-info --deviceName /dev/sdb --deviceType auto --powerMode sleep
 expect_args '[status][sshd]' fail2ban-client-status-jail --jail sshd
 expect_args '[-s][/host/var/run/fail2ban/fail2ban.sock][status][nginx-http-auth]' \
@@ -265,7 +267,7 @@ expect_args '[smart-log][/dev/nvme0][--output-format=json]' nvme-smart-log --dev
 expect_args '[-1][-t][off][-n][my instance]' varnishstat-stats --instanceName 'my instance'
 
 # --- the first occurrence of a variable is used ---------------------------------------------------
-expect_args '[--json][--all][/dev/sda][--device][sat][--nocheck][standby]' \
+expect_args '[--json][--all][--log][ssd][/dev/sda][--device][sat][--nocheck][standby]' \
     smartctl-json-device-info --deviceName /dev/sda --deviceName /dev/sdb --deviceType sat --powerMode standby
 
 # --- slots the command always consumes as data may start with '-' ---------------------------------
@@ -279,6 +281,8 @@ expect_args '[--reportformat][json][--units][b][--nosuffix][-o][-lv_attr]' lvs-r
 expect_dash_reject() {
     expect_exit 5 --message "must not start with '-'" "$@"
 }
+expect_dash_reject smartctl-json-sat-probe --deviceName --version --powerMode never
+expect_dash_reject smartctl-json-sat-probe --deviceName /dev/sda --powerMode --scan
 expect_dash_reject smartctl-json-device-info --deviceName --version --deviceType auto --powerMode never
 expect_dash_reject smartctl-json-device-info --deviceName --scan --deviceType auto --powerMode never
 expect_dash_reject smartctl-json-device-info --deviceName --drivedb=/tmp/db --deviceType auto --powerMode never

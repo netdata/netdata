@@ -245,7 +245,7 @@ done
 
 progress "changing plugins ownership and permissions"
 
-for x in ndsudo apps.plugin perf.plugin slabinfo.plugin debugfs.plugin freeipmi.plugin ipmi.plugin wmi.plugin cgroup-network local-listeners network-viewer.plugin ebpf.plugin ebpf-go.plugin nfacct.plugin xenstat.plugin python.d.plugin charts.d.plugin go.d.plugin scripts.d.plugin dem.plugin snmp-trap-profile-gen cgroup-network-helper.sh cgroup-name otel-plugin otelcol.plugin systemd-journal.plugin macos-logs.plugin netflow-plugin; do
+for x in ndsudo apps.plugin perf.plugin slabinfo.plugin debugfs.plugin freeipmi.plugin ipmi.plugin wmi.plugin ha.plugin cgroup-network local-listeners network-viewer.plugin ebpf.plugin ebpf-go.plugin nfacct.plugin xenstat.plugin python.d.plugin charts.d.plugin go.d.plugin scripts.d.plugin dem.plugin snmp-trap-profile-gen cgroup-network-helper.sh cgroup-name otel-plugin otelcol.plugin systemd-journal.plugin macos-logs.plugin netflow-plugin; do
   f="usr/libexec/netdata/plugins.d/${x}"
   if [ -f "${f}" ]; then
     run chown root:${NETDATA_GROUP} "${f}"
@@ -333,7 +333,7 @@ for x in ndsudo freeipmi.plugin ipmi.plugin cgroup-network local-listeners netwo
   fi
 done
 
-for x in otel-plugin netflow-plugin snmp-trap-profile-gen cgroup-name wmi.plugin; do
+for x in otel-plugin netflow-plugin snmp-trap-profile-gen cgroup-name wmi.plugin ha.plugin; do
   f="usr/libexec/netdata/plugins.d/${x}"
   if [ -f "${f}" ]; then
     run chmod 0750 "${f}"

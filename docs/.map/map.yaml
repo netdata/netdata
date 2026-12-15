@@ -522,6 +522,11 @@ sidebar:
           - type: integration_placeholder
             integration_kind: secretstore
       - meta:
+          label: High Availability Data Collection
+          edit_url: https://github.com/netdata/netdata/edit/master/src/collectors/HIGH-AVAILABILITY.md
+          description: Let several Netdata Agents share collection jobs so that one collects each job and another takes over when it fails.
+          keywords: [high availability, failover, pollers, ha]
+      - meta:
           label: Chart Template Format
           edit_url: https://github.com/netdata/netdata/edit/master/src/go/plugin/framework/charttpl/README.md
           description: Define dynamic Netdata chart groups, instances, labels, dimensions, lifecycle, and presentation using declarative templates.

@@ -340,6 +340,13 @@ modules:
                 - machines that report the same system UUID, such as copied virtual machines, which otherwise share one node.
 
                 Give that node the label `_os: windows` so the stock Windows alerts apply. It turns Stale only after its own `stale_after` time (or `_node_stale_after_seconds` label); without one it stays live, with gaps, while the host is down.
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by `host`. Write the same IP address or host name on every Agent.
         examples:
           folding:
             title: Configuration example

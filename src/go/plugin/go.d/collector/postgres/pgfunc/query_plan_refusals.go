@@ -13,12 +13,13 @@ func notExplainedResponse(reason string) *funcapi.FunctionResponse {
 	return funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reason)
 }
 
-// Provider refusals shown for statements whose complete text cannot be used or that left the view.
+// Refusals found while reading the statement text and its database from the statistics view.
 const (
-	reasonHiddenText = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
-	reasonTruncated  = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
-	reasonSQLASCII   = "SQL_ASCII has no declared character encoding for the statement"
-	reasonNoDatabase = "its database no longer exists"
+	reasonHiddenText    = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
+	reasonTruncated     = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
+	reasonSQLASCII      = "SQL_ASCII has no declared character encoding for the statement"
+	reasonNoDatabase    = "its database no longer exists"
+	reasonCannotConnect = "the monitoring login cannot connect to its database"
 	// reasonEncodingFormat takes the encoding pg_stat_monitor recorded the text in.
 	reasonEncodingPrefix = "pg_stat_monitor recorded its text in "
 	reasonEncodingFormat = reasonEncodingPrefix + "%s, which differs from the listing database encoding"

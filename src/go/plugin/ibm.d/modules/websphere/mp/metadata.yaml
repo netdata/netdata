@@ -62,6 +62,12 @@ modules:
               description: Connection endpoint.
               default_value: "dummy://localhost"
               required: false
+            - name: ha
+              description: 'Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.'
+              default_value: ""
+              required: false
+              detailed_description: |
+                A job is identified by the host and port of `url`, or of `metrics_endpoint` when it is a full URL.
         examples:
           folding:
             enabled: true

@@ -12,3 +12,4 @@ keywords:
   - liberty
   - microprofile
   - openmetrics
+ha_identity: "A job is identified by the host and port of `url`, or of `metrics_endpoint` when it is a full URL."

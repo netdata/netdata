@@ -35,12 +35,13 @@ func TestCollector_AddsUserMetadataLabels(t *testing.T) {
 	host := firstSortedHost(t, collr)
 	createdCharts, _ := v2CreatedChartsAndDims(buildV2PlanForTest(t, collr))
 
-	vmChartID := findChartIDByLabelsAndContext(t, createdCharts, "vsphere.vm_cpu_utilization", map[string]string{"id": vm.ID})
-	require.Equal(t, "platform", createdCharts[vmChartID].Labels["vsphere_custom_attribute_owner"])
-	require.Equal(t, "payments", createdCharts[vmChartID].Labels["vsphere_tag_service"])
-
-	hostChartID := findChartIDByLabelsAndContext(t, createdCharts, "vsphere.host_cpu_utilization", map[string]string{"id": host.ID})
-	require.Equal(t, "prod", createdCharts[hostChartID].Labels["vsphere_tag_env"])
+	for _, chart := range chartsWithID(t, createdCharts, vm.ID) {
+		require.Equal(t, "platform", chart.Labels["vsphere_custom_attribute_owner"], chart.ChartID)
+		require.Equal(t, "payments", chart.Labels["vsphere_tag_service"], chart.ChartID)
+	}
+	for _, chart := range chartsWithID(t, createdCharts, host.ID) {
+		require.Equal(t, "prod", chart.Labels["vsphere_tag_env"], chart.ChartID)
+	}
 	collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
 }
 

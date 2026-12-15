@@ -278,6 +278,10 @@ if(ENABLE_PLUGIN_WMI)
   string(APPEND CPACK_DEBIAN_NETDATA_PACKAGE_RECOMMENDS ", netdata-plugin-wmi")
 endif()
 
+if(ENABLE_PLUGIN_HA)
+  string(APPEND CPACK_DEBIAN_NETDATA_PACKAGE_RECOMMENDS ", netdata-plugin-ha")
+endif()
+
 if(ENABLE_PLUGIN_DEBUGFS)
         list(APPEND _main_deps "netdata-plugin-debugfs")
 endif()
@@ -364,6 +368,9 @@ if(NETDATA_RPM_HAVE_WEAK_DEPS)
   endif()
   if(ENABLE_PLUGIN_WMI)
     list(APPEND _rpm_main_recommends "netdata-plugin-wmi = ${CPACK_PACKAGE_VERSION}")
+  endif()
+  if(ENABLE_PLUGIN_HA)
+    list(APPEND _rpm_main_recommends "netdata-plugin-ha = ${CPACK_PACKAGE_VERSION}")
   endif()
   if(ENABLE_PLUGIN_IBM)
     list(APPEND _rpm_main_suggests "netdata-plugin-ibm = ${CPACK_PACKAGE_VERSION}")
@@ -796,6 +803,35 @@ set(CPACK_RPM_PLUGIN-WMI_DEFAULT_GROUP "netdata")
 # CAP_NET_RAW lets the plugin ping the monitored hosts; there is no setuid fallback.
 set(CPACK_RPM_PLUGIN-WMI_USER_FILELIST
     "%attr(0750,root,netdata) %caps(cap_net_raw=ep) /usr/libexec/netdata/plugins.d/wmi.plugin")
+
+#
+# ha.plugin
+#
+
+set(CPACK_COMPONENT_PLUGIN-HA_DEPENDS "netdata")
+set(CPACK_COMPONENT_PLUGIN-HA_DESCRIPTION
+    "The experimental high availability plugin for the Netdata Agent
+ This plugin lets several Netdata Agents share collection jobs: one Agent
+ collects each shared job, and another takes over when it stops. It opens
+ no network port until a high availability group is configured.")
+
+set(CPACK_DEBIAN_PLUGIN-HA_PACKAGE_NAME "netdata-plugin-ha")
+set(CPACK_DEBIAN_PLUGIN-HA_PACKAGE_SECTION "net")
+set(CPACK_DEBIAN_PLUGIN-HA_PACKAGE_PREDEPENDS "netdata-user")
+set(CPACK_DEBIAN_PLUGIN-HA_PACKAGE_CONTROL_EXTRA
+    "${PKG_FILES_PATH}/deb/plugin-ha/postinst")
+set(CPACK_DEBIAN_PLUGIN-HA_DEBUGINFO_PACKAGE Off)
+
+set(CPACK_RPM_PLUGIN-HA_PACKAGE_NAME "netdata-plugin-ha")
+set(CPACK_RPM_PLUGIN-HA_PACKAGE_SUMMARY "The experimental high availability plugin for the Netdata Agent")
+set(CPACK_RPM_PLUGIN-HA_PACKAGE_REQUIRES "netdata = ${CPACK_PACKAGE_VERSION}")
+if(NETDATA_RPM_USER_PREDEP)
+  set(CPACK_RPM_PLUGIN-HA_PACKAGE_REQUIRES_PRE "${NETDATA_RPM_USER_PREDEP}")
+endif()
+set(CPACK_RPM_PLUGIN-HA_DEFAULT_USER "root")
+set(CPACK_RPM_PLUGIN-HA_DEFAULT_GROUP "netdata")
+set(CPACK_RPM_PLUGIN-HA_USER_FILELIST
+    "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/ha.plugin")
 
 #
 # go.plugin
@@ -1461,6 +1497,9 @@ if(ENABLE_PLUGIN_IPMI)
 endif()
 if(ENABLE_PLUGIN_WMI)
   list(APPEND CPACK_COMPONENTS_ALL "plugin-wmi")
+endif()
+if(ENABLE_PLUGIN_HA)
+  list(APPEND CPACK_COMPONENTS_ALL "plugin-ha")
 endif()
 if(ENABLE_PLUGIN_GO)
         list(APPEND CPACK_COMPONENTS_ALL "plugin-go")

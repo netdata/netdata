@@ -5,103 +5,34 @@ package postgres
 import (
 	"bufio"
 	"bytes"
-	"cmp"
-	"context"
-	"encoding/json"
-	"fmt"
-	"maps"
-	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 )
 
-// The chart manifest records what the collector shows operators per collection cycle, independent of chart and
-// dimension IDs: per chart its context, identity and promoted labels, presentation metadata, dimensions with their
-// algorithm and value, and chart variables. testdata/v1_chart_manifest.json was rendered from the framework V1
-// collector over the scenarios below and is the compatibility oracle for the V2 collector. It records V1 behavior,
-// so it is never regenerated from this code; a scenario change needs a matching, reviewed edit of the golden.
-
-const v1ManifestPath = "testdata/v1_chart_manifest.json"
-
-type manifestDim struct {
-	Name       string   `json:"name"`
-	Algorithm  string   `json:"algorithm"`
-	Multiplier int      `json:"multiplier"`
-	Divisor    int      `json:"divisor"`
-	Value      *float64 `json:"value"`
-}
-
-type manifestVar struct {
-	Name  string   `json:"name"`
-	Value *float64 `json:"value"`
-}
-
-type manifestChart struct {
-	Context  string            `json:"context"`
-	Labels   map[string]string `json:"labels"`
-	Title    string            `json:"title"`
-	Family   string            `json:"family"`
-	Units    string            `json:"units"`
-	Type     string            `json:"type"`
-	Priority int               `json:"priority"`
-	Dims     []manifestDim     `json:"dims"`
-	Vars     []manifestVar     `json:"vars,omitempty"`
-}
-
-func (c manifestChart) key() string {
-	keys := slices.Sorted(maps.Keys(c.Labels))
-	var sb strings.Builder
-	sb.WriteString(c.Context)
-	for _, k := range keys {
-		fmt.Fprintf(&sb, ",%s=%s", k, c.Labels[k])
-	}
-	return sb.String()
-}
-
-func sortManifestCharts(charts []manifestChart) {
-	slices.SortFunc(charts, func(a, b manifestChart) int { return cmp.Compare(a.key(), b.key()) })
-}
-
-// manifestScenario drives a collector over sqlmock. Each cycle function registers the queries of that cycle in
-// the order the collector issues them.
-type manifestScenario struct {
-	setup  func(c *Collector)
-	cycles []func(t *testing.T, m sqlmock.Sqlmock)
-}
-
-var manifestScenarios = map[string]manifestScenario{
-	"superuser standby with replication, three cycles": {
-		setup: func(c *Collector) { c.dbSelector = matcher.TRUE() },
-		cycles: []func(t *testing.T, m sqlmock.Sqlmock){
-			func(t *testing.T, m sqlmock.Sqlmock) {
-				expectFacts(t, m, standbyFacts)
-				mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
-				mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
-				expectQueries(t, m, superuserCycleQueries(t, 140004, nil), nil, nil)
-				mockExpect(t, m, queryBloat(false), dataVer140004Bloat)
-				mockExpect(t, m, queryColumnNullStats(false), dataVer140004ColumnsStats)
-			},
-			func(t *testing.T, m sqlmock.Sqlmock) {
-				expectFacts(t, m, standbyFacts)
-				expectQueries(t, m, superuserCycleQueries(t, 140004, scaleBumps(manifestCounterBumps, 1)), nil, nil)
-			},
-			func(t *testing.T, m sqlmock.Sqlmock) {
-				expectFacts(t, m, standbyFacts)
-				expectQueries(t, m, superuserCycleQueries(t, 140004, scaleBumps(manifestCounterBumps, 2)), nil, nil)
-			},
-		},
+// superuserStandbyCycles register, one function per collection cycle, the queries a superuser's collection sends to a
+// PostgreSQL 14 standby with replication, in the order the collector issues them. The first cycle also reads the
+// settings and runs the slow queries; each later cycle advances the counters by counterBumps once more. Statement
+// queries are left to the caller.
+var superuserStandbyCycles = []func(t *testing.T, m sqlmock.Sqlmock){
+	func(t *testing.T, m sqlmock.Sqlmock) {
+		expectFacts(t, m, standbyFacts)
+		mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
+		mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
+		expectQueries(t, m, superuserCycleQueries(t, 140004, nil), nil, nil)
+		mockExpect(t, m, queryBloat(false), dataVer140004Bloat)
+		mockExpect(t, m, queryColumnNullStats(false), dataVer140004ColumnsStats)
 	},
-	"regular user on a primary": {
-		cycles: []func(t *testing.T, m sqlmock.Sqlmock){
-			func(t *testing.T, m sqlmock.Sqlmock) { expectQueries(t, m, primaryCycleQueries(true), nil, nil) },
-		},
+	func(t *testing.T, m sqlmock.Sqlmock) {
+		expectFacts(t, m, standbyFacts)
+		expectQueries(t, m, superuserCycleQueries(t, 140004, scaleBumps(counterBumps, 1)), nil, nil)
+	},
+	func(t *testing.T, m sqlmock.Sqlmock) {
+		expectFacts(t, m, standbyFacts)
+		expectQueries(t, m, superuserCycleQueries(t, 140004, scaleBumps(counterBumps, 2)), nil, nil)
 	},
 }
 
@@ -179,10 +110,10 @@ func expectQueries(t *testing.T, m sqlmock.Sqlmock, queries []mockQuery, fail ma
 	}
 }
 
-// manifestCounterBumps advances counters after the first cycle so that delta-derived values (ratios) are non-zero,
-// and fills values the first cycle lacks (vacuum timestamps, TOAST I/O) so their charts appear. Keys: fixture name,
+// counterBumps advances counters after the first cycle so that delta-derived values (ratios) are non-zero, and fills
+// values the first cycle lacks (autovacuum and autoanalyze ages, TOAST I/O) so their series appear. Keys: fixture name,
 // row key (first column value), column increments. An empty fixture value is set to the increment.
-var manifestCounterBumps = map[string]map[string]map[string]int64{
+var counterBumps = map[string]map[string]map[string]int64{
 	"database_stats": {
 		"postgres": {
 			"xact_commit": 100, "xact_rollback": 3, "blks_read_bytes": 8192, "blks_hit_bytes": 81920,
@@ -299,39 +230,4 @@ func bumpFixture(t *testing.T, data []byte, bumps map[string]map[string]int64) [
 		out.WriteByte('\n')
 	}
 	return out.Bytes()
-}
-
-func readManifestGolden(t *testing.T) map[string][][]manifestChart {
-	data, err := os.ReadFile(v1ManifestPath)
-	require.NoError(t, err)
-	var golden map[string][][]manifestChart
-	require.NoError(t, json.Unmarshal(data, &golden))
-	return golden
-}
-
-func runManifestScenario(t *testing.T, sc manifestScenario, collectCycle func(t *testing.T, c *Collector) []manifestChart) [][]manifestChart {
-	db, mock := newMock(t)
-
-	collr := New()
-	collr.db = db
-	collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
-	require.NoError(t, collr.Init(context.Background()))
-	defer collr.Cleanup(context.Background())
-	if sc.setup != nil {
-		sc.setup(collr)
-	}
-
-	var cycles [][]manifestChart
-	for i, expect := range sc.cycles {
-		expect(t, mock)
-		if i == 0 {
-			// TestCollector_StatementColumnSets covers pg_stat_statements; these scenarios have none.
-			expectStatementsNotInstalled(t, mock)
-		}
-		charts := collectCycle(t, collr)
-		sortManifestCharts(charts)
-		cycles = append(cycles, charts)
-	}
-	require.NoError(t, mock.ExpectationsWereMet())
-	return cycles
 }

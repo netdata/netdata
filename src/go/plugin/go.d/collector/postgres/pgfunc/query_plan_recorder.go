@@ -67,15 +67,11 @@ const (
 	auroraPlansNote = "Aurora PostgreSQL records plans in aurora_stat_plans while aurora_compute_plan_id is on."
 )
 
-// auroraPlansFunctionSQL finds Aurora's aurora_stat_plans(boolean) in pg_catalog, where only a superuser can create
-// functions, and lists its result columns.
-const auroraPlansFunctionSQL = `SELECT pg_catalog.has_function_privilege(p.oid, 'EXECUTE'),
-  pg_catalog.current_setting('aurora_compute_plan_id', true), a.name
-FROM pg_catalog.pg_proc p
-LEFT JOIN LATERAL ROWS FROM (pg_catalog.unnest(p.proargnames), pg_catalog.unnest(p.proargmodes::pg_catalog.text[]))
-  AS a(name, mode) ON a.mode = ANY (ARRAY['o', 'b', 't'])
-WHERE p.pronamespace = 'pg_catalog'::pg_catalog.regnamespace AND p.proname = 'aurora_stat_plans'
-  AND p.pronargs = 1 AND p.proargtypes[0] = 'pg_catalog.bool'::pg_catalog.regtype`
+// Aurora can resolve built-in functions that a scan of pg_proc does not list. Look up the
+// exact signature in pg_catalog and check the result columns only when capture is available.
+const auroraPlansFunctionSQL = `SELECT pg_catalog.has_function_privilege(
+  pg_catalog.to_regprocedure('pg_catalog.aurora_stat_plans(pg_catalog.bool)'), 'EXECUTE'),
+  pg_catalog.current_setting('aurora_compute_plan_id', true)`
 
 // detectRecordedPlans finds where the provider records plans. It never changes a capture setting.
 func detectRecordedPlans(
@@ -97,34 +93,18 @@ func detectRecordedPlans(
 		}, nil
 	}
 
-	rows, err := tx.QueryContext(ctx, auroraPlansFunctionSQL)
-	if err != nil {
-		return planRecorder{}, err
-	}
-	defer func() { _ = rows.Close() }()
-	var found, canExecute bool
+	var canExecute sql.NullBool
 	var setting sql.NullString
-	columns := make(map[string]bool)
-	for rows.Next() {
-		var name sql.NullString
-		if err := rows.Scan(&canExecute, &setting, &name); err != nil {
-			return planRecorder{}, err
-		}
-		found = true
-		if name.Valid {
-			columns[name.String] = true
-		}
-	}
-	if err := rows.Err(); err != nil {
+	if err := tx.QueryRowContext(ctx, auroraPlansFunctionSQL).Scan(&canExecute, &setting); err != nil {
 		return planRecorder{}, err
 	}
 
 	switch {
-	case !found:
+	case !canExecute.Valid:
 		return planRecorder{
 			note: pgssPlansNote,
 		}, nil
-	case !canExecute:
+	case !canExecute.Bool:
 		return planRecorder{
 			note: auroraPlansNote + " The monitoring user cannot execute pg_catalog.aurora_stat_plans.",
 		}, nil
@@ -132,6 +112,19 @@ func detectRecordedPlans(
 		return planRecorder{
 			note: auroraPlansNote + " It is off on this server.",
 		}, nil
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT * FROM pg_catalog.aurora_stat_plans(false) LIMIT 0")
+	if err != nil {
+		return planRecorder{}, err
+	}
+	defer func() { _ = rows.Close() }()
+	names, err := rows.Columns()
+	if err != nil {
+		return planRecorder{}, err
+	}
+	columns := make(map[string]bool, len(names))
+	for _, name := range names {
+		columns[name] = true
 	}
 	if missing := missingColumns(columns, append(identityKeys(viewCols), auroraPlanColumns...)); len(missing) > 0 {
 		return planRecorder{

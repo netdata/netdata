@@ -147,3 +147,4 @@ keywords:
   - system i
   - os400
   - power systems
+ha_identity: "A job is identified by the system and port in `dsn`, else by `hostname` and `port`; the port defaults to 8471 in both. A DSN without `SYSTEM` is identified by the job name."

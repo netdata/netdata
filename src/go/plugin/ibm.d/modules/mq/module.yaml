@@ -26,3 +26,4 @@ keywords:
   - enterprise messaging
   - pcf
   - ibm mq
+ha_identity: "A job is identified by `host` and `port`."

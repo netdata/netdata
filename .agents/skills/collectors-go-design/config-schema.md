@@ -252,6 +252,11 @@ keeps the titles, constraints and rules:
 - The section description ends with the experimental sentence while the plugin is experimental; drop it from every
   form together when that label goes.
 
+A collector job form does not write the section: it copies `src/go/plugin/framework/ownershipunit/form_job.json`
+exactly, as the job wording of the block above, with the root rule that refuses `ha` next to a set `vnode`. Only a
+collector that can collect from another host offers it, right after `vnode` on its tab. The ownership-unit guide
+(`README.md`, "Forms and integration pages") owns the placement and the rules that check it.
+
 ## 8. Alignment With metadata.yaml
 
 - Option `description` in `metadata.yaml` (`setup.configuration.options.list[].description`) MUST equal the schema
@@ -286,13 +291,16 @@ a wrong schema; they never restate a file, and a failure is fixed in the schema,
 | `TestConfigSchemasDoNotDeclareBranchKeysAsProperties` | branch keys are not sibling properties |
 | `TestConfigSchemasOfferAlternativesOnlyThroughDependencies` | no `oneOf`/`anyOf` outside `dependencies` |
 | `TestConfigSchemasKeepDependentObjectsOpen` | no `additionalProperties: false` next to `dependencies` |
+| `TestConfigSchemasOfferHAAlike` (`config_schema_ha_test.go`) | an offered `ha` section is the canonical copy, after `vnode` |
+| `TestConfigSchemasDocumentHA` (same file) | `metadata.yaml` documents `ha` exactly when the form offers it |
 
 The file also asserts that its glob list covers every `config_schema*.json` under `src/go/plugin` except the ibm.d
 generated schemas and `framework/charttpl`, so a new schema outside the list fails the build.
 
 `TestConfigSchemaPropertiesSurviveConfigurationReadBack` (`config_readback_test.go`, every registered go.d collector)
 requires each top-level property to have a YAML field and to come back from `Configuration()`, the JSON DynCfg sends to
-the form; a missing one is lost when the job is saved. Fix the config struct, or the schema when its key is not one
+the form; a missing one is lost when the job is saved. Keys DynCfg carries from the job's own configuration
+(`joboutput.CarriedKeys`, such as `ha`) need no field. Fix the config struct, or the schema when its key is not one
 the collector reads.
 
 Per-collector tests (the metadata alignment opt-in is in sections 3 and 8): test `validate()` by mutating a valid

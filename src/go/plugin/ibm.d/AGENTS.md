@@ -48,7 +48,7 @@ Each module generates these files automatically:
 |------|---------|
 | `contexts/contexts.yaml` | **Source of truth** for all metrics, charts, dimensions, families, priorities |
 | `config.go` | Collector configuration structure (exported to JSON schema by docgen) |
-| `module.yaml` | Module metadata (name, description, categories) |
+| `module.yaml` | Module metadata (name, description, categories, `ha_identity`: how a job is identified for high availability) |
 | All other `.go` files | Module implementation code |
 
 ### Regenerating Code

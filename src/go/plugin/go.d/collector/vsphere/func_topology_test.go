@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	topologyv1 "github.com/netdata/netdata/go/plugins/pkg/topology/v1"
 	rs "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/vsphere/resources"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/require"
@@ -212,8 +214,10 @@ func TestFuncTopology_HandleWithInventoryCache(t *testing.T) {
 
 	template := data.Types.OverlayTemplates[vsphereDatastoreUtilizationOverlay]
 	require.Equal(t, topologyv1.OverlayProviderNetdataMetrics, template.Provider)
-	require.Equal(t, []string{"vsphere.datastore_space_utilization"}, template.Contexts)
-	require.Equal(t, []string{"used"}, template.Dimensions)
+	// The overlay reads the chart dimension that carries datastore utilization.
+	chartContext, dimName := templateDimensionOf(t, collr, "datastore_space_utilization_used")
+	require.Equal(t, []string{chartContext}, template.Contexts)
+	require.Equal(t, []string{dimName}, template.Dimensions)
 	require.Equal(t, []string{vsphereOverlaySelectorCollectJob, vsphereOverlaySelectorID}, template.SelectorParams)
 	require.Equal(t, topologyv1.NewOverlayMerge(topologyv1.OverlayMergeRefsSet, topologyv1.OverlayMergeValuesLast), template.Merge)
 
@@ -418,4 +422,23 @@ func topologyIntValue(t *testing.T, value any) int {
 		t.Fatalf("unexpected integer value %T", value)
 		return 0
 	}
+}
+
+// templateDimensionOf returns the context and name of the chart template dimension that selects metric.
+func templateDimensionOf(t *testing.T, collr *Collector, metric string) (string, string) {
+	t.Helper()
+
+	charts, err := collecttest.ChartTemplateCharts(collr.ChartTemplateYAML())
+	require.NoError(t, err)
+
+	var found [][2]string
+	for chartContext, chart := range charts {
+		for _, dim := range chart.Dimensions {
+			if slices.Contains(selectorMetricNames(t, dim.Selector), metric) {
+				found = append(found, [2]string{chartContext, dim.Name})
+			}
+		}
+	}
+	require.Lenf(t, found, 1, "template dimensions selecting %s", metric)
+	return found[0][0], found[0][1]
 }

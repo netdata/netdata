@@ -843,6 +843,7 @@ func TestPlanCapture_AuroraFirstRead(t *testing.T) {
 		captureJoinID,
 	)
 	stmt.recordedPlans = 2
+	stmt.databaseBlocked = true // Recorded plans need no target connection.
 
 	pt.expectVersion("170002")
 	pt.expectVerifiedView(pgssSource, pgssColumns111)
@@ -909,6 +910,7 @@ func TestPlanCapture_AuroraFirstRead(t *testing.T) {
 		// Aurora's calls since the previous read rank the plans in use: 10 here.
 		recordedEvent(PlanSourceAurora, captureSeqScan, "-2054628807", 60, 350, 100, "100% of calls, 5.83 ms mean"),
 	}, events)
+	assert.Empty(t, pt.databases)
 }
 
 func TestPlanCapture_RecordedEventPlanText(t *testing.T) {
@@ -1242,4 +1244,17 @@ func TestPlanEventMessage(t *testing.T) {
 			assert.Equal(t, tc.want, planEventMessage(&tc.ev, tc.now, tc.before))
 		})
 	}
+}
+
+func TestPlanCapture_InaccessibleDatabase(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	st := charted(stmtJoin, captureJoinID)
+	st.databaseBlocked = true
+	pt.expectGenericCapture([]CaptureStatement{captureJoinID}, st)
+
+	var log eventLog
+	round, events := log.run(t, pt.router.NewPlanCapture(), captureAt, captureJoinID)
+	assert.Equal(t, CaptureRound{Failed: map[int]int{400: 1}}, round)
+	assert.Empty(t, events)
+	assert.Empty(t, pt.databases)
 }

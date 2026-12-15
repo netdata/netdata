@@ -54,7 +54,9 @@ int spawn_server_exec_kill(SPAWN_SERVER *server, SPAWN_INSTANCE *si, int timeout
 // deadlines. Other backends retain their kill behavior. The caller must have stopped reading stdout.
 // If the spawn server fails, graceful draining is not guaranteed: legacy cleanup escalates immediately;
 // owned-group cleanup cannot guarantee termination without its server and does not signal a cached PGID.
-int spawn_server_exec_shutdown(SPAWN_SERVER *server, SPAWN_INSTANCE *si, int timeout_ms);
+// *signalled (optional) indicates that shutdown attempted termination without first observing an exit.
+// A failed signal or a request to terminate an owned group also counts as an attempt.
+int spawn_server_exec_shutdown(SPAWN_SERVER *server, SPAWN_INSTANCE *si, int timeout_ms, bool *signalled);
 int spawn_server_exec_wait(SPAWN_SERVER *server, SPAWN_INSTANCE *si);
 
 typedef enum __attribute__((packed)) {

@@ -56,8 +56,12 @@ const (
 		"page refreshes, the same choice changes nothing more and answers what it did. A choice is good for a " +
 		"minute or two, while this Agent's role in the group stays as listed; choose the group again to repeat the " +
 		"request."
-	renewal = " Collection plugins learn the new answer at their next renewal, within 5 s by default; ha-status " +
-		"shows the effect."
+	renewal = " Collection plugins check ownership at each renewal, every 5 s by default. If a unit's last " +
+		"lease expires, the plugin may need another renewal to get the decision."
+	plannedHandover = " For a planned handover, run ha-resume on the new member if it is in forced standby. " +
+		"In the Units view of ha-status, wait for Candidates to list it for each unit you want to move. " +
+		"Run ha-takeover on the new member. Before stopping the old member, verify that Owner shows the new " +
+		"member for each unit and that each job produces fresh samples there."
 )
 
 // method is one operator Function.
@@ -74,8 +78,8 @@ var methods = []method{
 		name:         "High Availability Takeover",
 		help: "Makes this Agent the active member of the chosen high availability group (group:<name>). The member " +
 			"takes over with a takeover epoch above every epoch it has seen, and the previous active member steps " +
-			"down when it sees it; both collect until then. It also ends a forced standby on this member." +
-			renewal + accessAndListing,
+			"down when it sees the change. The takeover also ends a forced standby on this member." +
+			plannedHandover + renewal + accessAndListing,
 		action:   status.ActionTakeover,
 		canceled: "High availability takeover request canceled",
 	},
@@ -84,9 +88,9 @@ var methods = []method{
 		functionName: standbyFunctionName,
 		name:         "High Availability Forced Standby",
 		help: "Holds this Agent's member of the chosen high availability group in forced standby (group:<name>). The " +
-			"member gives up the active role and every unit it collects, and takes no part in the election until " +
-			"ha-resume or ha-takeover; the hold survives restarts. Peers take over after their hold-down, so for a " +
-			"planned handover run ha-takeover on the target member first." + renewal + accessAndListing,
+			"member gives up the active role and all units the group coordinates. Jobs running without coordination " +
+			"can still collect. The member takes no part in elections until ha-resume or ha-takeover, even across " +
+			"restarts." + plannedHandover + renewal + accessAndListing,
 		action:   status.ActionHold,
 		canceled: "High availability forced standby request canceled",
 	},

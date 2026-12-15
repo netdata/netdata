@@ -140,6 +140,7 @@ size_t inicfg_foreach_value_in_section(struct config *root, const char *section,
 void inicfg_set_default_raw_value(struct config *root, const char *section, const char *name, const char *value);
 
 int inicfg_exists(struct config *root, const char *section, const char *name);
+bool inicfg_section_exists(struct config *root, const char *section);
 int inicfg_move(struct config *root, const char *section_old, const char *name_old, const char *section_new, const char *name_new);
 int inicfg_move_everywhere(struct config *root, const char *name_old, const char *name_new);
 
@@ -171,6 +172,7 @@ extern struct config netdata_config;
 
 bool stream_conf_needs_dbengine(struct config *root);
 bool stream_conf_has_api_enabled(struct config *root);
+size_t stream_conf_api_keys_not_uuid(struct config *root);
 
 /**
  * Free all configuration resources
