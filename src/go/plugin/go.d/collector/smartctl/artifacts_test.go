@@ -26,7 +26,7 @@ func TestMetadataDocumentsCharts(t *testing.T) {
 		attrUnit    = "Celsius"
 	)
 
-	// The V1 fixture comparison covers vendor-specific contexts and units.
+	// The chart snapshot covers vendor-specific contexts and units.
 	fixed := make(map[string]charttpl.Chart)
 	attribute := make(map[string]charttpl.Chart)
 	for _, mock := range []*mockSmartctlCliExec{prepareMockOkTypeSata(), prepareMockOkTypeScsi(), prepareMockSSD()} {

@@ -110,9 +110,12 @@ types.
 The parity test and its V1 golden (the frozen V1 output it compares against) prove the migration during development.
 They and any V1-only test helpers MUST be removed before the migration merges. Afterwards `charts.yaml` is the source
 of truth: kept tests prove collector behavior and MUST NOT restate the template
-(`.agents/skills/collectors-go-framework-v2/chart-template.md`, "Never restate an artifact"). Record each intended
-difference from V1 in the compatibility manifest and the PR description, not in a kept test. Before finishing, audit
-imports and prove no non-test file imports the old V1 path or parity bridge.
+(`.agents/skills/collectors-go-framework-v2/chart-template.md`, "Never restate an artifact"). A collector that builds
+its templates in Go has no `charts.yaml` diff to review, so it SHOULD turn the V1 golden into a snapshot of its current
+chart output that a test flag regenerates; a chart change then shows as a snapshot diff in review (`smartctl`
+`TestCollector_ChartSnapshot`). Record each intended difference from V1 in the compatibility manifest and the PR
+description, not in a kept test. Before finishing, audit imports and prove no non-test file imports the old V1 path or
+parity bridge.
 
 From `src/go`, run an import audit for the migrated collector:
 
@@ -403,8 +406,10 @@ Prefer small coherent commits:
 3. Convert charts to `charts.yaml` while preserving contexts, dimension names and the other contracts in "What Must
    Stay Stable".
 4. Update synchronized integration artifacts.
-5. Once parity is proven, remove the V1 comparison test, its golden and any V1-only test helpers, and record the
-   result and any intended differences in the PR description.
+5. Once parity is proven, remove the V1 comparison test, its golden and any V1-only test helpers (a collector that
+   builds its templates in Go turns the golden into a regenerable snapshot instead, see
+   [Parity During Development](#parity-during-development)), and record the result and any intended differences in
+   the PR description.
 6. Add follow-up enrichment only in a separate batch.
 
 If the migration requires a framework change, stop and follow `src/go/plugin/framework/docs/changing-framework-code.md`
