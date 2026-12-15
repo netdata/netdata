@@ -80,10 +80,10 @@ func runFakeSmartctl(behavior string, args []string) int {
 func TestCollector_SATDiscoverySurvivesOptionalLogFailure(t *testing.T) {
 	t.Setenv(fakeSmartctlEnv, "sat")
 	t.Cleanup(ndexec.SetRunnerPathsForTests("", os.Args[0]))
-	c := New()
-	c.exec = newNdsudoSmartctlCli(30*time.Second, c.Logger)
+	collr := New()
+	collr.exec = newNdsudoSmartctlCli(30*time.Second, collr.Logger)
 
-	out := newTestJob(t, c).collect(t)
+	out := newTestJob(t, collr).collect(t)
 	assert.Equal(t, map[string]int64{"device_sda_type_sat_temperature/temperature": 32}, out.values)
 	assert.Len(t, out.created, 1)
 }

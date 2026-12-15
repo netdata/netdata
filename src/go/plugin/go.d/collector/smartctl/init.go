@@ -12,22 +12,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-func (c *Collector) validateConfig() error {
-	switch c.NoCheckPowerMode {
-	case "never", "sleep", "standby", "idle":
-	default:
-		return fmt.Errorf("invalid power mode '%s'", c.NoCheckPowerMode)
-	}
-
-	for _, v := range c.ExtraDevices {
-		if v.Name == "" || v.Type == "" {
-			return fmt.Errorf("invalid extra device: name and type must both be provided, got name='%s' type='%s'", v.Name, v.Type)
-		}
-	}
-
-	return nil
-}
-
 func (c *Collector) initDeviceSelector() (matcher.Matcher, error) {
 	if c.DeviceSelector == "" {
 		return matcher.TRUE(), nil

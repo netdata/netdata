@@ -19,6 +19,12 @@ type smartDevice struct {
 	data *gjson.Result
 }
 
+// hasIdentity reports whether the response names the device and its type,
+// which the device's charts are identified by.
+func (d *smartDevice) hasIdentity() bool {
+	return d.deviceName() != "" && d.deviceType() != ""
+}
+
 func (d *smartDevice) deviceName() string {
 	v := d.data.Get("device.name").String()
 	return strings.TrimPrefix(v, "/dev/")

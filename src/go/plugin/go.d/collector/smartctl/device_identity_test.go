@@ -49,13 +49,13 @@ func TestNewDeviceIdentity(t *testing.T) {
 				typ = "nvme"
 			}
 			id := newDeviceIdentity(test.name, typ)
-			assert.Equal(t, -1, strings.IndexFunc(id.prefix, unicode.IsSpace))
+			assert.Equal(t, -1, strings.IndexFunc(id.chartIDPrefix, unicode.IsSpace))
 			assert.Equal(t, id, newDeviceIdentity(test.name, typ), "identity must be deterministic")
 			if test.wantExact != "" {
-				assert.Equal(t, test.wantExact, id.prefix)
+				assert.Equal(t, test.wantExact, id.chartIDPrefix)
 			} else {
-				assert.True(t, strings.HasPrefix(id.prefix, test.wantNamePrefix), id.prefix)
-				assert.True(t, strings.HasSuffix(id.prefix, "_type_nvme_"), id.prefix)
+				assert.True(t, strings.HasPrefix(id.chartIDPrefix, test.wantNamePrefix), id.chartIDPrefix)
+				assert.True(t, strings.HasSuffix(id.chartIDPrefix, "_type_nvme_"), id.chartIDPrefix)
 			}
 			identities[name] = id
 		})
@@ -65,7 +65,7 @@ func TestNewDeviceIdentity(t *testing.T) {
 	for leftName, left := range identities {
 		for rightName, right := range identities {
 			if leftName != rightName {
-				assert.NotEqual(t, left.prefix, right.prefix, "%s and %s", leftName, rightName)
+				assert.NotEqual(t, left.chartIDPrefix, right.chartIDPrefix, "%s and %s", leftName, rightName)
 			}
 		}
 	}

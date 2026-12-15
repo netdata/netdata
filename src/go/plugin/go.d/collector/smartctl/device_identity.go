@@ -9,10 +9,13 @@ import (
 	"unicode"
 )
 
+// deviceIdentity identifies a device's charts by the name and type in its
+// smartctl response. Whitespace becomes '_', with a digest of the raw values
+// appended so that normalized names cannot alias.
 type deviceIdentity struct {
-	name   string
-	typ    string
-	prefix string
+	name          string
+	typ           string
+	chartIDPrefix string
 }
 
 func newDeviceIdentity(name, typ string) deviceIdentity {
@@ -26,9 +29,9 @@ func newDeviceIdentity(name, typ string) deviceIdentity {
 	}
 
 	return deviceIdentity{
-		name:   name,
-		typ:    typ,
-		prefix: fmt.Sprintf("device_%s_type_%s_", name, typ),
+		name:          name,
+		typ:           typ,
+		chartIDPrefix: fmt.Sprintf("device_%s_type_%s_", name, typ),
 	}
 }
 

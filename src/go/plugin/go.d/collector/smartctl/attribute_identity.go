@@ -9,8 +9,12 @@ type smartAttributeIdentity struct {
 	name     string
 }
 
+// smartAttributeIdentities maps a SMART attribute ID to the name that its
+// chart context and dimension use.
 type smartAttributeIdentities map[string]smartAttributeIdentity
 
+// newSmartAttributeIdentities names each chartable attribute after its
+// cleaned name, appending the attribute ID when several attributes share it.
 func newSmartAttributeIdentities(attrs []*smartAttribute) smartAttributeIdentities {
 	groups := make(map[string]int)
 	for _, attr := range attrs {
@@ -41,7 +45,15 @@ func disambiguateSmartAttributeName(baseName, id string) string {
 }
 
 func isSmartAttrChartable(attr *smartAttribute) bool {
-	return isSmartAttrValid(attr) &&
+	return attr.id() != "" &&
+		attr.name() != "" &&
 		!strings.HasPrefix(attr.name(), "Unknown") &&
 		!strings.HasPrefix(attr.name(), "Not_In_Use")
+}
+
+var attrNameReplacer = strings.NewReplacer("/", "_")
+
+func cleanAttributeName(attrName string) string {
+	attrName, _ = replaceIDWhitespace(attrNameReplacer.Replace(attrName))
+	return strings.ToLower(attrName)
 }

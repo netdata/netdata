@@ -3,14 +3,11 @@
 package smartctl
 
 import (
-	"bytes"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 // Reduced smartctl JSON shapes from smartmontools/smartmontools#468 (ATA)
@@ -61,15 +58,15 @@ func TestCollector_SSDMissingReading(t *testing.T) {
 		"outside byte range":   {"SCSI", `"scsi_percentage_used_endurance_indicator":256`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := New()
-			c.exec = &mockSmartctlCliExec{
+			collr := New()
+			collr.exec = &mockSmartctlCliExec{
 				scanData: deviceScanData(t, "auto", test.protocol, "/dev/sda"),
 				deviceDataFunc: func(_, _, _ string) ([]byte, error) {
 					return []byte(`{"device":{"name":"/dev/sda","type":"auto","protocol":"` + test.protocol +
 						`"},"temperature":{"current":32},` + test.fields + `}`), nil
 				},
 			}
-			out := newTestJob(t, c).collect(t)
+			out := newTestJob(t, collr).collect(t)
 			assert.Equal(t, map[string]int64{"device_sda_type_auto_temperature/temperature": 32}, out.values)
 			assert.Len(t, out.created, 1)
 		})
@@ -78,8 +75,8 @@ func TestCollector_SSDMissingReading(t *testing.T) {
 
 func TestCollector_SSDEnduranceLifecycle(t *testing.T) {
 	const id = "device_sda_type_sat_percentage_used_endurance"
-	c := New()
-	clock := setManualClock(c)
+	collr := New()
+	clock := setManualClock(collr)
 	var data []byte
 	mock := &mockSmartctlCliExec{
 		scanData: deviceScanData(t, "sat", "ATA", "/dev/sda"),
@@ -87,11 +84,11 @@ func TestCollector_SSDEnduranceLifecycle(t *testing.T) {
 			return data, nil
 		},
 	}
-	c.exec = mock
+	collr.exec = mock
 
-	job := newTestJob(t, c)
+	job := newTestJob(t, collr)
 	poll := func() publication {
-		clock.advance(c.PollDevicesEvery.Duration() + time.Second)
+		clock.advance(collr.PollDevicesEvery.Duration() + time.Second)
 		return job.collect(t)
 	}
 	missing := []byte(`{"smartctl":{"exit_status":4},"device":{"name":"/dev/sda","type":"sat"},"temperature":{"current":32}}`)
@@ -122,72 +119,8 @@ func TestCollector_SSDEnduranceLifecycle(t *testing.T) {
 	assert.Empty(t, recovered.created)
 
 	mock.scanData = []byte(`{"devices":[]}`)
-	clock.advance(c.ScanEvery.Duration())
+	clock.advance(collr.ScanEvery.Duration())
 	empty := poll()
 	assert.Empty(t, empty.values)
 	assert.ElementsMatch(t, []string{id, "device_sda_type_sat_temperature"}, empty.removed)
-}
-
-// Measure steady device polls including JSON handling, excluding external command latency.
-func BenchmarkDevicePoll(b *testing.B) {
-	withReading := func(data []byte, field string) []byte {
-		prefix := bytes.TrimSuffix(bytes.TrimSpace(data), []byte("}"))
-		return append(bytes.Clone(prefix), ","+field+"}"...)
-	}
-	for name, data := range map[string][]byte{
-		"ATA": dataTypeSataDeviceSSDSdc,
-		"ATAEndurance": withReading(dataTypeSataDeviceSSDSdc,
-			`"ata_device_statistics":{"pages":[{"number":7,"table":[{"offset":8,"value":3,"flags":{"valid":true}}]}]}`),
-		"SASEndurance": withReading(dataTypeScsiDeviceSda, `"scsi_percentage_used_endurance_indicator":20`),
-		"NVMe":         dataTypeNvmeDeviceNvme0,
-	} {
-		b.Run(name, func(b *testing.B) {
-			c := New()
-			c.NoCheckPowerMode = "never"
-			c.exec = &mockSmartctlCliExec{
-				scanData:       []byte(`{"devices":[{"name":"/dev/sda","type":"auto"}]}`),
-				deviceDataFunc: func(_, _, _ string) ([]byte, error) { return data, nil },
-			}
-			require.NoError(b, c.collect())
-			require.NotEmpty(b, c.ChartTemplateSet().Entries())
-			b.ReportAllocs()
-			for b.Loop() {
-				c.forceDevicePoll = true
-				if err := c.collect(); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
-	}
-}
-
-// Include the V2 store commit on both the common cached path and full device polls.
-func BenchmarkCollectionCycle(b *testing.B) {
-	for _, mode := range []string{"cached", "poll"} {
-		b.Run(mode, func(b *testing.B) {
-			c := New()
-			c.exec = prepareMockOkTypeSata()
-			ctx := b.Context()
-			managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
-			require.True(b, ok)
-			cycle := managed.CycleController()
-			collect := func() {
-				cycle.BeginCycle()
-				if err := c.Collect(ctx); err != nil {
-					cycle.AbortCycle()
-					b.Fatal(err)
-				}
-				if err := cycle.CommitCycleSuccess(); err != nil {
-					b.Fatal(err)
-				}
-			}
-			collect()
-			require.Len(b, c.ChartTemplateSet().Entries(), 2)
-			b.ReportAllocs()
-			for b.Loop() {
-				c.forceDevicePoll = mode == "poll"
-				collect()
-			}
-		})
-	}
 }

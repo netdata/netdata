@@ -13,7 +13,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -39,7 +38,6 @@ func New() *Collector {
 			PollDevicesEvery: confopt.Duration(time.Minute * 5),
 			NoCheckPowerMode: "standby",
 			DeviceSelector:   "*",
-			ConcurrentScans:  0, // Default to sequential
 		},
 		store:           metrix.NewCollectorStore(),
 		now:             time.Now,
@@ -49,23 +47,6 @@ func New() *Collector {
 	}
 }
 
-type (
-	Config struct {
-		UpdateEvery      int                 `yaml:"update_every,omitempty" json:"update_every"`
-		Timeout          confopt.Duration    `yaml:"timeout,omitempty" json:"timeout"`
-		ScanEvery        confopt.Duration    `yaml:"scan_every,omitempty" json:"scan_every"`
-		PollDevicesEvery confopt.Duration    `yaml:"poll_devices_every,omitempty" json:"poll_devices_every"`
-		NoCheckPowerMode string              `yaml:"no_check_power_mode,omitempty" json:"no_check_power_mode"`
-		DeviceSelector   string              `yaml:"device_selector,omitempty" json:"device_selector"`
-		ExtraDevices     []ConfigExtraDevice `yaml:"extra_devices,omitempty" json:"extra_devices"`
-		ConcurrentScans  int                 `yaml:"concurrent_scans,omitempty" json:"concurrent_scans"`
-	}
-	ConfigExtraDevice struct {
-		Name string `yaml:"name" json:"name"`
-		Type string `yaml:"type" json:"type"`
-	}
-)
-
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" data:""`
@@ -73,27 +54,19 @@ type Collector struct {
 	store     metrix.CollectorStore
 	templates *chartengine.TemplateSet
 
-	exec smartctlCli
-
+	exec     smartctlCli
 	deviceSr matcher.Matcher
+	now      func() time.Time
 
-	now            func() time.Time
-	lastScanTime   time.Time
 	forceScan      bool
-	scannedDevices map[string]*scanDevice
+	lastScanTime   time.Time
+	scannedDevices map[string]*scanDevice // by scanDevice.key()
 
-	lastDevicePollTime time.Time
 	forceDevicePoll    bool
+	lastDevicePollTime time.Time
 
-	attachedDevices  map[string]*attachedDevice
+	attachedDevices  map[string]*attachedDevice // by scanDevice.key()
 	templatesChanged bool
-}
-
-type attachedDevice struct {
-	id        deviceIdentity
-	group     charttpl.Group
-	metrics   deviceMetrics
-	available bool
 }
 
 func (c *Collector) Configuration() any {
@@ -102,18 +75,18 @@ func (c *Collector) Configuration() any {
 
 func (c *Collector) Init(context.Context) error {
 	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("config validation: %s", err)
+		return fmt.Errorf("config validation: %w", err)
 	}
 
 	sr, err := c.initDeviceSelector()
 	if err != nil {
-		return fmt.Errorf("device selector initialization: %v", err)
+		return fmt.Errorf("device selector initialization: %w", err)
 	}
 	c.deviceSr = sr
 
 	smartctlExec, err := c.initSmartctlCli()
 	if err != nil {
-		return fmt.Errorf("smartctl exec initialization: %v", err)
+		return fmt.Errorf("smartctl exec initialization: %w", err)
 	}
 	c.exec = smartctlExec
 
@@ -125,12 +98,10 @@ func (c *Collector) Check(context.Context) error {
 	if err := c.collect(); err != nil {
 		return err
 	}
-	for _, dev := range c.attachedDevices {
-		if dev.available {
-			return nil
-		}
+	if !c.hasAvailableDevice() {
+		return errors.New("no metrics collected")
 	}
-	return errors.New("no metrics collected")
+	return nil
 }
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
@@ -142,14 +113,13 @@ func (c *Collector) Collect(context.Context) error {
 	if err := c.collect(); err != nil {
 		return err
 	}
-	var collected bool
 	for _, dev := range c.attachedDevices {
 		dev.metrics.write()
-		collected = collected || dev.available
 	}
 	// A changed inventory must reach the planner to retire old charts, even
 	// when no remaining disk answered. Otherwise a failed poll backs off.
-	if !collected && (previous == nil || previous == c.templates) {
+	templatesReplaced := previous != nil && previous != c.templates
+	if !c.hasAvailableDevice() && !templatesReplaced {
 		return errors.New("no metrics collected")
 	}
 	return nil

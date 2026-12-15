@@ -10,25 +10,28 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
+// deviceMetrics keeps the readings of a device's last poll, which Collect
+// writes every cycle until the next poll replaces them.
+//
 // Only snapshot MeasureSet gauges can report an unavailable field. A disk
 // can lose any reading between Check and the first scheduled poll, when
 // omitting the reading would also hide its chart or dimension.
 type deviceMetrics struct {
-	gauges []deviceGauge
-	status *readingPair
-	attrs  map[string]*readingPair
-	scsi   []scsiErrors
+	gauges     []deviceGauge
+	status     *readingPair
+	attrs      map[string]*readingPair // by SMART attribute ID
+	scsiErrors []scsiErrorCounter
 }
 
 type deviceGauge struct {
 	name   string
 	read   func(*smartDevice) (int64, bool)
-	metric metrix.SnapshotMeasureSetGauge
-	value  [1]float64
+	metric metrix.SnapshotMeasureSetGauge // bound on the first reading
+	values [1]float64
 }
 
-type scsiErrors struct {
-	op string
+type scsiErrorCounter struct {
+	op string // read, write or verify
 	*readingPair
 }
 
@@ -57,21 +60,30 @@ func newReadingPair(meter metrix.SnapshotMeter, name, first, second string) *rea
 // A poll replaces every reading, including those of sleeping and failed disks.
 func (m *deviceMetrics) reset() {
 	for i := range m.gauges {
-		m.gauges[i].value[0] = math.NaN()
+		m.gauges[i].values[0] = math.NaN()
 	}
 	gaps := [2]float64{math.NaN(), math.NaN()}
 	if m.status != nil {
 		m.status.values = gaps
 	}
-	for _, log := range m.scsi {
-		log.values = gaps
+	for _, counter := range m.scsiErrors {
+		counter.values = gaps
 	}
 	for _, attr := range m.attrs {
 		attr.values = gaps
 	}
 }
 
+// read stores the readings of a poll response and reports whether it had any.
 func (m *deviceMetrics) read(store metrix.CollectorStore, dev *smartDevice) bool {
+	available := m.readGauges(store, dev)
+	available = m.readStatus(dev) || available
+	available = m.readSCSIErrors(dev) || available
+	available = m.readAttributes(dev) || available
+	return available
+}
+
+func (m *deviceMetrics) readGauges(store metrix.CollectorStore, dev *smartDevice) bool {
 	available := false
 	var meter metrix.SnapshotMeter
 	for i := range m.gauges {
@@ -88,33 +100,47 @@ func (m *deviceMetrics) read(store metrix.CollectorStore, dev *smartDevice) bool
 			}
 			g.metric = meter.MeasureSetGauge(g.name, metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{Name: "value"}))
 		}
-		g.value[0] = float64(value)
+		g.values[0] = float64(value)
 		available = true
 	}
-	if passed, ok := dev.smartStatusPassed(); ok && m.status != nil {
-		m.status.values = [2]float64{0, 1}
-		if passed {
-			m.status.values = [2]float64{1, 0}
-		}
-		available = true
-	}
+	return available
+}
 
-	if len(m.scsi) > 0 {
-		log := dev.data.Get("scsi_error_counter_log")
-		for _, row := range m.scsi {
-			fields := log.Get(row.op)
-			if v := fields.Get("total_errors_corrected"); v.Exists() {
-				row.values[0] = float64(v.Int())
-				available = true
-			}
-			if v := fields.Get("total_uncorrected_errors"); v.Exists() {
-				row.values[1] = float64(v.Int())
-				available = true
-			}
+func (m *deviceMetrics) readStatus(dev *smartDevice) bool {
+	passed, ok := dev.smartStatusPassed()
+	if !ok || m.status == nil {
+		return false
+	}
+	m.status.values = [2]float64{0, 1}
+	if passed {
+		m.status.values = [2]float64{1, 0}
+	}
+	return true
+}
+
+func (m *deviceMetrics) readSCSIErrors(dev *smartDevice) bool {
+	if len(m.scsiErrors) == 0 {
+		return false
+	}
+	available := false
+	log := dev.data.Get("scsi_error_counter_log")
+	for _, counter := range m.scsiErrors {
+		fields := log.Get(counter.op)
+		if v := fields.Get("total_errors_corrected"); v.Exists() {
+			counter.values[0] = float64(v.Int())
+			available = true
+		}
+		if v := fields.Get("total_uncorrected_errors"); v.Exists() {
+			counter.values[1] = float64(v.Int())
+			available = true
 		}
 	}
+	return available
+}
 
-	// Attribute IDs remain stable even if a later poll renames or omits a row.
+// Attribute IDs remain stable even if a later poll renames or omits a row.
+func (m *deviceMetrics) readAttributes(dev *smartDevice) bool {
+	available := false
 	attrs, _ := dev.ataSmartAttributeTable()
 	for _, attr := range attrs {
 		reading := m.attrs[attr.id()]
@@ -138,14 +164,14 @@ func (m *deviceMetrics) write() {
 	for i := range m.gauges {
 		g := &m.gauges[i]
 		if g.metric != nil {
-			g.metric.ObservePoint(metrix.MeasureSetPoint{Values: g.value[:]})
+			g.metric.ObservePoint(metrix.MeasureSetPoint{Values: g.values[:]})
 		}
 	}
 	if m.status != nil {
 		m.status.write()
 	}
-	for _, row := range m.scsi {
-		row.write()
+	for _, counter := range m.scsiErrors {
+		counter.write()
 	}
 	for _, attr := range m.attrs {
 		attr.write()
