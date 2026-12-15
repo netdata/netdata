@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
@@ -76,14 +75,7 @@ type router struct {
 	cfg  FunctionsConfig
 	log  *logger.Logger
 
-	// top-queries source discovery caches (per-instance to handle different SQL Server versions).
-	// Each probe has its own lock so they cannot block each other on the database round trip.
-	queryStoreColsMu      sync.RWMutex
-	queryStoreCols        map[string]bool
-	queryStoreSupportedMu sync.RWMutex
-	queryStoreSupported   *bool // nil until the capability probe has run
-	planCacheColsMu       sync.RWMutex
-	planCacheCols         map[string]bool
+	queryStore *queryStore
 
 	handlers map[string]funcapi.MethodHandler
 }
@@ -94,10 +86,11 @@ func NewRouter(deps Deps, log *logger.Logger, cfg FunctionsConfig) funcapi.Metho
 
 func newRouter(deps Deps, log *logger.Logger, cfg FunctionsConfig) *router {
 	r := &router{
-		deps:     deps,
-		log:      log,
-		cfg:      cfg,
-		handlers: make(map[string]funcapi.MethodHandler),
+		deps:       deps,
+		log:        log,
+		cfg:        cfg,
+		queryStore: newQueryStore(deps),
+		handlers:   make(map[string]funcapi.MethodHandler),
 	}
 	r.handlers[topQueriesMethodID] = newFuncTopQueries(r)
 	r.handlers[deadlockInfoMethodID] = newFuncDeadlockInfo(r)

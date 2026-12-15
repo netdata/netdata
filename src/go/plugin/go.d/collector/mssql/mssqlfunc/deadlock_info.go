@@ -674,10 +674,10 @@ func buildDeadlockRows(parseRes mssqlDeadlockParseResult, deadlockID string, dbN
 			isVictim = "true"
 		}
 
-		queryText := strmutil.TruncateText(strings.TrimSpace(txn.queryText), topQueriesMaxTextLength)
+		queryText := strmutil.TruncateText(strings.TrimSpace(txn.queryText), maxQueryTextLength)
 		lockMode := formatLockMode(strings.TrimSpace(txn.lockMode))
 		lockStatus := strings.TrimSpace(txn.lockStatus)
-		waitResource := strmutil.TruncateText(strings.TrimSpace(txn.waitResource), topQueriesMaxTextLength)
+		waitResource := strmutil.TruncateText(strings.TrimSpace(txn.waitResource), maxQueryTextLength)
 
 		rows = append(rows, deadlockRowData{
 			rowID:        fmt.Sprintf("%s:%s", deadlockID, processID),

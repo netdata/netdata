@@ -26,9 +26,9 @@ func TestIntegration_TopQueriesSQL(t *testing.T) {
 	defer cancel()
 	require.NoError(t, db.PingContext(ctx))
 
-	for name, source := range map[string]topQueriesSource{
-		"plan cache":  topQueriesSourcePlanCache,
-		"query store": topQueriesSourceQueryStore,
+	for name, source := range map[string]statsSource{
+		"plan cache":  statsSourcePlanCache,
+		"query store": statsSourceQueryStore,
 	} {
 		t.Run(name, func(t *testing.T) {
 			router := newTestRouter(nil)
@@ -45,15 +45,15 @@ func TestIntegration_TopQueriesSQL(t *testing.T) {
 				"avgRows": 4.75, "lastRows": 3,
 				"avgDop": 2.75, "lastDop": 3,
 			}
-			var cols []topQueriesColumn
-			for _, col := range topQueriesColumns {
+			var cols []queryColumn
+			for _, col := range queryColumns {
 				if _, ok := wanted[col.Name]; ok || col.Name == "query" || col.Name == "queryHash" {
 					cols = append(cols, col)
 				}
 			}
 			query := h.buildTopQueriesSQL(source, cols, "totalTime", 0, 10)
 			fixtures := topQueriesPlanCacheSQLFixture
-			if source == topQueriesSourcePlanCache {
+			if source == statsSourcePlanCache {
 				query = strings.NewReplacer(
 					"sys.dm_exec_query_stats", "fixture_stats",
 					"sys.dm_exec_sql_text(qs.sql_handle)", "(SELECT text, dbid FROM fixture_text WHERE sql_handle = qs.sql_handle)",
@@ -71,7 +71,7 @@ func TestIntegration_TopQueriesSQL(t *testing.T) {
 			rows, err := db.QueryContext(ctx, fixtures+query)
 			require.NoError(t, err)
 			defer rows.Close()
-			data, err := h.scanDynamicRows(rows, cols)
+			data, err := scanQueryRows(rows, cols)
 			require.NoError(t, err)
 			require.Len(t, data, 1)
 			for i, col := range cols {
