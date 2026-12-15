@@ -289,14 +289,7 @@ func TestCollector_Collect(t *testing.T) {
 			} else {
 				assert.Zero(t, calls)
 			}
-			exp := collecttest.ChartCoverageExpectation{}
-			if !test.checkRevocation || test.revocationErr != nil {
-				exp.ExcludeContextPatterns = append(exp.ExcludeContextPatterns, "x509check.revocation_status")
-			}
-			if !test.checkRevocation || checkOutcome(test.revocationErr) == "" {
-				exp.ExcludeContextPatterns = append(exp.ExcludeContextPatterns, "x509check.revocation_check_status")
-			}
-			collecttest.AssertChartCoverage(t, c, exp)
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }

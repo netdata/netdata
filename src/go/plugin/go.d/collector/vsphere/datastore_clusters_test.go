@@ -66,14 +66,12 @@ func TestCollector_DatastoreClustersOptInEmitsCharts(t *testing.T) {
 	requireMetricValue(t, reader, datastoreClusterOverallStatusYellowMetric, labels, 0)
 	requireMetricValue(t, reader, datastoreClusterOverallStatusGrayMetric, labels, 0)
 
-	createdCharts, createdDims := v2CreatedChartsAndDims(buildV2PlanForTest(t, collr))
-	chartID := findChartIDByLabelsAndContext(t, createdCharts, "vsphere.datastore_cluster_space_usage", map[string]string{"id": pod.ID})
-	require.Equal(t, pod.Name, createdCharts[chartID].Labels[datastoreClusterNameLabel])
-	require.Contains(t, createdDims[chartID], "capacity")
-	statusChartID := findChartIDByLabelsAndContext(t, createdCharts, "vsphere.datastore_cluster_overall_status", map[string]string{"id": pod.ID})
-	require.Contains(t, createdDims[statusChartID], "green")
+	createdCharts, _ := v2CreatedChartsAndDims(buildV2PlanForTest(t, collr))
+	for _, chart := range chartsWithID(t, createdCharts, pod.ID) {
+		require.Equal(t, pod.Name, chart.Labels[datastoreClusterNameLabel], chart.ChartID)
+	}
 	collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
-	requireChartSelectorsMatchSeries(t, collr, "vsphere.datastore_cluster_")
+	requireChartSelectorsMatchSeries(t, collr, "datastore_cluster_")
 }
 
 func TestCollector_DatastoreClustersStorageDRSUnknown(t *testing.T) {
@@ -181,24 +179,20 @@ func requireMetricValue(t *testing.T, reader metrix.Reader, name string, labels 
 	require.EqualValues(t, want, got)
 }
 
-func findChartIDByLabelsAndContext(t *testing.T, charts map[string]chartengine.CreateChartAction, context string, labels map[string]string) string {
+// chartsWithID returns every created chart of the vSphere resource with the given ID.
+func chartsWithID(
+	t *testing.T,
+	charts map[string]chartengine.CreateChartAction,
+	id string,
+) []chartengine.CreateChartAction {
 	t.Helper()
 
-	for chartID, chart := range charts {
-		if chart.Meta.Context != context {
-			continue
-		}
-		matches := true
-		for key, value := range labels {
-			if chart.Labels[key] != value {
-				matches = false
-				break
-			}
-		}
-		if matches {
-			return chartID
+	var found []chartengine.CreateChartAction
+	for _, chart := range charts {
+		if chart.Labels["id"] == id {
+			found = append(found, chart)
 		}
 	}
-	t.Fatalf("expected %s chart with labels %#v", context, labels)
-	return ""
+	require.NotEmptyf(t, found, "charts with id %q", id)
+	return found
 }

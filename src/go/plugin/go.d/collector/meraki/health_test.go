@@ -396,38 +396,30 @@ func TestHealthManagedPublicationAndPlacement(t *testing.T) {
 	healthOnly(c)
 	out := &lockedBuffer{}
 	job := startManagedJob(t, c, out, hostoutput.New())
+	latency := contextOf(t, metricApplianceUplinkLatency)
 	require.Eventually(t, func() bool {
-		if strings.Contains(out.String(), "meraki.appliance_uplink_latency") {
+		if _, hosts := wireCharts(out.String()); hosts[latency] != nil {
 			return true
 		}
 		job.Tick(0)
 		return false
 	}, 5*time.Second, 120*time.Millisecond)
 	wire := out.String()
-	host := ""
-	hostLine := regexp.MustCompile(`^HOST '([^']*)'`)
-	chartLine := regexp.MustCompile(
-		`^CHART .* '(meraki\.appliance_(?:uplink_(?:status|packet_loss|latency|sample_age)|report_age))' `,
-	)
-	hosts := map[string]map[string]bool{}
-	for _, line := range strings.Split(wire, "\n") {
-		if m := hostLine.FindStringSubmatch(line); m != nil {
-			host = m[1]
-		}
-		if m := chartLine.FindStringSubmatch(line); m != nil {
-			if hosts[m[1]] == nil {
-				hosts[m[1]] = map[string]bool{}
-			}
-			hosts[m[1]][host] = true
-		}
-	}
 	devices := readDevices(c)
-	want := map[string]bool{devices["A"].Scope.GUID: true, devices["B"].Scope.GUID: true}
 	require.NotEmpty(t, devices["A"].Scope.GUID)
-	require.Len(t, hosts, 5)
-	for chart, got := range hosts {
-		assert.Equal(t, want, got, chart)
+	// Every appliance health chart is defined on both appliances' nodes.
+	healthMetrics := []string{
+		metricApplianceUplinkStatus,
+		metricApplianceUplinkPacketLoss,
+		metricApplianceUplinkLatency,
+		metricApplianceUplinkSampleAge,
+		metricApplianceReportAge,
 	}
+	want := make(map[string]map[string]bool)
+	for _, metric := range healthMetrics {
+		want[contextOf(t, metric)] = map[string]bool{devices["A"].Scope.GUID: true, devices["B"].Scope.GUID: true}
+	}
+	assert.Equal(t, want, placementOf(t, wire, healthMetrics...))
 	for _, value := range []string{"5.25", "12.5", "25.75"} {
 		assert.Regexp(t, regexp.MustCompile(`(?m)^SET '[^']+' = `+regexp.QuoteMeta(value)+`$`), wire)
 	}
