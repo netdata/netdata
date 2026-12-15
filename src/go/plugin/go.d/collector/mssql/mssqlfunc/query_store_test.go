@@ -5,6 +5,7 @@ package mssqlfunc
 import (
 	"context"
 	"database/sql"
+	"regexp"
 	"testing"
 	"time"
 
@@ -150,12 +151,12 @@ func TestQueryStoreSQL_QuotesDatabaseLabel(t *testing.T) {
 	assert.NotContains(t, query, "''' + name + N'''")
 }
 
-// One database that cannot be opened fails the whole statement.
-func TestQueryStore_ReadsOnlineDatabasesOnly(t *testing.T) {
+// One database that cannot be opened fails the whole statement, so the probe and the statement must leave out the same.
+func TestQueryStore_LeavesOutDatabasesThatCannotBeOpened(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
 	require.NoError(t, err)
 	defer db.Close()
-	mock.ExpectQuery("SELECT TOP 1 name[^;]+state_desc = 'ONLINE'").WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT TOP 1 name" + queryStoreDatabases)).WillReturnError(sql.ErrNoRows)
 
 	store := newQueryStore(&testDeps{
 		db: db,
@@ -163,7 +164,7 @@ func TestQueryStore_ReadsOnlineDatabasesOnly(t *testing.T) {
 
 	_, err = store.columns(context.Background())
 	assert.ErrorIs(t, err, errQueryStoreNotEnabled)
-	assert.Contains(t, store.buildSQL(queryColumns[:4], "calls", "", 10), "state_desc = 'ONLINE'")
+	assert.Contains(t, store.buildSQL(queryColumns[:4], "calls", "", 10), queryStoreDatabases)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

@@ -15,13 +15,15 @@ import (
 // Query Store but no user database has it turned on.
 var errQueryStoreNotEnabled = errors.New("Query Store is not enabled on any user database")
 
-// queryStoreDatabases selects the user databases to read. One database that cannot be opened fails the whole
-// statement, so offline, restoring and recovering databases are left out.
+// queryStoreDatabases selects the user databases to read. One that cannot be opened fails the whole statement, so it
+// leaves out databases that are not online and Always On secondaries that do not accept reads. A database that only
+// lacks a user for the login stays in and fails with a permission error.
 const queryStoreDatabases = `
 FROM sys.databases
 WHERE is_query_store_on = 1
   AND state_desc = 'ONLINE'
-  AND name NOT IN ('master', 'tempdb', 'model', 'msdb')`
+  AND name NOT IN ('master', 'tempdb', 'model', 'msdb')
+  AND (HAS_DBACCESS(name) = 1 OR replica_id IS NULL OR DATABASEPROPERTYEX(name, 'Updateability') <> 'READ_ONLY')`
 
 // queryStore reads Query Store across the user databases of the instance.
 // What the server supports does not change while it is connected, so it is probed once. Each
