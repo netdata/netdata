@@ -101,10 +101,13 @@ func TestCollector_SSDEnduranceLifecycle(t *testing.T) {
 	assert.NotContains(t, first.created, id)
 
 	data = replaceFixtureValue(t, []byte(ataSSD), `"value":0`, `"value":3`)
+	data = replaceFixtureValue(t, data, `"temperature":`, `"model_name":"SSD","serial_number":"disk-b","temperature":`)
 	late := poll()
 	assert.Equal(t, int64(3), late.values[id+"/used"])
-	assert.Contains(t, late.created, id)
+	require.Contains(t, late.created, id)
 	assert.Len(t, late.created, 1)
+	assert.Equal(t, "SSD", late.created[id].Labels["model_name"])
+	assert.Equal(t, "disk-b", late.created[id].Labels["serial_number"])
 
 	data = missing
 	for range 24 {

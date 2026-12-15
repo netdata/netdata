@@ -369,6 +369,7 @@ func TestCollector_RemovesChartsUsingAttachedResponseIdentity(t *testing.T) {
 	scans := [][]byte{
 		nvmeScanData(t, scanName),
 		nvmeScanData(t),
+		nvmeScanData(t, scanName),
 	}
 	scanIndex := 0
 	collr := New()
@@ -398,6 +399,15 @@ func TestCollector_RemovesChartsUsingAttachedResponseIdentity(t *testing.T) {
 	require.Empty(t, second.values)
 	assert.ElementsMatch(t, slices.Collect(maps.Keys(first.created)), second.removed)
 	assert.Empty(t, collr.ChartTemplateSet().Entries())
+
+	// Once removal has been published, an empty cache must trigger backoff.
+	clock.advance(10 * time.Second)
+	_, err := job.cycle(t)
+	require.ErrorContains(t, err, "no metrics collected")
+	clock.advance(2 * time.Minute)
+	recovered := job.collect(t)
+	assert.Len(t, recovered.created, len(first.created))
+	assert.Equal(t, first.values, recovered.values)
 }
 
 func TestCollector_EmitsOnlyChartBackedAttributeMetrics(t *testing.T) {

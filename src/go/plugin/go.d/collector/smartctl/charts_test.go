@@ -272,9 +272,8 @@ func TestCollector_EmptyScan(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := New()
 			c.exec = mock
-			out := newTestJob(t, c).collect(t)
-			assert.Empty(t, out.created)
-			assert.Empty(t, out.values)
+			_, err := newTestJob(t, c).cycle(t)
+			require.ErrorContains(t, err, "no metrics collected")
 		})
 	}
 }

@@ -149,7 +149,7 @@ func (c *Collector) Collect(context.Context) error {
 	}
 	// A changed inventory must reach the planner to retire old charts, even
 	// when no remaining disk answered. Otherwise a failed poll backs off.
-	if !collected && len(c.scannedDevices) > 0 && (previous == nil || previous == c.templates) {
+	if !collected && (previous == nil || previous == c.templates) {
 		return errors.New("no metrics collected")
 	}
 	return nil

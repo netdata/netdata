@@ -51,12 +51,7 @@ func (c *Collector) refreshTemplates() error {
 }
 
 func (c *Collector) newAttachedDevice(dev *smartDevice, id deviceIdentity) (*attachedDevice, error) {
-	meter := c.store.Write().SnapshotMeter("").WithLabels(
-		metrix.Label{Key: "device_name", Value: dev.deviceName()},
-		metrix.Label{Key: "device_type", Value: dev.deviceType()},
-		metrix.Label{Key: "model_name", Value: dev.modelName()},
-		metrix.Label{Key: "serial_number", Value: dev.serialNumber()},
-	)
+	meter := deviceMeter(c.store, dev)
 	d := &attachedDevice{id: id}
 	// Select only device labels. MeasureSet also supplies a synthetic field label.
 	d.group.ChartDefaults = &charttpl.ChartDefaults{
@@ -110,8 +105,8 @@ func (d *attachedDevice) bindDeviceMetrics(dev *smartDevice, meter metrix.Snapsh
 		name := prefix + chart.Context
 		d.group.Metrics = append(d.group.Metrics, name+"_value")
 		d.metrics.gauges = append(d.metrics.gauges, deviceGauge{
-			read:   read,
-			metric: meter.MeasureSetGauge(name, metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{Name: "value"})),
+			name: name,
+			read: read,
 		})
 		chart.Dimensions = []charttpl.Dimension{{Selector: name + "_value", Name: dimension}}
 		d.addChart(chart)

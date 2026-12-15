@@ -21,10 +21,10 @@ type deviceMetrics struct {
 }
 
 type deviceGauge struct {
+	name   string
 	read   func(*smartDevice) (int64, bool)
 	metric metrix.SnapshotMeasureSetGauge
 	value  [1]float64
-	seen   bool
 }
 
 type scsiErrors struct {
@@ -35,6 +35,15 @@ type scsiErrors struct {
 type readingPair struct {
 	metric metrix.SnapshotMeasureSetGauge
 	values [2]float64
+}
+
+func deviceMeter(store metrix.CollectorStore, dev *smartDevice) metrix.SnapshotMeter {
+	return store.Write().SnapshotMeter("").WithLabels(
+		metrix.Label{Key: "device_name", Value: dev.deviceName()},
+		metrix.Label{Key: "device_type", Value: dev.deviceType()},
+		metrix.Label{Key: "model_name", Value: dev.modelName()},
+		metrix.Label{Key: "serial_number", Value: dev.serialNumber()},
+	)
 }
 
 func newReadingPair(meter metrix.SnapshotMeter, name, first, second string) *readingPair {
@@ -62,15 +71,25 @@ func (m *deviceMetrics) reset() {
 	}
 }
 
-func (m *deviceMetrics) read(dev *smartDevice) bool {
+func (m *deviceMetrics) read(store metrix.CollectorStore, dev *smartDevice) bool {
 	available := false
+	var meter metrix.SnapshotMeter
 	for i := range m.gauges {
 		g := &m.gauges[i]
-		if value, ok := g.read(dev); ok {
-			g.value[0] = float64(value)
-			g.seen = true
-			available = true
+		value, ok := g.read(dev)
+		if !ok {
+			continue
 		}
+		// Bind labels on the first reading. The SSD log may become
+		// readable after attachment with new model and serial data.
+		if g.metric == nil {
+			if meter == nil {
+				meter = deviceMeter(store, dev)
+			}
+			g.metric = meter.MeasureSetGauge(g.name, metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{Name: "value"}))
+		}
+		g.value[0] = float64(value)
+		available = true
 	}
 	if passed, ok := dev.smartStatusPassed(); ok && m.status != nil {
 		m.status.values = [2]float64{0, 1}
@@ -118,7 +137,7 @@ func (m *deviceMetrics) read(dev *smartDevice) bool {
 func (m *deviceMetrics) write() {
 	for i := range m.gauges {
 		g := &m.gauges[i]
-		if g.seen {
+		if g.metric != nil {
 			g.metric.ObservePoint(metrix.MeasureSetPoint{Values: g.value[:]})
 		}
 	}

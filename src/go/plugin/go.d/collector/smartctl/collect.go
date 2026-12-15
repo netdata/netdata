@@ -153,7 +153,7 @@ func (c *Collector) updateDevice(result deviceInfoResult) error {
 		c.templatesChanged = true
 	}
 
-	attached.available = attached.metrics.read(dev)
+	attached.available = attached.metrics.read(c.store, dev)
 	return nil
 }
 
