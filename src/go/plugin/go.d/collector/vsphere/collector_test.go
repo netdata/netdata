@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -777,44 +778,38 @@ func buildV2PlanForTest(t *testing.T, collr *Collector) chartengine.Plan {
 	return plan
 }
 
-func requireChartSelectorsMatchSeries(t *testing.T, collr *Collector, contextPrefixes ...string) {
+// requireChartSelectorsMatchSeries requires every dimension of each template chart that charts a metric
+// named with one of metricPrefixes to match a stored series.
+func requireChartSelectorsMatchSeries(t *testing.T, collr *Collector, metricPrefixes ...string) {
 	t.Helper()
 
-	spec, err := charttpl.DecodeYAML([]byte(collr.ChartTemplateYAML()))
+	charts, err := collecttest.ChartTemplateCharts(collr.ChartTemplateYAML())
 	require.NoError(t, err)
 
 	reader := collr.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
-	require.NotZero(t, requireChartGroupSelectorsMatchSeries(t, reader, spec.Groups, contextParts(spec.ContextNamespace), contextPrefixes))
+	matchedCharts := 0
+	for chartContext, chart := range charts {
+		if !slices.ContainsFunc(chart.Dimensions, func(dim charttpl.Dimension) bool {
+			return selectsMetricWithPrefix(t, dim.Selector, metricPrefixes)
+		}) {
+			continue
+		}
+		matchedCharts++
+		for _, dim := range chart.Dimensions {
+			requireSelectorMatchesSeries(t, reader, chartContext, dim.Selector)
+		}
+	}
+	require.NotZero(t, matchedCharts)
 }
 
-func requireChartGroupSelectorsMatchSeries(t *testing.T, reader metrix.Reader, groups []charttpl.Group, parent, contextPrefixes []string) int {
+func selectsMetricWithPrefix(t *testing.T, selector string, prefixes []string) bool {
 	t.Helper()
 
-	matchedContexts := 0
-	for _, group := range groups {
-		parts := append(append([]string(nil), parent...), contextParts(group.ContextNamespace)...)
-		for _, chart := range group.Charts {
-			contextName := strings.Join(append(append([]string(nil), parts...), strings.TrimSpace(chart.Context)), ".")
-			if !matchesAnyContextPrefix(contextName, contextPrefixes) {
-				continue
-			}
-			matchedContexts++
-			for _, dim := range chart.Dimensions {
-				requireSelectorMatchesSeries(t, reader, contextName, dim.Selector)
-			}
-		}
-		matchedContexts += requireChartGroupSelectorsMatchSeries(t, reader, group.Groups, parts, contextPrefixes)
-	}
-	return matchedContexts
-}
-
-func matchesAnyContextPrefix(contextName string, prefixes []string) bool {
-	for _, prefix := range prefixes {
-		if contextName == prefix || strings.HasPrefix(contextName, prefix) {
-			return true
-		}
-	}
-	return false
+	compiled, err := metrixselector.ParseCompiled(selector)
+	require.NoErrorf(t, err, "selector %q", selector)
+	return slices.ContainsFunc(compiled.Meta().MetricNames, func(name string) bool {
+		return slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
+	})
 }
 
 func requireSelectorMatchesSeries(t *testing.T, reader metrix.Reader, contextName, selector string) {
@@ -830,14 +825,6 @@ func requireSelectorMatchesSeries(t *testing.T, reader metrix.Reader, contextNam
 		}
 	})
 	require.Truef(t, matched, "chart context %s selector %q matches no series", contextName, selector)
-}
-
-func contextParts(value string) []string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return nil
-	}
-	return []string{value}
 }
 
 func v2CreatedChartsAndDims(plan chartengine.Plan) (map[string]chartengine.CreateChartAction, map[string]map[string]chartengine.CreateDimensionAction) {

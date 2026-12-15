@@ -41,6 +41,7 @@ func TestCollector_VSANMetricsOptInEmitsCharts(t *testing.T) {
 	reader := collr.MetricStore().Read(metrix.ReadRaw())
 
 	clusterLabels := labelsFromMetrix(collr.vsanClusterLabels(cluster))
+	require.Equal(t, cluster.ID, clusterLabels["id"])
 	requireMetricValue(t, reader, vsanClusterSpaceUsageTotalMetric, clusterLabels, 1000)
 	requireMetricValue(t, reader, vsanClusterSpaceUsageFreeMetric, clusterLabels, 400)
 	requireMetricValue(t, reader, vsanClusterSpaceUsageUsedMetric, clusterLabels, 600)
@@ -55,6 +56,7 @@ func TestCollector_VSANMetricsOptInEmitsCharts(t *testing.T) {
 	requireMetricValue(t, reader, vsanClusterLatencyWriteMetric, clusterLabels, 16)
 
 	hostLabels := labelsFromMetrix(collr.vsanHostLabels(host))
+	require.Equal(t, host.ID, hostLabels["id"])
 	requireMetricValue(t, reader, vsanHostOperationsReadMetric, hostLabels, 20)
 	requireMetricValue(t, reader, vsanHostThroughputReadMetric, hostLabels, 21)
 	requireMetricValue(t, reader, vsanHostLatencyReadMetric, hostLabels, 22)
@@ -65,6 +67,7 @@ func TestCollector_VSANMetricsOptInEmitsCharts(t *testing.T) {
 	requireMetricValue(t, reader, vsanHostLatencyWriteMetric, hostLabels, 26)
 
 	vmLabels := labelsFromMetrix(collr.vsanVMLabels(vm))
+	require.Equal(t, vm.ID, vmLabels["id"])
 	requireMetricValue(t, reader, vsanVMOperationsReadMetric, vmLabels, 30)
 	requireMetricValue(t, reader, vsanVMThroughputReadMetric, vmLabels, 31)
 	requireMetricValue(t, reader, vsanVMLatencyReadMetric, vmLabels, 32)
@@ -72,15 +75,8 @@ func TestCollector_VSANMetricsOptInEmitsCharts(t *testing.T) {
 	requireMetricValue(t, reader, vsanVMThroughputWriteMetric, vmLabels, 34)
 	requireMetricValue(t, reader, vsanVMLatencyWriteMetric, vmLabels, 35)
 
-	createdCharts, createdDims := v2CreatedChartsAndDims(buildV2PlanForTest(t, collr))
-	chartID := findChartIDByLabelsAndContext(t, createdCharts, "vsphere.vsan_cluster_space_usage", map[string]string{"id": cluster.ID})
-	require.Contains(t, createdDims[chartID], "used")
-	hostChartID := findChartIDByLabelsAndContext(t, createdCharts, "vsphere.vsan_host_operations", map[string]string{"id": host.ID})
-	require.Contains(t, createdDims[hostChartID], "read")
-	vmChartID := findChartIDByLabelsAndContext(t, createdCharts, "vsphere.vsan_vm_operations", map[string]string{"id": vm.ID})
-	require.Contains(t, createdDims[vmChartID], "read")
 	collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
-	requireChartSelectorsMatchSeries(t, collr, "vsphere.vsan_")
+	requireChartSelectorsMatchSeries(t, collr, "vsan_")
 }
 
 func TestCollector_VSANSpaceUsageEdgeCases(t *testing.T) {
