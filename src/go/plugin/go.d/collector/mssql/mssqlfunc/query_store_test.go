@@ -147,7 +147,7 @@ func TestQueryStoreSQL_QuotesDatabaseLabel(t *testing.T) {
 	store := newQueryStore(&testDeps{})
 	query := store.buildSQL([]queryColumn{queryColumns[2], queryColumns[3]}, "calls", queryStoreFilter{}, 10)
 
-	assert.Contains(t, query, "QUOTENAME(name, '''')")
+	assert.Contains(t, query, "N' + QUOTENAME(name, '''') + N'")
 	assert.NotContains(t, query, "''' + name + N'''")
 }
 

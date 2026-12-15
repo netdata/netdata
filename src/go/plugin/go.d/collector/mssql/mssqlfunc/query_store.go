@@ -179,7 +179,7 @@ func (s *queryStore) buildSQL(cols []queryColumn, sortColumn string, filter quer
 		return fmt.Sprintf("SELECT TOP %d * FROM (%s) AS combined ORDER BY [%s] DESC;", limit, selectSQL, sortColumn)
 	}
 
-	selectSQL := queryStoreSelectSQL(cols, "' + QUOTENAME(name, '''') + N'", "' + QUOTENAME(name) + N'.", filter.where)
+	selectSQL := queryStoreSelectSQL(cols, "N' + QUOTENAME(name, '''') + N'", "' + QUOTENAME(name) + N'.", filter.where)
 	return fmt.Sprintf(`
 DECLARE @sql NVARCHAR(MAX) = N'';
 
