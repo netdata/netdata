@@ -202,7 +202,7 @@ a *leaf* is the innermost family that holds charts.
   `TestCollector_ChartSnapshot`) is the reviewed record instead.
 - **V1 collectors.** `collecttest.V1ChartsByContext` presents V1 charts (a static list or the templates the collector
   instantiates) as the V1 renderer sends them, so the same metadata checks apply through
-  `collecttest.CheckMetadataMetricsMatchCharts` (the `elasticsearch` and `mssql` artifacts tests).
+  `collecttest.CheckMetadataMetricsMatchCharts` (the `elasticsearch` artifacts test).
 - **Coverage.** `collecttest.AssertChartCoverage` (`src/go/plugin/go.d/pkg/collecttest/chart_coverage.go`) derives the
   expected charts, dimensions and chart variables from the live static or native provider and store, per host scope; do
   not add `RequiredContexts` that repeat it.

@@ -63,9 +63,9 @@ func TestIntegration_MetricsDoNotWaitForFunctions(t *testing.T) {
 		time.Millisecond,
 	)
 
-	mx := c.Collect(ctx)
-	require.NotEmpty(t, mx, "the busy Function connection must not cause a metric gap")
-	assert.Contains(t, mx, "user_connections")
+	require.NoError(t, collectCycle(t, c, ctx))
+	_, ok := c.MetricStore().Read().Value("user_connections", nil)
+	assert.True(t, ok, "the busy Function connection must not cause a metric gap")
 	assert.Equal(t, metricWaits, c.db.Stats().WaitCount)
 	require.NoError(t, busy.Close())
 	response := <-done

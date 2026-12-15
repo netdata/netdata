@@ -1,0 +1,996 @@
+version: v1
+context_namespace: mssql
+
+# Priorities are the published chart order; do not renumber them.
+# Only SQL Server Agent jobs have an inventory that confirms removal, so only their charts expire.
+groups:
+  - family: connections
+    metrics:
+      - user_connections
+      - session_connections_user
+      - session_connections_internal
+    charts:
+      - context: user_connections
+        title: User connections
+        units: connections
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: user_connections
+            name: user
+      - context: session_connections
+        title: Session connections
+        units: connections
+        priority: 70001
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: session_connections_user
+            name: user
+          - selector: session_connections_internal
+            name: internal
+
+  - family: processes
+    metrics:
+      - blocked_processes
+    charts:
+      - context: blocked_processes
+        title: Blocked processes
+        units: processes
+        priority: 70002
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: blocked_processes
+            name: blocked
+
+  - family: queries
+    metrics:
+      - batch_requests
+      - sql_compilations
+      - sql_recompilations
+      - auto_param_attempts
+      - auto_param_safe
+      - auto_param_failed
+    charts:
+      - context: batch_requests
+        title: Batch requests
+        units: requests/s
+        priority: 70003
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: batch_requests
+            name: batch
+      - context: compilations
+        title: SQL compilations
+        units: compilations/s
+        priority: 70004
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_compilations
+            name: compilations
+      - context: recompilations
+        title: SQL re-compilations
+        units: recompilations/s
+        priority: 70005
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_recompilations
+            name: recompilations
+      - context: auto_param_attempts
+        title: Auto-parameterization attempts
+        units: attempts/s
+        priority: 70006
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: auto_param_attempts
+            name: total
+          - selector: auto_param_safe
+            name: safe
+          - selector: auto_param_failed
+            name: failed
+            options:
+              multiplier: -1
+
+  - family: errors
+    metrics:
+      - sql_errors_total
+    charts:
+      - context: sql_errors
+        title: SQL errors
+        units: errors/s
+        priority: 70007
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: sql_errors_total
+            name: errors
+
+  - family: buffer
+    metrics:
+      - buffer_cache_hit_ratio
+      - buffer_page_reads
+      - buffer_page_writes
+      - buffer_checkpoint_pages
+      - buffer_page_life_expectancy
+      - buffer_lazy_writes
+      - buffer_page_lookups
+    charts:
+      - context: buffer_cache_hit_ratio
+        title: Buffer cache hit ratio
+        units: percentage
+        priority: 70008
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: buffer_cache_hit_ratio
+            name: hit_ratio
+      - context: buffer_page_iops
+        title: Buffer page I/O
+        units: pages/s
+        priority: 70009
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: buffer_page_reads
+            name: read
+          - selector: buffer_page_writes
+            name: written
+            options:
+              multiplier: -1
+      - context: buffer_checkpoint_pages
+        title: Buffer checkpoint pages flushed
+        units: pages/s
+        priority: 70010
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: buffer_checkpoint_pages
+            name: flushed
+      - context: buffer_page_life_expectancy
+        title: Buffer page life expectancy
+        units: seconds
+        priority: 70011
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: buffer_page_life_expectancy
+            name: life_expectancy
+      - context: buffer_lazy_writes
+        title: Buffer lazy writes
+        units: writes/s
+        priority: 70012
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: buffer_lazy_writes
+            name: lazy_writes
+      - context: buffer_page_lookups
+        title: Buffer page lookups
+        units: lookups/s
+        priority: 70013
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: buffer_page_lookups
+            name: lookups
+
+  - family: access
+    metrics:
+      - page_splits
+    charts:
+      - context: page_splits
+        title: Page splits
+        units: splits/s
+        priority: 70014
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: page_splits
+            name: page
+
+  - family: memory
+    metrics:
+      - memory_total
+      - memory_connection
+      - memory_pending_grants
+      - memory_external_benefit
+    charts:
+      - context: memory_total
+        title: Total server memory
+        units: bytes
+        priority: 70015
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: memory_total
+            name: memory
+      - context: memory_connection
+        title: Connection memory
+        units: bytes
+        priority: 70016
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: memory_connection
+            name: memory
+      - context: memory_pending_grants
+        title: Pending memory grants
+        units: processes
+        priority: 70017
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: memory_pending_grants
+            name: pending
+      - context: memory_external_benefit
+        title: External benefit of memory
+        units: benefit
+        priority: 70018
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: memory_external_benefit
+            name: benefit
+
+  - family: process memory
+    metrics:
+      - process_memory_resident
+      - process_memory_virtual
+      - process_memory_utilization
+      - process_page_faults
+    charts:
+      - context: process_memory_resident
+        title: Process resident memory (working set)
+        units: bytes
+        priority: 70019
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: process_memory_resident
+            name: resident
+      - context: process_memory_virtual
+        title: Process virtual memory committed
+        units: bytes
+        priority: 70020
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: process_memory_virtual
+            name: virtual
+      - context: process_memory_utilization
+        title: Process memory utilization
+        units: percentage
+        priority: 70021
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: process_memory_utilization
+            name: utilization
+      - context: process_page_faults
+        title: Process page faults
+        units: faults
+        priority: 70022
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: process_page_faults
+            name: page_faults
+
+  - family: os memory
+    metrics:
+      - os_memory_used
+      - os_memory_available
+      - os_pagefile_used
+      - os_pagefile_available
+    charts:
+      - context: os_memory
+        title: OS physical memory
+        units: bytes
+        priority: 70023
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: os_memory_used
+            name: used
+          - selector: os_memory_available
+            name: available
+      - context: os_pagefile
+        title: OS page file
+        units: bytes
+        priority: 70024
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: os_pagefile_used
+            name: used
+          - selector: os_pagefile_available
+            name: available
+
+  - family: db transactions
+    chart_defaults:
+      instances:
+        by_labels: [database]
+    metrics:
+      - database_active_transactions
+      - database_transactions
+      - database_write_transactions
+    charts:
+      - context: database_active_transactions
+        title: Active transactions
+        units: transactions
+        priority: 70025
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_active_transactions
+            name: active
+      - context: database_transactions
+        title: Transactions
+        units: transactions/s
+        priority: 70026
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_transactions
+            name: transactions
+      - context: database_write_transactions
+        title: Write transactions
+        units: transactions/s
+        priority: 70027
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_write_transactions
+            name: write
+
+  - family: db log
+    chart_defaults:
+      instances:
+        by_labels: [database]
+    metrics:
+      - database_log_flushes
+      - database_log_flushed
+      - database_log_growths
+      - database_log_size_used
+      - database_log_size_free
+      - database_log_percent_used
+      - database_log_truncations
+      - database_log_shrinks
+    charts:
+      - context: database_log_flushes
+        title: Log flushes
+        units: flushes/s
+        priority: 70028
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_log_flushes
+            name: flushes
+      - context: database_log_flushed
+        title: Log bytes flushed
+        units: bytes/s
+        priority: 70029
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_log_flushed
+            name: flushed
+      - context: database_log_growths
+        title: Database log growths
+        units: growths
+        priority: 70030
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_log_growths
+            name: growths
+      - context: database_log_file_size
+        title: Transaction log file size
+        units: bytes
+        type: stacked
+        priority: 70031
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_log_size_used
+            name: used
+          - selector: database_log_size_free
+            name: free
+      - context: database_log_percent_used
+        title: Transaction log space utilization
+        units: percentage
+        priority: 70032
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_log_percent_used
+            name: used
+            options:
+              divisor: 100
+      - context: database_log_truncations_shrinks
+        title: Transaction log truncations and shrinks
+        units: events/s
+        priority: 70033
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_log_truncations
+            name: truncations
+          - selector: database_log_shrinks
+            name: shrinks
+
+  - family: db size
+    chart_defaults:
+      instances:
+        by_labels: [database]
+    metrics:
+      - database_data_file_size
+    charts:
+      - context: database_data_file_size
+        title: Data file size
+        units: bytes
+        priority: 70039
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_data_file_size
+            name: size
+
+  - family: db backup
+    chart_defaults:
+      instances:
+        by_labels: [database]
+    metrics:
+      - database_backup_restore_throughput
+    charts:
+      - context: database_backup_restore_throughput
+        title: Backup/Restore throughput
+        units: bytes/s
+        priority: 70040
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_backup_restore_throughput
+            name: throughput
+
+  - family: db status
+    chart_defaults:
+      instances:
+        by_labels: [database]
+    metrics:
+      - database_state
+      - database_access_mode
+    charts:
+      - context: database_state
+        title: Database state
+        units: state
+        priority: 70040
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_state
+      - context: database_read_only
+        title: Database read-only status
+        units: status
+        priority: 70041
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_access_mode
+
+  - family: db io
+    chart_defaults:
+      instances:
+        by_labels: [database]
+    metrics:
+      - database_io_stall_read
+      - database_io_stall_write
+    charts:
+      - context: database_io_stall
+        title: Database I/O stall time
+        units: ms
+        priority: 70034
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: database_io_stall_read
+            name: read
+          - selector: database_io_stall_write
+            name: write
+
+  - family: lock stats
+    chart_defaults:
+      instances:
+        by_labels: [resource]
+    metrics:
+      - lock_stats_deadlocks
+      - lock_stats_waits
+      - lock_stats_timeouts
+      - lock_stats_requests
+    charts:
+      - context: lock_stats_deadlocks
+        title: Deadlocks by lock resource type
+        units: deadlocks/s
+        priority: 70035
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: lock_stats_deadlocks
+            name: deadlocks
+      - context: lock_stats_waits
+        title: Lock waits by lock resource type
+        units: waits/s
+        priority: 70036
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: lock_stats_waits
+            name: waits
+      - context: lock_stats_timeouts
+        title: Lock timeouts by lock resource type
+        units: timeouts/s
+        priority: 70037
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: lock_stats_timeouts
+            name: timeouts
+      - context: lock_stats_requests
+        title: Lock requests by lock resource type
+        units: requests/s
+        priority: 70038
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: lock_stats_requests
+            name: requests
+
+  - family: locks
+    chart_defaults:
+      instances:
+        by_labels: [resource]
+    metrics:
+      - locks_count
+    charts:
+      - context: locks_by_resource
+        title: Locks by resource type
+        units: locks
+        priority: 70042
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: locks_count
+            name: locks
+
+  - family: waits
+    chart_defaults:
+      instances:
+        by_labels: [wait_type]
+    metrics:
+      - wait_total_ms
+      - wait_resource_ms
+      - wait_signal_ms
+      - wait_tasks
+      - wait_max_ms
+    charts:
+      - context: wait_total_time
+        title: Total wait time
+        units: ms
+        priority: 70043
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: wait_total_ms
+            name: duration
+      - context: wait_resource_time
+        title: Resource wait time
+        units: ms
+        priority: 70044
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: wait_resource_ms
+            name: duration
+      - context: wait_signal_time
+        title: Signal wait time
+        units: ms
+        priority: 70045
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: wait_signal_ms
+            name: duration
+      - context: wait_max_time
+        title: Maximum wait time
+        units: ms
+        priority: 70046
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: wait_max_ms
+            name: max_time
+      - context: wait_count
+        title: Wait count
+        units: waits/s
+        priority: 70047
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: wait_tasks
+            name: waits
+
+  - family: jobs
+    chart_defaults:
+      instances:
+        by_labels: [job_name]
+      label_promotion: []
+    metrics:
+      - job_enabled
+      - job_disabled
+      - job_execution_status_unknown
+      - job_execution_status_ok
+      - job_execution_status_warning
+      - job_execution_status_error
+      - job_execution_status_canceled
+      - job_execution_duration
+      - job_execution_age
+      - job_execution_current_time
+    charts:
+      - context: job_status
+        title: Job status
+        units: status
+        priority: 70048
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: job_enabled
+            name: enabled
+          - selector: job_disabled
+            name: disabled
+      - context: job_last_execution_status
+        title: Job last execution status
+        units: status
+        priority: 70049
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: job_execution_status_unknown
+            name: unknown
+          - selector: job_execution_status_ok
+            name: ok
+          - selector: job_execution_status_warning
+            name: warning
+          - selector: job_execution_status_error
+            name: error
+          - selector: job_execution_status_canceled
+            name: canceled
+      - context: job_last_execution_duration
+        title: Job last execution duration
+        units: seconds
+        priority: 70050
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: job_execution_duration
+            name: duration
+      - context: job_last_execution_age
+        title: Job last execution age
+        units: seconds
+        priority: 70051
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: job_execution_age
+            name: age
+      - context: job_current_execution_time
+        title: Job current execution time
+        units: seconds
+        priority: 70052
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: job_execution_current_time
+            name: duration
+
+  - family: replication
+    chart_defaults:
+      instances:
+        by_labels: [publisher_db, publication]
+    metrics:
+      - replication_status
+      - replication_warning_status
+      - replication_latency_avg
+      - replication_latency_best
+      - replication_latency_worst
+      - replication_subscriptions
+      - replication_agents_running
+    charts:
+      - context: replication_status
+        title: Replication status
+        units: status
+        priority: 70053
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: replication_status
+      - context: replication_warning
+        title: Replication warnings
+        units: flags
+        priority: 70054
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: replication_warning_status
+      - context: replication_latency
+        title: Replication latency
+        units: seconds
+        priority: 70054
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: replication_latency_avg
+            name: average
+          - selector: replication_latency_best
+            name: best
+          - selector: replication_latency_worst
+            name: worst
+      - context: replication_subscriptions
+        title: Replication subscriptions
+        units: subscriptions
+        priority: 70054
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: replication_subscriptions
+            name: total
+          - selector: replication_agents_running
+            name: agents_running
+
+  - family: ag health
+    chart_defaults:
+      instances:
+        by_labels: [ag_name]
+    metrics:
+      - ag_sync_health_status
+      - ag_recovery_status
+    charts:
+      - context: ag_sync_health
+        title: Availability group synchronization health
+        units: state
+        priority: 70055
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_sync_health_status
+      - context: ag_recovery_health
+        title: Availability group recovery health
+        units: state
+        priority: 70056
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_recovery_status
+
+  - family: ag replicas
+    chart_defaults:
+      instances:
+        by_labels: [ag_name, replica_server]
+    metrics:
+      - ag_replica_role_state
+      - ag_replica_connected_state
+      - ag_replica_sync_health_status
+    charts:
+      - context: ag_replica_role
+        title: Availability group replica role
+        units: state
+        priority: 70057
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_replica_role_state
+      - context: ag_replica_connected_state
+        title: Availability group replica connected state
+        units: state
+        priority: 70058
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_replica_connected_state
+      - context: ag_replica_sync_health
+        title: Availability group replica synchronization health
+        units: state
+        priority: 70059
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_replica_sync_health_status
+
+  - family: ag databases
+    chart_defaults:
+      instances:
+        by_labels: [ag_name, replica_server, database]
+    metrics:
+      - ag_db_sync_state
+      - ag_db_log_send_queue_size
+      - ag_db_log_send_rate
+      - ag_db_redo_queue_size
+      - ag_db_redo_rate
+      - ag_db_filestream_send_rate
+      - ag_db_secondary_lag_seconds
+      - ag_db_suspension_status
+      - ag_db_failover_status
+      - ag_db_joined_state
+    charts:
+      - context: ag_db_sync_state
+        title: AG database synchronization state
+        units: state
+        priority: 70060
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_db_sync_state
+      - context: ag_db_log_send_queue
+        title: AG database log send queue size
+        units: bytes
+        priority: 70061
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_db_log_send_queue_size
+            name: queue_size
+      - context: ag_db_log_send_rate
+        title: AG database log send rate
+        units: bytes/s
+        priority: 70062
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_db_log_send_rate
+            name: send_rate
+      - context: ag_db_redo_queue
+        title: AG database redo queue size
+        units: bytes
+        priority: 70063
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_db_redo_queue_size
+            name: queue_size
+      - context: ag_db_redo_rate
+        title: AG database redo rate
+        units: bytes/s
+        priority: 70064
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_db_redo_rate
+            name: redo_rate
+      - context: ag_db_filestream_send_rate
+        title: AG database filestream send rate
+        units: bytes/s
+        priority: 70065
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_db_filestream_send_rate
+            name: send_rate
+      - context: ag_db_secondary_lag
+        title: AG database secondary lag
+        units: seconds
+        priority: 70066
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_db_secondary_lag_seconds
+            name: lag
+      - context: ag_db_suspended
+        title: AG database data movement suspended state
+        units: state
+        priority: 70067
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_db_suspension_status
+      - context: ag_db_failover_readiness
+        title: AG database failover readiness
+        units: state
+        priority: 70068
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_db_failover_status
+      - context: ag_db_joined_state
+        title: AG database joined state
+        units: state
+        priority: 70069
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_db_joined_state
+
+  - family: ag cluster
+    metrics:
+      - ag_cluster_quorum_state
+    charts:
+      - context: ag_cluster_quorum_state
+        title: WSFC cluster quorum state
+        units: state
+        priority: 70070
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_cluster_quorum_state
+
+  - family: ag cluster
+    chart_defaults:
+      instances:
+        by_labels: [cluster_member]
+    metrics:
+      - ag_cluster_member_state
+      - ag_cluster_member_quorum_votes
+    charts:
+      - context: ag_cluster_member_state
+        title: WSFC cluster member state
+        units: state
+        priority: 70071
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_cluster_member_state
+      - context: ag_cluster_member_quorum_votes
+        title: WSFC cluster member quorum votes
+        units: votes
+        priority: 70072
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_cluster_member_quorum_votes
+            name: votes
+
+  - family: ag threads
+    chart_defaults:
+      instances:
+        by_labels: [ag_name]
+    metrics:
+      - ag_capture_threads
+      - ag_redo_threads
+      - ag_parallel_redo_threads
+    charts:
+      - context: ag_threads
+        title: Availability group threads
+        units: threads
+        priority: 70073
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_capture_threads
+            name: capture
+          - selector: ag_redo_threads
+            name: redo
+          - selector: ag_parallel_redo_threads
+            name: parallel_redo
+
+  - family: ag page repair
+    chart_defaults:
+      instances:
+        by_labels: [database]
+    metrics:
+      - ag_page_repair_successful
+      - ag_page_repair_failed
+    charts:
+      - context: ag_page_repair
+        title: AG automatic page repair events
+        units: repairs
+        priority: 70074
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: ag_page_repair_successful
+            name: successful
+          - selector: ag_page_repair_failed
+            name: failed

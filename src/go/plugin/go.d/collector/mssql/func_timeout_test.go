@@ -61,7 +61,10 @@ func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 						mock.ExpectQuery("SERVERPROPERTY").WillDelayFor(20 * time.Millisecond).
 							WillReturnError(errors.New("probe completed"))
 					}
-					response := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions).Handle(ctx, method, funcapi.ResolvedParams{})
+					response := mssqlfunc.NewRouter(functionDeps{
+						collector: c,
+					}, c.Logger, c.Functions).
+						Handle(ctx, method, funcapi.ResolvedParams{})
 					assert.Equal(t, tc.wantStatus, response.Status, response.Message)
 					assert.Equal(t, strings.ReplaceAll(tc.wantMessage, "<option>", option), response.Message)
 					require.NoError(t, mock.ExpectationsWereMet())
@@ -89,8 +92,14 @@ func TestErrorInfoFunctionTimeoutOverridesCollectorTimeout(t *testing.T) {
 	c.functionDB = db
 	c.Timeout = confopt.Duration(5 * time.Millisecond)
 	c.Functions.ErrorInfo.Timeout = confopt.Duration(200 * time.Millisecond)
-	c.setServerProperties("16.0.4265.3", 3)
-	handler := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions)
+	c.serverInfo.Store(&serverInfo{
+		version:       "16.0.4265.3",
+		majorVersion:  16,
+		engineEdition: 3,
+	})
+	handler := mssqlfunc.NewRouter(functionDeps{
+		collector: c,
+	}, c.Logger, c.Functions)
 
 	response := handler.Handle(context.Background(), "error-info", nil)
 	assert.Equal(t, 200, response.Status)
