@@ -34,15 +34,16 @@ func NewRouter(deps Deps) funcapi.MethodHandler {
 	}
 }
 
-// Methods declares the Function. UpdateEvery is the module's default collection
+// Methods declares the Function. updateEvery is the module's default collection
 // interval; a job may use another.
-func Methods() []funcapi.FunctionConfig {
+func Methods(updateEvery int) []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{{
 		ID:           methodDevices,
 		FunctionName: FunctionName,
 		Name:         "NVMe Devices",
-		UpdateEvery:  10,
-		Help:         "Identity and health of the NVMe controllers Netdata monitors, from the latest collection",
+		UpdateEvery:  updateEvery,
+		Help: fmt.Sprintf("Identity and health of the NVMe controllers Netdata monitors, from the latest collection "+
+			"(every %d seconds unless the job sets update_every)", updateEvery),
 		ResponseType: "table",
 	}}
 }

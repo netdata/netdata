@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"regexp"
+	"sync"
 	"testing"
 	"time"
 
@@ -171,6 +173,77 @@ func TestFunction_Devices(t *testing.T) {
 	}
 }
 
+func TestFunction_EverySmartField(t *testing.T) {
+	c, cli := fixtureCollector(t, "v2.3", "nvme-smart-log.json")
+	cli.inventory = []byte(`{"Devices":[{"DevicePath":"/dev/nvme0n1","ModelNumber":"M","SerialNumber":"S",
+		"Firmware":"F","PhysicalSize":1000}]}`)
+	// Distinct non-zero values, so a swapped field or a wrong unit shows.
+	cli.log = []byte(`{"critical_warning":0,"temperature":300,"avail_spare":90,"spare_thresh":3,
+		"percent_used":120,"data_units_read":2,"data_units_written":5,"power_cycles":17,"power_on_hours":19,
+		"unsafe_shutdowns":23,"media_errors":7,"num_err_log_entries":29,"warning_temp_time":11,
+		"critical_comp_time":13,"thm_temp1_trans_count":31,"thm_temp2_trans_count":37,
+		"thm_temp1_total_time":41,"thm_temp2_total_time":43}`)
+	require.NoError(t, collectCycle(t.Context(), c))
+
+	// Units per the NVMe Base Specification: temperature in kelvins, data in units of
+	// 1000 512-byte blocks, power-on in hours, the composite temperature times in minutes
+	// and the thermal management times in seconds.
+	assert.Equal(t, map[string]float64{
+		"smart_temperature":                                  26,
+		"smart_percentage_used":                              120,
+		"smart_available_spare":                              90,
+		"smart_data_units_read":                              2 * dataUnit,
+		"smart_data_units_written":                           5 * dataUnit,
+		"smart_power_cycles":                                 17,
+		"smart_power_on_time":                                19 * 3600,
+		"smart_unsafe_shutdowns":                             23,
+		"smart_media_errors":                                 7,
+		"smart_num_err_log_entries":                          29,
+		"smart_warning_temp_time":                            11 * 60,
+		"smart_critical_comp_time":                           13 * 60,
+		"smart_thm_temp1_trans_count":                        31,
+		"smart_thm_temp2_trans_count":                        37,
+		"smart_thm_temp1_total_time":                         41,
+		"smart_thm_temp2_total_time":                         43,
+		"smart_critical_warning_available_spare":             0,
+		"smart_critical_warning_temp_threshold":              0,
+		"smart_critical_warning_nvm_subsystem_reliability":   0,
+		"smart_critical_warning_read_only":                   0,
+		"smart_critical_warning_volatile_mem_backup_failed":  0,
+		"smart_critical_warning_persistent_memory_read_only": 0,
+	}, seriesByDevice(c)["nvme0"], "charts")
+
+	rows := devicesRows(t, c.funcRouter.Handle(t.Context(), devicesMethod, nil))
+	require.Len(t, rows, 1)
+	delete(rows[0], "Updated")
+	assert.Equal(t, map[string]any{
+		"Device":             "nvme0",
+		"Health":             "OK",
+		"Model":              "M",
+		"Serial":             "S",
+		"Firmware":           "F",
+		"Namespace capacity": int64(1000),
+		"Namespaces":         int64(1),
+		"Transport":          nil,
+		"Address":            nil,
+		"Temperature":        int64(26),
+		"Used":               int64(120),
+		"Available spare":    int64(90),
+		"Spare threshold":    int64(3),
+		"Data read":          int64(2 * dataUnit),
+		"Data written":       int64(5 * dataUnit),
+		"Power-on time":      int64(19 * 3600),
+		"Power cycles":       int64(17),
+		"Unsafe shutdowns":   int64(23),
+		"Media errors":       int64(7),
+		"Error log entries":  int64(29),
+		"Warning temp time":  int64(11 * 60),
+		"Critical temp time": int64(13 * 60),
+		"Health log":         "read",
+		"rowOptions":         map[string]any{"severity": "normal"},
+	}, rows[0], "table")
+}
+
 func TestFunction_HealthWarnings(t *testing.T) {
 	for name, test := range map[string]struct {
 		warning  string
@@ -211,6 +284,14 @@ func TestFunction_ReadFailures(t *testing.T) {
 		}
 		return rows
 	}
+	listedAt := func() time.Time {
+		help := c.funcRouter.Handle(t.Context(), devicesMethod, nil).Help
+		match := regexp.MustCompile(`listed at (\S+)\.`).FindStringSubmatch(help)
+		require.Len(t, match, 2, "the help states when the controllers were listed: %s", help)
+		at, err := time.Parse(time.RFC3339, match[1])
+		require.NoError(t, err)
+		return at
+	}
 
 	cli.failed = map[string]bool{"/dev/nvme1": true}
 	require.NoError(t, collectCycle(t.Context(), c))
@@ -218,15 +299,19 @@ func TestFunction_ReadFailures(t *testing.T) {
 		"one unreadable controller")
 
 	cli.failed = map[string]bool{"/dev/nvme0": true, "/dev/nvme1": true}
+	listStart := time.Now().Truncate(time.Second)
 	require.Error(t, collectCycle(t.Context(), c))
 	assert.Equal(t, []map[string]any{unreadRow(nvme0, "unreadable"), unreadRow(nvme1, "unreadable")}, rows(),
 		"a failed collection is published")
+	lastList := listedAt()
+	assert.WithinRange(t, lastList, listStart, time.Now(), "the read failure of the previous collection relisted")
 
 	// The read failures make the next collection list the controllers again.
 	cli.listErr = assert.AnError
 	require.Error(t, collectCycle(t.Context(), c))
 	assert.Equal(t, []map[string]any{unreadRow(nvme0, "not read"), unreadRow(nvme1, "not read")}, rows(),
 		"a failed list keeps the known controllers")
+	assert.Equal(t, lastList, listedAt(), "a failed list keeps the last list time")
 
 	cli.listErr, cli.failed = nil, nil
 	require.NoError(t, collectCycle(t.Context(), c))
@@ -255,6 +340,32 @@ func TestFunction_CanceledCollectionKeepsSnapshot(t *testing.T) {
 	require.ErrorIs(t, collectCycle(ctx, c), context.Canceled)
 
 	assert.Equal(t, before, c.funcRouter.Handle(t.Context(), devicesMethod, nil))
+}
+
+func TestFunction_ConcurrentRequests(t *testing.T) {
+	c, cli := fixtureCollector(t, "v2.11", "nvme-smart-log.json")
+	require.NoError(t, collectCycle(t.Context(), c))
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				// Status only: require must not run outside the test goroutine.
+				assert.Equal(t, 200, c.funcRouter.Handle(t.Context(), devicesMethod, nil).Status)
+			}
+		}
+	})
+	for i := range 50 {
+		// Alternate read failures so rows change between collections.
+		cli.failed = map[string]bool{"/dev/nvme1": i%2 == 0}
+		_ = collectCycle(t.Context(), c)
+	}
+	close(done)
+	wg.Wait()
 }
 
 func TestFunction_Availability(t *testing.T) {

@@ -19,6 +19,8 @@ type functionDeps struct {
 
 func (d functionDeps) CurrentSnapshot() *nvmefunc.Snapshot { return d.snapshot.Load() }
 
+func nvmeMethods() []funcapi.FunctionConfig { return nvmefunc.Methods(defaultUpdateEvery) }
+
 func nvmeFunctionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
 	c, ok := job.Collector().(*Collector)
 	if !ok {

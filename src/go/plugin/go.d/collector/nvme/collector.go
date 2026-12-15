@@ -16,6 +16,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/nvme/nvmefunc"
 )
 
+// defaultUpdateEvery is the module's collection interval in seconds.
+const defaultUpdateEvery = 10
+
 //go:embed "config_schema.json"
 var configSchema string
 
@@ -26,11 +29,11 @@ func init() {
 	collectorapi.Register("nvme", collectorapi.Creator{
 		JobConfigSchema: configSchema,
 		Defaults: collectorapi.Defaults{
-			UpdateEvery: 10,
+			UpdateEvery: defaultUpdateEvery,
 		},
 		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
-		SharedFunctions: nvmefunc.Methods,
+		SharedFunctions: nvmeMethods,
 		MethodHandler:   nvmeFunctionHandler,
 	})
 }

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/nvme/nvmefunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -35,7 +34,7 @@ func TestArtifacts(t *testing.T) {
 	collecttest.AssertMetadataDocumentsFunctions(t, metadata, collecttest.MetadataFunctionsCheck{
 		Context:       t.Context(),
 		Module:        "nvme",
-		Methods:       nvmefunc.Methods(),
+		Methods:       nvmeMethods(),
 		Handler:       c.funcRouter,
 		JobSelectable: true,
 	})
