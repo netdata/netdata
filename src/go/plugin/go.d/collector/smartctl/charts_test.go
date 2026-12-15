@@ -23,6 +23,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/smartctl/smartctlfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -522,7 +523,7 @@ func TestCollector_AttributeMetricIdentityMatchesChart(t *testing.T) {
 // `smartctl --all` prints the summary error log. `--xall`, which the collector
 // runs on Windows, prints the extended comprehensive error log instead and
 // falls back to the summary log only when the extended log is unsupported or
-// unreadable.
+// unreadable. The chart and the SMART Disks column show the same count.
 func TestCollector_ATASmartErrorLogCount(t *testing.T) {
 	const chart = "device_sda_type_sat_ata_smart_error_log_count"
 
@@ -563,6 +564,14 @@ func TestCollector_ATASmartErrorLogCount(t *testing.T) {
 			assert.Equal(t, test.wantChart, created)
 			assert.Equal(t, test.wantChart, collected)
 			assert.Equal(t, test.wantCount, count)
+
+			var wantEntries any
+			if test.wantChart {
+				wantEntries = test.wantCount
+			}
+			rows := functionRows(t, collr, smartctlfunc.MethodDisks, nil)
+			require.Len(t, rows, 1)
+			assert.Equal(t, wantEntries, rows[0]["Error log entries"])
 		})
 	}
 }
