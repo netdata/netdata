@@ -215,12 +215,14 @@ done:
 // LABEL LIST
 #define CTX_GET_LABEL_LIST  "SELECT l.label_key, l.label_value, l.source_type FROM meta.chart_label l WHERE l.chart_id = @id"
 
-void ctx_get_label_list(nd_uuid_t *chart_uuid, void (*dict_cb)(SQL_CLABEL_DATA *, void *), void *data)
+// returns true when every row was read (also when there are none)
+bool ctx_get_label_list(nd_uuid_t *chart_uuid, void (*dict_cb)(SQL_CLABEL_DATA *, void *), void *data)
 {
     sqlite3_stmt *res = NULL;
+    bool complete = false;
 
     if (!PREPARE_STATEMENT(db_context_meta, CTX_GET_LABEL_LIST, &res))
-        return;
+        return false;
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, chart_uuid, sizeof(*chart_uuid), SQLITE_STATIC));
@@ -228,16 +230,19 @@ void ctx_get_label_list(nd_uuid_t *chart_uuid, void (*dict_cb)(SQL_CLABEL_DATA *
     param = 0;
     SQL_CLABEL_DATA label_data;
 
-    while (sqlite3_step_monitored(res) == SQLITE_ROW) {
+    int rc;
+    while ((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
         label_data.label_key = (char *) sqlite3_column_text(res, 0);
         label_data.label_value = (char *) sqlite3_column_text(res, 1);
         label_data.label_source = sqlite3_column_int(res, 2);
         dict_cb(&label_data, data);
     }
+    complete = (rc == SQLITE_DONE);
 
 done:
     REPORT_BIND_FAIL(res, param);
     SQLITE_FINALIZE(res);
+    return complete;
 }
 
 // CONTEXT LIST
@@ -715,6 +720,278 @@ static int ctx_sql_queue_unittest(nd_uuid_t *host_uuid)
     return errors ? 1 : 0;
 }
 
+// ----------------------------------------------------------------------------
+// on-demand labels of archived instances
+//
+// meta.chart_label is a view over a test table that passes label_value through ctx_test_label_hook(). The hook runs
+// while ctx_get_label_list() steps through the rows, so it can acquire the same instance's labels in the middle of a
+// load (a deterministic stand-in for a concurrent query) or fail the read at a given row.
+
+static struct {
+    RRDINSTANCE_ACQUIRED *ria;  // the instance a nested acquire reads, NULL = no nested acquire
+    int nested_on_row;          // the outer read's row that triggers the nested acquire
+    int fail_on_row;            // the outer read's row that fails, 0 = never
+    int row;                    // rows the outer read has stepped through
+    bool in_nested;
+    int64_t nested_count;       // labels the nested acquire saw, -1 = NULL
+} ctx_labels_hook;
+
+static void ctx_test_label_hook(sqlite3_context *context, int argc __maybe_unused, sqlite3_value **argv) {
+    if(!ctx_labels_hook.in_nested) {
+        ctx_labels_hook.row++;
+
+        if(ctx_labels_hook.fail_on_row && ctx_labels_hook.row == ctx_labels_hook.fail_on_row) {
+            sqlite3_result_error(context, "injected label read failure", -1);
+            return;
+        }
+
+        if(ctx_labels_hook.ria && ctx_labels_hook.row == ctx_labels_hook.nested_on_row) {
+            ctx_labels_hook.in_nested = true;
+            RRDINSTANCE_LABELS_REF ref = rrdinstance_acquired_labels_acquire(ctx_labels_hook.ria);
+            ctx_labels_hook.nested_count = ref.labels ? (int64_t)rrdlabels_entries(ref.labels) : -1;
+            rrdinstance_labels_release(&ref);
+            ctx_labels_hook.in_nested = false;
+        }
+    }
+
+    sqlite3_result_value(context, argv[0]);
+}
+
+static void ctx_labels_hook_reset(void) {
+    memset(&ctx_labels_hook, 0, sizeof(ctx_labels_hook));
+}
+
+static bool ctx_labels_test_add_rows(nd_uuid_t *uuid, const char *prefix, int rows) {
+    sqlite3_stmt *res = NULL;
+    if(sqlite3_prepare_v2(db_context_meta,
+                          "INSERT INTO meta.chart_label_rows (chart_id, source_type, label_key, label_value) "
+                          "VALUES (@id, @source, @key, @value)", -1, &res, NULL) != SQLITE_OK)
+        return false;
+
+    bool ok = true;
+    for(int i = 0; ok && i < rows; i++) {
+        char key[64], value[64];
+        snprintfz(key, sizeof(key), "%s_key_%d", prefix, i);
+        snprintfz(value, sizeof(value), "%s_value_%d", prefix, i);
+        ok = sqlite3_bind_blob(res, 1, uuid, sizeof(*uuid), SQLITE_STATIC) == SQLITE_OK &&
+             sqlite3_bind_int(res, 2, RRDLABEL_SRC_AUTO) == SQLITE_OK &&
+             sqlite3_bind_text(res, 3, key, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+             sqlite3_bind_text(res, 4, value, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+             sqlite3_step(res) == SQLITE_DONE;
+        sqlite3_reset(res);
+    }
+    sqlite3_finalize(res);
+    return ok;
+}
+
+// add an archived instance the way rrdinstance_load_instance_callback() does
+static RRDINSTANCE_ACQUIRED *ctx_labels_test_instance(RRDCONTEXT *rc, const char *id, nd_uuid_t *uuid) {
+    RRDINSTANCE tri = {
+        .uuid = uuidmap_create(*uuid),
+        .id = string_strdupz(id),
+        .name = string_strdupz(id),
+        .title = string_strdupz("title"),
+        .units = string_strdupz("units"),
+        .family = string_strdupz("family"),
+        .chart_type = RRDSET_TYPE_LINE,
+        .priority = 1000,
+        .update_every_s = 1,
+        .flags = RRD_FLAG_ARCHIVED | RRD_FLAG_UPDATE_REASON_LOAD_SQL,
+    };
+
+    return (RRDINSTANCE_ACQUIRED *)dictionary_set_and_acquire_item(rc->rrdinstances, id, &tri, sizeof(tri));
+}
+
+static int ctx_labels_test_entries(RRDINSTANCE_ACQUIRED *ria) {
+    RRDINSTANCE_LABELS_REF ref = rrdinstance_acquired_labels_acquire(ria);
+    int entries = ref.labels ? (int)rrdlabels_entries(ref.labels) : -1;
+    rrdinstance_labels_release(&ref);
+    return entries;
+}
+
+static bool ctx_labels_test_has(RRDINSTANCE_ACQUIRED *ria, const char *key) {
+    RRDINSTANCE_LABELS_REF ref = rrdinstance_acquired_labels_acquire(ria);
+    bool exists = ref.labels && rrdlabels_exist(ref.labels, key);
+    rrdinstance_labels_release(&ref);
+    return exists;
+}
+
+#define CTX_LABELS_TEST_THREADS 8
+#define CTX_LABELS_TEST_ROUNDS 200
+#define CTX_LABELS_TEST_ROWS 50
+
+struct ctx_labels_test_worker {
+    RRDINSTANCE_ACQUIRED *ria;
+    int *ready;
+    int *go;
+    int bad;
+};
+
+static void ctx_labels_test_worker(void *ptr) {
+    struct ctx_labels_test_worker *w = ptr;
+    __atomic_add_fetch(w->ready, 1, __ATOMIC_ACQ_REL);
+    while(!__atomic_load_n(w->go, __ATOMIC_ACQUIRE))
+        tinysleep();
+
+    if(ctx_labels_test_entries(w->ria) != CTX_LABELS_TEST_ROWS)
+        w->bad++;
+}
+
+static int ctx_labels_on_demand_unittest(void) {
+    int errors = 0;
+
+#define CTX_LABELS_CHECK(cond, ...) do {                                                                              \
+        if(!(cond)) { errors++; netdata_log_error("CONTEXT LABELS TEST: FAILED: " __VA_ARGS__); }                      \
+    } while(0)
+
+    char *err = NULL;
+    if(sqlite3_create_function(db_context_meta, "ctx_test_label_hook", 1, SQLITE_UTF8, NULL,
+                               ctx_test_label_hook, NULL, NULL) != SQLITE_OK ||
+       sqlite3_exec(db_context_meta,
+                    "CREATE TABLE meta.chart_label_rows (chart_id BLOB, source_type INT, label_key TEXT, label_value TEXT);"
+                    "CREATE VIEW meta.chart_label AS SELECT chart_id, source_type, label_key, "
+                    "ctx_test_label_hook(label_value) AS label_value FROM meta.chart_label_rows;",
+                    NULL, NULL, &err) != SQLITE_OK) {
+        netdata_log_error("CONTEXT LABELS TEST: setup failed: %s", err ? err : "unknown");
+        sqlite3_free(err);
+        return 1;
+    }
+
+    static RRDHOST host = { 0 };
+    rrdhost_create_rrdcontexts(&host);
+
+    RRDCONTEXT tc = {
+        .id = string_strdupz("test.labels"),
+        .title = string_strdupz("title"),
+        .units = string_strdupz("units"),
+        .family = string_strdupz("family"),
+        .priority = 1000,
+        .chart_type = RRDSET_TYPE_LINE,
+        .flags = RRD_FLAG_ARCHIVED | RRD_FLAG_UPDATE_REASON_LOAD_SQL,
+        .rrdhost = &host,
+    };
+    RRDCONTEXT_ACQUIRED *rca = (RRDCONTEXT_ACQUIRED *)dictionary_set_and_acquire_item(
+        host.rrdctx.contexts, string2str(tc.id), &tc, sizeof(tc));
+    RRDCONTEXT *rc = rrdcontext_acquired_value(rca);
+
+    // 1. a query that acquires the labels while another one is loading them gets the complete set
+    {
+        nd_uuid_t uuid;
+        uuid_generate(uuid);
+        CTX_LABELS_CHECK(ctx_labels_test_add_rows(&uuid, "n", 3), "nested: rows not stored");
+        RRDINSTANCE_ACQUIRED *ria = ctx_labels_test_instance(rc, "nested", &uuid);
+
+        ctx_labels_hook_reset();
+        ctx_labels_hook.ria = ria;
+        ctx_labels_hook.nested_on_row = 2;
+        int outer = ctx_labels_test_entries(ria);
+        CTX_LABELS_CHECK(ctx_labels_hook.nested_count == 3,
+                         "nested: an acquire during the load saw %"PRId64" labels, expected 3", ctx_labels_hook.nested_count);
+        CTX_LABELS_CHECK(outer == 3, "nested: the loading acquire returned %d labels, expected 3", outer);
+        ctx_labels_hook_reset();
+        rrdinstance_release(ria);
+    }
+
+    // 2. a failed read hands out no labels and is retried by the next acquire
+    {
+        nd_uuid_t uuid;
+        uuid_generate(uuid);
+        CTX_LABELS_CHECK(ctx_labels_test_add_rows(&uuid, "f", 3), "failure: rows not stored");
+        RRDINSTANCE_ACQUIRED *ria = ctx_labels_test_instance(rc, "failure", &uuid);
+        RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
+
+        ctx_labels_hook_reset();
+        ctx_labels_hook.fail_on_row = 2;
+        int failed = ctx_labels_test_entries(ria);
+        ctx_labels_hook_reset();
+        CTX_LABELS_CHECK(failed == -1, "failure: a failed read returned %d labels, expected none (NULL)", failed);
+        CTX_LABELS_CHECK(rrd_flag_check(ri, RRD_FLAG_DEMAND_LABELS), "failure: a failed read cleared DEMAND_LABELS");
+
+        int retried = ctx_labels_test_entries(ria);
+        CTX_LABELS_CHECK(retried == 3, "failure: the retry returned %d labels, expected 3", retried);
+        CTX_LABELS_CHECK(!rrd_flag_check(ri, RRD_FLAG_DEMAND_LABELS), "failure: the retry left DEMAND_LABELS set");
+        rrdinstance_release(ria);
+    }
+
+    // 3. an archived instance that changes UUID gets the labels of the new UUID
+    {
+        nd_uuid_t uuid_a, uuid_b;
+        uuid_generate(uuid_a);
+        uuid_generate(uuid_b);
+        CTX_LABELS_CHECK(ctx_labels_test_add_rows(&uuid_a, "a", 3), "uuid: rows of A not stored");
+        CTX_LABELS_CHECK(ctx_labels_test_add_rows(&uuid_b, "b", 2), "uuid: rows of B not stored");
+
+        RRDINSTANCE_ACQUIRED *ria = ctx_labels_test_instance(rc, "uuid", &uuid_a);
+        int before = ctx_labels_test_entries(ria);
+        CTX_LABELS_CHECK(before == 3, "uuid: A has %d labels, expected 3", before);
+
+        RRDINSTANCE_ACQUIRED *ria_b = ctx_labels_test_instance(rc, "uuid", &uuid_b);
+        CTX_LABELS_CHECK(ria_b == ria, "uuid: the second insert did not reach the same instance");
+        rrdinstance_release(ria_b);
+
+        int after = ctx_labels_test_entries(ria);
+        CTX_LABELS_CHECK(after == 2, "uuid: after the swap to B there are %d labels, expected 2", after);
+        CTX_LABELS_CHECK(ctx_labels_test_has(ria, "b_key_0"), "uuid: label of B missing after the swap");
+        CTX_LABELS_CHECK(!ctx_labels_test_has(ria, "a_key_0"), "uuid: label of A kept after the swap");
+        rrdinstance_release(ria);
+    }
+
+    // 4. concurrent acquirers of a cold archived instance all get the complete set
+    {
+        int bad = 0;
+        for(int round = 0; round < CTX_LABELS_TEST_ROUNDS; round++) {
+            nd_uuid_t uuid;
+            uuid_generate(uuid);
+            if(!ctx_labels_test_add_rows(&uuid, "c", CTX_LABELS_TEST_ROWS)) {
+                CTX_LABELS_CHECK(false, "concurrent: rows not stored");
+                break;
+            }
+
+            char id[64];
+            snprintfz(id, sizeof(id), "concurrent_%d", round);
+            RRDINSTANCE_ACQUIRED *ria = ctx_labels_test_instance(rc, id, &uuid);
+
+            int ready = 0, go = 0;
+            struct ctx_labels_test_worker workers[CTX_LABELS_TEST_THREADS];
+            ND_THREAD *threads[CTX_LABELS_TEST_THREADS];
+            for(int t = 0; t < CTX_LABELS_TEST_THREADS; t++) {
+                workers[t] = (struct ctx_labels_test_worker){ .ria = ria, .ready = &ready, .go = &go, .bad = 0 };
+                threads[t] = nd_thread_create("CTXLBLTEST", NETDATA_THREAD_OPTION_DONT_LOG | NETDATA_THREAD_OPTION_MANUAL_JOIN, ctx_labels_test_worker, &workers[t]);
+            }
+            while(__atomic_load_n(&ready, __ATOMIC_ACQUIRE) < CTX_LABELS_TEST_THREADS)
+                tinysleep();
+            __atomic_store_n(&go, 1, __ATOMIC_RELEASE);
+
+            for(int t = 0; t < CTX_LABELS_TEST_THREADS; t++) {
+                nd_thread_join(threads[t]);
+                bad += workers[t].bad;
+            }
+            rrdinstance_release(ria);
+        }
+        CTX_LABELS_CHECK(bad == 0, "concurrent: %d of %d acquires got an incomplete set",
+                         bad, CTX_LABELS_TEST_ROUNDS * CTX_LABELS_TEST_THREADS);
+    }
+
+    rrdcontext_release(rca);
+    rrdhost_destroy_rrdcontexts(&host);
+
+    if(sqlite3_exec(db_context_meta, "DROP VIEW meta.chart_label; DROP TABLE meta.chart_label_rows;",
+                    NULL, NULL, &err) != SQLITE_OK) {
+        netdata_log_error("CONTEXT LABELS TEST: cleanup failed: %s", err ? err : "unknown");
+        sqlite3_free(err);
+        errors++;
+    }
+
+#undef CTX_LABELS_CHECK
+
+    if(errors)
+        netdata_log_error("CONTEXT LABELS TEST: %d check(s) failed", errors);
+    else
+        netdata_log_info("CONTEXT LABELS TEST: passed");
+
+    return errors ? 1 : 0;
+}
+
 int ctx_unittest(void)
 {
     nd_uuid_t host_uuid;
@@ -806,13 +1083,14 @@ int ctx_unittest(void)
     netdata_log_info("List context end after delete");
 
     int queue_errors = ctx_sql_queue_unittest(&host_uuid);
+    int label_errors = ctx_labels_on_demand_unittest();
 
     sql_close_database(db_context_meta, "CONTEXT");
     db_context_meta = saved_db_context_meta;
     if (owns_sqlite_lifecycle)
         sqlite_library_shutdown();
 
-    return queue_errors;
+    return queue_errors + label_errors;
 }
 
 // The dimension list query must prepare on an SQLite built with SQLITE_DQS=0, which rejects "x" as a string

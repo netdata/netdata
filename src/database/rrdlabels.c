@@ -891,6 +891,24 @@ size_t rrdlabels_common_count(RRDLABELS *labels1, RRDLABELS *labels2)
 }
 
 
+// Exchange the contents of two sets: readers of dst see either all of its old labels or all of the new ones.
+// src gets the old contents, for the caller to destroy. src must be private to the caller (it is locked after dst).
+void rrdlabels_replace(RRDLABELS *dst, RRDLABELS *src)
+{
+    if (!dst || !src || (dst == src))
+        return;
+
+    spinlock_lock(&dst->spinlock);
+    spinlock_lock(&src->spinlock);
+
+    SWAP(dst->JudyL, src->JudyL);
+    __atomic_add_fetch(&dst->version, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&src->version, 1, __ATOMIC_RELAXED);
+
+    spinlock_unlock(&src->spinlock);
+    spinlock_unlock(&dst->spinlock);
+}
+
 void rrdlabels_copy(RRDLABELS *dst, RRDLABELS *src)
 {
     if (!dst || !src || (dst == src))

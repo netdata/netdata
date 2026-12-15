@@ -34,30 +34,39 @@ STRING *rrdinstance_acquired_units_dup(RRDINSTANCE_ACQUIRED *ria) {
 // An instance's labels are its chart's while it is linked to one, and its own once archived.
 // The chart's labels are destroyed with the chart, so they are handed out with a reference on it.
 // The instance's own set lives as long as the instance, which the caller holds: it is created with the
-// instance and destroyed with it, never swapped, only refilled.
+// instance and destroyed with it, never freed while the instance lives, only refilled as a whole
+// (rrdlabels_replace(), rrdlabels_migrate_to_these()).
+// Returns no labels (NULL) when there are none to give: the chart is going away, or reading them failed.
 RRDINSTANCE_LABELS_REF rrdinstance_acquired_labels_acquire(RRDINSTANCE_ACQUIRED *ria) {
     RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
     RRDINSTANCE_LABELS_REF ref = { .rsa = NULL, .labels = NULL };
 
-    ref.rsa = rrdinstance_rrdset_acquire(ria);
-    if(ref.rsa) {
-        ref.labels = rrdset_acquired_to_rrdset(ref.rsa)->rrdlabels;
-        return ref;
+    for(;;) {
+        ref.rsa = rrdinstance_rrdset_acquire(ria);
+        if(ref.rsa) {
+            ref.labels = rrdset_acquired_to_rrdset(ref.rsa)->rrdlabels;
+            return ref;
+        }
+
+        // still linked, but the chart is going away right now: the instance's own set has not been
+        // refilled from it yet, so there are no labels to give
+        if(rrdinstance_rrdset_atomic_load(ri))
+            return ref;
+
+        if(!load_instance_labels_on_demand(ri))
+            return ref;
+
+        spinlock_lock(&ri->spinlock);
+        bool own = !rrdinstance_rrdset_atomic_load(ri) && !rrdinstance_needs_own_labels(ri);
+        spinlock_unlock(&ri->spinlock);
+
+        if(own) {
+            ref.labels = ri->rrdlabels;
+            return ref;
+        }
+
+        // a chart took the instance over, or it got a new uuid, while its labels were read: again
     }
-
-    // still linked, but the chart is going away right now: the instance's own set has not been
-    // refilled from it yet, so there are no labels to give
-    if(rrdinstance_rrdset_atomic_load(ri))
-        return ref;
-
-    if (rrd_flag_check_all(ri, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS)) {
-        rrd_flag_clear(ri, RRD_FLAG_DEMAND_LABELS);
-        load_instance_labels_on_demand(uuidmap_uuid_ptr(ri->uuid), ri);
-        rrdinstance_trigger_updates(ri);
-    }
-
-    ref.labels = ri->rrdlabels;
-    return ref;
 }
 
 void rrdinstance_labels_release(RRDINSTANCE_LABELS_REF *ref) {
@@ -205,6 +214,12 @@ static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_un
                    "RRDINSTANCE: '%s' cannot change id to '%s'",
                    string2str(ri->id), string2str(ri_new->id));
 
+    // the uuid and the metadata strings are swapped under the instance spinlock: the loader of the own labels
+    // reads the uuid under it (load_instance_labels_on_demand()), and the readers of the strings take their
+    // references under it (rrdinstance_acquired_*_dup(), rrdcontext_update_from_collected_rrdinstance()),
+    // before rrdinstance_free(ri_new) below releases the old strings
+    spinlock_lock(&ri->spinlock);
+
     if(ri->uuid != ri_new->uuid) {
 #ifdef NETDATA_INTERNAL_CHECKS
         char uuid1[UUID_STR_LEN], uuid2[UUID_STR_LEN];
@@ -215,13 +230,15 @@ static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_un
 #endif
 
         SWAP(ri->uuid, ri_new->uuid);
+
+        // the own labels of an archived instance are those of its uuid: load them again
+        if(!rrdinstance_rrdset_atomic_load(ri)) {
+            rrd_flag_set(ri, RRD_FLAG_DEMAND_LABELS);
+            ri->labels_generation++;
+        }
+
         rrd_flag_set_updated(ri, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
-
-    // the metadata strings are swapped under the instance spinlock: their readers take their references
-    // under the same lock (rrdinstance_acquired_*_dup(), rrdcontext_update_from_collected_rrdinstance()),
-    // before rrdinstance_free(ri_new) below releases the old strings
-    spinlock_lock(&ri->spinlock);
 
     if(ri->name != ri_new->name) {
         SWAP(ri->name, ri_new->name);
@@ -536,6 +553,7 @@ inline void rrdinstance_rrdset_is_freed(RRDSET *st) {
         // copy, never swap: the instance's set must outlive this chart, readers of the instance may hold it
         rrdlabels_migrate_to_these(ri->rrdlabels, st->rrdlabels);
         rrd_flag_set(ri, RRD_FLAG_OWN_LABELS);
+        rrd_flag_clear(ri, RRD_FLAG_DEMAND_LABELS); // the chart's labels are the current ones
 
         rrdinstance_rrdset_atomic_store(ri, NULL);
     }

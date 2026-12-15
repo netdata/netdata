@@ -312,6 +312,10 @@ typedef struct rrdinstance {
 
     RRDLABELS *rrdlabels;               // linked to RRDSET->chart_labels or own version
 
+    // under the spinlock: changes every time DEMAND_LABELS is set again on an existing instance (a new uuid), so
+    // that a load of the own labels started before cannot publish what it read (load_instance_labels_on_demand())
+    uint32_t labels_generation;
+
     struct rrdcontext *rc;
     DICTIONARY *rrdmetrics;
 
@@ -544,7 +548,12 @@ static ALWAYS_INLINE void rrdcontext_release(RRDCONTEXT_ACQUIRED *rca) {
 
 // ----------------------------------------------------------------------------
 // Forward definitions
-void load_instance_labels_on_demand(nd_uuid_t *uuid, void *data);
+bool load_instance_labels_on_demand(RRDINSTANCE *ri);
+
+// call with the instance spinlock held: the instance is archived and its own labels have to be read from SQLite
+static inline bool rrdinstance_needs_own_labels(RRDINSTANCE *ri) {
+    return !rrdinstance_rrdset_atomic_load(ri) && rrd_flag_check_all(ri, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS);
+}
 
 void rrdcontext_recalculate_context_retention(RRDCONTEXT *rc, RRD_FLAGS reason, bool worker_jobs);
 void rrdcontext_recalculate_host_retention(RRDHOST *host, RRD_FLAGS reason, bool worker_jobs);
