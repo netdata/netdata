@@ -168,6 +168,7 @@ Configure one organization per job. The following options can be defined globall
 |  | autodetection_retry | How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries. | 0 | no |
 |  | timeout | Complete collection or connection-check timeout, in seconds, including all pages and request pacing. | 60 | no |
 |  | vnode | Associates the organization and appliance uplink traffic charts with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes). Device nodes are created separately. |  | no |
+|  | [ha](#option-collection-ha) | Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group. |  | no |
 | **Transport** | [proxy_url](#option-transport-proxy-url) | HTTP proxy URL. Empty value uses environment proxy variables. |  | no |
 |  | tls_ca | Path to a CA certificate file used to verify the server certificate. |  | no |
 |  | tls_cert | Path to a client certificate file. Requires tls_key. |  | no |
@@ -231,6 +232,30 @@ Adds a chart per network and uplink interface (for example `wan1`, `wan2` or `ce
 
 Adds to each appliance's node a status chart per uplink (`active`, `connecting`, `failed`, `not_connected` or `ready`) and a chart of how long ago the appliance last reported. Where Meraki reports ICMP measurements, which it documents for MX, it also adds packet loss, latency and sample age charts per uplink and ICMP destination IP. Each appliance of a warm spare pair keeps its own node, nothing is averaged across appliances or destinations, and a missing, unknown or conflicting status or ICMP value is a gap, never an older value.
 
+
+<a id="option-collection-ha"></a>
+##### ha
+
+`ha` shares this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and
+another takes over when that Agent stops. Configure the same job on every Agent of the group. See
+[High Availability Data Collection](https://github.com/netdata/netdata/blob/master/src/collectors/HIGH-AVAILABILITY.md#share-jobs).
+
+| Key | Meaning |
+|:----|:--------|
+| `enabled` | `yes` shares the job; `no` keeps it on this Agent. |
+| `name` | Optional. Jobs with the same `name` move between Agents together. Set it the same on every Agent. |
+| `group` | Optional. The group to use when this Agent runs more than one. |
+
+The Agents treat jobs as the same when they have the same identity. A job whose `vnode` option names a virtual node is
+shared with that node: set `ha` on the virtual node instead. A job that creates its own node sets `ha` itself.
+`name` sets the identity yourself. Otherwise:
+A job is identified by the host and port of `url` and by `organization_id`.
+
+
+A target on the Agent's own host (`localhost`, a loopback address or a Unix socket) is a different service on every
+Agent, so do not share such a job. A collector that recognizes such a target refuses to share the job unless `name` is
+set: set `name` only when that address reaches the same service on every Agent. For most collectors, a value that
+names no target, such as a secret reference, leaves the job identified by its name.
 
 <a id="option-transport-proxy-url"></a>
 ##### proxy_url
