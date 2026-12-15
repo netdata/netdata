@@ -63,7 +63,6 @@ func newReading(dev *smartDevice, readAt time.Time) *disks.Reading {
 		MaxLinkSpeed:    text(data.Get("interface_speed.max.string")),
 		SmartPassed:     optBool(data.Get("smart_status.passed")),
 		Temperature:     optInt(data.Get("temperature.current")),
-		ErrorLogEntries: optInt(data.Get("ata_smart_error_log.summary.count")),
 		SelfTest:        text(data.Get("ata_smart_data.self_test.status.string")),
 		SelfTestPassed:  optBool(data.Get("ata_smart_data.self_test.status.passed")),
 		CriticalWarning: optInt(nvme.Get("critical_warning")),
@@ -83,7 +82,9 @@ func newReading(dev *smartDevice, readAt time.Time) *disks.Reading {
 	} else {
 		r.EnduranceUsed = optInt(nvme.Get("percentage_used"))
 	}
-	if r.ErrorLogEntries == nil {
+	if v, ok := dev.ataSmartErrorLogCount(); ok {
+		r.ErrorLogEntries = &v
+	} else {
 		r.ErrorLogEntries = optInt(nvme.Get("num_err_log_entries"))
 	}
 	return r
