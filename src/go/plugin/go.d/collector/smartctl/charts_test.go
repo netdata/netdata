@@ -3,6 +3,7 @@
 package smartctl
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -516,6 +517,65 @@ func TestCollector_AttributeMetricIdentityMatchesChart(t *testing.T) {
 	}
 	out := newTestJob(t, collr).collect(t)
 	assert.Contains(t, out.values, "device_sda_type_sat_smart_attr_power_on_hours/power_on_hours")
+}
+
+// `smartctl --all` prints the summary error log. `--xall`, which the collector
+// runs on Windows, prints the extended comprehensive error log instead and
+// falls back to the summary log only when the extended log is unsupported or
+// unreadable.
+func TestCollector_ATASmartErrorLogCount(t *testing.T) {
+	const chart = "device_sda_type_sat_ata_smart_error_log_count"
+
+	tests := map[string]struct {
+		errorLog  string
+		wantChart bool
+		wantCount int64
+	}{
+		"summary log": {
+			errorLog:  `{"summary":{"revision":1,"count":3,"logged_count":3}}`,
+			wantChart: true,
+			wantCount: 3,
+		},
+		"extended log": {
+			errorLog:  `{"extended":{"revision":1,"sectors":2,"count":7,"logged_count":7}}`,
+			wantChart: true,
+			wantCount: 7,
+		},
+		"no count": {
+			// smartctl omits the count when the log index is invalid.
+			errorLog: `{"extended":{"revision":1,"sectors":2}}`,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			data := replaceATASmartErrorLog(t, dataTypeSataDeviceHDDSda, test.errorLog)
+			collr := New()
+			collr.exec = &mockSmartctlCliExec{
+				scanData:       deviceScanData(t, "sat", "ATA", "/dev/sda"),
+				deviceDataFunc: func(_, _, _ string) ([]byte, error) { return data, nil },
+			}
+
+			out := newTestJob(t, collr).collect(t)
+
+			_, created := out.created[chart]
+			count, collected := out.values[chart+"/error_log"]
+			assert.Equal(t, test.wantChart, created)
+			assert.Equal(t, test.wantChart, collected)
+			assert.Equal(t, test.wantCount, count)
+		})
+	}
+}
+
+func replaceATASmartErrorLog(t *testing.T, data []byte, errorLog string) []byte {
+	t.Helper()
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(data, &payload))
+	require.Contains(t, payload, "ata_smart_error_log")
+	payload["ata_smart_error_log"] = json.RawMessage(errorLog)
+	result, err := json.Marshal(payload)
+	require.NoError(t, err)
+	return result
 }
 
 // Keep one engine for the job so that gaps, removal and recreation cross real

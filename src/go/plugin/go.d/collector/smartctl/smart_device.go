@@ -97,9 +97,17 @@ func (d *smartDevice) smartStatusPassed() (bool, bool) {
 	return v.Bool(), v.Exists()
 }
 
+// ataSmartErrorLogCount returns the number of errors the device has logged
+// over its lifetime. `smartctl --all` reports it in the summary error log.
+// `--xall` reports it in the extended comprehensive error log and reads the
+// summary log only when the extended log is unsupported or unreadable.
 func (d *smartDevice) ataSmartErrorLogCount() (int64, bool) {
-	v := d.data.Get("ata_smart_error_log.summary.count")
-	return v.Int(), v.Exists()
+	for _, s := range []string{"ata_smart_error_log.summary.count", "ata_smart_error_log.extended.count"} {
+		if v := d.data.Get(s); v.Exists() {
+			return v.Int(), true
+		}
+	}
+	return 0, false
 }
 
 func (d *smartDevice) ataSmartAttributeTable() ([]*smartAttribute, bool) {
