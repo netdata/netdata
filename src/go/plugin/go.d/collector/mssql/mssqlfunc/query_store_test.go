@@ -150,6 +150,23 @@ func TestQueryStoreSQL_QuotesDatabaseLabel(t *testing.T) {
 	assert.NotContains(t, query, "''' + name + N'''")
 }
 
+// One database that cannot be opened fails the whole statement.
+func TestQueryStore_ReadsOnlineDatabasesOnly(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	require.NoError(t, err)
+	defer db.Close()
+	mock.ExpectQuery("SELECT TOP 1 name[^;]+state_desc = 'ONLINE'").WillReturnError(sql.ErrNoRows)
+
+	store := newQueryStore(&testDeps{
+		db: db,
+	})
+
+	_, err = store.columns(context.Background())
+	assert.ErrorIs(t, err, errQueryStoreNotEnabled)
+	assert.Contains(t, store.buildSQL(queryColumns[:4], "calls", "", 10), "state_desc = 'ONLINE'")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestQueryStoreSQL_AzureSQLDatabaseUsesCurrentDatabase(t *testing.T) {
 	store := newQueryStore(&testDeps{
 		info: ServerInfo{

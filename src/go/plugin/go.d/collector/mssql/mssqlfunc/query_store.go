@@ -15,6 +15,14 @@ import (
 // Query Store but no user database has it turned on.
 var errQueryStoreNotEnabled = errors.New("Query Store is not enabled on any user database")
 
+// queryStoreDatabases selects the user databases to read. One database that cannot be opened fails the whole
+// statement, so offline, restoring and recovering databases are left out.
+const queryStoreDatabases = `
+FROM sys.databases
+WHERE is_query_store_on = 1
+  AND state_desc = 'ONLINE'
+  AND name NOT IN ('master', 'tempdb', 'model', 'msdb')`
+
 // queryStore reads Query Store across the user databases of the instance.
 // What the server supports does not change while it is connected, so it is probed once. Each
 // probe has its own lock so they cannot block each other on the database round trip.
@@ -70,12 +78,7 @@ func (s *queryStore) supported(ctx context.Context) (bool, error) {
 func (s *queryStore) columns(ctx context.Context) (map[string]bool, error) {
 	// Enablement may change between requests even though the column schema is cached.
 	var sampleDB string
-	sampleQuery := `
-		SELECT TOP 1 name
-		FROM sys.databases
-		WHERE is_query_store_on = 1
-		  AND name NOT IN ('master', 'tempdb', 'model', 'msdb')
-	`
+	sampleQuery := "SELECT TOP 1 name" + queryStoreDatabases
 	if s.deps.ServerInfo().AzureSQLDatabase {
 		sampleQuery = `
 			SELECT DB_NAME()
@@ -149,10 +152,7 @@ DECLARE @sql NVARCHAR(MAX) = N'';
 
 SELECT @sql = @sql +
     CASE WHEN @sql = N'' THEN N'' ELSE N' UNION ALL ' END +
-    N'%s'
-FROM sys.databases
-WHERE is_query_store_on = 1
-  AND name NOT IN ('master', 'tempdb', 'model', 'msdb');
+    N'%s'%s;
 
 IF @sql = N''
 BEGIN
@@ -162,7 +162,7 @@ END
 
 SET @sql = N'SELECT TOP %d * FROM (' + @sql + N') AS combined ORDER BY [%s] DESC';
 EXEC sp_executesql @sql;
-`, selectSQL, limit, sortColumn)
+`, selectSQL, queryStoreDatabases, limit, sortColumn)
 }
 
 // queryStoreSelectSQL aggregates the history of one database that filter selects, one row per query.
