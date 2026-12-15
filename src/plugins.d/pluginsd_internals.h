@@ -84,6 +84,13 @@ static inline void pluginsd_clear_scope_chart(PARSER *parser, const char *keywor
 
     RRDSET *st = parser->user.st;
 
+    // A BEGIN2 left without END2 keeps its chart's stream buffer checked out. Send it upstream while that
+    // chart is still the scope: on a relaying parent it is the host's commit buffer, so a v1 END would
+    // fatal() acquiring it again in rrdset_timed_done(). Every BEGIN2 ends the previous scope here first,
+    // so each BEGIN2 starts a new buffer.
+    if(unlikely(parser->user.v2.stream_buffer.wb) && st)
+        stream_send_rrdset_metrics_finished(&parser->user.v2.stream_buffer, st);
+
     // An obsolete chart must not leave the scope holding cached dimension references: the reaper frees
     // a dimension only when nobody else references it, and an obsolete chart that is not scoped again
     // gets its cache released only when the child reconnects - so it would be kept for as long as the
@@ -154,11 +161,6 @@ static inline void pluginsd_clear_scope_chart(PARSER *parser, const char *keywor
 // before that host's pin is released: releasing a chart reference uses its host. Re-selecting the same host is fine: the new pin is held before the old one is released.
 static inline void pluginsd_select_host(PARSER *parser, RRDHOST *host, bool pinned, const char *keyword) {
     RRDHOST *old_pin = parser->user.host_pin;
-
-    // a BEGIN2 left without END2 keeps its stream buffer open, and the next BEGIN2 appends to it;
-    // that data is for the previous host's parent, so send it there now
-    if(parser->user.v2.stream_buffer.wb && parser->user.st)
-        stream_send_rrdset_metrics_finished(&parser->user.v2.stream_buffer, parser->user.st);
 
     pluginsd_clear_scope_chart(parser, keyword, NULL);
 

@@ -680,6 +680,10 @@ static inline PARSER_RC pluginsd_chart(char **words, size_t num_words, PARSER *p
     if (unlikely(!units))
         units = "unknown";
 
+    // a BEGIN2 left without END2 must reach the parent before this definition: an obsolete definition sent
+    // first would be revived there by that BEGIN2
+    if(unlikely(parser->user.v2.stream_buffer.wb))
+        pluginsd_clear_scope_chart(parser, PLUGINSD_KEYWORD_CHART, NULL);
 
     RRDSET *st = NULL;
 
@@ -1172,9 +1176,6 @@ static ALWAYS_INLINE PARSER_RC pluginsd_begin_v2(char **words, size_t num_words,
         BUFFER *wb = parser->user.v2.stream_buffer.wb;
 
         buffer_need_bytes(wb, 1024);
-
-        if(unlikely(parser->user.v2.stream_buffer.begin_v2_added))
-            buffer_fast_strcat(wb, PLUGINSD_KEYWORD_END_V2 "\n", sizeof(PLUGINSD_KEYWORD_END_V2) - 1 + 1);
 
         buffer_fast_strcat(wb, PLUGINSD_KEYWORD_BEGIN_V2, sizeof(PLUGINSD_KEYWORD_BEGIN_V2) - 1);
 
