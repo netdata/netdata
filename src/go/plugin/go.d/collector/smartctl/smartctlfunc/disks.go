@@ -55,7 +55,7 @@ func diskColumns() []funcapi.ColumnMeta {
 	problems.Wrap = true
 
 	return []funcapi.ColumnMeta{
-		keyColumn("Device name and type, percent-encoded; selects the device in SMART Attributes"),
+		keyColumn("Device name and type; selects the device in SMART Attributes"),
 		device,
 		textColumn("Type", "Device type smartctl is given, such as sat, nvme or scsi", false),
 		textColumn("Protocol", "Protocol smartctl uses: ATA, SCSI or NVMe", false),
@@ -103,7 +103,7 @@ func diskRow(d disks.Disk) []any {
 		r = &disks.Reading{} // no poll has read the device: its cells stay blank
 	}
 	return []any{
-		deviceID(d),
+		d.Key,
 		d.Name,
 		d.Type,
 		text(r.Protocol),

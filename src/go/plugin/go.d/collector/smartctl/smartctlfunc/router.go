@@ -8,7 +8,6 @@ package smartctlfunc
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/smartctl/internal/disks"
@@ -71,14 +70,6 @@ func (r *router) MethodParams(_ context.Context, method string) ([]funcapi.Param
 
 func (*router) Cleanup(context.Context) {}
 
-// deviceIDEscaper escapes the characters a request cannot carry in a selector
-// value: arguments are split at spaces and values at commas. Device names can
-// contain spaces, and device types such as megaraid,0 contain commas.
-var deviceIDEscaper = strings.NewReplacer("%", "%25", ",", "%2C", " ", "%20")
-
-// deviceID is the device selector value and the Key of a disk's row.
-func deviceID(d disks.Disk) string { return deviceIDEscaper.Replace(d.Key) }
-
 func (r *router) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
 	if method != MethodDisks && method != MethodAttributes {
 		return funcapi.NotFoundResponse(method)
@@ -98,12 +89,14 @@ func (r *router) Handle(ctx context.Context, method string, params funcapi.Resol
 
 // deviceParam selects the device whose attributes are shown. The Disks row
 // link sets it from the row's Key. The devices belong to the selected job.
+// Keys are opaque option IDs: device types such as megaraid,0 contain a
+// comma, which JSON selections carry literally.
 func deviceParam(s *disks.Snapshot) funcapi.ParamConfig {
 	options := []funcapi.ParamOption{{ID: allDevices, Name: "All devices", Default: true}}
 	if s != nil {
 		for _, d := range s.Disks {
 			options = append(options, funcapi.ParamOption{
-				ID:   deviceID(d),
+				ID:   d.Key,
 				Name: fmt.Sprintf("%s (%s)", d.Name, d.Type),
 			})
 		}

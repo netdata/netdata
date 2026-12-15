@@ -368,7 +368,7 @@ modules:
                 type: string
                 unit: ''
                 visibility: hidden
-                description: Device name and type, unique within the collection job. Commas, spaces and percent signs are percent-encoded so the value can select the device in SMART Attributes.
+                description: Device name and type, unique within the collection job; the SMART Disks row link selects the device in SMART Attributes by it.
               - name: Device
                 type: string
                 unit: ''

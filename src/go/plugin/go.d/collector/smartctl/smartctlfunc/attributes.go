@@ -18,7 +18,7 @@ func attributesResponse(s *disks.Snapshot, device string) *funcapi.FunctionRespo
 
 	var rows [][]any
 	for _, d := range s.Disks {
-		if d.Reading == nil || (device != allDevices && deviceID(d) != device) {
+		if d.Reading == nil || (device != allDevices && d.Key != device) {
 			continue
 		}
 		for _, a := range d.Reading.Attributes {
@@ -80,7 +80,7 @@ func attributeRow(d disks.Disk, a disks.Attribute) []any {
 		whenFailed, severity = "In the past", severityWarning
 	}
 	return []any{
-		fmt.Sprintf("%s|%d", deviceID(d), a.ID),
+		fmt.Sprintf("%s|%d", d.Key, a.ID),
 		d.Name,
 		text(d.Reading.Model),
 		a.ID,

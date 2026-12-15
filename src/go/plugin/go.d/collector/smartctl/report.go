@@ -52,19 +52,19 @@ func newReading(dev *smartDevice, readAt time.Time) *disks.Reading {
 	nvme := data.Get("nvme_smart_health_information_log")
 	r := &disks.Reading{
 		ReadAt:          readAt,
-		Protocol:        data.Get("device.protocol").String(),
+		Protocol:        text(data.Get("device.protocol")),
 		Model:           firstString(data, "model_name", "scsi_model_name"),
-		Serial:          data.Get("serial_number").String(),
+		Serial:          text(data.Get("serial_number")),
 		Firmware:        firstString(data, "firmware_version", "scsi_revision"),
 		WWN:             deviceWWN(data),
 		Capacity:        optInt(data.Get("user_capacity.bytes")),
 		RotationRate:    optInt(data.Get("rotation_rate")),
-		LinkSpeed:       data.Get("interface_speed.current.string").String(),
-		MaxLinkSpeed:    data.Get("interface_speed.max.string").String(),
+		LinkSpeed:       text(data.Get("interface_speed.current.string")),
+		MaxLinkSpeed:    text(data.Get("interface_speed.max.string")),
 		SmartPassed:     optBool(data.Get("smart_status.passed")),
 		Temperature:     optInt(data.Get("temperature.current")),
 		ErrorLogEntries: optInt(data.Get("ata_smart_error_log.summary.count")),
-		SelfTest:        data.Get("ata_smart_data.self_test.status.string").String(),
+		SelfTest:        text(data.Get("ata_smart_data.self_test.status.string")),
 		SelfTestPassed:  optBool(data.Get("ata_smart_data.self_test.status.passed")),
 		CriticalWarning: optInt(nvme.Get("critical_warning")),
 		AvailableSpare:  optInt(nvme.Get("available_spare")),
@@ -92,17 +92,17 @@ func newReading(dev *smartDevice, readAt time.Time) *disks.Reading {
 func readingAttributes(table gjson.Result) []disks.Attribute {
 	var attrs []disks.Attribute
 	for _, row := range table.Array() {
-		raw := row.Get("raw.string").String()
+		raw := text(row.Get("raw.string"))
 		attr := disks.Attribute{
 			ID:            row.Get("id").Int(),
-			Name:          row.Get("name").String(),
+			Name:          text(row.Get("name")),
 			Value:         optInt(row.Get("value")),
 			Worst:         optInt(row.Get("worst")),
 			Threshold:     optInt(row.Get("thresh")),
 			Raw:           raw,
 			Prefailure:    row.Get("flags.prefailure").Bool(),
 			UpdatedOnline: row.Get("flags.updated_online").Bool(),
-			WhenFailed:    row.Get("when_failed").String(),
+			WhenFailed:    text(row.Get("when_failed")),
 		}
 		// Decode the raw value the same way as the attribute charts.
 		lead, _, _ := strings.Cut(strings.TrimSpace(raw), " ")
@@ -120,17 +120,21 @@ func deviceWWN(data *gjson.Result) string {
 	if wwn := data.Get("wwn"); wwn.Exists() {
 		return fmt.Sprintf("%x %06x %09x", wwn.Get("naa").Uint(), wwn.Get("oui").Uint(), wwn.Get("id").Uint())
 	}
-	return data.Get("logical_unit_id").String()
+	return text(data.Get("logical_unit_id"))
 }
 
 func firstString(data *gjson.Result, paths ...string) string {
 	for _, path := range paths {
 		if v := data.Get(path); v.Exists() {
-			return v.String()
+			return text(v)
 		}
 	}
 	return ""
 }
+
+// text copies a string value: gjson strings share the memory of the whole
+// response, which a kept Reading would otherwise hold.
+func text(v gjson.Result) string { return strings.Clone(v.String()) }
 
 func optInt(v gjson.Result) *int64 {
 	if v.Type != gjson.Number {

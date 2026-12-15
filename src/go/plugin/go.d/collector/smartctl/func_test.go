@@ -521,8 +521,8 @@ func functionRows(t *testing.T, collr *Collector, method string, values map[stri
 	return rows
 }
 
-// A request splits selector values at commas, so the device selector escapes
-// the comma of a controller device type.
+// Device keys are literal option IDs. A controller device type contains a
+// comma, which JSON selections carry unchanged.
 func TestFunctions_DeviceTypeWithComma(t *testing.T) {
 	collr := New()
 	setManualClock(collr)
@@ -538,9 +538,109 @@ func TestFunctions_DeviceTypeWithComma(t *testing.T) {
 
 	disksRows := functionRows(t, collr, smartctlfunc.MethodDisks, nil)
 	require.Len(t, disksRows, 1)
-	assert.Equal(t, "/dev/bus/0|megaraid%2C0", disksRows[0]["Key"])
-	assert.Equal(t, "megaraid,0", disksRows[0]["Type"])
+	assert.Equal(t, "/dev/bus/0|megaraid,0", disksRows[0]["Key"])
 
-	rows := functionRows(t, collr, smartctlfunc.MethodAttributes, map[string][]string{"device": {"/dev/bus/0|megaraid%2C0"}})
-	assert.Len(t, rows, 18)
+	selected := map[string][]string{"device": {"/dev/bus/0|megaraid,0"}}
+	assert.Len(t, functionRows(t, collr, smartctlfunc.MethodAttributes, selected), 18)
+}
+
+// Every poll outcome that reads no disk data says why.
+func TestFunctions_PollOutcomes(t *testing.T) {
+	noSuchDevice := `{"smartctl": {"exit_status": 2, "messages": [` +
+		`{"string": "Smartctl open device: /dev/sda [SAT] failed: No such device", "severity": "error"}]}}`
+	openFailed := `{"smartctl": {"exit_status": 2, "messages": [` +
+		`{"string": "Smartctl open device: /dev/sda [SAT] failed: Permission denied", "severity": "error"}]}}`
+	tests := map[string]struct {
+		data        string
+		err         error
+		wantState   string
+		wantMessage string
+	}{
+		"device no longer exists": {
+			data:        noSuchDevice,
+			err:         fmt.Errorf("exit status 2"),
+			wantState:   "Failed",
+			wantMessage: "smartctl reported that the device no longer exists",
+		},
+		"device open failed": {
+			data:        openFailed,
+			err:         fmt.Errorf("exit status 2"),
+			wantState:   "Failed",
+			wantMessage: "failed to get device info for '/dev/sda' type 'sat': exit status 2",
+		},
+		"output without identity": {
+			data:        `{"smartctl": {"exit_status": 0}}`,
+			wantState:   "Failed",
+			wantMessage: "smartctl output does not name the device and its type",
+		},
+		"low-power mode": {
+			data:        lowPowerResponse,
+			wantState:   "Low power",
+			wantMessage: "Device is in STANDBY mode, exit(2)",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			collr := New()
+			setManualClock(collr)
+			collr.exec = &mockSmartctlCliExec{
+				scanData:       deviceScanData(t, "sat", "ATA", "/dev/sda"),
+				deviceDataFunc: func(_, _, _ string) ([]byte, error) { return []byte(test.data), test.err },
+			}
+			_, _ = newTestJob(t, collr).cycle(t) // no readable disk: the cycle fails after publishing
+
+			rows := functionRows(t, collr, smartctlfunc.MethodDisks, nil)
+			require.Len(t, rows, 1)
+			assert.Equal(t, map[string]any{
+				"State":      test.wantState,
+				"Message":    test.wantMessage,
+				"Read at":    nil,
+				"Checked at": testClockMillis,
+				"Model":      nil,
+			}, map[string]any{
+				"State":      rows[0]["State"],
+				"Message":    rows[0]["Message"],
+				"Read at":    rows[0]["Read at"],
+				"Checked at": rows[0]["Checked at"],
+				"Model":      rows[0]["Model"],
+			})
+		})
+	}
+}
+
+// Two scanned devices that answer with one identity cannot both be attached;
+// the second says so.
+func TestFunctions_IdentityCollision(t *testing.T) {
+	collr := New()
+	setManualClock(collr)
+	collr.exec = &mockSmartctlCliExec{
+		scanData:       deviceScanData(t, "sat", "ATA", "/dev/sda", "/dev/sdb"),
+		deviceDataFunc: func(_, _, _ string) ([]byte, error) { return dataTypeSataDeviceHDDSda, nil },
+	}
+	newTestJob(t, collr).collect(t)
+
+	states := make(map[string]int)
+	for _, row := range functionRows(t, collr, smartctlfunc.MethodDisks, nil) {
+		states[row["State"].(string)]++
+		if row["State"] == "Failed" {
+			assert.Contains(t, row["Message"], "device identity collides with already attached device")
+		}
+	}
+	assert.Equal(t, map[string]int{"OK": 1, "Failed": 1}, states)
+}
+
+// Concurrent polls publish the same tables as sequential ones.
+func TestFunctions_ConcurrentPolls(t *testing.T) {
+	tables := func(concurrentScans int) [][]map[string]any {
+		collr := New()
+		collr.ConcurrentScans = concurrentScans
+		setManualClock(collr)
+		collr.exec = prepareMockOkTypeSata()
+		newTestJob(t, collr).collect(t)
+		return [][]map[string]any{
+			functionRows(t, collr, smartctlfunc.MethodDisks, nil),
+			functionRows(t, collr, smartctlfunc.MethodAttributes, nil),
+		}
+	}
+	assert.Equal(t, tables(0), tables(2))
 }
