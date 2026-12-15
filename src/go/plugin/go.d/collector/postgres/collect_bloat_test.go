@@ -41,7 +41,7 @@ func TestBloatChartsAcrossSchemas(t *testing.T) {
 		tableOID, indexOID     int
 		tableBytes, indexBytes int
 	}
-	render := func(relations ...relation) []manifestChart {
+	render := func(relations ...relation) []renderedChart {
 		t.Helper()
 		c := New()
 		c.MaxDBTables, c.MaxDBIndexes = 0, 0
@@ -66,7 +66,7 @@ func TestBloatChartsAcrossSchemas(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 
 		publishCycle(t, c)
-		charts := slices.DeleteFunc(newChartRenderer().plan(t, c), func(ch manifestChart) bool { return ch.Family != "bloat" })
+		charts := slices.DeleteFunc(newChartRenderer().plan(t, c), func(ch renderedChart) bool { return ch.Family != "bloat" })
 		require.NotEmpty(t, charts)
 		return charts
 	}
@@ -76,6 +76,50 @@ func TestBloatChartsAcrossSchemas(t *testing.T) {
 	other := relation{schema: "perc_public", tableOID: 2, indexOID: 12, tableBytes: 2400, indexBytes: 600}
 	want := append(render(public), render(other)...)
 	assert.ElementsMatch(t, want, render(public, other))
+}
+
+// The bloat alerts compare the relation size, read from a variable of the bloat ratio chart, with a size in bytes. A
+// relation without a bloat estimate has no bloat ratio chart.
+func TestBloatAlertSizeVariables(t *testing.T) {
+	c := New()
+	c.MaxDBTables, c.MaxDBIndexes = 0, 0
+	require.NoError(t, c.Init(context.Background()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	db, mock := newMock(t)
+
+	const tableBytes, indexBytes = 200 << 20, 20 << 20
+	mock.ExpectQuery(queryStatUserTables(false)).WillReturnRows(
+		sqlmock.NewRows([]string{"relid", "datname", "schemaname", "relname", "total_relation_size"}).
+			AddRow(1, "db", "public", "orders", tableBytes).
+			AddRow(2, "db", "public", "audit", tableBytes))
+	mock.ExpectQuery(queryStatUserIndexes(false)).WillReturnRows(
+		sqlmock.NewRows([]string{"indexrelid", "datname", "schemaname", "relname", "indexrelname", "size"}).
+			AddRow(11, "db", "public", "orders", "orders_pkey", indexBytes).
+			AddRow(12, "db", "public", "audit", "audit_pkey", indexBytes))
+	mock.ExpectQuery(queryBloat(false)).WillReturnRows(
+		sqlmock.NewRows([]string{"db", "schemaname", "tablename", "wastedbytes", "iname", "wastedibytes"}).
+			AddRow("db", "public", "orders", 50<<20, "orders_pkey", 5<<20))
+	require.NoError(t, c.collectTableStatsIn(db))
+	require.NoError(t, c.collectIndexStatsIn(db))
+	require.NoError(t, c.collectBloatIn(db))
+	require.NoError(t, mock.ExpectationsWereMet())
+	publishCycle(t, c)
+
+	// The variables the bloat alerts in health.d/postgres.conf read.
+	type sizeVariable struct{ name, table, index string }
+	got := make(map[sizeVariable]float64)
+	for _, ch := range newChartRenderer().plan(t, c) {
+		for _, v := range ch.Vars {
+			if v.Name == "table_size" || v.Name == "index_size" {
+				require.NotNil(t, v.Value, "%s %s", ch.key(), v.Name)
+				got[sizeVariable{v.Name, ch.Labels["table"], ch.Labels["index"]}] = *v.Value
+			}
+		}
+	}
+	assert.Equal(t, map[sizeVariable]float64{
+		{"table_size", "orders", ""}:            tableBytes,
+		{"index_size", "orders", "orders_pkey"}: indexBytes,
+	}, got)
 }
 
 func TestSlowRelationMetricsDatabaseOwnership(t *testing.T) {

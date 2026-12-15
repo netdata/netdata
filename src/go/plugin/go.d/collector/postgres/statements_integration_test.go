@@ -101,7 +101,7 @@ $$`)
 	require.NoError(t, c.Check(ctx))
 
 	renderer := newChartRenderer()
-	cycle := func(advance time.Duration) []manifestChart {
+	cycle := func(advance time.Duration) []renderedChart {
 		t.Helper()
 		// Advance only the collection schedule. PostgreSQL supplies real snapshot times and counters.
 		now = now.Add(advance)
@@ -167,7 +167,7 @@ func assertStatementEntriesOnly(t *testing.T, c *Collector, capacity float64, ph
 	assert.Equal(t, 2, len(series), "%s: only entry count series should be present", phase)
 }
 
-func assertStatementWorkload(t *testing.T, charts []manifestChart, database string, queryID int64) {
+func assertStatementWorkload(t *testing.T, charts []renderedChart, database string, queryID int64) {
 	t.Helper()
 	values := make(map[string]float64)
 	id := strconv.FormatInt(queryID, 10)

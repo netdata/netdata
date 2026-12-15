@@ -253,7 +253,7 @@ func TestTableIdentityAcrossDatabases(t *testing.T) {
 			AddRow(db, 1, schema, "t", "", updates, hot, 1)
 	}
 	hotChart := func(db, schema string) string {
-		return manifestChart{Context: "postgres.table_ops_rows_hot_ratio", Labels: map[string]string{
+		return renderedChart{Context: "postgres.table_ops_rows_hot_ratio", Labels: map[string]string{
 			"database": db, "schema": schema, "table": "t", "parent_table": "",
 		}}.key()
 	}
