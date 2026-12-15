@@ -64,6 +64,35 @@ bool stream_conf_needs_dbengine(struct config *root) {
     return ret;
 }
 
+// counts the enabled api key sections whose name is not a UUID, using the rules of stream_conf_has_api_enabled()
+size_t stream_conf_api_keys_not_uuid(struct config *root) {
+    struct config_section *sect = NULL;
+    struct config_option *opt;
+    size_t count = 0;
+
+    APPCONFIG_LOCK(root);
+    for (sect = root->sections; sect; sect = sect->next) {
+        nd_uuid_t uuid;
+
+        // [stream] configures sending, it is not an api key
+        if (string_strcmp(sect->name, CONFIG_SECTION_STREAM) == 0 || uuid_parse(string2str(sect->name), uuid) == 0)
+            continue;
+
+        opt = inicfg_option_find(sect, "type");
+        if(opt && string_strcmp(opt->value, "api") != 0)
+            continue;
+
+        opt = inicfg_option_find(sect, "enabled");
+        if(!opt || !inicfg_test_boolean_value(string2str(opt->value)))
+            continue;
+
+        count++;
+    }
+    APPCONFIG_UNLOCK(root);
+
+    return count;
+}
+
 bool stream_conf_has_api_enabled(struct config *root) {
     struct config_section *sect = NULL;
     struct config_option *opt;

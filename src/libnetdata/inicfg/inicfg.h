@@ -171,6 +171,7 @@ extern struct config netdata_config;
 
 bool stream_conf_needs_dbengine(struct config *root);
 bool stream_conf_has_api_enabled(struct config *root);
+size_t stream_conf_api_keys_not_uuid(struct config *root);
 
 /**
  * Free all configuration resources

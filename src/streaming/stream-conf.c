@@ -261,6 +261,23 @@ int stream_conf_unittest(void) {
 
     inicfg_free(&config);
 
+    // api keys that are not UUIDs: only enabled api sections count, never [stream]
+    struct config keys = APPCONFIG_INITIALIZER;
+    inicfg_set(&keys, CONFIG_SECTION_STREAM, "enabled", "yes");
+    inicfg_set(&keys, "11111111-2222-3333-4444-555555555555", "enabled", "yes");
+    inicfg_set(&keys, "my-parent-key", "enabled", "yes");
+    inicfg_set(&keys, "typed-key", "type", "api");
+    inicfg_set(&keys, "typed-key", "enabled", "yes");
+    inicfg_set(&keys, "disabled-key", "enabled", "no");
+    inicfg_set(&keys, "no-enabled-key", "allow from", "*");
+    inicfg_set(&keys, "machine-section", "type", "machine");
+    inicfg_set(&keys, "machine-section", "enabled", "yes");
+    if(stream_conf_api_keys_not_uuid(&keys) != 2) {
+        fprintf(stderr, "stream_conf_api_keys_not_uuid() returned %zu, expected 2\n", stream_conf_api_keys_not_uuid(&keys));
+        errors++;
+    }
+    inicfg_free(&keys);
+
     if(errors)
         fprintf(stderr, "STREAM CONF TESTS FAILED: %d error(s)\n", errors);
     else
@@ -400,6 +417,15 @@ void stream_conf_load() {
             stream_send.api_key ? "present" : "missing");
         stream_send.enabled = false;
     }
+
+    // the key is a shared secret and the section name is the key, so only the count is logged
+    size_t not_uuid = stream_conf_api_keys_not_uuid(&stream_config);
+    if(not_uuid)
+        nd_log_daemon(
+            NDLP_WARNING,
+            "STREAM [receive]: %zu enabled API key(s) in stream.conf are not UUIDs. Streaming remains enabled; "
+            "to replace a key, generate one with uuidgen and update the parent and its children.",
+            not_uuid);
 
     stream_conf_is_parent(true);
 }
