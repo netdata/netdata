@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,7 +16,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartemit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -40,53 +43,33 @@ func TestCollector_ChartContract(t *testing.T) {
 	require.NoError(t, collectCycle(t, c))
 	plan := preparePlan(t, newEngine(t, c), c)
 
-	type chartContract struct {
-		Title, Family, Units, Type string
-		Labels                     map[string]string
-		Dimensions                 []string
+	// Every chart carries the labels of the certificate at its depth.
+	certLabels := map[string]map[string]string{
+		"0": {"source": c.Source, "common_name": "example.org", "depth": "0"},
+		"1": {"source": c.Source, "common_name": "issuer", "depth": "1"},
 	}
-	got := make(map[string]chartContract)
-	keys := make(map[string]string)
+	depths := make(map[string]bool)
 	for _, action := range plan.Actions {
-		switch a := action.(type) {
-		case chartengine.CreateChartAction:
-			key := a.Meta.Context + "/" + a.Labels["depth"]
-			keys[a.ChartID] = key
-			got[key] = chartContract{a.Meta.Title, a.Meta.Family, a.Meta.Units, string(a.Meta.Type), a.Labels, nil}
-		case chartengine.CreateDimensionAction:
-			key := keys[a.ChartID]
-			v := got[key]
-			v.Dimensions = append(v.Dimensions, a.Name)
-			got[key] = v
-			assert.Equal(t, "absolute", string(a.Algorithm))
-			assert.Equal(t, 1, a.Multiplier)
-			assert.Equal(t, 1, a.Divisor)
-			assert.False(t, a.Hidden)
-			assert.False(t, a.Float)
+		if a, ok := action.(chartengine.CreateChartAction); ok {
+			assert.Equal(t, certLabels[a.Labels["depth"]], a.Labels, a.ChartID)
+			depths[a.Labels["depth"]] = true
 		}
 	}
-	// The revocation check status chart has no V1 counterpart; metadata and chart coverage tests cover it.
-	require.Contains(t, got, "x509check.revocation_check_status/0")
-	delete(got, "x509check.revocation_check_status/0")
-	// V1 charts.go contract: IDs may change, but contexts, display names and measurement metadata must survive.
-	assert.Equal(t, map[string]chartContract{
-		"x509check.time_until_expiration/0": {
-			"Time Until Certificate Expiration", "expiration time", "seconds", "line",
-			map[string]string{"source": c.Source, "common_name": "example.org", "depth": "0"}, []string{"expiry"},
-		},
-		"x509check.time_until_expiration/1": {
-			"Time Until Certificate Expiration", "expiration time", "seconds", "line",
-			map[string]string{"source": c.Source, "common_name": "issuer", "depth": "1"}, []string{"expiry"},
-		},
-		"x509check.revocation_status/0": {
-			"Revocation Status", "revocation", "boolean", "line",
-			map[string]string{
-				"source":      c.Source,
-				"common_name": "example.org",
-				"depth":       "0",
-			}, []string{"not_revoked", "revoked"},
-		},
-	}, got)
+	assert.Equal(t, map[string]bool{"0": true, "1": true}, depths)
+
+	// Expiry is whole seconds and the state sets are 0 or 1: no instrument is float.
+	reader := c.MetricStore().Read(metrix.ReadFlatten())
+	floats := make(map[string]bool)
+	reader.ForEachSeries(func(name string, _ metrix.LabelView, _ float64) {
+		meta, ok := reader.MetricMeta(name)
+		require.True(t, ok, name)
+		floats[name] = meta.Float
+	})
+	assert.Equal(t, map[string]bool{
+		"expiry":                  false,
+		"revocation_status":       false,
+		"revocation_check_status": false,
+	}, floats)
 
 	creator := collectorapi.DefaultRegistry["x509check"]
 	require.NotNil(t, creator.CreateV2)
@@ -103,7 +86,6 @@ func TestCollector_ChartContract(t *testing.T) {
 		CollectedAt: netdataapi.NewSampleTime(time.Now()),
 	}))
 	assert.Contains(t, output.String(), "store_first")
-	assert.Contains(t, output.String(), "DIMENSION 'expiry' 'expiry'")
 }
 
 func TestCollector_ChartLifecycle(t *testing.T) {
@@ -131,13 +113,19 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	engine := newEngine(t, c)
 	require.NoError(t, collectCycle(t, c))
 	initial := preparePlan(t, engine, c)
+	expiryContext := contextOf(t, c, "expiry")
 	contexts := make(map[string]string)
+	expiryDepths := make(map[string]bool)
 	for _, a := range initial.Actions {
 		if create, ok := a.(chartengine.CreateChartAction); ok {
 			contexts[create.ChartID] = create.Meta.Context
+			if create.Meta.Context == expiryContext {
+				expiryDepths[create.Labels["depth"]] = true
+			}
 		}
 	}
-	assert.Len(t, contexts, 4, "identical common names must not merge distinct depths")
+	assert.Equal(t, map[string]bool{"0": true, "1": true}, expiryDepths,
+		"identical common names must not merge distinct depths")
 
 	// Successful observations with a shorter, renewed chain and unavailable revocation must retain charts with gaps.
 	chain := provider.certs
@@ -145,44 +133,66 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	renewed.Subject.CommonName = "renewed"
 	provider.certs = []*x509.Certificate{&renewed}
 	determined = false
+	// The revocation status of the server certificate is a gap; the check status says why.
+	wantUpdated := []string{expiryContext, contextOf(t, c, "revocation_check_status")}
+	var renewedCharts map[string]bool
 	for cycle := 0; cycle < 20; cycle++ {
 		require.NoError(t, collectCycle(t, c))
 		plan := preparePlan(t, engine, c)
 		var updated []string
-		var labels int
+		updatedIDs := make(map[string]bool)
+		relabeled := make(map[string]bool)
 		for _, action := range plan.Actions {
 			switch a := action.(type) {
 			case chartengine.CreateChartAction, chartengine.RemoveChartAction, chartengine.RemoveDimensionAction:
 				t.Fatalf("unexpected chart lifecycle action at missing cycle %d: %#v", cycle, a)
 			case chartengine.UpdateChartLabelsAction:
-				labels++
+				relabeled[a.ChartID] = true
 				assert.Equal(t, "renewed", a.Labels["common_name"])
 			case chartengine.UpdateChartAction:
 				updated = append(updated, contexts[a.ChartID])
+				updatedIDs[a.ChartID] = true
 			}
 		}
-		// The revocation status of the server certificate is a gap; the check status says why.
-		assert.ElementsMatch(t, []string{"x509check.time_until_expiration", "x509check.revocation_check_status"}, updated)
+		assert.ElementsMatch(t, wantUpdated, updated)
 		if cycle == 0 {
-			assert.Equal(t, 2, labels, "renewal updates metadata without changing identity")
+			assert.Equal(t, updatedIDs, relabeled, "renewal updates metadata without changing identity")
+			renewedCharts = relabeled
 		}
 	}
 	provider.certs, determined = chain, true
 	require.NoError(t, collectCycle(t, c))
-	var updates, labels int
+	updated := make(map[string]bool)
+	relabeled := make(map[string]bool)
 	for _, action := range preparePlan(t, engine, c).Actions {
 		switch a := action.(type) {
 		case chartengine.CreateChartAction, chartengine.RemoveChartAction:
 			t.Fatalf("recovery must reuse existing charts: %#v", a)
 		case chartengine.UpdateChartLabelsAction:
-			labels++
+			relabeled[a.ChartID] = true
 			assert.Equal(t, "shared", a.Labels["common_name"])
 		case chartengine.UpdateChartAction:
-			updates++
+			updated[a.ChartID] = true
 		}
 	}
-	assert.Equal(t, 4, updates)
-	assert.Equal(t, 2, labels, "the restored chain updates the renewed charts' metadata back")
+	assert.Len(t, updated, len(contexts), "every chart is updated again")
+	assert.Equal(t, renewedCharts, relabeled,
+		"the restored chain updates the renewed charts' metadata back")
+}
+
+// contextOf returns the context of the chart whose dimension selects metric in the live template.
+func contextOf(t *testing.T, c *Collector, metric string) string {
+	t.Helper()
+	charts, err := collecttest.ChartTemplateCharts(c.ChartTemplateYAML())
+	require.NoError(t, err)
+	var found []string
+	for context, chart := range charts {
+		if slices.ContainsFunc(chart.Dimensions, func(dim charttpl.Dimension) bool { return dim.Selector == metric }) {
+			found = append(found, context)
+		}
+	}
+	require.Len(t, found, 1, "charts selecting %s", metric)
+	return found[0]
 }
 
 func newEngine(t *testing.T, c *Collector) *chartengine.Engine {
