@@ -599,14 +599,19 @@ int map_status_code_to_signal(DWORD status_code) {
 
 static int spawn_server_exec_reap(SPAWN_SERVER *server, SPAWN_INSTANCE *si, bool killed);
 
-int spawn_server_exec_kill(SPAWN_SERVER *server __maybe_unused, SPAWN_INSTANCE *si, int timeout_ms __maybe_unused) {
+// *signalled (optional) is set unless the child had already exited before the termination below. The termination
+// is always reported as SIGTERM (STATUS_CONTROL_C_EXIT), so no status here is ever SIGKILL.
+static int spawn_server_exec_terminate(SPAWN_SERVER *server __maybe_unused, SPAWN_INSTANCE *si, int timeout_ms, bool *signalled) {
+    if(signalled) *signalled = false;
+    if(!si) return -1;
+
     // this gives some warnings at the spawn-tester, but it is generally better
     // to have them, to avoid abnormal shutdown of the plugins
     if(si->read_fd != -1) { close(si->read_fd); si->read_fd = -1; }
     if(si->write_fd != -1) { close(si->write_fd); si->write_fd = -1; }
 
-    if(timeout_ms > 0)
-        WaitForSingleObject(si->process_handle, timeout_ms);
+    DWORD wait_rc = WaitForSingleObject(si->process_handle, timeout_ms > 0 ? (DWORD)timeout_ms : 0);
+    if(signalled) *signalled = wait_rc != WAIT_OBJECT_0;
 
     errno_clear();
     if(si->child_pid != -1 && kill(si->child_pid, SIGTERM) != 0)
@@ -624,6 +629,10 @@ int spawn_server_exec_kill(SPAWN_SERVER *server __maybe_unused, SPAWN_INSTANCE *
     spawn_server_release_stderr_fd(server, si);
 
     return spawn_server_exec_reap(server, si, true);
+}
+
+int spawn_server_exec_kill(SPAWN_SERVER *server, SPAWN_INSTANCE *si, int timeout_ms) {
+    return spawn_server_exec_terminate(server, si, timeout_ms, NULL);
 }
 
 SPAWN_TIMEDWAIT_RESULT spawn_server_exec_timedwait(SPAWN_SERVER *server, SPAWN_INSTANCE *si, int timeout_ms, int *status) {
@@ -697,8 +706,8 @@ int spawn_server_exec_wait(SPAWN_SERVER *server, SPAWN_INSTANCE *si) {
 }
 
 // Output-draining shutdown is implemented by the nofork backend.
-int spawn_server_exec_shutdown(SPAWN_SERVER *server, SPAWN_INSTANCE *si, int timeout_ms) {
-    return spawn_server_exec_kill(server, si, timeout_ms);
+int spawn_server_exec_shutdown(SPAWN_SERVER *server, SPAWN_INSTANCE *si, int timeout_ms, bool *signalled) {
+    return spawn_server_exec_terminate(server, si, timeout_ms, signalled);
 }
 
 #endif
