@@ -100,6 +100,8 @@ bool stream_conf_receiver_needs_dbengine();
 bool stream_conf_is_parent(bool recheck);
 bool stream_conf_is_child(void);
 
+bool stream_conf_api_key_is_reserved(const char *api_key);
+bool stream_conf_api_key_is_configured(const char *api_key);
 bool stream_conf_is_key_type(const char *api_key, const char *type);
 bool stream_conf_api_key_is_enabled(const char *api_key, bool enabled);
 bool stream_conf_api_key_allows_client(const char *api_key, const char *client_ip);
