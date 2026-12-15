@@ -21,7 +21,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.49.1
 	github.com/aws/aws-sdk-go-v2/config v1.33.30
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.11
-	github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.77.1
+	github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.78.1
 	github.com/aws/aws-sdk-go-v2/service/rds v1.136.0
 	github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi v1.42.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
