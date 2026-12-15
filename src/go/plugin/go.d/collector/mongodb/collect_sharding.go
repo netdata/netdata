@@ -1,102 +1,47 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mongo
+package mongodb
 
 import (
+	"context"
 	"fmt"
-	"strings"
-
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
-func (c *Collector) collectSharding(mx map[string]int64) error {
-	nodes, err := c.conn.shardNodes()
-	if err != nil {
-		return err
+type (
+	// shardingSnapshot is the part of a snapshot read from the cluster's config database, on mongos only.
+	shardingSnapshot struct {
+		nodes          *shardNodes
+		databases      *partitioning
+		collections    *partitioning
+		chunks         map[string]int64 // by shard
+		chunksComplete bool
 	}
-
-	mx["shard_nodes_aware"] = nodes.ShardAware
-	mx["shard_nodes_unaware"] = nodes.ShardUnaware
-
-	dbPart, err := c.conn.shardDatabasesPartitioning()
-	if err != nil {
-		return err
+	shardNodes struct {
+		aware   int64
+		unaware int64
 	}
-
-	mx["shard_databases_partitioned"] = dbPart.Partitioned
-	mx["shard_databases_unpartitioned"] = dbPart.UnPartitioned
-
-	collPart, err := c.conn.shardCollectionsPartitioning()
-	if err != nil {
-		return err
+	partitioning struct {
+		partitioned   int64
+		unpartitioned int64
 	}
+)
 
-	mx["shard_collections_partitioned"] = collPart.Partitioned
-	mx["shard_collections_unpartitioned"] = collPart.UnPartitioned
+func (c *Collector) collectSharding(ctx context.Context, s *shardingSnapshot) error {
+	var err error
 
-	chunksPerShard, err := c.conn.shardChunks()
-	if err != nil {
-		return err
+	if s.nodes, err = c.conn.shardNodes(ctx); err != nil {
+		return fmt.Errorf("shard nodes: %w", err)
 	}
-
-	seen := make(map[string]bool)
-
-	for shard, count := range chunksPerShard {
-		seen[shard] = true
-		mx["shard_id_"+shard+"_chunks"] = count
+	if s.databases, err = c.conn.shardDatabases(ctx); err != nil {
+		return fmt.Errorf("shard database partitioning: %w", err)
 	}
-
-	for id := range seen {
-		if !c.shards[id] {
-			c.shards[id] = true
-			c.addShardCharts(id)
-		}
+	if s.collections, err = c.conn.shardCollections(ctx); err != nil {
+		return fmt.Errorf("shard collection partitioning: %w", err)
 	}
-
-	for id := range c.shards {
-		if !seen[id] {
-			delete(c.shards, id)
-			c.removeShardCharts(id)
-		}
+	if s.chunks, err = c.conn.shardChunks(ctx); err != nil {
+		return fmt.Errorf("shard chunks: %w", err)
 	}
+	s.chunksComplete = true
 
 	return nil
-}
-
-func (c *Collector) addShardCharts(id string) {
-	charts := chartsTmplShardingShard.Copy()
-
-	for _, chart := range *charts {
-		chart.ID = fmt.Sprintf(chart.ID, id)
-		chart.Labels = []collectorapi.Label{
-			{Key: "shard_id", Value: id},
-		}
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, id)
-		}
-	}
-
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
-	}
-
-}
-
-func (c *Collector) removeShardCharts(id string) {
-	px := fmt.Sprintf("%s%s_", chartPxShard, id)
-
-	for _, chart := range *c.Charts() {
-		if strings.HasPrefix(chart.ID, px) {
-			chart.MarkRemove()
-			chart.MarkNotCreated()
-		}
-	}
-}
-
-func (c *Collector) addShardingCharts() {
-	charts := chartsSharding.Copy()
-
-	if err := c.Charts().Add(*charts...); err != nil {
-		c.Warning(err)
-	}
 }
