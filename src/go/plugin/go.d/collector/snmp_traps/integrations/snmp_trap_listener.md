@@ -27,6 +27,7 @@ This collector listens for incoming SNMP Trap and INFORM notifications from netw
 
 - **Multi-protocol**: Accepts SNMPv1 Trap, SNMPv2c Trap/INFORM, and SNMPv3 Trap/INFORM with USM (user-based security model) authentication and privacy.
 - **Per-job listeners**: Each job binds UDP endpoints independently, enabling per-site or per-segment trap receivers.
+- **High availability**: Listener jobs are not shared between the members of a high availability group, so send each device's traps to every member. Only the member that collects the device's `snmp` job attributes its traps to the device's node; the other members record them under the listener job's own node. See [High Availability Data Collection](https://github.com/netdata/netdata/blob/master/src/collectors/HIGH-AVAILABILITY.md#what-a-standby-member-still-does).
 - **OOB profile pack**: Netdata ships with a library of pre-built trap profiles that resolve numeric OIDs to names, categories, severities, and varbind labels without manual MIB work for common equipment.
 - **Dynamic engine ID discovery**: Optional runtime discovery of SNMPv3 sender engine IDs for environments where the engine ID is not known in advance.
 - **Deduplication**: Optional configurable per-job dedup that suppresses repeated identical traps within a window. The first matching trap is journaled immediately; subsequent matches increment a summary counter and a periodic summary entry is written.
