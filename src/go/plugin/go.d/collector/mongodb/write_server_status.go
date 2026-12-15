@@ -2,10 +2,14 @@
 
 package mongodb
 
-import "math"
+import (
+	"cmp"
+	"math"
+)
 
 func (m *collectorMetrics) writeServerStatus(s *documentServerStatus) {
 	m.writeCommonValues(s)
+	m.writeDocumentValues(&s.Metrics)
 	for _, section := range m.serverSections(s) {
 		section.gauges.observe(section.values)
 	}
@@ -28,15 +32,6 @@ func (m *collectorMetrics) writeCommonValues(s *documentServerStatus) {
 		"getmore": float64(s.OpCounters.GetMore),
 		"command": float64(s.OpCounters.Command),
 	})
-
-	m.documents.ObserveTotalFields(map[string]float64{
-		"inserted": float64(s.Metrics.Document.Inserted),
-		"deleted":  float64(s.Metrics.Document.Deleted),
-		"returned": float64(s.Metrics.Document.Returned),
-		"updated":  float64(s.Metrics.Document.Updated),
-		"scanned":  float64(s.Metrics.QueryExecutor.ScannedObjects),
-	})
-	m.indexesScanned.ObserveTotal(float64(s.Metrics.QueryExecutor.Scanned))
 
 	m.connections.observe(map[string]float64{
 		"available":                 float64(s.Connections.Available),
@@ -72,6 +67,24 @@ func (m *collectorMetrics) writeCommonValues(s *documentServerStatus) {
 	})
 }
 
+// writeDocumentValues publishes what a mongod did with documents. A mongos leaves that to the shards and has no values.
+func (m *collectorMetrics) writeDocumentValues(v *documentMetrics) {
+	if v.Document != nil {
+		m.documents.ObserveTotalFields(map[string]float64{
+			"inserted": float64(v.Document.Inserted),
+			"deleted":  float64(v.Document.Deleted),
+			"returned": float64(v.Document.Returned),
+			"updated":  float64(v.Document.Updated),
+		})
+	}
+	if documents := v.QueryExecutor.ScannedObjects; documents != nil {
+		m.documentsScanned.ObserveTotal(float64(*documents))
+	}
+	if indexes := v.QueryExecutor.Scanned; indexes != nil {
+		m.indexesScanned.ObserveTotal(float64(*indexes))
+	}
+}
+
 // serverSection is a part of serverStatus that the server may leave out. values is nil when it did.
 type serverSection struct {
 	gauges *optionalGaugeSet
@@ -94,6 +107,8 @@ func (m *collectorMetrics) serverSections(s *documentServerStatus) []serverSecti
 		{&m.transactions, transactionValues(s.Transactions)},
 		{&m.globalLock, globalLockValues(s.GlobalLock)},
 		{&m.tcmalloc, tcmallocValues(s.TCMalloc)},
+		{&m.tcmallocCPUCache, tcmallocCPUCacheValues(s.TCMalloc)},
+		{&m.tickets, ticketValues(s.tickets())},
 		{&m.wiredTiger, wiredTigerValues(s.WiredTiger)},
 	}
 	for i, commit := range commitTypes {
@@ -215,25 +230,34 @@ func tcmallocValues(v *documentTCMalloc) map[string]float64 {
 	if v == nil {
 		return nil
 	}
-	values := map[string]float64{
-		"allocated":         math.NaN(),
-		"central_cache":     math.NaN(),
-		"transfer_cache":    math.NaN(),
-		"thread_cache":      math.NaN(),
-		"pageheap_free":     math.NaN(),
-		"pageheap_unmapped": math.NaN(),
+	tcmalloc := v.TCMalloc
+	return map[string]float64{
+		"allocated":         valueOrGap(v.Generic.CurrentAllocatedBytes),
+		"central_cache":     valueOrGap(cmp.Or(tcmalloc.CentralCacheFree, tcmalloc.CentralCacheFreeBytes)),
+		"transfer_cache":    valueOrGap(cmp.Or(tcmalloc.TransferCacheFree, tcmalloc.TransferCacheFreeBytes)),
+		"thread_cache":      valueOrGap(cmp.Or(tcmalloc.ThreadCacheFree, tcmalloc.ThreadCacheFreeBytes)),
+		"pageheap_free":     valueOrGap(tcmalloc.PageheapFreeBytes),
+		"pageheap_unmapped": valueOrGap(tcmalloc.PageheapUnmappedBytes),
 	}
-	if generic := v.Generic; generic != nil {
-		values["allocated"] = float64(generic.CurrentAllocatedBytes)
+}
+
+func tcmallocCPUCacheValues(v *documentTCMalloc) map[string]float64 {
+	if v == nil {
+		return nil
 	}
-	if tcmalloc := v.TCMalloc; tcmalloc != nil {
-		values["central_cache"] = float64(tcmalloc.CentralCacheFreeBytes)
-		values["transfer_cache"] = float64(tcmalloc.TransferCacheFreeBytes)
-		values["thread_cache"] = float64(tcmalloc.ThreadCacheFreeBytes)
-		values["pageheap_free"] = float64(tcmalloc.PageheapFreeBytes)
-		values["pageheap_unmapped"] = float64(tcmalloc.PageheapUnmappedBytes)
+	return singleValue(v.TCMalloc.CPUFree)
+}
+
+func ticketValues(v *documentTicketPools) map[string]float64 {
+	if v == nil {
+		return nil
 	}
-	return values
+	return map[string]float64{
+		"read_available":  valueOrGap(v.Read.Available),
+		"read_out":        valueOrGap(v.Read.Out),
+		"write_available": valueOrGap(v.Write.Available),
+		"write_out":       valueOrGap(v.Write.Out),
+	}
 }
 
 func wiredTigerValues(v *documentWiredTiger) map[string]float64 {
@@ -241,10 +265,6 @@ func wiredTigerValues(v *documentWiredTiger) map[string]float64 {
 		return nil
 	}
 	return map[string]float64{
-		"read_available":     float64(v.ConcurrentTransaction.Read.Available),
-		"read_out":           float64(v.ConcurrentTransaction.Read.Out),
-		"write_available":    float64(v.ConcurrentTransaction.Write.Available),
-		"write_out":          float64(v.ConcurrentTransaction.Write.Out),
 		"cache_used":         float64(v.Cache.BytesCurrentlyInCache),
 		"cache_dirty":        float64(v.Cache.TrackedDirtyBytesInCache),
 		"pages_read":         float64(v.Cache.PagesReadIntoCache),

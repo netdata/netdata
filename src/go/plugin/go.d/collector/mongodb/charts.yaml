@@ -400,6 +400,7 @@ groups:
           - tcmalloc_central_cache
           - tcmalloc_transfer_cache
           - tcmalloc_thread_cache
+          - tcmalloc_cpu_cache_value
           - tcmalloc_pageheap_free
           - tcmalloc_pageheap_unmapped
         charts:
@@ -437,16 +438,18 @@ groups:
                 name: transfer_cache_freelist
               - selector: tcmalloc_thread_cache
                 name: thread_cache_freelists
+              - selector: tcmalloc_cpu_cache_value
+                name: cpu_cache_freelists
               - selector: tcmalloc_pageheap_free
                 name: pageheap_freelist
               - selector: tcmalloc_pageheap_unmapped
                 name: pageheap_unmapped
       - family: wiredtiger
         metrics:
-          - wiredtiger_read_available
-          - wiredtiger_read_out
-          - wiredtiger_write_available
-          - wiredtiger_write_out
+          - tickets_read_available
+          - tickets_read_out
+          - tickets_write_available
+          - tickets_write_out
           - wiredtiger_cache_used
           - wiredtiger_cache_dirty
           - wiredtiger_pages_read
@@ -460,9 +463,9 @@ groups:
             type: stacked
             priority: 70045
             dimensions:
-              - selector: wiredtiger_read_available
+              - selector: tickets_read_available
                 name: available
-              - selector: wiredtiger_read_out
+              - selector: tickets_read_out
                 name: used
           - context: wiredtiger_concurrent_write_transactions_usage
             title: Wired Tiger concurrent write transactions usage
@@ -470,9 +473,9 @@ groups:
             type: stacked
             priority: 70046
             dimensions:
-              - selector: wiredtiger_write_available
+              - selector: tickets_write_available
                 name: available
-              - selector: wiredtiger_write_out
+              - selector: tickets_write_out
                 name: used
           - context: wiredtiger_cache_usage
             title: Wired Tiger cache usage
@@ -689,7 +692,6 @@ groups:
           - shard_databases_partitioned
           - shard_databases_unpartitioned
           - shard_collections_partitioned
-          - shard_collections_unpartitioned
           - shard_chunks
         charts:
           - context: sharding_nodes_count
@@ -720,8 +722,6 @@ groups:
             dimensions:
               - selector: shard_collections_partitioned
                 name: partitioned
-              - selector: shard_collections_unpartitioned
-                name: unpartitioned
           - context: sharding_shard_chunks_count
             title: Shard chunks
             units: chunks

@@ -18,12 +18,24 @@ type documentServerStatus struct {
 	Transactions *documentTransactions `bson:"transactions"`
 	GlobalLock   *documentGlobalLock   `bson:"globalLock"`
 	TCMalloc     *documentTCMalloc     `bson:"tcmalloc"`
-	Locks        *documentLocks        `bson:"locks"`
+	Locks        *documentLocks        `bson:"locks"` // a lock is missing until the server takes it
 	WiredTiger   *documentWiredTiger   `bson:"wiredTiger"`
+	Queues       documentQueues        `bson:"queues"`
 	Repl         *struct{}             `bson:"repl"` // replica set members only, the content is not used
 }
 
 func (s *documentServerStatus) isMongos() bool { return s.Process == "mongos" }
+
+// tickets returns the limits on concurrent storage engine transactions, or nil for a mongos, which has none.
+func (s *documentServerStatus) tickets() *documentTicketPools {
+	if s.Queues.Execution != nil {
+		return s.Queues.Execution
+	}
+	if s.WiredTiger != nil {
+		return s.WiredTiger.ConcurrentTransactions
+	}
+	return nil
+}
 
 type (
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#opcounters
@@ -81,15 +93,21 @@ type (
 	//  - https://github.com/google/tcmalloc/blob/master/docs/stats.md
 	//  - https://github.com/google/tcmalloc/blob/927c1433141daa1f0bcf920e6d71bf64795cc2c2/tcmalloc/global_stats.cc#L208
 	documentTCMalloc struct {
-		Generic *struct {
-			CurrentAllocatedBytes int64 `bson:"current_allocated_bytes"`
+		Generic struct {
+			CurrentAllocatedBytes *int64 `bson:"current_allocated_bytes"`
 		} `bson:"generic"`
-		TCMalloc *struct {
-			PageheapFreeBytes      int64 `bson:"pageheap_free_bytes"`
-			PageheapUnmappedBytes  int64 `bson:"pageheap_unmapped_bytes"`
-			CentralCacheFreeBytes  int64 `bson:"central_cache_free_bytes"`
-			TransferCacheFreeBytes int64 `bson:"transfer_cache_free_bytes"`
-			ThreadCacheFreeBytes   int64 `bson:"thread_cache_free_bytes"`
+		TCMalloc struct {
+			PageheapFreeBytes     *int64 `bson:"pageheap_free_bytes"`
+			PageheapUnmappedBytes *int64 `bson:"pageheap_unmapped_bytes"`
+			// MongoDB 8.0 and later on Linux x86_64 and arm64, which have a newer TCMalloc.
+			CentralCacheFree  *int64 `bson:"central_cache_free"`
+			TransferCacheFree *int64 `bson:"transfer_cache_free"`
+			ThreadCacheFree   *int64 `bson:"thread_cache_free"`
+			CPUFree           *int64 `bson:"cpu_free"`
+			// Earlier versions and other platforms.
+			CentralCacheFreeBytes  *int64 `bson:"central_cache_free_bytes"`
+			TransferCacheFreeBytes *int64 `bson:"transfer_cache_free_bytes"`
+			ThreadCacheFreeBytes   *int64 `bson:"thread_cache_free_bytes"`
 		} `bson:"tcmalloc"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#metrics
@@ -103,15 +121,15 @@ type (
 			} `bson:"open"`
 			Lifespan *documentCursorLifespan `bson:"lifespan"`
 		} `bson:"cursor"`
-		Document struct {
+		Document *struct {
 			Deleted  int64 `bson:"deleted"`
 			Inserted int64 `bson:"inserted"`
 			Returned int64 `bson:"returned"`
 			Updated  int64 `bson:"updated"`
-		} `bson:"document"`
+		} `bson:"document"` // mongod only
 		QueryExecutor struct {
-			Scanned        int64 `bson:"scanned"`
-			ScannedObjects int64 `bson:"scannedObjects"`
+			Scanned        *int64 `bson:"scanned"`        // mongod only
+			ScannedObjects *int64 `bson:"scannedObjects"` // mongod only
 		} `bson:"queryExecutor"`
 	}
 	documentCursorLifespan struct {
@@ -187,11 +205,8 @@ type (
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#wiredtiger
 	documentWiredTiger struct {
-		ConcurrentTransaction struct {
-			Write documentTickets `bson:"write"`
-			Read  documentTickets `bson:"read"`
-		} `bson:"concurrentTransactions"`
-		Cache struct {
+		ConcurrentTransactions *documentTicketPools `bson:"concurrentTransactions"` // before MongoDB 8.0
+		Cache                  struct {
 			BytesCurrentlyInCache    int64 `bson:"bytes currently in the cache"`
 			TrackedDirtyBytesInCache int64 `bson:"tracked dirty bytes in the cache"`
 			UnmodifiedPagesEvicted   int64 `bson:"unmodified pages evicted"`
@@ -200,9 +215,17 @@ type (
 			PagesWrittenFromCache    int64 `bson:"pages written from cache"`
 		} `bson:"cache"`
 	}
+	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#queues
+	documentQueues struct {
+		Execution *documentTicketPools `bson:"execution"` // MongoDB 8.0 and later, mongod only
+	}
+	documentTicketPools struct {
+		Read  documentTickets `bson:"read"`
+		Write documentTickets `bson:"write"`
+	}
 	documentTickets struct {
-		Out       int64 `bson:"out"`
-		Available int64 `bson:"available"`
+		Out       *int64 `bson:"out"`
+		Available *int64 `bson:"available"`
 	}
 )
 

@@ -93,8 +93,8 @@ func peerValues(member documentReplSetMember, now time.Time) map[string]float64 
 
 func (m *collectorMetrics) writeSharding(shards []string, s shardingSnapshot) {
 	m.shardNodes.observe(shardNodeValues(s.nodes))
-	m.shardDatabases.observe(partitioningValues(s.databases))
-	m.shardCollections.observe(partitioningValues(s.collections))
+	m.shardDatabases.observe(shardedDatabaseValues(s.databases))
+	m.shardCollections.observe(map[string]float64{"partitioned": valueOrGap(s.shardedCollections)})
 
 	for _, shard := range shards {
 		var values map[string]float64
@@ -115,13 +115,13 @@ func shardNodeValues(nodes *shardNodes) map[string]float64 {
 	}
 }
 
-func partitioningValues(p *partitioning) map[string]float64 {
-	if p == nil {
+func shardedDatabaseValues(databases *shardedDatabases) map[string]float64 {
+	if databases == nil {
 		return nil
 	}
 	return map[string]float64{
-		"partitioned":   float64(p.partitioned),
-		"unpartitioned": float64(p.unpartitioned),
+		"partitioned":   float64(databases.partitioned),
+		"unpartitioned": float64(databases.unpartitioned),
 	}
 }
 

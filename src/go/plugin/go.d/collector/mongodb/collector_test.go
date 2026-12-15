@@ -26,6 +26,11 @@ var (
 	dataVer6MongosServerStatus, _ = os.ReadFile("testdata/v6.0.3/mongos-serverStatus.json")
 	dataVer6DbStats, _            = os.ReadFile("testdata/v6.0.3/dbStats.json")
 	dataVer6ReplSetGetStatus, _   = os.ReadFile("testdata/v6.0.3/replSetGetStatus.json")
+
+	dataVer7MongodServerStatus, _ = os.ReadFile("testdata/v7.0.50/mongod-serverStatus.json")
+
+	dataVer8MongodServerStatus, _ = os.ReadFile("testdata/v8.3.18/mongod-serverStatus.json")
+	dataVer8MongosServerStatus, _ = os.ReadFile("testdata/v8.3.18/mongos-serverStatus.json")
 )
 
 const (
@@ -41,6 +46,9 @@ func Test_testDataIsValid(t *testing.T) {
 		"dataVer6MongosServerStatus": dataVer6MongosServerStatus,
 		"dataVer6DbStats":            dataVer6DbStats,
 		"dataVer6ReplSetGetStatus":   dataVer6ReplSetGetStatus,
+		"dataVer7MongodServerStatus": dataVer7MongodServerStatus,
+		"dataVer8MongodServerStatus": dataVer8MongodServerStatus,
+		"dataVer8MongosServerStatus": dataVer8MongosServerStatus,
 	} {
 		require.NotEmpty(t, data, name)
 	}
@@ -103,8 +111,8 @@ func TestCollector_Check(t *testing.T) {
 		"one database fails":       {conn: newMockStandalone(), failing: "dbStats local", wantErr: true},
 		"replica set status fails": {conn: newMockReplicaSet(), failing: "replSetGetStatus", wantErr: true},
 		"shard nodes fail":         {conn: newMockMongos(), failing: "shardNodes", wantErr: true},
-		"sharded databases fail":   {conn: newMockMongos(), failing: "shardDatabases", wantErr: true},
-		"sharded collections fail": {conn: newMockMongos(), failing: "shardCollections", wantErr: true},
+		"sharded collections fail": {conn: newMockMongos(), failing: "shardedCollections", wantErr: true},
+		"cluster databases fail":   {conn: newMockMongos(), failing: "clusterDatabases", wantErr: true},
 		"chunk distribution fails": {conn: newMockMongos(), failing: "shardChunks", wantErr: true},
 	}
 
@@ -198,15 +206,14 @@ func TestCollector_Collect(t *testing.T) {
 		"mongos": {
 			conn: newMockMongos(),
 			wantServer: map[string]float64{
-				"operations_command":              227283,
-				"memory_page_faults":              526,
-				"shard_nodes_aware":               2,
-				"shard_nodes_unaware":             1,
-				"shard_databases_partitioned":     3,
-				"shard_databases_unpartitioned":   4,
-				"shard_collections_partitioned":   5,
-				"shard_collections_unpartitioned": 6,
-				"transactions_total_started":      0,
+				"operations_command":            227283,
+				"memory_page_faults":            526,
+				"shard_nodes_aware":             2,
+				"shard_nodes_unaware":           1,
+				"shard_databases_partitioned":   2,
+				"shard_databases_unpartitioned": 1,
+				"shard_collections_partitioned": 5,
+				"transactions_total_started":    0,
 				// mongos does not report prepared transactions.
 				"transactions_prepared": math.NaN(),
 			},
@@ -315,6 +322,101 @@ func TestCollector_CollectMemberStates(t *testing.T) {
 			require.NoError(t, collectCycle(t.Context(), collr))
 
 			assertSeries(t, test.want, seriesOf(collr, "repl_set_member", testSecondary))
+		})
+	}
+}
+
+// Server versions report some values under different names, and a server has no series for a value it does not report.
+func TestCollector_CollectServerVersions(t *testing.T) {
+	tests := map[string]struct {
+		conn   *mockConn
+		status []byte
+		want   map[string]float64
+		// wantNone are prefixes of series that must not exist.
+		wantNone []string
+	}{
+		"6.0 mongod": {
+			conn:   newMockStandalone(),
+			status: dataVer6MongodServerStatus,
+			want: map[string]float64{
+				"documents_returned":         1699,
+				"tickets_read_available":     128,
+				"tickets_read_out":           0,
+				"tickets_write_available":    128,
+				"tickets_write_out":          0,
+				"tcmalloc_central_cache":     406680,
+				"tcmalloc_transfer_cache":    1179264,
+				"tcmalloc_thread_cache":      2490832,
+				"tcmalloc_pageheap_free":     13959168,
+				"tcmalloc_pageheap_unmapped": 126976,
+			},
+			wantNone: []string{"tcmalloc_cpu_cache"},
+		},
+		"7.0 mongod": {
+			conn:   newMockReplicaSet(),
+			status: dataVer7MongodServerStatus,
+			want: map[string]float64{
+				"documents_returned":         324,
+				"tickets_read_available":     14,
+				"tickets_read_out":           0,
+				"tickets_write_available":    14,
+				"tickets_write_out":          0,
+				"tcmalloc_central_cache":     348032,
+				"tcmalloc_transfer_cache":    247872,
+				"tcmalloc_thread_cache":      3682176,
+				"tcmalloc_pageheap_free":     8536064,
+				"tcmalloc_pageheap_unmapped": 4485120,
+			},
+			wantNone: []string{"tcmalloc_cpu_cache"},
+		},
+		"8.3 mongod": {
+			conn:   newMockReplicaSet(),
+			status: dataVer8MongodServerStatus,
+			want: map[string]float64{
+				"documents_returned":         203,
+				"tickets_read_available":     14,
+				"tickets_read_out":           0,
+				"tickets_write_available":    14,
+				"tickets_write_out":          0,
+				"tcmalloc_central_cache":     589888,
+				"tcmalloc_transfer_cache":    94848,
+				"tcmalloc_thread_cache":      66128,
+				"tcmalloc_cpu_cache_value":   12188400,
+				"tcmalloc_pageheap_free":     13303808,
+				"tcmalloc_pageheap_unmapped": 0,
+			},
+		},
+		"6.0 mongos": {
+			conn:     newMockMongos(),
+			status:   dataVer6MongosServerStatus,
+			want:     map[string]float64{"tcmalloc_central_cache": 736960},
+			wantNone: []string{"documents_", "indexes_scanned", "tickets_", "wiredtiger_", "tcmalloc_cpu_cache"},
+		},
+		"8.3 mongos": {
+			conn:   newMockMongos(),
+			status: dataVer8MongosServerStatus,
+			want: map[string]float64{
+				"tcmalloc_central_cache":   355120,
+				"tcmalloc_cpu_cache_value": 5220976,
+			},
+			wantNone: []string{"documents_", "indexes_scanned", "tickets_", "wiredtiger_"},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			test.conn.status = test.status
+			collr := newTestCollector(t, test.conn)
+
+			require.NoError(t, collectCycle(t.Context(), collr))
+
+			series := seriesOf(collr, "", "")
+			assertSeriesContain(t, test.want, series)
+			for name := range series {
+				for _, prefix := range test.wantNone {
+					assert.False(t, strings.HasPrefix(name, prefix), name)
+				}
+			}
 		})
 	}
 }
