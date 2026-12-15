@@ -1,27 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mongo
+package mongodb
 
 import "time"
 
 // https://www.mongodb.com/docs/manual/reference/command/serverStatus
 type documentServerStatus struct {
-	Process      string                  `bson:"process"` // mongod|mongos
-	OpCounters   documentOpCounters      `bson:"opcounters"`
-	OpLatencies  *documentOpLatencies    `bson:"opLatencies"` // mongod only
-	Connections  documentConnections     `bson:"connections"`
-	Network      documentNetwork         `bson:"network"`
-	Memory       documentMemory          `bson:"mem"`
-	Metrics      documentMetrics         `bson:"metrics"`
-	ExtraInfo    documentExtraInfo       `bson:"extra_info"`
-	Asserts      documentAsserts         `bson:"asserts"`
-	Transactions *documentTransactions   `bson:"transactions"` // mongod in 3.6.3+ and on mongos in 4.2+
-	GlobalLock   *documentGlobalLock     `bson:"globalLock"`
-	Tcmalloc     *documentTCMallocStatus `bson:"tcmalloc"`
-	Locks        *documentLocks          `bson:"locks"`
-	WiredTiger   *documentWiredTiger     `bson:"wiredTiger"`
-	Repl         any                     `bson:"repl"`
+	Process      string                `bson:"process"` // mongod|mongos
+	OpCounters   documentOpCounters    `bson:"opcounters"`
+	OpLatencies  *documentOpLatencies  `bson:"opLatencies"` // mongod only
+	Connections  documentConnections   `bson:"connections"`
+	Network      documentNetwork       `bson:"network"`
+	Memory       documentMemory        `bson:"mem"`
+	Metrics      documentMetrics       `bson:"metrics"`
+	ExtraInfo    documentExtraInfo     `bson:"extra_info"`
+	Asserts      documentAsserts       `bson:"asserts"`
+	Transactions *documentTransactions `bson:"transactions"`
+	GlobalLock   *documentGlobalLock   `bson:"globalLock"`
+	TCMalloc     *documentTCMalloc     `bson:"tcmalloc"`
+	Locks        *documentLocks        `bson:"locks"`
+	WiredTiger   *documentWiredTiger   `bson:"wiredTiger"`
+	Repl         *struct{}             `bson:"repl"` // replica set members only, the content is not used
 }
+
+func (s *documentServerStatus) isMongos() bool { return s.Process == "mongos" }
 
 type (
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#opcounters
@@ -60,8 +62,8 @@ type (
 		BytesIn              int64  `bson:"bytesIn"`
 		BytesOut             int64  `bson:"bytesOut"`
 		NumRequests          int64  `bson:"numRequests"`
-		NumSlowDNSOperations *int64 `bson:"numSlowDNSOperations"` // 4.4+
-		NumSlowSSLOperations *int64 `bson:"numSlowSSLOperations"` // 4.4+
+		NumSlowDNSOperations *int64 `bson:"numSlowDNSOperations"`
+		NumSlowSSLOperations *int64 `bson:"numSlowSSLOperations"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#mem
 	documentMemory struct {
@@ -78,11 +80,11 @@ type (
 	// formattedString:
 	//  - https://github.com/google/tcmalloc/blob/master/docs/stats.md
 	//  - https://github.com/google/tcmalloc/blob/927c1433141daa1f0bcf920e6d71bf64795cc2c2/tcmalloc/global_stats.cc#L208
-	documentTCMallocStatus struct {
+	documentTCMalloc struct {
 		Generic *struct {
 			CurrentAllocatedBytes int64 `bson:"current_allocated_bytes"`
 		} `bson:"generic"`
-		Tcmalloc *struct {
+		TCMalloc *struct {
 			PageheapFreeBytes      int64 `bson:"pageheap_free_bytes"`
 			PageheapUnmappedBytes  int64 `bson:"pageheap_unmapped_bytes"`
 			CentralCacheFreeBytes  int64 `bson:"central_cache_free_bytes"`
@@ -99,15 +101,7 @@ type (
 				NoTimeout *int64 `bson:"noTimeout"`
 				Total     *int64 `bson:"total"`
 			} `bson:"open"`
-			Lifespan *struct {
-				GreaterThanOrEqual10Minutes int64 `bson:"greaterThanOrEqual10Minutes"`
-				LessThan10Minutes           int64 `bson:"lessThan10Minutes"`
-				LessThan15Seconds           int64 `bson:"lessThan15Seconds"`
-				LessThan1Minute             int64 `bson:"lessThan1Minute"`
-				LessThan1Second             int64 `bson:"lessThan1Second"`
-				LessThan30Seconds           int64 `bson:"lessThan30Seconds"`
-				LessThan5Seconds            int64 `bson:"lessThan5Seconds"`
-			} `bson:"lifespan"`
+			Lifespan *documentCursorLifespan `bson:"lifespan"`
 		} `bson:"cursor"`
 		Document struct {
 			Deleted  int64 `bson:"deleted"`
@@ -120,6 +114,15 @@ type (
 			ScannedObjects int64 `bson:"scannedObjects"`
 		} `bson:"queryExecutor"`
 	}
+	documentCursorLifespan struct {
+		LessThan1Second             int64 `bson:"lessThan1Second"`
+		LessThan5Seconds            int64 `bson:"lessThan5Seconds"`
+		LessThan15Seconds           int64 `bson:"lessThan15Seconds"`
+		LessThan30Seconds           int64 `bson:"lessThan30Seconds"`
+		LessThan1Minute             int64 `bson:"lessThan1Minute"`
+		LessThan10Minutes           int64 `bson:"lessThan10Minutes"`
+		GreaterThanOrEqual10Minutes int64 `bson:"greaterThanOrEqual10Minutes"`
+	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#asserts
 	documentAsserts struct {
 		Regular   int64 `bson:"regular"`
@@ -131,40 +134,38 @@ type (
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#transactions
 	documentTransactions struct {
-		CurrentActive   *int64                           `bson:"currentActive"`   // mongod in 4.0.2+ and mongos in 4.2.1+
-		CurrentInactive *int64                           `bson:"currentInactive"` // mongod in 4.0.2+ and mongos in 4.2.1+
-		CurrentOpen     *int64                           `bson:"currentOpen"`     // mongod in 4.0.2+ and mongos in 4.2.1+
-		CurrentPrepared *int64                           `bson:"currentPrepared"` // 4.2+ mongod only
-		TotalAborted    *int64                           `bson:"totalAborted"`    // mongod in 4.0.2+ and mongos in 4.2+
-		TotalCommitted  *int64                           `bson:"totalCommitted"`  // mongod in 4.0.2+ and mongos in 4.2+
-		TotalStarted    *int64                           `bson:"totalStarted"`    // mongod in 4.0.2+ and mongos in 4.2+
-		TotalPrepared   *int64                           `bson:"totalPrepared"`   // mongod in 4.0.2+ and mongos in 4.2+
-		CommitTypes     *documentTransactionsCommitTypes `bson:"commitTypes"`     // mongos only
+		CurrentActive   *int64               `bson:"currentActive"`
+		CurrentInactive *int64               `bson:"currentInactive"`
+		CurrentOpen     *int64               `bson:"currentOpen"`
+		CurrentPrepared *int64               `bson:"currentPrepared"` // mongod only
+		TotalAborted    *int64               `bson:"totalAborted"`
+		TotalCommitted  *int64               `bson:"totalCommitted"`
+		TotalStarted    *int64               `bson:"totalStarted"`
+		TotalPrepared   *int64               `bson:"totalPrepared"`
+		CommitTypes     *documentCommitTypes `bson:"commitTypes"` // mongos only
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#mongodb-serverstatus-serverstatus.transactions.commitTypes
-	documentTransactionsCommitTypes struct {
-		NoShards         documentTransactionsCommitType `bson:"noShards"`
-		SingleShard      documentTransactionsCommitType `bson:"singleShard"`
-		SingleWriteShard documentTransactionsCommitType `bson:"singleWriteShard"`
-		ReadOnly         documentTransactionsCommitType `bson:"readOnly"`
-		TwoPhaseCommit   documentTransactionsCommitType `bson:"twoPhaseCommit"`
-		RecoverWithToken documentTransactionsCommitType `bson:"recoverWithToken"`
+	documentCommitTypes struct {
+		NoShards         documentCommitType `bson:"noShards"`
+		SingleShard      documentCommitType `bson:"singleShard"`
+		SingleWriteShard documentCommitType `bson:"singleWriteShard"`
+		ReadOnly         documentCommitType `bson:"readOnly"`
+		TwoPhaseCommit   documentCommitType `bson:"twoPhaseCommit"`
+		RecoverWithToken documentCommitType `bson:"recoverWithToken"`
 	}
-	documentTransactionsCommitType struct {
+	documentCommitType struct {
 		Initiated                int64 `bson:"initiated"`
 		Successful               int64 `bson:"successful"`
 		SuccessfulDurationMicros int64 `bson:"successfulDurationMicros"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#globallock
 	documentGlobalLock struct {
-		CurrentQueue *struct {
-			Readers int64 `bson:"readers"`
-			Writers int64 `bson:"writers"`
-		} `bson:"currentQueue"`
-		ActiveClients *struct {
-			Readers int64 `bson:"readers"`
-			Writers int64 `bson:"writers"`
-		} `bson:"activeClients"`
+		CurrentQueue  *documentReadersWriters `bson:"currentQueue"`
+		ActiveClients *documentReadersWriters `bson:"activeClients"`
+	}
+	documentReadersWriters struct {
+		Readers int64 `bson:"readers"`
+		Writers int64 `bson:"writers"`
 	}
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#mongodb-serverstatus-serverstatus.locks
 	documentLocks struct {
@@ -187,24 +188,21 @@ type (
 	// https://www.mongodb.com/docs/manual/reference/command/serverStatus/#wiredtiger
 	documentWiredTiger struct {
 		ConcurrentTransaction struct {
-			Write struct {
-				Out       int `bson:"out"`
-				Available int `bson:"available"`
-			} `bson:"write"`
-			Read struct {
-				Out       int `bson:"out"`
-				Available int `bson:"available"`
-			} `bson:"read"`
+			Write documentTickets `bson:"write"`
+			Read  documentTickets `bson:"read"`
 		} `bson:"concurrentTransactions"`
 		Cache struct {
-			BytesCurrentlyInCache int `bson:"bytes currently in the cache"`
-
-			TrackedDirtyBytesInCache int `bson:"tracked dirty bytes in the cache"`
-			UnmodifiedPagesEvicted   int `bson:"unmodified pages evicted"`
-			ModifiedPagesEvicted     int `bson:"modified pages evicted"`
-			PagesReadIntoCache       int `bson:"pages read into cache"`
-			PagesWrittenFromCache    int `bson:"pages written from cache"`
+			BytesCurrentlyInCache    int64 `bson:"bytes currently in the cache"`
+			TrackedDirtyBytesInCache int64 `bson:"tracked dirty bytes in the cache"`
+			UnmodifiedPagesEvicted   int64 `bson:"unmodified pages evicted"`
+			ModifiedPagesEvicted     int64 `bson:"modified pages evicted"`
+			PagesReadIntoCache       int64 `bson:"pages read into cache"`
+			PagesWrittenFromCache    int64 `bson:"pages written from cache"`
 		} `bson:"cache"`
+	}
+	documentTickets struct {
+		Out       int64 `bson:"out"`
+		Available int64 `bson:"available"`
 	}
 )
 
@@ -225,43 +223,14 @@ type documentReplSetStatus struct {
 	Members []documentReplSetMember `bson:"members"`
 }
 
-type (
-	documentReplSetMember struct {
-		Name       string    `bson:"name"`
-		Self       *bool     `bson:"self"`
-		State      int       `bson:"state"`
-		Health     int       `bson:"health"`
-		OptimeDate time.Time `bson:"optimeDate"`
-
-		LastHeartbeatRecv *time.Time `bson:"lastHeartbeatRecv"`
-		PingMs            *int64     `bson:"pingMs"`
-		Uptime            int64      `bson:"uptime"`
-	}
-)
-
-type documentAggrResults struct {
-	Bool  bool  `bson:"_id"`
-	Count int64 `bson:"count"`
-}
-
-type (
-	documentAggrResult struct {
-		True  int64
-		False int64
-	}
-)
-
-type documentPartitionedResult struct {
-	Partitioned   int64
-	UnPartitioned int64
-}
-
-type documentShardNodesResult struct {
-	ShardAware   int64
-	ShardUnaware int64
-}
-
-type documentShardChunks struct {
-	Shard  string
-	Chunks int64
+type documentReplSetMember struct {
+	Name       string    `bson:"name"`
+	Self       *bool     `bson:"self"` // only on the member that replies
+	State      int       `bson:"state"`
+	Health     int       `bson:"health"`
+	OptimeDate time.Time `bson:"optimeDate"`
+	Uptime     int64     `bson:"uptime"`
+	// Only about the other members.
+	LastHeartbeatRecv *time.Time `bson:"lastHeartbeatRecv"`
+	PingMs            *int64     `bson:"pingMs"`
 }

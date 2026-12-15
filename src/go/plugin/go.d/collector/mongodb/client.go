@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mongo
+package mongodb
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -12,207 +12,31 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-const (
-	mongos = "mongos"
-)
-
 type mongoConn interface {
+	// connect does nothing when the connection is already open.
+	connect(ctx context.Context, uri string, timeout time.Duration) error
+	close(ctx context.Context) error
+	// database returns nil while the connection is not open.
+	database(name string) *mongo.Database
+
 	serverStatus(ctx context.Context) (*documentServerStatus, error)
 	listDatabaseNames(ctx context.Context) ([]string, error)
-	dbStats(ctx context.Context, name string) (*documentDBStats, error)
-	database(name string) *mongo.Database
+	dbStats(ctx context.Context, database string) (*documentDBStats, error)
 	replSetGetStatus(ctx context.Context) (*documentReplSetStatus, error)
-	shardNodes(ctx context.Context) (*documentShardNodesResult, error)
-	shardDatabasesPartitioning(ctx context.Context) (*documentPartitionedResult, error)
-	shardCollectionsPartitioning(ctx context.Context) (*documentPartitionedResult, error)
-	shardChunks(ctx context.Context) ([]documentShardChunks, error)
-	initClient(ctx context.Context, uri string, timeout time.Duration) error
-	close(ctx context.Context) error
+
+	// The config database of a sharded cluster, through mongos.
+	shardNodes(ctx context.Context) (*shardNodes, error)
+	shardDatabases(ctx context.Context) (*partitioning, error)
+	shardCollections(ctx context.Context) (*partitioning, error)
+	shardChunks(ctx context.Context) (map[string]int64, error)
 }
 
 type mongoClient struct {
 	client  *mongo.Client
-	timeout time.Duration
+	timeout time.Duration // of each command
 }
 
-func (c *mongoClient) serverStatus(ctx context.Context) (*documentServerStatus, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-
-	cmd := bson.D{
-		{Key: "serverStatus", Value: 1},
-		{Key: "repl", Value: 1},
-		{Key: "metrics",
-			Value: bson.D{
-				{Key: "document", Value: true},
-				{Key: "cursor", Value: true},
-				{Key: "queryExecutor", Value: true},
-				{Key: "apiVersions", Value: false},
-				{Key: "aggStageCounters", Value: false},
-				{Key: "commands", Value: false},
-				{Key: "dotsAndDollarsFields", Value: false},
-				{Key: "getLastError", Value: false},
-				{Key: "mongos", Value: false},
-				{Key: "operation", Value: false},
-				{Key: "operatorCounters", Value: false},
-				{Key: "query", Value: false},
-				{Key: "record", Value: false},
-				{Key: "repl", Value: false},
-				{Key: "storage", Value: false},
-				{Key: "ttl", Value: false},
-			},
-		},
-	}
-	var status *documentServerStatus
-
-	err := c.client.Database("admin").RunCommand(ctx, cmd).Decode(&status)
-	if err != nil {
-		return nil, err
-	}
-
-	return status, nil
-}
-
-func (c *mongoClient) listDatabaseNames(ctx context.Context) ([]string, error) {
-	if c.client == nil {
-		return nil, fmt.Errorf("client not initialized")
-	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-
-	return c.client.ListDatabaseNames(ctx, bson.M{})
-}
-
-func (c *mongoClient) dbStats(ctx context.Context, name string) (*documentDBStats, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-
-	cmd := bson.M{"dbStats": 1}
-	var stats documentDBStats
-
-	if err := c.client.Database(name).RunCommand(ctx, cmd).Decode(&stats); err != nil {
-		return nil, err
-	}
-
-	return &stats, nil
-}
-
-func (c *mongoClient) database(name string) *mongo.Database {
-	if c.client == nil {
-		return nil
-	}
-	return c.client.Database(name)
-}
-
-func (c *mongoClient) replSetGetStatus(ctx context.Context) (*documentReplSetStatus, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-
-	var status *documentReplSetStatus
-	cmd := bson.M{"replSetGetStatus": 1}
-
-	err := c.client.Database("admin").RunCommand(ctx, cmd).Decode(&status)
-	if err != nil {
-		return nil, err
-	}
-
-	return status, nil
-}
-
-func (c *mongoClient) shardNodes(ctx context.Context) (*documentShardNodesResult, error) {
-	collection := "shards"
-	groupStage := bson.D{{Key: "$sortByCount", Value: "$state"}}
-
-	nodesByState, err := c.shardCollectAggregation(ctx, collection, []bson.D{groupStage})
-	if err != nil {
-		return nil, err
-	}
-
-	return &documentShardNodesResult{nodesByState.True, nodesByState.False}, nil
-}
-
-func (c *mongoClient) shardDatabasesPartitioning(ctx context.Context) (*documentPartitionedResult, error) {
-	collection := "databases"
-	groupStage := bson.D{{Key: "$sortByCount", Value: "$partitioned"}}
-
-	partitioning, err := c.shardCollectAggregation(ctx, collection, []bson.D{groupStage})
-	if err != nil {
-		return nil, err
-	}
-
-	return &documentPartitionedResult{partitioning.True, partitioning.False}, nil
-}
-
-func (c *mongoClient) shardCollectionsPartitioning(ctx context.Context) (*documentPartitionedResult, error) {
-	collection := "collections"
-	matchStage := bson.D{{Key: "$match", Value: bson.D{{Key: "dropped", Value: false}}}}
-	countStage := bson.D{
-		{Key: "$sortByCount", Value: bson.D{{Key: "$eq", Value: bson.A{"$distributionMode", "sharded"}}}},
-	}
-
-	partitioning, err := c.shardCollectAggregation(ctx, collection, []bson.D{matchStage, countStage})
-	if err != nil {
-		return nil, err
-	}
-
-	return &documentPartitionedResult{partitioning.True, partitioning.False}, nil
-}
-
-func (c *mongoClient) shardCollectAggregation(
-	ctx context.Context,
-	collection string,
-	aggr []bson.D,
-) (*documentAggrResult, error) {
-	rows, err := c.dbAggregate(ctx, collection, aggr)
-	if err != nil {
-		return nil, err
-	}
-
-	result := &documentAggrResult{}
-
-	for _, row := range rows {
-		if row.Bool {
-			result.True = row.Count
-		} else {
-			result.False = row.Count
-		}
-	}
-
-	return result, nil
-}
-
-func (c *mongoClient) shardChunks(ctx context.Context) ([]documentShardChunks, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-
-	col := c.client.Database("config").Collection("chunks")
-
-	cursor, err := col.Aggregate(ctx, mongo.Pipeline{bson.D{{Key: "$sortByCount", Value: "$shard"}}})
-	if err != nil {
-		return nil, err
-	}
-
-	defer func() { _ = cursor.Close(ctx) }()
-	var rows []bson.M
-	if err := cursor.All(ctx, &rows); err != nil {
-		return nil, err
-	}
-	shards := make([]documentShardChunks, 0, len(rows))
-	for _, row := range rows {
-		name, ok := row["_id"].(string)
-		if !ok {
-			return nil, fmt.Errorf("invalid shard name type %T", row["_id"])
-		}
-		count, ok := row["count"].(int32)
-		if !ok {
-			return nil, fmt.Errorf("invalid shard chunk count type %T", row["count"])
-		}
-		shards = append(shards, documentShardChunks{Shard: name, Chunks: int64(count)})
-	}
-	return shards, nil
-}
-
-func (c *mongoClient) initClient(ctx context.Context, uri string, timeout time.Duration) error {
+func (c *mongoClient) connect(ctx context.Context, uri string, timeout time.Duration) error {
 	if c.client != nil {
 		return nil
 	}
@@ -224,12 +48,13 @@ func (c *mongoClient) initClient(ctx context.Context, uri string, timeout time.D
 		return err
 	}
 
-	ctxPing, cancelPing := context.WithTimeout(ctx, c.timeout)
+	// The driver connects in the background, so only a ping shows whether the server is reachable.
+	pingCtx, cancelPing := context.WithTimeout(ctx, c.timeout)
 	defer cancelPing()
 
-	if err := client.Ping(ctxPing, nil); err != nil {
-		closeCtx, cancel := context.WithTimeout(ctx, c.timeout)
-		defer cancel()
+	if err := client.Ping(pingCtx, nil); err != nil {
+		closeCtx, cancelClose := context.WithTimeout(ctx, c.timeout)
+		defer cancelClose()
 		_ = client.Disconnect(closeCtx)
 		return err
 	}
@@ -256,25 +81,149 @@ func (c *mongoClient) close(ctx context.Context) error {
 	return nil
 }
 
-func (c *mongoClient) dbAggregate(
-	ctx context.Context,
-	collection string,
-	aggr []bson.D,
-) ([]documentAggrResults, error) {
+func (c *mongoClient) database(name string) *mongo.Database {
+	if c.client == nil {
+		return nil
+	}
+	return c.client.Database(name)
+}
+
+func (c *mongoClient) serverStatus(ctx context.Context) (*documentServerStatus, error) {
+	cmd := bson.D{
+		{Key: "serverStatus", Value: 1},
+		{Key: "repl", Value: 1},
+		// Leave out the metrics no chart uses: they are most of the reply.
+		{Key: "metrics", Value: bson.D{
+			{Key: "document", Value: true},
+			{Key: "cursor", Value: true},
+			{Key: "queryExecutor", Value: true},
+			{Key: "apiVersions", Value: false},
+			{Key: "aggStageCounters", Value: false},
+			{Key: "commands", Value: false},
+			{Key: "dotsAndDollarsFields", Value: false},
+			{Key: "getLastError", Value: false},
+			{Key: "mongos", Value: false},
+			{Key: "operation", Value: false},
+			{Key: "operatorCounters", Value: false},
+			{Key: "query", Value: false},
+			{Key: "record", Value: false},
+			{Key: "repl", Value: false},
+			{Key: "storage", Value: false},
+			{Key: "ttl", Value: false},
+		}},
+	}
+
+	var status documentServerStatus
+	if err := c.runCommand(ctx, "admin", cmd, &status); err != nil {
+		return nil, err
+	}
+	return &status, nil
+}
+
+func (c *mongoClient) listDatabaseNames(ctx context.Context) ([]string, error) {
+	if c.client == nil {
+		return nil, errors.New("client not initialized")
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
-	cursor, err := c.client.Database("config").Collection(collection).Aggregate(ctx, aggr)
+	return c.client.ListDatabaseNames(ctx, bson.D{})
+}
+
+func (c *mongoClient) dbStats(ctx context.Context, database string) (*documentDBStats, error) {
+	var stats documentDBStats
+	if err := c.runCommand(ctx, database, bson.D{{Key: "dbStats", Value: 1}}, &stats); err != nil {
+		return nil, err
+	}
+	return &stats, nil
+}
+
+func (c *mongoClient) replSetGetStatus(ctx context.Context) (*documentReplSetStatus, error) {
+	var status documentReplSetStatus
+	if err := c.runCommand(ctx, "admin", bson.D{{Key: "replSetGetStatus", Value: 1}}, &status); err != nil {
+		return nil, err
+	}
+	return &status, nil
+}
+
+func (c *mongoClient) shardNodes(ctx context.Context) (*shardNodes, error) {
+	// A shard that takes part in sharding has state 1.
+	counts, err := countByKey[bool](ctx, c, "shards", bson.D{{Key: "$sortByCount", Value: "$state"}})
+	if err != nil {
+		return nil, err
+	}
+	return &shardNodes{
+		aware:   counts[true],
+		unaware: counts[false],
+	}, nil
+}
+
+func (c *mongoClient) shardDatabases(ctx context.Context) (*partitioning, error) {
+	counts, err := countByKey[bool](ctx, c, "databases", bson.D{{Key: "$sortByCount", Value: "$partitioned"}})
+	if err != nil {
+		return nil, err
+	}
+	return &partitioning{
+		partitioned:   counts[true],
+		unpartitioned: counts[false],
+	}, nil
+}
+
+func (c *mongoClient) shardCollections(ctx context.Context) (*partitioning, error) {
+	isSharded := bson.D{{Key: "$eq", Value: bson.A{"$distributionMode", "sharded"}}}
+	counts, err := countByKey[bool](ctx, c, "collections",
+		bson.D{{Key: "$match", Value: bson.D{{Key: "dropped", Value: false}}}},
+		bson.D{{Key: "$sortByCount", Value: isSharded}},
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &partitioning{
+		partitioned:   counts[true],
+		unpartitioned: counts[false],
+	}, nil
+}
+
+func (c *mongoClient) shardChunks(ctx context.Context) (map[string]int64, error) {
+	return countByKey[string](ctx, c, "chunks", bson.D{{Key: "$sortByCount", Value: "$shard"}})
+}
+
+// runCommand decodes the reply of a database command into reply.
+func (c *mongoClient) runCommand(ctx context.Context, database string, cmd bson.D, reply any) error {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
+	return c.client.Database(database).RunCommand(ctx, cmd).Decode(reply)
+}
+
+// countByKey runs a pipeline that ends with $sortByCount on a collection of the config database and returns the count
+// of each key. A document without the field counts under the zero key.
+func countByKey[K comparable](
+	ctx context.Context,
+	c *mongoClient,
+	collection string,
+	pipeline ...bson.D,
+) (map[K]int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
+	cursor, err := c.client.Database("config").Collection(collection).Aggregate(ctx, pipeline)
 	if err != nil {
 		return nil, err
 	}
 
-	defer func() { _ = cursor.Close(ctx) }()
-
-	var rows []documentAggrResults
-	if err := cursor.All(ctx, &rows); err != nil {
+	var rows []struct {
+		Key   K     `bson:"_id"`
+		Count int64 `bson:"count"`
+	}
+	if err := cursor.All(ctx, &rows); err != nil { // also closes the cursor
 		return nil, err
 	}
 
-	return rows, nil
+	counts := make(map[K]int64, len(rows))
+	for _, row := range rows {
+		counts[row.Key] += row.Count
+	}
+	return counts, nil
 }

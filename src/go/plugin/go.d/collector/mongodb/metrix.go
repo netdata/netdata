@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mongo
+package mongodb
 
 import (
 	"math"
@@ -8,227 +8,239 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-type mongoMetrics struct {
+// collectorMetrics groups the values that one part of a reply reports together. charts.yaml selects a value by the
+// name of its group and field, for example operations_insert.
+type collectorMetrics struct {
 	meter metrix.SnapshotMeter
 
-	inserts, queries, updates, deletes, getMore, commands metrix.SnapshotCounter
-	inserted, deleted, returned, updated                  metrix.SnapshotCounter
-	scanned, scannedObjects                               metrix.SnapshotCounter
-	connectionsAvailable, connectionsCurrent              metrix.SnapshotGauge
-	connectionsCreated                                    metrix.SnapshotCounter
-	connections                                           metricGroup
-	bytesIn, bytesOut, requests                           metrix.SnapshotCounter
-	resident, virtual                                     metrix.SnapshotGauge
-	pageFaults                                            metrix.SnapshotCounter
-	regular, warning, msg, user, tripwire, rollovers      metrix.SnapshotCounter
+	// serverStatus values that every server reports.
+	operations         metrix.SnapshotMeasureSetCounter
+	documents          metrix.SnapshotMeasureSetCounter
+	indexesScanned     metrix.SnapshotCounter
+	connections        gaugeSet
+	connectionsCreated metrix.SnapshotCounter
+	network            metrix.SnapshotMeasureSetCounter
+	memory             gaugeSet
+	memoryPageFaults   metrix.SnapshotCounter
+	asserts            metrix.SnapshotMeasureSetCounter
 
-	latencies, globalLock, tcmalloc, wiredTiger                                                  optionalGroup
-	slowDNS, slowSSL, cursorTotal, cursorNoTimeout, cursorOpened, cursorTimedOut, cursorLifespan optionalGroup
-	transactions                                                                                 optionalGroup
-	global, databaseLock, collection, mutex, metadata, oplog                                     optionalGroup
-	noShards, singleShard, singleWriteShard, readOnly, twoPhaseCommit, recoverWithToken          optionalGroup
+	// serverStatus sections that depend on the server version and role.
+	latency              optionalGaugeSet
+	networkSlowDNS       optionalGaugeSet
+	networkSlowSSL       optionalGaugeSet
+	cursorsOpen          optionalGaugeSet
+	cursorsOpenNoTimeout optionalGaugeSet
+	cursorsOpened        optionalGaugeSet
+	cursorsTimedOut      optionalGaugeSet
+	cursorLifespan       optionalGaugeSet
+	transactions         optionalGaugeSet
+	transactionCommits   [len(commitTypes)]optionalGaugeSet
+	globalLock           optionalGaugeSet
+	locks                [len(lockTypes)]optionalGaugeSet
+	tcmalloc             optionalGaugeSet
+	wiredTiger           optionalGaugeSet
 
-	database, member, peer, nodes, shardDatabases, shardCollections, shard metricGroup
+	database gaugeSet
+
+	member gaugeSet
+	peer   gaugeSet
+
+	shardNodes       gaugeSet
+	shardDatabases   gaugeSet
+	shardCollections gaugeSet
+	shard            gaugeSet
 }
 
-// MeasureSet gauges can publish a gap for every field without losing the
-// instance. This includes state flags (an unavailable member has no known
-// state) and sparse totals, whose charts explicitly remain incremental.
-type metricGroup struct {
-	metrix.SnapshotMeasureSetGauge
-	gap metrix.MeasureSetPoint
+// lockTypes are the charted locks by the value of their lock_type label.
+var lockTypes = [...]struct {
+	label string
+	from  func(*documentLocks) *documentLockType
+}{
+	{"global", func(l *documentLocks) *documentLockType { return l.Global }},
+	{"database", func(l *documentLocks) *documentLockType { return l.Database }},
+	{"collection", func(l *documentLocks) *documentLockType { return l.Collection }},
+	{"mutex", func(l *documentLocks) *documentLockType { return l.Mutex }},
+	{"metadata", func(l *documentLocks) *documentLockType { return l.Metadata }},
+	{"oplog", func(l *documentLocks) *documentLockType { return l.Oplog }},
 }
 
-func newGroup(meter metrix.SnapshotMeter, name string, fields ...string) metricGroup {
-	specs := make([]metrix.MeasureFieldSpec, len(fields))
-	gap := make([]float64, len(fields))
-	for i, field := range fields {
-		specs[i].Name = field
-		gap[i] = math.NaN()
-	}
-	return metricGroup{
-		SnapshotMeasureSetGauge: meter.MeasureSetGauge(name, metrix.WithMeasureSetFields(specs...)),
-		gap:                     metrix.MeasureSetPoint{Values: gap},
-	}
+// commitTypes are the transaction commit types by the value of their commit_type label.
+var commitTypes = [...]struct {
+	label string
+	from  func(*documentCommitTypes) *documentCommitType
+}{
+	{"noShards", func(c *documentCommitTypes) *documentCommitType { return &c.NoShards }},
+	{"singleShard", func(c *documentCommitTypes) *documentCommitType { return &c.SingleShard }},
+	{"singleWriteShard", func(c *documentCommitTypes) *documentCommitType { return &c.SingleWriteShard }},
+	{"readOnly", func(c *documentCommitTypes) *documentCommitType { return &c.ReadOnly }},
+	{"twoPhaseCommit", func(c *documentCommitTypes) *documentCommitType { return &c.TwoPhaseCommit }},
+	{"recoverWithToken", func(c *documentCommitTypes) *documentCommitType { return &c.RecoverWithToken }},
 }
 
-// MongoDB exposes some serverStatus sections only after their first use.
-// Remember presence from Check and later polls, but never replay old values.
-type optionalGroup struct {
-	metricGroup
-	seen bool
+// memberStates are the replica set member states by their code.
+// https://www.mongodb.com/docs/manual/reference/replica-states/#replica-set-member-states
+var memberStates = [...]struct {
+	code int
+	name string
+}{
+	{0, "startup"},
+	{1, "primary"},
+	{2, "secondary"},
+	{3, "recovering"},
+	{5, "startup2"},
+	{6, "unknown"},
+	{7, "arbiter"},
+	{8, "down"},
+	{9, "rollback"},
+	{10, "removed"},
 }
 
-func (g *optionalGroup) available(check, present bool) bool {
-	g.seen = g.seen || present
-	return !check && g.seen
-}
-
-func (g *optionalGroup) observe(check bool, fields map[string]float64) {
-	if !g.available(check, fields != nil) {
-		return
-	}
-	if fields == nil {
-		g.ObservePoint(g.gap)
-		return
-	}
-	g.ObserveFields(fields)
-}
-
-func newMetrics(store metrix.CollectorStore) mongoMetrics {
+func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	meter := store.Write().SnapshotMeter("")
-	optional := func(name string, fields ...string) optionalGroup {
-		return optionalGroup{metricGroup: newGroup(meter, name, fields...)}
-	}
-	lock := func(kind string) optionalGroup {
-		m := meter.WithLabelSet(meter.LabelSet(metrix.Label{Key: "lock_type", Value: kind}))
-		return optionalGroup{
-			metricGroup: newGroup(m, "lock", "shared", "exclusive", "intent_shared", "intent_exclusive"),
-		}
-	}
-	commit := func(kind string) optionalGroup {
-		m := meter.WithLabelSet(meter.LabelSet(metrix.Label{Key: "commit_type", Value: kind}))
-		return optionalGroup{metricGroup: newGroup(m, "commit", "success", "fail", "duration_micros")}
-	}
-	memberFields := []string{"replication_lag", "health_up", "health_down"}
-	for _, name := range memberStates {
-		if name != "" {
-			memberFields = append(memberFields, name)
-		}
-	}
-	return mongoMetrics{
-		meter:                meter,
-		inserts:              meter.Counter("operations_insert"),
-		queries:              meter.Counter("operations_query"),
-		updates:              meter.Counter("operations_update"),
-		deletes:              meter.Counter("operations_delete"),
-		getMore:              meter.Counter("operations_getmore"),
-		commands:             meter.Counter("operations_command"),
-		inserted:             meter.Counter("documents_inserted"),
-		deleted:              meter.Counter("documents_deleted"),
-		returned:             meter.Counter("documents_returned"),
-		updated:              meter.Counter("documents_updated"),
-		scanned:              meter.Counter("indexes_scanned"),
-		scannedObjects:       meter.Counter("documents_scanned"),
-		connectionsAvailable: meter.Gauge("connections_available"),
-		connectionsCurrent:   meter.Gauge("connections_current"),
-		connectionsCreated:   meter.Counter("connections_created"),
-		connections: newGroup(
+
+	m := collectorMetrics{
+		meter: meter,
+
+		operations: meter.MeasureSetCounter("operations",
+			measureFields("insert", "query", "update", "delete", "getmore", "command")),
+		documents: meter.MeasureSetCounter("documents",
+			measureFields("inserted", "deleted", "returned", "updated", "scanned")),
+		indexesScanned: meter.Counter("indexes_scanned"),
+		connections: newGaugeSet(
 			meter,
 			"connections",
+			"available",
+			"current",
 			"active",
 			"threaded",
 			"exhaust_is_master",
 			"exhaust_hello",
 			"awaiting_topology_changes",
 		),
-		bytesIn:    meter.Counter("network_bytes_in"),
-		bytesOut:   meter.Counter("network_bytes_out"),
-		requests:   meter.Counter("network_requests"),
-		resident:   meter.Gauge("memory_resident"),
-		virtual:    meter.Gauge("memory_virtual"),
-		pageFaults: meter.Counter("memory_page_faults"),
-		regular:    meter.Counter("asserts_regular"),
-		warning:    meter.Counter("asserts_warning"),
-		msg:        meter.Counter("asserts_msg"),
-		user:       meter.Counter("asserts_user"),
-		tripwire:   meter.Counter("asserts_tripwire"),
-		rollovers:  meter.Counter("asserts_rollovers"),
+		connectionsCreated: meter.Counter("connections_created"),
+		network:            meter.MeasureSetCounter("network", measureFields("bytes_in", "bytes_out", "requests")),
+		memory:             newGaugeSet(meter, "memory", "resident", "virtual"),
+		memoryPageFaults:   meter.Counter("memory_page_faults"),
+		asserts: meter.MeasureSetCounter("asserts",
+			measureFields("regular", "warning", "msg", "user", "tripwire", "rollovers")),
 
-		latencies: optional(
-			"latency",
-			"reads_ops",
-			"writes_ops",
-			"commands_ops",
-			"reads_micros",
-			"writes_micros",
-			"commands_micros",
-		),
-		globalLock: optional(
-			"global_lock",
-			"active_readers",
-			"active_writers",
-			"queued_readers",
-			"queued_writers",
-		),
-		tcmalloc: optional(
-			"tcmalloc",
-			"allocated",
-			"central_cache",
-			"transfer_cache",
-			"thread_cache",
-			"pageheap_free",
-			"pageheap_unmapped",
-		),
-		wiredTiger: optional(
-			"wiredtiger",
-			"read_available",
-			"read_out",
-			"write_available",
-			"write_out",
-			"cache_used",
-			"cache_dirty",
-			"pages_read",
-			"pages_written",
-			"unmodified_evicted",
-			"modified_evicted",
-		),
-		slowDNS:         optional("network_slow_dns", "operations"),
-		slowSSL:         optional("network_slow_ssl", "operations"),
-		cursorTotal:     optional("cursors_open", "total"),
-		cursorNoTimeout: optional("cursors_open_no_timeout", "value"),
-		cursorOpened:    optional("cursors_opened", "total"),
-		cursorTimedOut:  optional("cursors_timed_out", "total"),
-		cursorLifespan: optional(
-			"cursor_lifespan",
-			"le_1s",
-			"1s_5s",
-			"5s_15s",
-			"15s_30s",
-			"30s_1m",
-			"1m_10m",
-			"ge_10m",
-		),
-		transactions: optional(
-			"txn",
-			"active",
-			"inactive",
-			"open",
-			"prepared",
-			"total_started",
-			"total_aborted",
-			"total_committed",
-			"total_prepared",
-		),
-		global:           lock("global"),
-		databaseLock:     lock("database"),
-		collection:       lock("collection"),
-		mutex:            lock("mutex"),
-		metadata:         lock("metadata"),
-		oplog:            lock("oplog"),
-		noShards:         commit("noShards"),
-		singleShard:      commit("singleShard"),
-		singleWriteShard: commit("singleWriteShard"),
-		readOnly:         commit("readOnly"),
-		twoPhaseCommit:   commit("twoPhaseCommit"),
-		recoverWithToken: commit("recoverWithToken"),
+		latency: newOptionalGaugeSet(meter, "latency",
+			"reads_ops", "writes_ops", "commands_ops", "reads_micros", "writes_micros", "commands_micros"),
+		networkSlowDNS:       newOptionalGaugeSet(meter, "network_slow_dns", "value"),
+		networkSlowSSL:       newOptionalGaugeSet(meter, "network_slow_ssl", "value"),
+		cursorsOpen:          newOptionalGaugeSet(meter, "cursors_open", "value"),
+		cursorsOpenNoTimeout: newOptionalGaugeSet(meter, "cursors_open_no_timeout", "value"),
+		cursorsOpened:        newOptionalGaugeSet(meter, "cursors_opened", "value"),
+		cursorsTimedOut:      newOptionalGaugeSet(meter, "cursors_timed_out", "value"),
+		cursorLifespan: newOptionalGaugeSet(meter, "cursor_lifespan",
+			"le_1s", "1s_5s", "5s_15s", "15s_30s", "30s_1m", "1m_10m", "ge_10m"),
+		transactions: newOptionalGaugeSet(meter, "transactions",
+			"active", "inactive", "open", "prepared",
+			"total_started", "total_aborted", "total_committed", "total_prepared"),
+		globalLock: newOptionalGaugeSet(meter, "global_lock",
+			"active_readers", "active_writers", "queued_readers", "queued_writers"),
+		tcmalloc: newOptionalGaugeSet(meter, "tcmalloc",
+			"allocated", "central_cache", "transfer_cache", "thread_cache", "pageheap_free", "pageheap_unmapped"),
+		wiredTiger: newOptionalGaugeSet(meter, "wiredtiger",
+			"read_available", "read_out", "write_available", "write_out", "cache_used", "cache_dirty",
+			"pages_read", "pages_written", "unmodified_evicted", "modified_evicted"),
 
-		database: newGroup(
-			meter,
-			"database",
-			"collections",
-			"indexes",
-			"views",
-			"documents",
-			"data_size",
-			"index_size",
-			"storage_size",
-		),
-		member:           newGroup(meter, "member", memberFields...),
-		peer:             newGroup(meter, "peer", "uptime", "heartbeat_latency", "ping_rtt"),
-		nodes:            newGroup(meter, "shard_nodes", "aware", "unaware"),
-		shardDatabases:   newGroup(meter, "shard_databases", "partitioned", "unpartitioned"),
-		shardCollections: newGroup(meter, "shard_collections", "partitioned", "unpartitioned"),
-		shard:            newGroup(meter, "shard", "chunks"),
+		database: newGaugeSet(meter, "database",
+			"collections", "indexes", "views", "documents", "data_size", "index_size", "storage_size"),
+
+		member: newGaugeSet(meter, "member", memberFields()...),
+		peer:   newGaugeSet(meter, "peer", "uptime", "heartbeat_latency", "ping_rtt"),
+
+		shardNodes:       newGaugeSet(meter, "shard_nodes", "aware", "unaware"),
+		shardDatabases:   newGaugeSet(meter, "shard_databases", "partitioned", "unpartitioned"),
+		shardCollections: newGaugeSet(meter, "shard_collections", "partitioned", "unpartitioned"),
+		shard:            newGaugeSet(meter, "shard", "chunks"),
 	}
+
+	for i, commit := range commitTypes {
+		labeled := meter.WithLabelSet(meter.LabelSet(metrix.Label{
+			Key:   "commit_type",
+			Value: commit.label,
+		}))
+		m.transactionCommits[i] = newOptionalGaugeSet(labeled, "commit", "success", "fail", "duration_micros")
+	}
+	for i, lock := range lockTypes {
+		labeled := meter.WithLabelSet(meter.LabelSet(metrix.Label{
+			Key:   "lock_type",
+			Value: lock.label,
+		}))
+		m.locks[i] = newOptionalGaugeSet(labeled, "lock", "shared", "exclusive", "intent_shared", "intent_exclusive")
+	}
+
+	return m
+}
+
+func memberFields() []string {
+	fields := []string{"replication_lag", "health_up", "health_down"}
+	for _, state := range memberStates {
+		fields = append(fields, state.name)
+	}
+	return fields
+}
+
+// gaugeSet is a group of gauges that can have a gap: without a value its charts stay, which plain gauges and counters
+// cannot do. It also holds totals for that reason, so their charts set the incremental algorithm in charts.yaml.
+type gaugeSet struct {
+	metrix.SnapshotMeasureSetGauge
+	gap metrix.MeasureSetPoint
+}
+
+func newGaugeSet(meter metrix.SnapshotMeter, name string, fields ...string) gaugeSet {
+	gap := make([]metrix.SampleValue, len(fields))
+	for i := range gap {
+		gap[i] = math.NaN()
+	}
+	return gaugeSet{
+		SnapshotMeasureSetGauge: meter.MeasureSetGauge(name, measureFields(fields...)),
+		gap: metrix.MeasureSetPoint{
+			Values: gap,
+		},
+	}
+}
+
+// observe publishes values, or a gap in every field when values is nil.
+func (g *gaugeSet) observe(values map[string]metrix.SampleValue, labels ...metrix.LabelSet) {
+	if values == nil {
+		g.ObservePoint(g.gap, labels...)
+		return
+	}
+	g.ObserveFields(values, labels...)
+}
+
+// optionalGaugeSet is a gaugeSet for a section that some servers never report. It stays silent until the server
+// reports the section for the first time, and has gaps when the section is missing after that.
+type optionalGaugeSet struct {
+	gaugeSet
+	reported bool
+}
+
+func newOptionalGaugeSet(meter metrix.SnapshotMeter, name string, fields ...string) optionalGaugeSet {
+	return optionalGaugeSet{
+		gaugeSet: newGaugeSet(meter, name, fields...),
+	}
+}
+
+// note remembers that the server reports the section. nil values mean it did not.
+func (g *optionalGaugeSet) note(values map[string]metrix.SampleValue) {
+	g.reported = g.reported || values != nil
+}
+
+func (g *optionalGaugeSet) observe(values map[string]metrix.SampleValue) {
+	g.note(values)
+	if g.reported {
+		g.gaugeSet.observe(values)
+	}
+}
+
+func measureFields(names ...string) metrix.InstrumentOption {
+	fields := make([]metrix.MeasureFieldSpec, len(names))
+	for i, name := range names {
+		fields[i].Name = name
+	}
+	return metrix.WithMeasureSetFields(fields...)
 }

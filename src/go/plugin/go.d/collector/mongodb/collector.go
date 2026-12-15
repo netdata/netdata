@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mongo
+package mongodb
 
 import (
 	"context"
@@ -20,7 +20,7 @@ import (
 var configSchema string
 
 //go:embed "charts.yaml"
-var chartTemplate string
+var chartTemplateYAML string
 
 func init() {
 	collectorapi.Register("mongodb", collectorapi.Creator{
@@ -38,56 +38,18 @@ func New() *Collector {
 		Config: Config{
 			URI:     "mongodb://localhost:27017",
 			Timeout: confopt.Duration(time.Second),
-			Databases: matcher.SimpleExpr{
-				Includes: []string{},
-				Excludes: []string{},
-			},
-			Functions: FunctionsConfig{
-				TopQueries: TopQueriesConfig{
+			Functions: mongofunc.FunctionsConfig{
+				TopQueries: mongofunc.TopQueriesConfig{
 					Timeout: confopt.Duration(10 * time.Second),
-					Limit:   500,
+					Limit:   mongofunc.DefaultTopQueriesLimit,
 				},
 			},
 		},
 
 		conn:    &mongoClient{},
 		store:   store,
-		metrics: newMetrics(store),
+		metrics: newCollectorMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string             `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int                `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int                `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	URI                string             `yaml:"uri"                           json:"uri"`
-	Timeout            confopt.Duration   `yaml:"timeout,omitempty"             json:"timeout"`
-	Databases          matcher.SimpleExpr `yaml:"databases,omitempty"           json:"databases"`
-	Functions          FunctionsConfig    `yaml:"functions,omitempty"           json:"functions"`
-}
-
-type FunctionsConfig struct {
-	TopQueries TopQueriesConfig `yaml:"top_queries,omitempty" json:"top_queries"`
-}
-
-type TopQueriesConfig struct {
-	Disabled bool             `yaml:"disabled"          json:"disabled"`
-	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty"   json:"limit"`
-}
-
-func (c Config) topQueriesTimeout() time.Duration {
-	if c.Functions.TopQueries.Timeout == 0 {
-		return c.Timeout.Duration()
-	}
-	return c.Functions.TopQueries.Timeout.Duration()
-}
-
-func (c Config) topQueriesLimit() int {
-	if c.Functions.TopQueries.Limit <= 0 {
-		return 500
-	}
-	return c.Functions.TopQueries.Limit
 }
 
 type Collector struct {
@@ -95,11 +57,12 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	conn       mongoConn
-	dbSelector matcher.Matcher
-	handler    funcapi.MethodHandler
-	store      metrix.CollectorStore
-	metrics    mongoMetrics
-	inventory  inventory
+	dbSelector matcher.Matcher // nil without a databases selector
+	funcRouter funcapi.MethodHandler
+
+	store     metrix.CollectorStore
+	metrics   collectorMetrics
+	inventory inventory
 }
 
 func (c *Collector) Configuration() any {
@@ -107,7 +70,7 @@ func (c *Collector) Configuration() any {
 }
 
 func (c *Collector) Init(context.Context) error {
-	if err := c.verifyConfig(); err != nil {
+	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("config validation: %v", err)
 	}
 
@@ -115,30 +78,30 @@ func (c *Collector) Init(context.Context) error {
 		return fmt.Errorf("init database selector: %v", err)
 	}
 
-	c.handler = mongofunc.New(funcDeps{c}, mongofunc.Config{
-		Disabled: c.Functions.TopQueries.Disabled,
-		Timeout:  c.topQueriesTimeout(),
-		Limit:    c.topQueriesLimit(),
+	c.funcRouter = mongofunc.NewRouter(funcDeps{c}, mongofunc.Config{
+		Functions: c.Functions,
+		Timeout:   c.Timeout.Duration(),
 	})
 
 	return nil
 }
 
+// Check runs every command a collection needs, because a connection alone does not prove the permissions for them.
 func (c *Collector) Check(ctx context.Context) error {
-	// A successful ping alone does not establish access to the configured commands.
 	s, err := c.collect(ctx)
 	if err != nil {
 		return err
 	}
 	c.inventory.update(s)
-	c.metrics.observeOptional(s.status, true)
+	c.metrics.noteServerSections(s.status)
 	return nil
 }
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-func (c *Collector) ChartTemplateYAML() string { return chartTemplate }
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
+// Collect publishes whatever was read before a command failed. It fails only when the server status is missing.
 func (c *Collector) Collect(ctx context.Context) error {
 	s, err := c.collect(ctx)
 	if ctx.Err() != nil {
@@ -152,19 +115,14 @@ func (c *Collector) Collect(ctx context.Context) error {
 	}
 
 	c.inventory.update(s)
-	c.metrics.observeServer(s.status)
-	c.metrics.observeOptional(s.status, false)
-	c.metrics.observeDatabases(c.inventory.databases, s.databases)
-	c.metrics.observeMembers(c.inventory.memberPeerCharts, s.replicaSet)
-	if c.inventory.sharded {
-		c.metrics.observeSharding(c.inventory.shards, s)
-	}
+	c.writeMetrics(s)
+
 	return ctx.Err()
 }
 
 func (c *Collector) Cleanup(ctx context.Context) {
-	if c.handler != nil {
-		c.handler.Cleanup(ctx)
+	if c.funcRouter != nil {
+		c.funcRouter.Cleanup(ctx)
 	}
 	if c.conn == nil {
 		return

@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mongo
+package mongodb
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
+	"maps"
 	"math"
 	"os"
-	"slices"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -19,7 +15,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 var (
@@ -32,6 +27,11 @@ var (
 	dataVer6ReplSetGetStatus, _   = os.ReadFile("testdata/v6.0.3/replSetGetStatus.json")
 )
 
+const (
+	testPrimary   = "mongodb-primary:27017"
+	testSecondary = "mongodb-secondary:27017"
+)
+
 func Test_testDataIsValid(t *testing.T) {
 	for name, data := range map[string][]byte{
 		"dataConfigJSON":             dataConfigJSON,
@@ -41,7 +41,7 @@ func Test_testDataIsValid(t *testing.T) {
 		"dataVer6DbStats":            dataVer6DbStats,
 		"dataVer6ReplSetGetStatus":   dataVer6ReplSetGetStatus,
 	} {
-		require.NotNil(t, data, name)
+		require.NotEmpty(t, data, name)
 	}
 }
 
@@ -51,25 +51,176 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		config   Config
-		wantFail bool
+		config  func() Config
+		wantErr string
 	}{
-		"success on default config": {
-			wantFail: false,
-			config:   New().Config,
+		"default config": {
+			config: func() Config { return New().Config },
 		},
-		"fails on empty URI": {
-			wantFail: true,
-			config: Config{
-				URI: "",
+		"empty URI": {
+			config:  func() Config { return Config{} },
+			wantErr: "connection URI is empty",
+		},
+		"invalid databases pattern": {
+			config: func() Config {
+				cfg := New().Config
+				cfg.Databases.Includes = []string{"!@#"}
+				return cfg
+			},
+			wantErr: "init database selector",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			collr := New()
+			collr.Config = test.config()
+
+			err := collr.Init(t.Context())
+
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestCollector_Check(t *testing.T) {
+	tests := map[string]struct {
+		conn    *mockConn
+		failing string
+		wantErr bool
+	}{
+		"standalone":               {conn: newMockStandalone()},
+		"replica set member":       {conn: newMockReplicaSet()},
+		"mongos":                   {conn: newMockMongos()},
+		"connection fails":         {conn: newMockStandalone(), failing: "connect", wantErr: true},
+		"server status fails":      {conn: newMockStandalone(), failing: "serverStatus", wantErr: true},
+		"database list fails":      {conn: newMockStandalone(), failing: "listDatabaseNames", wantErr: true},
+		"one database fails":       {conn: newMockStandalone(), failing: "dbStats local", wantErr: true},
+		"replica set status fails": {conn: newMockReplicaSet(), failing: "replSetGetStatus", wantErr: true},
+		"shard nodes fail":         {conn: newMockMongos(), failing: "shardNodes", wantErr: true},
+		"sharded databases fail":   {conn: newMockMongos(), failing: "shardDatabases", wantErr: true},
+		"sharded collections fail": {conn: newMockMongos(), failing: "shardCollections", wantErr: true},
+		"chunk distribution fails": {conn: newMockMongos(), failing: "shardChunks", wantErr: true},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			collr := newTestCollector(t, test.conn)
+			test.conn.failing[test.failing] = true
+
+			err := collr.Check(t.Context())
+
+			if test.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Empty(t, seriesOf(collr, "", ""), "Check published metrics")
+		})
+	}
+}
+
+func TestCollector_Collect(t *testing.T) {
+	admin := map[string]float64{
+		"database_collections":  3,
+		"database_indexes":      4,
+		"database_views":        0,
+		"database_documents":    5,
+		"database_data_size":    796,
+		"database_index_size":   81920,
+		"database_storage_size": 61440,
+	}
+
+	tests := map[string]struct {
+		conn *mockConn
+		// wantServer are some of the series of the server.
+		wantServer map[string]float64
+		// wantEntities are all the series of an entity, by its label.
+		wantEntities map[[2]string]map[string]float64
+	}{
+		"standalone": {
+			conn: newMockStandalone(),
+			wantServer: map[string]float64{
+				"operations_query":         76,
+				"documents_scanned":        1760,
+				"indexes_scanned":          61,
+				"latency_reads_ops":        5111,
+				"latency_reads_micros":     1009868,
+				"connections_current":      19,
+				"connections_created":      77,
+				"network_requests":         130530,
+				"memory_resident":          185 << 20,
+				"memory_virtual":           2883 << 20,
+				"asserts_user":             246,
+				"cursors_opened_value":     1,
+				"transactions_prepared":    0,
+				"tcmalloc_allocated":       109050648,
+				"wiredtiger_cache_dirty":   456446,
+				"wiredtiger_pages_written": 3177,
+			},
+			wantEntities: map[[2]string]map[string]float64{
+				{"database", "admin"}: admin,
+				{"lock_type", "global"}: {
+					"lock_shared":           0,
+					"lock_exclusive":        6,
+					"lock_intent_shared":    437905,
+					"lock_intent_exclusive": 174228,
+				},
+				{"repl_set_member", testPrimary}: {},
+				{"shard_id", "shard0"}:           {},
 			},
 		},
-		"fails on invalid database selector": {
-			wantFail: true,
-			config: Config{
-				URI: "mongodb://localhost:27017",
-				Databases: matcher.SimpleExpr{
-					Includes: []string{"!@#"},
+		"replica set member": {
+			conn: newMockReplicaSet(),
+			wantServer: map[string]float64{
+				"operations_query": 76,
+			},
+			wantEntities: map[[2]string]map[string]float64{
+				{"database", "admin"}: admin,
+				{"repl_set_member", testPrimary}: memberSeries("primary", map[string]float64{
+					"member_replication_lag": 4572,
+					"member_health_up":       1,
+				}),
+				{"repl_set_member", testSecondary}: memberSeries("secondary", map[string]float64{
+					"member_replication_lag": 4572,
+					"member_health_up":       1,
+					"peer_uptime":            192370,
+					"peer_heartbeat_latency": 1359,
+					"peer_ping_rtt":          0,
+				}),
+			},
+		},
+		"mongos": {
+			conn: newMockMongos(),
+			wantServer: map[string]float64{
+				"operations_command":              227283,
+				"memory_page_faults":              526,
+				"shard_nodes_aware":               2,
+				"shard_nodes_unaware":             1,
+				"shard_databases_partitioned":     3,
+				"shard_databases_unpartitioned":   4,
+				"shard_collections_partitioned":   5,
+				"shard_collections_unpartitioned": 6,
+				"transactions_total_started":      0,
+				// mongos does not report prepared transactions.
+				"transactions_prepared": math.NaN(),
+			},
+			wantEntities: map[[2]string]map[string]float64{
+				{"database", "admin"}: admin,
+				{"shard_id", "shard0"}: {
+					"shard_chunks": 2,
+				},
+				{"shard_id", "shard1"}: {
+					"shard_chunks": 3,
+				},
+				{"commit_type", "readOnly"}: {
+					"commit_success":         0,
+					"commit_fail":            0,
+					"commit_duration_micros": 0,
 				},
 			},
 		},
@@ -77,515 +228,313 @@ func TestCollector_Init(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+			collr := newTestCollector(t, test.conn)
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+			require.NoError(t, collr.Check(t.Context()))
+			require.NoError(t, collectCycle(t.Context(), collr))
+
+			assertSeriesContain(t, test.wantServer, seriesOf(collr, "", ""))
+			for label, want := range test.wantEntities {
+				assertSeries(t, want, seriesOf(collr, label[0], label[1]), label)
 			}
+			collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
+		})
+	}
+}
+
+func TestCollector_CollectCommitTypes(t *testing.T) {
+	conn := newMockMongos()
+	conn.editStatus = func(s *documentServerStatus) {
+		s.Transactions.CommitTypes.SingleWriteShard = documentCommitType{
+			Initiated:                12,
+			Successful:               7,
+			SuccessfulDurationMicros: 3100,
+		}
+	}
+	collr := newTestCollector(t, conn)
+
+	require.NoError(t, collectCycle(t.Context(), collr))
+
+	assertSeries(t, map[string]float64{
+		"commit_success":         7,
+		"commit_fail":            5,
+		"commit_duration_micros": 3100,
+	}, seriesOf(collr, "commit_type", "singleWriteShard"))
+}
+
+func TestCollector_CollectMemberStates(t *testing.T) {
+	tests := map[string]struct {
+		edit func(*documentReplSetMember)
+		want map[string]float64
+	}{
+		"down": {
+			edit: func(m *documentReplSetMember) {
+				m.State = 8
+				m.Health = 0
+			},
+			want: memberSeries("down", map[string]float64{
+				"member_replication_lag": 4572,
+				"member_health_down":     1,
+				"peer_uptime":            192370,
+				"peer_heartbeat_latency": 1359,
+				"peer_ping_rtt":          0,
+			}),
+		},
+		"state without a dimension": {
+			edit: func(m *documentReplSetMember) { m.State = 42 },
+			want: memberSeries("", map[string]float64{
+				"member_replication_lag": 4572,
+				"member_health_up":       1,
+				"peer_uptime":            192370,
+				"peer_heartbeat_latency": 1359,
+				"peer_ping_rtt":          0,
+			}),
+		},
+		"no heartbeat or ping yet": {
+			edit: func(m *documentReplSetMember) {
+				m.LastHeartbeatRecv = nil
+				m.PingMs = nil
+			},
+			want: memberSeries("secondary", map[string]float64{
+				"member_replication_lag": 4572,
+				"member_health_up":       1,
+				"peer_uptime":            192370,
+				"peer_heartbeat_latency": math.NaN(),
+				"peer_ping_rtt":          math.NaN(),
+			}),
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			conn := newMockReplicaSet()
+			conn.editReplicaSet = func(s *documentReplSetStatus) { test.edit(&s.Members[1]) }
+			collr := newTestCollector(t, conn)
+
+			require.NoError(t, collectCycle(t.Context(), collr))
+
+			assertSeries(t, test.want, seriesOf(collr, "repl_set_member", testSecondary))
+		})
+	}
+}
+
+// A section that the server never reported has no series. Once reported, it has gaps while it is missing.
+func TestCollector_CollectOptionalSections(t *testing.T) {
+	conn := newMockStandalone()
+	conn.editStatus = withoutOptionalSections
+	collr := newTestCollector(t, conn)
+
+	require.NoError(t, collectCycle(t.Context(), collr))
+	assert.NotContains(t, seriesOf(collr, "", ""), "latency_reads_ops")
+	assert.NotContains(t, seriesOf(collr, "", ""), "network_slow_dns_value")
+	assert.Empty(t, seriesOf(collr, "lock_type", "global"))
+
+	conn.editStatus = nil
+	require.NoError(t, collectCycle(t.Context(), collr))
+	assertSeriesContain(t, map[string]float64{
+		"latency_reads_ops":      5111,
+		"network_slow_dns_value": 0,
+	}, seriesOf(collr, "", ""))
+	assert.Equal(t, float64(6), seriesOf(collr, "lock_type", "global")["lock_exclusive"])
+
+	conn.editStatus = withoutOptionalSections
+	require.NoError(t, collectCycle(t.Context(), collr))
+	assertSeriesContain(t, map[string]float64{
+		"latency_reads_ops":      math.NaN(),
+		"network_slow_dns_value": math.NaN(),
+	}, seriesOf(collr, "", ""))
+	assert.True(t, math.IsNaN(seriesOf(collr, "lock_type", "global")["lock_exclusive"]))
+}
+
+// A command that fails after serverStatus leaves gaps in its own charts and in those of the commands after it.
+func TestCollector_CollectPartialFailure(t *testing.T) {
+	conn := newMockReplicaSet()
+	collr := newTestCollector(t, conn)
+	require.NoError(t, collr.Check(t.Context()))
+
+	conn.failing["dbStats config"] = true
+	require.NoError(t, collectCycle(t.Context(), collr))
+
+	assert.Equal(t, float64(76), seriesOf(collr, "", "")["operations_query"])
+	assert.Equal(t, float64(3), seriesOf(collr, "database", "admin")["database_collections"])
+	for _, entity := range [][2]string{
+		{"database", "config"},
+		{"database", "local"},
+		{"repl_set_member", testPrimary},
+		{"repl_set_member", testSecondary},
+	} {
+		series := seriesOf(collr, entity[0], entity[1])
+		require.NotEmpty(t, series, entity)
+		for name, value := range series {
+			assert.True(t, math.IsNaN(value), "%v: %s", entity, name)
+		}
+	}
+}
+
+func TestCollector_CollectFailure(t *testing.T) {
+	for _, method := range []string{"connect", "serverStatus"} {
+		t.Run(method, func(t *testing.T) {
+			conn := newMockStandalone()
+			collr := newTestCollector(t, conn)
+
+			conn.failing[method] = true
+			require.ErrorContains(t, collectCycle(t.Context(), collr), method+" failed")
+			assert.Empty(t, seriesOf(collr, "", ""))
+
+			conn.failing[method] = false
+			require.NoError(t, collectCycle(t.Context(), collr))
+			assert.NotEmpty(t, seriesOf(collr, "", ""))
+		})
+	}
+
+	t.Run("cancelled between commands", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		conn := newMockStandalone()
+		conn.onDBStats = cancel
+		collr := newTestCollector(t, conn)
+
+		require.ErrorIs(t, collectCycle(ctx, collr), context.Canceled)
+		assert.Empty(t, seriesOf(collr, "", ""))
+	})
+}
+
+// Functions read the databases the selector matches. Without a selector they read all of them, while database
+// statistics are not collected.
+func TestCollector_DatabaseSelector(t *testing.T) {
+	tests := map[string]struct {
+		selector      matcher.SimpleExpr
+		wantFunctions []string
+		wantStats     []string
+	}{
+		"not set": {
+			wantFunctions: []string{"one", "two"},
+		},
+		"excludes a database": {
+			selector: matcher.SimpleExpr{
+				Includes: []string{"* *"},
+				Excludes: []string{"= one"},
+			},
+			wantFunctions: []string{"two"},
+			wantStats:     []string{"two"},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			conn := newMockStandalone()
+			conn.databases = []string{"one", "two"}
+			collr := New()
+			collr.conn = conn
+			collr.Databases = test.selector
+			require.NoError(t, collr.Init(t.Context()))
+			require.NoError(t, collectCycle(t.Context(), collr))
+
+			names, err := funcDeps{collr}.ListDatabaseNames(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, test.wantFunctions, names)
+
+			var stats []string
+			for _, name := range conn.databases {
+				if len(seriesOf(collr, "database", name)) > 0 {
+					stats = append(stats, name)
+				}
+			}
+			assert.Equal(t, test.wantStats, stats)
 		})
 	}
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	New().Cleanup(t.Context())
-	m := caseMongod()
-	c := newTestCollector(t, m)
-	require.NoError(t, c.Check(t.Context()))
-	c.Cleanup(t.Context())
-	assert.True(t, m.closeCalled)
-	m.closeCalled = false
-	c.Cleanup(t.Context())
-	assert.False(t, m.closeCalled)
+	assert.NotPanics(t, func() { New().Cleanup(t.Context()) })
+
+	conn := newMockStandalone()
+	collr := newTestCollector(t, conn)
+	require.NoError(t, collr.Check(t.Context()))
+
+	collr.Cleanup(t.Context())
+	collr.Cleanup(t.Context())
+
+	assert.Equal(t, 1, conn.closed)
 }
 
-func newTestCollector(t *testing.T, m *mockMongoClient) *Collector {
+// newTestCollector returns an initialized collector that monitors every database of conn.
+func newTestCollector(t *testing.T, conn *mockConn) *Collector {
 	t.Helper()
-	c := prepareMongo()
-	c.conn = m
-	require.NoError(t, c.Init(t.Context()))
-	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	return c
+	collr := New()
+	collr.conn = conn
+	collr.Databases.Includes = []string{"* *"}
+	require.NoError(t, collr.Init(t.Context()))
+	return collr
 }
 
-func collectCycle(ctx context.Context, c *Collector) error {
-	store, _ := metrix.AsCycleManagedStore(c.MetricStore())
+func collectCycle(ctx context.Context, collr *Collector) error {
+	store, _ := metrix.AsCycleManagedStore(collr.MetricStore())
 	cycle := store.CycleController()
 	cycle.BeginCycle()
-	if err := c.Collect(ctx); err != nil {
+	if err := collr.Collect(ctx); err != nil {
 		cycle.AbortCycle()
 		return err
 	}
 	return cycle.CommitCycleSuccess()
 }
 
-func TestCollector_Check(t *testing.T) {
-	for name, m := range map[string]*mockMongoClient{
-		"connection":        {errOnInitClient: true},
-		"server":            {errOnServerStatus: true},
-		"list databases":    {errOnListDatabaseNames: true},
-		"database":          {errOnDbStats: true},
-		"replica status":    {replicaSet: true, errOnReplSetGetStatus: true},
-		"shard nodes":       {mongos: true, errOnShardNodes: true},
-		"shard databases":   {mongos: true, errOnShardDatabasesPartitioning: true},
-		"shard collections": {mongos: true, errOnShardCollectionsPartitioning: true},
-		"shard chunks":      {mongos: true, errOnShardChunks: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, m)
-			require.Error(t, c.Check(t.Context()))
-			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-		})
-	}
-}
-
-func TestCollector_Collect(t *testing.T) {
-	for name, m := range map[string]*mockMongoClient{"standalone": caseMongod(), "replica set": caseMongodReplicaSet(), "mongos": caseMongos()} {
-		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(t, m)
-			require.NoError(t, c.Check(t.Context()))
-			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-			require.NoError(t, collectCycle(t.Context(), c))
-			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
-			assert.Equal(t, map[string]float64{
-				"database_collections": 3, "database_indexes": 4, "database_views": 0, "database_documents": 5,
-				"database_data_size": 796, "database_index_size": 81920, "database_storage_size": 61440,
-			}, measurements(c, "database", "admin"))
-			if m.mongos {
-				assertSamples(t, c, map[string]float64{
-					"operations_command": 227283, "connections_active": 5, "network_bytes_out": 247343709,
-					"memory_page_faults": 526, "shard_nodes_aware": 1, "shard_collections_partitioned": 1,
-					"txn_prepared": math.NaN(), "txn_total_prepared": math.NaN(), "txn_total_started": 0,
-				})
-				assert.Equal(t, map[string]float64{"shard_chunks": 1}, measurements(c, "shard_id", "shard1"))
+// seriesOf returns the series of the entity with the label key=value, or those of the server when key is empty.
+func seriesOf(collr *Collector, key, value string) map[string]float64 {
+	series := make(map[string]float64)
+	reader := collr.MetricStore().Read(metrix.ReadFlatten())
+	reader.ForEachSeries(func(name string, labels metrix.LabelView, v float64) {
+		for _, entity := range []string{"database", "repl_set_member", "shard_id", "lock_type", "commit_type"} {
+			if got, ok := labels.Get(entity); ok {
+				if entity == key && got == value {
+					series[name] = v
+				}
 				return
 			}
-			assertSamples(t, c, map[string]float64{
-				"operations_command": 125531, "operations_query": 76, "documents_returned": 1699, "indexes_scanned": 61,
-				"documents_scanned": 1760, "latency_reads_ops": 5111, "latency_reads_micros": 1009868,
-				"memory_resident": 185 << 20, "memory_virtual": 2883 << 20, "connections_current": 19,
-				"connections_created": 77, "asserts_user": 246, "network_bytes_in": 38851356,
-				"network_requests": 130530, "cursors_opened_total": 1, "wiredtiger_cache_dirty": 456446,
-				"wiredtiger_pages_written": 3177, "tcmalloc_allocated": 109050648, "txn_prepared": 0,
-			})
-			assert.Equal(t, map[string]float64{
-				"lock_shared": 0, "lock_exclusive": 6, "lock_intent_shared": 437905, "lock_intent_exclusive": 174228,
-			}, measurements(c, "lock_type", "global"))
-			primary := measurements(c, "repl_set_member", "mongodb-primary:27017")
-			if !m.replicaSet {
-				assert.Empty(t, primary)
-				return
-			}
-			assert.Equal(t, float64(1), primary["member_primary"])
-			assert.NotContains(t, primary, "peer_uptime")
-			assert.NotContains(t, primary, "peer_ping_rtt")
-			assert.NotContains(t, primary, "peer_heartbeat_latency")
-			peer := measurements(c, "repl_set_member", "mongodb-secondary:27017")
-			assert.Equal(t, float64(1), peer["member_secondary"])
-			assert.Equal(t, float64(1), peer["member_health_up"])
-			assert.Equal(t, float64(4572), peer["member_replication_lag"])
-			assert.Equal(t, float64(1359), peer["peer_heartbeat_latency"])
-			assert.Equal(t, float64(192370), peer["peer_uptime"])
-			require.Contains(t, peer, "peer_ping_rtt")
-			assert.Zero(t, peer["peer_ping_rtt"])
-		})
-	}
-}
-
-func measurements(c *Collector, key, value string) map[string]float64 {
-	out := map[string]float64{}
-	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, v float64) {
-		if label, ok := labels.Get(key); ok && label == value {
-			out[name] = v
+		}
+		if key == "" {
+			series[name] = v
 		}
 	})
-	return out
+	return series
 }
 
-func assertSamples(t *testing.T, c *Collector, want map[string]float64) {
+// memberSeries adds to values the rest of the series every member has, as zeros, and its state.
+func memberSeries(state string, values map[string]float64) map[string]float64 {
+	series := map[string]float64{
+		"member_health_up":   0,
+		"member_health_down": 0,
+	}
+	for _, s := range memberStates {
+		series["member_"+s.name] = 0
+	}
+	if state != "" {
+		series["member_"+state] = 1
+	}
+	maps.Copy(series, values)
+	return series
+}
+
+func withoutOptionalSections(s *documentServerStatus) {
+	s.OpLatencies = nil
+	s.Network.NumSlowDNSOperations = nil
+	s.Locks = nil
+}
+
+// assertSeries compares maps that may hold gaps, which assert.Equal finds different from each other.
+func assertSeries(t *testing.T, want, got map[string]float64, msgAndArgs ...any) {
 	t.Helper()
-	got := map[string]float64{}
-	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, _ metrix.LabelView, v float64) {
-		if _, ok := want[name]; ok {
-			got[name] = v
-		}
-	})
-	for name, v := range want {
-		require.Contains(t, got, name)
-		if math.IsNaN(v) {
-			assert.True(t, math.IsNaN(got[name]), name)
-		} else {
-			assert.Equal(t, v, got[name], name)
+	assert.True(t, maps.EqualFunc(want, got, sameValue), "want %v\ngot  %v\n%v", want, got, msgAndArgs)
+}
+
+func assertSeriesContain(t *testing.T, want, got map[string]float64) {
+	t.Helper()
+	for name, value := range want {
+		if assert.Contains(t, got, name) {
+			assert.True(t, sameValue(value, got[name]), "%s: want %v, got %v", name, value, got[name])
 		}
 	}
 }
 
-func TestCollector_Abort(t *testing.T) {
-	for name, m := range map[string]*mockMongoClient{
-		"connection": {errOnInitClient: true}, "status": {errOnServerStatus: true}, "cancelled during dbStats": {errOnDbStats: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			ctx := t.Context()
-			if m.errOnDbStats {
-				ctx, m.cancel = context.WithCancel(ctx)
-				defer m.cancel()
-			}
-			c := newTestCollector(t, m)
-			err := collectCycle(ctx, c)
-			require.Error(t, err)
-			if m.cancel != nil {
-				require.ErrorIs(t, err, context.Canceled)
-			}
-			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-			m.cancel = nil
-			m.errOnInitClient = false
-			m.errOnServerStatus = false
-			m.errOnDbStats = false
-			require.NoError(t, collectCycle(t.Context(), c))
-			assert.Equal(t, uint64(1), c.MetricStore().Read().CollectMeta().LastSuccessSeq)
-		})
-	}
-}
-
-func TestCollector_PartialDatabaseRead(t *testing.T) {
-	m := caseMongodReplicaSet()
-	c := newTestCollector(t, m)
-	require.NoError(t, c.Check(t.Context()))
-	m.failDB = "config"
-	m.skipOptional = true
-	require.NoError(t, collectCycle(t.Context(), c))
-	assertSamples(
-		t,
-		c,
-		map[string]float64{
-			"operations_query":            76,
-			"latency_reads_ops":           math.NaN(),
-			"network_slow_dns_operations": math.NaN(),
-		},
-	)
-	assert.Equal(t, float64(3), measurements(c, "database", "admin")["database_collections"])
-	for _, db := range []string{"config", "local"} {
-		assert.True(t, math.IsNaN(measurements(c, "database", db)["database_collections"]))
-	}
-	assert.True(t, math.IsNaN(measurements(c, "repl_set_member", "mongodb-primary:27017")["member_primary"]))
-	m.failDB = ""
-	m.skipOptional = false
-	m.noPing = true
-	require.NoError(t, collectCycle(t.Context(), c))
-	assertSamples(t, c, map[string]float64{"latency_reads_ops": 5111, "network_slow_dns_operations": 0})
-	peer := measurements(c, "repl_set_member", "mongodb-secondary:27017")
-	assert.True(t, math.IsNaN(peer["peer_ping_rtt"]))
-	assert.True(t, math.IsNaN(peer["peer_heartbeat_latency"]))
-	assert.Equal(t, float64(1), peer["member_secondary"])
-}
-
-func TestCollector_CommitTypes(t *testing.T) {
-	m := caseMongos()
-	m.changeStatus = func(s *documentServerStatus) {
-		s.Transactions.CommitTypes.SingleWriteShard = documentTransactionsCommitType{
-			Initiated:                12,
-			Successful:               7,
-			SuccessfulDurationMicros: 3100,
-		}
-	}
-	c := newTestCollector(t, m)
-	require.NoError(t, collectCycle(t.Context(), c))
-	assert.Equal(
-		t,
-		map[string]float64{"commit_success": 7, "commit_fail": 5, "commit_duration_micros": 3100},
-		measurements(c, "commit_type", "singleWriteShard"),
-	)
-	assert.Equal(
-		t,
-		map[string]float64{"commit_success": 0, "commit_fail": 0, "commit_duration_micros": 0},
-		measurements(c, "commit_type", "singleShard"),
-	)
-}
-
-func TestCollector_UnrecognizedMemberState(t *testing.T) {
-	m := caseMongodReplicaSet()
-	m.changeMembers = func(members []documentReplSetMember) {
-		members[1].State = 42
-		members[1].Health = 0
-	}
-	c := newTestCollector(t, m)
-	require.NoError(t, collectCycle(t.Context(), c))
-	peer := measurements(c, "repl_set_member", "mongodb-secondary:27017")
-	assert.Equal(t, float64(1), peer["member_health_down"])
-	assert.Zero(t, peer["member_health_up"])
-	for name, v := range peer {
-		if strings.HasPrefix(name, "member_") && name != "member_health_down" && name != "member_replication_lag" {
-			assert.Zero(t, v, name)
-		}
-	}
-}
-
-func TestCollector_DatabaseSelection(t *testing.T) {
-	for name, tc := range map[string]struct {
-		selector  matcher.SimpleExpr
-		want      []string
-		wantStats bool
-	}{
-		"no selector skips stats only": {want: []string{"one", "two"}},
-		"explicit selection applies to stats and queries": {
-			selector: matcher.SimpleExpr{Includes: []string{"* *"}, Excludes: []string{"* one"}},
-			want:     []string{"two"}, wantStats: true,
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			c := New()
-			c.conn = &mockMongoClient{names: []string{"one", "two"}, errOnDbStats: !tc.wantStats}
-			c.Databases = tc.selector
-			require.NoError(t, c.Init(t.Context()))
-			t.Cleanup(func() { c.Cleanup(context.Background()) })
-			require.NoError(t, c.Check(t.Context()))
-			require.NoError(t, collectCycle(t.Context(), c))
-			assert.Empty(t, measurements(c, "database", "one"))
-			assert.Equal(t, tc.wantStats, len(measurements(c, "database", "two")) > 0)
-			names, err := (funcDeps{c}).ListDatabaseNames(t.Context())
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, names)
-		})
-	}
-}
-
-func prepareMongo() *Collector {
-	collr := New()
-	collr.Databases = matcher.SimpleExpr{Includes: []string{"* *"}}
-	return collr
-}
-
-func caseMongodReplicaSet() *mockMongoClient {
-	return &mockMongoClient{replicaSet: true}
-}
-
-func caseMongod() *mockMongoClient {
-	return &mockMongoClient{}
-}
-
-func caseMongos() *mockMongoClient {
-	return &mockMongoClient{mongos: true}
-}
-
-type mockMongoClient struct {
-	names         []string
-	failDB        string
-	skipOptional  bool
-	changeStatus  func(*documentServerStatus)
-	changeMembers func([]documentReplSetMember)
-	noMembers     bool
-	noShards      bool
-	noPing        bool
-
-	cancel context.CancelFunc
-
-	replicaSet                        bool
-	mongos                            bool
-	errOnServerStatus                 bool
-	errOnListDatabaseNames            bool
-	errOnDbStats                      bool
-	errOnReplSetGetStatus             bool
-	errOnShardNodes                   bool
-	errOnShardDatabasesPartitioning   bool
-	errOnShardCollectionsPartitioning bool
-	errOnShardChunks                  bool
-	errOnInitClient                   bool
-	clientInited                      bool
-	closeCalled                       bool
-}
-
-func (m *mockMongoClient) serverStatus(context.Context) (*documentServerStatus, error) {
-	if !m.clientInited {
-		return nil, errors.New("mock.serverStatus() error: mongo client not inited")
-	}
-	if m.errOnServerStatus {
-		return nil, errors.New("mock.serverStatus() error")
-	}
-
-	data := dataVer6MongodServerStatus
-	if m.mongos {
-		data = dataVer6MongosServerStatus
-	}
-
-	var s documentServerStatus
-	if err := json.Unmarshal(data, &s); err != nil {
-		return nil, err
-	}
-
-	if !m.replicaSet {
-		s.Repl = nil
-	}
-	if m.changeStatus != nil {
-		m.changeStatus(&s)
-	}
-	if m.skipOptional {
-		s.OpLatencies = nil
-		s.Network.NumSlowDNSOperations = nil
-		s.Locks = nil
-	}
-	return &s, nil
-}
-
-func (m *mockMongoClient) listDatabaseNames(context.Context) ([]string, error) {
-	if !m.clientInited {
-		return nil, errors.New("mock.listDatabaseNames() error: mongo client not inited")
-	}
-	if m.errOnListDatabaseNames {
-		return nil, errors.New("mock.listDatabaseNames() error")
-	}
-	if m.names != nil {
-		return slices.Clone(m.names), nil
-	}
-	return []string{"admin", "config", "local"}, nil
-}
-
-func (m *mockMongoClient) dbStats(_ context.Context, name string) (*documentDBStats, error) {
-	if !m.clientInited {
-		return nil, errors.New("mock.dbStats() error: mongo client not inited")
-	}
-	if m.cancel != nil {
-		m.cancel()
-	}
-	if m.errOnDbStats || name == m.failDB {
-		return nil, errors.New("mock.dbStats() error")
-	}
-
-	var s documentDBStats
-	if err := json.Unmarshal(dataVer6DbStats, &s); err != nil {
-		return nil, err
-	}
-
-	return &s, nil
-}
-
-func (m *mockMongoClient) replSetGetStatus(context.Context) (*documentReplSetStatus, error) {
-	if !m.clientInited {
-		return nil, errors.New("mock.replSetGetStatus() error: mongo client not inited")
-	}
-	if m.mongos {
-		return nil, errors.New("mock.replSetGetStatus() error: shouldn't be called for mongos")
-	}
-	if !m.replicaSet {
-		return nil, errors.New("mock.replSetGetStatus() error: should be called for replica set")
-	}
-	if m.errOnReplSetGetStatus {
-		return nil, errors.New("mock.replSetGetStatus() error")
-	}
-
-	var s documentReplSetStatus
-	if err := json.Unmarshal(dataVer6ReplSetGetStatus, &s); err != nil {
-		return nil, err
-	}
-
-	if m.changeMembers != nil {
-		m.changeMembers(s.Members)
-	}
-	if m.noMembers {
-		s.Members = nil
-	}
-	if m.noPing && len(s.Members) > 1 {
-		s.Members[1].PingMs = nil
-		s.Members[1].LastHeartbeatRecv = nil
-	}
-	return &s, nil
-}
-
-func (m *mockMongoClient) shardNodes(context.Context) (*documentShardNodesResult, error) {
-	if !m.clientInited {
-		return nil, errors.New("mock.shardNodes() error: mongo client not inited")
-	}
-	if m.replicaSet {
-		return nil, errors.New("mock.replSetGetStatus() error: shouldn't be called for replica set")
-	}
-	if !m.mongos {
-		return nil, errors.New("mock.shardNodes() error: should be called for mongos")
-	}
-	if m.errOnShardNodes {
-		return nil, errors.New("mock.shardNodes() error")
-	}
-
-	return &documentShardNodesResult{
-		ShardAware:   1,
-		ShardUnaware: 1,
-	}, nil
-}
-
-func (m *mockMongoClient) shardDatabasesPartitioning(context.Context) (*documentPartitionedResult, error) {
-	if !m.clientInited {
-		return nil, errors.New("mock.shardDatabasesPartitioning() error: mongo client not inited")
-	}
-	if m.replicaSet {
-		return nil, errors.New("mock.shardDatabasesPartitioning() error: shouldn't be called for replica set")
-	}
-	if !m.mongos {
-		return nil, errors.New("mock.shardDatabasesPartitioning() error: should be called for mongos")
-	}
-	if m.errOnShardDatabasesPartitioning {
-		return nil, errors.New("mock.shardDatabasesPartitioning() error")
-	}
-
-	return &documentPartitionedResult{
-		Partitioned:   1,
-		UnPartitioned: 1,
-	}, nil
-}
-
-func (m *mockMongoClient) shardCollectionsPartitioning(context.Context) (*documentPartitionedResult, error) {
-	if !m.clientInited {
-		return nil, errors.New("mock.shardCollectionsPartitioning() error: mongo client not inited")
-	}
-	if m.replicaSet {
-		return nil, errors.New("mock.shardCollectionsPartitioning() error: shouldn't be called for replica set")
-	}
-	if !m.mongos {
-		return nil, errors.New("mock.shardCollectionsPartitioning() error: should be called for mongos")
-	}
-	if m.errOnShardCollectionsPartitioning {
-		return nil, errors.New("mock.shardCollectionsPartitioning() error")
-	}
-
-	return &documentPartitionedResult{
-		Partitioned:   1,
-		UnPartitioned: 1,
-	}, nil
-}
-
-func (m *mockMongoClient) shardChunks(context.Context) ([]documentShardChunks, error) {
-	if !m.clientInited {
-		return nil, errors.New("mock.shardChunks() error: mongo client not inited")
-	}
-	if m.replicaSet {
-		return nil, errors.New("mock.shardChunks() error: shouldn't be called for replica set")
-	}
-	if !m.mongos {
-		return nil, errors.New("mock.shardChunks() error: should be called for mongos")
-	}
-	if m.errOnShardChunks {
-		return nil, errors.New("mock.shardChunks() error")
-	}
-
-	if m.noShards {
-		return nil, nil
-	}
-	return []documentShardChunks{{Shard: "shard0", Chunks: 1}, {Shard: "shard1", Chunks: 1}}, nil
-}
-
-func (m *mockMongoClient) database(string) *mongo.Database { return nil }
-
-func (m *mockMongoClient) initClient(_ context.Context, _ string, _ time.Duration) error {
-	if m.errOnInitClient {
-		return errors.New("mock.initClient() error")
-	}
-	m.clientInited = true
-	return nil
-}
-
-func (m *mockMongoClient) close(context.Context) error {
-	if m.clientInited {
-		m.closeCalled = true
-		m.clientInited = false
-	}
-	return nil
+func sameValue(a, b float64) bool {
+	return a == b || (math.IsNaN(a) && math.IsNaN(b))
 }
