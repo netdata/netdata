@@ -267,6 +267,8 @@ The listing endpoint reports them when the collector is enabled.
 and `before`, the last hour when both are absent, from SQL Server Query
 Store. Its counts and times can be totals of whole Query Store intervals,
 1 hour by default, not only of the requested range.
+A query that finished both before and after the range in one interval is
+listed too, because Query Store does not tell whether it also did in between.
 `postgres:query-plan` returns a plan of one statement: one the server
 recorded, or the estimated generic plan. Its `info` response lists
 candidates for the `statement` parameter, leaves out statements that can

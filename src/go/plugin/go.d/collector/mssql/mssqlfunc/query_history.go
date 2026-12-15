@@ -15,7 +15,7 @@ import (
 
 const (
 	queryHistoryMethodID = "query-history"
-	queryHistoryHelp     = "SQL queries that finished in the selected timeframe, from Query Store. Query Store keeps totals per interval, 1 hour by default, so the numbers can cover whole intervals. WARNING: Query text may contain unmasked literals (potential PII)."
+	queryHistoryHelp     = "SQL queries that finished in the selected timeframe, from Query Store. Query Store keeps totals per interval, 1 hour by default, so the numbers can cover whole intervals, and a query that finished both before and after the timeframe is listed too. WARNING: Query text may contain unmasked literals (potential PII)."
 
 	// queryHistoryDefaultRange applies to a request without `after`. It is the default Query Store interval.
 	queryHistoryDefaultRange = time.Hour
