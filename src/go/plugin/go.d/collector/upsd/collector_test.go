@@ -130,12 +130,33 @@ func TestCollector_Check(t *testing.T) {
 
 func TestCollector_Collect(t *testing.T) {
 	collr := newTestCollector(t, &mockUpsdConn{
-		units: fixtureUnits(),
+		units: append(fixtureUnits(), fullUnit()),
 	})
 
 	require.NoError(t, collectCycle(t, collr))
 
 	want := map[string]map[string]float64{
+		"lab.ups": withStatus(map[string]float64{
+			"battery_charge_value":           8975,
+			"battery_runtime_value":          30100,
+			"battery_voltage_value":          2541,
+			"battery_voltage_nominal_value":  2400,
+			"input_voltage_value":            23056,
+			"input_voltage_nominal_value":    23000,
+			"input_current_value":            375,
+			"input_current_nominal_value":    500,
+			"input_frequency_value":          4997,
+			"input_frequency_nominal_value":  5000,
+			"output_voltage_value":           22812,
+			"output_voltage_nominal_value":   22000,
+			"output_current_value":           225,
+			"output_current_nominal_value":   400,
+			"output_frequency_value":         5995,
+			"output_frequency_nominal_value": 6000,
+			"ups_load_value":                 1234,
+			"ups_output_power_value":         12575,
+			"ups_temperature_value":          2750,
+		}, "OL", "CHRG", "other"),
 		"pr3000": withStatus(map[string]float64{
 			"battery_charge_value":          10000,
 			"battery_runtime_value":         110800,
