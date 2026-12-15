@@ -186,7 +186,6 @@ set(API_PLUGIN_FILES
         src/web/api/v1/api_v1_info.c
         src/web/api/v1/api_v1_registry.c
         src/web/api/v1/api_v1_data.c
-        src/web/api/v1/api_v1_contexts.c
         src/web/api/v1/api_v1_ml_info.c
         src/web/api/v1/api_v1_aclk.c
         src/web/api/v1/api_v1_context.c

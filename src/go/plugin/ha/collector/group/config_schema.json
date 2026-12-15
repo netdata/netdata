@@ -56,7 +56,7 @@
       },
       "failure_timeout": {
         "title": "Failure timeout",
-        "description": "Longest time this member takes to declare a silent member failed, in seconds.",
+        "description": "Longest time this member takes to declare a silent member failed, in seconds. Use the same value on every member.",
         "type": "number",
         "minimum": 2,
         "maximum": 60,

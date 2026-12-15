@@ -7,6 +7,12 @@
 include_guard()
 
 if(OS_WINDOWS)
+        # netdata.wxs declares the firewall rule of ha.plugin.exe only when the plugin is built.
+        if(ENABLE_PLUGIN_HA)
+                set(NETDATA_MSI_HA_PLUGIN 1)
+        else()
+                set(NETDATA_MSI_HA_PLUGIN 0)
+        endif()
         configure_file(packaging/windows/netdata.wxs.in netdata.wxs @ONLY)
         configure_file(packaging/windows/NetdataWhite.ico NetdataWhite.ico COPYONLY)
         configure_file(packaging/windows/eula.rtf eula.rtf COPYONLY)

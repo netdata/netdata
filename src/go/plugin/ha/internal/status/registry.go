@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package status holds the in-memory state every running group publishes for the
-// plugin's Functions: the member rows the status Function shows, and the control hook
-// the operator Functions call. The binary owns one Registry and passes it to
-// every group job and to the Functions; nothing in it is package-global.
+// Package status holds the in-memory state every running group publishes for the plugin's Functions: the member and
+// unit rows the status Function shows, and the control hook the operator Functions call. ha.New creates one Registry
+// and passes it to every group job and to the Functions; nothing in it is package-global.
 package status
 
 import (
@@ -35,8 +34,8 @@ type Action int
 const (
 	// ActionTakeover makes the member active. It ends a forced standby.
 	ActionTakeover Action = iota + 1
-	// ActionStandby holds the member in forced standby.
-	ActionStandby
+	// ActionHold holds the member in forced standby.
+	ActionHold
 	// ActionResume ends a forced standby.
 	ActionResume
 )
@@ -47,6 +46,9 @@ type ControlResult struct {
 	Role   Role
 	Epoch  uint64
 	Result string
+	// Changed reports whether the request changed this member; it is false for a request that found the member as it
+	// asks (already active, already held, not held).
+	Changed bool
 }
 
 // Control applies an operator request in the group's runtime and returns once the runtime has saved and decided
@@ -76,16 +78,16 @@ const (
 // Memberships lists every membership value, in a fixed order.
 var Memberships = []Membership{MembershipAlive, MembershipFailed, MembershipLeft}
 
-// Member identifies one coordinator: the Agent's machine GUID and its host name.
-type Member struct {
+// Identity identifies one coordinator: the Agent's machine GUID and its host name.
+type Identity struct {
 	ID   string
 	Name string
 }
 
-// MemberState is what a group knows about one of its members.
-type MemberState struct {
-	// Member is empty for a configured peer that matches no known member; Address then holds its configured entry.
-	Member
+// MemberRow is what a group knows about one of its members.
+type MemberRow struct {
+	// Identity is empty for a configured peer that matches no known member; Address then holds its configured entry.
+	Identity
 	// Address is the member's peer address, or the configured entry of a peer that matches no known member.
 	Address string
 	// Local is true for the local member.
@@ -100,22 +102,26 @@ type MemberState struct {
 	Status string
 }
 
-// UnitState is what a group knows about one ownership unit: the member that collects it and the members that have
-// it.
-type UnitState struct {
+// UnitRow is what a group knows about one ownership unit: the member that collects it and the members that have it.
+type UnitRow struct {
 	ID string
+	// Module and Job label one of the local jobs that hold the unit, as its plugin's consumer reports it: of that
+	// plugin's jobs, the job with the smallest key. When several plugins hold the unit, they are those of the latest
+	// renewal. They are empty for a unit only peers have.
+	Module string
+	Job    string
 	// Owner is the member that collects the unit; empty when no owner is decided.
-	Owner Member
+	Owner Identity
 	// Candidates are the visible members whose consumers hold the unit, sorted by ID. One candidate means no other
 	// member can take the unit over.
-	Candidates []Member
+	Candidates []Identity
 }
 
 // Group is a snapshot of one running group: its members and the units any of them has.
 type Group struct {
 	Name    string
-	Members []MemberState
-	Units   []UnitState
+	Members []MemberRow
+	Units   []UnitRow
 }
 
 // Registry is the set of running groups. It is safe for concurrent use.
@@ -125,13 +131,15 @@ type Registry struct {
 	next   uint64
 }
 
+// published is a group's entry: the token of the publication that owns it, its rows and its control hook.
 type published struct {
 	token   uint64
-	members []MemberState
-	units   []UnitState
+	members []MemberRow
+	units   []UnitRow
 	control Control
 }
 
+// NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
 	return &Registry{
 		groups: make(map[string]published),
@@ -148,7 +156,7 @@ type Publication struct {
 
 // Publish adds or replaces the group's entry. control, when set, serves the operator requests; Registry.Control calls
 // it without holding the registry's lock. A replaced publication's Update and Close leave its successor in place.
-func (r *Registry) Publish(group string, members []MemberState, control Control) *Publication {
+func (r *Registry) Publish(group string, members []MemberRow, control Control) *Publication {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.next++
@@ -165,7 +173,7 @@ func (r *Registry) Publish(group string, members []MemberState, control Control)
 }
 
 // Update replaces the group's member and unit rows, unless a successor replaced the publication.
-func (p *Publication) Update(members []MemberState, units []UnitState) {
+func (p *Publication) Update(members []MemberRow, units []UnitRow) {
 	r := p.registry
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -176,6 +184,7 @@ func (p *Publication) Update(members []MemberState, units []UnitState) {
 	}
 }
 
+// Close removes the group's entry, unless a successor replaced the publication. Only the first call has an effect.
 func (p *Publication) Close() {
 	p.once.Do(func() {
 		r := p.registry

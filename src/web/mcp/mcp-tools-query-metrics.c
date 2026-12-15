@@ -494,16 +494,14 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
     // Handle nodes array parameter
     CLEAN_BUFFER *nodes_buffer = NULL;
     
-    nodes_buffer = mcp_params_parse_array_to_pattern(params, "nodes", false, false, MCP_TOOL_LIST_NODES, mcpc->error);
-    if (buffer_strlen(mcpc->error) > 0) {
+    if (!mcp_params_parse_array_to_pattern(params, "nodes", false, false, MCP_TOOL_LIST_NODES, mcpc->error, &nodes_buffer)) {
         return MCP_RC_BAD_REQUEST;
     }
     
     // Handle instances array parameter
     CLEAN_BUFFER *instances_buffer = NULL;
     
-    instances_buffer = mcp_params_parse_array_to_pattern(params, "instances", false, false, MCP_TOOL_GET_METRICS_DETAILS, mcpc->error);
-    if (buffer_strlen(mcpc->error) > 0) {
+    if (!mcp_params_parse_array_to_pattern(params, "instances", false, false, MCP_TOOL_GET_METRICS_DETAILS, mcpc->error, &instances_buffer)) {
         return MCP_RC_BAD_REQUEST;
     }
     
@@ -513,8 +511,7 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
     // 'dimensions' and 'group_by' are validated here, where they are parsed, so that a missing parameter
     // and an empty array give the same guidance
     struct json_object *dimensions_obj = NULL;
-    dimensions_buffer = mcp_params_parse_array_to_pattern(params, "dimensions", true, false, NULL, mcpc->error);
-    if (buffer_strlen(mcpc->error) > 0) {
+    if (!mcp_params_parse_array_to_pattern(params, "dimensions", true, false, NULL, mcpc->error, &dimensions_buffer)) {
         buffer_strcat(mcpc->error, " You must explicitly list every dimension you want to query. "
                                    "Use the '" MCP_TOOL_GET_METRICS_DETAILS "' tool to discover available dimensions for the context.");
         return MCP_RC_BAD_REQUEST;
@@ -524,8 +521,7 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
     // Handle labels - expects a structured object only
     CLEAN_BUFFER *labels_buffer = NULL;
     
-    labels_buffer = mcp_params_parse_labels_object(params, MCP_TOOL_GET_METRICS_DETAILS, mcpc->error);
-    if (buffer_strlen(mcpc->error) > 0) {
+    if (!mcp_params_parse_labels_object(params, MCP_TOOL_GET_METRICS_DETAILS, mcpc->error, &labels_buffer)) {
         return MCP_RC_BAD_REQUEST;
     }
     
@@ -584,10 +580,7 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
     if (buffer_strlen(mcpc->error) > 0) {
         return MCP_RC_BAD_REQUEST;
     }
-    if (tier < nd_profile.storage_tiers)
-        options |= RRDR_OPTION_SELECTED_TIER;
-    else
-        tier = 0;
+    tier = web_api_query_tier(tier, &options);
     
     // Group by parameters (simplified - in real implementation handle multiple passes)
     struct group_by_pass group_by[MAX_QUERY_GROUP_BY_PASSES] = {
@@ -602,8 +595,7 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
     CLEAN_BUFFER *group_by_buffer = NULL;
     const char *group_by_str = NULL;
     
-    group_by_buffer = mcp_params_parse_array_to_pattern(params, "group_by", true, false, NULL, mcpc->error);
-    if (buffer_strlen(mcpc->error) > 0) {
+    if (!mcp_params_parse_array_to_pattern(params, "group_by", true, false, NULL, mcpc->error, &group_by_buffer)) {
         buffer_strcat(mcpc->error, " This parameter defines how to group metrics. "
                                    "Valid values are: 'dimension', 'instance', 'node', 'label', "
                                    "and they can be combined, e.g. [\"dimension\", \"node\"].");

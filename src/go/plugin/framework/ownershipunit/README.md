@@ -24,6 +24,11 @@ vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
   of its jobs, so jobs that write one node are one unit however they are marked.
 - A module default reaches the jobs of its own file that set no `ha` and reference no vnode. Jobs created through
   DynCfg and jobs from service discovery do not inherit it (`confgroup.Default.HA`).
+- DynCfg `get` returns the job's effective `ha` (its own, or the module default it inherited) with the collector's own
+  fields: no collector configuration carries it, and a form that saves what `get` returned keeps sharing the job. A
+  collector configuration that has an `ha` key of its own is returned unchanged. `joboutput.CarriedKeys` lists the
+  keys `get` carries this way, so a rule test of configuration forms can tell which form properties need no collector
+  field.
 - Jobs from service discovery are shared by an `ha` that the pipeline's configuration template renders into each job.
   A pipeline has no `ha` of its own and runs on every member, so every member that discovers a target has its job:
   the job collects on the member that collects its unit and waits in `standby` on the others. A takeover starts the
@@ -88,6 +93,38 @@ creator, which holds only the collector's defaults, and passes a decoder (`Confi
 - The zero value declares nothing and the job falls back to its name.
 - The input is a compatibility contract between Agent versions. Changing a collector's keys or canonical spelling
   moves its units; golden tests pin each implementer.
+- A target that is local to each Agent (localhost, a loopback or unspecified address, a Unix socket, a file) is a
+  different service on every member while its identity is equal everywhere, so one member would collect it and the
+  others would silently not. The declaration returns `ErrLocalTarget`, whose message asks for `ha.name`, and the
+  shared job fails. With `ha.name` set the error is ignored, so a user who reaches one service through a local
+  address on every member names the unit.
+
+### Endpoint helpers
+
+Most collectors name one endpoint, as a URL or a `host:port` address. `URLTarget` and `AddressTarget` declare it as
+the input `host` and `port`:
+
+- The host is canonical: an unmapped IP address, or a lowercase host name without the trailing dot.
+- The port is the explicit one, else the default: for a URL, http 80, https 443 and the schemes the collector adds or
+  replaces; for an address, the collector's default port. No default leaves the port empty.
+- An address may carry the `tcp://` or `udp://` prefix the go.d socket helper accepts.
+- A URL's scheme, user information, path, query and fragment are left out: they do not name another server, and user
+  information and queries can hold credentials. Jobs that reach different targets through one endpoint, such as
+  exporter probes selected by a query, share a unit and so move together.
+- A value that does not parse, or whose host is not literal (`LiteralHost`) or whose port is not a number, such as a
+  secret reference, declares nothing: the job falls back to its name.
+- A local host, an empty host with a port (`http://:8080`, `:8080`), a `unix` or `file` URL, or a socket path address
+  (`/path`, `unix:...`) returns `ErrLocalTarget`, also when its port is a secret reference. Local hosts are
+  `localhost` and `*.localhost`, the loopback names common distributions put in `/etc/hosts` (such as
+  `localhost.localdomain` and `ip6-localhost`), and loopback and unspecified addresses. A per-host private address,
+  such as a container bridge address, looks equal on every member but is not detected: such a job needs `ha.name`.
+
+A URL and an address that name one endpoint declare one target, so a collector that accepts both keeps its unit when
+the user switches.
+
+A collector whose endpoint is the top-level `url` key declares with `TargetFromURLKey`, passing its default URL, and
+one whose endpoint is the top-level `address` key with `TargetFromAddressKey`, passing its default address. Each
+decodes only that key.
 
 The target hash is SHA-256 over `netdata-ownership-target-v1`, a NUL byte, then each input key in byte order followed
 by its value, each preceded by its length as an unsigned varint. The first 16 bytes are kept as lowercase hex.
@@ -98,9 +135,62 @@ from the hostname.
 - Tests use `ownershipunittest`: `FromYAML` and `FromJSON` run the declaration with the job manager's decoder, and
   `AssertDecodedKeys` checks that every decoded key is a key of the collector's configuration, so a renamed option
   cannot leave the identity on its default.
+- A collector built on an endpoint helper calls `AssertURLTarget` or `AssertAddressTarget` with its key, default port,
+  default endpoint and credential keys. The suite checks job file and DynCfg sources, credentials, user information,
+  path and query not changing the target, host and port changing it, the default port, an omitted key declaring the
+  default endpoint, host spellings, local targets, a secret reference, the decoded and credential keys, and pins the
+  unit identifier the base endpoint resolves to (`Endpoint.Unit`). The plugin and module in that identifier are taken
+  as written: the suite does not check them against the registered module name.
 
 | Collector | Declares |
 |---|---|
 | go.d `snmp` | the node it creates (`create_vnode` without a `vnode` name; a legacy inline `vnode` object counts as `local_vnode`): `local_vnode.guid`, else the hostname-derived GUID when the hostname is literal (`LiteralHost`); otherwise, or when that GUID is not a UUID as written (a reference), `address` (hostname, trimmed) and `port` as written. A job with a referenced GUID or hostname names its node only once it starts. |
 | wmi `windows` | `endpoint`: an IP address or host name (`LiteralHost`), normalized like the generated node's fallback identity; anything else, such as a secret reference, as written |
-| go.d `mysql` | `network` and `address` of the DSN; nothing for `my.cnf`, an empty DSN or a DSN that does not parse |
+| go.d collectors with a `url` endpoint (each `target_identity.go` calls `TargetFromURLKey`) | `host` and `port` of the URL; `openldap` adds the `ldap` and `ldaps` default ports and refuses `ldapi` (a Unix socket) as local |
+| go.d collectors with an `address` endpoint (each `target_identity.go` calls `TargetFromAddressKey`) | `host` and `port` of the address |
+| go.d `redis`, `pika` | `host` and `port` of the redis URL in `address` (default port 6379, as `redis.ParseURL`); `unix` and a URL without a host are local |
+| go.d `docker` | `host` and `port` of the Docker host URL in `address` (`tcp`, `http` or `https`, default port 80: the client sends plain HTTP); `unix` and `npipe` are local; other schemes declare nothing |
+| go.d `freeradius` | `host` from `address` and `port` from `port` |
+| go.d `portcheck` | `host` alone (empty `port`): the checked ports are what a job collects |
+| go.d `mysql`, `proxysql` | `network` and `address` of the DSN without its parameters (`mysqldsn.Target`); nothing for `my.cnf`, an empty DSN or a DSN that does not parse; a Unix socket or a local host is local |
+| go.d `postgres`, `pgbouncer` | `host` and `port` of a URL or keyword DSN (`pgdsn.Target`, default port 5432); no host or a socket directory is local; nothing for several hosts, `hostaddr` or `service`, nor when the DSN leaves the host or port to a set `PGHOST`, `PGPORT` or `PGSERVICE` |
+| go.d `mssql` | `host`, `port` (1433 without an instance) and, without a port (a port of 0 counts as none), `instance` of a `sqlserver://` URL or ADO DSN; `.`, `(local)` and `lpc` are local; nothing for ODBC, named pipes or quoted values |
+| go.d `oracledb` | `host`, `port` (default 1521) and `sid` (as written) or, without a SID, `service` (lowercased) of the `oracle://` DSN; a `UNIX SOCKET` is local; nothing for `connStr` or a server list |
+| go.d `mongodb` | `host` and `port` of one host (default 27017), `hosts` (the sorted seed list) or `srv` (the `mongodb+srv` name, with `srv_service` for an `srvServiceName` other than `mongodb`) |
+| go.d `cato_networks`, `meraki` | `host` and `port` of the API URL and `account_id` or `organization_id` |
+| go.d `whoisquery` | `domain`: the source, lowercased without a trailing dot |
+| go.d `x509check` | `host` and `port` of the source URL; `file` is local |
+| go.d `phpfpm` | `socket` (local), else the `address`, else the `url` |
+| ibm.d `websphere_pmi`, `websphere_mp` | `host` and `port` of the URL the collector scrapes (`websphere_mp`: an absolute `metrics_endpoint` replaces `url`) |
+| ibm.d `websphere_jmx` | `host` and `port` of the naming service in `jmx_url`'s `/jndi/` part (rmi default 1099), else of the service URL |
+| ibm.d `mq` | `host` and `port` of the listener |
+| ibm.d `db2` | `host`, `port` and `database` from the DSN keywords; nothing without `HOSTNAME` (a catalogued alias) or without `PORT` (the client's configuration supplies it) |
+| ibm.d `as400` | `host` and `port` (default 8471) from the DSN's `SYSTEM` and `PORT`, else `hostname` and `port` |
+| ipmi | `host` and `port` (default 623) for the `lan` and `lanplus` drivers; `open` is local |
+| dem `lighthouse` | `host` and `port` of the audited URL |
+
+## Forms and integration pages
+
+A collector offers the option to operators only when it can collect from a target on another host. A collector that
+only watches the Agent's own host does not offer it, although the job manager accepts `ha` on every job.
+
+- Job form: `form_job.json` is the one source of the section (`JobForm`). Every offering collector's
+  `config_schema.json` carries an exact copy: the `ha` property right after `vnode` on its tab (last on the first tab
+  without `vnode`), its `uiSchema` entry, and, when the form has `vnode`, the root `allOf` rule that refuses `ha` next
+  to a set `vnode`. ibm.d's `docgen` copies it into the generated forms. A wording change is made in `form_job.json`
+  and copied to every form; `TestConfigSchemasOfferHAAlike` in the go.d collector package fails on a copy that
+  differs or sits elsewhere.
+- A collector that declares a target identity MUST offer the section: each plugin's `TestTargetIdentifiersOfferHA`
+  calls `ownershipunittest.AssertTargetIdentifiersOfferHA` with the registry the plugin runs.
+- Integration page: each offering collector's `metadata.yaml` has an `ha` option row with the form's description and
+  a one-sentence `detailed_description` saying how a job is identified (ibm.d: `ha_identity` in `module.yaml`). The
+  setup template renders the shared explanation of the option above that sentence. `TestConfigSchemasDocumentHA`
+  keeps the rows and the forms in step.
+
+Offering collectors that declare no target identity, so a job is identified by its name:
+
+| Collector | Why |
+|---|---|
+| go.d `azure_monitor`, `cloudwatch`, `dns_query`, `dockerhub`, `ping`, `s3check` | A job holds a list of targets. An input built from the list would split the unit whenever one member's list differs, and the job is what the user copies between members. |
+| go.d `sql` | The DSN grammar depends on `driver`; there is no parser without loading driver code. |
+| scripts.d `nagios`, dem `journey` | The target is inside free-form arguments or a browser script. |

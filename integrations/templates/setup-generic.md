@@ -91,8 +91,19 @@ No action required.
 ##### [[ item.name ]] {% #[[ item_anchor ]] %}
 [% endif %]
 
+[% if item.name == 'ha' %]
+[% include 'setup/ha-option.md' %]
+
+[% endif %]
 [[ item.detailed_description ]]
 
+[% if item.name == 'ha' %]
+A target on the Agent's own host (`localhost`, a loopback address or a Unix socket) is a different service on every
+Agent, so do not share such a job. A collector that recognizes such a target refuses to share the job unless `name` is
+set: set `name` only when that address reaches the same service on every Agent. For most collectors, a value that
+names no target, such as a secret reference, leaves the job identified by its name.
+
+[% endif %]
 [% endif %]
 [% endfor %]
 

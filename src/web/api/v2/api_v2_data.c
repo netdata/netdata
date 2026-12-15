@@ -63,17 +63,8 @@ static int api_v23_data_internal(RRDHOST *host __maybe_unused, struct web_client
 
     size_t group_by_idx = 0, group_by_label_idx = 0, aggregation_idx = 0;
 
-    while(url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if(!value || !*value) continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if(!name || !*name) continue;
-        if(!value || !*value) continue;
-
-        // name and value are now the parameters
-        // they are not null and not empty
-
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
         if(!strcmp(name, "scope_nodes")) scope_nodes = value;
         else if(!strcmp(name, "scope_contexts")) scope_contexts = value;
         else if(!strcmp(name, "scope_instances")) scope_instances = value;
@@ -149,27 +140,10 @@ static int api_v23_data_internal(RRDHOST *host __maybe_unused, struct web_client
     if(options & RRDR_OPTION_DEBUG)
         options &= ~RRDR_OPTION_MINIFY;
 
-    if(tier_str && *tier_str) {
-        tier = str2ul(tier_str);
-        if(tier < nd_profile.storage_tiers)
-            options |= RRDR_OPTION_SELECTED_TIER;
-        else
-            tier = 0;
-    }
-    
-    if(cardinality_limit_str && *cardinality_limit_str) {
-        cardinality_limit = str2ul(cardinality_limit_str);
-    }
-    else if(limit_str && *limit_str) {
-        // limit=N means "return at most N dimensions"; the engine reserves
-        // one extra slot for the 'remaining N dimensions' aggregate, so the
-        // response carries the top-N plus the folded tail. Agents without
-        // this parameter ignore it, which lets clients use it without
-        // version gating.
-        size_t limit = str2ul(limit_str);
-        if(limit)
-            cardinality_limit = (limit < SIZE_MAX) ? limit + 1 : limit;
-    }
+    if(tier_str && *tier_str)
+        tier = web_api_query_tier(str2ul(tier_str), &options);
+
+    cardinality_limit = web_api_query_cardinality_limit(cardinality_limit_str, limit_str);
 
     time_t    before = (before_str && *before_str)?str2l(before_str):0;
     time_t    after  = (after_str  && *after_str) ?str2l(after_str):-600;

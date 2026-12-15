@@ -422,8 +422,8 @@ github.com/mwitkow/go-conntrack v0.0.0-20190716064945-2f068394615f h1:KUppIJq7/+
 github.com/mwitkow/go-conntrack v0.0.0-20190716064945-2f068394615f/go.mod h1:qRWi+5nqEBWmkhHvq77mSJWrCKwh8bxhgT7d/eI7P4U=
 github.com/netdata/gosnmp v0.0.0-20261112121521-088919090b99 h1:dajjsOpslmuy3X4lgWFmf0PT0vdtHxmVW+7D0cSNeFo=
 github.com/netdata/gosnmp v0.0.0-20261112121521-088919090b99/go.mod h1:euKupAa7r6133FrZeTnSKWHM+vGyRgfBwnIiWqGvmo0=
-github.com/netdata/plugin-ipc/src/go v0.0.0-20261203213239-34791008fe72 h1:L7CRKceOJbRImOXZ2688lRpkQHfICqRlpdzirOS/lOg=
-github.com/netdata/plugin-ipc/src/go v0.0.0-20261203213239-34791008fe72/go.mod h1:W4Q93dcve0I7of+1EMlldx0Te4NfKw6LglrVia1RPOE=
+github.com/netdata/plugin-ipc/src/go v0.0.0-20261214145441-49430fcd11f6 h1:ceqX7BDdyr69OsIOzSyUWBzS2l0WaiB62puRfHg48Zo=
+github.com/netdata/plugin-ipc/src/go v0.0.0-20261214145441-49430fcd11f6/go.mod h1:W4Q93dcve0I7of+1EMlldx0Te4NfKw6LglrVia1RPOE=
 github.com/netdata/systemd-journal-sdk/go v0.10.1-0.20261208131022-cc954211daf1 h1:UdB6TWYwyglYoNyM+cwKf4bVu82zkMw+iY+EqdMbJpg=
 github.com/netdata/systemd-journal-sdk/go v0.10.1-0.20261208131022-cc954211daf1/go.mod h1:9Ja2zbfDOVEYzFSw060+KmHvfq7iHj7eOW3DgXIrMlE=
 github.com/niemeyer/pretty v0.0.0-20200227124842-a10e7caefd8e/go.mod h1:zD1mROLANZcx1PVRCS0qkT7pwLkGfwJo4zjcN/Tysno=

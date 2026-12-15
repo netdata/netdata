@@ -23,6 +23,14 @@ func (a EmissionAttempt) Abort()        { a.attempt.Abort() }
 type updateBuffer = chartbatch.Buffer[UpdateChartAction, ActionKind]
 type bufferedUpdate = chartbatch.Update[UpdateChartAction, ActionKind]
 
+// The caller owns the headers. The engine lends a value block until emit returns.
+// Both must stay exclusive if the callback resets the engine and starts another build.
+type emissionWork struct {
+	updates *updateBuffer
+	owner   *buildScratch
+	values  []UpdateDimensionValue
+}
+
 // PrepareEmission lends read-only ordered actions to emit for the duration of
 // the call. The caller supplies an empty, non-nil buffer, owns it exclusively
 // until return, and must not retain or modify the callback's actions.
@@ -38,6 +46,7 @@ func (e *Engine) PrepareEmission(
 	if emit == nil {
 		return EmissionAttempt{}, errors.New("chartengine: emission requires a callback")
 	}
+	work := emissionWork{updates: buffer}
 	defer func() {
 		if keepScratch(len(*buffer), cap(*buffer)) {
 			clear(*buffer)
@@ -45,8 +54,9 @@ func (e *Engine) PrepareEmission(
 		} else {
 			*buffer = nil
 		}
+		e.releaseEmissionValues(&work)
 	}()
-	attempt, err := e.preparePlan(reader, opts, buffer)
+	attempt, err := e.preparePlan(reader, opts, &work)
 	if err != nil {
 		return EmissionAttempt{}, err
 	}
@@ -69,6 +79,19 @@ func (e *Engine) PrepareEmission(
 	}
 	success = true
 	return result, nil
+}
+
+func (e *Engine) releaseEmissionValues(work *emissionWork) {
+	if work.values == nil || !keepScratch(len(work.values), cap(work.values)) {
+		return
+	}
+	clear(work.values)
+	e.mu.Lock()
+	// A nested emission may already have returned a newer block.
+	if e.state.scratch == work.owner && work.owner.values == nil {
+		work.owner.values = work.values[:0]
+	}
+	e.mu.Unlock()
 }
 
 func emissionLifecycleActions(actions []EngineAction, updates int) []EngineAction {

@@ -265,6 +265,28 @@ func TestFactoryOwnershipUnitDeclarationFailures(t *testing.T) {
 	}
 }
 
+// A target local to each Agent fails a shared job with a message that says
+// how to share it, and a job that names its unit is shared anyway.
+func TestFactoryOwnershipUnitLocalTarget(t *testing.T) {
+	resolve := func(option map[any]any) (*ownershipunit.Unit, error) {
+		modules := &ownershipTestModules{
+			modify: func(m *ownershipTestV2) { m.declareErr = ownershipunit.ErrLocalTarget },
+		}
+		factory, _ := newFactoryTestHarness(t, modules.creator(true), nil)
+		config := ownershipTestConfig(map[string]any{"ha": option})
+		return factory.resolveOwnershipUnit(context.Background(), config, jobruntime.VnodeSnapshot{})
+	}
+
+	_, err := resolve(map[any]any{"enabled": true})
+	require.Error(t, err)
+	requireInvalidConfiguration(t, err, ownershipunit.ErrLocalTarget.Error())
+
+	unit, err := resolve(map[any]any{"name": "local-app"})
+	require.NoError(t, err)
+	require.NotNil(t, unit)
+	assert.Equal(t, "manual:local-app", unit.ID)
+}
+
 func TestFactoryValidateConfigChecksOwnershipOption(t *testing.T) {
 	tests := map[string]struct {
 		config  map[string]any

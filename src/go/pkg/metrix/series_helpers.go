@@ -216,8 +216,8 @@ func cloneCommittedSeriesBaseWithoutQuantiles(s *committedSeries) *committedSeri
 }
 
 // cloneCommittedSeriesBaseWith shares the immutable identity (key, labels, host scope) of s,
-// and the read-only noSeriesAggregates when s holds it. Private aggregates are never shared:
-// the clone gets its own copy, allocated with it.
+// and the read-only noSeriesAggregates when s holds it. The clone owns its aggregate
+// block. StateSet maps are immutable after normalization and replaced as a whole.
 func cloneCommittedSeriesBaseWith(s *committedSeries, copyQuantiles bool) *committedSeries {
 	if s.seriesAggregates == noSeriesAggregates {
 		cp := *s
@@ -228,9 +228,6 @@ func cloneCommittedSeriesBaseWith(s *committedSeries, copyQuantiles bool) *commi
 	cp := &block.series
 	cp.seriesAggregates = &block.aggregates
 	ensureSeriesMeta(cp.desc, &cp.meta)
-	if s.stateSetValues != nil {
-		cp.stateSetValues = cloneStateMap(s.stateSetValues)
-	}
 	if len(s.measureSetValues) > 0 {
 		cp.measureSetValues = append([]SampleValue(nil), s.measureSetValues...)
 	}

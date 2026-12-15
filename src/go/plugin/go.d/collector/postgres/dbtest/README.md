@@ -60,6 +60,26 @@ Other variables in your environment reach the tests unchanged. `NETDATA_POSTGRES
 The tests create their own roles, databases and tables, and reset the statistics they read: always point these
 variables at isolated servers, never at a server with data you need.
 
+## Check plans on Aurora PostgreSQL
+
+Use an isolated Aurora writer with `pg_stat_statements` in the job database. Connect with a monitoring login
+that has `pg_monitor` and `sslmode=verify-full` with the RDS CA. The Docker suite needs a PostgreSQL superuser.
+On Aurora, exercise the collector's Functions directly. If the test admin cannot create a schema owned by
+the test login, create it as the admin and grant that login `USAGE` and `CREATE` on the test schema.
+
+1. Run a recognizable read as the monitoring login. Open it from Top Queries and request the estimated generic
+   plan. Check that Query Plan also works without a statement ID when the ranking includes `rdsadmin` queries.
+2. Check a read from a database where the login lacks `CONNECT`. Its generic plan must be unavailable. A recorded
+   plan, if present, must still open. Leave the database permissions unchanged.
+3. With `aurora_compute_plan_id` on, run the read again. Verify that `pg_catalog.aurora_stat_plans(false)` has
+   an `estimate` or `actual` entry for the same database, user, query ID and top-level flag. A scan of `pg_proc`
+   can omit this function even when the qualified signature resolves. Check that Query Plan selects the recorded
+   plan automatically.
+4. With Plan History enabled, keep the read among the charted statements and repeat it after the first capture.
+   Aurora uses the first capture as a baseline. Check the next event for `PGPLAN_SOURCE=aurora` and open its
+   Query Plan link. If the ranking also includes an inaccessible database, verify that it does not prevent
+   capture of the test statement.
+
 ## Add a DB-backed test
 
 - Read the DSN with `testDSN(t, testDSNEnv)` (or `"NETDATA_POSTGRES_PGSM_TEST_DSN"` for `pg_stat_monitor`), so the

@@ -603,3 +603,39 @@ func (d *planConnectionAttempts) ConnectDatabase(context.Context, string) (PlanC
 	d.target++
 	return nil, ErrNotReady
 }
+
+func TestFuncQueryPlan_InaccessibleDatabase(t *testing.T) {
+	blocked := shopStatement(`[42, 10, 123, true]`, "SELECT count(*) FROM inventory")
+	blocked.database, blocked.startupName, blocked.databaseOID = new("internal"), "internal", new(42)
+	blocked.databaseBlocked = true
+	option := statementOptionID(blocked.rowID)
+	tests := map[string]struct {
+		args   []string
+		status int
+	}{
+		"automatic": {status: 200},
+		"generic":   {args: []string{"plan:generic"}, status: 200},
+		"explicit":  {args: []string{"statement:" + option}, status: 400},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+			pt.expectStatements(blocked, stmtJoin)
+
+			resp := pt.handle(funcapi.RawMethodRequest{Args: tc.args})
+			require.Equal(t, tc.status, resp.Status, resp.Message)
+			if tc.status == 400 {
+				assert.Contains(t, resp.Message, "cannot connect")
+				assert.Empty(t, pt.databases)
+				return
+			}
+			assert.Equal(t, []string{"shop"}, pt.databases)
+			opts := selectorOptions(t, resp)
+			require.Len(t, opts, 2)
+			assert.True(t, opts[0].Disabled)
+			assert.Contains(t, opts[0].Name, "cannot connect")
+			assert.True(t, opts[1].Default)
+		})
+	}
+}

@@ -78,6 +78,15 @@ func (f *cycleFrame) observedNamesHint(registered int) int {
 	return min(staged, registered+len(f.pendingInstruments))
 }
 
+func (c *storeCore) copySeriesForCommit(series map[string]*committedSeries) map[string]*committedSeries {
+	if !c.rebuildSeries && len(series) != 0 {
+		return maps.Clone(series)
+	}
+	next := make(map[string]*committedSeries, len(series))
+	maps.Copy(next, series)
+	return next
+}
+
 // CommitCycleSuccess publishes staged writes into a new committed snapshot.
 func (c *storeCycleController) CommitCycleSuccess() error {
 	c.core.mu.Lock()
@@ -92,22 +101,33 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		return c.abortWithError(oldSnap, c.core.active.err)
 	}
 
+	next := &readSnapshot{collectMeta: oldSnap.collectMeta}
+	next.collectMeta.LastSuccessSeq++
+	next.collectMeta.LastAttemptSeq = c.core.active.seq
+	next.collectMeta.LastAttemptStatus = CollectStatusSuccess
+
+	if index := c.core.matchingScalarIndex(oldSnap); index != nil {
+		c.core.applyIndexedScalars(next, index)
+	} else if err := c.applyStagedWrites(oldSnap, next); err != nil {
+		return c.abortWithError(oldSnap, err)
+	}
+	c.core.snapshot.Store(next)
+	c.core.endCycleLocked()
+	return nil
+}
+
+func (c *storeCycleController) applyStagedWrites(oldSnap, next *readSnapshot) error {
 	// Reconcile this cycle's observed descriptors against the committed registry
 	// before publishing anything. Two incompatible kinds observed for one name in
 	// the same cycle is unresolvable and fails the whole commit; because no committed
 	// state has been mutated yet, that failure is transactional.
 	resolution := c.core.resolveObservedDescriptors()
 	if resolution.failErr != nil {
-		return c.abortWithError(oldSnap, resolution.failErr)
+		return resolution.failErr
 	}
-	successSeq := oldSnap.collectMeta.LastSuccessSeq + 1
-	next := &readSnapshot{
-		collectMeta: oldSnap.collectMeta,
-		series:      make(map[string]*committedSeries, len(oldSnap.series)),
-	}
+	successSeq := next.collectMeta.LastSuccessSeq
+	next.series = c.core.copySeriesForCommit(oldSnap.series)
 	commitHostScopes := make(map[string]HostScope)
-
-	maps.Copy(next.series, oldSnap.series)
 
 	// Apply supersessions: a name whose committed kind was not observed this cycle is
 	// replaced by the newly observed kind. Drop its carried-forward series and its
@@ -153,20 +173,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
 
-		hadCurrent := series.desc != nil && series.desc.kind == kindCounter && series.counterCurrentSeq > 0
-		if hadCurrent {
-			series.counterPrevious = series.counterCurrent
-			series.counterPreviousSeq = series.counterCurrentSeq
-			series.counterHasPrev = true
-		} else {
-			series.counterPrevious = 0
-			series.counterPreviousSeq = 0
-			series.counterHasPrev = false
-		}
-
-		series.counterCurrent = staged.current
-		series.counterCurrentSeq = c.core.active.seq
-		series.value = staged.current // Value() for counters returns current total.
+		setCounterTotal(series, staged.current, c.core.active.seq)
 		markSeriesSeen(series, successSeq)
 	}
 
@@ -220,7 +227,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
 		series.ownAggregates()
-		series.stateSetValues = cloneStateMap(staged.states)
+		series.stateSetValues = staged.states
 		markSeriesSeen(series, successSeq)
 	}
 
@@ -253,6 +260,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	}
 
 	settledHostScopes := c.core.refreshCommittedHostScopes(oldSnap, next, commitHostScopes)
+	beforeRetention := len(next.series)
 	applyCollectorRetention(next.series, c.core.retention, successSeq)
 
 	// Canonicalize the published snapshot in one pass, after retention: every surviving
@@ -310,20 +318,14 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 
 	// Bound descriptor growth: evict descriptors whose series are gone and whose grace has
 	// elapsed. Runs after canonicalization so the live-name set is final.
-	evicted := c.core.sweepDescriptorUniverse(liveNames, successSeq)
-
-	next.collectMeta.LastAttemptSeq = c.core.active.seq
-	next.collectMeta.LastAttemptStatus = CollectStatusSuccess
-	next.collectMeta.LastSuccessSeq = successSeq
-	next.collectMeta.EvictedDescriptors += evicted
+	next.collectMeta.EvictedDescriptors += c.core.sweepDescriptorUniverse(liveNames, successSeq)
 	next.collectMeta.DroppedNames += uint64(len(resolution.drop))
 
-	c.core.snapshot.Store(attachCollectorSnapshot(next, oldSnap))
-	// The settled scopes describe the published series, so they change only with the publish.
+	c.core.rebuildSeries = len(next.series) < beforeRetention || len(resolution.supersede) > 0
+	attachCollectorSnapshot(next, oldSnap)
 	if settledHostScopes != nil {
 		c.core.settledHostScopes = settledHostScopes
 	}
-	c.core.endCycleLocked()
 	return nil
 }
 

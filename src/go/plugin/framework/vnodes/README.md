@@ -87,6 +87,11 @@ the provider's credentials are never substituted. The configured vnode owns host
   - Reason: when ownership moves, the stale setting takes the node offline on the member that stopped collecting it.
     Without it that member keeps the node online with no data, and its sender can take the node back on the Parent
     whenever the collecting member is quiet for 30 seconds.
+  - The SNMP collector always gives the device vnode it creates a stale period: a `vnode_device_down_threshold` below
+    1 counts as its default.
+- The DynCfg form (`config_schema.json`, both the SNMP and the static variant) offers the `ha` section and refuses
+  `enabled` without a non-zero `stale_after`. It is stricter than the plugin in one case: a used section needs an
+  explicit `enabled` (true or false), so the form refuses a `name` without `enabled` until one is set.
 - A job's unit is fixed when the job is constructed. An edit that changes the vnode's sharing, unit or GUID while the
   vnode is shared before or after it rebuilds the jobs that use it, in every state: an installed job stops and
   activates again, a waiting job registers the new unit, a job in automatic retry is re-armed at once and still

@@ -337,6 +337,37 @@ int mcp_execute_function_payload_unittest(void) {
         mcp_free_client(mcpc);
     }
 
+    // A malformed condition after a match condition is rejected, and the
+    // patterns compiled for the earlier conditions are freed exactly once.
+    const char *bad_conditions[] = {
+        "[[\"a\",\"match\",\"x\"],[\"b\",\"bogus\",\"y\"]]",
+        "[[\"a\",\"match\",\"x\"],[\"b\",\"==\"]]",
+        "[[\"a\",\"not match\",\"x\"],[1,\"==\",\"y\"]]",
+    };
+    for (size_t i = 0; i < _countof(bad_conditions); i++) {
+        MCP_CLIENT *mcpc = mcp_create_client(MCP_TRANSPORT_HTTP, NULL);
+        USER_AUTH full;
+        memset(&full, 0, sizeof(full));
+        full.access = HTTP_ACCESS_ALL;
+        mcpc->user_auth = &full;
+
+        struct json_object *params = mcp_ut_params(rrdhost_hostname(host), MCP_UT_PAYLOAD_FN);
+        json_object_object_add(params, "conditions", json_tokener_parse(bad_conditions[i]));
+
+        mcp_ut_payload_calls = 0;
+        MCP_RETURN_CODE rc = mcp_tool_execute_function_execute(mcpc, params, 0);
+        if (rc != MCP_RC_INVALID_PARAMS || mcp_ut_payload_calls != 0) {
+            fprintf(stderr, "  FAILED: conditions %s: rc %d, data calls %d (expected rejection)\n",
+                    bad_conditions[i], (int)rc, mcp_ut_payload_calls);
+            errors++;
+        }
+        else
+            fprintf(stderr, "  OK: conditions %s rejected\n", bad_conditions[i]);
+
+        json_object_put(params);
+        mcp_free_client(mcpc);
+    }
+
     for (size_t i = 0; i < _countof(names); i++)
         nrpc_method_unregister(rrdhost_nrpc_owner(host), names[i], NRPC_SOURCE_DAEMON);
     mcp_functions_registry_cleanup();

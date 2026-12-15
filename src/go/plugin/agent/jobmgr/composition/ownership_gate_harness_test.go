@@ -22,6 +22,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/joboutput"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/ownershipgate"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/secrets/secretstore"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
@@ -252,6 +253,8 @@ type gateProbe struct {
 	// v2 makes the module a V2 collector that emits a chart on every
 	// collection; Init, Check and their holds behave as the V1 one's.
 	v2 bool
+	// jobConfigLifecycle, when set, is the module's job config lifecycle.
+	jobConfigLifecycle collectorapi.JobConfigLifecycle
 }
 
 // waitInit counts an Init and waits while Init is held.
@@ -439,6 +442,7 @@ func (p *gateProbe) creator() collectorapi.Creator {
 			}
 		}
 	}
+	creator.JobConfigLifecycle = p.jobConfigLifecycle
 	if p.activationDependencies {
 		creator.ActivationDependencies = func(map[string]any) ([]collectorapi.ActivationDependency, error) {
 			return []collectorapi.ActivationDependency{{
@@ -540,6 +544,8 @@ type gateHarness struct {
 	modules collectorapi.Registry
 	// ungated runs have no ownership gate: no job is shared.
 	ungated bool
+	// secrets, when set, replaces the runs' secret configuration.
+	secrets *SecretsConfig
 }
 
 func newGateHarness(t testing.TB, configs ...confgroup.Config) *gateHarness {
@@ -567,6 +573,35 @@ func newUngatedHarness(t testing.TB, setup func(*gateProbe)) *gateHarness {
 // next to the probe's.
 func newGateHarnessWithModules(t testing.TB, setup func(*gateProbe), modules collectorapi.Registry, configs ...confgroup.Config) *gateHarness {
 	t.Helper()
+	return newFakeConsumerHarness(t, &gateHarness{modules: modules}, setup, configs...)
+}
+
+// newGateHarnessWithStore is newGateHarness with the secret store
+// vault:main, which resolves every key to its value.
+func newGateHarnessWithStore(t testing.TB) *gateHarness {
+	t.Helper()
+	creators, err := secretstore.NewCreatorCatalog([]secretstore.Creator{{
+		Kind:   secretstore.KindVault,
+		Schema: `{}`,
+		Create: func() secretstore.Store { return &processSecretStore{} },
+	}})
+	require.NoError(t, err)
+	secrets := testRunSecrets(t)
+	secrets.Providers.Creators = creators
+	secrets.Initial = []secretstore.Config{{
+		"name":            "main",
+		"kind":            string(secretstore.KindVault),
+		"value":           "old",
+		"__source__":      confgroup.TypeUser,
+		"__source_type__": confgroup.TypeUser,
+	}}
+	return newFakeConsumerHarness(t, &gateHarness{secrets: secrets}, nil)
+}
+
+// newFakeConsumerHarness starts h over a gate whose consumer is a
+// gateFakeConsumer and whose clock the test drives.
+func newFakeConsumerHarness(t testing.TB, h *gateHarness, setup func(*gateProbe), configs ...confgroup.Config) *gateHarness {
+	t.Helper()
 	consumer := newGateFakeConsumer()
 	clock := &gateClock{
 		now: time.Unix(1000, 0),
@@ -577,10 +612,7 @@ func newGateHarnessWithModules(t testing.TB, setup func(*gateProbe), modules col
 	}, consumer)
 	require.NoError(t, err)
 	consumer.gate = gate
-	h := &gateHarness{
-		clockGate: clock,
-		modules:   modules,
-	}
+	h.clockGate = clock
 	return startGateHarnessWith(t, h, gate, consumer, setup, configs...)
 }
 
@@ -647,8 +679,12 @@ func (h *gateHarness) startRun(configs ...confgroup.Config) {
 	h.runs++
 	discovery := testRunDiscoveryServices(t, configs...)
 	discovery.BuildContext.Registry = jobs.Defaults
+	secrets := h.secrets
+	if secrets == nil {
+		secrets = testRunSecrets(t)
+	}
 	generation, err := newTestRunGeneration(t, runGenerationConfig{
-		Secrets:           testRunSecrets(t),
+		Secrets:           secrets,
 		Generation:        h.runs,
 		ShutdownTimeout:   3 * time.Second,
 		UIDs:              lifecycle.NewUIDLedger(),

@@ -15,16 +15,17 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
-// BenchmarkPublication measures the framework publication stages the V2 job
-// runtime runs after a successful Collect: template capture, metric commit,
-// per-host-scope raw+flattened reads, planning, emission, plan commit and the
-// job runtime-metrics flush. Engine options mirror JobV2: no engine-owned
-// runtime store and one runtime-sample aggregator flushed per cycle.
+// BenchmarkPublication measures publication with owned chart plans. The timer
+// stops for BeginCycle and collect, including metric writes. It covers template
+// capture, metric commit, reads for fresh visible scopes, PreparePlanWithOptions,
+// serialization into a buffer, plan commit and the runtime metrics flush.
 //
-// collect runs inside each cycle with the benchmark timer stopped, so the
-// result covers publication only. Warmup cycles require every warm cycle to
-// emit the same non-zero number of chart updates; it is reported as
-// charts/cycle.
+// Use BenchmarkBV2CycleLabeledEntities in jobruntime to measure JobV2's
+// synchronous PrepareEmission path and output admission. This helper skips
+// scopes retained only for lifecycle work.
+//
+// charts/cycle reports the stable nonzero count of chart updates observed in
+// the last three warmup cycles.
 func BenchmarkPublication(
 	b *testing.B,
 	collector interface {

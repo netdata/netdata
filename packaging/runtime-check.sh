@@ -267,6 +267,7 @@ plugins.d/ebpf.plugin
 plugins.d/freeipmi.plugin
 plugins.d/ipmi.plugin
 plugins.d/go.d.plugin
+plugins.d/ha.plugin
 plugins.d/snmp-trap-profile-gen
 plugins.d/local-listeners
 plugins.d/ndsudo

@@ -2182,8 +2182,7 @@ void function_systemd_units(
     }
     buffer_json_object_close(wb); // group_by
 
-    buffer_json_member_add_time_t(wb, "expires", now_realtime_sec() + 1);
-    buffer_json_finalize(wb);
+    buffer_json_finalize_with_expiry(wb, now_realtime_sec() + 1);
 
     netdata_mutex_lock(&stdout_mutex);
     wb->response_code = HTTP_RESP_OK;

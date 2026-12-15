@@ -21,13 +21,13 @@ func TestScenarios(t *testing.T) {
 	pairUnits := map[string][]string{"a": {"s", "ua"}, "b": {"s", "ub"}}
 
 	aActive := memberView{
-		State:  StateActive,
+		Role:   RoleActive,
 		Epoch:  1,
 		Active: "a",
 		Owned:  []string{"s", "ua"},
 	}
 	bStandby := memberView{
-		State:  StateStandby,
+		Role:   RoleStandby,
 		Epoch:  0,
 		Active: "a",
 		Owned:  []string{"ub"},
@@ -45,7 +45,7 @@ func TestScenarios(t *testing.T) {
 		units  map[string][]string
 		setup  action
 		steps  []scenarioStep
-		// noDoubleActive asserts that no round ever ended with two members in StateActive.
+		// noDoubleActive asserts that no round ever ended with two members in RoleActive.
 		noDoubleActive bool
 	}{
 		"start alone": {
@@ -53,13 +53,13 @@ func TestScenarios(t *testing.T) {
 			units:  map[string][]string{"a": {"u1", "u2"}},
 			steps: []scenarioStep{
 				{run: 4 * time.Second, want: map[string]memberView{
-					"a": {State: StatePending},
+					"a": {Role: RolePending},
 				}},
 				{run: time.Second, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"u1", "u2"}},
+					"a": {Role: RoleActive, Epoch: 1, Active: "a", Owned: []string{"u1", "u2"}},
 				}},
 				{run: quiet, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"u1", "u2"}},
+					"a": {Role: RoleActive, Epoch: 1, Active: "a", Owned: []string{"u1", "u2"}},
 				}},
 			},
 			noDoubleActive: true,
@@ -69,12 +69,12 @@ func TestScenarios(t *testing.T) {
 			units:  pairUnits,
 			steps: []scenarioStep{
 				{run: 4 * time.Second, want: map[string]memberView{
-					"a": {State: StatePending},
-					"b": {State: StatePending},
+					"a": {Role: RolePending},
+					"b": {Role: RolePending},
 				}},
 				{run: time.Second, want: map[string]memberView{
 					"a": aActive,
-					"b": {State: StatePending},
+					"b": {Role: RolePending},
 				}},
 				{run: time.Second, want: map[string]memberView{"a": aActive, "b": bStandby}},
 				{run: quiet, want: map[string]memberView{"a": aActive, "b": bStandby}},
@@ -88,21 +88,21 @@ func TestScenarios(t *testing.T) {
 				pairConverged,
 				{do: crash("a"), run: time.Second, want: map[string]memberView{
 					// b keeps the unit it owned and claims nothing while it waits.
-					"b": {State: StatePending, Owned: []string{"ub"}},
+					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
 				{run: 4 * time.Second, want: map[string]memberView{
-					"b": {State: StatePending, Owned: []string{"ub"}},
+					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
 				{run: time.Second, want: map[string]memberView{
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 				{do: restart("a"), run: 2 * time.Second, want: map[string]memberView{
-					"a": {State: StateStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 				{run: quiet, want: map[string]memberView{
-					"a": {State: StateStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 			},
 			noDoubleActive: true,
@@ -114,24 +114,24 @@ func TestScenarios(t *testing.T) {
 				pairConverged,
 				{do: cutLink("a", "b"), run: time.Second, want: map[string]memberView{
 					"a": aActive,
-					"b": {State: StatePending, Owned: []string{"ub"}},
+					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
 				{run: 5 * time.Second, want: map[string]memberView{
 					"a": aActive,
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 				{do: healLink("a", "b"), run: time.Second, want: map[string]memberView{
-					"a": {State: StateStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
+					"a": {Role: RoleStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
 					// b still sees what a published before it stepped down.
-					"b": {State: StateActive, Epoch: 2, Active: "b", Split: true, Owned: []string{"s", "ub"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Split: true, Owned: []string{"s", "ub"}},
 				}},
 				{run: time.Second, want: map[string]memberView{
-					"a": {State: StateStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 				{run: quiet, want: map[string]memberView{
-					"a": {State: StateStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 			},
 		},
@@ -141,16 +141,16 @@ func TestScenarios(t *testing.T) {
 			steps: []scenarioStep{
 				pairConverged,
 				{do: actions(crash("a"), restart("a")), run: time.Second, want: map[string]memberView{
-					"a": {State: StatePending, Epoch: 1},
-					"b": {State: StatePending, Owned: []string{"ub"}},
+					"a": {Role: RolePending, Epoch: 1},
+					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
 				{run: 4 * time.Second, want: map[string]memberView{
 					// a ranks first by its persisted epoch, so b defers to it.
-					"a": {State: StateActive, Epoch: 2, Active: "a", Owned: []string{"s", "ua"}},
-					"b": {State: StatePending, Owned: []string{"ub"}},
+					"a": {Role: RoleActive, Epoch: 2, Active: "a", Owned: []string{"s", "ua"}},
+					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
 				{run: time.Second, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 2, Active: "a", Owned: []string{"s", "ua"}},
+					"a": {Role: RoleActive, Epoch: 2, Active: "a", Owned: []string{"s", "ua"}},
 					"b": bStandby,
 				}},
 			},
@@ -175,27 +175,27 @@ func TestScenarios(t *testing.T) {
 			steps: []scenarioStep{
 				pairConverged,
 				{do: pause("a"), run: 3 * time.Second, want: map[string]memberView{
-					"b": {State: StatePending, Owned: []string{"ub"}},
+					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
-				{do: resume("a"), run: 2 * time.Second, want: map[string]memberView{"a": aActive, "b": bStandby}},
+				{do: unpause("a"), run: 2 * time.Second, want: map[string]memberView{"a": aActive, "b": bStandby}},
 			},
 			noDoubleActive: true,
 		},
-		"owner pauses and resumes after its peer took over": {
+		"owner pauses and is unpaused after its peer took over": {
 			epochs: pairEpochs,
 			units:  pairUnits,
 			steps: []scenarioStep{
 				pairConverged,
 				{do: pause("a"), run: 6 * time.Second, want: map[string]memberView{
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
-				{do: resume("a"), run: time.Second, want: map[string]memberView{
-					"a": {State: StateStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+				{do: unpause("a"), run: time.Second, want: map[string]memberView{
+					"a": {Role: RoleStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 				{run: quiet, want: map[string]memberView{
-					"a": {State: StateStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 			},
 			noDoubleActive: true,
@@ -226,20 +226,20 @@ func TestScenarios(t *testing.T) {
 				pairConverged,
 				{do: cutLink("a", "b"), run: 6 * time.Second},
 				{do: healLink("a", "b"), run: 2 * time.Second, want: map[string]memberView{
-					"a": {State: StateStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 				{do: cutLink("a", "b"), run: 6 * time.Second, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 3, Active: "a", Owned: []string{"s", "ua"}},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleActive, Epoch: 3, Active: "a", Owned: []string{"s", "ua"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 				{do: healLink("a", "b"), run: 2 * time.Second, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 3, Active: "a", Owned: []string{"s", "ua"}},
-					"b": {State: StateStandby, Epoch: 2, Active: "a", Owned: []string{"ub"}},
+					"a": {Role: RoleActive, Epoch: 3, Active: "a", Owned: []string{"s", "ua"}},
+					"b": {Role: RoleStandby, Epoch: 2, Active: "a", Owned: []string{"ub"}},
 				}},
 				{run: quiet, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 3, Active: "a", Owned: []string{"s", "ua"}},
-					"b": {State: StateStandby, Epoch: 2, Active: "a", Owned: []string{"ub"}},
+					"a": {Role: RoleActive, Epoch: 3, Active: "a", Owned: []string{"s", "ua"}},
+					"b": {Role: RoleStandby, Epoch: 2, Active: "a", Owned: []string{"ub"}},
 				}},
 			},
 		},
@@ -250,22 +250,22 @@ func TestScenarios(t *testing.T) {
 				pairConverged,
 				{do: setUnits("b", "s", "ub", "x"), run: 2 * time.Second, want: map[string]memberView{
 					"a": aActive,
-					"b": {State: StateStandby, Active: "a", Owned: []string{"ub", "x"}},
+					"b": {Role: RoleStandby, Active: "a", Owned: []string{"ub", "x"}},
 				}},
 				{do: setUnits("a", "s", "ua", "x"), run: time.Second, want: map[string]memberView{
 					// The one move without a failure: the active member starts to have a unit another member
 					// collects. b has not seen a's new list yet, so both own x for one round.
-					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s", "ua", "x"}},
-					"b": {State: StateStandby, Active: "a", Owned: []string{"ub", "x"}},
+					"a": {Role: RoleActive, Epoch: 1, Active: "a", Owned: []string{"s", "ua", "x"}},
+					"b": {Role: RoleStandby, Active: "a", Owned: []string{"ub", "x"}},
 				}},
 				{run: time.Second, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s", "ua", "x"}},
+					"a": {Role: RoleActive, Epoch: 1, Active: "a", Owned: []string{"s", "ua", "x"}},
 					"b": bStandby,
 				}},
 				{do: setUnits("a", "s", "ua"), run: 2 * time.Second, want: map[string]memberView{
 					// A unit leaves the member's list as soon as its last local lease ends; the other holder takes it.
 					"a": aActive,
-					"b": {State: StateStandby, Active: "a", Owned: []string{"ub", "x"}},
+					"b": {Role: RoleStandby, Active: "a", Owned: []string{"ub", "x"}},
 				}},
 			},
 		},
@@ -276,11 +276,11 @@ func TestScenarios(t *testing.T) {
 				pairConverged,
 				{do: promote("b"), run: time.Second, want: map[string]memberView{
 					"a": aActive,
-					"b": {State: StateActive, Epoch: 2, Active: "b", Split: true, Owned: []string{"s", "ub"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Split: true, Owned: []string{"s", "ub"}},
 				}},
 				{run: 2 * time.Second, want: map[string]memberView{
-					"a": {State: StateStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 			},
 		},
@@ -290,24 +290,24 @@ func TestScenarios(t *testing.T) {
 			steps: []scenarioStep{
 				{run: 6 * time.Second, want: map[string]memberView{
 					// Nobody collects bc yet, so the first-ranked holder takes it.
-					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
-					"b": {State: StateStandby, Active: "a", Owned: []string{"bc"}},
-					"c": {State: StateStandby, Active: "a"},
+					"a": {Role: RoleActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
+					"b": {Role: RoleStandby, Active: "a", Owned: []string{"bc"}},
+					"c": {Role: RoleStandby, Active: "a"},
 				}},
 				{do: crash("b"), run: time.Second, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
-					"c": {State: StateStandby, Active: "a", Owned: []string{"bc"}},
+					"a": {Role: RoleActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
+					"c": {Role: RoleStandby, Active: "a", Owned: []string{"bc"}},
 				}},
 				{do: restart("b"), run: 2 * time.Second, want: map[string]memberView{
 					// b ranks above c but takes nothing back: c collects bc.
-					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
-					"b": {State: StateStandby, Active: "a"},
-					"c": {State: StateStandby, Active: "a", Owned: []string{"bc"}},
+					"a": {Role: RoleActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
+					"b": {Role: RoleStandby, Active: "a"},
+					"c": {Role: RoleStandby, Active: "a", Owned: []string{"bc"}},
 				}},
 				{run: quiet, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
-					"b": {State: StateStandby, Active: "a"},
-					"c": {State: StateStandby, Active: "a", Owned: []string{"bc"}},
+					"a": {Role: RoleActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
+					"b": {Role: RoleStandby, Active: "a"},
+					"c": {Role: RoleStandby, Active: "a", Owned: []string{"bc"}},
 				}},
 			},
 			noDoubleActive: true,
@@ -318,19 +318,19 @@ func TestScenarios(t *testing.T) {
 			units:  map[string][]string{"a": {"s"}, "b": {"s", "x"}, "c": {"s"}, "d": {"s", "x"}},
 			steps: []scenarioStep{
 				{run: 6 * time.Second, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
-					"b": {State: StateStandby, Active: "a", Owned: []string{"x"}},
-					"c": {State: StateStandby, Active: "a"},
-					"d": {State: StateStandby, Active: "a"},
+					"a": {Role: RoleActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
+					"b": {Role: RoleStandby, Active: "a", Owned: []string{"x"}},
+					"c": {Role: RoleStandby, Active: "a"},
+					"d": {Role: RoleStandby, Active: "a"},
 				}},
 				{
 					do:  actions(cutLink("a", "c"), cutLink("a", "d"), cutLink("b", "c"), cutLink("b", "d")),
 					run: 7 * time.Second,
 					want: map[string]memberView{
-						"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
-						"b": {State: StateStandby, Active: "a", Owned: []string{"x"}},
-						"c": {State: StateActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
-						"d": {State: StateStandby, Active: "c", Owned: []string{"x"}},
+						"a": {Role: RoleActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
+						"b": {Role: RoleStandby, Active: "a", Owned: []string{"x"}},
+						"c": {Role: RoleActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
+						"d": {Role: RoleStandby, Active: "c", Owned: []string{"x"}},
 					},
 				},
 				{
@@ -338,17 +338,17 @@ func TestScenarios(t *testing.T) {
 					run: 2 * time.Second,
 					want: map[string]memberView{
 						// b and d both claimed x; b ranks first, so d lets it go.
-						"a": {State: StateStandby, Epoch: 1, Active: "c"},
-						"b": {State: StateStandby, Active: "c", Owned: []string{"x"}},
-						"c": {State: StateActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
-						"d": {State: StateStandby, Active: "c"},
+						"a": {Role: RoleStandby, Epoch: 1, Active: "c"},
+						"b": {Role: RoleStandby, Active: "c", Owned: []string{"x"}},
+						"c": {Role: RoleActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
+						"d": {Role: RoleStandby, Active: "c"},
 					},
 				},
 				{run: quiet, want: map[string]memberView{
-					"a": {State: StateStandby, Epoch: 1, Active: "c"},
-					"b": {State: StateStandby, Active: "c", Owned: []string{"x"}},
-					"c": {State: StateActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
-					"d": {State: StateStandby, Active: "c"},
+					"a": {Role: RoleStandby, Epoch: 1, Active: "c"},
+					"b": {Role: RoleStandby, Active: "c", Owned: []string{"x"}},
+					"c": {Role: RoleActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
+					"d": {Role: RoleStandby, Active: "c"},
 				}},
 			},
 		},
@@ -358,26 +358,26 @@ func TestScenarios(t *testing.T) {
 			setup:  cutLink("b", "c"),
 			steps: []scenarioStep{
 				{run: 6 * time.Second, want: map[string]memberView{
-					"a": {State: StateStandby, Active: "c"},
+					"a": {Role: RoleStandby, Active: "c"},
 					// b defers to a while a is pending and ranks first.
-					"b": {State: StatePending},
-					"c": {State: StateActive, Epoch: 6, Active: "c", Owned: []string{"s"}},
+					"b": {Role: RolePending},
+					"c": {Role: RoleActive, Epoch: 6, Active: "c", Owned: []string{"s"}},
 				}},
 				{run: time.Second, want: map[string]memberView{
 					// a is standby: it sees c active, which b cannot see.
-					"a": {State: StateStandby, Active: "c"},
-					"b": {State: StateActive, Epoch: 1, Active: "b", Owned: []string{"s"}},
-					"c": {State: StateActive, Epoch: 6, Active: "c", Owned: []string{"s"}},
+					"a": {Role: RoleStandby, Active: "c"},
+					"b": {Role: RoleActive, Epoch: 1, Active: "b", Owned: []string{"s"}},
+					"c": {Role: RoleActive, Epoch: 6, Active: "c", Owned: []string{"s"}},
 				}},
 				{run: time.Second, want: map[string]memberView{
-					"a": {State: StateStandby, Active: "c", Split: true},
-					"b": {State: StateActive, Epoch: 1, Active: "b", Owned: []string{"s"}},
-					"c": {State: StateActive, Epoch: 6, Active: "c", Owned: []string{"s"}},
+					"a": {Role: RoleStandby, Active: "c", Split: true},
+					"b": {Role: RoleActive, Epoch: 1, Active: "b", Owned: []string{"s"}},
+					"c": {Role: RoleActive, Epoch: 6, Active: "c", Owned: []string{"s"}},
 				}},
 				{do: healLink("b", "c"), run: 2 * time.Second, want: map[string]memberView{
-					"a": {State: StateStandby, Active: "c"},
-					"b": {State: StateStandby, Epoch: 1, Active: "c"},
-					"c": {State: StateActive, Epoch: 6, Active: "c", Owned: []string{"s"}},
+					"a": {Role: RoleStandby, Active: "c"},
+					"b": {Role: RoleStandby, Epoch: 1, Active: "c"},
+					"c": {Role: RoleActive, Epoch: 6, Active: "c", Owned: []string{"s"}},
 				}},
 			},
 		},
@@ -387,20 +387,20 @@ func TestScenarios(t *testing.T) {
 			steps: []scenarioStep{
 				{run: time.Second},
 				{do: stall("a"), run: 8 * time.Second, want: map[string]memberView{
-					"a": {State: StatePending},
-					"b": {State: StatePending},
+					"a": {Role: RolePending},
+					"b": {Role: RolePending},
 				}},
 				{run: time.Second, want: map[string]memberView{
-					"a": {State: StatePending},
-					"b": {State: StateActive, Epoch: 1, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RolePending},
+					"b": {Role: RoleActive, Epoch: 1, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 				{do: unstall("a"), run: time.Second, want: map[string]memberView{
-					"a": {State: StateStandby, Active: "b", Owned: []string{"ua"}},
-					"b": {State: StateActive, Epoch: 1, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleStandby, Active: "b", Owned: []string{"ua"}},
+					"b": {Role: RoleActive, Epoch: 1, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 				{run: quiet, want: map[string]memberView{
-					"a": {State: StateStandby, Active: "b", Owned: []string{"ua"}},
-					"b": {State: StateActive, Epoch: 1, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleStandby, Active: "b", Owned: []string{"ua"}},
+					"b": {Role: RoleActive, Epoch: 1, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 			},
 			noDoubleActive: true,
@@ -411,21 +411,21 @@ func TestScenarios(t *testing.T) {
 			steps: []scenarioStep{
 				pairConverged,
 				{do: hold("a"), run: time.Second, want: map[string]memberView{
-					"a": {State: StateForcedStandby, Epoch: 1},
+					"a": {Role: RoleForcedStandby, Epoch: 1},
 					"b": bStandby,
 				}},
 				{run: time.Second, want: map[string]memberView{
-					"a": {State: StateForcedStandby, Epoch: 1},
-					"b": {State: StatePending, Owned: []string{"ub"}},
+					"a": {Role: RoleForcedStandby, Epoch: 1},
+					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
 				{run: 5 * time.Second, want: map[string]memberView{
-					"a": {State: StateForcedStandby, Epoch: 1},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleForcedStandby, Epoch: 1},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 				{run: quiet, want: map[string]memberView{
 					// Unit ua only the held member has: nobody collects it.
-					"a": {State: StateForcedStandby, Epoch: 1, Active: "b"},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleForcedStandby, Epoch: 1, Active: "b"},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 			},
 			noDoubleActive: true,
@@ -435,26 +435,26 @@ func TestScenarios(t *testing.T) {
 			units:  map[string][]string{"a": {"s"}, "b": {"s"}, "c": {"s"}},
 			steps: []scenarioStep{
 				{run: 6 * time.Second, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
-					"b": {State: StateStandby, Active: "a"},
-					"c": {State: StateStandby, Active: "a"},
+					"a": {Role: RoleActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
+					"b": {Role: RoleStandby, Active: "a"},
+					"c": {Role: RoleStandby, Active: "a"},
 				}},
 				// b ranks above c, but in forced standby it is not pending, so c waits one hold-down, not two.
 				{do: actions(hold("b"), crash("a")), run: time.Second, want: map[string]memberView{
-					"b": {State: StateForcedStandby},
-					"c": {State: StatePending},
+					"b": {Role: RoleForcedStandby},
+					"c": {Role: RolePending},
 				}},
 				{run: 4 * time.Second, want: map[string]memberView{
-					"b": {State: StateForcedStandby},
-					"c": {State: StatePending},
+					"b": {Role: RoleForcedStandby},
+					"c": {Role: RolePending},
 				}},
 				{run: time.Second, want: map[string]memberView{
-					"b": {State: StateForcedStandby},
-					"c": {State: StateActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
+					"b": {Role: RoleForcedStandby},
+					"c": {Role: RoleActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
 				}},
 				{run: quiet, want: map[string]memberView{
-					"b": {State: StateForcedStandby, Active: "c"},
-					"c": {State: StateActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
+					"b": {Role: RoleForcedStandby, Active: "c"},
+					"c": {Role: RoleActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
 				}},
 			},
 			noDoubleActive: true,
@@ -465,12 +465,12 @@ func TestScenarios(t *testing.T) {
 			steps: []scenarioStep{
 				pairConverged,
 				{do: actions(hold("a"), hold("b")), run: 2 * time.Second, want: map[string]memberView{
-					"a": {State: StateForcedStandby, Epoch: 1},
-					"b": {State: StateForcedStandby},
+					"a": {Role: RoleForcedStandby, Epoch: 1},
+					"b": {Role: RoleForcedStandby},
 				}},
 				{run: quiet, want: map[string]memberView{
-					"a": {State: StateForcedStandby, Epoch: 1},
-					"b": {State: StateForcedStandby},
+					"a": {Role: RoleForcedStandby, Epoch: 1},
+					"b": {Role: RoleForcedStandby},
 				}},
 			},
 			noDoubleActive: true,
@@ -482,76 +482,76 @@ func TestScenarios(t *testing.T) {
 				pairConverged,
 				{do: hold("b"), run: 2 * time.Second, want: map[string]memberView{
 					"a": aActive,
-					"b": {State: StateForcedStandby, Active: "a"},
+					"b": {Role: RoleForcedStandby, Active: "a"},
 				}},
 				{do: promote("b"), run: time.Second, want: map[string]memberView{
 					"a": aActive,
-					"b": {State: StateActive, Epoch: 2, Active: "b", Split: true, Owned: []string{"s", "ub"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Split: true, Owned: []string{"s", "ub"}},
 				}},
 				{run: 2 * time.Second, want: map[string]memberView{
-					"a": {State: StateStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 				{run: quiet, want: map[string]memberView{
-					"a": {State: StateStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleStandby, Epoch: 1, Active: "b", Owned: []string{"ua"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 			},
 		},
-		"a member released during an election ranks first and wins it": {
+		"a member resumed during an election ranks first and wins it": {
 			epochs: pairEpochs,
 			units:  pairUnits,
 			steps: []scenarioStep{
 				pairConverged,
 				{do: hold("a"), run: 2 * time.Second, want: map[string]memberView{
-					"a": {State: StateForcedStandby, Epoch: 1},
-					"b": {State: StatePending, Owned: []string{"ub"}},
+					"a": {Role: RoleForcedStandby, Epoch: 1},
+					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
-				// a waits a full hold-down from its release; b defers to it as a higher-ranked pending member.
-				{do: release("a"), run: time.Second, want: map[string]memberView{
-					"a": {State: StatePending, Epoch: 1},
-					"b": {State: StatePending, Owned: []string{"ub"}},
+				// a waits a full hold-down from its resume; b defers to it as a higher-ranked pending member.
+				{do: resume("a"), run: time.Second, want: map[string]memberView{
+					"a": {Role: RolePending, Epoch: 1},
+					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
 				{run: 4 * time.Second, want: map[string]memberView{
-					"a": {State: StatePending, Epoch: 1},
-					"b": {State: StatePending, Owned: []string{"ub"}},
+					"a": {Role: RolePending, Epoch: 1},
+					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
 				{run: time.Second, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 2, Active: "a", Owned: []string{"s", "ua"}},
-					"b": {State: StatePending, Owned: []string{"ub"}},
+					"a": {Role: RoleActive, Epoch: 2, Active: "a", Owned: []string{"s", "ua"}},
+					"b": {Role: RolePending, Owned: []string{"ub"}},
 				}},
 				{run: quiet, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 2, Active: "a", Owned: []string{"s", "ua"}},
-					"b": {State: StateStandby, Active: "a", Owned: []string{"ub"}},
+					"a": {Role: RoleActive, Epoch: 2, Active: "a", Owned: []string{"s", "ua"}},
+					"b": {Role: RoleStandby, Active: "a", Owned: []string{"ub"}},
 				}},
 			},
 			noDoubleActive: true,
 		},
-		"a member released during a partition follows the partition rules": {
+		"a member resumed during a partition follows the partition rules": {
 			epochs: pairEpochs,
 			units:  pairUnits,
 			steps: []scenarioStep{
 				pairConverged,
 				{do: hold("a"), run: 8 * time.Second, want: map[string]memberView{
-					"a": {State: StateForcedStandby, Epoch: 1, Active: "b"},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleForcedStandby, Epoch: 1, Active: "b"},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
-				{do: actions(cutLink("a", "b"), release("a")), run: time.Second, want: map[string]memberView{
-					"a": {State: StatePending, Epoch: 1},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+				{do: actions(cutLink("a", "b"), resume("a")), run: time.Second, want: map[string]memberView{
+					"a": {Role: RolePending, Epoch: 1},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 				// a takes over above the epoch it saw while held.
 				{run: 5 * time.Second, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 3, Active: "a", Owned: []string{"s", "ua"}},
-					"b": {State: StateActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
+					"a": {Role: RoleActive, Epoch: 3, Active: "a", Owned: []string{"s", "ua"}},
+					"b": {Role: RoleActive, Epoch: 2, Active: "b", Owned: []string{"s", "ub"}},
 				}},
 				{do: healLink("a", "b"), run: time.Second, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 3, Active: "a", Split: true, Owned: []string{"s", "ua"}},
-					"b": {State: StateStandby, Epoch: 2, Active: "a", Owned: []string{"ub"}},
+					"a": {Role: RoleActive, Epoch: 3, Active: "a", Split: true, Owned: []string{"s", "ua"}},
+					"b": {Role: RoleStandby, Epoch: 2, Active: "a", Owned: []string{"ub"}},
 				}},
 				{run: quiet, want: map[string]memberView{
-					"a": {State: StateActive, Epoch: 3, Active: "a", Owned: []string{"s", "ua"}},
-					"b": {State: StateStandby, Epoch: 2, Active: "a", Owned: []string{"ub"}},
+					"a": {Role: RoleActive, Epoch: 3, Active: "a", Owned: []string{"s", "ua"}},
+					"b": {Role: RoleStandby, Epoch: 2, Active: "a", Owned: []string{"ub"}},
 				}},
 			},
 		},

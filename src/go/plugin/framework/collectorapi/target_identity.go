@@ -18,13 +18,17 @@ import "github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 // (ownershipunit.ConfigDecoder).
 // Secret references are not resolved: a reference is hashed as written. A
 // typed identifying value, such as a port, SHOULD decode into a string so that
-// a reference is accepted too. It is called only for a shared job whose unit
-// is not already fixed by a manual name or a configured vnode.
+// a reference is accepted too. It is called for every shared job that does not
+// report into a configured vnode. When the job's ha option sets a name, the
+// result only names the node, and an error is ignored.
 //
 // Implementations MUST NOT do I/O, read files or resolve anything, and MUST
 // NOT include credentials in the input. Return the zero value when the
 // configuration does not identify the target; the job name is used then.
-// Return decode's error as is. Once shipped, the input is a compatibility
+// Return decode's error as is. A collector that names one endpoint, a URL or
+// a "host:port" address, declares it with ownershipunit.URLTarget or
+// ownershipunit.AddressTarget, which return ownershipunit.ErrLocalTarget for
+// a target local to each Agent. Once shipped, the input is a compatibility
 // contract: changing it changes the identifier, and Agents on different
 // versions stop agreeing.
 type TargetIdentifier interface {

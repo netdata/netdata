@@ -123,7 +123,7 @@ func (e *Engine) PreparePlanWithOptions(reader metrix.Reader, opts PlanOptions) 
 	return e.preparePlan(reader, opts, nil)
 }
 
-func (e *Engine) preparePlan(reader metrix.Reader, opts PlanOptions, buffer *updateBuffer) (PlanAttempt, error) {
+func (e *Engine) preparePlan(reader metrix.Reader, opts PlanOptions, buffer *emissionWork) (PlanAttempt, error) {
 	if e == nil {
 		return PlanAttempt{}, fmt.Errorf("chartengine: nil engine")
 	}

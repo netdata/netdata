@@ -609,6 +609,55 @@ func TestDynCfgProtocolIDsMatchDeclaredConfigType(t *testing.T) {
 	}
 }
 
+func TestDynCfgJobPathSection(t *testing.T) {
+	tests := map[string]struct {
+		section  string
+		wantPath string
+	}{
+		"default": {
+			wantPath: "/collectors/go.d/Jobs",
+		},
+		"named by the plugin": {
+			section:  "HighAvailability",
+			wantPath: "/collectors/go.d/HighAvailability",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			harness, _, _, output, _ := newDynCfgJobTestHarness(t)
+			controller, err := NewDynCfgJobController(
+				DynCfgJobControllerConfig{
+					PluginName:    "go.d",
+					Section:       test.section,
+					Modules:       harness.modules,
+					Defaults:      harness.defaults,
+					Factory:       harness.factory,
+					ConfigModules: harness.configModules,
+					Graph:         harness.graph,
+					Frames:        harness.frames,
+				},
+			)
+			require.NoError(t, err)
+
+			require.NoError(t, controller.templatePublicationCleanup()())
+			require.NoError(t, controller.configCreateCleanup(
+				dyncfg.GraphConfig{
+					Module: "module",
+					Name:   "job",
+					Status: dyncfg.StatusAccepted.String(),
+				},
+				confgroup.TypeDyncfg,
+				"user",
+				dyncfg.ConfigTypeJob,
+			)())
+
+			wire := output.String()
+			require.Contains(t, wire, "CONFIG go.d:collector:module create accepted template "+test.wantPath+" ")
+			require.Contains(t, wire, "CONFIG go.d:collector:module:job create accepted job "+test.wantPath+" ")
+		})
+	}
+}
+
 func TestManualDynCfgPreflightRejectionAndAcceptedEnableFailure(t *testing.T) {
 	tests := map[string]struct {
 		command         dyncfg.Command

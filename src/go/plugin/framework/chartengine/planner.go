@@ -180,6 +180,7 @@ func runningAverage(current, value metrix.SampleValue, observations uint64) metr
 }
 
 type chartState struct {
+	scratchIndex   int
 	templateID     string
 	chartID        string
 	meta           program.ChartMeta
@@ -218,7 +219,8 @@ type planBuildContext struct {
 	// fit the previous build and fall back to ordinary allocation. chartsByID,
 	// chartStates and chartIDs are engine scratch given back when the build ends;
 	// values leaves the build in the plan.
-	chartStates []chartState
+	chartStates        []chartState
+	chartStatesSpilled bool
 	// chartIDs lists the observed charts in materialization order.
 	chartIDs         []string
 	values           []UpdateDimensionValue
@@ -271,7 +273,7 @@ func (e *Engine) buildPlan(
 	reader metrix.Reader,
 	retired map[string]*materializedChartState,
 	journal *planJournal,
-	buffer *updateBuffer,
+	buffer *emissionWork,
 ) (Plan, materializedState, bool, error) {
 	out := Plan{
 		Actions:            make([]EngineAction, 0, e.state.hints.actions),
@@ -322,11 +324,14 @@ func (e *Engine) buildPlan(
 	}
 	ctx.retired = retired
 	ctx.journal = journal
-	ctx.updateBuffer = buffer
 	var candidateChartCount int
 	// Chart scratch is not reachable from the plan or the staged state, so it goes back
 	// on every exit, a panic included.
 	defer func() {
+		if buffer != nil {
+			// PrepareEmission releases the block after the callback or a failed build.
+			buffer.values = ctx.values
+		}
 		e.state.scratch.releaseCharts(ctx.chartsByID, ctx.chartStates, ctx.chartIDs, candidateChartCount)
 	}()
 	phaseStartedAt = time.Now()
@@ -376,6 +381,15 @@ func (e *Engine) buildPlan(
 	}
 	for _, action := range removeByCapCharts {
 		out.Actions = append(out.Actions, action)
+	}
+	// A rejected scan never needs dimension storage. Leave the warm block for the retry.
+	if buffer != nil {
+		ctx.updateBuffer = buffer.updates
+		buffer.owner = e.state.scratch
+		ctx.values, buffer.owner.values = buffer.owner.values, nil
+	}
+	if buffer == nil || cap(ctx.values) < e.state.hints.values {
+		ctx.values = make([]UpdateDimensionValue, 0, e.state.hints.values)
 	}
 	phaseStartedAt = time.Now()
 	if err := e.materializePlanCharts(ctx); err != nil {
@@ -494,7 +508,6 @@ func (e *Engine) preparePlanBuildContext(
 		chartsByID:        chartsByID,
 		chartStates:       chartStates,
 		chartIDs:          chartIDs,
-		values:            make([]UpdateDimensionValue, 0, e.state.hints.values),
 		materialized:      materialized,
 		materializedByID:  materialized.charts,
 		variableHints:     [2]int{e.state.hints.variables, e.state.hints.variableValues},
@@ -740,6 +753,7 @@ func (ctx *planBuildContext) newChartState() *chartState {
 		ctx.chartStates = ctx.chartStates[:len(ctx.chartStates)+1]
 		return &ctx.chartStates[len(ctx.chartStates)-1]
 	}
+	ctx.chartStatesSpilled = true
 	return new(chartState)
 }
 
@@ -886,6 +900,7 @@ func (ctx *planBuildContext) accumulateRoute(
 		}
 		cs = ctx.newChartState()
 		*cs = chartState{
+			scratchIndex:    len(ctx.chartStates) - 1,
 			templateID:      route.ChartTemplateID,
 			chartID:         route.ChartID,
 			meta:            route.Meta,
@@ -1018,19 +1033,52 @@ func labelPolicyForTemplate(index matchIndex, templateID string, autogen bool) *
 	return index.labelPolicies[templateID]
 }
 
+// orderedChartIDs caches only positions in the build block. This avoids holding
+// chart names across cycles. A spill, removed chart or owner replacement can
+// leave the block out of sync with the map, so only use a complete block.
+func (ctx *planBuildContext) orderedChartIDs(scratch *buildScratch) []string {
+	n := len(ctx.chartsByID)
+	ids := slices.Grow(ctx.chartIDs[:0], n)
+	complete := scratch != nil && !ctx.chartStatesSpilled && len(ctx.chartStates) == n
+	if complete && len(scratch.chartOrder) == n {
+		// Positions came from a block of this size. Strict order and n observed
+		// IDs prove we visited every chart once, even if identities changed.
+		for _, pos := range scratch.chartOrder {
+			cs := &ctx.chartStates[pos]
+			if cs.observedCount == 0 || (len(ids) > 0 && ids[len(ids)-1] >= cs.chartID) {
+				break
+			}
+			ids = append(ids, cs.chartID)
+		}
+		if len(ids) == n {
+			return ids
+		}
+		clear(ids)
+		ids = ids[:0]
+	}
+
+	for id, cs := range ctx.chartsByID {
+		if cs.observedCount != 0 {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	if complete && len(ids) == n {
+		order := slices.Grow(scratch.chartOrder[:0], n)
+		for _, id := range ids {
+			order = append(order, ctx.chartsByID[id].scratchIndex)
+		}
+		scratch.chartOrder = order
+	}
+	return ids
+}
+
 func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 	if err := e.reconcileChangedChartLabels(ctx); err != nil {
 		return err
 	}
 
-	chartIDs := slices.Grow(ctx.chartIDs[:0], len(ctx.chartsByID))
-	for chartID, cs := range ctx.chartsByID {
-		if cs.observedCount == 0 {
-			continue
-		}
-		chartIDs = append(chartIDs, chartID)
-	}
-	sort.Strings(chartIDs)
+	chartIDs := ctx.orderedChartIDs(e.state.scratch)
 	ctx.chartIDs = chartIDs
 	if b := ctx.updateBuffer; b != nil {
 		// Exactly one update per observed chart. Allocate before taking slot addresses.
@@ -1106,15 +1154,13 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 		}
 		ctx.journal.setChartSeen(matChart, ctx.collectMeta.LastSuccessSeq)
 
-		observedNames := observedDimensionNames(ctx.journal, cs, matChart)
-		for _, name := range observedNames {
+		seq := ctx.collectMeta.LastSuccessSeq
+		for _, name := range dimensionsToReconcile(ctx.journal, cs, matChart, seq, dimensionExpiry) {
 			entry := cs.entries[name]
 			if entry == nil || entry.seenSeq != cs.currentBuildSeq {
 				continue
 			}
-			if dim := matChart.dimensions[name]; dim != nil &&
-				expiredBeforeCycle(dim.lastSeenSuccessSeq, ctx.collectMeta.LastSuccessSeq, dimensionExpiry) &&
-				dimensionDefinitionChanged(dim, entry.dimensionState) {
+			if needsDimensionRevival(matChart.dimensions[name], entry.dimensionState, seq, dimensionExpiry) {
 				matChart.removeDimension(ctx.journal, name)
 			}
 			matDim, dimCreated := matChart.ensureDimension(ctx.journal, name, entry.dimensionState)
@@ -1130,7 +1176,7 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 					Divisor:    entry.divisor,
 				})
 			}
-			ctx.journal.setDimSeen(matDim, ctx.collectMeta.LastSuccessSeq)
+			ctx.journal.setDimSeen(matDim, seq)
 		}
 
 		updateNames := matChart.orderedDimensionNames(ctx.journal)
@@ -1333,7 +1379,11 @@ func (e *Engine) reconcileChangedChartLabels(ctx *planBuildContext) error {
 	return e.forEachPlanSeriesRoute(ctx, true)
 }
 
-func observedDimensionNames(j *planJournal, cs *chartState, matChart *materializedChartState) []string {
+// dimensionsToReconcile stamps unchanged dimensions while checking the cached order.
+// On a mismatch the normal pass handles the whole chart. Repeated stamps are idempotent.
+func dimensionsToReconcile(
+	j *planJournal, cs *chartState, matChart *materializedChartState, seq uint64, expiry int,
+) []string {
 	if cs == nil {
 		return nil
 	}
@@ -1347,6 +1397,7 @@ func observedDimensionNames(j *planJournal, cs *chartState, matChart *materializ
 	if len(prev) != cs.observedCount {
 		return orderedObservedDimensionNames(cs.entries, cs.currentBuildSeq)
 	}
+	revive := false
 	for _, name := range prev {
 		entry, ok := cs.entries[name]
 		if !ok || entry == nil || entry.seenSeq != cs.currentBuildSeq {
@@ -1356,8 +1407,17 @@ func observedDimensionNames(j *planJournal, cs *chartState, matChart *materializ
 		if existing == nil || existing.static != entry.static || existing.order != entry.order || existing.sortKey != entry.sortKey {
 			return orderedObservedDimensionNames(cs.entries, cs.currentBuildSeq)
 		}
+		if needsDimensionRevival(existing, entry.dimensionState, seq, expiry) {
+			revive = true
+			continue
+		}
+		j.setDimSeen(existing, seq)
 	}
-	return prev
+	if revive {
+		// The definition changed but the validated order still applies.
+		return prev
+	}
+	return nil
 }
 
 func histogramBucketDimensionSortKey(route routeBinding, meta metrix.SeriesMeta, labels metrix.LabelView) dimensionSortKey {

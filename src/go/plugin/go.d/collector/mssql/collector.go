@@ -72,6 +72,7 @@ func New() *Collector {
 type Config struct {
 	Vnode               string                    `yaml:"vnode,omitempty" json:"vnode"`
 	UpdateEvery         int                       `yaml:"update_every,omitempty" json:"update_every"`
+	AutoDetectionRetry  int                       `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
 	DSN                 string                    `yaml:"dsn" json:"dsn"`
 	Timeout             confopt.Duration          `yaml:"timeout,omitempty" json:"timeout"`
 	CollectDisabledJobs bool                      `yaml:"collect_disabled_jobs" json:"collect_disabled_jobs"`

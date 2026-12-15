@@ -906,18 +906,8 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
     RRDSET_ACQUIRED *rsa = NULL;
     RRDSET *st = NULL;
 
-    while(url) {
-        char *value = strsep_skip_consecutive_separators(&url, "&");
-        if(!value || !*value) continue;
-
-        char *name = strsep_skip_consecutive_separators(&value, "=");
-        if(!name || !*name) continue;
-        if(!value || !*value) continue;
-
-
-        // name and value are now the parameters
-        // they are not null and not empty
-
+    char *name, *value;
+    while(web_api_query_next_param(&url, &name, &value)) {
         if(!strcmp(name, "chart")) chart = value;
         else if(!strcmp(name, "dimension") || !strcmp(name, "dim") || !strcmp(name, "dimensions") || !strcmp(name, "dims")) {
             if(!dimensions)
@@ -1181,7 +1171,7 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
         ret = HTTP_RESP_INTERNAL_SERVER_ERROR;
 
         // if the collected value is too old, don't calculate its value
-        if (rrdset_last_entry_s(st) >= (now_realtime_sec() - ((time_t)st->update_every * gap_when_lost_iterations_above)))
+        if (rrdset_last_entry_s(st) >= nd_time_t_add_saturating(now_realtime_sec(), -((intmax_t)st->update_every * gap_when_lost_iterations_above)))
             ret = rrdset2value_api_v1(st, w->response.data, &n,
                                       (dimensions) ? buffer_tostring(dimensions) : NULL,
                                       points, after, before, group, group_options, 0, options,

@@ -265,7 +265,26 @@ struct engine *read_exporting_config();
 EXPORTING_CONNECTOR_TYPE exporting_select_type(const char *type);
 
 int init_connectors(struct engine *engine);
+const char *exporting_connector_name(EXPORTING_CONNECTOR_TYPE type);
 void simple_connector_init(struct instance *instance);
+
+// What differs between the simple connectors (Graphite, JSON, OpenTSDB, plaintext and HTTP);
+// simple_connector_instance_init() sets up everything else the same way for all of them.
+struct simple_connector_setup {
+    int default_port;
+    int (*start_batch_formatting)(struct instance *instance);
+    int (*start_host_formatting)(struct instance *instance, RRDHOST *host);
+    int (*start_chart_formatting)(struct instance *instance, RRDSET *st);
+    int (*metric_formatting_as_collected)(struct instance *instance, RRDDIM *rd);
+    int (*metric_formatting_stored)(struct instance *instance, RRDDIM *rd);
+    int (*end_batch_formatting)(struct instance *instance);
+    void (*prepare_header)(struct instance *instance);
+};
+
+int simple_connector_instance_init(struct instance *instance, const struct simple_connector_setup *setup);
+void simple_connector_http_prepare_header(struct instance *instance, const char *content_type);
+void exporting_hostname_to_buffer(
+    struct instance *instance, RRDHOST *host, BUFFER *wb, void (*format)(BUFFER *wb, const char *hostname));
 
 int mark_scheduled_instances(struct engine *engine);
 void prepare_buffers(struct engine *engine);

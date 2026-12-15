@@ -1,6 +1,6 @@
 version: v1
 context_namespace: ebpf
-# A healthy mode can publish while the other has a read gap. Keep these fixed charts.
+# A healthy mode can publish while another has a read gap. Keep these fixed charts.
 groups:
   - family: outbound TCP connections
     metrics:
@@ -79,3 +79,28 @@ groups:
         dimensions:
           - selector: tcp_retransmission_untracked
             name: untracked
+  - family: inbound TCP connections
+    metrics:
+      - tcp_accept_overflows_grouped
+      - tcp_accept_overflows_unattributed
+      - tcp_accept_observation_errors
+    charts:
+      - title: TCP accept queue overflows
+        lifecycle:
+          expire_after_cycles: 0
+        context: tcp_accept_overflows
+        units: events/s
+        type: stacked
+        dimensions:
+          - selector: tcp_accept_overflows_grouped
+            name: grouped
+          - selector: tcp_accept_overflows_unattributed
+            name: unattributed
+      - title: TCP accept queue observation errors
+        lifecycle:
+          expire_after_cycles: 0
+        context: tcp_accept_observation_errors
+        units: errors/s
+        dimensions:
+          - selector: tcp_accept_observation_errors
+            name: errors

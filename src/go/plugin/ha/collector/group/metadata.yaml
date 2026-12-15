@@ -1,0 +1,463 @@
+plugin_name: ha.plugin
+modules:
+  - meta:
+      id: collector-ha.plugin-group
+      plugin_name: ha.plugin
+      module_name: group
+      monitored_instance:
+        name: High Availability Group
+        link: https://www.netdata.cloud/
+        icon_filename: netdata.png
+        categories:
+          - data-collection.applications
+      keywords:
+        - high availability
+        - ha
+        - failover
+        - poller
+        - pollers
+        - redundancy
+        - ha.plugin
+        - group
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ''
+    overview:
+      data_collection:
+        metrics_description: |
+          Monitor high availability groups of Netdata Agents that share collection jobs: one Agent collects each target and another takes over when it fails.
+
+          :::info
+
+          Experimental: options, Functions, charts and alerts may change in a later release without a compatibility promise.
+
+          :::
+
+          A group is one job of the `group` module, configured on every Agent that takes part (a *member*). The members elect one *active* member. It collects the shared jobs it has. A standby member can collect a target the active member lacks. A collection job joins a group with its `ha` option, as the [High Availability Data Collection](/src/collectors/HIGH-AVAILABILITY.md) guide explains.
+
+          For each group you get:
+
+          - the role of this Agent's member and the takeover epoch it last took over with;
+          - the members this Agent sees and the state of each configured peer;
+          - how many active members are visible, so a split shows as two;
+          - the shared targets (*units*) by owner, and those at risk: with only one possible collector, or without an owner for longer than an election takes.
+
+          The `ha-status` Function lists the members and units the group knows about, and three operator Functions move or hold this Agent's member.
+        method_description: |
+          The plugin runs inside the Netdata Agent on every member. Members of a group talk to each other on one port, UDP and TCP, that you choose with `listen`; there is no default port and no listener without it. Every message is encrypted and authenticated with the group's shared key, so members of another group or with another key are refused.
+
+          The Agent's other collection plugins ask the plugin, on the same host, whether to collect each shared job; nothing reaches the monitored targets from this plugin.
+
+          Each member keeps its takeover epoch and any operator hold in a small state file, `ha/<group>.json` under the Agent's library directory (`/var/lib/netdata` on Linux packages). The file stays when the group or the plugin is removed.
+      supported_platforms:
+        include:
+          - Linux
+          - Windows
+        exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: ''
+      default_behavior:
+        auto_detection:
+          description: ''
+        limits:
+          description: |
+            - Each member can coordinate up to 10,000 distinct units per group. Jobs in the same unit count once. At the limit, the group keeps coordinating existing units. Jobs for additional units collect independently, even in forced standby, so several members can poll the same target. Coordination resumes automatically when space becomes available.
+            - Every member of a group needs the same plugin build and the same `hold_down` and `failure_timeout`.
+        performance_impact:
+          description: |
+            With no group configured the plugin is idle: about 20 MB of memory, 0.03 s of CPU per minute and the Agent's 25 process charts for it; nothing listens and no state file is created.
+
+            | Case | Memory | CPU per minute |
+            |---|---|---|
+            | No group | About 20 MB | 0.03 s |
+            | One group without `listen` | About 25 MB | 0.24 s |
+            | One member of a group of five, default timings | About 24 to 26 MB | 0.4 s |
+
+            Members exchange small UDP packets several times a second and a TCP state exchange every 30 s. A shorter `failure_timeout` probes more often.
+    setup:
+      prerequisites:
+        list:
+          - title: Install the plugin on every member
+            description: |
+              On most distributions the native packages install `netdata-plugin-ha` with `netdata`. Where it is missing, install it on every member, for example `sudo apt install netdata-plugin-ha` or `sudo dnf install netdata-plugin-ha`. The static, Docker and Windows installers include the plugin.
+
+              Every member needs the same Netdata build.
+          - title: Generate the group key
+            description: |
+              The members of a group share one key, the base64 encoding of 32 random bytes. Generate it once, and give every member the same key in a file only the Agent can read. Each command block first creates the empty file with that access, and writes the key only if that succeeded. On the other members, copy the key file over and use it in place of the generated key, as shown below each block.
+
+              On Linux, the file belongs to the `netdata` user with mode `0400`:
+
+              ```bash
+              sudo install -m 0400 -o netdata -g netdata /dev/null /etc/netdata/ha-pollers.key &&
+                openssl rand -base64 32 | sudo tee /etc/netdata/ha-pollers.key >/dev/null
+              ```
+
+              On the other members, replace `openssl rand -base64 32` with `cat` and the path of the copied file, then delete the copy. A static install keeps its configuration in `/opt/netdata/etc/netdata`: there, use `/opt/netdata/etc/netdata/ha-pollers.key` in these commands and in `key`.
+
+              On Windows, the Agent service runs as Local System. In PowerShell as administrator, create the file readable by that account and by administrators only:
+
+              ```powershell
+              $KeyFile = 'C:\Program Files\Netdata\etc\netdata\ha-pollers.key'
+              if (New-Item -ItemType File -Path $KeyFile) {
+                  icacls $KeyFile /inheritance:r /grant:r '*S-1-5-18:(R)' '*S-1-5-32-544:(F)'
+                  if ($?) {
+                      $bytes = New-Object byte[] 32
+                      [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+                      [IO.File]::WriteAllText($KeyFile, [Convert]::ToBase64String($bytes))
+                  }
+              }
+              ```
+
+              The block stops with an error when the file already exists, because an existing file keeps the access it was given before. To replace a key, delete the old file first.
+
+              On the other members, replace the three lines inside the inner `if` with `[IO.File]::WriteAllText($KeyFile, [IO.File]::ReadAllText('<copied file>').Trim())`, then delete the copy. The Agent ignores spaces and line endings around the key, but not the byte order mark or UTF-16 that `Out-File` and `>` can write, so write the file this way.
+
+              Reference the file with `key: ${file:/etc/netdata/ha-pollers.key}` rather than typing the key into the configuration. On Windows, name the file without quotes: `key: ${file:C:\Program Files\Netdata\etc\netdata\ha-pollers.key}`.
+          - title: Open the group port between members
+            description: |
+              Allow the `listen` port inbound, both UDP and TCP, from the other members only. On Windows the installer adds an inbound rule for `ha.plugin.exe` that allows any address, and an Agent update restores it if you change it. In Docker, use host networking, or publish the port for UDP and TCP and set `advertise` to the address the other members reach.
+
+              With the port closed, members cannot see each other: each shows its peers as failed and takes the active role, so the shared jobs are collected more than once.
+          - title: Edit the group file on Windows
+            description: |
+              On Windows, open the [bundled MSYS2 shell](/packaging/windows/WINDOWS_INSTALLER.md#editing-configuration-files) as administrator. Run `cd /etc/netdata`, then `./edit-config ha/group.conf` without `sudo`. Use a Windows drive path for the key as shown in the two-member example.
+      configuration:
+        file:
+          name: ha/group.conf
+          description: |
+            One job per group. Configure the same group, with its own `listen` address, on every member. Groups can also be configured in the Agent's Dynamic Configuration, in its High Availability tab.
+        options:
+          description: |
+            Options apply per group. The job name is the group name: lowercase letters, digits, `_` and `-`, starting with a letter or digit, at most 64 characters; Windows device names such as `con` or `nul` are refused.
+          folding:
+            title: Config options
+            enabled: true
+          list:
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+            - name: autodetection_retry
+              description: How often to retry starting the group when it fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+            - name: listen
+              description: "IP address and port of the group's peer listener, UDP and TCP, for example 0.0.0.0:7950. Empty: no network; this Agent is the group's only member."
+              default_value: ''
+              required: false
+            - name: advertise
+              description: IP address and port peers use to reach this Agent, when it differs from the listen address.
+              default_value: ''
+              required: false
+              detailed_description: |
+                Set it when `listen` is a wildcard address on a host with several addresses or with only public addresses, or behind address translation such as a Docker port mapping. Without it, a wildcard `listen` advertises one of the host's private addresses, and on a host with only public addresses the listener fails with `no private IP address found`.
+            - name: peers
+              description: "Members to join and rejoin, as host or host:port; the port defaults to the listen port. Every member can carry the same list: its own address is skipped. Name the address each member advertises, as the Address column of its own row in ha-status shows it; another address of that member shows it as an extra failed peer. Requires a listen address."
+              default_value: ''
+              required: false
+              detailed_description: |
+                List every member as its own entry, on every member: each entry gets its own peer state chart and `ha_peer_unreachable` alert, and a member that no entry names raises no alert when it fails. An entry whose host name resolves to several members shows the least available of their states.
+            - name: key
+              description: "Shared key of the group: the base64 encoding of 32 random bytes, the same on every member. Required with a listen address. Use a secret reference such as ${store:...} or ${file:...}."
+              default_value: ''
+              required: false
+            - name: hold_down
+              description: How long no active member must be visible before this member takes over, in seconds. While a higher-ranked member also waits to take over, this member waits up to twice as long. Use the same value on every member.
+              default_value: 10
+              required: false
+              detailed_description: |
+                A failed active member is usually replaced within `failure_timeout` plus `hold_down` and a fraction of a second, about 15 s with the defaults. A longer hold-down rides out longer network glitches without moving the active role, and lengthens every failover by the same time. Values from 2 to 600 s.
+            - name: failure_timeout
+              description: Longest time this member takes to declare a silent member failed, in seconds. Use the same value on every member.
+              default_value: 5
+              required: false
+              detailed_description: |
+                Values from 2 to 60 s. A shorter timeout detects failures sooner and sends probes more often.
+        examples:
+          folding:
+            enabled: true
+            title: Config
+          list:
+            - name: Two members
+              description: |
+                Both pollers can use the same `peers` list. Each skips its own address. Use a file reference with the local absolute path for `key`, for example `${file:C:\Program Files\Netdata\etc\netdata\ha-pollers.key}` on Windows.
+              config: |
+                jobs:
+                  - name: pollers
+                    listen: 0.0.0.0:7950
+                    peers:
+                      - 192.0.2.10
+                      - 192.0.2.11
+                    key: ${file:/etc/netdata/ha-pollers.key}
+            - name: Member behind address translation
+              description: |
+                A member whose address seen by the others differs from the address it listens on, such as a container with a published port. `advertise` is the address the other members reach.
+              config: |
+                jobs:
+                  - name: pollers
+                    listen: 0.0.0.0:7950
+                    advertise: 192.0.2.12:7950
+                    peers:
+                      - 192.0.2.10
+                      - 192.0.2.11
+                      - 192.0.2.12
+                    key: ${file:/etc/netdata/ha-pollers.key}
+    troubleshooting:
+      errors:
+        list:
+          - error: key is required with listen
+            cause: The group sets `listen` but no `key`.
+            fix: |
+              Generate a key (see Prerequisites) and set `key`, the same on every member.
+          - error: key must be the base64 encoding of 32 bytes
+            cause: The `key` value, or the file or secret it references, is not 32 bytes encoded in base64.
+            fix: |
+              Generate a new key with `openssl rand -base64 32` and use it on every member.
+          - error: peers requires listen
+            cause: The group lists `peers` but has no `listen` address. `advertise requires listen` has the same cause.
+            fix: |
+              Set `listen`, or remove `peers` and `advertise` for a group of one.
+          - error: listen port is used by group "name"
+            cause: Two groups on this Agent use the same `listen` port.
+            fix: |
+              Give each group its own port.
+          - error: "group `name`: cannot open the peer listener; ha-status shows the error"
+            cause: The listener could not start. The `Status` column of this Agent's row in `ha-status` shows why, for example the port in use by another program or `no private IP address found` with a wildcard `listen` on a host without a private address.
+            fix: |
+              Free the port or choose another one; for `no private IP address found` set `advertise`.
+          - error: A peer shows as failed although its Agent runs
+            when: The `peers` entry names an address the member does not advertise, so `ha-status` shows the member alive and its entry as an extra failed row.
+            cause: The member is reached through another address than the one it advertises, for example a second interface or address translation.
+            fix: |
+              Write the `Address` that the member's own row in its `ha-status` shows, or set `advertise` on that member to the address the others use.
+          - error: "group `name` holds 10000 units, the most a group can: unit `id` is refused"
+            cause: This member has reached the group limit. Its collection plugin logs `collecting without coordination` and polls the target independently.
+            fix: |
+              Remove unused units or split the units across groups on all members. With several groups, set `ha.group` on each shared job or its virtual node. After the plugins retry, check `Owner` and `Candidates` in the Units view of `ha-status`.
+          - error: "group state `path`: takeover epoch is exhausted"
+            cause: A key holder advertised an epoch at the largest possible value, so no member can take over.
+            fix: |
+              Stop the group on every member, delete its state files (`ha/<group>.json` under the Agent's library directory), generate a new key, and start the group again.
+    alerts: []
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        Each member reports its own view of the group: the charts of two members can differ while news of a change spreads, usually for under a second. The charts attach to the Agent host, one instance per group.
+      availability: []
+      scopes:
+        - name: group
+          description: One high availability group this Agent is a member of.
+          labels: []
+          metrics:
+            - name: ha.role
+              description: High availability group role
+              unit: state
+              chart_type: stacked
+              dimensions:
+                - name: active
+                - name: pending
+                - name: standby
+                - name: forced_standby
+            - name: ha.takeover_epoch
+              description: High availability group takeover epoch
+              unit: epoch
+              chart_type: line
+              dimensions:
+                - name: epoch
+            - name: ha.members
+              description: High availability group members
+              unit: members
+              chart_type: stacked
+              dimensions:
+                - name: alive
+                - name: failed
+                - name: left
+            - name: ha.active_members
+              description: High availability group active members
+              unit: members
+              chart_type: line
+              dimensions:
+                - name: active
+            - name: ha.units
+              description: High availability group units by owner
+              unit: units
+              chart_type: stacked
+              dimensions:
+                - name: owned_here
+                - name: owned_elsewhere
+                - name: no_owner
+            - name: ha.unit_issues
+              description: High availability group units at risk
+              unit: units
+              chart_type: line
+              dimensions:
+                - name: single_candidate
+                - name: shared_node
+                - name: no_owner_overdue
+        - name: peer
+          description: One `peers` entry of a group, except an entry that names only this member.
+          labels:
+            - name: peer
+              description: The entry as configured, for example `192.0.2.11` or `poller-b:7950`.
+          metrics:
+            - name: ha.peer_state
+              description: High availability group peer state
+              unit: state
+              chart_type: stacked
+              dimensions:
+                - name: alive
+                - name: failed
+                - name: left
+    functions:
+      description: |
+        See the members and units of every group running on this Agent, and move or hold this Agent's member. The three operator Functions need permission to edit the Agent's configuration, which a signed-in Netdata Cloud user with that role has; an Agent reached only on the host cannot run them.
+      list:
+        - id: status
+          function_name: ha-status
+          name: High Availability
+          description: |
+            The Members view shows each member's state, role and takeover epoch as this Agent sees them. The Units view shows the owner and candidates for each unit the group knows about. Check for units with only one candidate and for targets missing from the list.
+          parameters:
+            - id: view
+              name: View
+              type: select
+              description: Members of each group, or the units any member of a group has.
+              required: true
+              default: members
+              options:
+                - {id: members, name: Members, default: true}
+                - {id: units, name: Units}
+          returns:
+            description: |
+              In the Members view, one row per member: this Agent's own, every peer it knows, and every configured peer that matches no known member. A member that failed or left stays listed for about 30 s. The columns below are the Members view's.
+
+              In the Units view, one row per unit, with the columns `Group`, `Unit`, `Module` and `Job` (one of the local jobs that hold it), `Owner`, `Candidates` (members that could collect it, members in forced standby excepted) and `Candidate Count` (1 means no other member can take it over).
+            columns:
+              - name: Key
+                type: string
+                unit: ''
+                description: Group and member ID, or group and address for a configured peer that matches no known member.
+                visibility: hidden
+              - name: Group
+                type: string
+                unit: ''
+                description: The group, named after its job.
+              - name: Member
+                type: string
+                unit: ''
+                description: Host name of the member's Agent.
+              - name: Member ID
+                type: string
+                unit: ''
+                description: Unique ID of the member's Agent.
+                visibility: hidden
+              - name: Address
+                type: string
+                unit: ''
+                description: Peer address of the member, or the configured entry of a peer that matches no known member.
+              - name: Local
+                type: string
+                unit: ''
+                description: yes for this Agent's own member.
+              - name: Membership
+                type: string
+                unit: ''
+                description: alive, failed or left.
+              - name: Role
+                type: string
+                unit: ''
+                description: active, pending, standby or forced_standby; empty unless alive.
+              - name: Takeover Epoch
+                type: integer
+                unit: ''
+                description: Epoch of the member's latest takeover; it only increases.
+              - name: Time In Role
+                type: duration
+                unit: milliseconds
+                description: How long the member has held its role or, when not alive, its membership.
+              - name: Role Since
+                type: timestamp
+                unit: ''
+                description: When the member entered its role or, when not alive, its membership.
+                visibility: hidden
+              - name: Status
+                type: string
+                unit: ''
+                description: This Agent's row only; no listener, listening, or the listener error.
+          require_cloud: false
+          performance: Reads the plugin's own state; no network requests.
+          security: Shows member host names and addresses of the groups on this Agent.
+          availability: Available while the plugin runs; lists groups whose job is running.
+        - id: takeover
+          function_name: ha-takeover
+          name: High Availability Takeover
+          description: |
+            Makes this Agent the active member of the chosen group and ends any forced standby on it. The previous active member steps down when it sees the takeover, about a second later. Collection plugins check ownership at each renewal, every 5 s by default. If a unit's last lease expires, a plugin may need another renewal to get the decision.
+
+            For a planned handover, run `ha-resume` on the new member if it is in forced standby. In the Units view of `ha-status`, wait for `Candidates` to list it for each unit you want to move. Run `ha-takeover` on the new member. Before stopping the old member, verify that `Owner` shows the new member for each unit and that each job produces fresh samples there.
+          parameters:
+            - id: group
+              name: Target group
+              type: select
+              description: The group to apply the request to. None changes nothing and lists the running groups.
+              required: true
+              default: None
+              options:
+                - {id: ':none', name: None, default: true}
+          returns:
+            description: One row per running group with this Agent's role and epoch, and the result for the chosen group.
+            columns: []
+          require_cloud: true
+          performance: Saves the takeover to the group's state file and informs the members.
+          security: Changes which Agent collects the group's targets. Needs permission to edit the Agent's configuration.
+          availability: Available while the plugin runs. A chosen group applies once; choose it again to repeat.
+        - id: standby
+          function_name: ha-standby
+          name: High Availability Forced Standby
+          description: |
+            Puts this member in forced standby. It gives up all units the group coordinates and takes no part in elections until `ha-resume` or `ha-takeover`, even across restarts. Jobs running without coordination can still collect.
+
+            For a planned handover, follow the [High Availability Takeover](#high-availability-takeover) steps. Holding the active member first leaves a gap during the hold-down.
+          parameters:
+            - id: group
+              name: Target group
+              type: select
+              description: The group to apply the request to. None changes nothing and lists the running groups.
+              required: true
+              default: None
+              options:
+                - {id: ':none', name: None, default: true}
+          returns:
+            description: One row per running group with this Agent's role and epoch, and the result for the chosen group.
+            columns: []
+          require_cloud: true
+          performance: Saves the hold to the group's state file.
+          security: Stops this Agent collecting units the group coordinates. Needs permission to edit the Agent's configuration.
+          availability: Available while the plugin runs. A chosen group applies once; choose it again to repeat.
+        - id: resume
+          function_name: ha-resume
+          name: High Availability Resume
+          description: |
+            Ends a forced standby in the chosen group. The member stands by when it sees an active member; otherwise it waits the hold-down and takes part in the election. It never takes the active role at once: use `ha-takeover` for that.
+          parameters:
+            - id: group
+              name: Target group
+              type: select
+              description: The group to apply the request to. None changes nothing and lists the running groups.
+              required: true
+              default: None
+              options:
+                - {id: ':none', name: None, default: true}
+          returns:
+            description: One row per running group with this Agent's role and epoch, and the result for the chosen group.
+            columns: []
+          require_cloud: true
+          performance: Saves the end of the hold to the group's state file.
+          security: Lets this Agent collect the group's targets again. Needs permission to edit the Agent's configuration.
+          availability: Available while the plugin runs. A chosen group applies once; choose it again to repeat.

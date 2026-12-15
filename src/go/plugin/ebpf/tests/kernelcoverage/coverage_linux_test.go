@@ -21,6 +21,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/fd"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpaccept"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpoutcome"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpretransmit"
 )
@@ -69,6 +70,7 @@ func TestNoKernelBTF(t *testing.T) {
 	})
 	t.Run("socket", func(t *testing.T) { checkNoBTF(t, socket.Open) })
 	t.Run("tcpoutcome", func(t *testing.T) { checkNoBTF(t, tcpoutcome.Open) })
+	t.Run("tcpaccept", func(t *testing.T) { checkNoBTF(t, tcpaccept.Open) })
 	t.Run("tcpretransmit", func(t *testing.T) { checkNoBTF(t, tcpretransmit.Open) })
 }
 

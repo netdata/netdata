@@ -3,6 +3,7 @@
 package smartctl
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -52,6 +53,28 @@ func (d *smartDevice) powerOnTime() (int64, bool) {
 func (d *smartDevice) temperature() (int64, bool) {
 	v := d.data.Get("temperature.current")
 	return v.Int(), v.Exists()
+}
+
+func (d *smartDevice) percentageUsedEndurance() (int64, bool) {
+	// The generic endurance_used field can be derived from vendor SMART attributes.
+	// Only use the standard ATA Device Statistics or SCSI Solid State Media reading.
+	var v gjson.Result
+	switch d.data.Get("device.protocol").String() {
+	case "ATA", "ATA+SCSI":
+		entry := d.data.Get("ata_device_statistics.pages.#(number==7).table.#(offset==8)")
+		if valid := entry.Get("flags.valid"); valid.Exists() && !valid.Bool() {
+			return 0, false
+		}
+		v = entry.Get("value")
+	case "SCSI":
+		v = d.data.Get("scsi_percentage_used_endurance_indicator")
+	}
+	if v.Type != gjson.Number {
+		return 0, false
+	}
+	// Both indicators are unsigned bytes and can exceed 100% of rated endurance.
+	used, err := strconv.ParseUint(v.Raw, 10, 8)
+	return int64(used), err == nil
 }
 
 func (d *smartDevice) powerCycleCount() (int64, bool) {

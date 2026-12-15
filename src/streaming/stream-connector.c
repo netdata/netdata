@@ -150,7 +150,7 @@ stream_connect_validate_first_response(RRDHOST *host, struct sender_state *s, ch
         stream_parent_set_host_reconnect_delay(
             host, STREAM_HANDSHAKE_SP_CONNECTED, stream_send.parents.reconnect_delay_s);
         s->capabilities = convert_stream_version_to_capabilities(version, host, true);
-        s->host->stream.snd.status.reason = (STREAM_HANDSHAKE)s->capabilities;
+        __atomic_store_n(&s->host->stream.snd.status.reason, (STREAM_HANDSHAKE)s->capabilities, __ATOMIC_RELAXED);
         return true;
     }
 
@@ -160,7 +160,7 @@ stream_connect_validate_first_response(RRDHOST *host, struct sender_state *s, ch
     int delay = stream_responses[i].postpone_reconnect_seconds;
 
     worker_is_busy(worker_job_id);
-    stream_parent_set_host_connect_failure_reason(host, version, delay);
+    usec_t next_ut = stream_parent_set_host_connect_failure_reason(host, version, delay);
 
     ND_LOG_STACK lgs[] = {
         ND_LOG_FIELD_I64(NDF_RESPONSE_CODE, stream_handshake_error_to_response_code(version)),
@@ -169,7 +169,7 @@ stream_connect_validate_first_response(RRDHOST *host, struct sender_state *s, ch
     ND_LOG_STACK_PUSH(lgs);
 
     char buf[RFC3339_MAX_LENGTH];
-    rfc3339_datetime_ut(buf, sizeof(buf), stream_parent_get_reconnection_ut(host->stream.snd.parents.current), 0, false);
+    rfc3339_datetime_ut(buf, sizeof(buf), next_ut, 0, false);
 
     nd_log(NDLS_DAEMON, priority,
            "STREAM CONNECT '%s' [to %s]: %s - will retry in %d secs, at %s",
@@ -421,7 +421,7 @@ void stream_connector_add(struct sender_state *s) {
     stream_connector_requeue(s, STRCNT_CMD_CONNECT);
 }
 
-static void stream_connector_remove(struct sender_state *s) {
+static void stream_connector_remove(struct sender_state *s, STRCNT_CMD cmd) {
     struct connector *sc = stream_connector_get(s);
     __atomic_sub_fetch(&sc->nodes, 1, __ATOMIC_RELAXED);
 
@@ -430,7 +430,9 @@ static void stream_connector_remove(struct sender_state *s) {
            rrdhost_hostname(s->host), s->remote_ip, stream_handshake_error_to_string(s->exit.reason));
 
     STREAM_HANDSHAKE reason = s->exit.reason ? s->exit.reason : STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP;
-    pulse_host_status(s->host, PULSE_HOST_STATUS_SND_OFFLINE, reason);
+    // The dispatcher already reported the disconnect for senders it returned for removal.
+    if(cmd == STRCNT_CMD_CONNECT)
+        pulse_host_status(s->host, PULSE_HOST_STATUS_SND_OFFLINE, reason);
     stream_sender_remove(s, reason);
 }
 
@@ -476,6 +478,7 @@ static void stream_connector_thread(void *ptr) {
             };
             ND_LOG_STACK_PUSH(lgs);
 
+            STRCNT_CMD cmd = idx & (STRCNT_CMD_CONNECT | STRCNT_CMD_REMOVE);
             if(stream_connector_is_signaled_to_stop(s)) {
                 cancelled_nodes++;
                 SENDERS_DEL(&sc->queue.senders, idx);
@@ -483,13 +486,12 @@ static void stream_connector_thread(void *ptr) {
 
                 // do not have the connector lock when calling these
                 stream_sender_on_disconnect(s);
-                stream_connector_remove(s);
+                stream_connector_remove(s, cmd);
 
                 spinlock_lock(&sc->queue.spinlock);
                 continue;
             }
 
-            STRCNT_CMD cmd = idx & (STRCNT_CMD_CONNECT| STRCNT_CMD_REMOVE);
             if(unlikely(exiting))
                 cmd = STRCNT_CMD_REMOVE;
 

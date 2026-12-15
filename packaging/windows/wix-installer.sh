@@ -63,6 +63,7 @@ if [ -n "${WIX_BIN}" ] && [ -f "${build}/netdata.wxs" ]; then
         -arch "${wix_arch}" \
         -ext WixToolset.Util.wixext \
         -ext WixToolset.UI.wixext \
+        -ext WixToolset.Firewall.wixext \
         -out "${repo_root}/packaging/windows/netdata-${wix_arch}.msi" \
         "netdata.wxs"
     ${GITHUB_ACTIONS+echo "::endgroup::"}

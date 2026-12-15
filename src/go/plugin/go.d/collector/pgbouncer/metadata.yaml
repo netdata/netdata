@@ -111,6 +111,13 @@ modules:
               default_value: ""
               required: false
               group: Virtual Node
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by the host and port in `dsn` (default port 5432). A DSN with `service`, `hostaddr` or several hosts, or one that leaves the host or port to `PGHOST`, `PGPORT` or `PGSERVICE`, is identified by the job name.
         examples:
           folding:
             title: Config

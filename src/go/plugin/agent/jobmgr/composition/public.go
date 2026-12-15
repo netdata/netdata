@@ -81,6 +81,11 @@ type Config struct {
 	Modules    collectorapi.Registry // enabled collector module registry
 	Defaults   confgroup.Registry    // per-module config defaults
 
+	// DynCfgSection is the last part of the DynCfg path of the collector
+	// templates and jobs, /collectors/<plugin>/<section>. Empty means "Jobs",
+	// which the Dynamic Configuration UI shows as Collectors.
+	DynCfgSection string
+
 	DiscoveryBuildContext agentdiscovery.BuildContext      // discovery build context (paths, defaults)
 	DiscoveryProviders    []agentdiscovery.ProviderFactory // discovery provider factories
 	RunJob                []string                         // allow-list filter of job names (empty = allow all)
@@ -88,6 +93,11 @@ type Config struct {
 
 	Secrets       *SecretsConfig            // nil disables all secret services
 	InitialVnodes map[string]*vnodes.Config // file-configured vnodes
+
+	// DisableVnodes leaves out virtual nodes: no vnode DynCfg template,
+	// entries or commands, and a job that names a vnode is an invalid
+	// configuration. It excludes InitialVnodes and SNMPVnodeAcquirer.
+	DisableVnodes bool
 
 	Services         []ProcessService                  // optional process-owned background services
 	ProcessFunctions []funcapi.ProcessFunctionProvider // independent of collector selection
@@ -160,6 +170,9 @@ func NewProcess(config Config) (*Process, error) {
 	if err := config.Secrets.validate(); err != nil {
 		return nil, err
 	}
+	if config.DisableVnodes && (len(config.InitialVnodes) != 0 || config.SNMPVnodeAcquirer != nil) {
+		return nil, errors.New("jobmgr composition: vnodes are disabled but vnode inputs are set")
+	}
 	initialVnodes := make(map[string]*vnodes.Config, len(config.InitialVnodes))
 	for id, vnode := range config.InitialVnodes {
 		if vnode == nil {
@@ -227,10 +240,12 @@ func NewProcess(config Config) (*Process, error) {
 		ProcessFunctions: slices.Clone(config.ProcessFunctions),
 		Jobs: runJobServices{
 			PluginName:        config.PluginName,
+			DynCfgSection:     config.DynCfgSection,
 			Defaults:          defaults,
 			Runtime:           config.Runtime,
 			InitialVnodes:     initialVnodes,
 			SNMPVnodeAcquirer: config.SNMPVnodeAcquirer,
+			DisableVnodes:     config.DisableVnodes,
 			Ownership:         gate,
 		},
 		Secrets: secretConfig,

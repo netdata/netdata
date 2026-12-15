@@ -92,7 +92,8 @@ func (c *Collector) handleGuessedScsiScannedDevice(dev *scanDevice) {
 		return
 	}
 
-	resp, _ := c.exec.deviceInfo(dev.name, "sat", c.NoCheckPowerMode)
+	// A failed optional SSD log read also sets bit 2. Keep it out of the SAT probe.
+	resp, _ := c.exec.probeSAT(dev.name, c.NoCheckPowerMode)
 	if resp == nil || isDeviceInLowerPowerMode(resp) || isExitStatusHasAnyBit(resp, 0, 1, 2) {
 		dev.typeUnresolved = true
 		return

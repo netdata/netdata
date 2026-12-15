@@ -224,6 +224,39 @@ Matching `uiSchema` entries:
 timeout, in seconds.`; for external commands `Command execution timeout, in seconds.`; for databases `Query timeout, in
 seconds.`.
 
+The high availability option (`ha`, grammar in `src/go/plugin/framework/ownershipunit/README.md`) as the vnode form
+writes it (`src/go/plugin/framework/vnodes/config_schema.json`). A form for another subject rewrites every
+subject-dependent text for it (the section and `enabled` descriptions, and the identity `name` falls back to) and
+keeps the titles, constraints and rules:
+
+```json
+"ha": {
+  "title": "High availability",
+  "description": "Share every job that reports into this virtual node with the other Netdata Agents of a high availability group: one Agent collects them at a time, and they move between Agents together. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group.",
+  "type": ["object", "null"],
+  "properties": {
+    "enabled": {"title": "Enabled", "description": "Collect this node's jobs from one Agent of the group at a time. Every Agent of the group needs the same virtual node and jobs.", "type": "boolean"},
+    "name": {"title": "Unit name", "description": "Optional. Set the same name on every Agent. Leave empty to identify the node by its GUID.", "type": "string", "maxLength": 128, "pattern": "^[a-z0-9._-]+$"},
+    "group": {"title": "Group", "description": "Optional. The high availability group to use when this Agent runs more than one.", "type": "string", "maxLength": 64, "pattern": "^[a-z0-9][a-z0-9_-]*$"}
+  },
+  "allOf": [{"if": {"type": "object"}, "then": {"required": ["enabled"]}}]
+}
+```
+
+- `enabled` has no `default` and `ha` no `required`: the form engine writes a required boolean into every form as
+  `false`, which would add `ha` to every saved job and unshare one shared by `name` alone. The `if`/`then` asks for
+  an explicit choice once the section is used, so an empty checkbox never means shared.
+- The patterns mirror `ownershipunit.Option.Validate` and `ownership.ValidateGroupName`; the plugin alone rejects the
+  reserved Windows device names.
+- A shared vnode needs `stale_after`: the vnode form adds a root `if`/`then` rule for it when `ha.enabled` is true.
+- The section description ends with the experimental sentence while the plugin is experimental; drop it from every
+  form together when that label goes.
+
+A collector job form does not write the section: it copies `src/go/plugin/framework/ownershipunit/form_job.json`
+exactly, as the job wording of the block above, with the root rule that refuses `ha` next to a set `vnode`. Only a
+collector that can collect from another host offers it, right after `vnode` on its tab. The ownership-unit guide
+(`README.md`, "Forms and integration pages") owns the placement and the rules that check it.
+
 ## 8. Alignment With metadata.yaml
 
 - Option `description` in `metadata.yaml` (`setup.configuration.options.list[].description`) MUST equal the schema
@@ -258,9 +291,17 @@ a wrong schema; they never restate a file, and a failure is fixed in the schema,
 | `TestConfigSchemasDoNotDeclareBranchKeysAsProperties` | branch keys are not sibling properties |
 | `TestConfigSchemasOfferAlternativesOnlyThroughDependencies` | no `oneOf`/`anyOf` outside `dependencies` |
 | `TestConfigSchemasKeepDependentObjectsOpen` | no `additionalProperties: false` next to `dependencies` |
+| `TestConfigSchemasOfferHAAlike` (`config_schema_ha_test.go`) | an offered `ha` section is the canonical copy, after `vnode` |
+| `TestConfigSchemasDocumentHA` (same file) | `metadata.yaml` documents `ha` exactly when the form offers it |
 
 The file also asserts that its glob list covers every `config_schema*.json` under `src/go/plugin` except the ibm.d
 generated schemas and `framework/charttpl`, so a new schema outside the list fails the build.
+
+`TestConfigSchemaPropertiesSurviveConfigurationReadBack` (`config_readback_test.go`, every registered go.d collector)
+requires each top-level property to have a YAML field and to come back from `Configuration()`, the JSON DynCfg sends to
+the form; a missing one is lost when the job is saved. Keys DynCfg carries from the job's own configuration
+(`joboutput.CarriedKeys`, such as `ha`) need no field. Fix the config struct, or the schema when its key is not one
+the collector reads.
 
 Per-collector tests (the metadata alignment opt-in is in sections 3 and 8): test `validate()` by mutating a valid
 `Config`. Do not write tests that restate the schema (`operator-surface.md`, section 5). The section 4 default rule is a drift
@@ -279,4 +320,4 @@ decoding (`upsd`'s test).
 4. Secrets masked, usernames and paths not; no realistic credentials anywhere.
 5. Defaults equal the constructor; no `default` on precedence-driven options; no `minItems` on optional arrays.
 6. Standard options use the section 7 wording.
-7. `go test ./collector/ -run TestConfigSchemas` and the collector's own tests pass.
+7. `go test ./collector/ -run TestConfigSchema` and the collector's own tests pass.

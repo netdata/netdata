@@ -135,6 +135,13 @@ modules:
               description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by the host and port of `url`.
             - name: auth_method
               group: Authentication
               description: "How to authenticate with the BMC: `auto`, `session`, `basic`, or `none`. `auto` prefers a Redfish session and falls back to HTTP Basic."

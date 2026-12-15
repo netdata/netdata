@@ -1,6 +1,7 @@
 {
   "vnode": "test-vnode",
   "update_every": 15,
+  "autodetection_retry": 15,
   "dsn": "sqlserver://localhost:1433",
   "timeout": 5,
   "collect_disabled_jobs": true,

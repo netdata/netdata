@@ -23,23 +23,36 @@ import (
 
 const testMemberID = "11111111-1111-4111-8111-111111111111"
 
-func testDeps(t *testing.T) Dependencies {
+// testProcess is one simulated plugin process: what its group jobs borrow and the registries they share.
+type testProcess struct {
+	Dependencies
+	proc *process
+}
+
+// newTestProcess returns a process of the member with the given ID and host name, with its own state directory.
+func newTestProcess(t *testing.T, id, name string) testProcess {
 	t.Helper()
-	return Dependencies{
-		Registry: status.NewRegistry(),
-		StateDir: filepath.Join(t.TempDir(), "ha"),
-		Member: status.Member{
-			ID:   testMemberID,
-			Name: "poller-a",
+	return testProcess{
+		Dependencies: Dependencies{
+			Registry: status.NewRegistry(),
+			StateDir: filepath.Join(t.TempDir(), "ha"),
+			Member: status.Identity{
+				ID:   id,
+				Name: name,
+			},
+			Ownership: ownersvc.New(ownersvc.Endpoint{}, nil),
 		},
-		Listeners: NewListeners(),
-		Handoffs:  NewHandoffs(),
-		Ownership: ownersvc.New(ownersvc.Endpoint{}, nil),
+		proc: newProcess(),
 	}
 }
 
-func newGroup(deps Dependencies, name string) *Collector {
-	c := New(deps)
+func testProc(t *testing.T) testProcess {
+	t.Helper()
+	return newTestProcess(t, testMemberID, "poller-a")
+}
+
+func newGroup(tp testProcess, name string) *Collector {
+	c := newCollector(tp.Dependencies, tp.proc)
 	c.Name = name
 	return c
 }
@@ -49,16 +62,33 @@ func TestConfigurationSerialize(t *testing.T) {
 	require.NoError(t, err)
 	cfgYAML, err := os.ReadFile("testdata/config.yaml")
 	require.NoError(t, err)
-	collecttest.TestConfigurationSerialize(t, New(Dependencies{}), cfgJSON, cfgYAML)
+	collecttest.TestConfigurationSerialize(t, newCollector(Dependencies{}, nil), cfgJSON, cfgYAML)
 }
 
 func TestShippedArtifacts(t *testing.T) {
 	collecttest.AssertChartTemplateSchema(t, charts)
+	healthConfig, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "health", "health.d", "ha.conf"))
+	require.NoError(t, err)
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, healthConfig, charts)
+
+	metadata, err := os.ReadFile("metadata.yaml")
+	require.NoError(t, err)
+	states := map[string][]string{}
+	for _, role := range status.Roles {
+		states["role_state"] = append(states["role_state"], string(role))
+	}
+	for _, membership := range status.Memberships {
+		states["peer_state"] = append(states["peer_state"], string(membership))
+	}
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, charts, states)
+	collecttest.AssertHealthAlertsMatchMetadata(t, healthConfig, metadata)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{Defaults: true})
 }
 
-// Init and Check validate configuration only: they run on configuration tests and
-// replacement candidates while the group's runtime is live, so they must not touch
-// the state directory.
+// Init validates configuration only and Check detects nothing: they run on configuration
+// tests and replacement candidates while the group's runtime is live, so they must not
+// touch the state directory.
 func TestInitCheck(t *testing.T) {
 	tests := map[string]struct {
 		name      string
@@ -66,31 +96,31 @@ func TestInitCheck(t *testing.T) {
 		wantError bool
 	}{
 		// The grammar itself is tested with ownership.ValidateGroupName.
-		"valid":        {name: "pollers"},
+		"valid":        {name: testGroup},
 		"invalid name": {name: "Pollers", wantError: true},
 		"no registry": {
-			name:      "pollers",
+			name:      testGroup,
 			modify:    func(d *Dependencies) { d.Registry = nil },
 			wantError: true,
 		},
 		"no state directory": {
-			name:      "pollers",
+			name:      testGroup,
 			modify:    func(d *Dependencies) { d.StateDir = "" },
 			wantError: true,
 		},
 		"no Agent unique ID": {
-			name:      "pollers",
+			name:      testGroup,
 			modify:    func(d *Dependencies) { d.Member.ID = "" },
 			wantError: true,
 		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			deps := testDeps(t)
+			tp := testProc(t)
 			if test.modify != nil {
-				test.modify(&deps)
+				test.modify(&tp.Dependencies)
 			}
-			c := newGroup(deps, test.name)
+			c := newGroup(tp, test.name)
 			err := c.Init(context.Background())
 			if test.wantError {
 				require.Error(t, err)
@@ -100,24 +130,25 @@ func TestInitCheck(t *testing.T) {
 				require.NoError(t, c.Check(context.Background()))
 			}
 			c.Cleanup(context.Background())
-			if deps.StateDir != "" {
-				_, err := os.Lstat(deps.StateDir)
+			if tp.StateDir != "" {
+				_, err := os.Lstat(tp.StateDir)
 				assert.ErrorIs(t, err, os.ErrNotExist, "Init and Check must not create the state directory")
 			}
-			if deps.Registry != nil {
-				assert.Empty(t, deps.Registry.Groups())
+			if tp.Registry != nil {
+				assert.Empty(t, tp.Registry.Groups())
 			}
 		})
 	}
 }
 
-// startGroup starts Run and waits for readiness or a startup failure.
+// runningGroup is a group runtime a test started: its collector, the cancel that stops Run and Run's result.
 type runningGroup struct {
 	collector *Collector
 	cancel    context.CancelFunc
 	done      chan error
 }
 
+// startGroup starts Run and waits for readiness or a startup failure.
 func startGroup(t *testing.T, c *Collector) (*runningGroup, error) {
 	t.Helper()
 	require.NoError(t, c.Init(context.Background()))
@@ -162,26 +193,26 @@ func (r *runningGroup) stop(t *testing.T) {
 // A group without a listener has nobody to wait for: it takes the active role at
 // every process start, with a higher epoch.
 func TestRunTakesOverWithAHigherEpochOnEveryStart(t *testing.T) {
-	deps := testDeps(t)
+	tp := testProc(t)
 	since := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 	for wantEpoch := uint64(1); wantEpoch <= 3; wantEpoch++ {
 		// A process start: no state is carried over from the previous runtime.
-		deps.Handoffs = NewHandoffs()
-		c := newGroup(deps, "pollers")
+		tp.proc = newProcess()
+		c := newGroup(tp, testGroup)
 		c.now = func() time.Time { return since }
 		r, err := startGroup(t, c)
 		require.NoError(t, err)
 
-		st, err := readState(statePath(deps.StateDir, "pollers"))
+		st, err := loadState(tp.StateDir, testGroup)
 		require.NoError(t, err)
-		assert.Equal(t, groupState{
+		assert.Equal(t, persistedState{
 			TakeoverEpoch: wantEpoch,
 		}, st, "the epoch is durable before readiness")
 		assert.Equal(t, []status.Group{{
-			Name: "pollers",
-			Members: []status.MemberState{{
-				Member:     deps.Member,
+			Name: testGroup,
+			Members: []status.MemberRow{{
+				Identity:   tp.Member,
 				Local:      true,
 				Membership: status.MembershipAlive,
 				Role:       status.RoleActive,
@@ -189,28 +220,28 @@ func TestRunTakesOverWithAHigherEpochOnEveryStart(t *testing.T) {
 				Since:      since,
 				Status:     statusNoListener,
 			}},
-		}}, deps.Registry.Groups())
+		}}, tp.Registry.Groups())
 
 		r.stop(t)
-		assert.Empty(t, deps.Registry.Groups(), "a stopped group is withdrawn")
+		assert.Empty(t, tp.Registry.Groups(), "a stopped group is withdrawn")
 		c.Cleanup(context.Background())
 	}
 }
 
 // Groups side by side keep separate state files and separate rows.
 func TestRunGroupsAreIndependent(t *testing.T) {
-	deps := testDeps(t)
-	_, err := startGroup(t, newGroup(deps, "a"))
+	tp := testProc(t)
+	_, err := startGroup(t, newGroup(tp, "a"))
 	require.NoError(t, err)
-	b, err := startGroup(t, newGroup(deps, "b"))
+	b, err := startGroup(t, newGroup(tp, "b"))
 	require.NoError(t, err)
 	b.stop(t)
-	deps.Handoffs = NewHandoffs()
-	_, err = startGroup(t, newGroup(deps, "b"))
+	tp.proc = newProcess()
+	_, err = startGroup(t, newGroup(tp, "b"))
 	require.NoError(t, err)
 
 	epochs := map[string]uint64{}
-	for _, g := range deps.Registry.Groups() {
+	for _, g := range tp.Registry.Groups() {
 		require.Len(t, g.Members, 1)
 		epochs[g.Name] = g.Members[0].Epoch
 	}
@@ -228,7 +259,7 @@ func TestRunRefusesUntrustedState(t *testing.T) {
 				require.NoError(t, os.MkdirAll(stateDir, 0o750))
 				target := filepath.Join(outside, "elsewhere.json")
 				require.NoError(t, os.WriteFile(target, []byte(`{"takeover_epoch":7}`), 0o640))
-				require.NoError(t, os.Symlink(target, statePath(stateDir, "pollers")))
+				require.NoError(t, os.Symlink(target, statePath(stateDir, testGroup)))
 			},
 		},
 		"state directory is a symbolic link": {
@@ -260,20 +291,20 @@ func TestRunRefusesUntrustedState(t *testing.T) {
 		}{
 			prepare: func(t *testing.T, stateDir, _ string) {
 				require.NoError(t, os.MkdirAll(stateDir, 0o750))
-				require.NoError(t, os.WriteFile(statePath(stateDir, "pollers"), []byte(content), 0o640))
+				require.NoError(t, os.WriteFile(statePath(stateDir, testGroup), []byte(content), 0o640))
 			},
 		}
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			deps := testDeps(t)
+			tp := testProc(t)
 			outside := t.TempDir()
-			test.prepare(t, deps.StateDir, outside)
+			test.prepare(t, tp.StateDir, outside)
 			before := snapshotDir(t, outside)
 
-			_, err := startGroup(t, newGroup(deps, "pollers"))
+			_, err := startGroup(t, newGroup(tp, testGroup))
 			require.Error(t, err)
-			assert.Empty(t, deps.Registry.Groups())
+			assert.Empty(t, tp.Registry.Groups())
 			assert.Equal(t, before, snapshotDir(t, outside), "nothing is written through the link")
 		})
 	}
@@ -293,20 +324,20 @@ func snapshotDir(t *testing.T, dir string) map[string]string {
 }
 
 func TestRunReturnsOnCancellationBeforeStart(t *testing.T) {
-	deps := testDeps(t)
-	c := newGroup(deps, "pollers")
+	tp := testProc(t)
+	c := newGroup(tp, testGroup)
 	require.NoError(t, c.Init(context.Background()))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	err := c.Run(ctx, func() { t.Error("ready after cancellation") })
 	require.ErrorIs(t, err, context.Canceled)
-	_, err = os.Lstat(deps.StateDir)
+	_, err = os.Lstat(tp.StateDir)
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestCollect(t *testing.T) {
-	deps := testDeps(t)
-	c := newGroup(deps, "pollers")
+	tp := testProc(t)
+	c := newGroup(tp, testGroup)
 
 	_, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
 	require.Error(t, err, "no samples before the runtime holds a role")
@@ -328,6 +359,7 @@ func TestCollect(t *testing.T) {
 		"units_owned_here":                        0,
 		"units_owned_elsewhere":                   0,
 		"units_no_owner":                          0,
+		"units_no_owner_overdue":                  0,
 		"units_single_candidate":                  0,
 		"units_shared_node":                       0,
 	}, got)
@@ -343,7 +375,7 @@ func TestCollect(t *testing.T) {
 // its role, epoch and the time it took the role; after it, a group without a
 // listener takes over again.
 func TestRunCarriesOverTheRole(t *testing.T) {
-	deps := testDeps(t)
+	tp := testProc(t)
 	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	now := start
 	clock := func() time.Time { return now }
@@ -360,15 +392,15 @@ func TestRunCarriesOverTheRole(t *testing.T) {
 	}
 	for _, test := range tests {
 		now = now.Add(test.after)
-		c := newGroup(deps, "pollers")
+		c := newGroup(tp, testGroup)
 		c.now = clock
 		r, err := startGroup(t, c)
 		require.NoError(t, err)
-		local, ok := c.localState()
+		latest, ok := c.latestReport()
 		require.True(t, ok)
-		assert.Equal(t, status.RoleActive, local.role, "after %v", test.after)
-		assert.Equal(t, test.wantEpoch, local.epoch, "after %v", test.after)
-		groups := deps.Registry.Groups()
+		assert.Equal(t, status.RoleActive, latest.role, "after %v", test.after)
+		assert.Equal(t, test.wantEpoch, latest.epoch, "after %v", test.after)
+		groups := tp.Registry.Groups()
 		require.Len(t, groups, 1)
 		require.Len(t, groups[0].Members, 1)
 		assert.Equal(t, test.wantSince, groups[0].Members[0].Since, "after %v", test.after)
@@ -429,12 +461,12 @@ func TestInitNetworkOptions(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			deps := testDeps(t)
+			tp := testProc(t)
 			if test.otherHeld {
 				// Any address on the same port conflicts.
-				require.NoError(t, deps.Listeners.Claim("10.0.0.9:7946", "other"))
+				require.NoError(t, tp.proc.listeners.Claim("10.0.0.9:7946", "other"))
 			}
-			c := newGroup(deps, "pollers")
+			c := newGroup(tp, testGroup)
 			test.modify(c)
 			err := c.Init(context.Background())
 			if !test.wantError {

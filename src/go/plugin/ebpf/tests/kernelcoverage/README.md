@@ -372,6 +372,29 @@ attempting to attach probes.
 sudo env NETDATA_EBPF_TEST_NO_BTF=1 ./coverage.test -test.v -test.run '^TestNoKernelBTF$'
 ```
 
+## Check TCP accept queue overflows
+
+Use a quiet, disposable Linux guest with kernel BTF, IPv4 and IPv6 loopback,
+and privileges to attach the probes. Keep unrelated inbound traffic idle.
+This check binds each listener before tracing starts and reads its socket
+cookie only after a burst. It checks IPv4, native IPv6 and IPv4-mapped IPv6,
+listener identity after close, interval rotation and cumulative counters.
+
+```sh
+sudo env NETDATA_EBPF_TEST_TCP_ACCEPT_OVERFLOWS=1 \
+    ./coverage.test -test.v -test.run '^TestTCPAcceptOverflows$'
+```
+
+To verify workload labels, run the test in a cgroup v2 leaf with a 63-byte
+name and set `NETDATA_EBPF_TEST_TCP_WORKLOAD` to that name. Repeat with a
+64-byte leaf and set the variable to an empty string.
+
+For a live comparison, baseline each receiving namespace's
+`TcpExt.ListenOverflows` and leave tracing active through listener close.
+Bracket the final map sample with stable kernel readings. A socket's drop
+counter includes other events and cannot establish an overflow split
+between co-bound listeners. See the [attribution checks](../../validation-findings.md#tcp-accept-queue-overflows).
+
 ## Check outbound TCP retransmissions
 
 Use a quiet, disposable Linux VM with kernel BTF, loopback IPv4 and IPv6

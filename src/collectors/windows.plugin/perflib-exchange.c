@@ -28,317 +28,15 @@ static void exchange_instance_chart_id(
         (unsigned long long)hash);
 }
 
-struct exchange_proxy {
-    usec_t last_collected;
-
-    RRDSET *st_exchange_http_proxy_avg_auth_latency;
-    RRDSET *st_exchange_http_proxy_avg_cas_processing_latency;
-    RRDSET *st_exchange_http_proxy_mailbox_proxy_failure;
-    RRDSET *st_exchange_http_proxy_server_location_avg_latency;
-    RRDSET *st_exchange_http_proxy_outstanding_proxy_requests;
-    RRDSET *st_exchange_http_proxy_requests_total;
-
-    RRDDIM *rd_exchange_http_proxy_avg_auth_latency;
-    RRDDIM *rd_exchange_http_proxy_avg_cas_processing_latency;
-    RRDDIM *rd_exchange_http_proxy_mailbox_proxy_failure;
-    RRDDIM *rd_exchange_http_proxy_server_location_avg_latency;
-    RRDDIM *rd_exchange_http_proxy_outstanding_proxy_requests;
-    RRDDIM *rd_exchange_http_proxy_requests_total;
-
-    COUNTER_DATA exchangeProxyAvgAuthLatency;
-    COUNTER_DATA exchangeProxyAvgCasProcessingLatency;
-    COUNTER_DATA exchangeProxyMailboxProxyFailure;
-    COUNTER_DATA exchangeProxyMailboxServerLocator;
-    COUNTER_DATA exchangeProxyOutstandingProxy;
-    COUNTER_DATA exchangeProxyRequestsTotal;
-};
-
-struct exchange_workload {
-    usec_t last_collected;
-
-    RRDSET *st_exchange_workload_active_tasks;
-    RRDSET *st_exchange_workload_complete_tasks;
-    RRDSET *st_exchange_workload_queued_tasks;
-    RRDSET *st_exchange_workload_yielded_tasks;
-    RRDSET *st_exchange_workload_activity_status;
-
-    RRDDIM *rd_exchange_workload_active_tasks;
-    RRDDIM *rd_exchange_workload_complete_tasks;
-    RRDDIM *rd_exchange_workload_queued_tasks;
-    RRDDIM *rd_exchange_workload_yielded_tasks;
-    RRDDIM *rd_exchange_workload_activity_active_status;
-    RRDDIM *rd_exchange_workload_activity_paused_status;
-
-    COUNTER_DATA exchangeWorkloadActiveTasks;
-    COUNTER_DATA exchangeWorkloadCompleteTasks;
-    COUNTER_DATA exchangeWorkloadQueueTasks;
-    COUNTER_DATA exchangeWorkloadYieldedTasks;
-    COUNTER_DATA exchangeWorkloadActivityStatus;
-};
-
-struct exchange_queue {
-    usec_t last_collected;
-
-    RRDSET *st_exchange_queue_active_mailbox;
-    RRDSET *st_exchange_queue_external_active_remote_delivery;
-    RRDSET *st_exchange_queue_external_largest_delivery;
-    RRDSET *st_exchange_queue_internal_active_remote_delivery;
-    RRDSET *st_exchange_queue_internal_largest_delivery;
-    RRDSET *st_exchange_queue_retry_mailbox_delivery;
-    RRDSET *st_exchange_queue_unreachable;
-    RRDSET *st_exchange_queue_poison;
-    RRDSET *st_exchange_queue_messages_queued_for_delivery_total;
-    RRDSET *st_exchange_queue_messages_submitted_total;
-    RRDSET *st_exchange_queue_messages_delayed_total;
-    RRDSET *st_exchange_queue_messages_completed_delivery_total;
-    RRDSET *st_exchange_queue_aggregate_shadow_queue_length;
-    RRDSET *st_exchange_queue_submission_queue_length;
-    RRDSET *st_exchange_queue_delay_queue_length;
-    RRDSET *st_exchange_queue_items_completed_delivery_total;
-    RRDSET *st_exchange_queue_items_queued_for_delivery_expired_total;
-    RRDSET *st_exchange_queue_items_queued_for_delivery_total;
-    RRDSET *st_exchange_queue_items_resubmitted_total;
-
-    RRDDIM *rd_exchange_queue_active_mailbox;
-    RRDDIM *rd_exchange_queue_external_active_remote_delivery;
-    RRDDIM *rd_exchange_queue_external_largest_delivery;
-    RRDDIM *rd_exchange_queue_internal_active_remote_delivery;
-    RRDDIM *rd_exchange_queue_internal_largest_delivery;
-    RRDDIM *rd_exchange_queue_retry_mailbox_delivery;
-    RRDDIM *rd_exchange_queue_unreachable;
-    RRDDIM *rd_exchange_queue_poison;
-    RRDDIM *rd_exchange_queue_messages_queued_for_delivery_total;
-    RRDDIM *rd_exchange_queue_messages_submitted_total;
-    RRDDIM *rd_exchange_queue_messages_delayed_total;
-    RRDDIM *rd_exchange_queue_messages_completed_delivery_total;
-    RRDDIM *rd_exchange_queue_aggregate_shadow_queue_length;
-    RRDDIM *rd_exchange_queue_submission_queue_length;
-    RRDDIM *rd_exchange_queue_delay_queue_length;
-    RRDDIM *rd_exchange_queue_items_completed_delivery_total;
-    RRDDIM *rd_exchange_queue_items_queued_for_delivery_expired_total;
-    RRDDIM *rd_exchange_queue_items_queued_for_delivery_total;
-    RRDDIM *rd_exchange_queue_items_resubmitted_total;
-
-    COUNTER_DATA exchangeTransportQueuesActiveMailboxDelivery;
-    COUNTER_DATA exchangeTransportQueuesExternalActiveRemoteDelivery;
-    COUNTER_DATA exchangeTransportQueuesExternalLargestDelivery;
-    COUNTER_DATA exchangeTransportQueuesInternalActiveRemoteDelivery;
-    COUNTER_DATA exchangeTransportQueuesInternalLargestDelivery;
-    COUNTER_DATA exchangeTransportQueuesRetryMailboxDelivery;
-    COUNTER_DATA exchangeTransportQueuesUnreachable;
-    COUNTER_DATA exchangeTransportQueuesPoison;
-    COUNTER_DATA exchangeTransportQueuesMessagesQueuedForDeliveryTotal;
-    COUNTER_DATA exchangeTransportQueuesMessagesSubmittedTotal;
-    COUNTER_DATA exchangeTransportQueuesMessagesDelayedTotal;
-    COUNTER_DATA exchangeTransportQueuesMessagesCompletedDeliveryTotal;
-    COUNTER_DATA exchangeTransportQueuesAggregateShadowQueueLength;
-    COUNTER_DATA exchangeTransportQueuesSubmissionQueueLength;
-    COUNTER_DATA exchangeTransportQueuesDelayQueueLength;
-    COUNTER_DATA exchangeTransportQueuesItemsCompletedDeliveryTotal;
-    COUNTER_DATA exchangeTransportQueuesItemsQueuedForDeliveryExpiredTotal;
-    COUNTER_DATA exchangeTransportQueuesItemsQueuedForDeliveryTotal;
-    COUNTER_DATA exchangeTransportQueuesItemsResubmittedTotal;
-};
-
-struct exchange_ad_access_process {
-    usec_t last_collected;
-
-    RRDSET *st_exchange_ldap_read_time;
-    RRDSET *st_exchange_ldap_search_time;
-    RRDSET *st_exchange_ldap_write_time;
-    RRDSET *st_exchange_ldap_read_operations;
-    RRDSET *st_exchange_ldap_search_operations;
-    RRDSET *st_exchange_ldap_write_operations;
-    RRDSET *st_exchange_ldap_timeout_errors;
-    RRDSET *st_exchange_ldap_long_running_ops;
-
-    RRDDIM *rd_exchange_ldap_read_time;
-    RRDDIM *rd_exchange_ldap_search_time;
-    RRDDIM *rd_exchange_ldap_write_time;
-    RRDDIM *rd_exchange_ldap_read_operations;
-    RRDDIM *rd_exchange_ldap_search_operations;
-    RRDDIM *rd_exchange_ldap_write_operations;
-    RRDDIM *rd_exchange_ldap_timeout_errors;
-    RRDDIM *rd_exchange_ldap_long_running_ops;
-
-    COUNTER_DATA exchangeLDAPReadTime;
-    COUNTER_DATA exchangeLDAPSearchTime;
-    COUNTER_DATA exchangeLDAPWriteTime;
-    COUNTER_DATA exchangeLDAPTimeoutErrors;
-    COUNTER_DATA exchangeLDAPLongRunningOps;
-};
-
-DICTIONARY *exchange_proxies;
-DICTIONARY *exchange_workloads;
-DICTIONARY *exchange_queues;
-DICTIONARY *exchange_ad_access_processes;
-
-static void exchange_proxy_initialize_variables(struct exchange_proxy *ep)
+// Per-instance chart ids keep their hashed form: the set's id_prefix is the group, the row id the metric.
+static void exchange_chart_id(
+    const struct perflib_instance_chart_set *set,
+    const struct perflib_chart *chart,
+    const char *instance_id,
+    char *id,
+    size_t size)
 {
-    ep->exchangeProxyAvgAuthLatency.key = "Average Authentication Latency";
-    ep->exchangeProxyAvgCasProcessingLatency.key = "Average ClientAccess Server Processing Latency";
-    ep->exchangeProxyMailboxProxyFailure.key = "Mailbox Server Proxy Failure Rate";
-    ep->exchangeProxyMailboxServerLocator.key = "MailboxServerLocator Average Latency (Moving Average)";
-    ep->exchangeProxyOutstandingProxy.key = "Outstanding Proxy Requests";
-    ep->exchangeProxyRequestsTotal.key = "Proxy Requests/Sec";
-}
-
-static void
-dict_exchange_insert_proxy_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
-{
-    struct exchange_proxy *ep = value;
-
-    exchange_proxy_initialize_variables(ep);
-}
-
-static void dict_exchange_delete_proxy_cb(
-    const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
-{
-    struct exchange_proxy *ep = value;
-    rrdset_is_obsolete___safe_from_collector_thread(ep->st_exchange_http_proxy_avg_auth_latency);
-    rrdset_is_obsolete___safe_from_collector_thread(ep->st_exchange_http_proxy_avg_cas_processing_latency);
-    rrdset_is_obsolete___safe_from_collector_thread(ep->st_exchange_http_proxy_mailbox_proxy_failure);
-    rrdset_is_obsolete___safe_from_collector_thread(ep->st_exchange_http_proxy_server_location_avg_latency);
-    rrdset_is_obsolete___safe_from_collector_thread(ep->st_exchange_http_proxy_outstanding_proxy_requests);
-    rrdset_is_obsolete___safe_from_collector_thread(ep->st_exchange_http_proxy_requests_total);
-}
-
-static void exchange_workload_initialize_variables(struct exchange_workload *ew)
-{
-    ew->exchangeWorkloadActiveTasks.key = "ActiveTasks";
-    ew->exchangeWorkloadCompleteTasks.key = "CompletedTasks";
-    ew->exchangeWorkloadQueueTasks.key = "QueuedTasks";
-    ew->exchangeWorkloadYieldedTasks.key = "YieldedTasks";
-    ew->exchangeWorkloadActivityStatus.key = "Active";
-}
-
-static void
-dict_exchange_insert_workload_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
-{
-    struct exchange_workload *ew = value;
-
-    exchange_workload_initialize_variables(ew);
-}
-
-static void dict_exchange_delete_workload_cb(
-    const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
-{
-    struct exchange_workload *ew = value;
-    rrdset_is_obsolete___safe_from_collector_thread(ew->st_exchange_workload_active_tasks);
-    rrdset_is_obsolete___safe_from_collector_thread(ew->st_exchange_workload_complete_tasks);
-    rrdset_is_obsolete___safe_from_collector_thread(ew->st_exchange_workload_queued_tasks);
-    rrdset_is_obsolete___safe_from_collector_thread(ew->st_exchange_workload_yielded_tasks);
-    rrdset_is_obsolete___safe_from_collector_thread(ew->st_exchange_workload_activity_status);
-}
-
-static void exchange_queue_initialize_variables(struct exchange_queue *eq)
-{
-    eq->exchangeTransportQueuesActiveMailboxDelivery.key = "Active Mailbox Delivery Queue Length";
-    eq->exchangeTransportQueuesExternalActiveRemoteDelivery.key = "External Active Remote Delivery Queue Length";
-    eq->exchangeTransportQueuesExternalLargestDelivery.key = "External Largest Delivery Queue Length";
-    eq->exchangeTransportQueuesInternalActiveRemoteDelivery.key = "Internal Active Remote Delivery Queue Length";
-    eq->exchangeTransportQueuesInternalLargestDelivery.key = "Internal Largest Delivery Queue Length";
-    eq->exchangeTransportQueuesRetryMailboxDelivery.key = "Retry Mailbox Delivery Queue Length";
-    eq->exchangeTransportQueuesPoison.key = "Poison Queue Length";
-    eq->exchangeTransportQueuesUnreachable.key = "Unreachable Queue Length";
-    eq->exchangeTransportQueuesMessagesQueuedForDeliveryTotal.key = "Messages Queued For Delivery Total";
-    eq->exchangeTransportQueuesMessagesSubmittedTotal.key = "Messages Submitted Total";
-    eq->exchangeTransportQueuesMessagesDelayedTotal.key = "Messages Delayed Total";
-    eq->exchangeTransportQueuesMessagesCompletedDeliveryTotal.key = "Messages Completed Delivery Total";
-    eq->exchangeTransportQueuesAggregateShadowQueueLength.key = "Aggregate Shadow Queue Length";
-    eq->exchangeTransportQueuesSubmissionQueueLength.key = "Submission Queue Length";
-    eq->exchangeTransportQueuesDelayQueueLength.key = "Delay Queue Length";
-    eq->exchangeTransportQueuesItemsCompletedDeliveryTotal.key = "Items Completed Delivery Total";
-    eq->exchangeTransportQueuesItemsQueuedForDeliveryExpiredTotal.key = "Items Queued For Delivery Expired Total";
-    eq->exchangeTransportQueuesItemsQueuedForDeliveryTotal.key = "Items Queued For Delivery Total";
-    eq->exchangeTransportQueuesItemsResubmittedTotal.key = "Items Resubmitted Total";
-}
-
-static void
-dict_exchange_insert_queue_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
-{
-    struct exchange_queue *eq = value;
-
-    exchange_queue_initialize_variables(eq);
-}
-
-static void dict_exchange_delete_queue_cb(
-    const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
-{
-    struct exchange_queue *eq = value;
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_active_mailbox);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_external_active_remote_delivery);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_external_largest_delivery);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_internal_active_remote_delivery);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_internal_largest_delivery);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_retry_mailbox_delivery);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_unreachable);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_poison);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_messages_queued_for_delivery_total);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_messages_submitted_total);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_messages_delayed_total);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_messages_completed_delivery_total);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_aggregate_shadow_queue_length);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_submission_queue_length);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_delay_queue_length);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_items_completed_delivery_total);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_items_queued_for_delivery_expired_total);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_items_queued_for_delivery_total);
-    rrdset_is_obsolete___safe_from_collector_thread(eq->st_exchange_queue_items_resubmitted_total);
-}
-
-static void exchange_ad_access_initialize_variables(struct exchange_ad_access_process *ea)
-{
-    ea->exchangeLDAPReadTime.key = "LDAP Read Time";
-    ea->exchangeLDAPSearchTime.key = "LDAP Search Time";
-    ea->exchangeLDAPWriteTime.key = "LDAP Write Time";
-    ea->exchangeLDAPTimeoutErrors.key = "LDAP Timeout Errors/sec";
-    ea->exchangeLDAPLongRunningOps.key = "Long Running LDAP Operations/min";
-}
-
-static void dict_exchange_insert_ad_access_cb(
-    const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
-{
-    struct exchange_ad_access_process *ea = value;
-
-    exchange_ad_access_initialize_variables(ea);
-}
-
-static void dict_exchange_delete_ad_access_cb(
-    const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
-{
-    struct exchange_ad_access_process *ea = value;
-    rrdset_is_obsolete___safe_from_collector_thread(ea->st_exchange_ldap_read_time);
-    rrdset_is_obsolete___safe_from_collector_thread(ea->st_exchange_ldap_search_time);
-    rrdset_is_obsolete___safe_from_collector_thread(ea->st_exchange_ldap_write_time);
-    rrdset_is_obsolete___safe_from_collector_thread(ea->st_exchange_ldap_read_operations);
-    rrdset_is_obsolete___safe_from_collector_thread(ea->st_exchange_ldap_search_operations);
-    rrdset_is_obsolete___safe_from_collector_thread(ea->st_exchange_ldap_write_operations);
-    rrdset_is_obsolete___safe_from_collector_thread(ea->st_exchange_ldap_timeout_errors);
-    rrdset_is_obsolete___safe_from_collector_thread(ea->st_exchange_ldap_long_running_ops);
-}
-
-static void initialize(void)
-{
-    exchange_proxies = dictionary_create_advanced(
-        DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct exchange_proxy));
-    dictionary_register_insert_callback(exchange_proxies, dict_exchange_insert_proxy_cb, NULL);
-    dictionary_register_delete_callback(exchange_proxies, dict_exchange_delete_proxy_cb, NULL);
-
-    exchange_workloads = dictionary_create_advanced(
-        DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct exchange_workload));
-    dictionary_register_insert_callback(exchange_workloads, dict_exchange_insert_workload_cb, NULL);
-    dictionary_register_delete_callback(exchange_workloads, dict_exchange_delete_workload_cb, NULL);
-
-    exchange_queues = dictionary_create_advanced(
-        DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct exchange_queue));
-    dictionary_register_insert_callback(exchange_queues, dict_exchange_insert_queue_cb, NULL);
-    dictionary_register_delete_callback(exchange_queues, dict_exchange_delete_queue_cb, NULL);
-
-    exchange_ad_access_processes = dictionary_create_advanced(
-        DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE, NULL, sizeof(struct exchange_ad_access_process));
-    dictionary_register_insert_callback(exchange_ad_access_processes, dict_exchange_insert_ad_access_cb, NULL);
-    dictionary_register_delete_callback(exchange_ad_access_processes, dict_exchange_delete_ad_access_cb, NULL);
+    exchange_instance_chart_id(id, size, set->id_prefix, instance_id, chart->id);
 }
 
 #define EXCHANGE_TIME_PRECISION 1000000
@@ -378,46 +76,496 @@ static bool exchange_ldap_time_microseconds(const COUNTER_DATA *counter, collect
     }
 }
 
-static void netdata_exchange_ldap_operations(
-    COUNTER_DATA *counter,
-    RRDSET **st,
-    RRDDIM **rd,
-    const char *process,
-    const char *operation,
-    const char *title,
-    int priority,
-    int update_every)
+static bool exchange_ldap_time_values(
+    const struct perflib_chart *chart __maybe_unused,
+    const struct perflib_instance *inst __maybe_unused,
+    COUNTER_DATA *counters,
+    collected_number *values)
 {
-    if (counter->current.CounterType != PERF_AVERAGE_TIMER && counter->current.CounterType != PERF_AVERAGE_BULK)
-        return;
-
-    if (unlikely(!*st)) {
-        char metric[64], context[80], id[RRD_ID_LENGTH_MAX + 1];
-        snprintfz(metric, sizeof(metric), "ldap_%s_operations_total", operation);
-        snprintfz(context, sizeof(context), "exchange.%s", metric);
-        exchange_instance_chart_id(id, sizeof(id), "ad_access", process, metric);
-
-        *st = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "ad_access",
-            context,
-            title,
-            "operations/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            priority,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        *rd = rrddim_add(*st, "operations", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-        rrdlabels_add((*st)->rrdlabels, "process", process, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(*st, *rd, (collected_number)counter->current.Time);
-    rrdset_done(*st);
+    return exchange_ldap_time_microseconds(&counters[0], &values[0]);
 }
+
+// An LDAP time counter is an average; its base, which perflib keeps in Time, counts the operations.
+static bool exchange_ldap_operations_values(
+    const struct perflib_chart *chart __maybe_unused,
+    const struct perflib_instance *inst __maybe_unused,
+    COUNTER_DATA *counters,
+    collected_number *values)
+{
+    if (counters[0].current.CounterType != PERF_AVERAGE_TIMER && counters[0].current.CounterType != PERF_AVERAGE_BULK)
+        return false;
+
+    values[0] = (collected_number)counters[0].current.Time;
+    return true;
+}
+
+// dimensions: active, paused
+static bool exchange_workload_activity_values(
+    const struct perflib_chart *chart __maybe_unused,
+    const struct perflib_instance *inst __maybe_unused,
+    COUNTER_DATA *counters,
+    collected_number *values)
+{
+    bool active = (bool)counters[0].current.Data;
+    values[0] = (collected_number)active;
+    values[1] = (collected_number)!active;
+    return true;
+}
+
+static const struct perflib_chart exchange_ad_access_charts[] = {
+    {
+        .id = "ldap_read_time_sec",
+        .family = "ad_access",
+        .context = "exchange.ldap_read_time_sec",
+        .title = "Time to send an LDAP read request and receive a response.",
+        .units = "seconds",
+        .priority = PRIO_EXCHANGE_LDAP_READ_TIME,
+        .chart_type = RRDSET_TYPE_LINE,
+        .instance_values = exchange_ldap_time_values,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("LDAP Read Time", "read", 1, EXCHANGE_TIME_PRECISION, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "ldap_read_operations_total",
+        .family = "ad_access",
+        .context = "exchange.ldap_read_operations_total",
+        .title = "LDAP read operations.",
+        .units = "operations/s",
+        .priority = PRIO_EXCHANGE_LDAP_READ_OPERATIONS,
+        .chart_type = RRDSET_TYPE_LINE,
+        .instance_values = exchange_ldap_operations_values,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("LDAP Read Time", "operations", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "ldap_search_time_sec",
+        .family = "ad_access",
+        .context = "exchange.ldap_search_time_sec",
+        .title = "Time to send an LDAP search request and receive a response.",
+        .units = "seconds",
+        .priority = PRIO_EXCHANGE_LDAP_SEARCH_TIME,
+        .chart_type = RRDSET_TYPE_LINE,
+        .instance_values = exchange_ldap_time_values,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("LDAP Search Time", "search", 1, EXCHANGE_TIME_PRECISION, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "ldap_search_operations_total",
+        .family = "ad_access",
+        .context = "exchange.ldap_search_operations_total",
+        .title = "LDAP search operations.",
+        .units = "operations/s",
+        .priority = PRIO_EXCHANGE_LDAP_SEARCH_OPERATIONS,
+        .chart_type = RRDSET_TYPE_LINE,
+        .instance_values = exchange_ldap_operations_values,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("LDAP Search Time", "operations", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "ldap_write_time_sec",
+        .family = "ad_access",
+        .context = "exchange.ldap_write_time_sec",
+        .title = "Time to send an LDAP add, modify, or delete request and receive a response.",
+        .units = "seconds",
+        .priority = PRIO_EXCHANGE_LDAP_WRITE_TIME,
+        .chart_type = RRDSET_TYPE_LINE,
+        .instance_values = exchange_ldap_time_values,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("LDAP Write Time", "write", 1, EXCHANGE_TIME_PRECISION, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "ldap_write_operations_total",
+        .family = "ad_access",
+        .context = "exchange.ldap_write_operations_total",
+        .title = "LDAP write operations.",
+        .units = "operations/s",
+        .priority = PRIO_EXCHANGE_LDAP_WRITE_OPERATIONS,
+        .chart_type = RRDSET_TYPE_LINE,
+        .instance_values = exchange_ldap_operations_values,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("LDAP Write Time", "operations", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+};
+
+static const struct perflib_chart exchange_proxy_charts[] = {
+    {
+        .id = "avg_auth_latency",
+        .family = "proxy",
+        .context = "exchange.http_proxy_avg_auth_latency",
+        .title = "Average time spent authenticating CAS requests.",
+        .units = "seconds",
+        .priority = PRIO_EXCHANGE_PROXY_AVG_AUTH_LATENCY,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Average Authentication Latency", "latency", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "avg_cas_processing_latency_sec",
+        .family = "proxy",
+        .context = "exchange.http_proxy_avg_cas_processing_latency_sec",
+        .title = "Average latency (sec) of CAS processing time.",
+        .units = "seconds",
+        .priority = PRIO_EXCHANGE_PROXY_AVG_CAS_PROCESSING_LATENCY,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Average ClientAccess Server Processing Latency", "latency", 1, 1000, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "mailbox_proxy_failure_rate",
+        .family = "proxy",
+        .context = "exchange.http_proxy_mailbox_proxy_failure_rate",
+        .title = "Percentage of failures between this CAS and MBX servers.",
+        .units = "percentage",
+        .priority = PRIO_EXCHANGE_PROXY_MAILBOX_PROXY_FAILURE,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Mailbox Server Proxy Failure Rate", "failures", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "mailbox_server_locator_avg_latency_sec",
+        .family = "proxy",
+        .context = "exchange.http_proxy_mailbox_server_locator_avg_latency_sec",
+        .title = "Average latency of MailboxServerLocator web service calls.",
+        .units = "seconds",
+        .priority = PRIO_EXCHANGE_PROXY_SERVER_LOCATOR_AVG_LATENCY,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("MailboxServerLocator Average Latency (Moving Average)", "latency", 1, 1000, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "outstanding_proxy_requests",
+        .family = "proxy",
+        .context = "exchange.http_proxy_outstanding_proxy_requests",
+        .title = "Concurrent outstanding proxy requests.",
+        .units = "requests",
+        .priority = PRIO_EXCHANGE_PROXY_OUTSTANDING_PROXY_REQUESTS,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Outstanding Proxy Requests", "requests", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "requests_total",
+        .family = "proxy",
+        .context = "exchange.http_proxy_requests",
+        .title = "Number of proxy requests processed each second.",
+        .units = "requests/s",
+        .priority = PRIO_EXCHANGE_PROXY_REQUESTS_TOTAL,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Proxy Requests/Sec", "requests", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+};
+
+static const struct perflib_chart exchange_workload_charts[] = {
+    {
+        .id = "tasks",
+        .family = "workload",
+        .context = "exchange.workload_active_tasks",
+        .title = "Workload active tasks.",
+        .units = "tasks",
+        .priority = PRIO_EXCHANGE_WORKLOAD_ACTIVE_TASKS,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("ActiveTasks", "active", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "completed_tasks",
+        .family = "workload",
+        .context = "exchange.workload_completed_tasks",
+        .title = "Workload completed tasks.",
+        .units = "tasks/s",
+        .priority = PRIO_EXCHANGE_WORKLOAD_COMPLETE_TASKS,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("CompletedTasks", "completed", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "queued_tasks",
+        .family = "workload",
+        .context = "exchange.workload_queued_tasks",
+        .title = "Workload queued tasks.",
+        .units = "tasks",
+        .priority = PRIO_EXCHANGE_WORKLOAD_QUEUE_TASKS,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("QueuedTasks", "queued", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "yielded_tasks",
+        .family = "workload",
+        .context = "exchange.workload_yielded_tasks",
+        .title = "Workload yielded tasks.",
+        .units = "tasks/s",
+        .priority = PRIO_EXCHANGE_WORKLOAD_YIELDED_TASKS,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("YieldedTasks", "yielded", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "activity_status",
+        .family = "workload",
+        .context = "exchange.workload_activity_status",
+        .title = "Workload activity status.",
+        .units = "status",
+        .priority = PRIO_EXCHANGE_WORKLOAD_ACTIVITY,
+        .chart_type = RRDSET_TYPE_LINE,
+        .instance_values = exchange_workload_activity_values,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Active", "active", 1, 1, RRD_ALGORITHM_ABSOLUTE),
+            PERFLIB_DIM(NULL, "paused", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+};
+
+static const struct perflib_chart exchange_queue_charts[] = {
+    {
+        .id = "active_mailbox_delivery",
+        .family = "queue",
+        .context = "exchange.transport_queues_active_mail_box_delivery",
+        .title = "Active Mailbox Delivery Queue length.",
+        .units = "messages",
+        .priority = PRIO_EXCHANGE_QUEUE_ACTIVE_MAILBOX_DELIVERY,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Active Mailbox Delivery Queue Length", "active", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "external_active_remote_delivery",
+        .family = "queue",
+        .context = "exchange.transport_queues_external_active_remote_delivery",
+        .title = "External Active Remote Delivery Queue length.",
+        .units = "messages",
+        .priority = PRIO_EXCHANGE_QUEUE_EXTERNAL_ACTIVE_REMOTE_DELIVERY,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("External Active Remote Delivery Queue Length", "active", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "external_largest_delivery",
+        .family = "queue",
+        .context = "exchange.transport_queues_external_largest_delivery",
+        .title = "External Largest Delivery Queue length.",
+        .units = "messages",
+        .priority = PRIO_EXCHANGE_QUEUE_EXTERNAL_LARGEST_DELIVERY,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("External Largest Delivery Queue Length", "largest", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "internal_active_remote_delivery",
+        .family = "queue",
+        .context = "exchange.transport_queues_internal_active_remote_delivery",
+        .title = "Internal Active Remote Delivery Queue length.",
+        .units = "messages",
+        .priority = PRIO_EXCHANGE_QUEUE_INTERNAL_ACTIVE_REMOTE_DELIVERY,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Internal Active Remote Delivery Queue Length", "active", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "internal_largest_delivery",
+        .family = "queue",
+        .context = "exchange.transport_queues_internal_largest_delivery",
+        .title = "Internal Largest Delivery Queue length.",
+        .units = "messages",
+        .priority = PRIO_EXCHANGE_QUEUE_INTERNAL_LARGEST_DELIVERY,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Internal Largest Delivery Queue Length", "largest", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "retry_mailbox_delivery",
+        .family = "queue",
+        .context = "exchange.transport_queues_retry_mailbox_delivery",
+        .title = "Retry Mailbox Delivery Queue length.",
+        .units = "messages",
+        .priority = PRIO_EXCHANGE_QUEUE_RETRY_MAILBOX_DELIVERY,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Retry Mailbox Delivery Queue Length", "retry", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "unreachable",
+        .family = "queue",
+        .context = "exchange.transport_queues_unreachable",
+        .title = "Unreachable Queue length.",
+        .units = "messages",
+        .priority = PRIO_EXCHANGE_QUEUE_UNREACHABLE,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Unreachable Queue Length", "unreachable", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "poison",
+        .family = "queue",
+        .context = "exchange.transport_queues_poison",
+        .title = "Poison Queue Length.",
+        .units = "messages",
+        .priority = PRIO_EXCHANGE_QUEUE_POISON,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Poison Queue Length", "poison", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "messages_queued_for_delivery_total",
+        .family = "queue",
+        .context = "exchange.transport_queues_messages_queued_for_delivery_total",
+        .title = "Messages queued for delivery.",
+        .units = "messages/s",
+        .priority = PRIO_EXCHANGE_QUEUE_MESSAGES_QUEUED_FOR_DELIVERY_TOTAL,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Messages Queued For Delivery Total", "queued", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "messages_submitted_total",
+        .family = "queue",
+        .context = "exchange.transport_queues_messages_submitted_total",
+        .title = "Messages submitted.",
+        .units = "messages/s",
+        .priority = PRIO_EXCHANGE_QUEUE_MESSAGES_SUBMITTED_TOTAL,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Messages Submitted Total", "submitted", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "messages_delayed_total",
+        .family = "queue",
+        .context = "exchange.transport_queues_messages_delayed_total",
+        .title = "Messages delayed.",
+        .units = "messages/s",
+        .priority = PRIO_EXCHANGE_QUEUE_MESSAGES_DELAYED_TOTAL,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Messages Delayed Total", "delayed", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "messages_completed_delivery_total",
+        .family = "queue",
+        .context = "exchange.transport_queues_messages_completed_delivery_total",
+        .title = "Messages completed delivery.",
+        .units = "messages/s",
+        .priority = PRIO_EXCHANGE_QUEUE_MESSAGES_COMPLETED_DELIVERY_TOTAL,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Messages Completed Delivery Total", "delivered", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "aggregate_shadow_queue_length",
+        .family = "queue",
+        .context = "exchange.transport_queues_aggregate_shadow_queue_length",
+        .title = "Current number of messages in shadow queues.",
+        .units = "messages",
+        .priority = PRIO_EXCHANGE_QUEUE_AGGREGATE_SHADOW_QUEUE_LENGTH,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Aggregate Shadow Queue Length", "queued", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "submission_queue_length",
+        .family = "queue",
+        .context = "exchange.transport_queues_submission_queue_length",
+        .title = "Submission Queue Length.",
+        .units = "messages",
+        .priority = PRIO_EXCHANGE_QUEUE_SUBMISSION_QUEUE_LENGTH,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Submission Queue Length", "queued", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "delay_queue_length",
+        .family = "queue",
+        .context = "exchange.transport_queues_delay_queue_length",
+        .title = "Delay Queue Length.",
+        .units = "messages",
+        .priority = PRIO_EXCHANGE_QUEUE_DELAY_QUEUE_LENGTH,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Delay Queue Length", "queued", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "items_completed_delivery_total",
+        .family = "queue",
+        .context = "exchange.transport_queues_items_completed_delivery_total",
+        .title = "Items completed delivery.",
+        .units = "items/s",
+        .priority = PRIO_EXCHANGE_QUEUE_ITEMS_COMPLETED_DELIVERY_TOTAL,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Items Completed Delivery Total", "completed", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "items_queued_for_delivery_expired_total",
+        .family = "queue",
+        .context = "exchange.transport_queues_items_queued_for_delivery_expired_total",
+        .title = "Items queued for delivery that expired.",
+        .units = "items/s",
+        .priority = PRIO_EXCHANGE_QUEUE_ITEMS_QUEUED_FOR_DELIVERY_EXPIRED_TOTAL,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Items Queued For Delivery Expired Total", "expired", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "items_queued_for_delivery_total",
+        .family = "queue",
+        .context = "exchange.transport_queues_items_queued_for_delivery_total",
+        .title = "Items queued for delivery.",
+        .units = "items/s",
+        .priority = PRIO_EXCHANGE_QUEUE_ITEMS_QUEUED_FOR_DELIVERY_TOTAL,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Items Queued For Delivery Total", "queued", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "items_resubmitted_total",
+        .family = "queue",
+        .context = "exchange.transport_queues_items_resubmitted_total",
+        .title = "Items resubmitted.",
+        .units = "items/s",
+        .priority = PRIO_EXCHANGE_QUEUE_ITEMS_RESUBMITTED_TOTAL,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Items Resubmitted Total", "resubmitted", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+};
+
+#define EXCHANGE_INSTANCE_CHART_SET(table, group, label)                                                               \
+    PERFLIB_INSTANCE_CHART_SET(                                                                                        \
+        table,                                                                                                         \
+        .type = "exchange",                                                                                            \
+        .module = "PerflibExchange",                                                                                   \
+        .id_prefix = (group),                                                                                          \
+        .label_key = (label),                                                                                          \
+        .chart_id = exchange_chart_id)
+
+static const struct perflib_instance_chart_set exchange_ad_access_set =
+    EXCHANGE_INSTANCE_CHART_SET(exchange_ad_access_charts, "ad_access", "process");
+static const struct perflib_instance_chart_set exchange_proxy_set =
+    EXCHANGE_INSTANCE_CHART_SET(exchange_proxy_charts, "proxy", "http_proxy");
+static const struct perflib_instance_chart_set exchange_workload_set =
+    EXCHANGE_INSTANCE_CHART_SET(exchange_workload_charts, "workload", "workload");
+static const struct perflib_instance_chart_set exchange_queue_set =
+    EXCHANGE_INSTANCE_CHART_SET(exchange_queue_charts, "transport_queues", "priority");
+
+// The dictionary value of every per-instance object.
+struct exchange_instance {
+    usec_t last_collected;
+    struct perflib_instance_charts charts;
+};
+
+// ADAccess processes also keep two charts outside the table: their algorithm and divisor follow the counter type,
+// decided when the chart is created.
+struct exchange_ad_access_process {
+    struct exchange_instance instance; // first: the shared instance loop sees it as struct exchange_instance
+
+    RRDSET *st_exchange_ldap_timeout_errors;
+    RRDSET *st_exchange_ldap_long_running_ops;
+
+    RRDDIM *rd_exchange_ldap_timeout_errors;
+    RRDDIM *rd_exchange_ldap_long_running_ops;
+
+    COUNTER_DATA exchangeLDAPTimeoutErrors;
+    COUNTER_DATA exchangeLDAPLongRunningOps;
+};
 
 static bool exchange_ldap_rate_format(
     const COUNTER_DATA *counter, bool source_per_minute, RRD_ALGORITHM *algorithm, collected_number *divider)
@@ -440,108 +588,6 @@ static bool exchange_ldap_rate_format(
         default:
             return false;
     }
-}
-
-static void netdata_exchange_ldap_read_time(struct exchange_ad_access_process *ea, char *process, int update_every)
-{
-    collected_number microseconds;
-    if (!exchange_ldap_time_microseconds(&ea->exchangeLDAPReadTime, &microseconds))
-        return;
-
-    if (unlikely(!ea->st_exchange_ldap_read_time)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "ad_access", process, "ldap_read_time_sec");
-
-        ea->st_exchange_ldap_read_time = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "ad_access",
-            "exchange.ldap_read_time_sec",
-            "Time to send an LDAP read request and receive a response.",
-            "seconds",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_LDAP_READ_TIME,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ea->rd_exchange_ldap_read_time = rrddim_add(
-            ea->st_exchange_ldap_read_time, "read", NULL, 1, EXCHANGE_TIME_PRECISION, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(ea->st_exchange_ldap_read_time->rrdlabels, "process", process, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(ea->st_exchange_ldap_read_time, ea->rd_exchange_ldap_read_time, microseconds);
-    rrdset_done(ea->st_exchange_ldap_read_time);
-}
-
-static void netdata_exchange_ldap_search_time(struct exchange_ad_access_process *ea, char *process, int update_every)
-{
-    collected_number microseconds;
-    if (!exchange_ldap_time_microseconds(&ea->exchangeLDAPSearchTime, &microseconds))
-        return;
-
-    if (unlikely(!ea->st_exchange_ldap_search_time)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "ad_access", process, "ldap_search_time_sec");
-
-        ea->st_exchange_ldap_search_time = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "ad_access",
-            "exchange.ldap_search_time_sec",
-            "Time to send an LDAP search request and receive a response.",
-            "seconds",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_LDAP_SEARCH_TIME,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ea->rd_exchange_ldap_search_time = rrddim_add(
-            ea->st_exchange_ldap_search_time, "search", NULL, 1, EXCHANGE_TIME_PRECISION, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(ea->st_exchange_ldap_search_time->rrdlabels, "process", process, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(ea->st_exchange_ldap_search_time, ea->rd_exchange_ldap_search_time, microseconds);
-    rrdset_done(ea->st_exchange_ldap_search_time);
-}
-
-static void netdata_exchange_ldap_write_time(struct exchange_ad_access_process *ea, char *process, int update_every)
-{
-    collected_number microseconds;
-    if (!exchange_ldap_time_microseconds(&ea->exchangeLDAPWriteTime, &microseconds))
-        return;
-
-    if (unlikely(!ea->st_exchange_ldap_write_time)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "ad_access", process, "ldap_write_time_sec");
-
-        ea->st_exchange_ldap_write_time = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "ad_access",
-            "exchange.ldap_write_time_sec",
-            "Time to send an LDAP add, modify, or delete request and receive a response.",
-            "seconds",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_LDAP_WRITE_TIME,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ea->rd_exchange_ldap_write_time = rrddim_add(
-            ea->st_exchange_ldap_write_time, "write", NULL, 1, EXCHANGE_TIME_PRECISION, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(ea->st_exchange_ldap_write_time->rrdlabels, "process", process, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(ea->st_exchange_ldap_write_time, ea->rd_exchange_ldap_write_time, microseconds);
-    rrdset_done(ea->st_exchange_ldap_write_time);
 }
 
 static void netdata_exchange_ldap_timeout_errors(struct exchange_ad_access_process *ea, char *process, int update_every)
@@ -621,8 +667,106 @@ static void netdata_exchange_ldap_long_running_ops(
     rrdset_done(ea->st_exchange_ldap_long_running_ops);
 }
 
-static void netdata_exchange_ad_access(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, int update_every)
+static void exchange_ad_access_rates(
+    void *value,
+    PERF_DATA_BLOCK *pDataBlock,
+    PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
+    char *process,
+    int update_every)
 {
+    struct exchange_ad_access_process *ea = value;
+
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ea->exchangeLDAPTimeoutErrors))
+        netdata_exchange_ldap_timeout_errors(ea, process, update_every);
+
+    if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ea->exchangeLDAPLongRunningOps))
+        netdata_exchange_ldap_long_running_ops(ea, process, update_every);
+}
+
+static void dict_exchange_insert_ad_access_cb(
+    const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
+{
+    struct exchange_ad_access_process *ea = value;
+    ea->exchangeLDAPTimeoutErrors.key = "LDAP Timeout Errors/sec";
+    ea->exchangeLDAPLongRunningOps.key = "Long Running LDAP Operations/min";
+}
+
+static void dict_exchange_delete_ad_access_cb(
+    const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
+{
+    struct exchange_ad_access_process *ea = value;
+    perflib_instance_charts_release(&ea->instance.charts);
+    rrdset_is_obsolete___safe_from_collector_thread(ea->st_exchange_ldap_timeout_errors);
+    rrdset_is_obsolete___safe_from_collector_thread(ea->st_exchange_ldap_long_running_ops);
+}
+
+static void dict_exchange_delete_instance_cb(
+    const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
+{
+    struct exchange_instance *ei = value;
+    perflib_instance_charts_release(&ei->charts);
+}
+
+// One per-instance perflib object: its chart set and the dictionary of its instances.
+struct exchange_instances {
+    const struct perflib_instance_chart_set *set;
+    size_t value_size;
+    const char *skip; // an instance name skipped besides _Total; NULL: none
+    void (*insert_cb)(const DICTIONARY_ITEM *item, void *value, void *data);
+    void (*delete_cb)(const DICTIONARY_ITEM *item, void *value, void *data);
+    // charts outside the set, after the set's charts of each instance
+    void (*extra)(
+        void *value,
+        PERF_DATA_BLOCK *pDataBlock,
+        PERF_OBJECT_TYPE *pObjectType,
+        PERF_INSTANCE_DEFINITION *pi,
+        char *name,
+        int update_every);
+    DICTIONARY *dict;
+};
+
+static struct exchange_instances exchange_ad_access = {
+    .set = &exchange_ad_access_set,
+    .value_size = sizeof(struct exchange_ad_access_process),
+    .insert_cb = dict_exchange_insert_ad_access_cb,
+    .delete_cb = dict_exchange_delete_ad_access_cb,
+    .extra = exchange_ad_access_rates,
+};
+
+static struct exchange_instances exchange_proxies = {
+    .set = &exchange_proxy_set,
+    .value_size = sizeof(struct exchange_instance),
+    .delete_cb = dict_exchange_delete_instance_cb,
+};
+
+static struct exchange_instances exchange_workloads = {
+    .set = &exchange_workload_set,
+    .value_size = sizeof(struct exchange_instance),
+    .delete_cb = dict_exchange_delete_instance_cb,
+};
+
+static struct exchange_instances exchange_queues = {
+    .set = &exchange_queue_set,
+    .value_size = sizeof(struct exchange_instance),
+    .skip = "total",
+    .delete_cb = dict_exchange_delete_instance_cb,
+};
+
+static void exchange_instances_collect(
+    struct exchange_instances *ex,
+    PERF_DATA_BLOCK *pDataBlock,
+    PERF_OBJECT_TYPE *pObjectType,
+    int update_every)
+{
+    if (unlikely(!ex->dict)) {
+        ex->dict =
+            dictionary_create_advanced(DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE, NULL, ex->value_size);
+        if (ex->insert_cb)
+            dictionary_register_insert_callback(ex->dict, ex->insert_cb, NULL);
+        dictionary_register_delete_callback(ex->dict, ex->delete_cb, NULL);
+    }
+
     usec_t now_ut = now_monotonic_usec();
     bool complete = true;
     PERF_INSTANCE_DEFINITION *pi = NULL;
@@ -638,1815 +782,232 @@ static void netdata_exchange_ad_access(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_
             continue;
         }
 
-        if (strcasecmp(windows_shared_buffer, "_Total") == 0)
+        if (strcasecmp(windows_shared_buffer, "_Total") == 0 ||
+            (ex->skip && strcasecmp(windows_shared_buffer, ex->skip) == 0))
             continue;
 
-        struct exchange_ad_access_process *ea =
-            dictionary_set(exchange_ad_access_processes, windows_shared_buffer, NULL, sizeof(*ea));
-        if (!ea) {
+        struct exchange_instance *ei = dictionary_set(ex->dict, windows_shared_buffer, NULL, ex->value_size);
+        if (!ei) {
             complete = false;
             continue;
         }
-        ea->last_collected = now_ut;
+        ei->last_collected = now_ut;
 
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ea->exchangeLDAPReadTime)) {
-            netdata_exchange_ldap_read_time(ea, windows_shared_buffer, update_every);
-            netdata_exchange_ldap_operations(
-                &ea->exchangeLDAPReadTime,
-                &ea->st_exchange_ldap_read_operations,
-                &ea->rd_exchange_ldap_read_operations,
-                windows_shared_buffer,
-                "read",
-                "LDAP read operations.",
-                PRIO_EXCHANGE_LDAP_READ_OPERATIONS,
-                update_every);
-        }
+        struct perflib_instance inst = {.pDataBlock = pDataBlock, .pObjectType = pObjectType, .pi = pi, .data = ei};
+        perflib_instance_charts_collect(
+            ex->set, &ei->charts, windows_shared_buffer, windows_shared_buffer, &inst, update_every);
 
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ea->exchangeLDAPSearchTime)) {
-            netdata_exchange_ldap_search_time(ea, windows_shared_buffer, update_every);
-            netdata_exchange_ldap_operations(
-                &ea->exchangeLDAPSearchTime,
-                &ea->st_exchange_ldap_search_operations,
-                &ea->rd_exchange_ldap_search_operations,
-                windows_shared_buffer,
-                "search",
-                "LDAP search operations.",
-                PRIO_EXCHANGE_LDAP_SEARCH_OPERATIONS,
-                update_every);
-        }
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ea->exchangeLDAPWriteTime)) {
-            netdata_exchange_ldap_write_time(ea, windows_shared_buffer, update_every);
-            netdata_exchange_ldap_operations(
-                &ea->exchangeLDAPWriteTime,
-                &ea->st_exchange_ldap_write_operations,
-                &ea->rd_exchange_ldap_write_operations,
-                windows_shared_buffer,
-                "write",
-                "LDAP write operations.",
-                PRIO_EXCHANGE_LDAP_WRITE_OPERATIONS,
-                update_every);
-        }
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ea->exchangeLDAPTimeoutErrors))
-            netdata_exchange_ldap_timeout_errors(ea, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ea->exchangeLDAPLongRunningOps))
-            netdata_exchange_ldap_long_running_ops(ea, windows_shared_buffer, update_every);
+        if (ex->extra)
+            ex->extra(ei, pDataBlock, pObjectType, pi, windows_shared_buffer, update_every);
     }
 
     if (complete)
-        perflib_dictionary_remove_stale(exchange_ad_access_processes, offsetof(struct exchange_ad_access_process, last_collected), now_ut, false);
+        perflib_dictionary_remove_stale(ex->dict, offsetof(struct exchange_instance, last_collected), now_ut, false);
 }
 
-static void netdata_exchange_mapihttp_active_user_count(COUNTER_DATA *value, int update_every)
-{
-    static RRDSET *st_exchange_mapihttp_active_user_count = NULL;
-    static RRDDIM *rd_exchange_mapihttp_active_user_count = NULL;
-
-    if (unlikely(!st_exchange_mapihttp_active_user_count)) {
-        st_exchange_mapihttp_active_user_count = rrdset_create_localhost(
-            "exchange",
-            "mapihttp_emsmdb_active_user_count",
-            NULL,
-            "mapihttp",
-            "exchange.mapihttp_emsmdb_active_user_count",
-            "Unique MAPI HTTP EMSMDB users active in the last 2 minutes.",
-            "users",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_MAPIHTTP_ACTIVE_USER_COUNT,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_mapihttp_active_user_count = rrddim_add(
-            st_exchange_mapihttp_active_user_count, "active", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-    }
-
-    rrddim_set_by_pointer(
-        st_exchange_mapihttp_active_user_count,
-        rd_exchange_mapihttp_active_user_count,
-        (collected_number)value->current.Data);
-    rrdset_done(st_exchange_mapihttp_active_user_count);
-}
-
-static void netdata_exchange_mapihttp(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, int update_every)
-{
-    static COUNTER_DATA exchangeMapiHTTPActiveUserCount = {.key = "Active User Count"};
-
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &exchangeMapiHTTPActiveUserCount))
-        netdata_exchange_mapihttp_active_user_count(&exchangeMapiHTTPActiveUserCount, update_every);
-}
-
-static void netdata_exchange_owa_current_unique_users(COUNTER_DATA *value, int update_every)
-{
-    static RRDSET *st_exchange_owa_unique_users = NULL;
-    static RRDDIM *rd_exchange_owa_unique_users = NULL;
-
-    if (unlikely(!st_exchange_owa_unique_users)) {
-        st_exchange_owa_unique_users = rrdset_create_localhost(
-            "exchange",
-            "owa_current_unique_users",
-            NULL,
-            "owa",
-            "exchange.owa_current_unique_users",
-            "Unique users currently logged on to Outlook Web App",
-            "users",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_OWA_UNIQUE_USERS,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_owa_unique_users =
-            rrddim_add(st_exchange_owa_unique_users, "logged-in", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-    }
-
-    rrddim_set_by_pointer(
-        st_exchange_owa_unique_users, rd_exchange_owa_unique_users, (collected_number)value->current.Data);
-    rrdset_done(st_exchange_owa_unique_users);
-}
-
-static void netdata_exchange_owa_request_total(COUNTER_DATA *value, int update_every)
-{
-    static RRDSET *st_exchange_owa_request_total = NULL;
-    static RRDDIM *rd_exchange_owa_request_total = NULL;
-
-    if (unlikely(!st_exchange_owa_request_total)) {
-        st_exchange_owa_request_total = rrdset_create_localhost(
-            "exchange",
-            "owa_requests_total",
-            NULL,
-            "owa",
-            "exchange.owa_requests_total",
-            "Requests handled by Outlook Web App.",
-            "requests/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_OWA_REQUESTS_TOTAL,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_owa_request_total =
-            rrddim_add(st_exchange_owa_request_total, "handled", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    }
-
-    rrddim_set_by_pointer(
-        st_exchange_owa_request_total, rd_exchange_owa_request_total, (collected_number)value->current.Data);
-    rrdset_done(st_exchange_owa_request_total);
-}
-
-static void netdata_exchange_owa(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, int update_every)
-{
-    static COUNTER_DATA exchangeOWACurrentUniqueUser = {.key = "Current Unique Users"};
-    static COUNTER_DATA exchangeOWARequestsTotal = {.key = "Requests/sec"};
-
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &exchangeOWACurrentUniqueUser))
-        netdata_exchange_owa_current_unique_users(&exchangeOWACurrentUniqueUser, update_every);
-
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &exchangeOWARequestsTotal))
-        netdata_exchange_owa_request_total(&exchangeOWARequestsTotal, update_every);
-}
-
-static void netdata_exchange_active_ping_cmd(COUNTER_DATA *value, int update_every)
-{
-    static RRDSET *st_exchange_active_ping_cmds = NULL;
-    static RRDDIM *rd_exchange_active_ping_cmds = NULL;
-
-    if (unlikely(!st_exchange_active_ping_cmds)) {
-        st_exchange_active_ping_cmds = rrdset_create_localhost(
-            "exchange",
-            "activesync_ping_cmds_pending",
-            NULL,
-            "sync",
-            "exchange.activesync_ping_cmds_pending",
-            "Ping commands pending in queue.",
-            "commands",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_ACTIVE_SYNC_PING_CMDS_PENDING,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_active_ping_cmds =
-            rrddim_add(st_exchange_active_ping_cmds, "pending", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-    }
-
-    rrddim_set_by_pointer(
-        st_exchange_active_ping_cmds, rd_exchange_active_ping_cmds, (collected_number)value->current.Data);
-    rrdset_done(st_exchange_active_ping_cmds);
-}
-
-static void netdata_exchange_active_requests(COUNTER_DATA *value, int update_every)
-{
-    static RRDSET *st_exchange_received_requests = NULL;
-    static RRDDIM *rd_exchange_received_requests = NULL;
-
-    if (unlikely(!st_exchange_received_requests)) {
-        st_exchange_received_requests = rrdset_create_localhost(
-            "exchange",
-            "activesync_requests",
-            NULL,
-            "sync",
-            "exchange.activesync_requests",
-            "HTTP requests received from ASP.NET.",
-            "requests/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_ACTIVE_SYNC_REQUESTS,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_received_requests =
-            rrddim_add(st_exchange_received_requests, "received", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    }
-
-    rrddim_set_by_pointer(
-        st_exchange_received_requests, rd_exchange_received_requests, (collected_number)value->current.Data);
-    rrdset_done(st_exchange_received_requests);
-}
-
-static void netdata_exchange_sync_cmds(COUNTER_DATA *value, int update_every)
-{
-    static RRDSET *st_exchange_sync_cmds = NULL;
-    static RRDDIM *rd_exchange_sync_cmds = NULL;
-
-    if (unlikely(!st_exchange_sync_cmds)) {
-        st_exchange_sync_cmds = rrdset_create_localhost(
-            "exchange",
-            "activesync_sync_cmds",
-            NULL,
-            "sync",
-            "exchange.activesync_sync_cmds",
-            "Sync commands processed.",
-            "commands/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_ACTIVE_SYNC_CMDS,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_sync_cmds = rrddim_add(st_exchange_sync_cmds, "processed", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    }
-
-    rrddim_set_by_pointer(st_exchange_sync_cmds, rd_exchange_sync_cmds, (collected_number)value->current.Data);
-    rrdset_done(st_exchange_sync_cmds);
-}
-
-static void netdata_exchange_active_sync(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, int update_every)
-{
-    static COUNTER_DATA exchangePingCommands = {.key = "Ping Commands Pending"};
-    static COUNTER_DATA exchangeSyncCommands = {.key = "Sync Commands/sec"};
-    static COUNTER_DATA exchangeActiveRequests = {.key = "Requests/sec"};
-
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &exchangePingCommands))
-        netdata_exchange_active_ping_cmd(&exchangePingCommands, update_every);
-
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &exchangeSyncCommands))
-        netdata_exchange_sync_cmds(&exchangeSyncCommands, update_every);
-
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &exchangeActiveRequests))
-        netdata_exchange_active_requests(&exchangeActiveRequests, update_every);
-}
-
-static void netdata_exchange_auto_discover(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, int update_every)
-{
-    static COUNTER_DATA exchangeAutoDiscoverRequestsTotal = {.key = "Requests/sec"};
-
-    static RRDSET *st_exchange_auto_discover_request_total = NULL;
-    static RRDDIM *rd_exchange_auto_discover_request_total = NULL;
-
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &exchangeAutoDiscoverRequestsTotal)) {
-        return;
-    }
-
-    if (unlikely(!st_exchange_auto_discover_request_total)) {
-        st_exchange_auto_discover_request_total = rrdset_create_localhost(
-            "exchange",
-            "autodiscover_requests",
-            NULL,
-            "requests",
-            "exchange.autodiscover_requests",
-            "Autodiscover service requests processed.",
-            "requests/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_AUTO_DISCOVER_REQUESTS,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_auto_discover_request_total =
-            rrddim_add(st_exchange_auto_discover_request_total, "processed", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    }
-
-    rrddim_set_by_pointer(
-        st_exchange_auto_discover_request_total,
-        rd_exchange_auto_discover_request_total,
-        (collected_number)exchangeAutoDiscoverRequestsTotal.current.Data);
-    rrdset_done(st_exchange_auto_discover_request_total);
-}
-
-static void
-netdata_exchange_availability_service(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, int update_every)
-{
-    static COUNTER_DATA exchangeAvailServiceRequests = {.key = "Availability Requests (sec)"};
-
-    static RRDSET *st_exchange_avail_service_requests = NULL;
-    static RRDDIM *rd_exchange_avail_service_requests = NULL;
-
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &exchangeAvailServiceRequests)) {
-        return;
-    }
-
-    if (unlikely(!st_exchange_avail_service_requests)) {
-        st_exchange_avail_service_requests = rrdset_create_localhost(
-            "exchange",
-            "avail_service_requests",
-            NULL,
-            "requests",
-            "exchange.avail_service_requests",
-            "Requests serviced.",
-            "requests/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_AUTO_AVAILABILITY_SERVICES,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_avail_service_requests =
-            rrddim_add(st_exchange_avail_service_requests, "serviced", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    }
-
-    rrddim_set_by_pointer(
-        st_exchange_avail_service_requests,
-        rd_exchange_avail_service_requests,
-        (collected_number)exchangeAvailServiceRequests.current.Data);
-    rrdset_done(st_exchange_avail_service_requests);
-}
-
-static void netdata_exchange_rpc_avg_latency(COUNTER_DATA *value, int update_every)
-{
-    static RRDSET *st_exchange_rpc_avg_latency = NULL;
-    static RRDDIM *rd_exchange_rpc_avg_latency = NULL;
-
-    if (unlikely(!st_exchange_rpc_avg_latency)) {
-        st_exchange_rpc_avg_latency = rrdset_create_localhost(
-            "exchange",
-            "rpc_avg_latency",
-            NULL,
-            "rpc",
-            "exchange.rpc_avg_latency",
-            "Average latency.",
-            "seconds",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_RPC_AVG_LATENCY,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_rpc_avg_latency =
-            rrddim_add(st_exchange_rpc_avg_latency, "latency", NULL, 1, 1000, RRD_ALGORITHM_ABSOLUTE);
-    }
-
-    rrddim_set_by_pointer(
-        st_exchange_rpc_avg_latency, rd_exchange_rpc_avg_latency, (collected_number)value->current.Data);
-    rrdset_done(st_exchange_rpc_avg_latency);
-}
-
-static void netdata_exchange_rpc_requests(COUNTER_DATA *value, int update_every)
-{
-    static RRDSET *st_exchange_rpc_requests = NULL;
-    static RRDDIM *rd_exchange_rpc_requests = NULL;
-
-    if (unlikely(!st_exchange_rpc_requests)) {
-        st_exchange_rpc_requests = rrdset_create_localhost(
-            "exchange",
-            "rpc_requests_total",
-            NULL,
-            "rpc",
-            "exchange.rpc_requests",
-            "Clients requests currently being processed.",
-            "requests",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_RPC_REQUESTS,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_rpc_requests =
-            rrddim_add(st_exchange_rpc_requests, "processed", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-    }
-
-    rrddim_set_by_pointer(st_exchange_rpc_requests, rd_exchange_rpc_requests, (collected_number)value->current.Data);
-    rrdset_done(st_exchange_rpc_requests);
-}
-
-static void netdata_exchange_rpc_active_user_count(COUNTER_DATA *value, int update_every)
-{
-    static RRDSET *st_exchange_active_user_account = NULL;
-    static RRDDIM *rd_exchange_active_user_account = NULL;
-
-    if (unlikely(!st_exchange_active_user_account)) {
-        st_exchange_active_user_account = rrdset_create_localhost(
-            "exchange",
-            "rpc_active_user",
-            NULL,
-            "rpc",
-            "exchange.rpc_active_user",
-            "Active unique users in the last 2 minutes.",
-            "users",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_RPC_ACTIVE_USERS_COUNT,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_active_user_account =
-            rrddim_add(st_exchange_active_user_account, "active", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-    }
-
-    rrddim_set_by_pointer(
-        st_exchange_active_user_account, rd_exchange_active_user_account, (collected_number)value->current.Data);
-    rrdset_done(st_exchange_active_user_account);
-}
-
-static void netdata_exchange_rpc_connection_count(COUNTER_DATA *value, int update_every)
-{
-    static RRDSET *st_exchange_rpc_connection_count = NULL;
-    static RRDDIM *rd_exchange_rpc_connection_count = NULL;
-
-    if (unlikely(!st_exchange_rpc_connection_count)) {
-        st_exchange_rpc_connection_count = rrdset_create_localhost(
-            "exchange",
-            "rpc_connection",
-            NULL,
-            "rpc",
-            "exchange.rpc_connection",
-            "Client connections.",
-            "connections",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_RPC_CONNECTION_COUNT,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_rpc_connection_count =
-            rrddim_add(st_exchange_rpc_connection_count, "connections", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-    }
-
-    rrddim_set_by_pointer(
-        st_exchange_rpc_connection_count, rd_exchange_rpc_connection_count, (collected_number)value->current.Data);
-    rrdset_done(st_exchange_rpc_connection_count);
-}
-
-static void netdata_exchange_rpc_op_per_sec(COUNTER_DATA *value, int update_every)
-{
-    static RRDSET *st_exchange_rpc_opc_per_sec = NULL;
-    static RRDDIM *rd_exchange_rpc_opc_per_sec = NULL;
-
-    if (unlikely(!st_exchange_rpc_opc_per_sec)) {
-        st_exchange_rpc_opc_per_sec = rrdset_create_localhost(
-            "exchange",
-            "rpc_operations",
-            NULL,
-            "rpc",
-            "exchange.rpc_operations",
-            "RPC operations.",
-            "operations/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_RPC_OPERATIONS_TOTAL,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_rpc_opc_per_sec =
-            rrddim_add(st_exchange_rpc_opc_per_sec, "operations", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    }
-
-    rrddim_set_by_pointer(
-        st_exchange_rpc_opc_per_sec, rd_exchange_rpc_opc_per_sec, (collected_number)value->current.Data);
-    rrdset_done(st_exchange_rpc_opc_per_sec);
-}
-
-static void netdata_exchange_rpc_user_count(COUNTER_DATA *value, int update_every)
-{
-    static RRDSET *st_exchange_rpc_user_count = NULL;
-    static RRDDIM *rd_exchange_rpc_user_count = NULL;
-
-    if (unlikely(!st_exchange_rpc_user_count)) {
-        st_exchange_rpc_user_count = rrdset_create_localhost(
-            "exchange",
-            "rpc_user",
-            NULL,
-            "rpc",
-            "exchange.rpc_user_count",
-            "RPC users.",
-            "users",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_RPC_USER_COUNT,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        rd_exchange_rpc_user_count =
-            rrddim_add(st_exchange_rpc_user_count, "users", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-    }
-
-    rrddim_set_by_pointer(
-        st_exchange_rpc_user_count, rd_exchange_rpc_user_count, (collected_number)value->current.Data);
-    rrdset_done(st_exchange_rpc_user_count);
-}
-
-static void netdata_exchange_rpc(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, int update_every)
-{
-    static COUNTER_DATA exchangeRPCAveragedLatency = {.key = "RPC Averaged Latency"};
-    static COUNTER_DATA exchangeRPCRequest = {.key = "RPC Requests"};
-    static COUNTER_DATA exchangeRPCActiveUserCount = {.key = "Active User Count"};
-    static COUNTER_DATA exchangeRPCConnectionCount = {.key = "Connection Count"};
-    static COUNTER_DATA exchangeRPCOperationPerSec = {.key = "RPC Operations/sec"};
-    static COUNTER_DATA exchangeRPCUserCount = {.key = "User Count"};
-
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &exchangeRPCAveragedLatency))
-        netdata_exchange_rpc_avg_latency(&exchangeRPCAveragedLatency, update_every);
-
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &exchangeRPCRequest))
-        netdata_exchange_rpc_requests(&exchangeRPCRequest, update_every);
-
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &exchangeRPCActiveUserCount))
-        netdata_exchange_rpc_active_user_count(&exchangeRPCActiveUserCount, update_every);
-
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &exchangeRPCConnectionCount))
-        netdata_exchange_rpc_connection_count(&exchangeRPCConnectionCount, update_every);
-
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &exchangeRPCOperationPerSec))
-        netdata_exchange_rpc_op_per_sec(&exchangeRPCOperationPerSec, update_every);
-
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &exchangeRPCUserCount))
-        netdata_exchange_rpc_user_count(&exchangeRPCUserCount, update_every);
-}
-
-static void netdata_exchange_proxy_avg_auth_latency(struct exchange_proxy *ep, char *proxy, int update_every)
-{
-    if (unlikely(!ep->st_exchange_http_proxy_avg_auth_latency)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "proxy", proxy, "avg_auth_latency");
-
-        ep->st_exchange_http_proxy_avg_auth_latency = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "proxy",
-            "exchange.http_proxy_avg_auth_latency",
-            "Average time spent authenticating CAS requests.",
-            "seconds",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_PROXY_AVG_AUTH_LATENCY,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ep->rd_exchange_http_proxy_avg_auth_latency =
-            rrddim_add(ep->st_exchange_http_proxy_avg_auth_latency, "latency", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(ep->st_exchange_http_proxy_avg_auth_latency->rrdlabels, "http_proxy", proxy, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        ep->st_exchange_http_proxy_avg_auth_latency,
-        ep->rd_exchange_http_proxy_avg_auth_latency,
-        (collected_number)ep->exchangeProxyAvgAuthLatency.current.Data);
-    rrdset_done(ep->st_exchange_http_proxy_avg_auth_latency);
-}
-
-static void netdata_exchange_proxy_avg_cas_processing_latency(struct exchange_proxy *ep, char *proxy, int update_every)
-{
-    if (unlikely(!ep->st_exchange_http_proxy_avg_cas_processing_latency)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "proxy", proxy, "avg_cas_processing_latency_sec");
-
-        ep->st_exchange_http_proxy_avg_cas_processing_latency = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "proxy",
-            "exchange.http_proxy_avg_cas_processing_latency_sec",
-            "Average latency (sec) of CAS processing time.",
-            "seconds",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_PROXY_AVG_CAS_PROCESSING_LATENCY,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ep->rd_exchange_http_proxy_avg_cas_processing_latency = rrddim_add(
-            ep->st_exchange_http_proxy_avg_cas_processing_latency, "latency", NULL, 1, 1000, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(
-            ep->st_exchange_http_proxy_avg_cas_processing_latency->rrdlabels, "http_proxy", proxy, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        ep->st_exchange_http_proxy_avg_cas_processing_latency,
-        ep->rd_exchange_http_proxy_avg_cas_processing_latency,
-        (collected_number)ep->exchangeProxyAvgCasProcessingLatency.current.Data);
-    rrdset_done(ep->st_exchange_http_proxy_avg_cas_processing_latency);
-}
-
-static void netdata_exchange_proxy_mailbox_proxy_failure(struct exchange_proxy *ep, char *proxy, int update_every)
-{
-    if (unlikely(!ep->st_exchange_http_proxy_mailbox_proxy_failure)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "proxy", proxy, "mailbox_proxy_failure_rate");
-
-        ep->st_exchange_http_proxy_mailbox_proxy_failure = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "proxy",
-            "exchange.http_proxy_mailbox_proxy_failure_rate",
-            "Percentage of failures between this CAS and MBX servers.",
-            "percentage",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_PROXY_MAILBOX_PROXY_FAILURE,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ep->rd_exchange_http_proxy_mailbox_proxy_failure = rrddim_add(
-            ep->st_exchange_http_proxy_mailbox_proxy_failure, "failures", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(
-            ep->st_exchange_http_proxy_mailbox_proxy_failure->rrdlabels, "http_proxy", proxy, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        ep->st_exchange_http_proxy_mailbox_proxy_failure,
-        ep->rd_exchange_http_proxy_mailbox_proxy_failure,
-        (collected_number)ep->exchangeProxyMailboxProxyFailure.current.Data);
-    rrdset_done(ep->st_exchange_http_proxy_mailbox_proxy_failure);
-}
-
-static void netdata_exchange_proxy_mailbox_server_locator(struct exchange_proxy *ep, char *proxy, int update_every)
-{
-    if (unlikely(!ep->st_exchange_http_proxy_server_location_avg_latency)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "proxy", proxy, "mailbox_server_locator_avg_latency_sec");
-
-        ep->st_exchange_http_proxy_server_location_avg_latency = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "proxy",
-            "exchange.http_proxy_mailbox_server_locator_avg_latency_sec",
-            "Average latency of MailboxServerLocator web service calls.",
-            "seconds",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_PROXY_SERVER_LOCATOR_AVG_LATENCY,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ep->rd_exchange_http_proxy_server_location_avg_latency = rrddim_add(
-            ep->st_exchange_http_proxy_server_location_avg_latency, "latency", NULL, 1, 1000, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(
-            ep->st_exchange_http_proxy_server_location_avg_latency->rrdlabels, "http_proxy", proxy, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        ep->st_exchange_http_proxy_server_location_avg_latency,
-        ep->rd_exchange_http_proxy_server_location_avg_latency,
-        (collected_number)ep->exchangeProxyMailboxServerLocator.current.Data);
-    rrdset_done(ep->st_exchange_http_proxy_server_location_avg_latency);
-}
-
-static void netdata_exchange_proxy_outstanding_proxy(struct exchange_proxy *ep, char *proxy, int update_every)
-{
-    if (unlikely(!ep->st_exchange_http_proxy_outstanding_proxy_requests)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "proxy", proxy, "outstanding_proxy_requests");
-
-        ep->st_exchange_http_proxy_outstanding_proxy_requests = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "proxy",
-            "exchange.http_proxy_outstanding_proxy_requests",
-            "Concurrent outstanding proxy requests.",
-            "requests",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_PROXY_OUTSTANDING_PROXY_REQUESTS,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ep->rd_exchange_http_proxy_outstanding_proxy_requests = rrddim_add(
-            ep->st_exchange_http_proxy_outstanding_proxy_requests, "requests", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(
-            ep->st_exchange_http_proxy_outstanding_proxy_requests->rrdlabels, "http_proxy", proxy, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        ep->st_exchange_http_proxy_outstanding_proxy_requests,
-        ep->rd_exchange_http_proxy_outstanding_proxy_requests,
-        (collected_number)ep->exchangeProxyOutstandingProxy.current.Data);
-    rrdset_done(ep->st_exchange_http_proxy_outstanding_proxy_requests);
-}
-
-static void netdata_exchange_proxy_request_total(struct exchange_proxy *ep, char *proxy, int update_every)
-{
-    if (unlikely(!ep->st_exchange_http_proxy_requests_total)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "proxy", proxy, "requests_total");
-
-        ep->st_exchange_http_proxy_requests_total = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "proxy",
-            "exchange.http_proxy_requests",
-            "Number of proxy requests processed each second.",
-            "requests/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_PROXY_REQUESTS_TOTAL,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ep->rd_exchange_http_proxy_requests_total =
-            rrddim_add(ep->st_exchange_http_proxy_requests_total, "requests", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-
-        rrdlabels_add(ep->st_exchange_http_proxy_requests_total->rrdlabels, "http_proxy", proxy, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        ep->st_exchange_http_proxy_requests_total,
-        ep->rd_exchange_http_proxy_requests_total,
-        (collected_number)ep->exchangeProxyRequestsTotal.current.Data);
-    rrdset_done(ep->st_exchange_http_proxy_requests_total);
-}
-
-static void netdata_exchange_proxy(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, int update_every)
-{
-    usec_t now_ut = now_monotonic_usec();
-    bool complete = true;
-    PERF_INSTANCE_DEFINITION *pi = NULL;
-    for (LONG i = 0; i < pObjectType->NumInstances; i++) {
-        pi = perflibForEachInstance(pDataBlock, pObjectType, pi);
-        if (!pi) {
-            complete = false;
-            break;
-        }
-
-        if (!getInstanceName(pDataBlock, pObjectType, pi, windows_shared_buffer, sizeof(windows_shared_buffer))) {
-            complete = false;
-            continue;
-        }
-
-        if (strcasecmp(windows_shared_buffer, "_Total") == 0)
-            continue;
-
-        struct exchange_proxy *ep = dictionary_set(exchange_proxies, windows_shared_buffer, NULL, sizeof(*ep));
-        if (!ep) {
-            complete = false;
-            continue;
-        }
-        ep->last_collected = now_ut;
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ep->exchangeProxyAvgAuthLatency))
-            netdata_exchange_proxy_avg_auth_latency(ep, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ep->exchangeProxyAvgCasProcessingLatency))
-            netdata_exchange_proxy_avg_cas_processing_latency(ep, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ep->exchangeProxyMailboxProxyFailure))
-            netdata_exchange_proxy_mailbox_proxy_failure(ep, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ep->exchangeProxyMailboxServerLocator))
-            netdata_exchange_proxy_mailbox_server_locator(ep, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ep->exchangeProxyOutstandingProxy))
-            netdata_exchange_proxy_outstanding_proxy(ep, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ep->exchangeProxyRequestsTotal))
-            netdata_exchange_proxy_request_total(ep, windows_shared_buffer, update_every);
-    }
-
-    if (complete)
-        perflib_dictionary_remove_stale(exchange_proxies, offsetof(struct exchange_proxy, last_collected), now_ut, false);
-}
-
-static void netdata_exchange_workload_active_tasks(struct exchange_workload *ew, char *workload, int update_every)
-{
-    if (unlikely(!ew->st_exchange_workload_active_tasks)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "workload", workload, "tasks");
-
-        ew->st_exchange_workload_active_tasks = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "workload",
-            "exchange.workload_active_tasks",
-            "Workload active tasks.",
-            "tasks",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_WORKLOAD_ACTIVE_TASKS,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ew->rd_exchange_workload_active_tasks =
-            rrddim_add(ew->st_exchange_workload_active_tasks, "active", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(ew->st_exchange_workload_active_tasks->rrdlabels, "workload", workload, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        ew->st_exchange_workload_active_tasks,
-        ew->rd_exchange_workload_active_tasks,
-        (collected_number)ew->exchangeWorkloadActiveTasks.current.Data);
-    rrdset_done(ew->st_exchange_workload_active_tasks);
-}
-
-static void netdata_exchange_workload_completed_tasks(struct exchange_workload *ew, char *workload, int update_every)
-{
-    if (unlikely(!ew->st_exchange_workload_complete_tasks)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "workload", workload, "completed_tasks");
-
-        ew->st_exchange_workload_complete_tasks = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "workload",
-            "exchange.workload_completed_tasks",
-            "Workload completed tasks.",
-            "tasks/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_WORKLOAD_COMPLETE_TASKS,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ew->rd_exchange_workload_complete_tasks =
-            rrddim_add(ew->st_exchange_workload_complete_tasks, "completed", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-
-        rrdlabels_add(ew->st_exchange_workload_complete_tasks->rrdlabels, "workload", workload, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        ew->st_exchange_workload_complete_tasks,
-        ew->rd_exchange_workload_complete_tasks,
-        (collected_number)ew->exchangeWorkloadCompleteTasks.current.Data);
-    rrdset_done(ew->st_exchange_workload_complete_tasks);
-}
-
-static void netdata_exchange_workload_queued_tasks(struct exchange_workload *ew, char *workload, int update_every)
-{
-    if (unlikely(!ew->st_exchange_workload_queued_tasks)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "workload", workload, "queued_tasks");
-
-        ew->st_exchange_workload_queued_tasks = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "workload",
-            "exchange.workload_queued_tasks",
-            "Workload queued tasks.",
-            "tasks",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_WORKLOAD_QUEUE_TASKS,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ew->rd_exchange_workload_queued_tasks =
-            rrddim_add(ew->st_exchange_workload_queued_tasks, "queued", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(ew->st_exchange_workload_queued_tasks->rrdlabels, "workload", workload, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        ew->st_exchange_workload_queued_tasks,
-        ew->rd_exchange_workload_queued_tasks,
-        (collected_number)ew->exchangeWorkloadQueueTasks.current.Data);
-    rrdset_done(ew->st_exchange_workload_queued_tasks);
-}
-
-static void netdata_exchange_workload_yielded_tasks(struct exchange_workload *ew, char *workload, int update_every)
-{
-    if (unlikely(!ew->st_exchange_workload_yielded_tasks)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "workload", workload, "yielded_tasks");
-
-        ew->st_exchange_workload_yielded_tasks = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "workload",
-            "exchange.workload_yielded_tasks",
-            "Workload yielded tasks.",
-            "tasks/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_WORKLOAD_YIELDED_TASKS,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ew->rd_exchange_workload_yielded_tasks =
-            rrddim_add(ew->st_exchange_workload_yielded_tasks, "yielded", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-
-        rrdlabels_add(ew->st_exchange_workload_yielded_tasks->rrdlabels, "workload", workload, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        ew->st_exchange_workload_yielded_tasks,
-        ew->rd_exchange_workload_yielded_tasks,
-        (collected_number)ew->exchangeWorkloadYieldedTasks.current.Data);
-    rrdset_done(ew->st_exchange_workload_yielded_tasks);
-}
-
-static void netdata_exchange_workload_activity_status(struct exchange_workload *ew, char *workload, int update_every)
-{
-    if (unlikely(!ew->st_exchange_workload_activity_status)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "workload", workload, "activity_status");
-
-        ew->st_exchange_workload_activity_status = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "workload",
-            "exchange.workload_activity_status",
-            "Workload activity status.",
-            "status",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_WORKLOAD_ACTIVITY,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        ew->rd_exchange_workload_activity_active_status =
-            rrddim_add(ew->st_exchange_workload_activity_status, "active", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        ew->rd_exchange_workload_activity_paused_status =
-            rrddim_add(ew->st_exchange_workload_activity_status, "paused", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(ew->st_exchange_workload_activity_status->rrdlabels, "workload", workload, RRDLABEL_SRC_AUTO);
-    }
-
-    bool value = (bool)ew->exchangeWorkloadActivityStatus.current.Data;
-    rrddim_set_by_pointer(
-        ew->st_exchange_workload_activity_status,
-        ew->rd_exchange_workload_activity_active_status,
-        (collected_number)value);
-
-    value = !value;
-    rrddim_set_by_pointer(
-        ew->st_exchange_workload_activity_status,
-        ew->rd_exchange_workload_activity_paused_status,
-        (collected_number)value);
-    rrdset_done(ew->st_exchange_workload_activity_status);
-}
-
-static void netdata_exchange_workload(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, int update_every)
-{
-    usec_t now_ut = now_monotonic_usec();
-    bool complete = true;
-    PERF_INSTANCE_DEFINITION *pi = NULL;
-    for (LONG i = 0; i < pObjectType->NumInstances; i++) {
-        pi = perflibForEachInstance(pDataBlock, pObjectType, pi);
-        if (!pi) {
-            complete = false;
-            break;
-        }
-
-        if (!getInstanceName(pDataBlock, pObjectType, pi, windows_shared_buffer, sizeof(windows_shared_buffer))) {
-            complete = false;
-            continue;
-        }
-
-        if (strcasecmp(windows_shared_buffer, "_Total") == 0)
-            continue;
-
-        struct exchange_workload *ew = dictionary_set(exchange_workloads, windows_shared_buffer, NULL, sizeof(*ew));
-        if (!ew) {
-            complete = false;
-            continue;
-        }
-        ew->last_collected = now_ut;
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ew->exchangeWorkloadActiveTasks))
-            netdata_exchange_workload_active_tasks(ew, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ew->exchangeWorkloadCompleteTasks))
-            netdata_exchange_workload_completed_tasks(ew, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ew->exchangeWorkloadQueueTasks))
-            netdata_exchange_workload_queued_tasks(ew, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ew->exchangeWorkloadYieldedTasks))
-            netdata_exchange_workload_yielded_tasks(ew, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ew->exchangeWorkloadActivityStatus))
-            netdata_exchange_workload_activity_status(ew, windows_shared_buffer, update_every);
-    }
-
-    if (complete)
-        perflib_dictionary_remove_stale(exchange_workloads, offsetof(struct exchange_workload, last_collected), now_ut, false);
-}
-
-static void netdata_exchange_queue_active_mailbox(struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_active_mailbox)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "active_mailbox_delivery");
-
-        eq->st_exchange_queue_active_mailbox = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_active_mail_box_delivery",
-            "Active Mailbox Delivery Queue length.",
-            "messages",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_ACTIVE_MAILBOX_DELIVERY,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_active_mailbox =
-            rrddim_add(eq->st_exchange_queue_active_mailbox, "active", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(eq->st_exchange_queue_active_mailbox->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_active_mailbox,
-        eq->rd_exchange_queue_active_mailbox,
-        (collected_number)eq->exchangeTransportQueuesActiveMailboxDelivery.current.Data);
-    rrdset_done(eq->st_exchange_queue_active_mailbox);
-}
-
-static void
-netdata_exchange_queue_external_active_remote_delivery(struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_external_active_remote_delivery)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "external_active_remote_delivery");
-
-        eq->st_exchange_queue_external_active_remote_delivery = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_external_active_remote_delivery",
-            "External Active Remote Delivery Queue length.",
-            "messages",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_EXTERNAL_ACTIVE_REMOTE_DELIVERY,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_external_active_remote_delivery = rrddim_add(
-            eq->st_exchange_queue_external_active_remote_delivery, "active", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_external_active_remote_delivery->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_external_active_remote_delivery,
-        eq->rd_exchange_queue_external_active_remote_delivery,
-        (collected_number)eq->exchangeTransportQueuesExternalActiveRemoteDelivery.current.Data);
-    rrdset_done(eq->st_exchange_queue_external_active_remote_delivery);
-}
-
-static void
-netdata_exchange_queue_internal_active_remote_delivery(struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_internal_active_remote_delivery)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "internal_active_remote_delivery");
-
-        eq->st_exchange_queue_internal_active_remote_delivery = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_internal_active_remote_delivery",
-            "Internal Active Remote Delivery Queue length.",
-            "messages",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_INTERNAL_ACTIVE_REMOTE_DELIVERY,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_internal_active_remote_delivery = rrddim_add(
-            eq->st_exchange_queue_internal_active_remote_delivery, "active", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_internal_active_remote_delivery->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_internal_active_remote_delivery,
-        eq->rd_exchange_queue_internal_active_remote_delivery,
-        (collected_number)eq->exchangeTransportQueuesInternalActiveRemoteDelivery.current.Data);
-    rrdset_done(eq->st_exchange_queue_internal_active_remote_delivery);
-}
-
-static void netdata_exchange_queue_unreachable(struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_unreachable)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "unreachable");
-
-        eq->st_exchange_queue_unreachable = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_unreachable",
-            "Unreachable Queue length.",
-            "messages",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_UNREACHABLE,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_unreachable =
-            rrddim_add(eq->st_exchange_queue_unreachable, "unreachable", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(eq->st_exchange_queue_unreachable->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_unreachable,
-        eq->rd_exchange_queue_unreachable,
-        (collected_number)eq->exchangeTransportQueuesUnreachable.current.Data);
-    rrdset_done(eq->st_exchange_queue_unreachable);
-}
-
-static void netdata_exchange_queue_poison(struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_poison)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "poison");
-
-        eq->st_exchange_queue_poison = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_poison",
-            "Poison Queue Length.",
-            "messages",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_POISON,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_poison =
-            rrddim_add(eq->st_exchange_queue_poison, "poison", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(eq->st_exchange_queue_poison->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_poison,
-        eq->rd_exchange_queue_poison,
-        (collected_number)eq->exchangeTransportQueuesPoison.current.Data);
-    rrdset_done(eq->st_exchange_queue_poison);
-}
-
-static void netdata_exchange_queue_retry_mailbox_delivery(struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_retry_mailbox_delivery)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "retry_mailbox_delivery");
-
-        eq->st_exchange_queue_retry_mailbox_delivery = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_retry_mailbox_delivery",
-            "Retry Mailbox Delivery Queue length.",
-            "messages",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_RETRY_MAILBOX_DELIVERY,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_retry_mailbox_delivery = rrddim_add(
-            eq->st_exchange_queue_retry_mailbox_delivery, "retry", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_retry_mailbox_delivery->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_retry_mailbox_delivery,
-        eq->rd_exchange_queue_retry_mailbox_delivery,
-        (collected_number)eq->exchangeTransportQueuesRetryMailboxDelivery.current.Data);
-    rrdset_done(eq->st_exchange_queue_retry_mailbox_delivery);
-}
-
-static void netdata_exchange_queue_external_largest_delivery(struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_external_largest_delivery)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "external_largest_delivery");
-
-        eq->st_exchange_queue_external_largest_delivery = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_external_largest_delivery",
-            "External Largest Delivery Queue length.",
-            "messages",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_EXTERNAL_LARGEST_DELIVERY,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_external_largest_delivery = rrddim_add(
-            eq->st_exchange_queue_external_largest_delivery, "largest", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_external_largest_delivery->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_external_largest_delivery,
-        eq->rd_exchange_queue_external_largest_delivery,
-        (collected_number)eq->exchangeTransportQueuesExternalLargestDelivery.current.Data);
-    rrdset_done(eq->st_exchange_queue_external_largest_delivery);
-}
-
-static void netdata_exchange_queue_internal_largest_delivery(struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_internal_largest_delivery)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "internal_largest_delivery");
-
-        eq->st_exchange_queue_internal_largest_delivery = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_internal_largest_delivery",
-            "Internal Largest Delivery Queue length.",
-            "messages",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_INTERNAL_LARGEST_DELIVERY,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_internal_largest_delivery = rrddim_add(
-            eq->st_exchange_queue_internal_largest_delivery, "largest", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_internal_largest_delivery->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_internal_largest_delivery,
-        eq->rd_exchange_queue_internal_largest_delivery,
-        (collected_number)eq->exchangeTransportQueuesInternalLargestDelivery.current.Data);
-    rrdset_done(eq->st_exchange_queue_internal_largest_delivery);
-}
-
-static void netdata_exchange_queue_messages_queued_for_delivery_total(
-    struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_messages_queued_for_delivery_total)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "messages_queued_for_delivery_total");
-
-        eq->st_exchange_queue_messages_queued_for_delivery_total = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_messages_queued_for_delivery_total",
-            "Messages queued for delivery.",
-            "messages/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_MESSAGES_QUEUED_FOR_DELIVERY_TOTAL,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_messages_queued_for_delivery_total = rrddim_add(
-            eq->st_exchange_queue_messages_queued_for_delivery_total, "queued", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_messages_queued_for_delivery_total->rrdlabels,
-            "priority",
-            priority,
-            RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_messages_queued_for_delivery_total,
-        eq->rd_exchange_queue_messages_queued_for_delivery_total,
-        (collected_number)eq->exchangeTransportQueuesMessagesQueuedForDeliveryTotal.current.Data);
-    rrdset_done(eq->st_exchange_queue_messages_queued_for_delivery_total);
-}
-
-static void netdata_exchange_queue_messages_submitted_total(struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_messages_submitted_total)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "messages_submitted_total");
-
-        eq->st_exchange_queue_messages_submitted_total = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_messages_submitted_total",
-            "Messages submitted.",
-            "messages/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_MESSAGES_SUBMITTED_TOTAL,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_messages_submitted_total = rrddim_add(
-            eq->st_exchange_queue_messages_submitted_total, "submitted", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_messages_submitted_total->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_messages_submitted_total,
-        eq->rd_exchange_queue_messages_submitted_total,
-        (collected_number)eq->exchangeTransportQueuesMessagesSubmittedTotal.current.Data);
-    rrdset_done(eq->st_exchange_queue_messages_submitted_total);
-}
-
-static void netdata_exchange_queue_messages_delayed_total(struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_messages_delayed_total)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "messages_delayed_total");
-
-        eq->st_exchange_queue_messages_delayed_total = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_messages_delayed_total",
-            "Messages delayed.",
-            "messages/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_MESSAGES_DELAYED_TOTAL,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_messages_delayed_total = rrddim_add(
-            eq->st_exchange_queue_messages_delayed_total, "delayed", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-
-        rrdlabels_add(eq->st_exchange_queue_messages_delayed_total->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_messages_delayed_total,
-        eq->rd_exchange_queue_messages_delayed_total,
-        (collected_number)eq->exchangeTransportQueuesMessagesDelayedTotal.current.Data);
-    rrdset_done(eq->st_exchange_queue_messages_delayed_total);
-}
-
-static void netdata_exchange_queue_messages_completed_delivery_total(
-    struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_messages_completed_delivery_total)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "messages_completed_delivery_total");
-
-        eq->st_exchange_queue_messages_completed_delivery_total = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_messages_completed_delivery_total",
-            "Messages completed delivery.",
-            "messages/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_MESSAGES_COMPLETED_DELIVERY_TOTAL,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_messages_completed_delivery_total = rrddim_add(
-            eq->st_exchange_queue_messages_completed_delivery_total,
-            "delivered",
-            NULL,
-            1,
-            1,
-            RRD_ALGORITHM_INCREMENTAL);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_messages_completed_delivery_total->rrdlabels,
-            "priority",
-            priority,
-            RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_messages_completed_delivery_total,
-        eq->rd_exchange_queue_messages_completed_delivery_total,
-        (collected_number)eq->exchangeTransportQueuesMessagesCompletedDeliveryTotal.current.Data);
-    rrdset_done(eq->st_exchange_queue_messages_completed_delivery_total);
-}
-
-static void netdata_exchange_queue_aggregate_shadow_queue_length(
-    struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_aggregate_shadow_queue_length)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "aggregate_shadow_queue_length");
-
-        eq->st_exchange_queue_aggregate_shadow_queue_length = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_aggregate_shadow_queue_length",
-            "Current number of messages in shadow queues.",
-            "messages",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_AGGREGATE_SHADOW_QUEUE_LENGTH,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_aggregate_shadow_queue_length = rrddim_add(
-            eq->st_exchange_queue_aggregate_shadow_queue_length, "queued", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_aggregate_shadow_queue_length->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_aggregate_shadow_queue_length,
-        eq->rd_exchange_queue_aggregate_shadow_queue_length,
-        (collected_number)eq->exchangeTransportQueuesAggregateShadowQueueLength.current.Data);
-    rrdset_done(eq->st_exchange_queue_aggregate_shadow_queue_length);
-}
-
-static void netdata_exchange_queue_submission_queue_length(struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_submission_queue_length)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "submission_queue_length");
-
-        eq->st_exchange_queue_submission_queue_length = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_submission_queue_length",
-            "Submission Queue Length.",
-            "messages",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_SUBMISSION_QUEUE_LENGTH,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_submission_queue_length = rrddim_add(
-            eq->st_exchange_queue_submission_queue_length, "queued", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_submission_queue_length->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_submission_queue_length,
-        eq->rd_exchange_queue_submission_queue_length,
-        (collected_number)eq->exchangeTransportQueuesSubmissionQueueLength.current.Data);
-    rrdset_done(eq->st_exchange_queue_submission_queue_length);
-}
-
-static void netdata_exchange_queue_delay_queue_length(struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_delay_queue_length)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "delay_queue_length");
-
-        eq->st_exchange_queue_delay_queue_length = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_delay_queue_length",
-            "Delay Queue Length.",
-            "messages",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_DELAY_QUEUE_LENGTH,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_delay_queue_length =
-            rrddim_add(eq->st_exchange_queue_delay_queue_length, "queued", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-
-        rrdlabels_add(eq->st_exchange_queue_delay_queue_length->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_delay_queue_length,
-        eq->rd_exchange_queue_delay_queue_length,
-        (collected_number)eq->exchangeTransportQueuesDelayQueueLength.current.Data);
-    rrdset_done(eq->st_exchange_queue_delay_queue_length);
-}
-
-static void netdata_exchange_queue_items_completed_delivery_total(
-    struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_items_completed_delivery_total)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "items_completed_delivery_total");
-
-        eq->st_exchange_queue_items_completed_delivery_total = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_items_completed_delivery_total",
-            "Items completed delivery.",
-            "items/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_ITEMS_COMPLETED_DELIVERY_TOTAL,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_items_completed_delivery_total = rrddim_add(
-            eq->st_exchange_queue_items_completed_delivery_total, "completed", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_items_completed_delivery_total->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_items_completed_delivery_total,
-        eq->rd_exchange_queue_items_completed_delivery_total,
-        (collected_number)eq->exchangeTransportQueuesItemsCompletedDeliveryTotal.current.Data);
-    rrdset_done(eq->st_exchange_queue_items_completed_delivery_total);
-}
-
-static void netdata_exchange_queue_items_queued_for_delivery_expired_total(
-    struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_items_queued_for_delivery_expired_total)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "items_queued_for_delivery_expired_total");
-
-        eq->st_exchange_queue_items_queued_for_delivery_expired_total = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_items_queued_for_delivery_expired_total",
-            "Items queued for delivery that expired.",
-            "items/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_ITEMS_QUEUED_FOR_DELIVERY_EXPIRED_TOTAL,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_items_queued_for_delivery_expired_total = rrddim_add(
-            eq->st_exchange_queue_items_queued_for_delivery_expired_total,
-            "expired",
-            NULL,
-            1,
-            1,
-            RRD_ALGORITHM_INCREMENTAL);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_items_queued_for_delivery_expired_total->rrdlabels,
-            "priority",
-            priority,
-            RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_items_queued_for_delivery_expired_total,
-        eq->rd_exchange_queue_items_queued_for_delivery_expired_total,
-        (collected_number)eq->exchangeTransportQueuesItemsQueuedForDeliveryExpiredTotal.current.Data);
-    rrdset_done(eq->st_exchange_queue_items_queued_for_delivery_expired_total);
-}
-
-static void netdata_exchange_queue_items_queued_for_delivery_total(
-    struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_items_queued_for_delivery_total)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "items_queued_for_delivery_total");
-
-        eq->st_exchange_queue_items_queued_for_delivery_total = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_items_queued_for_delivery_total",
-            "Items queued for delivery.",
-            "items/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_ITEMS_QUEUED_FOR_DELIVERY_TOTAL,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_items_queued_for_delivery_total = rrddim_add(
-            eq->st_exchange_queue_items_queued_for_delivery_total, "queued", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_items_queued_for_delivery_total->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_items_queued_for_delivery_total,
-        eq->rd_exchange_queue_items_queued_for_delivery_total,
-        (collected_number)eq->exchangeTransportQueuesItemsQueuedForDeliveryTotal.current.Data);
-    rrdset_done(eq->st_exchange_queue_items_queued_for_delivery_total);
-}
-
-static void netdata_exchange_queue_items_resubmitted_total(struct exchange_queue *eq, char *priority, int update_every)
-{
-    if (unlikely(!eq->st_exchange_queue_items_resubmitted_total)) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        exchange_instance_chart_id(id, sizeof(id), "transport_queues", priority, "items_resubmitted_total");
-
-        eq->st_exchange_queue_items_resubmitted_total = rrdset_create_localhost(
-            "exchange",
-            id,
-            NULL,
-            "queue",
-            "exchange.transport_queues_items_resubmitted_total",
-            "Items resubmitted.",
-            "items/s",
-            PLUGIN_WINDOWS_NAME,
-            "PerflibExchange",
-            PRIO_EXCHANGE_QUEUE_ITEMS_RESUBMITTED_TOTAL,
-            update_every,
-            RRDSET_TYPE_LINE);
-
-        eq->rd_exchange_queue_items_resubmitted_total = rrddim_add(
-            eq->st_exchange_queue_items_resubmitted_total, "resubmitted", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-
-        rrdlabels_add(
-            eq->st_exchange_queue_items_resubmitted_total->rrdlabels, "priority", priority, RRDLABEL_SRC_AUTO);
-    }
-
-    rrddim_set_by_pointer(
-        eq->st_exchange_queue_items_resubmitted_total,
-        eq->rd_exchange_queue_items_resubmitted_total,
-        (collected_number)eq->exchangeTransportQueuesItemsResubmittedTotal.current.Data);
-    rrdset_done(eq->st_exchange_queue_items_resubmitted_total);
-}
-
-static void netdata_exchange_queues(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, int update_every)
-{
-    usec_t now_ut = now_monotonic_usec();
-    bool complete = true;
-    PERF_INSTANCE_DEFINITION *pi = NULL;
-    for (LONG i = 0; i < pObjectType->NumInstances; i++) {
-        pi = perflibForEachInstance(pDataBlock, pObjectType, pi);
-        if (!pi) {
-            complete = false;
-            break;
-        }
-
-        if (!getInstanceName(pDataBlock, pObjectType, pi, windows_shared_buffer, sizeof(windows_shared_buffer))) {
-            complete = false;
-            continue;
-        }
-
-        if (strcasecmp(windows_shared_buffer, "_Total") == 0 || strcasecmp(windows_shared_buffer, "total") == 0)
-            continue;
-
-        struct exchange_queue *eq = dictionary_set(exchange_queues, windows_shared_buffer, NULL, sizeof(*eq));
-        if (!eq) {
-            complete = false;
-            continue;
-        }
-        eq->last_collected = now_ut;
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesActiveMailboxDelivery))
-            netdata_exchange_queue_active_mailbox(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesExternalActiveRemoteDelivery))
-            netdata_exchange_queue_external_active_remote_delivery(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesExternalLargestDelivery))
-            netdata_exchange_queue_external_largest_delivery(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesInternalActiveRemoteDelivery))
-            netdata_exchange_queue_internal_active_remote_delivery(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesInternalLargestDelivery))
-            netdata_exchange_queue_internal_largest_delivery(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesRetryMailboxDelivery))
-            netdata_exchange_queue_retry_mailbox_delivery(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesUnreachable))
-            netdata_exchange_queue_unreachable(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesPoison))
-            netdata_exchange_queue_poison(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesMessagesQueuedForDeliveryTotal))
-            netdata_exchange_queue_messages_queued_for_delivery_total(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesMessagesSubmittedTotal))
-            netdata_exchange_queue_messages_submitted_total(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesMessagesDelayedTotal))
-            netdata_exchange_queue_messages_delayed_total(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(
-                pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesMessagesCompletedDeliveryTotal))
-            netdata_exchange_queue_messages_completed_delivery_total(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesAggregateShadowQueueLength))
-            netdata_exchange_queue_aggregate_shadow_queue_length(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesSubmissionQueueLength))
-            netdata_exchange_queue_submission_queue_length(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesDelayQueueLength))
-            netdata_exchange_queue_delay_queue_length(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesItemsCompletedDeliveryTotal))
-            netdata_exchange_queue_items_completed_delivery_total(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(
-                pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesItemsQueuedForDeliveryExpiredTotal))
-            netdata_exchange_queue_items_queued_for_delivery_expired_total(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesItemsQueuedForDeliveryTotal))
-            netdata_exchange_queue_items_queued_for_delivery_total(eq, windows_shared_buffer, update_every);
-
-        if (perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &eq->exchangeTransportQueuesItemsResubmittedTotal))
-            netdata_exchange_queue_items_resubmitted_total(eq, windows_shared_buffer, update_every);
-    }
-
-    if (complete)
-        perflib_dictionary_remove_stale(exchange_queues, offsetof(struct exchange_queue, last_collected), now_ut, false);
-}
-
-struct netdata_exchange_objects {
-    void (*fnct)(PERF_DATA_BLOCK *, PERF_OBJECT_TYPE *, int);
-    char *object;
-} exchange_obj[] = {
-    {.fnct = netdata_exchange_owa, .object = "MSExchange OWA"},
-    {.fnct = netdata_exchange_active_sync, .object = "MSExchange ActiveSync"},
-    {.fnct = netdata_exchange_ad_access, .object = "MSExchange ADAccess Processes"},
-    {.fnct = netdata_exchange_auto_discover, .object = "MSExchangeAutodiscover"},
-    {.fnct = netdata_exchange_availability_service, .object = "MSExchange Availability Service"},
-    {.fnct = netdata_exchange_mapihttp, .object = "MSExchange MapiHttp Emsmdb"},
-    {.fnct = netdata_exchange_rpc, .object = "MSExchange RpcClientAccess"},
-    {.fnct = netdata_exchange_proxy, .object = "MSExchange HttpProxy"},
-    {.fnct = netdata_exchange_workload, .object = "MSExchange WorkloadManagement Workloads"},
-    {.fnct = netdata_exchange_queues, .object = "MSExchangeTransport Queues"},
-
-    // This is the end of the loop
-    {.fnct = NULL, .object = NULL}};
+static struct perflib_chart exchange_owa_charts[] = {
+    {
+        .id = "owa_current_unique_users",
+        .family = "owa",
+        .context = "exchange.owa_current_unique_users",
+        .title = "Unique users currently logged on to Outlook Web App",
+        .units = "users",
+        .priority = PRIO_EXCHANGE_OWA_UNIQUE_USERS,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Current Unique Users", "logged-in", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "owa_requests_total",
+        .family = "owa",
+        .context = "exchange.owa_requests_total",
+        .title = "Requests handled by Outlook Web App.",
+        .units = "requests/s",
+        .priority = PRIO_EXCHANGE_OWA_REQUESTS_TOTAL,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Requests/sec", "handled", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+};
+
+static struct perflib_chart exchange_activesync_charts[] = {
+    {
+        .id = "activesync_ping_cmds_pending",
+        .family = "sync",
+        .context = "exchange.activesync_ping_cmds_pending",
+        .title = "Ping commands pending in queue.",
+        .units = "commands",
+        .priority = PRIO_EXCHANGE_ACTIVE_SYNC_PING_CMDS_PENDING,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Ping Commands Pending", "pending", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "activesync_sync_cmds",
+        .family = "sync",
+        .context = "exchange.activesync_sync_cmds",
+        .title = "Sync commands processed.",
+        .units = "commands/s",
+        .priority = PRIO_EXCHANGE_ACTIVE_SYNC_CMDS,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Sync Commands/sec", "processed", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "activesync_requests",
+        .family = "sync",
+        .context = "exchange.activesync_requests",
+        .title = "HTTP requests received from ASP.NET.",
+        .units = "requests/s",
+        .priority = PRIO_EXCHANGE_ACTIVE_SYNC_REQUESTS,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Requests/sec", "received", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+};
+
+static struct perflib_chart exchange_autodiscover_charts[] = {
+    {
+        .id = "autodiscover_requests",
+        .family = "requests",
+        .context = "exchange.autodiscover_requests",
+        .title = "Autodiscover service requests processed.",
+        .units = "requests/s",
+        .priority = PRIO_EXCHANGE_AUTO_DISCOVER_REQUESTS,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Requests/sec", "processed", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+};
+
+static struct perflib_chart exchange_availability_charts[] = {
+    {
+        .id = "avail_service_requests",
+        .family = "requests",
+        .context = "exchange.avail_service_requests",
+        .title = "Requests serviced.",
+        .units = "requests/s",
+        .priority = PRIO_EXCHANGE_AUTO_AVAILABILITY_SERVICES,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Availability Requests (sec)", "serviced", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+};
+
+static struct perflib_chart exchange_mapihttp_charts[] = {
+    {
+        .id = "mapihttp_emsmdb_active_user_count",
+        .family = "mapihttp",
+        .context = "exchange.mapihttp_emsmdb_active_user_count",
+        .title = "Unique MAPI HTTP EMSMDB users active in the last 2 minutes.",
+        .units = "users",
+        .priority = PRIO_EXCHANGE_MAPIHTTP_ACTIVE_USER_COUNT,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Active User Count", "active", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+};
+
+static struct perflib_chart exchange_rpc_charts[] = {
+    {
+        .id = "rpc_avg_latency",
+        .family = "rpc",
+        .context = "exchange.rpc_avg_latency",
+        .title = "Average latency.",
+        .units = "seconds",
+        .priority = PRIO_EXCHANGE_RPC_AVG_LATENCY,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("RPC Averaged Latency", "latency", 1, 1000, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "rpc_requests_total",
+        .family = "rpc",
+        .context = "exchange.rpc_requests",
+        .title = "Clients requests currently being processed.",
+        .units = "requests",
+        .priority = PRIO_EXCHANGE_RPC_REQUESTS,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("RPC Requests", "processed", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "rpc_active_user",
+        .family = "rpc",
+        .context = "exchange.rpc_active_user",
+        .title = "Active unique users in the last 2 minutes.",
+        .units = "users",
+        .priority = PRIO_EXCHANGE_RPC_ACTIVE_USERS_COUNT,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Active User Count", "active", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "rpc_connection",
+        .family = "rpc",
+        .context = "exchange.rpc_connection",
+        .title = "Client connections.",
+        .units = "connections",
+        .priority = PRIO_EXCHANGE_RPC_CONNECTION_COUNT,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("Connection Count", "connections", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+    {
+        .id = "rpc_operations",
+        .family = "rpc",
+        .context = "exchange.rpc_operations",
+        .title = "RPC operations.",
+        .units = "operations/s",
+        .priority = PRIO_EXCHANGE_RPC_OPERATIONS_TOTAL,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("RPC Operations/sec", "operations", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
+    },
+    {
+        .id = "rpc_user",
+        .family = "rpc",
+        .context = "exchange.rpc_user_count",
+        .title = "RPC users.",
+        .units = "users",
+        .priority = PRIO_EXCHANGE_RPC_USER_COUNT,
+        .chart_type = RRDSET_TYPE_LINE,
+        PERFLIB_DIMS(
+            PERFLIB_DIM("User Count", "users", 1, 1, RRD_ALGORITHM_ABSOLUTE)),
+    },
+};
+// One perflib object per row: object-scope charts in .charts, or per-instance charts in .instances.
+static struct exchange_object {
+    const char *object;
+    struct perflib_chart *charts;
+    size_t count;
+    struct exchange_instances *instances;
+} exchange_objects[] = {
+    {.object = "MSExchange OWA", .charts = exchange_owa_charts, .count = _countof(exchange_owa_charts)},
+    {.object = "MSExchange ActiveSync",
+     .charts = exchange_activesync_charts,
+     .count = _countof(exchange_activesync_charts)},
+    {.object = "MSExchange ADAccess Processes", .instances = &exchange_ad_access},
+    {.object = "MSExchangeAutodiscover",
+     .charts = exchange_autodiscover_charts,
+     .count = _countof(exchange_autodiscover_charts)},
+    {.object = "MSExchange Availability Service",
+     .charts = exchange_availability_charts,
+     .count = _countof(exchange_availability_charts)},
+    {.object = "MSExchange MapiHttp Emsmdb",
+     .charts = exchange_mapihttp_charts,
+     .count = _countof(exchange_mapihttp_charts)},
+    {.object = "MSExchange RpcClientAccess", .charts = exchange_rpc_charts, .count = _countof(exchange_rpc_charts)},
+    {.object = "MSExchange HttpProxy", .instances = &exchange_proxies},
+    {.object = "MSExchange WorkloadManagement Workloads", .instances = &exchange_workloads},
+    {.object = "MSExchangeTransport Queues", .instances = &exchange_queues},
+};
 
 int do_PerflibExchange(int update_every, usec_t dt __maybe_unused)
 {
-    static bool initialized = false;
-
-    if (unlikely(!initialized)) {
-        initialize();
-        initialized = true;
-    }
-
-    for (int i = 0; exchange_obj[i].fnct; i++) {
-        DWORD id = RegistryFindIDByName(exchange_obj[i].object);
+    for (size_t i = 0; i < _countof(exchange_objects); i++) {
+        struct exchange_object *o = &exchange_objects[i];
+        DWORD id = RegistryFindIDByName(o->object);
         if (id == PERFLIB_REGISTRY_NAME_NOT_FOUND)
             continue;
 
@@ -2454,11 +1015,22 @@ int do_PerflibExchange(int update_every, usec_t dt __maybe_unused)
         if (!pDataBlock)
             continue;
 
-        PERF_OBJECT_TYPE *pObjectType = perflibFindObjectTypeByName(pDataBlock, exchange_obj[i].object);
+        PERF_OBJECT_TYPE *pObjectType = perflibFindObjectTypeByName(pDataBlock, o->object);
         if (!pObjectType)
             continue;
 
-        exchange_obj[i].fnct(pDataBlock, pObjectType, update_every);
+        if (o->instances)
+            exchange_instances_collect(o->instances, pDataBlock, pObjectType, update_every);
+        else
+            perflib_charts_collect(
+                o->charts,
+                o->count,
+                "exchange",
+                "PerflibExchange",
+                pDataBlock,
+                pObjectType,
+                perflibGetObjectCounter,
+                update_every);
     }
 
     return 0;

@@ -33,8 +33,8 @@ are relative to `src/go/`.
   stops counting for this host after one lease.
 - The provider answers each unit with `OWNED` (collect), `STANDBY` (do not collect), `PENDING` (not decided yet) or a
   reason why coordination does not apply to it.
-- Availability comes first: a consumer that never hears from a provider collects after 60 s, and a consumer that loses
-  its provider keeps doing what it was told last.
+- A unit awaiting its first decision collects after 60 s without a reply. Once the provider decides, an outage
+  leaves the unit on that decision.
 
 ## The Big Picture
 
@@ -60,7 +60,9 @@ flowchart LR
 
 1. A job that collects a coordinated unit calls `Consumer.Set(key, unit)`, which returns the job's decision: standby
    for a new unit, the unit's current decision when another job already holds it.
-2. The consumer sends the new unit at once and renews every unit every renew interval.
+2. The consumer sends the new unit at once and renews every unit every renew interval. When a unit enters
+   `PENDING`, the consumer schedules one early renewal of the whole set about a second later. All newly pending
+   units share that pass. Repeated `PENDING` replies use the regular interval.
 3. Each answer is applied by the rules in [Answers And Consumer Actions](#answers-and-consumer-actions). When a job's
    decision may have changed, `OnChange(key)` tells the plugin. It carries no decision, because a `Set` or `Remove`
    can race with it. The `Consumer.Decision(key)` read that starts or stops the job MUST be serialized with the job's
@@ -70,18 +72,24 @@ flowchart LR
    the next renewal; a restarted provider can use it to keep ownership where it is. A job moved to another unit starts
    as not collecting.
 5. Several jobs may hold the same unit: the consumer sends it once, with the `collecting` bit set when any of them
-   collects it.
+   collects it. Once the last job leaves, an in-flight reply for that registration cannot decide a new one
+   with the same group and ID.
 
 ## Without An Answer
 
 | Situation | Consumer does |
 |---|---|
-| Unit added, no answer yet (provider not installed, not running, not listening) | Standby; collects once 60 s have passed since the unit was added |
-| Provider answers `PENDING` | Keeps its current decision; the 60 s rule no longer applies |
-| Provider unreachable, or a call fails, after an answer | Keeps the last decision indefinitely and keeps retrying |
+| Unit added, no reply yet | Stays in standby for 60 s from addition, then collects |
+| Only `PENDING` replies so far | A reply by the deadline restarts the 60 s grace for that unit. A later `PENDING` starts collection and notifies the jobs before the next batch |
+| Provider replies `PENDING` after collection started or a decision arrived | Keeps the current decision |
+| Provider unreachable after a decision | Keeps the decision indefinitely and retries, even if the latest reply was `PENDING` |
 | Endpoint rejects the handshake (another token, for example a provider left from a previous Agent run) | Same as unreachable; the next cycle connects with a new session |
 | Provider answers `NO_GROUP` or `INVALID_UNIT` | Collects and logs an error: coordination is not in force for the unit |
 | Unit breaks the grammar or a length limit locally | Not sent; collects and logs an error |
+
+The grace period measures silence per unit. During an election a responsive provider can keep a new unit in standby
+for longer than 60 s. An outage can cause duplicate collection if a peer owns the unit when the grace expires.
+The next `OWNED` or `STANDBY` decides whether collection continues.
 
 A provider cannot know when its configuration is complete: it may arrive with no end marker. A provider therefore
 keeps a start window: within it, a group it cannot route yet is answered `PENDING`, never `NO_GROUP`, so a consumer
@@ -97,7 +105,7 @@ with an empty group can therefore be answered for the first group that runs and 
 - A release that cannot be sent is retried until the lease it would end has run out anyway, then dropped.
 - `Consumer.Run` returns when its context ends **without releasing anything**: when a plugin restarts within one lease,
   its old leases keep its units on this host. The restarted plugin is a new consumer, so its jobs start in standby until
-  its first renewal is answered, normally at once.
+  the provider decides or the grace expires.
 - A consumer opens its session only while it has a unit or a pending release, so a host without coordinated units
   opens no session.
 
@@ -123,9 +131,11 @@ with an empty group can therefore be answered for the first group that runs and 
   through the other.
 - Labels: `module` (1 to 64 bytes) and `job` (1 to 255 bytes) name the job for operators; `node_id` is the node the job
   reports into, all zero when the consumer does not know it. Labels do not identify the unit; the last writer wins.
-  - A unit reports one of its jobs: the last one set, or, after that job leaves the unit, the remaining job with the
-    smallest key. Its jobs can write different nodes (one manual name across vnodes or devices), so a unit carries
-    one representative `node_id`, and the high availability group's shared-node warning covers only that node.
+  - A unit reports the labels of its job with the smallest key, whatever order its jobs were added in, so consumers
+    of one configuration report the same job. Its jobs can write different nodes (one manual name across vnodes or
+    devices), so a unit carries one representative `node_id`: the first node a job knows, in key order. A job that
+    does not know its node yet never hides a node another job of the unit knows. The high availability group's
+    shared-node warning covers only that node.
 - Identifiers and labels are shown to operators and are not confidential. A consumer MUST NOT put a secret or
   credential into them and does not copy a target address into them in clear. They hold names as written (plugin,
   module, job, a manual unit name), node GUIDs and target hashes:
@@ -150,11 +160,12 @@ with an empty group can therefore be answered for the first group that runs and 
 |---|---|---|---|
 | Lease | 30 s | provider, sent as `lease_ms` | a lease ends this long after its last renewal; at least 2 s (`MinLease`) |
 | Renew interval | 5 s | provider, sent as `renew_ms` | the consumer clamps it to [1 s, lease / 2] |
-| No-answer grace | 60 s | consumer | standby time for a unit that never had an answer |
+| Early recheck | 1 s | consumer | one shared renewal when units enter `PENDING` |
+| No-answer grace | 60 s | consumer | silence since addition or the last `PENDING` before the first decision |
 | Call timeout | 5 s | consumer | bounds one call |
 
 With the defaults a consumer crash moves its units after about 30 s, a plugin restart keeps them on this host (its jobs
-pause until the first answer), and a standby consumer learns of a takeover within 5 s.
+pause until a decision or fallback), and a standby consumer learns of a takeover within 5 s.
 
 ## Consumer Rules
 

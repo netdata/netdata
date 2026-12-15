@@ -405,6 +405,13 @@ modules:
               detailed_description: |
                 This job-level virtual node is used for metrics written to the default host scope.
                 If `virtual_nodes.by_resource_tag` is also set, resources that have a safe value for the configured tag are routed to workload virtual nodes instead. Resources without that tag, with an empty value, or with an unsafe hostname value continue to use the job-level `vnode` when configured.
+            - name: ha
+              description: "Share this job with the other Netdata Agents of a high availability group: one Agent collects it at a time, and another takes over when that Agent stops. Experimental: it needs the high availability plugin (`ha.plugin`) on every Agent of the group."
+              default_value: ""
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                A job is identified by its name: give it the same name on every Agent.
             - name: virtual_nodes.by_resource_tag
               description: "Azure resource tag whose value becomes the virtual node for the resources carrying it. Leave empty to keep everything on this host."
               default_value: ""

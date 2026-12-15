@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package pgdsn reads the server a PostgreSQL connection string names, as
+// libpq and pgx read it, without the I/O of a full parse: pgconn.ParseConfig
+// reads service and password files and the environment.
+package pgdsn
+
+import (
+	"errors"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
+)
+
+// DefaultPort is the port a connection string without one uses.
+const DefaultPort = "5432"
+
+const space = " \t\n\r\v\f"
+
+// Target declares the server of a URL (postgres://, postgresql://) or keyword
+// DSN for high availability, as ownershipunit.AddressTarget declares a host
+// and port. Credentials, the database and other parameters are not part of
+// it.
+//
+// A DSN without a host, whose host is a Unix socket directory or a local
+// host, is local to each Agent: without a host the driver uses its default
+// socket or localhost. A DSN that does not parse, names several hosts, a
+// hostaddr or a service (read from a file), or whose host is not literal,
+// such as a secret reference, declares nothing.
+//
+// The driver also takes the host and port from the environment (PGHOST,
+// PGPORT) and from a service file that PGSERVICE selects, for a key the DSN
+// does not set. A DSN that leaves the host or port to them, while one of them
+// is set, declares nothing: the server it reaches is not in the DSN. The
+// variables are read, unlike the service file, because reading them is no I/O
+// and the job's driver sees the same environment.
+func Target(dsn string) (ownershipunit.TargetIdentity, error) {
+	settings, ok := parse(strings.TrimSpace(dsn))
+	if !ok {
+		return ownershipunit.TargetIdentity{}, nil
+	}
+	if settings["service"] != "" || settings["hostaddr"] != "" {
+		return ownershipunit.TargetIdentity{}, nil
+	}
+	if leftToEnvironment(settings, "host", "PGHOST") {
+		return ownershipunit.TargetIdentity{}, nil
+	}
+
+	host, port := settings["host"], settings["port"]
+	if strings.Contains(host, ",") || strings.Contains(port, ",") {
+		return ownershipunit.TargetIdentity{}, nil
+	}
+	if host == "" || strings.HasPrefix(host, "/") || strings.HasPrefix(host, "@") {
+		return ownershipunit.TargetIdentity{}, ownershipunit.ErrLocalTarget
+	}
+	// A local host is local whatever the port; a remote one needs the port.
+	if leftToEnvironment(settings, "port", "PGPORT") {
+		if _, err := ownershipunit.AddressTarget(host, 0); errors.Is(err, ownershipunit.ErrLocalTarget) {
+			return ownershipunit.TargetIdentity{}, err
+		}
+		return ownershipunit.TargetIdentity{}, nil
+	}
+	if port == "" {
+		port = DefaultPort
+	}
+	return ownershipunit.AddressTarget(net.JoinHostPort(host, port), 0)
+}
+
+// leftToEnvironment reports whether the DSN does not set a key that the
+// environment, or a service file PGSERVICE selects, can set. A key the DSN
+// sets, even empty, takes precedence over both, as in pgx.
+func leftToEnvironment(settings map[string]string, key, variable string) bool {
+	if _, ok := settings[key]; ok {
+		return false
+	}
+	return os.Getenv(variable) != "" || os.Getenv("PGSERVICE") != ""
+}
+
+// parse returns the host and port settings and those that select another
+// server source (service, hostaddr).
+func parse(dsn string) (map[string]string, bool) {
+	if strings.IndexByte(dsn, 0) >= 0 {
+		return nil, false
+	}
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		return parseURL(dsn)
+	}
+	return parseKeywords(dsn)
+}
+
+// parseURL reads a URL DSN as pgx and libpq do: user information up to an '@'
+// before the path, then a comma-separated list of host[:port] entries (an
+// IPv6 host in brackets), then the path, then a query that may set any
+// keyword. Hosts, ports and query pairs are percent-decoded as uriDecode
+// does.
+func parseURL(dsn string) (map[string]string, bool) {
+	p, ok := strings.CutPrefix(dsn, "postgresql://")
+	if !ok {
+		p, _ = strings.CutPrefix(dsn, "postgres://")
+	}
+	if i := strings.IndexAny(p, "@/"); i >= 0 && p[i] == '@' {
+		p = p[i+1:]
+	}
+
+	var hosts, ports []string
+	for {
+		var host string
+		if strings.HasPrefix(p, "[") {
+			end := strings.IndexByte(p, ']')
+			if end < 0 {
+				return nil, false
+			}
+			host, p = p[1:end], p[end+1:]
+			if p != "" && !strings.ContainsRune(":/?,", rune(p[0])) {
+				return nil, false
+			}
+		} else {
+			i := strings.IndexAny(p, ":/?,")
+			if i < 0 {
+				i = len(p)
+			}
+			host, p = p[:i], p[i:]
+		}
+		var port string
+		if rest, ok := strings.CutPrefix(p, ":"); ok {
+			i := strings.IndexAny(rest, "/?,")
+			if i < 0 {
+				i = len(rest)
+			}
+			port, p = rest[:i], rest[i:]
+		}
+		hosts, ports = append(hosts, host), append(ports, port)
+		var more bool
+		if p, more = strings.CutPrefix(p, ","); !more {
+			break
+		}
+	}
+
+	settings := map[string]string{}
+	for key, list := range map[string][]string{"host": hosts, "port": ports} {
+		value, ok := uriDecode(strings.Join(list, ","))
+		if !ok {
+			return nil, false
+		}
+		if strings.Trim(value, ",") != "" {
+			settings[key] = value
+		}
+	}
+
+	// The query: '&'-separated pairs with exactly one '=', each half
+	// decoded; the last setting of a key wins.
+	_, query, _ := strings.Cut(p, "?")
+	if query == "" {
+		return settings, true
+	}
+	for pair := range strings.SplitSeq(query, "&") {
+		rawKey, rawValue, found := strings.Cut(pair, "=")
+		if !found || strings.Contains(rawValue, "=") {
+			return nil, false
+		}
+		key, okKey := uriDecode(rawKey)
+		value, okValue := uriDecode(rawValue)
+		if !okKey || !okValue {
+			return nil, false
+		}
+		switch key {
+		case "host", "port", "service", "hostaddr":
+			settings[key] = value
+		}
+	}
+	return settings, true
+}
+
+// uriDecode decodes a URI component as pgx and libpq do: '%' and two hex
+// digits, %00 refused, leading and trailing spaces skipped, inner spaces
+// refused, and '+' kept as is.
+func uriDecode(raw string) (string, bool) {
+	raw = strings.Trim(raw, " ")
+	if strings.Contains(raw, " ") {
+		return "", false
+	}
+	var b strings.Builder
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '%' {
+			b.WriteByte(raw[i])
+			continue
+		}
+		if i+2 >= len(raw) {
+			return "", false
+		}
+		c, err := strconv.ParseUint(raw[i+1:i+3], 16, 8)
+		if err != nil || c == 0 {
+			return "", false
+		}
+		b.WriteByte(byte(c))
+		i += 2
+	}
+	return b.String(), true
+}
+
+// parseKeywords reads a keyword DSN: key = value pairs separated by spaces,
+// a value either single-quoted or up to the next space, with backslash
+// escapes. The last setting of a key wins.
+func parseKeywords(dsn string) (map[string]string, bool) {
+	settings := map[string]string{}
+	s := strings.TrimLeft(dsn, space)
+	for s != "" {
+		key, rest, ok := strings.Cut(s, "=")
+		key = strings.Trim(key, space)
+		if !ok || key == "" || strings.ContainsAny(key, space) {
+			return nil, false
+		}
+		s = strings.TrimLeft(rest, space)
+
+		var value strings.Builder
+		quoted := strings.HasPrefix(s, "'")
+		if quoted {
+			s = s[1:]
+		}
+		closed := !quoted
+		i := 0
+		for ; i < len(s); i++ {
+			c := s[i]
+			if c == '\\' {
+				if i+1 < len(s) {
+					i++
+					value.WriteByte(s[i])
+				}
+				continue
+			}
+			if quoted && c == '\'' {
+				closed = true
+				i++
+				break
+			}
+			if !quoted && strings.IndexByte(space, c) >= 0 {
+				break
+			}
+			value.WriteByte(c)
+		}
+		if !closed {
+			return nil, false
+		}
+		settings[key] = value.String()
+		s = strings.TrimLeft(s[i:], space)
+	}
+	return settings, true
+}

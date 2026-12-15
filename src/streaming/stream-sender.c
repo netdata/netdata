@@ -288,11 +288,12 @@ void stream_sender_handle_op(struct stream_thread *sth, struct sender_state *s, 
 
     if(msg->opcode & STREAM_OPCODE_SENDER_STOP_RECEIVER_LEFT) {
         worker_is_busy(WORKER_SENDER_JOB_DISCONNECT_RECEIVER_LEFT);
-        stream_sender_move_running_to_connector_or_remove(
-            sth, s, STREAM_HANDSHAKE_SND_DISCONNECT_RECEIVER_LEFT, msg->reason, false);
-
-        // at this point we also have access to the receiver exit reason as msg->reason
-
+        // Local vnodes share this stop opcode but have no receiver to disconnect.
+        if(msg->reason == STREAM_HANDSHAKE_SND_VNODE_IS_STALE || msg->reason == STREAM_HANDSHAKE_SND_VNODE_PLUGIN_EXIT)
+            stream_sender_move_running_to_connector_or_remove(sth, s, msg->reason, 0, false);
+        else
+            stream_sender_move_running_to_connector_or_remove(
+                sth, s, STREAM_HANDSHAKE_SND_DISCONNECT_RECEIVER_LEFT, msg->reason, false);
         return;
     }
 
@@ -359,6 +360,24 @@ void stream_sender_move_queue_to_running_unsafe(struct stream_thread *sth) {
         sock_setcork(s->sock.fd, false);
 
         stream_sender_lock(s);
+        // A stop during connect or queueing had no session to send its opcode to. Check
+        // under the same lock that publishes the session, so later stops can use it.
+        if(unlikely(stream_connector_is_signaled_to_stop(s))) {
+            STREAM_HANDSHAKE reason = s->exit.reason ? s->exit.reason : STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP;
+            rrdhost_flag_clear(s->host, RRDHOST_FLAG_STREAM_SENDER_CONNECTED);
+            stream_sender_unlock(s);
+
+            // Already removed from this queue. Drop its lock before handing back to the connector.
+            spinlock_unlock(&sth->queue.spinlock);
+            stream_parent_set_host_disconnect_reason(s->host, reason, now_realtime_sec());
+            nd_sock_close(&s->sock);
+            pulse_host_status(s->host, PULSE_HOST_STATUS_SND_OFFLINE, reason);
+            stream_thread_node_removed(s->host);
+            stream_connector_requeue(s, STRCNT_CMD_REMOVE);
+            spinlock_lock(&sth->queue.spinlock);
+            continue;
+        }
+
         s->thread.meta.type = POLLFD_TYPE_SENDER;
         s->thread.meta.s = s;
 

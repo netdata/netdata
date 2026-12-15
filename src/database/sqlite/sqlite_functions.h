@@ -85,6 +85,28 @@ extern bool sqlite_databases_closed;
         _rc == SQLITE_OK;                                                                                              \
     })
 
+// Acquire a statement either from the caller's per-thread compiled slot (cached: prepared once, registered in the
+// thread's statement pool, reset on release) or as a one-shot statement (finalized on release). The caller owns the
+// `static __thread sqlite3_stmt *` slot and MUST pass the same `cached` value to SQLITE_RELEASE_STATEMENT.
+#define SQLITE_ACQUIRE_STATEMENT(cached, db, sql, compiled_ptr, stmt_ptr)                                              \
+    ({                                                                                                                 \
+        bool _ok;                                                                                                      \
+        if ((cached)) {                                                                                                \
+            _ok = PREPARE_COMPILED_STATEMENT(db, sql, compiled_ptr);                                                   \
+            *(stmt_ptr) = _ok ? *(compiled_ptr) : NULL;                                                                \
+        } else                                                                                                         \
+            _ok = PREPARE_STATEMENT(db, sql, stmt_ptr);                                                                \
+        _ok;                                                                                                           \
+    })
+
+#define SQLITE_RELEASE_STATEMENT(cached, res)                                                                          \
+    do {                                                                                                               \
+        if ((cached))                                                                                                  \
+            SQLITE_RESET(res);                                                                                         \
+        else                                                                                                           \
+            SQLITE_FINALIZE(res);                                                                                      \
+    } while (0)
+
 #define SQL_MAX_RETRY (100)
 #define SQLITE_INSERT_DELAY (10)        // Insert delay in case of lock
 #define SQLITE_BUSY_DELAY_MS (30)          // Busy timeout delay

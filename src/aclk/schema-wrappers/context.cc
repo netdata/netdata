@@ -60,14 +60,7 @@ void contexts_snapshot_add_ctx_update(contexts_snapshot_t ctxs_snapshot, struct 
 char *contexts_snapshot_2bin(contexts_snapshot_t ctxs_snapshot, size_t *len)
 {
     ContextsSnapshot *ctxs_snap = (ContextsSnapshot *)ctxs_snapshot;
-    *len = PROTO_COMPAT_MSG_SIZE_PTR(ctxs_snap);
-    char *bin = (char*)mallocz(*len);
-    if (!ctxs_snap->SerializeToArray(bin, *len)) {
-        freez(bin);
-        delete ctxs_snap;
-        return NULL;
-    }
-
+    char *bin = proto_message_to_bin(*ctxs_snap, len);
     delete ctxs_snap;
     return bin;
 }
@@ -112,14 +105,7 @@ void contexts_updated_add_ctx_update(contexts_updated_t ctxs_updated, struct con
 char *contexts_updated_2bin(contexts_updated_t ctxs_updated, size_t *len)
 {
     ContextsUpdated *ctxs_update = (ContextsUpdated *)ctxs_updated;
-    *len = PROTO_COMPAT_MSG_SIZE_PTR(ctxs_update);
-    char *bin = (char*)mallocz(*len);
-    if (!ctxs_update->SerializeToArray(bin, *len)) {
-        freez(bin);
-        delete ctxs_update;
-        return NULL;
-    }
-
+    char *bin = proto_message_to_bin(*ctxs_update, len);
     delete ctxs_update;
     return bin;
 }

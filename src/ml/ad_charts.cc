@@ -3,6 +3,33 @@
 #include "ad_charts.h"
 #include "ml_config.h"
 
+// Creates one of the ML anomaly-detection charts: ML plugin, the agent's update_every, flagged ANOMALY_DETECTION.
+static RRDSET *ml_chart_create(
+    RRDHOST *rh, const char *type, const char *id, const char *name, const char *family, const char *context,
+    const char *title, const char *units, const char *module, long priority, RRDSET_TYPE chart_type)
+{
+    RRDSET *st = rrdset_create(
+        rh, type, id, name, family, context, title, units,
+        NETDATA_ML_PLUGIN, module, priority, localhost->rrd_update_every, chart_type);
+    rrdset_flag_set(st, RRDSET_FLAG_ANOMALY_DETECTION);
+    return st;
+}
+
+// A per-host ML chart: id "<prefix>_on_<machine guid>", name "<prefix>_on_<hostname>", both of localhost.
+static RRDSET *ml_host_chart_create(
+    ml_host_t *host, const char *type, const char *prefix, const char *family, const char *context,
+    const char *title, const char *units, const char *module, long priority, RRDSET_TYPE chart_type)
+{
+    char id_buf[1024];
+    char name_buf[1024];
+
+    snprintfz(id_buf, sizeof(id_buf), "%s_on_%s", prefix, localhost->machine_guid);
+    snprintfz(name_buf, sizeof(name_buf), "%s_on_%s", prefix, rrdhost_hostname(localhost));
+
+    return ml_chart_create(
+        host->rh, type, id_buf, name_buf, family, context, title, units, module, priority, chart_type);
+}
+
 void ml_update_dimensions_chart(ml_host_t *host, const ml_machine_learning_stats_t &mls) {
 
     if(__atomic_load_n(&host->reset_pointers, __ATOMIC_RELAXED)) {
@@ -39,28 +66,11 @@ void ml_update_dimensions_chart(ml_host_t *host, const ml_machine_learning_stats
     */
     if (Cfg.enable_statistics_charts) {
         if (!host->machine_learning_status_rs) {
-            char id_buf[1024];
-            char name_buf[1024];
-
-            snprintfz(id_buf, 1024, "machine_learning_status_on_%s", localhost->machine_guid);
-            snprintfz(name_buf, 1024, "machine_learning_status_on_%s", rrdhost_hostname(localhost));
-
-            host->machine_learning_status_rs = rrdset_create(
-                    host->rh,
-                    "netdata", // type
-                    id_buf,
-                    name_buf, // name
-                    NETDATA_ML_CHART_FAMILY, // family
-                    "netdata.ml_status", // ctx
-                    "Machine learning status", // title
-                    "dimensions", // units
-                    NETDATA_ML_PLUGIN, // plugin
-                    NETDATA_ML_MODULE_TRAINING, // module
-                    NETDATA_ML_CHART_PRIO_MACHINE_LEARNING_STATUS, // priority
-                    localhost->rrd_update_every, // update_every
-                    RRDSET_TYPE_LINE // chart_type
-            );
-            rrdset_flag_set(host->machine_learning_status_rs , RRDSET_FLAG_ANOMALY_DETECTION);
+            host->machine_learning_status_rs = ml_host_chart_create(
+                host, "netdata", "machine_learning_status",
+                NETDATA_ML_CHART_FAMILY, "netdata.ml_status",
+                "Machine learning status", "dimensions",
+                NETDATA_ML_MODULE_TRAINING, NETDATA_ML_CHART_PRIO_MACHINE_LEARNING_STATUS, RRDSET_TYPE_LINE);
 
             host->machine_learning_status_enabled_rd =
                 rrddim_add(host->machine_learning_status_rs, "enabled", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
@@ -81,28 +91,11 @@ void ml_update_dimensions_chart(ml_host_t *host, const ml_machine_learning_stats
     */
     if (Cfg.enable_statistics_charts) {
         if (!host->metric_type_rs) {
-            char id_buf[1024];
-            char name_buf[1024];
-
-            snprintfz(id_buf, 1024, "metric_types_on_%s", localhost->machine_guid);
-            snprintfz(name_buf, 1024, "metric_types_on_%s", rrdhost_hostname(localhost));
-
-            host->metric_type_rs = rrdset_create(
-                    host->rh,
-                    "netdata", // type
-                    id_buf, // id
-                    name_buf, // name
-                    NETDATA_ML_CHART_FAMILY, // family
-                    "netdata.ml_metric_types", // ctx
-                    "Dimensions by metric type", // title
-                    "dimensions", // units
-                    NETDATA_ML_PLUGIN, // plugin
-                    NETDATA_ML_MODULE_TRAINING, // module
-                    NETDATA_ML_CHART_PRIO_METRIC_TYPES, // priority
-                    localhost->rrd_update_every, // update_every
-                    RRDSET_TYPE_LINE // chart_type
-            );
-            rrdset_flag_set(host->metric_type_rs, RRDSET_FLAG_ANOMALY_DETECTION);
+            host->metric_type_rs = ml_host_chart_create(
+                host, "netdata", "metric_types",
+                NETDATA_ML_CHART_FAMILY, "netdata.ml_metric_types",
+                "Dimensions by metric type", "dimensions",
+                NETDATA_ML_MODULE_TRAINING, NETDATA_ML_CHART_PRIO_METRIC_TYPES, RRDSET_TYPE_LINE);
 
             host->metric_type_constant_rd =
                 rrddim_add(host->metric_type_rs, "constant", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
@@ -123,29 +116,11 @@ void ml_update_dimensions_chart(ml_host_t *host, const ml_machine_learning_stats
     */
     if (Cfg.enable_statistics_charts) {
         if (!host->training_status_rs) {
-            char id_buf[1024];
-            char name_buf[1024];
-
-            snprintfz(id_buf, 1024, "training_status_on_%s", localhost->machine_guid);
-            snprintfz(name_buf, 1024, "training_status_on_%s", rrdhost_hostname(localhost));
-
-            host->training_status_rs = rrdset_create(
-                    host->rh,
-                    "netdata", // type
-                    id_buf, // id
-                    name_buf, // name
-                    NETDATA_ML_CHART_FAMILY, // family
-                    "netdata.ml_training_status", // ctx
-                    "Training status of dimensions", // title
-                    "dimensions", // units
-                    NETDATA_ML_PLUGIN, // plugin
-                    NETDATA_ML_MODULE_TRAINING, // module
-                    NETDATA_ML_CHART_PRIO_TRAINING_STATUS, // priority
-                    localhost->rrd_update_every, // update_every
-                    RRDSET_TYPE_LINE // chart_type
-            );
-
-            rrdset_flag_set(host->training_status_rs, RRDSET_FLAG_ANOMALY_DETECTION);
+            host->training_status_rs = ml_host_chart_create(
+                host, "netdata", "training_status",
+                NETDATA_ML_CHART_FAMILY, "netdata.ml_training_status",
+                "Training status of dimensions", "dimensions",
+                NETDATA_ML_MODULE_TRAINING, NETDATA_ML_CHART_PRIO_TRAINING_STATUS, RRDSET_TYPE_LINE);
 
             host->training_status_untrained_rd =
                 rrddim_add(host->training_status_rs, "untrained", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
@@ -182,28 +157,11 @@ void ml_update_dimensions_chart(ml_host_t *host, const ml_machine_learning_stats
     */
     {
         if (!host->dimensions_rs) {
-            char id_buf[1024];
-            char name_buf[1024];
-
-            snprintfz(id_buf, 1024, "dimensions_on_%s", localhost->machine_guid);
-            snprintfz(name_buf, 1024, "dimensions_on_%s", rrdhost_hostname(localhost));
-
-            host->dimensions_rs = rrdset_create(
-                    host->rh,
-                    "anomaly_detection", // type
-                    id_buf, // id
-                    name_buf, // name
-                    "dimensions", // family
-                    "anomaly_detection.dimensions", // ctx
-                    "Anomaly detection dimensions", // title
-                    "dimensions", // units
-                    NETDATA_ML_PLUGIN, // plugin
-                    NETDATA_ML_MODULE_TRAINING, // module
-                    ML_CHART_PRIO_DIMENSIONS, // priority
-                    localhost->rrd_update_every, // update_every
-                    RRDSET_TYPE_LINE // chart_type
-            );
-            rrdset_flag_set(host->dimensions_rs, RRDSET_FLAG_ANOMALY_DETECTION);
+            host->dimensions_rs = ml_host_chart_create(
+                host, "anomaly_detection", "dimensions",
+                "dimensions", "anomaly_detection.dimensions",
+                "Anomaly detection dimensions", "dimensions",
+                NETDATA_ML_MODULE_TRAINING, ML_CHART_PRIO_DIMENSIONS, RRDSET_TYPE_LINE);
 
             host->dimensions_anomalous_rd =
                 rrddim_add(host->dimensions_rs, "anomalous", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
@@ -222,28 +180,11 @@ void ml_update_dimensions_chart(ml_host_t *host, const ml_machine_learning_stats
     // ML running
     {
         if (!host->ml_running_rs) {
-            char id_buf[1024];
-            char name_buf[1024];
-
-            snprintfz(id_buf, 1024, "ml_running_on_%s", localhost->machine_guid);
-            snprintfz(name_buf, 1024, "ml_running_on_%s", rrdhost_hostname(localhost));
-
-            host->ml_running_rs = rrdset_create(
-                    host->rh,
-                    "anomaly_detection", // type
-                    id_buf, // id
-                    name_buf, // name
-                    "anomaly_detection", // family
-                    "anomaly_detection.ml_running", // ctx
-                    "ML running", // title
-                    "boolean", // units
-                    NETDATA_ML_PLUGIN, // plugin
-                    NETDATA_ML_MODULE_DETECTION, // module
-                    NETDATA_ML_CHART_RUNNING, // priority
-                    localhost->rrd_update_every, // update_every
-                    RRDSET_TYPE_LINE // chart_type
-            );
-            rrdset_flag_set(host->ml_running_rs, RRDSET_FLAG_ANOMALY_DETECTION);
+            host->ml_running_rs = ml_host_chart_create(
+                host, "anomaly_detection", "ml_running",
+                "anomaly_detection", "anomaly_detection.ml_running",
+                "ML running", "boolean",
+                NETDATA_ML_MODULE_DETECTION, NETDATA_ML_CHART_RUNNING, RRDSET_TYPE_LINE);
 
             host->ml_running_rd =
                 rrddim_add(host->ml_running_rs, "ml_running", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
@@ -261,28 +202,11 @@ void ml_update_host_and_detection_rate_charts(ml_host_t *host, collected_number 
     */
     {
         if (!host->anomaly_rate_rs) {
-            char id_buf[1024];
-            char name_buf[1024];
-
-            snprintfz(id_buf, 1024, "anomaly_rate_on_%s", localhost->machine_guid);
-            snprintfz(name_buf, 1024, "anomaly_rate_on_%s", rrdhost_hostname(localhost));
-
-            host->anomaly_rate_rs = rrdset_create(
-                    host->rh,
-                    "anomaly_detection", // type
-                    id_buf, // id
-                    name_buf, // name
-                    "anomaly_rate", // family
-                    "anomaly_detection.anomaly_rate", // ctx
-                    "Percentage of anomalous dimensions", // title
-                    "percentage", // units
-                    NETDATA_ML_PLUGIN, // plugin
-                    NETDATA_ML_MODULE_DETECTION, // module
-                    ML_CHART_PRIO_ANOMALY_RATE, // priority
-                    localhost->rrd_update_every, // update_every
-                    RRDSET_TYPE_LINE // chart_type
-            );
-            rrdset_flag_set(host->anomaly_rate_rs, RRDSET_FLAG_ANOMALY_DETECTION);
+            host->anomaly_rate_rs = ml_host_chart_create(
+                host, "anomaly_detection", "anomaly_rate",
+                "anomaly_rate", "anomaly_detection.anomaly_rate",
+                "Percentage of anomalous dimensions", "percentage",
+                NETDATA_ML_MODULE_DETECTION, ML_CHART_PRIO_ANOMALY_RATE, RRDSET_TYPE_LINE);
 
             host->anomaly_rate_rd =
                 rrddim_add(host->anomaly_rate_rs, "anomaly_rate", NULL, 1, 100, RRD_ALGORITHM_ABSOLUTE);
@@ -298,29 +222,11 @@ void ml_update_host_and_detection_rate_charts(ml_host_t *host, collected_number 
     */
     {
         if (!host->context_anomaly_rate_rs) {
-            char id_buf[1024];
-            char name_buf[1024];
-
-            snprintfz(id_buf, 1024, "context_anomaly_rate_on_%s", localhost->machine_guid);
-            snprintfz(name_buf, 1024, "context_anomaly_rate_on_%s", rrdhost_hostname(localhost));
-
-            host->context_anomaly_rate_rs = rrdset_create(
-                    host->rh,
-                    "anomaly_detection",
-                    id_buf,
-                    name_buf,
-                    "anomaly_rate",
-                    "anomaly_detection.context_anomaly_rate",
-                    "Percentage of anomalous dimensions by context",
-                    "percentage",
-                    NETDATA_ML_PLUGIN,
-                    NETDATA_ML_MODULE_DETECTION,
-                    ML_CHART_PRIO_CONTEXT_ANOMALY_RATE,
-                    localhost->rrd_update_every,
-                    RRDSET_TYPE_STACKED
-            );
-
-            rrdset_flag_set(host->context_anomaly_rate_rs, RRDSET_FLAG_ANOMALY_DETECTION);
+            host->context_anomaly_rate_rs = ml_host_chart_create(
+                host, "anomaly_detection", "context_anomaly_rate",
+                "anomaly_rate", "anomaly_detection.context_anomaly_rate",
+                "Percentage of anomalous dimensions by context", "percentage",
+                NETDATA_ML_MODULE_DETECTION, ML_CHART_PRIO_CONTEXT_ANOMALY_RATE, RRDSET_TYPE_STACKED);
         }
 
         spinlock_lock(&host->context_anomaly_rate_spinlock);
@@ -350,28 +256,11 @@ void ml_update_host_and_detection_rate_charts(ml_host_t *host, collected_number 
     */
     {
         if (!host->detector_events_rs) {
-            char id_buf[1024];
-            char name_buf[1024];
-
-            snprintfz(id_buf, 1024, "anomaly_detection_on_%s", localhost->machine_guid);
-            snprintfz(name_buf, 1024, "anomaly_detection_on_%s", rrdhost_hostname(localhost));
-
-            host->detector_events_rs = rrdset_create(
-                    host->rh,
-                    "anomaly_detection", // type
-                    id_buf, // id
-                    name_buf, // name
-                    "anomaly_detection", // family
-                    "anomaly_detection.detector_events", // ctx
-                    "Anomaly detection events", // title
-                    "status", // units
-                    NETDATA_ML_PLUGIN, // plugin
-                    NETDATA_ML_MODULE_DETECTION, // module
-                    ML_CHART_PRIO_DETECTOR_EVENTS, // priority
-                    localhost->rrd_update_every, // update_every
-                    RRDSET_TYPE_LINE // chart_type
-            );
-            rrdset_flag_set(host->detector_events_rs, RRDSET_FLAG_ANOMALY_DETECTION);
+            host->detector_events_rs = ml_host_chart_create(
+                host, "anomaly_detection", "anomaly_detection",
+                "anomaly_detection", "anomaly_detection.detector_events",
+                "Anomaly detection events", "status",
+                NETDATA_ML_MODULE_DETECTION, ML_CHART_PRIO_DETECTOR_EVENTS, RRDSET_TYPE_LINE);
 
             host->detector_events_above_threshold_rd =
                 rrddim_add(host->detector_events_rs, "above_threshold", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
@@ -455,28 +344,11 @@ void ml_update_training_queue_charts(const ml_queue_stats_t &stats, const ml_que
     */
     {
         if (!queue_stats_rs) {
-            char id_buf[1024];
-            char name_buf[1024];
-
-            snprintfz(id_buf, 1024, "training_queue_ops");
-            snprintfz(name_buf, 1024, "training_queue_ops");
-
-            queue_stats_rs = rrdset_create(
-                    localhost,
-                    "netdata", // type
-                    id_buf, // id
-                    name_buf, // name
-                    NETDATA_ML_CHART_FAMILY, // family
-                    "netdata.ml_queue_ops", // ctx
-                    "Training queue operations", // title
-                    "count", // units
-                    NETDATA_ML_PLUGIN, // plugin
-                    NETDATA_ML_MODULE_TRAINING, // module
-                    NETDATA_ML_CHART_PRIO_QUEUE_STATS, // priority
-                    localhost->rrd_update_every, // update_every
-                    RRDSET_TYPE_LINE// chart_type
-            );
-            rrdset_flag_set(queue_stats_rs, RRDSET_FLAG_ANOMALY_DETECTION);
+            queue_stats_rs = ml_chart_create(
+                localhost, "netdata", "training_queue_ops", "training_queue_ops",
+                NETDATA_ML_CHART_FAMILY, "netdata.ml_queue_ops",
+                "Training queue operations", "count",
+                NETDATA_ML_MODULE_TRAINING, NETDATA_ML_CHART_PRIO_QUEUE_STATS, RRDSET_TYPE_LINE);
 
             queue_stats_num_create_new_model_requests_rd =
                 rrddim_add(queue_stats_rs, "pushed create model", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
@@ -505,28 +377,11 @@ void ml_update_training_queue_charts(const ml_queue_stats_t &stats, const ml_que
 
     {
         if (!queue_size_rs) {
-            char id_buf[1024];
-            char name_buf[1024];
-
-            snprintfz(id_buf, 1024, "training_queue_size");
-            snprintfz(name_buf, 1024, "training_queue_size");
-
-            queue_size_rs = rrdset_create(
-                    localhost,
-                    "netdata", // type
-                    id_buf, // id
-                    name_buf, // name
-                    NETDATA_ML_CHART_FAMILY, // family
-                    "netdata.ml_queue_size", // ctx
-                    "Training queue size", // title
-                    "count", // units
-                    NETDATA_ML_PLUGIN, // plugin
-                    NETDATA_ML_MODULE_TRAINING, // module
-                    NETDATA_ML_CHART_PRIO_QUEUE_STATS, // priority
-                    localhost->rrd_update_every, // update_every
-                    RRDSET_TYPE_LINE// chart_type
-            );
-            rrdset_flag_set(queue_size_rs, RRDSET_FLAG_ANOMALY_DETECTION);
+            queue_size_rs = ml_chart_create(
+                localhost, "netdata", "training_queue_size", "training_queue_size",
+                NETDATA_ML_CHART_FAMILY, "netdata.ml_queue_size",
+                "Training queue size", "count",
+                NETDATA_ML_MODULE_TRAINING, NETDATA_ML_CHART_PRIO_QUEUE_STATS, RRDSET_TYPE_LINE);
 
             queue_size_rd =
                 rrddim_add(queue_size_rs, "items", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
@@ -545,28 +400,11 @@ void ml_update_training_queue_charts(const ml_queue_stats_t &stats, const ml_que
     */
     if (stats.passes_sorted) {
         if (!training_pass_rs) {
-            char id_buf[1024];
-            char name_buf[1024];
-
-            snprintfz(id_buf, 1024, "training_queue_pass");
-            snprintfz(name_buf, 1024, "training_queue_pass");
-
-            training_pass_rs = rrdset_create(
-                    localhost,
-                    "netdata", // type
-                    id_buf, // id
-                    name_buf, // name
-                    NETDATA_ML_CHART_FAMILY, // family
-                    "netdata.ml_training_pass", // ctx
-                    "Training pass", // title
-                    "dimensions", // units
-                    NETDATA_ML_PLUGIN, // plugin
-                    NETDATA_ML_MODULE_TRAINING, // module
-                    NETDATA_ML_CHART_PRIO_TRAINING_PASS, // priority
-                    localhost->rrd_update_every, // update_every
-                    RRDSET_TYPE_LINE// chart_type
-            );
-            rrdset_flag_set(training_pass_rs, RRDSET_FLAG_ANOMALY_DETECTION);
+            training_pass_rs = ml_chart_create(
+                localhost, "netdata", "training_queue_pass", "training_queue_pass",
+                NETDATA_ML_CHART_FAMILY, "netdata.ml_training_pass",
+                "Training pass", "dimensions",
+                NETDATA_ML_MODULE_TRAINING, NETDATA_ML_CHART_PRIO_TRAINING_PASS, RRDSET_TYPE_LINE);
 
             training_pass_entries_rd =
                 rrddim_add(training_pass_rs, "entries", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
@@ -590,27 +428,13 @@ void ml_update_training_statistics_chart(ml_worker_t *worker, const ml_worker_st
     {
         if (!worker->training_time_stats_rs) {
             char id_buf[1024];
-            char name_buf[1024];
+            snprintfz(id_buf, sizeof(id_buf), "training_queue_%zu_time_stats", worker->id);
 
-            snprintfz(id_buf, 1024, "training_queue_%zu_time_stats", worker->id);
-            snprintfz(name_buf, 1024, "training_queue_%zu_time_stats", worker->id);
-
-            worker->training_time_stats_rs = rrdset_create(
-                    localhost,
-                    "netdata", // type
-                    id_buf, // id
-                    name_buf, // name
-                    NETDATA_ML_CHART_FAMILY, // family
-                    "netdata.ml_training_time_stats", // ctx
-                    "Training time stats", // title
-                    "microseconds", // units
-                    NETDATA_ML_PLUGIN, // plugin
-                    NETDATA_ML_MODULE_TRAINING, // module
-                    NETDATA_ML_CHART_PRIO_TRAINING_TIME_STATS, // priority
-                    localhost->rrd_update_every, // update_every
-                    RRDSET_TYPE_LINE// chart_type
-            );
-            rrdset_flag_set(worker->training_time_stats_rs, RRDSET_FLAG_ANOMALY_DETECTION);
+            worker->training_time_stats_rs = ml_chart_create(
+                localhost, "netdata", id_buf, id_buf,
+                NETDATA_ML_CHART_FAMILY, "netdata.ml_training_time_stats",
+                "Training time stats", "microseconds",
+                NETDATA_ML_MODULE_TRAINING, NETDATA_ML_CHART_PRIO_TRAINING_TIME_STATS, RRDSET_TYPE_LINE);
 
             worker->training_time_stats_allotted_rd =
                 rrddim_add(worker->training_time_stats_rs, "allotted", NULL, 1, 1000, RRD_ALGORITHM_INCREMENTAL);
@@ -644,27 +468,13 @@ void ml_update_training_statistics_chart(ml_worker_t *worker, const ml_worker_st
     {
         if (!worker->training_results_rs) {
             char id_buf[1024];
-            char name_buf[1024];
+            snprintfz(id_buf, sizeof(id_buf), "training_queue_%zu_results", worker->id);
 
-            snprintfz(id_buf, 1024, "training_queue_%zu_results", worker->id);
-            snprintfz(name_buf, 1024, "training_queue_%zu_results", worker->id);
-
-            worker->training_results_rs = rrdset_create(
-                    localhost,
-                    "netdata", // type
-                    id_buf, // id
-                    name_buf, // name
-                    NETDATA_ML_CHART_FAMILY, // family
-                    "netdata.ml_training_results", // ctx
-                    "Training results", // title
-                    "events", // units
-                    NETDATA_ML_PLUGIN, // plugin
-                    NETDATA_ML_MODULE_TRAINING, // module
-                    NETDATA_ML_CHART_PRIO_TRAINING_RESULTS, // priority
-                    localhost->rrd_update_every, // update_every
-                    RRDSET_TYPE_LINE// chart_type
-            );
-            rrdset_flag_set(worker->training_results_rs, RRDSET_FLAG_ANOMALY_DETECTION);
+            worker->training_results_rs = ml_chart_create(
+                localhost, "netdata", id_buf, id_buf,
+                NETDATA_ML_CHART_FAMILY, "netdata.ml_training_results",
+                "Training results", "events",
+                NETDATA_ML_MODULE_TRAINING, NETDATA_ML_CHART_PRIO_TRAINING_RESULTS, RRDSET_TYPE_LINE);
 
             worker->training_results_ok_rd =
                 rrddim_add(worker->training_results_rs, "ok", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);

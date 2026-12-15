@@ -51,9 +51,9 @@ func (tc *testCluster) serveOwnership(id, runDir string) {
 	stop := func() { once.Do(func() { cancel(); <-done }) }
 	tc.t.Cleanup(stop)
 	tc.services[id] = stop
-	deps := tc.deps[id]
-	deps.Ownership = svc
-	tc.deps[id] = deps
+	tp := tc.procs[id]
+	tp.Ownership = svc
+	tc.procs[id] = tp
 }
 
 // stopCoordinator stops the member's coordinator process: its group first, then its endpoint. Its plugins keep
@@ -67,9 +67,9 @@ func (tc *testCluster) stopCoordinator(id string) {
 // and a group runtime with nothing carried over.
 func (tc *testCluster) startCoordinator(id, runDir string) {
 	tc.serveOwnership(id, runDir)
-	deps := tc.deps[id]
-	deps.Handoffs = NewHandoffs()
-	tc.deps[id] = deps
+	tp := tc.procs[id]
+	tp.proc = newProcess()
+	tc.procs[id] = tp
 	tc.start(id)
 }
 
@@ -96,7 +96,7 @@ func mutedLogger() *logger.Logger {
 func (tc *testCluster) startConsumer(id, runDir string, units map[string]ownership.Unit) *testConsumer {
 	tc.t.Helper()
 	select {
-	case <-tc.deps[id].Ownership.Listening():
+	case <-tc.procs[id].Ownership.Listening():
 	case <-time.After(ownershipWait):
 		tc.t.Fatalf("member %s: the ownership endpoint is not listening within %v", id, ownershipWait)
 	}
@@ -153,15 +153,15 @@ var (
 )
 
 // unitRows returns the member's view of the group's units.
-func (tc *testCluster) unitRows(id string) []status.UnitState {
-	for _, g := range tc.deps[id].Registry.Groups() {
+func (tc *testCluster) unitRows(id string) []status.UnitRow {
+	for _, g := range tc.procs[id].Registry.Groups() {
 		return g.Units
 	}
 	return nil
 }
 
-func (tc *testCluster) member(id string) status.Member {
-	return tc.deps[id].Member
+func (tc *testCluster) member(id string) status.Identity {
+	return tc.procs[id].Member
 }
 
 // A unit two members have is collected by exactly one of them. When that member fails, the other takes the unit
@@ -181,10 +181,12 @@ func TestOwnershipOneOwnerFailoverNoFailback(t *testing.T) {
 	tc.wait(ownershipWait, "one owner of the unit", func() bool {
 		return consumers[active].decision("job") == ownedAnswer && consumers[other].decision("job") == standbyAnswer
 	})
-	want := []status.UnitState{{
+	want := []status.UnitRow{{
 		ID:         "manual:x",
+		Module:     "snmp",
+		Job:        "manual:x",
 		Owner:      tc.member(active),
-		Candidates: []status.Member{tc.member("a"), tc.member("b")},
+		Candidates: []status.Identity{tc.member("a"), tc.member("b")},
 	}}
 	tc.wait(testSlack, "both members show the owner", func() bool {
 		return assert.ObjectsAreEqual(want, tc.unitRows("a")) && assert.ObjectsAreEqual(want, tc.unitRows("b"))
@@ -216,6 +218,40 @@ func TestOwnershipOneOwnerFailoverNoFailback(t *testing.T) {
 	}
 }
 
+// A unit that two local jobs hold shows the same job on every member, whatever order each member's jobs started in.
+func TestOwnershipUnitOfTwoJobs(t *testing.T) {
+	ids := []string{"a", "b"}
+	tc := newTestCluster(t, ids...)
+	runDirs := withOwnership(t, tc)
+	tc.startAll()
+	active := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
+	job := func(name string) ownership.Unit {
+		return ownership.Unit{ID: "manual:x", Group: testGroup, Module: "snmp", Job: name}
+	}
+	a := tc.startConsumer("a", runDirs["a"], map[string]ownership.Unit{"sw-2": job("sw-2")})
+	b := tc.startConsumer("b", runDirs["b"], map[string]ownership.Unit{"sw-1": job("sw-1")})
+
+	want := []status.UnitRow{{
+		ID:         "manual:x",
+		Module:     "snmp",
+		Job:        "sw-1",
+		Owner:      tc.member(active),
+		Candidates: []status.Identity{tc.member("a"), tc.member("b")},
+	}}
+	// Force the first labels to reach the view before the second jobs join.
+	// The next renewal on a changes only its local job label.
+	first := want[0]
+	first.Job = "sw-2"
+	tc.wait(ownershipWait, "both members show their initial job", func() bool {
+		return assert.ObjectsAreEqual([]status.UnitRow{first}, tc.unitRows("a")) && assert.ObjectsAreEqual(want, tc.unitRows("b"))
+	})
+	a.Set("sw-1", job("sw-1"))
+	b.Set("sw-2", job("sw-2"))
+	tc.wait(ownershipWait, "both members show the first job", func() bool {
+		return assert.ObjectsAreEqual(want, tc.unitRows("a")) && assert.ObjectsAreEqual(want, tc.unitRows("b"))
+	})
+}
+
 // A unit only one member has is collected there, whichever member is active, and every member shows it with a
 // single candidate.
 func TestOwnershipSingleCandidate(t *testing.T) {
@@ -229,13 +265,21 @@ func TestOwnershipSingleCandidate(t *testing.T) {
 	tc.wait(ownershipWait, "the only candidate owns the unit", func() bool {
 		return only.decision("job") == ownedAnswer
 	})
-	want := []status.UnitState{{
+	// Only the member whose consumer holds the unit knows its job.
+	onPeer := []status.UnitRow{{
 		ID:         "manual:y",
 		Owner:      tc.member("b"),
-		Candidates: []status.Member{tc.member("b")},
+		Candidates: []status.Identity{tc.member("b")},
+	}}
+	onOwner := []status.UnitRow{{
+		ID:         "manual:y",
+		Module:     "snmp",
+		Job:        "manual:y",
+		Owner:      tc.member("b"),
+		Candidates: []status.Identity{tc.member("b")},
 	}}
 	tc.wait(testSlack, "both members show one candidate", func() bool {
-		return assert.ObjectsAreEqual(want, tc.unitRows("a")) && assert.ObjectsAreEqual(want, tc.unitRows("b"))
+		return assert.ObjectsAreEqual(onPeer, tc.unitRows("a")) && assert.ObjectsAreEqual(onOwner, tc.unitRows("b"))
 	})
 	for _, id := range ids {
 		got, err := collectSeries(tc, id)
@@ -390,16 +434,16 @@ func TestOwnershipAcrossProcesses(t *testing.T) {
 	token, err := netipcenv.AuthToken()
 	require.NoError(t, err)
 
-	deps := testDeps(t)
-	deps.Ownership = ownersvc.New(ownersvc.Endpoint{RunDir: netipcenv.RunDir(), AuthToken: token}, mutedLogger())
+	tp := testProc(t)
+	tp.Ownership = ownersvc.New(ownersvc.Endpoint{RunDir: netipcenv.RunDir(), AuthToken: token}, mutedLogger())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { deps.Ownership.Run(ctx); close(done) }()
+	go func() { tp.Ownership.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
-	_, err = startGroup(t, newGroup(deps, testGroup))
+	_, err = startGroup(t, newGroup(tp, testGroup))
 	require.NoError(t, err)
 	select {
-	case <-deps.Ownership.Listening():
+	case <-tp.Ownership.Listening():
 	case <-time.After(5 * time.Second):
 		t.Fatal("the endpoint did not open")
 	}
@@ -464,7 +508,7 @@ func TestOwnershipForcedStandby(t *testing.T) {
 		return mine.decision("shared") == ownedAnswer && mine.decision("only") == ownedAnswer
 	})
 
-	tc.control(active, status.ActionStandby)
+	tc.control(active, status.ActionHold)
 	tc.wait(ownershipWait, "the held member's plugin stands by for every unit", func() bool {
 		return mine.decision("shared") == standbyAnswer && mine.decision("only") == standbyAnswer
 	})
@@ -480,6 +524,15 @@ func TestOwnershipForcedStandby(t *testing.T) {
 	got, err := collectSeries(tc, active)
 	require.NoError(t, err)
 	assert.Equal(t, 1.0, float64(got[`role_state{role_state="forced_standby"}`]))
+	noOwnerOverdue := func() float64 {
+		got, err := collectSeries(tc, active)
+		if err != nil {
+			return -1
+		}
+		return float64(got["units_no_owner_overdue"])
+	}
+	tc.wait(2*testHoldDown+testFailureTimeout+testSlack, "the unit counts as without an owner past an election",
+		func() bool { return noOwnerOverdue() == 1 })
 
 	tc.wait(testSlack, "the held member sees the active member", func() bool {
 		return tc.roleSeenBy(active, other) == status.RoleActive
@@ -488,6 +541,7 @@ func TestOwnershipForcedStandby(t *testing.T) {
 	tc.wait(ownershipWait, "the resumed member collects the unit only it has", func() bool {
 		return mine.decision("only") == ownedAnswer
 	})
+	assert.Equal(t, 0.0, noOwnerOverdue(), "the unit has an owner again")
 	for deadline := time.Now().Add(ownershipWait); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 		require.Equal(t, standbyAnswer, mine.decision("shared"), "the shared unit stays with the peer")
 	}
@@ -517,7 +571,7 @@ func TestOwnershipForcedStandbySharedNode(t *testing.T) {
 		tc.wait(ownershipWait, "member "+id+" flags the shared node", func() bool { return sharedNode(id) == 3 })
 	}
 
-	tc.control("a", status.ActionStandby)
+	tc.control("a", status.ActionHold)
 	tc.wait(ownershipWait, "the peer stops counting the held member's units", func() bool {
 		return sharedNode("b") == 0
 	})

@@ -209,7 +209,7 @@ The following options can be defined globally: update_every, autodetection_retry
 |  | ping.interval | Interval between sending ping packets. | 100ms | no |
 | **Profiles** | manual_profiles | A list of profiles to use when `sysObjectID`-based auto-detection cannot be used. To retain baseline IPv4 topology for a device without a usable `sysObjectID`, include `generic-device` alongside its vendor profile. | [] | no |
 | **Virtual node** | create_vnode | Create a Virtual Node for this SNMP device when no named vnode reference is set. A named reference takes precedence, including when this option is true. | true | no |
-|  | vnode_device_down_threshold | Number of consecutive failed data collections before marking a collector-generated vnode as down. Named vnodes use their own stale_after setting. | 3 | no |
+|  | vnode_device_down_threshold | Number of consecutive failed data collections before marking a collector-generated vnode as down. Named vnodes use their own stale_after setting. A value below 1 uses the default. | 3 | no |
 |  | [vnode](#option-virtual-node-vnode) | Name of a centrally configured Virtual Node to attach this job to. Takes precedence over local vnode creation. |  | no |
 |  | [local_vnode](#option-virtual-node-local-vnode) | Configuration for the Virtual Node created by this job when create_vnode is enabled and no named vnode reference is set. |  | no |
 |  | local_vnode.guid | A unique identifier for the Virtual Node. If not set, a GUID will be automatically generated from the device's IP address. |  | no |

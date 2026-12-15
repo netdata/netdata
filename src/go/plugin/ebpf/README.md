@@ -8,13 +8,17 @@ OOM victim marks (`oomkill`), VFS operations (`vfs`), System V shared-memory cal
 TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval.
 The `socket` job can trace [outbound TCP outcomes](#outbound-tcp-connection-outcomes),
-[outbound retransmissions](#outbound-tcp-retransmissions) and
+[outbound retransmissions](#outbound-tcp-retransmissions),
+[inbound TCP accept queue overflows](#tcp-accept-queue-overflows) and
 [per-process activity](#per-process-socket-activity) independently.
 [proc.plugin](/src/collectors/proc.plugin/README.md#host-network-protocols) provides the
 host TCP and UDP counters independently. The socket job and other jobs that attach
 eBPF probes require readable kernel BTF at `/sys/kernel/btf/vmlinux` and report a
 startup error if it is unavailable. The shipped `ebpf-go.plugin` and `ebpf.plugin`
 have their own kernel requirements.
+
+See [operator investigations](validation-findings.md#operator-investigations) for the evidence behind
+proposals we set aside and the conditions for revisiting them.
 
 | Context | Dimensions | Unit |
 | --- | --- | --- |
@@ -35,6 +39,8 @@ have their own kernel requirements.
 | `ebpf.tcp_connect_attempts` | `started` | `attempts/s` |
 | `ebpf.tcp_connect_outcomes` | `established`, `refused`, `timed_out`, `unreachable`, `local_error`, `closed_pending`, `other_error` | `attempts/s` |
 | `ebpf.tcp_connect_observation_loss` | `unknown_outcomes`, `omitted_details` | `attempts/s` |
+| `ebpf.tcp_accept_overflows` | `grouped`, `unattributed` | `events/s` |
+| `ebpf.tcp_accept_observation_errors` | `errors` | `errors/s` |
 | `ebpf.tcp_retransmissions` | `grouped`, `unattributed` | `segments/s` |
 | `ebpf.tcp_retransmission_tracking_loss` | `untracked` | `attempts/s` |
 | `dns.questions` | `observed` | `questions/s` |
@@ -211,6 +217,29 @@ Host collection requires the `oom:mark_victim` tracepoint. Workload collection
 also requires its victim task argument, which upstream Linux added in 6.9.
 The job checks the running kernel's BTF. On kernels with a PID-only tracepoint,
 use the default host-only job.
+
+### Find the limit behind a victim mark
+
+Start with the host's `mem.oom_kill` chart and check the victim charts for
+affected workloads. One mark does not establish which workload drove pressure.
+A child with no local cap can still run out of memory under a shared parent limit.
+
+1. If you have access to the [system journal](../../../collectors/systemd-journal.plugin/README.md),
+   look for a kernel `oom-kill:` summary from the incident. On kernels that report
+   both paths, `oom_memcg` identifies the constrained cgroup and `task_memcg`
+   identifies the primary victim's cgroup. Read them from the same message.
+   A `global_oom` record calls for investigating node memory pressure.
+2. On cgroup v2, inspect `memory.high`, `memory.max` and changes in
+   `memory.events.local` along the victim's ancestor chain when available.
+   An increase in `high` can indicate throttling without a kill. The victim's
+   `oom_kill` can increase while an ancestor records the local `oom` events.
+   Hierarchical `memory.events` totals can include descendants.
+3. If the cgroup disappeared or was recreated, its current limits and counters
+   cannot establish what happened earlier. Without a matching kernel record,
+   keep the cause of an individual kill open. Concurrent events can share a
+   chart interval.
+
+[Observed limits and victim counts](validation-findings.md#shared-limits-and-node-wide-ooms)
 
 ## VFS operations
 
@@ -503,8 +532,8 @@ jobs:
     collect_tcp_outcomes: true
 ```
 
-The three modes, `collect_tcp_outcomes`, `collect_tcp_retransmissions` and
-`collect_pids`, default to false. Enable at least one.
+All four modes default to false. Enable at least one of `collect_tcp_outcomes`,
+`collect_tcp_retransmissions`, `collect_tcp_accept_overflows` and `collect_pids`.
 An existing PID-only job continues to collect just PID activity after an upgrade.
 The default sample interval is 10 seconds. A configuration test checks the settings.
 The job must start successfully to attach the probes. Outcome collection requires
@@ -558,6 +587,18 @@ identify an unresolved workload. Moving or exiting after connect does not
 reattribute the row. A proxy or address rewrite may change which destination
 TCP observes. The IP alone cannot identify the requested hostname or backend.
 
+**If the sockets have closed**, check the time range of each table before
+following a lead. A `closed_pending` row can still identify the initiating
+workload and destination after the [overflow table](#tcp-accept-queue-overflows)
+has expired. Several listeners can share the endpoint. The client row cannot
+tell you which listener overflowed or why the socket closed. See the
+[Debian replay](validation-findings.md#tcp-diagnosis-after-sockets-close).
+
+Do not join the three tables on `netns`. Connection failures use the network
+namespace inode number. [Retransmissions](#outbound-tcp-retransmissions)
+and accept overflows use the network namespace cookie. The listener cookie
+identifies an individual listening socket.
+
 The table shows when the job last scanned the kernel maps. While connections
 finish, a row's count and completion times can be out of sync for one poll.
 A completion during the scan may first appear in the next sample. Refreshing
@@ -591,6 +632,96 @@ Unix microseconds. `scan_end` equals `through`.
   unsuccessful completions were retained. Connections can still be pending.
   An untracked start before the window can finish within it. Unknowns are
   recorded when tracking fails and omissions at completion.
+
+## TCP accept queue overflows
+
+When `ip.tcp_accept_queue` reports overflows, open **Live** on the node and
+select `network-tcp-accept-overflows` to find the affected listeners. Enable
+tracing before the incident. The table can show a burst even if the queue
+emptied between polls or the listener has since closed.
+
+Enable the `socket` module in [the development plugin](#install-and-enable-on-a-development-agent).
+In `/etc/netdata/ebpf-dev/socket.conf`, turn on the charts and the Function
+together. The other socket modes can stay off.
+
+```yaml
+jobs:
+  - name: socket
+    collect_tcp_accept_overflows: true
+```
+
+Tracing is off by default. It adds work to incoming TCP connections even when
+every connection succeeds and nobody opens the table. In six paired Debian
+loopback runs on one CPU, healthy connection throughput changed by a median
+of −6.72% (range −7.95% to +2.07%). These runs predate the final integration.
+The cost on a physical NIC is unmeasured.
+The default interval is 10 seconds. Set `update_every: 1` for faster updates
+to **all** enabled socket modes. Regular collection is required, so omit
+`function_only: true`.
+
+### Interpret the counts
+
+- **TCP accept queue overflows** counts events Linux records when a listener
+  cannot take another connection. A single client can trigger several events
+  through retries. Queue occupancy alone cannot tell you how often this happened.
+  Add `grouped` and `unattributed` for the observed event rate. Missing listener
+  identity or the 1,024-listener limit per sample can prevent attribution.
+  Already admitted listeners keep counting. The next sample has fresh capacity.
+- **TCP accept queue observation errors** counts failures inside the kernel
+  probes, including a failed kernel counter read or mismatched entry and exit
+  hooks. The number of missed events is unknown. The table warns about these
+  errors until the observer restarts. If the plugin fails to read the totals
+  from the BPF map, it skips the accept charts for that poll and the table
+  becomes unavailable. Check the socket job status and plugin log for read
+  failures.
+
+The eBPF job observes ordinary inbound IPv4 and IPv6 TCP across local network
+namespaces, including loopback. It traces new requests and child socket
+creation. It does not trace the separate SYN-cookie generation helper used
+by custom BPF programs. That path can increment Linux `ListenOverflows` without
+appearing in these charts or raising an observation error. If the helper runs
+inside a traced call, its increment can be attributed to the enclosing listener.
+Use the existing
+`ip.tcp_accept_queue` chart and alert for the kernel statistic in the monitored
+namespace. Socket drops and SYN queue pressure are separate signals.
+
+### Find the affected listener
+
+Compare the latest interval and the window total. A positive total with a
+zero latest count indicates an earlier burst. **Last affected sample end**
+is the boundary of the interval containing the event. Filter by bound address,
+port, family, workload or namespace. Wildcard binds retain the wildcard address.
+A bound device appears as a numeric interface index after `%` in the address.
+IPv4 traffic accepted by an IPv6 listener counts once under that listener.
+
+The namespace and listener cookies distinguish sockets on the same port,
+including `SO_REUSEPORT` siblings and replacement listeners. Workload and
+cgroup information comes from the listening socket. The row shows the workload
+name observed in the listener’s most recent affected interval. A missing name
+or a cgroup leaf longer than 63 bytes appears as `Unresolved`. The numeric
+cgroup ID is available when the probe can read it, including for long container
+names. A process can pass the descriptor to another process. The row cannot tell
+you which process is accepting connections now.
+
+The table requires a signed-in user in the same Space with sensitive data
+access. Details stay in memory for roughly one minute, up to 60 whole samples
+and 4,096 distinct listeners. The oldest samples expire first. Churn can
+shorten the window and a slow poll can widen it. Stopping the job clears it.
+Check the displayed bounds, scan times, age and coverage even on an empty
+table. An empty table means no grouped events were retained in that window.
+A chart and a table sampled during traffic can differ at the interval boundary.
+
+A failed detail read leaves valid chart counters available. Missing or stale
+detail returns 503. A lost interval clears the window and the next sample
+reports the gap. If the reader loses track of the active aggregation map,
+the table stays unavailable until the reader establishes a clean interval.
+Other socket modes and valid chart counters continue.
+
+Missing kernel BTF, IPv4 or IPv6 hooks,
+per-CPU counter access, socket cookies or map switching support can prevent
+the entire socket job from starting. Disable this option to restore the other
+modes on an unsupported kernel. See [the Debian checks](validation-findings.md#tcp-accept-queue-overflows).
+
 
 ## Outbound TCP retransmissions
 

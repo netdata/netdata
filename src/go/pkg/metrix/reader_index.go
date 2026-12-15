@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"weak"
 )
 
 type snapshotSeriesIndex struct {
@@ -65,6 +66,9 @@ func (lazy *retryableLazyPointer[T]) get(build func() *T) *T {
 func attachCollectorSnapshot(snapshot, previous *readSnapshot) *readSnapshot {
 	state := &collectorSnapshotState{}
 	if previous != nil && previous.collector != nil {
+		if flat := previous.collector.flattened.value.Load(); flat != nil && flat != previous {
+			state.flatOrderHint = weak.Make(flat.index)
+		}
 		if index := previous.collector.index.value.Load(); index != nil {
 			state.scalarOrderHint = index.scalars
 		}
@@ -102,6 +106,14 @@ func (snapshot *readSnapshot) seriesIndex() *snapshotSeriesIndex {
 	}
 	state := snapshot.collector
 	return state.index.get(func() *snapshotSeriesIndex {
+		if state.exactOrder != nil {
+			index := &snapshotSeriesIndex{hasDefaultScope: true}
+			index.hostScopes = index.singleHostScope[:]
+			index.freshVisibleHostScopes = index.hostScopes
+			indexOrderedScalars(index, state.exactOrder)
+			state.exactOrder = nil
+			return index
+		}
 		index := buildSnapshotSeriesIndex(snapshot.series, snapshot.collectMeta, state.scalarOrderHint)
 		// The index has its own order now; dropping the hint releases the previous snapshot's series.
 		state.scalarOrderHint = nil
@@ -246,6 +258,10 @@ func indexScalarSeries(
 			return strings.Compare(a.labelsKey, b.labelsKey)
 		})
 	}
+	indexOrderedScalars(index, scalars)
+}
+
+func indexOrderedScalars(index *snapshotSeriesIndex, scalars []*committedSeries) {
 	index.scalars = scalars
 	for start := 0; start < len(scalars); {
 		scopeKey := scalars[start].hostScopeKey

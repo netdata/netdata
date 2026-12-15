@@ -46,7 +46,14 @@ func flattenSnapshot(src *readSnapshot) *readSnapshot {
 		}
 	}
 
-	dst.index = buildSnapshotSeriesIndex(dst.series, dst.collectMeta, nil)
+	var hint []*committedSeries
+	if src.collector != nil {
+		// Bound validation by the current projection even after a cardinality drop.
+		if prev := src.collector.flatOrderHint.Value(); prev != nil && len(prev.scalars) == len(dst.series) {
+			hint = prev.scalars
+		}
+	}
+	dst.index = buildSnapshotSeriesIndex(dst.series, dst.collectMeta, hint)
 	return dst
 }
 

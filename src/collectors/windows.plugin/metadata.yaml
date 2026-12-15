@@ -1217,10 +1217,6 @@ modules:
                 - name: OutTimeExcds
                 - name: InParmProbs
                 - name: OutParmProbs
-                - name: InTimestamps
-                - name: OutTimestamps
-                - name: InTimestampReps
-                - name: OutTimestampReps
         - name: network device
           description: "These metrics refer to Network Interfaces."
           labels:

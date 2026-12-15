@@ -163,6 +163,31 @@ func TestBuildScratchReuseMatchesFreshBuilds(t *testing.T) {
 	}
 }
 
+func TestChartOrderAfterSameSizeReplacement(t *testing.T) {
+	engine, err := New(WithRuntimeStore(nil))
+	require.NoError(t, err)
+	store := metrix.NewCollectorStore(metrix.WithExpireAfterSuccessCycles(1))
+	set := testTemplateSet(t, nativeEntry("first", "z", "a"), nativeEntry("second", "m", "b"), nativeEntry("third", "zz", "c"))
+	for i, metrics := range []map[string]float64{
+		{"a": 1, "b": 2}, {"a": 3, "b": 4}, {"a": 5, "b": 6}, {"b": 7, "c": 8}, {"b": 9, "c": 10},
+	} {
+		attempt := templateAttempt(t, engine, store, set, metrics)
+		var ids []string
+		for _, action := range attempt.Plan().Actions {
+			if update, ok := action.(UpdateChartAction); ok {
+				ids = append(ids, update.ChartID)
+			}
+		}
+		require.Len(t, ids, 2)
+		if i < 3 {
+			assert.Equal(t, []string{"m", "z"}, ids)
+		} else {
+			assert.Equal(t, []string{"m", "zz"}, ids)
+		}
+		require.NoError(t, attempt.Commit())
+	}
+}
+
 func TestBuildScratchReleasesOversizedStorage(t *testing.T) {
 	const template = `
 version: v1

@@ -18,6 +18,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/composition"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpaccept"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpoutcome"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpretransmit"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
@@ -39,7 +40,7 @@ func TestSocketFunctionWire(t *testing.T) {
 	Register(registry, pidpublish.New())
 	creator := registry["socket"]
 	create := creator.CreateV2
-	var retransmissionAttaches atomic.Int32
+	var retransmissionAttaches, acceptOverflowAttaches atomic.Int32
 	creator.CreateV2 = func() collectorapi.CollectorV2 {
 		c := create().(*Collector)
 		c.openOutcomes = func() (tcpoutcome.Reader, error) {
@@ -78,6 +79,14 @@ func TestSocketFunctionWire(t *testing.T) {
 				counts:       tcpretransmit.Counters{Untracked: 2},
 			}}, nil
 		}
+		c.openAcceptOverflows = func() (tcpaccept.Reader, error) {
+			acceptOverflowAttaches.Add(1)
+			return &wireAcceptOverflowReader{acceptOverflowTestReader{
+				groups:       []tcpaccept.Group{testAcceptOverflowGroup(13)},
+				unattributed: 7,
+				counts:       tcpaccept.Counters{Errors: 2},
+			}}, nil
+		}
 		return c
 	}
 	registry["socket"] = creator
@@ -112,7 +121,7 @@ func TestSocketFunctionWire(t *testing.T) {
 		}
 	})
 
-	for _, method := range []string{publicName, retransmissionsName} {
+	for _, method := range []string{publicName, retransmissionsName, acceptOverflowMethod} {
 		prefix := fmt.Sprintf("FUNCTION GLOBAL %q", method)
 		require.Eventually(t, func() bool {
 			return strings.Contains(output.String(), prefix)
@@ -206,34 +215,79 @@ func TestSocketFunctionWire(t *testing.T) {
 	assert.Contains(t, data["retention_warning"], "TCP retransmission attribution is incomplete.")
 	assert.Contains(t, data["retention_warning"], "Untracked opens since attach: 2.")
 
+	info = callSocketFunction(t, commands, output, "accept-overflow-info", acceptOverflowMethod+" info", "0x0013", 200)
+	require.NoError(t, schema.Validate(info))
+	assert.Equal(t, false, info["has_history"])
+	assert.Empty(t, info["accepted_params"])
+	assert.Empty(t, info["required_params"])
+	for _, key := range []string{"data", "columns", "tcp_accept_overflow_coverage", "retention_warning"} {
+		assert.NotContains(t, info, key)
+	}
+	for i, mask := range []string{"0x0", "0x1", "0x3", "0x11"} {
+		denied := callSocketFunction(t, commands, output, fmt.Sprintf("accept-overflow-denied-%d", i), acceptOverflowMethod, mask, 403)
+		for _, key := range []string{"data", "columns", "tcp_accept_overflow_coverage", "retention_warning"} {
+			assert.NotContains(t, denied, key)
+		}
+	}
+	deniedInfo = callSocketFunction(t, commands, output, "accept-overflow-denied-info", acceptOverflowMethod+" info", "0x3", 403)
+	assert.NotContains(t, deniedInfo, "help")
+	require.Eventually(t, func() bool {
+		return strings.Contains(output.String(), "SET 'grouped' = 13")
+	}, 5*time.Second, 5*time.Millisecond, "first accept overflow sample missing: %s", output.String())
+	data = callSocketFunction(t, commands, output, "accept-overflow-data", acceptOverflowMethod, "0x0013", 200)
+	require.NoError(t, schema.Validate(data))
+	assert.Equal(t, false, data["has_history"])
+	assert.EqualValues(t, 0, data["expires"])
+	assert.Equal(t, "latest_overflows", data["default_sort_column"])
+	assert.Equal(t, true, data["partial"])
+	coverage = data["tcp_accept_overflow_coverage"].(map[string]any)
+	assert.EqualValues(t, 13, coverage["latest_grouped"])
+	assert.EqualValues(t, 7, coverage["latest_unattributed"])
+	assert.EqualValues(t, 2, coverage["observation_errors"])
+	rows = data["data"].([]any)
+	require.Len(t, rows, 1)
+	row = rows[0].([]any)
+	require.Len(t, row, 11)
+	assert.Equal(t, []any{"listener.service", "9007199254740993", "98765", "9007199254740995",
+		"IPv6", "fe80::21%13", float64(8443), float64(13)}, row[:8])
+	assert.Equal(t, row[8], coverage["window_grouped"])
+
 	const dyncfgTest = "config ebpf-dev:collector:socket test socket"
 	for name, tc := range map[string]struct {
 		payload string
 		status  int
 	}{
-		"enabled":       {payload: `{"collect_tcp_retransmissions":true}`, status: 200},
-		"off":           {payload: `{"collect_tcp_retransmissions":false,"function_only":true}`, status: 200},
-		"null":          {payload: `{"collect_tcp_retransmissions":null,"function_only":true}`, status: 200},
-		"omitted":       {payload: `{}`, status: 200},
-		"invalid-type":  {payload: `{"collect_tcp_retransmissions":"true"}`, status: 400},
-		"function-only": {payload: `{"collect_tcp_retransmissions":true,"function_only":true}`, status: 400},
+		"enabled":               {payload: `{"collect_tcp_retransmissions":true}`, status: 200},
+		"off":                   {payload: `{"collect_tcp_retransmissions":false,"function_only":true}`, status: 200},
+		"null":                  {payload: `{"collect_tcp_retransmissions":null,"function_only":true}`, status: 200},
+		"omitted":               {payload: `{}`, status: 200},
+		"invalid-type":          {payload: `{"collect_tcp_retransmissions":"true"}`, status: 400},
+		"function-only":         {payload: `{"collect_tcp_retransmissions":true,"function_only":true}`, status: 400},
+		"accept-enabled":        {payload: `{"collect_tcp_accept_overflows":true}`, status: 200},
+		"accept-off":            {payload: `{"collect_tcp_accept_overflows":false,"function_only":true}`, status: 200},
+		"accept-null":           {payload: `{"collect_tcp_accept_overflows":null,"function_only":true}`, status: 200},
+		"accept-invalid-string": {payload: `{"collect_tcp_accept_overflows":"true"}`, status: 400},
+		"accept-invalid-number": {payload: `{"collect_tcp_accept_overflows":1}`, status: 400},
+		"accept-function-only":  {payload: `{"collect_tcp_accept_overflows":true,"function_only":true}`, status: 400},
 	} {
 		uid := "config-" + name
 		_, err := fmt.Fprintf(commands, "FUNCTION_PAYLOAD %s 5 %q 0xFFFF \"user=fixture\" application/json\n%s\nFUNCTION_PAYLOAD_END\n",
 			uid, dyncfgTest, tc.payload)
 		require.NoError(t, err)
 		response := readSocketFunction(t, output, uid, dyncfgTest, tc.status)
-		if name == "function-only" {
+		if strings.HasSuffix(name, "function-only") {
 			assert.Contains(t, response["errorMessage"], "remove function_only: true")
 		}
 	}
 	assert.EqualValues(t, 1, retransmissionAttaches.Load(), "DynCfg TEST must avoid attaching probes")
+	assert.EqualValues(t, 1, acceptOverflowAttaches.Load(), "DynCfg TEST must avoid attaching probes")
 
 	shutdown, stop := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stop()
 	require.NoError(t, proc.Terminate(shutdown))
 	assert.Contains(t, output.String(), `FUNCTION_DEL GLOBAL "network-connection-failures"`)
 	assert.Contains(t, output.String(), `FUNCTION_DEL GLOBAL "network-tcp-retransmissions"`)
+	assert.Contains(t, output.String(), `FUNCTION_DEL GLOBAL "network-tcp-accept-overflows"`)
 }
 
 type functionWireSource struct{}
@@ -242,14 +296,15 @@ func (functionWireSource) Run(ctx context.Context, out chan<- []*confgroup.Group
 	group := &confgroup.Group{
 		Source: "socket-fixture",
 		Configs: []confgroup.Config{{
-			"module":                      "socket",
-			"name":                        "socket",
-			"update_every":                1,
-			"collect_tcp_outcomes":        true,
-			"collect_tcp_retransmissions": true,
-			"__source_type__":             "user",
-			"__source__":                  "socket-fixture",
-			"__provider__":                "socket-fixture",
+			"module":                       "socket",
+			"name":                         "socket",
+			"update_every":                 1,
+			"collect_tcp_outcomes":         true,
+			"collect_tcp_retransmissions":  true,
+			"collect_tcp_accept_overflows": true,
+			"__source_type__":              "user",
+			"__source__":                   "socket-fixture",
+			"__provider__":                 "socket-fixture",
 		}},
 	}
 	select {
@@ -312,6 +367,14 @@ func (r *wireRetransmissionReader) Snapshot() (tcpretransmit.Counters, error) {
 	r.counts.Grouped += r.groups[0].Count
 	r.counts.Unattributed += r.unattributed
 	return r.retransmissionTestReader.Snapshot()
+}
+
+type wireAcceptOverflowReader struct{ acceptOverflowTestReader }
+
+func (r *wireAcceptOverflowReader) Snapshot() (tcpaccept.Counters, error) {
+	r.counts.Grouped += r.groups[0].Count
+	r.counts.Unattributed += r.unattributed
+	return r.acceptOverflowTestReader.Snapshot()
 }
 
 func loadFunctionWireSchema(t *testing.T) *jsonschema.Schema {

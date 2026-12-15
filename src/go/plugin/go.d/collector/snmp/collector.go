@@ -202,6 +202,13 @@ func (c *Collector) Init(context.Context) (err error) {
 		)
 	}
 
+	if c.createsDeviceVnode() && c.VnodeDeviceDownThreshold < 1 {
+		c.Warningf(
+			"vnode_device_down_threshold is below 1, using the default %d so that the device vnode has a stale period",
+			defaultConfig().VnodeDeviceDownThreshold,
+		)
+	}
+
 	if _, err := c.configuredSNMPClient(); err != nil {
 		return lifecycleFailureError(
 			fmt.Errorf("failed to initialize SNMP client: %v", err),

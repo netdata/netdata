@@ -232,7 +232,7 @@ USAGE: ${PROGRAM} [options]
   --disable-plugin-dem       Explicitly disable the DEM plugin.
   --enable-plugin-statsd     Enable the experimental Go StatsD plugin. Default: disabled.
   --disable-plugin-statsd    Explicitly disable the Go StatsD plugin.
-  --enable-plugin-ha         Enable the experimental high availability coordinator plugin. Default: disabled.
+  --enable-plugin-ha         Enable the experimental high availability coordinator plugin. Default: enabled on Linux.
   --disable-plugin-ha        Explicitly disable the high availability coordinator plugin.
   --enable-plugin-wmi        Enable the remote Windows WMI plugin. Default: enabled on Linux.
   --disable-plugin-wmi       Explicitly disable the remote Windows WMI plugin.
@@ -287,6 +287,7 @@ ENABLE_IBM=0
 ENABLE_SCRIPTS=1
 ENABLE_STATSD=0
 ENABLE_HA=0
+[ "$(uname -s)" = "Linux" ] && ENABLE_HA=1
 ENABLE_WMI=0
 [ "$(uname -s)" = "Linux" ] && ENABLE_WMI=1
 ENABLE_IPMI=0

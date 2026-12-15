@@ -320,6 +320,13 @@ func orderScenarios() map[string][]orderCycle {
 		"gains its first non-scalar series": {
 			{writes: base}, {writes: with(base, h("", "hist", "a01"))}, {writes: with(base, h("", "hist", "a01"))},
 		},
+		"flattened histogram changes labels without changing projection size": {
+			{writes: with(base, h("", "hist", "a01"))},
+			{writes: with(base, h("", "hist", "a01"))},
+			{writes: base},
+			{writes: with(base, h("", "hist", "a00"))},
+			{writes: with(base, h("", "hist", "a00"))},
+		},
 		"loses its last non-scalar series": {
 			{writes: with(base, h("", "hist", "a01"))},
 			{writes: with(base, h("", "hist", "a01"))},

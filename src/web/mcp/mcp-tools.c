@@ -268,6 +268,26 @@ static const MCP_TOOL_DEF mcp_tools[] = {
     }
 };
 
+MCP_RETURN_CODE mcp_tool_text_result(MCP_CLIENT *mcpc, MCP_REQUEST_ID id, BUFFER *text) {
+    mcp_init_success_result(mcpc, id);
+
+    // Return text content for LLM compatibility
+    buffer_json_member_add_array(mcpc->result, "content");
+    {
+        buffer_json_add_array_item_object(mcpc->result);
+        {
+            buffer_json_member_add_string(mcpc->result, "type", "text");
+            buffer_json_member_add_string(mcpc->result, "text", buffer_tostring(text));
+        }
+        buffer_json_object_close(mcpc->result);
+    }
+    buffer_json_array_close(mcpc->result);
+    buffer_json_object_close(mcpc->result); // Close the "result" object
+    buffer_json_finalize(mcpc->result);
+
+    return MCP_RC_OK;
+}
+
 // Return a list of available tools
 static MCP_RETURN_CODE mcp_tools_method_list(MCP_CLIENT *mcpc, struct json_object *params __maybe_unused, MCP_REQUEST_ID id __maybe_unused) {
     if (!mcpc)
