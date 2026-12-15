@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
@@ -119,7 +121,8 @@ func (e *directSmartctlCli) execute(args ...string) (*gjson.Result, error) {
 	return parseOutput(cmdStr, bs, e.Logger)
 }
 
-// Common output parsing function
+// parseOutput parses smartctl JSON output. It returns the response together
+// with an error when smartctl reports a fatal error, so callers can classify it.
 func parseOutput(cmdStr string, bs []byte, log *logger.Logger) (*gjson.Result, error) {
 	if len(bs) == 0 {
 		return nil, fmt.Errorf("'%s' returned no output", cmdStr)
@@ -141,10 +144,9 @@ func parseOutput(cmdStr string, bs []byte, log *logger.Logger) (*gjson.Result, e
 		return nil, fmt.Errorf("'%s' returned unexpected data", cmdStr)
 	}
 
-	// https://manpages.debian.org/bullseye/smartmontools/smartctl.8.en.html#EXIT_STATUS
-	// Bits 0-1 indicate fatal conditions (command line error, device open failure).
-	// Bits 2-7 indicate disk health conditions but the output data is still valid.
-	if isExitStatusHasAnyBit(&res, 0, 1) {
+	// smartctl also reports errors next to valid data. Only a fatal exit status with an error message
+	// fails the command.
+	if exitStatusHasAnyBit(&res, 0, 1) {
 		for _, msg := range res.Get("smartctl.messages").Array() {
 			if msg.Get("severity").String() == "error" {
 				return &res, fmt.Errorf("'%s' reported an error: %s", cmdStr, msg.Get("string"))
@@ -158,4 +160,44 @@ func parseOutput(cmdStr string, bs []byte, log *logger.Logger) (*gjson.Result, e
 func isExecExitCode(err error, exitCode int) bool {
 	var v *exec.ExitError
 	return errors.As(err, &v) && v.ExitCode() == exitCode
+}
+
+// exitStatusHasAnyBit reports whether any of the given bits is set in the
+// smartctl exit status. Bits 0-1 indicate fatal conditions (command line
+// error, device open failure). Bits 2-7 indicate disk health conditions, but
+// the output data is still valid.
+// https://manpages.debian.org/bullseye/smartmontools/smartctl.8.en.html#EXIT_STATUS
+func exitStatusHasAnyBit(r *gjson.Result, bit int, bits ...int) bool {
+	status := int(r.Get("smartctl.exit_status").Int())
+
+	for _, b := range append([]int{bit}, bits...) {
+		if status&(1<<b) != 0 {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isDeviceInLowPowerMode reports whether smartctl skipped the device because
+// of --nocheck.
+func isDeviceInLowPowerMode(r *gjson.Result) bool {
+	if !exitStatusHasAnyBit(r, 1) {
+		return false
+	}
+
+	return slices.ContainsFunc(r.Get("smartctl.messages").Array(), func(msg gjson.Result) bool {
+		text := msg.Get("string").String()
+		return strings.HasPrefix(text, "Device is in") && strings.Contains(text, "mode")
+	})
+}
+
+func isDeviceOpenFailedNoSuchDevice(r *gjson.Result) bool {
+	if !exitStatusHasAnyBit(r, 1) {
+		return false
+	}
+
+	return slices.ContainsFunc(r.Get("smartctl.messages").Array(), func(msg gjson.Result) bool {
+		return strings.HasSuffix(msg.Get("string").String(), "No such device")
+	})
 }
