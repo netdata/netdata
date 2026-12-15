@@ -30,7 +30,8 @@ static void initialize(void)
     dictionary_register_insert_callback(numa_dict, numa_insert_cb, NULL);
 }
 
-static void netdata_numa_chart(struct netdata_numa *nn, int update_every)
+// A failed read leaves its dimension unset (a gap) instead of charting zero bytes.
+static void netdata_numa_chart(struct netdata_numa *nn, bool has_standby, bool has_free_zero, int update_every)
 {
     if (unlikely(!nn->st_numa)) {
         char id[RRD_ID_LENGTH_MAX + 1];
@@ -57,9 +58,11 @@ static void netdata_numa_chart(struct netdata_numa *nn, int update_every)
         nn->rd_standby = rrddim_add(nn->st_numa, "standby", NULL, MEGA_FACTOR, 1, RRD_ALGORITHM_ABSOLUTE);
     }
 
-    rrddim_set_by_pointer(nn->st_numa, nn->rd_free_zero, (collected_number)nn->free_zero.current.Data);
+    if (has_free_zero)
+        rrddim_set_by_pointer(nn->st_numa, nn->rd_free_zero, (collected_number)nn->free_zero.current.Data);
 
-    rrddim_set_by_pointer(nn->st_numa, nn->rd_standby, (collected_number)nn->standby.current.Data);
+    if (has_standby)
+        rrddim_set_by_pointer(nn->st_numa, nn->rd_standby, (collected_number)nn->standby.current.Data);
 
     rrdset_done(nn->st_numa);
 }
@@ -84,9 +87,10 @@ static bool do_numa(PERF_DATA_BLOCK *pDataBlock, int update_every)
 
         struct netdata_numa *nn = dictionary_set(numa_dict, windows_shared_buffer, NULL, sizeof(*nn));
 
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &nn->standby);
-        perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &nn->free_zero);
-        netdata_numa_chart(nn, update_every);
+        bool has_standby = perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &nn->standby);
+        bool has_free_zero = perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &nn->free_zero);
+        if (has_standby || has_free_zero)
+            netdata_numa_chart(nn, has_standby, has_free_zero, update_every);
     }
 
     return true;
