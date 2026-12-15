@@ -833,7 +833,7 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
-                description: "Standard deviation of the execution time: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the execution time. Query Store only."
               - name: Avg CPU
                 type: duration
                 unit: "milliseconds"
@@ -857,7 +857,7 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
-                description: "Standard deviation of the CPU time: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the CPU time. Query Store only."
               - name: Avg Logical Reads
                 type: float
                 unit: ""
@@ -881,7 +881,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the pages (8 KB) read from the buffer pool: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the pages (8 KB) read from the buffer pool. Query Store only."
               - name: Avg Logical Writes
                 type: float
                 unit: ""
@@ -905,7 +905,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the pages (8 KB) written in the buffer pool: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the pages (8 KB) written in the buffer pool. Query Store only."
               - name: Avg Physical Reads
                 type: float
                 unit: ""
@@ -929,7 +929,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the pages (8 KB) read from disk: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the pages (8 KB) read from disk. Query Store only."
               - name: Avg CLR Time
                 type: duration
                 unit: "milliseconds"
@@ -953,7 +953,7 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
-                description: "Standard deviation of the time spent in .NET (CLR) code: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the time spent in .NET (CLR) code. Query Store only."
               - name: Avg DOP
                 type: float
                 unit: ""
@@ -977,7 +977,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the degree of parallelism: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the degree of parallelism. Query Store only."
               - name: Avg Memory (8KB pages)
                 type: float
                 unit: ""
@@ -1001,7 +1001,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the memory grant used: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the memory grant used. Query Store only."
               - name: Avg Rows
                 type: float
                 unit: ""
@@ -1025,7 +1025,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the rows returned or affected: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the rows returned or affected. Query Store only."
               - name: Avg Log Bytes
                 type: float
                 unit: ""
@@ -1049,7 +1049,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the transaction log bytes written: the highest recorded in one Query Store interval. SQL Server 2017 and later."
+                description: "Standard deviation of the transaction log bytes written. SQL Server 2017 and later."
               - name: Avg TempDB (8KB pages)
                 type: float
                 unit: ""
@@ -1073,7 +1073,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the tempdb space used: the highest recorded in one Query Store interval. SQL Server 2017 and later."
+                description: "Standard deviation of the tempdb space used. SQL Server 2017 and later."
           performance: |
             One query per request over all user databases with Query Store on, or over the plan cache, plus reads of the error events and, with Query Store, of the stored plans. The server aggregates everything in the time window before it returns the top rows, so a shorter `functions.top_queries.time_window_days` costs less. Error events read from `system_health` can mean scanning about 1 GB of files; the [dedicated session](#create-an-extended-events-session-for-error-capture) avoids that. Limited by `functions.top_queries.timeout`.
           security: |
@@ -1212,7 +1212,7 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
-                description: "Standard deviation of the execution time: the highest recorded in one Query Store interval."
+                description: "Standard deviation of the execution time."
               - name: Avg CPU
                 type: duration
                 unit: "milliseconds"
@@ -1236,7 +1236,7 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
-                description: "Standard deviation of the CPU time: the highest recorded in one Query Store interval."
+                description: "Standard deviation of the CPU time."
               - name: Avg Logical Reads
                 type: float
                 unit: ""
@@ -1260,7 +1260,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the pages (8 KB) read from the buffer pool: the highest recorded in one Query Store interval."
+                description: "Standard deviation of the pages (8 KB) read from the buffer pool."
               - name: Avg Logical Writes
                 type: float
                 unit: ""
@@ -1284,7 +1284,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the pages (8 KB) written in the buffer pool: the highest recorded in one Query Store interval."
+                description: "Standard deviation of the pages (8 KB) written in the buffer pool."
               - name: Avg Physical Reads
                 type: float
                 unit: ""
@@ -1308,7 +1308,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the pages (8 KB) read from disk: the highest recorded in one Query Store interval."
+                description: "Standard deviation of the pages (8 KB) read from disk."
               - name: Avg CLR Time
                 type: duration
                 unit: "milliseconds"
@@ -1332,7 +1332,7 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
-                description: "Standard deviation of the time spent in .NET (CLR) code: the highest recorded in one Query Store interval."
+                description: "Standard deviation of the time spent in .NET (CLR) code."
               - name: Avg DOP
                 type: float
                 unit: ""
@@ -1356,7 +1356,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the degree of parallelism: the highest recorded in one Query Store interval."
+                description: "Standard deviation of the degree of parallelism."
               - name: Avg Memory (8KB pages)
                 type: float
                 unit: ""
@@ -1380,7 +1380,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the memory grant used: the highest recorded in one Query Store interval."
+                description: "Standard deviation of the memory grant used."
               - name: Avg Rows
                 type: float
                 unit: ""
@@ -1404,7 +1404,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the rows returned or affected: the highest recorded in one Query Store interval."
+                description: "Standard deviation of the rows returned or affected."
               - name: Avg Log Bytes
                 type: float
                 unit: ""
@@ -1428,7 +1428,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the transaction log bytes written: the highest recorded in one Query Store interval. SQL Server 2017 and later."
+                description: "Standard deviation of the transaction log bytes written. SQL Server 2017 and later."
               - name: Avg TempDB (8KB pages)
                 type: float
                 unit: ""
@@ -1452,7 +1452,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the tempdb space used: the highest recorded in one Query Store interval. SQL Server 2017 and later."
+                description: "Standard deviation of the tempdb space used. SQL Server 2017 and later."
           performance: |
             One query per request over all user databases with Query Store on. The server aggregates the intervals that the timeframe touches before it returns the top rows, so a shorter timeframe costs less. Limited by `functions.query_history.timeout`.
           security: |

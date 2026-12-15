@@ -263,6 +263,8 @@ func queryStoreSelectExpressions(cols []queryColumn, dbNameExpr, prefix string) 
 			expr = fmt.Sprintf("CASE WHEN SUM(rs.count_executions) > 0 THEN SUM(rs.%s * rs.count_executions) / SUM(rs.count_executions) ELSE 0 END AS [%s]", col.DBColumn, col.Name)
 		case strings.HasPrefix(col.DBColumn, "last_"):
 			expr = lastValueExpression(col, "rs", col.DBColumn)
+		case strings.HasPrefix(col.DBColumn, "stdev_"):
+			expr = queryStoreDeviationExpression(col)
 		case col.IsMicroseconds:
 			aggFunc := "MAX"
 			if strings.HasPrefix(col.DBColumn, "min_") {
@@ -281,4 +283,20 @@ func queryStoreSelectExpressions(cols []queryColumn, dbNameExpr, prefix string) 
 		}
 	}
 	return selectParts
+}
+
+// queryStoreDeviationExpression combines the deviations of the aggregated rows. Each one measures the distance to the
+// average of its own row, so the distance between those averages has to be added. Rounding can leave a tiny negative
+// variance, which SQRT rejects.
+func queryStoreDeviationExpression(col queryColumn) string {
+	const calls = "NULLIF(SUM(rs.count_executions), 0)"
+	stdev, avg := "rs."+col.DBColumn, "rs.avg_"+strings.TrimPrefix(col.DBColumn, "stdev_")
+	expr := fmt.Sprintf(
+		"SQRT(ABS(SUM((%[1]s * %[1]s + %[2]s * %[2]s) * rs.count_executions) / %[3]s - SQUARE(SUM(%[2]s * rs.count_executions) / %[3]s)))",
+		stdev, avg, calls,
+	)
+	if col.IsMicroseconds {
+		expr += " / 1000.0"
+	}
+	return fmt.Sprintf("%s AS [%s]", expr, col.Name)
 }

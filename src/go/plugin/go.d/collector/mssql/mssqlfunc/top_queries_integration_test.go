@@ -45,6 +45,10 @@ func TestIntegration_TopQueriesSQL(t *testing.T) {
 				"avgRows": 4.75, "lastRows": 3,
 				"avgDop": 2.75, "lastDop": 3,
 			}
+			if source == statsSourceQueryStore {
+				wanted["stdevTime"] = 385.39688
+				wanted["stdevRows"] = 3.15238
+			}
 			var cols []queryColumn
 			for _, col := range queryColumns {
 				if _, ok := wanted[col.Name]; ok || col.Name == "query" || col.Name == "queryHash" {
@@ -89,7 +93,8 @@ func TestIntegration_TopQueriesSQL(t *testing.T) {
 }
 
 // The latest row has smaller last values but three executions. Totals must include both
-// rows; averages must be weighted by execution count; last values must select only the latest.
+// rows; averages must be weighted by execution count; last values must select only the latest;
+// deviations must include the distance between the averages of the rows.
 const topQueriesPlanCacheSQLFixture = `
 WITH fixture_stats AS (
   SELECT CAST(0x1122334455667788 AS binary(8)) AS query_hash,
@@ -134,12 +139,12 @@ WITH fixture_queries AS (
          CAST('2026-01-01T10:00:00+00:00' AS datetimeoffset) AS last_execution_time,
          CAST(1 AS bigint) AS count_executions,
          CAST(900000 AS float) AS avg_duration, CAST(900000 AS bigint) AS last_duration,
-         CAST(900000 AS bigint) AS min_duration, CAST(900000 AS bigint) AS max_duration,
+         CAST(900000 AS bigint) AS min_duration, CAST(900000 AS bigint) AS max_duration, CAST(0 AS float) AS stdev_duration,
          CAST(400000 AS float) AS avg_cpu_time, CAST(400000 AS bigint) AS last_cpu_time,
-         CAST(10 AS float) AS avg_rowcount, CAST(10 AS bigint) AS last_rowcount,
+         CAST(10 AS float) AS avg_rowcount, CAST(10 AS bigint) AS last_rowcount, CAST(0 AS float) AS stdev_rowcount,
          CAST(2 AS float) AS avg_dop, CAST(2 AS bigint) AS last_dop
   UNION ALL
   SELECT 2, 2, 1, 0, '2026-01-01T11:00:00+00:00',
-         3, 10000, 10000, 5000, 15000, 4000, 4000, 3, 3, 3, 3
+         3, 10000, 10000, 5000, 15000, 4000, 4000, 4000, 3, 3, 1, 3, 3
 )
 `
