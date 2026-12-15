@@ -11,19 +11,14 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-func (c *Collector) initNVMeCLIExec() (nvmeCli, error) {
-	if runtime.GOOS == "windows" {
-		return c.initDirectNvmeCliExec()
+func (c *Collector) initNVMeCLI() (nvmeCLI, error) {
+	if runtime.GOOS != "windows" {
+		return &ndsudoNVMeCLI{
+			Logger:  c.Logger,
+			timeout: c.Timeout.Duration(),
+		}, nil
 	}
-	return c.initNdsudoNvmeCliExec()
-}
 
-func (c *Collector) initNdsudoNvmeCliExec() (nvmeCli, error) {
-	nvmeExec := &ndsudoNvmeCliExec{timeout: c.Timeout.Duration()}
-	return nvmeExec, nil
-}
-
-func (c *Collector) initDirectNvmeCliExec() (nvmeCli, error) {
 	path, err := ndexec.FindBinary(
 		[]string{"nvme", "nvme-cli"},
 		[]string{
@@ -34,10 +29,9 @@ func (c *Collector) initDirectNvmeCliExec() (nvmeCli, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nvme: %w", err)
 	}
-
 	c.Debugf("found nvme at: %s", path)
 
-	return &directNvmeCliExec{
+	return &directNVMeCLI{
 		Logger:   c.Logger,
 		nvmePath: path,
 		timeout:  c.Timeout.Duration(),

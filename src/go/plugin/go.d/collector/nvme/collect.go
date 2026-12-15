@@ -3,144 +3,126 @@
 package nvme
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	if c.exec == nil {
-		return nil, errors.New("nvme-cli is not initialized (nil)")
+const listControllersEvery = 10 * time.Minute
+
+// poll reads the SMART log of every known controller, listing the controllers
+// first when the list is due. A check only reads; a collection also writes.
+func (c *Collector) poll(ctx context.Context, checkOnly bool) error {
+	if c.cli == nil {
+		return errors.New("nvme-cli is not initialized")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
-	now := time.Now()
-	if c.forceListDevices || now.Sub(c.listDevicesTime) > c.listDevicesEvery {
-		c.forceListDevices = false
-		c.listDevicesTime = now
-		if err := c.listNVMeDevices(); err != nil {
-			return nil, err
+	var removed bool
+	if now := time.Now(); c.controllers == nil || !now.Before(c.nextList) {
+		// Scheduled before listing: if listing fails, the next poll still reads the known controllers.
+		c.nextList = now.Add(listControllersEvery)
+		var err error
+		if removed, err = c.listControllers(); err != nil {
+			return err
 		}
 	}
+	if checkOnly && len(c.controllers) == 0 {
+		return errors.New("no NVMe devices found")
+	}
 
-	mx := make(map[string]int64)
-
-	for path := range c.devicePaths {
-		if err := c.collectNVMeDevice(mx, path); err != nil {
-			c.Error(err)
-			c.forceListDevices = true
-			continue
+	var firstErr error
+	failed := 0
+	for path, labels := range c.controllers {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		log, err := c.cli.smartLog(path)
+		if err != nil {
+			// The controller may be gone: list again on the next poll.
+			c.nextList = time.Time{}
+			log = nil
+			failed++
+			if firstErr == nil {
+				firstErr = fmt.Errorf("exec nvme smart-log for %q: %w", path, err)
+			}
+		}
+		if !checkOnly {
+			c.metrics.writeLog(labels, log)
 		}
 	}
-
-	return mx, nil
-}
-
-func (c *Collector) collectNVMeDevice(mx map[string]int64, devicePath string) error {
-	stats, err := c.exec.smartLog(devicePath)
-	if err != nil {
-		return fmt.Errorf("exec nvme smart-log for '%s': %v", devicePath, err)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-
-	dev := extractDeviceFromPath(devicePath)
-
-	mx["device_"+dev+"_temperature"] = int64(float64(parseValue(stats.Temperature)) - 273.15) // Kelvin => Celsius
-	mx["device_"+dev+"_percentage_used"] = parseValue(stats.PercentUsed)
-	mx["device_"+dev+"_available_spare"] = parseValue(stats.AvailSpare)
-	mx["device_"+dev+"_data_units_read"] = parseValue(stats.DataUnitsRead) * 1000 * 512       // units => bytes
-	mx["device_"+dev+"_data_units_written"] = parseValue(stats.DataUnitsWritten) * 1000 * 512 // units => bytes
-	mx["device_"+dev+"_host_read_commands"] = parseValue(stats.HostReadCommands)
-	mx["device_"+dev+"_host_write_commands"] = parseValue(stats.HostWriteCommands)
-	mx["device_"+dev+"_power_cycles"] = parseValue(stats.PowerCycles)
-	mx["device_"+dev+"_power_on_time"] = parseValue(stats.PowerOnHours) * 3600 // hours => seconds
-	mx["device_"+dev+"_unsafe_shutdowns"] = parseValue(stats.UnsafeShutdowns)
-	mx["device_"+dev+"_media_errors"] = parseValue(stats.MediaErrors)
-	mx["device_"+dev+"_num_err_log_entries"] = parseValue(stats.NumErrLogEntries)
-	mx["device_"+dev+"_controller_busy_time"] = parseValue(stats.ControllerBusyTime) * 60 // minutes => seconds
-	mx["device_"+dev+"_warning_temp_time"] = parseValue(stats.WarningTempTime) * 60       // minutes => seconds
-	mx["device_"+dev+"_critical_comp_time"] = parseValue(stats.CriticalCompTime) * 60     // minutes => seconds
-	mx["device_"+dev+"_thm_temp1_trans_count"] = parseValue(stats.ThmTemp1TransCount)
-	mx["device_"+dev+"_thm_temp2_trans_count"] = parseValue(stats.ThmTemp2TransCount)
-	mx["device_"+dev+"_thm_temp1_total_time"] = parseValue(stats.ThmTemp1TotalTime) // seconds
-	mx["device_"+dev+"_thm_temp2_total_time"] = parseValue(stats.ThmTemp2TotalTime) // seconds
-
-	mx["device_"+dev+"_critical_warning_available_spare"] = oldmetrix.Bool(parseValue(stats.CriticalWarningValue)&1 != 0)
-	mx["device_"+dev+"_critical_warning_temp_threshold"] = oldmetrix.Bool(parseValue(stats.CriticalWarningValue)&(1<<1) != 0)
-	mx["device_"+dev+"_critical_warning_nvm_subsystem_reliability"] = oldmetrix.Bool(parseValue(stats.CriticalWarningValue)&(1<<2) != 0)
-	mx["device_"+dev+"_critical_warning_read_only"] = oldmetrix.Bool(parseValue(stats.CriticalWarningValue)&(1<<3) != 0)
-	mx["device_"+dev+"_critical_warning_volatile_mem_backup_failed"] = oldmetrix.Bool(parseValue(stats.CriticalWarningValue)&(1<<4) != 0)
-	mx["device_"+dev+"_critical_warning_persistent_memory_read_only"] = oldmetrix.Bool(parseValue(stats.CriticalWarningValue)&(1<<5) != 0)
-
+	if firstErr == nil {
+		return nil
+	}
+	// A confirmed removal must reach the chart planner even if every remaining controller failed.
+	if failed == len(c.controllers) && (checkOnly || !removed) {
+		return firstErr
+	}
+	c.Limit("nvme:smart-log", 1, time.Hour).Warningf(
+		"failed to read %d of %d controllers: %v", failed, len(c.controllers), firstErr)
 	return nil
 }
 
-func (c *Collector) listNVMeDevices() error {
-	devList, err := c.exec.list()
+// listControllers replaces the known controllers with those nvme-cli lists now
+// and reports whether a known controller is gone.
+func (c *Collector) listControllers() (removed bool, err error) {
+	list, err := c.cli.list()
 	if err != nil {
-		return fmt.Errorf("exec nvme list: %v", err)
+		return false, fmt.Errorf("exec nvme list: %w", err)
 	}
 
-	c.Debugf("found %d NVMe devices (%v)", len(devList.Devices), devList.Devices)
-
-	seen := make(map[string]bool)
-
-	for _, dev := range devList.Devices {
-		path := extractControllerPathFromDevicePath(dev.DevicePath)
+	controllers := make(map[string]metrix.LabelSet)
+	for _, dev := range list.Devices {
+		path := controllerPath(dev.DevicePath)
 		if path == "" {
 			continue
 		}
-
-		seen[path] = true
-		if !c.devicePaths[path] {
-			c.devicePaths[path] = true
-			c.addDeviceCharts(path, dev.ModelNumber)
+		if _, ok := controllers[path]; ok {
+			continue
+		}
+		// Keep the first model reported for a controller until it leaves the list.
+		labels, ok := c.controllers[path]
+		if !ok {
+			labels = c.metrics.controllerLabels(path, dev.ModelNumber)
+		}
+		controllers[path] = labels
+	}
+	for path := range c.controllers {
+		if _, ok := controllers[path]; !ok {
+			removed = true
+			break
 		}
 	}
-
-	for path := range c.devicePaths {
-		if !seen[path] {
-			delete(c.devicePaths, path)
-			c.removeDeviceCharts(path)
-		}
-	}
-
-	return nil
+	c.controllers = controllers
+	c.Debugf("found %d NVMe controllers", len(controllers))
+	return removed, nil
 }
 
-func extractControllerPathFromDevicePath(devicePath string) string {
+// controllerPath returns the controller device of an NVMe namespace device,
+// such as /dev/nvme0 for /dev/nvme0n1 or /dev/nvme10 for /dev/nvme10n1.
+// A path without a namespace is returned as is, a non-NVMe path as "".
+func controllerPath(devicePath string) string {
 	if !strings.Contains(devicePath, "nvme") {
 		return ""
 	}
-
-	// "/dev/nvme0n1" -> "/dev/nvme0"
-	//	"/dev/nvme10n1" -> "/dev/nvme10"
-
-	// Find where "nX" (namespace part) starts
+	// The namespace part is the last "n" with a digit on both sides.
 	idx := strings.LastIndex(devicePath, "n")
 	if idx <= 0 || idx+1 >= len(devicePath) {
 		return devicePath
 	}
-
-	// Check if character before and after 'n' is a digit (indicating namespace)
 	before, after := devicePath[idx-1], devicePath[idx+1]
 	if !unicode.IsDigit(rune(before)) || !unicode.IsDigit(rune(after)) {
 		return devicePath
 	}
-
 	return devicePath[:idx]
-}
-
-func extractDeviceFromPath(devicePath string) string {
-	_, name := filepath.Split(devicePath)
-	return name
-}
-
-func parseValue(s nvmeNumber) int64 {
-	v, _ := strconv.ParseFloat(string(s), 64)
-	return int64(v)
 }

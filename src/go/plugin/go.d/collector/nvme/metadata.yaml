@@ -6,12 +6,15 @@ modules:
       module_name: nvme
       monitored_instance:
         name: NVMe devices
-        link: ""
+        link: https://nvmexpress.org/
         icon_filename: nvme.svg
         categories:
           - data-collection.storage
       keywords:
         - nvme
+        - ssd
+        - nvme-cli
+        - smart
       related_resources:
         integrations:
           list: []
@@ -19,23 +22,31 @@ modules:
         description: ""
     overview:
       data_collection:
-        metrics_description: >
-          This collector monitors the health of NVMe devices.
-          It relies on the [`nvme`](https://github.com/linux-nvme/nvme-cli#nvme-cli-and-libnvme) CLI tool but avoids directly executing the binary.
-          Instead, it utilizes `ndsudo`, a Netdata helper specifically designed to run privileged commands securely within the Netdata environment.
-          This approach eliminates the need to use `sudo`, improving security and potentially simplifying permission management.
-        method_description: ""
+        metrics_description: |
+          Monitor the health of NVMe SSDs: wear, available spare, temperature, critical warnings, media errors, and the data read and written.
+
+          Each NVMe controller gets its own charts, labeled with its device name and model. They also cover power cycles, power-on time, unsafe shutdowns, error log entries, the time spent above the warning and critical temperatures, and thermal management (throttling) transitions and time.
+        method_description: |
+          The collector runs [`nvme-cli`](https://github.com/linux-nvme/nvme-cli) commands through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed:
+
+          - `nvme list` finds the NVMe controllers when the job starts and again every 10 minutes.
+          - `nvme smart-log` reads the SMART / Health Information log of each controller on every collection.
+
+          The collector only reads the health log; it never changes device settings or starts self-tests.
       supported_platforms:
         include: [Linux, BSD]
         exclude: []
-      multi_instance: true
+      multi_instance: false
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration runs one `nvme` job that reads every NVMe controller `nvme list` reports. If `nvme-cli` is not installed, lists no NVMe devices, or cannot read any controller's health log when the job starts, the job does not start; set `autodetection_retry` to keep checking.
         limits:
-          description: ""
+          description: |
+            - A controller added while Netdata runs gets its charts within about 10 minutes.
+            - A controller whose health log cannot be read keeps its charts, with gaps, until `nvme list` no longer reports it; then its charts are removed.
         performance_impact:
           description: ""
     setup:
@@ -43,17 +54,15 @@ modules:
         list:
           - title: Install nvme-cli
             description: |
-              See [Quick start](https://github.com/linux-nvme/nvme-cli#quick-start). Install `nvme-cli` using your distribution's package manager.
-          - title: "For Netdata running in a Docker container: grant NVMe device access"
+              The collector runs the `nvme` command from `nvme-cli`; the Netdata container image already includes it. On other installations, install the `nvme-cli` package with your distribution's package manager, then check that `sudo nvme list` shows your NVMe devices.
+          - title: Give a containerized Agent access to the NVMe devices
             description: |
-              Your NVMe devices need to be accessible within the Docker container for Netdata to monitor them.
-
-              Include the following option in your `docker run` command or add the device mapping in your `docker-compose.yml` file:
+              Applies only to Agents running in a Docker container. Map each NVMe controller device (`/dev/nvme0`), which holds the health log, and its namespace devices (`/dev/nvme0n1`) into the container. `ls /dev/nvme*` on the host lists them.
 
               - `docker run`
 
                 ```bash
-                --device '/dev/nvme0n1:/dev/nvme0n1'
+                --device '/dev/nvme0:/dev/nvme0' --device '/dev/nvme0n1:/dev/nvme0n1'
                 ```
 
               - `docker-compose.yml`
@@ -62,10 +71,9 @@ modules:
                 services:
                   netdata:
                     devices:
+                      - "/dev/nvme0:/dev/nvme0"
                       - "/dev/nvme0n1:/dev/nvme0n1"
                 ```
-
-              **Note**: Replace `/dev/nvme0n1` with your actual NVMe device name.
       configuration:
         file:
           name: go.d/nvme.conf
@@ -77,55 +85,84 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
-            - name: autodetection_retry
-              description: Recheck interval in seconds. Zero means no recheck will be scheduled.
-              default_value: 0
-              required: false
             - name: timeout
-              description: nvme binary execution timeout.
+              description: Command execution timeout, in seconds.
               default_value: 2
+              required: false
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
               required: false
         examples:
           folding:
             title: Config
             enabled: true
           list:
-            - name: Custom update_every
-              description: Allows you to override the default data collection interval.
+            - name: Basic
+              description: The stock configuration. One job reads every NVMe controller on the host.
               config: |
                 jobs:
                   - name: nvme
-                    update_every: 5  # Collect NVMe metrics every 5 seconds
+            - name: nvme-cli installed after Netdata
+              description: Keeps retrying every 60 seconds while the job cannot start, so it starts once `nvme-cli` is installed.
+              config: |
+                jobs:
+                  - name: nvme
+                    autodetection_retry: 60
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "exec nvme list: RunNDSudo: `ndsudo` nvme-list: exit status 4 (stderr: nvme : not available in PATH.)"
+            cause: "`ndsudo` did not find the `nvme` command in its fixed search path (`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`): `nvme-cli` is not installed, or is installed elsewhere."
+            fix: Install `nvme-cli` with your distribution's package manager, as described in Prerequisites.
+          - error: "exec nvme list: RunNDSudo: `ndsudo` nvme-list: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
+            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+          - error: no NVMe devices found
+            cause: "`nvme list` reports no NVMe devices when the job starts: the host has none, or the Agent runs in a container without access to them."
+            fix: Run `sudo nvme list` on the host to see what it reports. For a containerized Agent, map the devices as described in Prerequisites.
+          - error: "exec nvme smart-log for \"`device`\": RunNDSudo: `ndsudo` nvme-smart-log --device `device`: exit status `n` (stderr: `message`)"
+            when: No controller's health log can be read, so the job does not start or the collection fails.
+            cause: "`nvme smart-log` failed for the controller: its device is missing (in a container, it is not mapped), the controller was removed, or it does not answer. The `stderr` part is the `nvme-cli` error."
+            fix: Run `sudo nvme smart-log` with the device from the message and read its error. For a containerized Agent, map the controller device as described in Prerequisites.
+          - error: "failed to read `n` of `total` controllers: exec nvme smart-log for \"`device`\": `error`"
+            when: Other controllers can still be read.
+            cause: The health log of the controller in the message cannot be read, so its charts show gaps. The error part has the same causes as the entries above.
+            fix: Run `sudo nvme smart-log` with the device from the message and read its error. If the controller is gone, its charts are removed once `nvme list` stops reporting it.
+          - error: "exec nvme smart-log for \"`device`\": RunNDSudo: `ndsudo` nvme-smart-log --device `device`: context deadline exceeded (stderr: `message`)"
+            cause: The controller did not return its health log within `timeout`. A busy or failing drive can answer slowly. The same message for `nvme-list` means the device list timed out.
+            fix: Raise `timeout`. If the error persists, check the drive and the kernel log (`dmesg`) for NVMe errors.
+          - error: "exec nvme smart-log for \"`device`\": RunNDSudo: `ndsudo` nvme-smart-log --device `device`: a previous run that timed out has not exited (stderr: )"
+            cause: An earlier `nvme smart-log` for this controller timed out and still runs. It runs as root, so Netdata cannot stop it, and it starts no new one for the controller until it exits. The controller's charts show gaps until then.
+            fix: Check the drive and the kernel log (`dmesg`) for NVMe errors. To stop the hung command, find it with `pgrep -a nvme` and run `sudo kill` with its process ID.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        A value the health log does not report leaves a gap, not a zero.
       availability: []
       scopes:
         - name: device
-          description: These metrics refer to the NVME device.
+          description: One NVMe controller, named after its device.
           labels:
             - name: device
-              description: NVMe device name
+              description: Name of the controller device, for example `nvme0`.
             - name: model_number
-              description: NVMe device model
+              description: Model number the controller reports, for example `Seagate FireCuda 530 ZP4000GM30023`.
           metrics:
             - name: nvme.device_estimated_endurance_perc
               description: Estimated endurance
-              unit: '%'
+              unit: percentage
               chart_type: line
               dimensions:
                 - name: used
             - name: nvme.device_available_spare_perc
               description: Remaining spare capacity
-              unit: '%'
+              unit: percentage
               chart_type: line
               dimensions:
                 - name: spare
@@ -154,6 +191,12 @@ modules:
               chart_type: line
               dimensions:
                 - name: power-on
+            - name: nvme.device_unsafe_shutdowns_count
+              description: Unsafe shutdowns
+              unit: shutdowns
+              chart_type: line
+              dimensions:
+                - name: unsafe
             - name: nvme.device_critical_warnings_state
               description: Critical warnings state
               unit: state
@@ -165,12 +208,6 @@ modules:
                 - name: read_only
                 - name: volatile_mem_backup_failed
                 - name: persistent_memory_read_only
-            - name: nvme.device_unsafe_shutdowns_count
-              description: Unsafe shutdowns
-              unit: shutdowns
-              chart_type: line
-              dimensions:
-                - name: unsafe
             - name: nvme.device_media_errors_rate
               description: Media and data integrity errors
               unit: errors/s
