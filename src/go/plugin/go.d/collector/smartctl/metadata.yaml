@@ -6,18 +6,26 @@ modules:
       module_name: smartctl
       monitored_instance:
         name: S.M.A.R.T.
-        link: "https://linux.die.net/man/8/smartd"
+        link: "https://www.smartmontools.org/"
         icon_filename: "smart.png"
         categories:
           - data-collection.storage
       keywords:
         - smart
         - S.M.A.R.T.
-        - SCSI devices
-        - ATA devices
+        - smartctl
+        - smartmontools
+        - disk health
+        - hdd
+        - ssd
+        - sata
+        - sas
+        - scsi
       related_resources:
         integrations:
-          list: []
+          list:
+            - plugin_name: go.d.plugin
+              module_name: nvme
       info_provided_to_referring_integrations:
         description: ""
     overview:
@@ -25,14 +33,24 @@ modules:
         metrics_description: |
           Monitor storage device health, temperature, errors, and SSD endurance with smartctl.
 
+          Every device gets its SMART overall status, temperature, power-on time, and power cycle count. Each device type adds the details it reports:
+
+          | Device type | Additional charts |
+          |-------------|-------------------|
+          | ATA (SATA) | ATA error log count, decoded and normalized values of every SMART attribute, SSD endurance used |
+          | SCSI (SAS) | Corrected and uncorrected read, write, and verify errors, SSD endurance used |
+          | NVMe | None beyond the common charts |
+
           On SATA and SAS SSDs that report it, **SSD Endurance Used** shows the percentage of rated endurance consumed.
           A reading of 0% is valid even after some use. At 100%, the drive has reached its rated endurance.
           Readings can exceed 100%.
         method_description: |
-          By default, Netdata polls each device every five minutes using `smartctl` from smartmontools.
+          Netdata runs `smartctl` from smartmontools with JSON output and polls each device every five minutes by default.
 
-          - On Linux, BSD, and macOS, the `ndsudo` helper runs `smartctl --json --all --log ssd {deviceName} --device {deviceType} --nocheck {powerMode}`.
+          - On Linux, BSD, and macOS, the `ndsudo` helper runs `smartctl --json --all --log ssd {deviceName} --device {deviceType} --nocheck {powerMode}` as root.
           - On Windows, Netdata runs `smartctl --json --xall --device {deviceType} --nocheck {powerMode} {deviceName}` directly.
+
+          The collector only reads SMART data. It does not start self-tests or change device settings.
       supported_platforms:
         include: [Linux, BSD, Windows, macOS]
         exclude: []
@@ -42,29 +60,36 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            Netdata discovers devices with `smartctl --json --scan` at startup and every 15 minutes by default.
-            When `no_check_power_mode` is set to `never`, it uses `--scan-open` to identify devices.
+            The collector is enabled by default. It discovers devices with `smartctl --json --scan` at startup and every 15 minutes, and monitors every device the scan lists.
+
+            When the scan reports a device as SCSI, Netdata probes it as SAT (`--device sat`) and monitors it as an ATA device when the probe returns SMART attributes. When `no_check_power_mode` is `never`, discovery uses `smartctl --scan-open` instead, which opens each device to identify its type.
         limits:
           description: |
-            The endurance chart requires page 7 of the ATA Device Statistics log or the SCSI Solid State Media log.
-            If the drive or controller never supplies a valid reading, the chart stays hidden.
-            A missing reading leaves a gap. Netdata does not estimate wear from vendor-specific attributes.
+            - A device in a low-power mode is skipped by default (`no_check_power_mode`), so its charts show gaps until a poll finds it awake.
+            - Disks that `smartctl --scan` does not list, such as disks behind some RAID controllers or USB bridges, are monitored only when added to `extra_devices`.
+            - The SSD endurance chart requires page 7 of the ATA Device Statistics log or the SCSI Solid State Media log. If the drive or controller never supplies a valid reading, the chart stays hidden. A missing reading leaves a gap. Netdata does not estimate wear from vendor-specific attributes.
         performance_impact:
           description: |
+            Each poll runs one `smartctl` process per device, every five minutes by default (`poll_devices_every`). With the default `no_check_power_mode`, a poll does not wake a sleeping disk.
             Reading the SSD statistics can add device I/O during the regular poll. It does not require a separate `smartctl` invocation.
     setup:
       prerequisites:
         list:
-          - title: Install smartmontools (v7.0+)
+          - title: Install smartmontools 7.0 or later
             description: |
-              Install `smartmontools` version 7.0 or later using your operating system's package manager. Version 7.0 introduced the `--json` output mode, which is required for this collector to function properly.
+              The collector reads the JSON output of `smartctl`, added in smartmontools 7.0. Install the `smartmontools` package with your operating system's package manager. On Windows, use the installer from the [smartmontools download page](https://www.smartmontools.org/wiki/Download).
 
-              On macOS, Netdata runs `smartctl` through the setuid `ndsudo` helper. The `smartctl` binary must be found in `ndsudo`'s search PATH (`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/opt/homebrew/bin`, `/opt/homebrew/sbin`); install it via a package manager that places it in one of those directories. Apple internal NVMe/Apple Fabric storage may still not expose detailed SMART data through smartmontools even when the tool is installed.
-          - title: For Netdata running in a Docker container
+              Netdata looks for `smartctl` in these places:
+
+              - Linux, BSD, and macOS: the `ndsudo` helper searches `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`, and on macOS also `/opt/homebrew/bin` and `/opt/homebrew/sbin`.
+              - Windows: `PATH`, then `%ProgramFiles%\smartmontools\bin`.
+
+              Check the installed version with `smartctl --version`.
+
+              On macOS, internal Apple NVMe storage may not expose detailed SMART data through smartmontools. `macos.plugin` provides native NVMe health metrics when IOKit exposes readable SMART-capable NVMe services.
+          - title: Give the Netdata container access to the disks
             description: |
-              **Provide access to storage devices**.
-
-              Netdata requires the `SYS_RAWIO` capability and access to the storage devices to run the `smartctl` collector inside a Docker container. Here's how you can achieve this:
+              Only when Netdata runs in a Docker container: `smartctl` needs the `SYS_RAWIO` capability and every monitored disk mapped into the container.
 
               - `docker run`
 
@@ -85,9 +110,11 @@ modules:
                       - "/dev/sda:/dev/sda"
                 ```
 
-              > **Multiple Devices**: These examples only show mapping of one device (/dev/sda). You'll need to add additional `--device` options (in docker run) or entries in the `devices` list (in docker-compose.yml) for each storage device you want Netdata's smartctl collector to monitor.
+              :::info
 
-              > **NVMe Devices**: Do not map NVMe devices using this method. Netdata uses a [dedicated collector](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/nvme#readme) to monitor NVMe devices on Linux/BSD. On macOS, `macos.plugin` provides native NVMe health metrics when IOKit exposes readable SMART-capable NVMe services.
+              Map each disk with its own `--device` option or `devices` entry. Do not map NVMe drives this way: the [NVMe collector](/src/go/plugin/go.d/collector/nvme/integrations/nvme_devices.md) monitors them.
+
+              :::
       configuration:
         file:
           name: go.d/smartctl.conf
@@ -98,105 +125,148 @@ modules:
             title: Config options
             enabled: true
           list:
+            - name: device_selector
+              description: "[Simple pattern](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme) matched against the device names `smartctl --scan` reports, such as `/dev/sda [SAT]`. Only matching devices are monitored."
+              default_value: "*"
+              required: false
+              group: Devices
+            - name: extra_devices
+              description: "Devices that `smartctl --scan` does not find, such as disks behind a RAID controller or a USB bridge. Each entry needs a device name and a type."
+              default_value: ""
+              required: false
+              group: Devices
+            - name: extra_devices[].name
+              description: "Device path, for example `/dev/sdc`."
+              default_value: ""
+              required: true
+              group: Devices
+            - name: extra_devices[].type
+              description: "Device type as passed to `smartctl --device`, for example `sat` or `jmb39x-q,3`."
+              default_value: ""
+              required: true
+              group: Devices
+            - name: scan_every
+              description: "How often to look for added or removed devices with `smartctl --scan`, in seconds. Zero scans only at startup."
+              default_value: 900
+              required: false
+              group: Devices
             - name: update_every
-              description: Netdata chart update interval (seconds). Collector may use cached data if this is less than **poll_devices_every**.
+              description: Data collection interval, in seconds. Between device polls, the charts repeat the last reading.
               default_value: 10
               required: false
               group: Collection
-            - name: timeout
-              description: "`smartctl` binary execution timeout (seconds)."
-              default_value: 5
-              required: false
-              group: Collection
-            - name: scan_every
-              description: Device discovery interval using `smartctl --scan` (seconds). Set 0 to scan only once at startup.
-              default_value: 900
-              required: false
-              group: Collection
             - name: poll_devices_every
-              description: Device polling interval (seconds). Data is cached for this interval.
+              description: How often to read the SMART data of every device, in seconds.
               default_value: 300
               required: false
               group: Collection
-
-            - name: device_selector
-              description: "Pattern to match the 'info name' of devices as reported by `smartctl --scan --json`."
-              default_value: "*"
+            - name: timeout
+              description: "Command execution timeout, in seconds. Applies to each `smartctl` run."
+              default_value: 5
               required: false
-              group: Target
-            - name: extra_devices
-              description: "Manually specify devices not auto-detected by `smartctl --scan`. Each entry must include both a name and a type."
-              default_value: "[]"
-              required: false
-              group: Target
-
+              group: Collection
             - name: concurrent_scans
-              description: "Number of devices to scan concurrently. Set 0 for sequential scanning (default). Helps performance when monitoring many devices."
+              description: How many devices to poll at the same time. Zero polls them one after another.
               default_value: 0
               required: false
-              group: Performance
+              group: Collection
             - name: no_check_power_mode
-              description: "Skip data collection when device is in low-power mode (avoids unnecessary spin-up)."
+              description: The low-power states in which a poll skips a device, so the poll does not spin it up.
               default_value: standby
               required: false
-              group: Performance
+              group: Collection
               detailed_description: |
-                Valid arguments:
-
-                | Mode    | Description                                                                                                                                                                            |
-                |---------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-                | never   | Check the device always.                                                                                                                                                               |
-                | sleep   | Skip check if device is in SLEEP mode.                                                                                                                                                 |
-                | standby | Skip check if device is in SLEEP or STANDBY mode (prevents spin-up).                                                                                                                   |
-                | idle    | Skip check if device is in SLEEP, STANDBY, or IDLE mode (not recommended since disks may still be spinning).                                                                           |
+                | Value | Skips a device in |
+                |-------|-------------------|
+                | `never` | No state. Every poll reads the device, which can spin it up. |
+                | `sleep` | SLEEP |
+                | `standby` | SLEEP or STANDBY |
+                | `idle` | SLEEP, STANDBY, or IDLE. Not recommended: an idle disk usually still spins, so polling it would not spin it up. |
         examples:
           folding:
             title: Config
             enabled: true
           list:
-            - name: Custom devices poll interval
-              description: Allows you to override the default devices poll interval (data collection).
+            - name: Basic
+              description: A job with the default settings. It monitors every device `smartctl --scan` finds.
               config: |
                 jobs:
                   - name: smartctl
-                    poll_devices_every: 60  # Collect S.M.A.R.T statistics every 60 seconds
-            - name: Concurrent scanning for multiple devices
-              description: |
-                This example demonstrates enabling concurrent scanning to improve performance when monitoring many devices.
+            - name: Exclude a device
+              description: Monitors every device except `/dev/sdb`. The first matching pattern wins, so the exclusion comes first.
               config: |
                 jobs:
                   - name: smartctl
-                    concurrent_scans: 4  # Scan up to 4 devices concurrently
-            - name: Extra devices
-              description: |
-                This example demonstrates using `extra_devices` to manually add a storage device (`/dev/sdc`) not automatically detected by `smartctl --scan`.
+                    device_selector: "!/dev/sdb* *"
+            - name: Disk behind a RAID controller or USB bridge
+              description: Adds a disk that `smartctl --scan` does not list. The type is the value you would pass to `smartctl --device` for it.
               config: |
                 jobs:
                   - name: smartctl
                     extra_devices:
                       - name: /dev/sdc
                         type: jmb39x-q,3
+            - name: Poll devices every minute
+              description: Reads SMART data every 60 seconds instead of every five minutes, for fresher readings.
+              config: |
+                jobs:
+                  - name: smartctl
+                    poll_devices_every: 60
+            - name: Many disks
+              description: Polls up to four devices at the same time, which shortens each poll on hosts with many disks.
+              config: |
+                jobs:
+                  - name: smartctl
+                    concurrent_scans: 4
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "failed to scan devices: '`ndsudo` smartctl-json-scan' execution failed: RunNDSudo: `ndsudo` smartctl-json-scan: exit status 4 (stderr: smartctl : not available in PATH.)"
+            when: On Linux, BSD, or macOS.
+            cause: "`smartctl` is not installed, or it is installed in a directory that `ndsudo` does not search."
+            fix: Install smartmontools 7.0 or later in one of the directories listed in Prerequisites, then restart the Netdata Agent.
+          - error: "smartctl exec initialization: smartctl: executable not found in PATH (smartctl) or default locations"
+            when: On Windows.
+            cause: "Netdata cannot find `smartctl.exe` in `PATH` or in `%ProgramFiles%\\smartmontools\\bin`."
+            fix: Install smartmontools for Windows, or add the directory that holds `smartctl.exe` to the system `PATH`, then restart the Netdata Agent.
+          - error: "failed to get device info for '`device`' type '`type`': '`command`' reported an error: `smartctl message`"
+            cause: "`smartctl` could not open or read the device. The device type may not match the controller the disk is behind, or, in a container, the disk is not mapped or the `SYS_RAWIO` capability is missing."
+            fix: "Run `smartctl --all --device TYPE DEVICE` as root to see the full output. For a disk behind a controller, add it to `extra_devices` with the type `smartctl` needs for it. In a container, follow the Docker prerequisite."
+          - error: "failed to get device info for '`device`' type '`type`': '`command`' execution failed: RunNDSudo: `command`: context deadline exceeded (stderr: )"
+            when: On Linux, BSD, or macOS.
+            cause: "`smartctl` did not finish reading the device within `timeout`. Slow USB bridges and busy or failing disks can take longer."
+            fix: Raise `timeout`, for example to `15`.
+          - error: no metrics collected
+            cause: "No device returned a reading. The scan found no device (none present, none matching `device_selector`, or, in a container, none mapped), every device was skipped in a low-power mode, or every poll failed. When this happens at startup, the job does not start."
+            fix: "Run `smartctl --scan` as root to see the devices the collector finds, and check `device_selector`. Look in the log for `failed to get device info` warnings. If the disks were asleep, restart the job when they are awake, or set `no_check_power_mode` to `never`, which reads them even if that spins them up."
+          - error: "config validation: invalid power mode '`mode`'"
+            cause: "`no_check_power_mode` has a value other than `never`, `sleep`, `standby`, or `idle`."
+            fix: Set `no_check_power_mode` to one of those values.
+          - error: "config validation: invalid extra device: name and type must both be provided, got name='`name`' type='`type`'"
+            cause: "An `extra_devices` entry has no `name` or no `type`."
+            fix: "Give every entry both, for example `name: /dev/sdc` and `type: sat`."
+          - error: The charts of a disk show gaps
+            cause: "The disk was in a low-power mode when a poll ran, so the poll skipped it, or its poll failed."
+            fix: "Gaps while a disk sleeps are expected: they keep the poll from spinning it up. To read sleeping disks anyway, set `no_check_power_mode` to `never`. For a failed poll, see the `failed to get device info` entries above."
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        Charts update every `update_every` seconds with the readings of the last device poll. A device gets the charts for the readings it reports, and a reading missing from a poll leaves a gap.
       availability: []
       scopes:
         - name: device
-          description: Each instance represents one storage device monitored by smartctl.
+          description: One storage device that `smartctl` reads.
           labels:
             - name: device_name
-              description: Device name
+              description: Device name without the `/dev/` prefix, for example `sda` or `nvme0`.
             - name: device_type
-              description: Device type
+              description: Device type `smartctl` reads the device with, for example `sat`, `scsi`, or `nvme`.
             - name: model_name
-              description: Model name
+              description: Device model as the device reports it, or `unknown` when it reports none.
             - name: serial_number
-              description: Serial number
+              description: Device serial number.
           metrics:
             - name: smartctl.device_smart_status
               description: Device smart status
@@ -263,7 +333,7 @@ modules:
               dimensions:
                 - name: '{attribute_name}'
             - name: smartctl.device_smart_attr_{attribute_name}_normalized
-              description: Device smart attribute {attribute_name} normalized
+              description: Device smart attribute normalized {attribute_name}
               unit: value
               chart_type: line
               dimensions:
