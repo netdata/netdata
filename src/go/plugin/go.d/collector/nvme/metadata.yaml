@@ -45,7 +45,7 @@ modules:
             The stock configuration runs one `nvme` job that reads every NVMe controller `nvme list` reports. If `nvme-cli` is not installed, lists no NVMe devices, or cannot read any controller's health log when the job starts, the job does not start; set `autodetection_retry` to keep checking.
         limits:
           description: |
-            - A controller added while Netdata runs gets its charts within 10 minutes.
+            - A controller added while Netdata runs gets its charts within about 10 minutes.
             - A controller whose health log cannot be read keeps its charts, with gaps, until `nvme list` no longer reports it; then its charts are removed.
         performance_impact:
           description: ""
@@ -143,11 +143,11 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        A value the health log does not report leaves a gap, not a zero. The critical warnings chart has one dimension per warning bit of the log: 1 while the controller reports that warning, 0 otherwise.
+        A value the health log does not report leaves a gap, not a zero.
       availability: []
       scopes:
         - name: device
-          description: One NVMe controller, named after its device. A typical NVMe SSD has one.
+          description: One NVMe controller, named after its device.
           labels:
             - name: device
               description: Name of the controller device, for example `nvme0`.

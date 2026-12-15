@@ -5,7 +5,11 @@ package nvme
 import (
 	"context"
 	"errors"
+	"maps"
+	"math"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -161,20 +165,93 @@ func TestCollector_Collect(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c, _ := fixtureCollector(t, test.version, test.log)
 			require.NoError(t, collectCycle(t.Context(), c))
-			got := make(map[string]map[string]float64)
-			c.MetricStore().
-				Read(metrix.ReadFlatten()).
-				ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
-					dev, _ := labels.Get("device")
-					if got[dev] == nil {
-						got[dev] = make(map[string]float64)
-					}
-					got[dev][name] = value
-				})
-			assert.Equal(t, test.want, got)
+			assert.Equal(t, test.want, seriesByDevice(c))
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
+}
+
+func TestCollector_CriticalWarnings(t *testing.T) {
+	// The critical warning bits in NVMe Base Specification order, from bit 0.
+	bits := []string{
+		"available_spare",
+		"temp_threshold",
+		"nvm_subsystem_reliability",
+		"read_only",
+		"volatile_mem_backup_failed",
+		"persistent_memory_read_only",
+	}
+	for name, test := range map[string]struct {
+		warning string
+		active  []string
+	}{
+		"none":              {warning: "0"},
+		"available spare":   {warning: "1", active: []string{"available_spare"}},
+		"temperature":       {warning: "2", active: []string{"temp_threshold"}},
+		"reliability":       {warning: "4", active: []string{"nvm_subsystem_reliability"}},
+		"read only":         {warning: "8", active: []string{"read_only"}},
+		"backup":            {warning: "16", active: []string{"volatile_mem_backup_failed"}},
+		"persistent memory": {warning: "32", active: []string{"persistent_memory_read_only"}},
+		"quoted":            {warning: `"18"`, active: []string{"temp_threshold", "volatile_mem_backup_failed"}},
+		"nested":            {warning: `{"value":36}`, active: []string{"nvm_subsystem_reliability", "persistent_memory_read_only"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, cli := fixtureCollector(t, "v2.3", "nvme-smart-log.json")
+			cli.inventory = []byte(`{"Devices":[{"DevicePath":"/dev/nvme0n1"}]}`)
+			cli.log = []byte(`{"critical_warning":` + test.warning + `}`)
+			require.NoError(t, collectCycle(t.Context(), c))
+
+			want := make(map[string]float64)
+			for _, bit := range bits {
+				want["smart_critical_warning_"+bit] = 0
+			}
+			for _, bit := range test.active {
+				want["smart_critical_warning_"+bit] = 1
+			}
+			got := make(map[string]float64)
+			for name, value := range seriesByDevice(c)["nvme0"] {
+				if strings.HasPrefix(name, "smart_critical_warning_") {
+					got[name] = value
+				}
+			}
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+// A field the log omits or cannot parse is a gap, not a zero.
+func TestCollector_MissingFields(t *testing.T) {
+	full, _ := fixtureCollector(t, "v2.3", "nvme-smart-log.json")
+	require.NoError(t, collectCycle(t.Context(), full))
+
+	c, cli := fixtureCollector(t, "v2.3", "nvme-smart-log.json")
+	cli.log = []byte(`{"avail_spare":0,"temperature":"unavailable","critical_warning":null}`)
+	require.NoError(t, collectCycle(t.Context(), c))
+
+	got := seriesByDevice(c)["nvme0"]
+	require.NotEmpty(t, got)
+	assert.ElementsMatch(t, slices.Collect(maps.Keys(seriesByDevice(full)["nvme0"])), slices.Collect(maps.Keys(got)))
+	for name, value := range got {
+		if name == "smart_available_spare" {
+			assert.Zero(t, value)
+		} else {
+			assert.True(t, math.IsNaN(value), "%s = %g", name, value)
+		}
+	}
+}
+
+func seriesByDevice(c *Collector) map[string]map[string]float64 {
+	series := make(map[string]map[string]float64)
+	c.MetricStore().
+		Read(metrix.ReadFlatten()).
+		ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
+			dev, _ := labels.Get("device")
+			if series[dev] == nil {
+				series[dev] = make(map[string]float64)
+			}
+			series[dev][name] = value
+		})
+	return series
 }
 
 func TestCollector_AbortAndRetry(t *testing.T) {
