@@ -15,7 +15,7 @@ import (
 
 // errQueryStoreNotEnabled marks a configuration state, not a failure: the server supports
 // Query Store but no user database has it turned on.
-var errQueryStoreNotEnabled = errors.New("Query Store is not enabled on any readable user database")
+var errQueryStoreNotEnabled = errors.New("Query Store is not enabled on any user database that the monitoring login can read")
 
 // sqlUnixEpoch has no quotes, so it also fits into the statement that is built as a string.
 const sqlUnixEpoch = "DATETIMEOFFSETFROMPARTS(1970, 1, 1, 0, 0, 0, 0, 0, 0, 7)"
@@ -48,9 +48,9 @@ func queryStoreLastDays(days int) queryStoreFilter {
 	}
 }
 
-// queryStoreTimeRange selects what ran between the @after and @before parameters of the statement. An interval
-// holds totals, so one that only overlaps the range counts whole. Its first and last execution leave out the
-// queries that ran in such an interval but not in the range.
+// queryStoreTimeRange selects what finished between the @after and @before parameters of the statement. An interval
+// holds totals, so one that only overlaps the range counts whole. The first and last execution time, which are end
+// times, leave out the queries that finished in such an interval but not in the range.
 var queryStoreTimeRange = queryStoreFilter{
 	where: `WHERE rsi.start_time < @before AND rsi.end_time > @after
         AND rs.first_execution_time < @before AND rs.last_execution_time >= @after`,

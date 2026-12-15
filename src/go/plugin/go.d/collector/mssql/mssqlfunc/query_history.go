@@ -15,7 +15,7 @@ import (
 
 const (
 	queryHistoryMethodID = "query-history"
-	queryHistoryHelp     = "SQL queries that ran in the selected timeframe, from Query Store. Query Store keeps totals per interval, 1 hour by default, so the numbers cover every interval the timeframe touches. WARNING: Query text may contain unmasked literals (potential PII)."
+	queryHistoryHelp     = "SQL queries that finished in the selected timeframe, from Query Store. Query Store keeps totals per interval, 1 hour by default, so the numbers can cover whole intervals. WARNING: Query text may contain unmasked literals (potential PII)."
 
 	// queryHistoryDefaultRange applies to a request without `after`. It is the default Query Store interval.
 	queryHistoryDefaultRange = time.Hour
@@ -137,6 +137,7 @@ func (f *funcQueryHistory) HandleRaw(ctx context.Context, req funcapi.RawMethodR
 		cs := queryColumnSet(decorateQueryColumns(cols))
 		return &funcapi.FunctionResponse{
 			Status:            200,
+			Help:              queryHistoryHelp,
 			Columns:           cs.BuildColumns(),
 			Data:              data,
 			DefaultSortColumn: defaultSortColumn(sortParam),

@@ -263,9 +263,9 @@ when active: `<collector>:top-queries`, `<collector>:running-queries`,
 `<collector>:deadlock-info`, `<collector>:error-info` -- e.g.
 `postgres:top-queries`, `mysql:top-queries`, `mssql:deadlock-info`.
 The listing endpoint reports them when the collector is enabled.
-`mssql:query-history` lists the queries that SQL Server Query Store
-recorded between `after` and `before`, the last hour when both are
-absent. Its counts and times are totals of whole Query Store intervals,
+`mssql:query-history` lists the queries that finished between `after`
+and `before`, the last hour when both are absent, from SQL Server Query
+Store. Its counts and times can be totals of whole Query Store intervals,
 1 hour by default, not only of the requested range.
 `postgres:query-plan` returns a plan of one statement: one the server
 recorded, or the estimated generic plan. Its `info` response lists

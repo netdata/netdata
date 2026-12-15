@@ -624,27 +624,38 @@ modules:
               USE [YourDatabaseName];
               CREATE USER [netdata_user] FOR LOGIN [netdata_user];
               ```
-          - error: "`Query Store is not enabled on any readable user database. Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;`"
+          - error: "`Query Store is not enabled on any user database that the monitoring login can read. Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;`"
             when: |
               Opening `query-history` in the dashboard; the response is HTTP 503.
             cause: |
-              No user database that can be read has Query Store on. Databases created before SQL Server 2022 have it off by
-              default. On an Always On secondary that does not accept reads, the databases of the group do not count.
+              One of these:
+
+              - Query Store is off in every user database. That is the default for databases created before SQL Server
+                2022.
+              - The instance is an Always On secondary, and the replica does not accept reads or the login has no user in
+                its databases.
             fix: |
               Run the statement from the message in each database whose queries you want to see. History starts at that
-              moment; earlier queries cannot be recovered. For an availability group, open the Function on the primary.
+              moment; earlier queries cannot be recovered.
+
+              For an availability group, open the Function on the primary, or make the secondary readable and check that
+              the login has a user there.
           - error: "A query that ran is missing from Query History"
             cause: |
-              Query Store did not record the query or no longer keeps it:
+              One of these:
 
-              - With the `AUTO` capture mode, the default on SQL Server 2019 and later, it skips queries that run rarely
-                and cost little.
-              - It deletes statistics older than its retention period, 30 days by default, and near its size limit the
-                oldest and cheapest queries. If it still reaches the limit, it turns read-only and stops recording.
-
-              A query can also rank below `functions.query_history.limit`.
+              - The query had not finished at the end of the timeframe. A query counts when it finishes, so one that ran
+                through the timeframe is listed under a later one.
+              - With the `AUTO` capture mode, the default on SQL Server 2019 and later, Query Store skips queries that run
+                rarely and cost little.
+              - Query Store deletes statistics older than its retention period, 30 days by default, and near its size
+                limit the oldest and cheapest queries. If it still reaches the limit, it turns read-only and stops
+                recording.
+              - The query ranks below `functions.query_history.limit`.
+              - The database is offline, held in single-user mode, or on an Always On secondary that the login cannot
+                read.
             fix: |
-              Check the Query Store settings and state of the database:
+              Select a timeframe that ends later. If the query is still missing, check the Query Store settings and state of the database:
 
               ```sql
               USE [YourDatabaseName];
@@ -691,8 +702,9 @@ modules:
               plan cache, or gigabytes of `system_health` event files to scan.
             fix: |
               Raise `functions.<name>.timeout`. For `top-queries`, lower `functions.top_queries.time_window_days` or
-              `functions.top_queries.limit`. For `query-history`, select a shorter timeframe. For `error-info`, create the dedicated session from the prerequisites so
-              the read stays within its small rollover files instead of the `system_health` history.
+              `functions.top_queries.limit`. For `query-history`, select a shorter timeframe. For `error-info`, create
+              the dedicated session from the prerequisites so the read stays within its small rollover files instead of
+              the `system_health` history.
           - error: "`Deadline exceeded.`"
             when: |
               Any Function; the response is HTTP 504.
@@ -701,8 +713,9 @@ modules:
               sets, or after 60 seconds when the caller sets none, even when `functions.<name>.timeout` is longer.
             fix: |
               Make the query cheaper: for `top-queries` lower `functions.top_queries.time_window_days` or
-              `functions.top_queries.limit`; for `query-history` select a shorter timeframe; for `error-info`, create the dedicated session from the prerequisites.
-              Raising `functions.<name>.timeout` past the request's timeout does not help.
+              `functions.top_queries.limit`; for `query-history` select a shorter timeframe; for `error-info`, create the
+              dedicated session from the prerequisites. Raising `functions.<name>.timeout` past the request's timeout
+              does not help.
     functions:
       description: |
         Four Functions run diagnostic queries when you open them in the dashboard: [Top Queries](#top-queries) lists the
@@ -724,7 +737,8 @@ modules:
 
             The plan cache has no standard deviation, memory, log or tempdb columns, and leaves the join and sort columns
             empty. Columns also follow the SQL Server version. System databases are left out, and query text is cut at 4096
-            characters.
+            characters. Query Store is not read from databases that are offline, held in single-user mode, or on an Always
+            On secondary that the login cannot read.
           parameters:
             - id: __sort
               name: Filter By
@@ -1101,19 +1115,22 @@ modules:
         - id: query-history
           name: Query History
           description: |
-            Lists the queries that ran in the timeframe selected in the dashboard, with when each one first and last ran,
-            its calls, time, CPU, I/O, parallelism, memory and rows. Use it to see what the server was doing during an
-            incident. The rows come from
+            Lists the queries that finished in the timeframe selected in the dashboard, with when each one first and last
+            finished, its calls, time, CPU, I/O, parallelism, memory and rows. Use it to see what the server was doing
+            during an incident. The rows come from
             [Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store)
-            in every user database that has it on, except databases that are offline or on an Always On secondary that does
-            not accept reads.
+            in every user database that has it on, except databases that are offline, held in single-user mode, or on an
+            Always On secondary that the login cannot read.
+
+            A query counts when it finishes. To catch slow queries that ran during an incident, end the timeframe after they
+            finished.
 
             Query Store adds up the executions of a query in fixed intervals, 1 hour by default:
 
-            - The numbers cover whole intervals. With 1-hour intervals, 10:20 to 10:30 shows the calls and time of the hour
-              from 10:00 to 11:00.
-            - Queries that only ran before or after the timeframe are left out, even in the same interval. A query that ran
-              both before and after it is listed, because Query Store does not tell whether it also ran in between.
+            - The numbers can cover whole intervals. With 1-hour intervals, 10:20 to 10:30 can show the calls and time of
+              the hour from 10:00 to 11:00.
+            - Queries that only finished before or after the timeframe are left out, even in the same interval. A query that
+              finished both before and after it is listed, because Query Store does not tell whether it also did in between.
             - Single executions, their parameter values and the user who ran them are not recorded.
 
             System databases are left out, and query text is cut at 4096 characters. Columns follow the SQL Server version.
@@ -1158,11 +1175,11 @@ modules:
               - name: First Execution
                 type: timestamp
                 unit: ""
-                description: "When the query first ran in the intervals that the timeframe touches. It can be earlier than the timeframe."
+                description: "When the query first finished in the intervals that the timeframe touches. It can be earlier than the timeframe."
               - name: Last Execution
                 type: timestamp
                 unit: ""
-                description: "When the query last ran in the intervals that the timeframe touches. It can be later than the timeframe."
+                description: "When the query last finished in the intervals that the timeframe touches. It can be later than the timeframe."
               - name: Calls
                 type: integer
                 unit: ""

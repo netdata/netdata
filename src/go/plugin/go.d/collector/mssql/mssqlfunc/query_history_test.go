@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,9 +130,37 @@ func TestQueryHistory_ReturnsQueriesOfTheTimeframe(t *testing.T) {
 	require.Equal(t, 200, response.Status, response.Message)
 	assert.Equal(t, [][]any{{"0x01", "SELECT 1", "shop", first, last, int64(4), 10.5, 2.625}}, response.Data)
 	assert.Equal(t, "totalTime", response.DefaultSortColumn)
+	assert.Equal(t, queryHistoryHelp, response.Help)
 	assert.Contains(t, response.Columns, "firstExecution")
 	assert.Contains(t, response.Columns, "lastExecution")
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Every database is read by a statement inside a string, so the timeframe must be passed into it.
+func TestQueryHistorySQL_SelectsTheTimeframe(t *testing.T) {
+	for name, info := range map[string]ServerInfo{
+		"SQL Server":         {MajorVersion: 16},
+		"Azure SQL Database": {AzureSQLDatabase: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newQueryStore(&testDeps{
+				info: info,
+			})
+			statement := strings.Join(strings.Fields(store.buildSQL(queryHistoryColumns, "calls", queryStoreTimeRange, 10)), " ")
+
+			for _, part := range []string{
+				"rsi.start_time < @before AND rsi.end_time > @after",
+				"rs.first_execution_time < @before AND rs.last_execution_time >= @after",
+				"DATEDIFF_BIG(MILLISECOND, " + sqlUnixEpoch + ", MIN(rs.first_execution_time)) AS [firstExecution]",
+				"DATEDIFF_BIG(MILLISECOND, " + sqlUnixEpoch + ", MAX(rs.last_execution_time)) AS [lastExecution]",
+			} {
+				assert.Contains(t, statement, part)
+			}
+			if !info.AzureSQLDatabase {
+				assert.Contains(t, statement, "EXEC sp_executesql @sql, N'@after DATETIMEOFFSET, @before DATETIMEOFFSET', @after, @before;")
+			}
+		})
+	}
 }
 
 func TestQueryHistory_InfoOffersSortsOfTheServer(t *testing.T) {

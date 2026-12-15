@@ -39,7 +39,7 @@ func TestIntegration_QueryHistory(t *testing.T) {
 	}
 
 	suffix := time.Now().UnixNano()
-	online, offline := fmt.Sprintf("nd_history ]'%d", suffix), fmt.Sprintf("nd_offline_%d", suffix)
+	online, offline := fmt.Sprintf("nd_історія ]'%d", suffix), fmt.Sprintf("nd_offline_%d", suffix)
 	for _, name := range []string{online, offline} {
 		quoted := "[" + strings.ReplaceAll(name, "]", "]]") + "]"
 		exec("CREATE DATABASE " + quoted)
@@ -66,6 +66,7 @@ func TestIntegration_QueryHistory(t *testing.T) {
 	between := serverNow()
 	pause()
 	run("SELECT COUNT(*) AS second_query FROM sys.objects")
+	pause()
 	run("SELECT COUNT(*) AS second_query FROM sys.objects")
 	pause()
 	afterSecond := serverNow()
@@ -97,8 +98,10 @@ func TestIntegration_QueryHistory(t *testing.T) {
 				for _, marker := range []string{"first_query", "second_query"} {
 					if strings.Contains(row[index["query"]].(string), marker) {
 						got[marker] = row[index["calls"]].(int64)
-						assert.GreaterOrEqual(t, row[index["firstExecution"]], tc.after*1000)
-						assert.LessOrEqual(t, row[index["lastExecution"]], tc.before*1000)
+						first, last := row[index["firstExecution"]].(int64), row[index["lastExecution"]].(int64)
+						assert.GreaterOrEqual(t, first, tc.after*1000)
+						assert.LessOrEqual(t, last, tc.before*1000)
+						assert.Equal(t, marker == "second_query", last-first >= 1000, "time between the executions")
 					}
 				}
 			}
