@@ -49,9 +49,11 @@ int do_GetRebootRequired(int update_every, usec_t dt __maybe_unused)
             required = true;
         } else if (ret != ERROR_FILE_NOT_FOUND && ret != ERROR_PATH_NOT_FOUND) {
             // For example access denied, when the service account cannot read the key: not the same as absent.
-            nd_log_limit_static_thread_var(erl, 3600, 0);
+            // One limiter per key, so a failure on one key does not hide a failure on the other.
+            static ERROR_LIMIT erl[_countof(reboot_required_keys)];
+            erl[i].log_every = 3600;
             nd_log_limit(
-                &erl,
+                &erl[i],
                 NDLS_COLLECTORS,
                 NDLP_ERR,
                 "GetRebootRequired: cannot open HKLM\\%s, error %ld",
