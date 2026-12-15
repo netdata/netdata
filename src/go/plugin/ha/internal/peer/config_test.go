@@ -6,19 +6,17 @@ import (
 	"bytes"
 	"io"
 	stdlog "log"
-	"maps"
 	"math"
+	"net"
 	"slices"
 	"strconv"
-	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hashicorp/memberlist"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer/peertest"
 )
 
 func TestConfigValidate(t *testing.T) {
@@ -82,116 +80,106 @@ func TestProbeIntervalBoundsFailureDetection(t *testing.T) {
 	}
 }
 
-// The gap between two probes of one member, in a running memberlist with this package's configuration, stays within
-// probeWait, which the probe interval is derived from.
+// Check memberlist's probe schedule in virtual time. A loopback ping can miss its direct ack
+// deadline on a busy runner, leaving a gap in the callbacks even when the probe ran on time.
 func TestProbeWaitBoundsTheProbeGap(t *testing.T) {
-	const intervals = 24
 	for _, size := range []int{2, 3, 4} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
-			network := peertest.NewNetwork()
-			addrs := make([]string, size)
-			for i := range addrs {
-				addrs[i] = peertest.FreeAddr(t)
-			}
-			var probe time.Duration
-			recorders := make([]*probeRecorder, size)
-			lists := make([]*memberlist.Memberlist, size)
-			for i := range addrs {
-				cfg := Config{
-					Group:          "g",
-					ID:             strconv.Itoa(i),
-					Name:           "host-" + strconv.Itoa(i),
-					Listen:         addrs[i],
-					Peers:          slices.Delete(slices.Clone(addrs), i, i+1),
-					Key:            testKey,
-					FailureTimeout: testFailureTimeout,
-					NewTransport:   network.Transport(addrs[i]),
-				}
-				probe = cfg.probeInterval()
-				m, err := New(cfg)
-				require.NoError(t, err)
-				conf, err := m.memberlistConfig()
-				require.NoError(t, err)
-				// Only the probe schedule is under test: no delegate of this package takes part.
-				conf.Delegate, conf.Events, conf.Alive, conf.Conflict = nil, nil, nil, nil
-				conf.Logger = stdlog.New(io.Discard, "", 0)
-				recorders[i] = newProbeRecorder()
-				conf.Ping = recorders[i]
-				ml, err := memberlist.Create(conf)
-				require.NoError(t, err)
-				t.Cleanup(func() { _ = ml.Shutdown() })
-				lists[i] = ml
-				if i > 0 {
-					_, err = ml.Join(addrs[:1])
-					require.NoError(t, err)
-				}
-			}
-			require.Eventually(t, func() bool {
-				return !slices.ContainsFunc(lists, func(ml *memberlist.Memberlist) bool { return ml.NumMembers() != size })
-			}, testWait, testPoll)
-			for _, r := range recorders {
-				r.reset()
-			}
-			time.Sleep(intervals * probe)
+			synctest.Test(t, func(t *testing.T) {
+				recorders, probe := startProbeGroup(t, size)
+				time.Sleep(24 * probe)
+				synctest.Wait()
 
-			// The slack absorbs the loopback round trip and scheduling delays. It stays under one interval, so a gap one
-			// interval longer than probeWait, the case where a probe interval probes nobody, still fails.
-			bound := time.Duration(probeWait(size))*probe + probe*3/4
-			for i, r := range recorders {
-				gaps := r.maxGaps()
-				// memberlist names a node by its member ID.
-				var others []string
-				for j := range size {
-					if j != i {
-						others = append(others, strconv.Itoa(j))
-					}
+				bound := time.Duration(probeWait(size)) * probe
+				for i, r := range recorders {
+					r.checkGaps(t, i, size, bound)
 				}
-				assert.ElementsMatchf(t, others, slices.Collect(maps.Keys(gaps)),
-					"member %d: every other member acknowledged at least twice", i)
-				for peer, gap := range gaps {
-					assert.LessOrEqualf(t, gap, bound, "member %d probed %s after %v (probe interval %v)", i, peer, gap,
-						probe)
-				}
-			}
+			})
 		})
 	}
 }
 
-// probeRecorder records when each probe of another member is acknowledged.
-type probeRecorder struct {
-	mu    sync.Mutex
-	times map[string][]time.Time
-}
+func startProbeGroup(t *testing.T, size int) ([]probeRecorder, time.Duration) {
+	t.Helper()
+	// Populate the network before any member starts reading its transport maps.
+	var network memberlist.MockNetwork
+	transports := make([]*memberlist.MockTransport, size)
+	addrs := make([]string, size)
+	for i := range addrs {
+		transports[i] = network.NewTransport(strconv.Itoa(i))
+		ip, port, err := transports[i].FinalAdvertiseAddr("", 0)
+		require.NoError(t, err)
+		addrs[i] = net.JoinHostPort(ip.String(), strconv.Itoa(port))
+	}
 
-// newProbeRecorder returns a recorder ready for acks: memberlist starts probing as soon as it is created.
-func newProbeRecorder() *probeRecorder {
-	return &probeRecorder{times: make(map[string][]time.Time)}
-}
-
-func (r *probeRecorder) AckPayload() []byte { return nil }
-
-func (r *probeRecorder) NotifyPingComplete(other *memberlist.Node, _ time.Duration, _ []byte) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.times[other.Name] = append(r.times[other.Name], time.Now())
-}
-
-// reset drops the acks recorded so far, such as those from before the group formed.
-func (r *probeRecorder) reset() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	clear(r.times)
-}
-
-// maxGaps returns the longest time between two acknowledged probes of each member acknowledged at least twice.
-func (r *probeRecorder) maxGaps() map[string]time.Duration {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	gaps := make(map[string]time.Duration)
-	for name, times := range r.times {
-		for i := 1; i < len(times); i++ {
-			gaps[name] = max(gaps[name], times[i].Sub(times[i-1]))
+	var probe time.Duration
+	recorders := make([]probeRecorder, size)
+	lists := make([]*memberlist.Memberlist, size)
+	for i := range addrs {
+		cfg := Config{
+			Group:          "g",
+			ID:             strconv.Itoa(i),
+			Name:           "host-" + strconv.Itoa(i),
+			Listen:         addrs[i],
+			Peers:          slices.Delete(slices.Clone(addrs), i, i+1),
+			Key:            testKey,
+			FailureTimeout: testFailureTimeout,
+		}
+		probe = cfg.probeInterval()
+		m, err := New(cfg)
+		require.NoError(t, err)
+		conf, err := m.memberlistConfig()
+		require.NoError(t, err)
+		// Only the probe schedule is under test: no delegate of this package takes part.
+		conf.Delegate, conf.Events, conf.Alive, conf.Conflict = nil, nil, nil, nil
+		conf.Logger = stdlog.New(io.Discard, "", 0)
+		conf.Transport = transports[i]
+		recorders[i] = make(probeRecorder)
+		conf.Ping = recorders[i]
+		// MockTransport delivers packets synchronously. Offset the tickers so two
+		// members cannot both block sending each other an ack at the same instant.
+		if i > 0 {
+			time.Sleep(time.Millisecond)
+		}
+		ml, err := memberlist.Create(conf)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ml.Shutdown() })
+		lists[i] = ml
+		// Join every earlier member so all views are complete before the first probe.
+		if i > 0 {
+			joined, err := ml.Join(addrs[:i])
+			require.NoError(t, err)
+			require.Equal(t, i, joined)
 		}
 	}
-	return gaps
+	// Join returns as soon as the peer replies, before it finishes merging the new member.
+	synctest.Wait()
+	for _, ml := range lists {
+		require.Equal(t, size, ml.NumMembers())
+	}
+	return recorders, probe
+}
+
+// Each member probes serially. The test reads its recorder only after synctest.Wait.
+type probeRecorder map[string][]time.Time
+
+func (r probeRecorder) AckPayload() []byte { return nil }
+
+func (r probeRecorder) NotifyPingComplete(other *memberlist.Node, _ time.Duration, _ []byte) {
+	r[other.Name] = append(r[other.Name], time.Now())
+}
+
+func (r probeRecorder) checkGaps(t *testing.T, member, size int, bound time.Duration) {
+	t.Helper()
+	assert.Len(t, r, size-1)
+	for peer := range size {
+		if peer == member {
+			continue
+		}
+		times := r[strconv.Itoa(peer)]
+		assert.GreaterOrEqualf(t, len(times), 2, "member %d must probe %d at least twice", member, peer)
+		for i := 1; i < len(times); i++ {
+			assert.LessOrEqualf(t, times[i].Sub(times[i-1]), bound, "member %d probing %d", member, peer)
+		}
+	}
 }
