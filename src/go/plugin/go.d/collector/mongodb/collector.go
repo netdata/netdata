@@ -101,7 +101,7 @@ func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
 func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
-// Collect publishes whatever was read before a command failed. It fails only when the server status is missing.
+// Collect publishes whatever was read before a command failed. It fails when the server status is missing or ctx is done.
 func (c *Collector) Collect(ctx context.Context) error {
 	s, err := c.collect(ctx)
 	if ctx.Err() != nil {

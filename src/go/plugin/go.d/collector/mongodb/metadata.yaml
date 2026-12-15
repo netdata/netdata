@@ -257,7 +257,7 @@ modules:
         list:
           - error: "init mongo conn: server selection error: context deadline exceeded, current topology: ... dial tcp `address`: connect: connection refused"
             cause: Nothing accepts connections at that address. MongoDB is stopped, or listens on another address or port.
-            fix: Check that MongoDB is running and that `uri` has its address and port. For a remote server, add the address Netdata connects to to `net.bindIp` in `mongod.conf`.
+            fix: Check that MongoDB is running and that `uri` has its address and port. A remote server must listen on an address that Netdata can reach: see `net.bindIp` in its `mongod.conf`.
           - error: "init mongo conn: server selection error: context deadline exceeded, current topology: ... ReplicaSetNoPrimary ... lookup `host`: no such host"
             when: The host in `uri` is a replica set member.
             cause: Netdata connects to the members by the host names in the replica set configuration, and cannot resolve them. This is common with containers.
@@ -281,10 +281,21 @@ modules:
           - error: "init mongo conn: error parsing uri: ..."
             cause: "`uri` is not a valid connection string. The usual reasons are a missing `mongodb://` and special characters in the password."
             fix: Start `uri` with `mongodb://` or `mongodb+srv://`, and percent-encode special characters in the user name and password, for example `%40` for `@`.
+          - error: "check failed: job output: collector lifecycle failed; resolved configuration details redacted"
+            when: "`uri` contains a secret reference, such as `${env+urienc:MONGODB_PASSWORD}`."
+            cause: The job cannot start. Netdata hides the reason, because the error text can contain the secret.
+            fix: Run the check from [Create a monitoring user](#create-a-monitoring-user) on the Netdata host, with the user, host and options of `uri`. It shows the reason, for example a wrong password or an unreachable server.
+          - error: "serverStatus command failed: ... context deadline exceeded ..."
+            cause: The server did not answer within `timeout`, which is 1 second by default. It is overloaded or far away.
+            fix: Raise `timeout`, for example to 5 seconds. If the server is usually fast, check its load first.
+          - error: "partial collection: `command` command failed: ..."
+            when: The job runs, but some charts have gaps. The message is logged at most once per hour.
+            cause: A command failed after `serverStatus`. Netdata reads databases, then the replica set, then the sharded cluster, and stops at the first failure, so the later charts have gaps too.
+            fix: Act on the error at the end of the message. For a timeout, raise `timeout`, which applies to each command. For a permission error, grant the `clusterMonitor` role.
           - error: "serverStatus command failed: (Unauthorized) command serverStatus requires authentication"
             when: Often the first message for an automatically detected server, because detected jobs have no credentials.
             cause: The server has access control, and `uri` has no user.
-            fix: Create a monitoring user and add it to `uri`. A job named `local` replaces the detected job of the same name.
+            fix: Create a monitoring user and add a job with that user in `uri`. To replace the detected job, give yours the same name, `local` or `docker_` followed by the container name.
           - error: "serverStatus command failed: (Unauthorized) not authorized on admin to execute command ..."
             cause: The user in `uri` does not have the `clusterMonitor` role.
             fix: |
@@ -307,7 +318,7 @@ modules:
             fix: "[Enable the profiler](#top-queries) in the databases you want to see, on the server the job connects to. In a sharded cluster, create a job for each shard."
     functions:
       description: |
-        Find the operations that are slow now, without leaving Netdata.
+        Find recent slow operations without leaving Netdata.
       list:
         - id: top-queries
           name: Top Queries
@@ -486,7 +497,7 @@ modules:
 
                   :::
           availability: |
-            Needs a job connected to a `mongod` and the profiler enabled in at least one of its databases; otherwise the request returns HTTP 503. It returns HTTP 500 when no database can be read, and HTTP 504 when the request takes longer than `functions.top_queries.timeout`.
+            Needs a job connected to a `mongod` and the profiler enabled in at least one of its databases. The request returns HTTP 503 when the profiler is off, HTTP 500 when the databases cannot be listed or read, and HTTP 504 when it takes longer than `functions.top_queries.timeout`.
           require_cloud: true
     metrics:
       folding:

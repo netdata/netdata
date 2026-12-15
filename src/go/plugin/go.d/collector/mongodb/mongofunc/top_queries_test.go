@@ -3,8 +3,10 @@
 package mongofunc
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -133,8 +135,21 @@ func TestTopQueries_Handle(t *testing.T) {
 			cfg: TopQueriesConfig{
 				Limit: 2,
 			},
+			sort:       "ts",
 			wantStatus: 200,
-			wantOps:    []any{"a", "c"},
+			wantOps:    []any{"b", "a"},
+		},
+		"limit follows the selected sort": {
+			profiler: testProfiler{
+				"app":    app,
+				"orders": orders,
+			},
+			cfg: TopQueriesConfig{
+				Limit: 1,
+			},
+			sort:       "docsExamined",
+			wantStatus: 200,
+			wantOps:    []any{"b"},
 		},
 		"MongoDB's own databases are not read": {
 			profiler: testProfiler{
@@ -185,10 +200,20 @@ func TestTopQueries_Handle(t *testing.T) {
 			wantStatus:  503,
 			wantMessage: "Failed: [orders]. Profiling disabled: [app].",
 		},
-		"timeout": {
+		"one database times out": {
 			profiler: testProfiler{
 				"app":    {err: context.DeadlineExceeded},
 				"orders": orders,
+			},
+			wantStatus:  504,
+			wantMessage: "query timed out",
+		},
+		"configured timeout": {
+			profiler: testProfiler{
+				"app": app,
+			},
+			cfg: TopQueriesConfig{
+				Timeout: confopt.Duration(time.Nanosecond),
 			},
 			wantStatus:  504,
 			wantMessage: "query timed out",
@@ -233,6 +258,24 @@ func TestTopQueries_Handle(t *testing.T) {
 			assert.Equal(t, test.wantOps, columnValues(t, resp, "operation"))
 		})
 	}
+}
+
+func TestTopQueries_DetectsColumnsAgainAfterTimeout(t *testing.T) {
+	handler := newTestRouter(testDeps{
+		databases: []string{"app"},
+	}, testProfiler{
+		"app": {
+			fields: []string{"docsExamined"},
+		},
+	}, FunctionsConfig{})
+
+	expired, cancel := context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	assert.Equal(t, 504, handler.Handle(expired, topQueriesMethodID, nil).Status)
+
+	resp := handler.Handle(t.Context(), topQueriesMethodID, nil)
+	require.Equal(t, 200, resp.Status, resp.Message)
+	assert.Contains(t, resp.Columns, "docs_examined")
 }
 
 func TestTopQueries_MethodParams(t *testing.T) {
@@ -371,7 +414,7 @@ func (d testDeps) ListDatabaseNames(context.Context) ([]string, error) {
 func (d testDeps) Database(string) *mongo.Database { return nil }
 func (d testDeps) Debugf(string, ...any)           {}
 
-// testProfiler holds what the profiler recorded, by database.
+// testProfiler holds what the profiler recorded, by database. Like the server, it fails when ctx is done.
 type testProfiler map[string]testDatabase
 
 type testDatabase struct {
@@ -390,12 +433,37 @@ func (p testProfiler) databases() []string {
 	return names
 }
 
-func (p testProfiler) lastOperationFields(_ context.Context, database string) ([]string, error) {
+func (p testProfiler) lastOperationFields(ctx context.Context, database string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return p[database].fields, p[database].fieldsErr
 }
 
-func (p testProfiler) topOperations(_ context.Context, database, _ string, _ int) ([]profiledOperation, error) {
-	return p[database].operations, p[database].err
+func (p testProfiler) topOperations(
+	ctx context.Context,
+	database, sortField string,
+	limit int,
+) ([]profiledOperation, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := p[database].err; err != nil {
+		return nil, err
+	}
+
+	key := map[string]func(profiledOperation) int64{
+		"millis":       func(o profiledOperation) int64 { return o.Millis },
+		"docsExamined": func(o profiledOperation) int64 { return o.DocsExamined },
+		"ts":           func(o profiledOperation) int64 { return o.Timestamp.UnixMilli() },
+	}[sortField]
+	if key == nil {
+		return nil, fmt.Errorf("test profiler cannot sort by %q", sortField)
+	}
+	operations := slices.SortedFunc(slices.Values(p[database].operations), func(a, b profiledOperation) int {
+		return cmp.Compare(key(b), key(a))
+	})
+	return operations[:min(len(operations), limit)], nil
 }
 
 // columnValues returns the values of a column, one per row.

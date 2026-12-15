@@ -197,8 +197,7 @@ func (c *mongoClient) runCommand(ctx context.Context, database string, cmd bson.
 	return c.client.Database(database).RunCommand(ctx, cmd).Decode(reply)
 }
 
-// countByKey runs a pipeline that ends with $sortByCount on a collection of the config database and returns the count
-// of each key. A document without the field counts under the zero key.
+// countByKey runs a pipeline that ends with $sortByCount on a collection of the config database.
 func countByKey[K comparable](
 	ctx context.Context,
 	c *mongoClient,
@@ -213,6 +212,12 @@ func countByKey[K comparable](
 		return nil, err
 	}
 
+	return readCounts[K](ctx, cursor)
+}
+
+// readCounts returns the count of each key in the result of $sortByCount. Documents without the field count under the
+// zero key, together with those that have its zero value.
+func readCounts[K comparable](ctx context.Context, cursor *mongo.Cursor) (map[K]int64, error) {
 	var rows []struct {
 		Key   K     `bson:"_id"`
 		Count int64 `bson:"count"`

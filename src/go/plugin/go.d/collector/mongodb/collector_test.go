@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
@@ -346,28 +347,76 @@ func TestCollector_CollectOptionalSections(t *testing.T) {
 	assert.True(t, math.IsNaN(seriesOf(collr, "lock_type", "global")["lock_exclusive"]))
 }
 
-// A command that fails after serverStatus leaves gaps in its own charts and in those of the commands after it.
-func TestCollector_CollectPartialFailure(t *testing.T) {
-	conn := newMockReplicaSet()
+func TestCollector_CollectAfterCheckReportedOptionalSections(t *testing.T) {
+	conn := newMockStandalone()
 	collr := newTestCollector(t, conn)
 	require.NoError(t, collr.Check(t.Context()))
 
-	conn.failing["dbStats config"] = true
+	conn.editStatus = withoutOptionalSections
 	require.NoError(t, collectCycle(t.Context(), collr))
 
-	assert.Equal(t, float64(76), seriesOf(collr, "", "")["operations_query"])
-	assert.Equal(t, float64(3), seriesOf(collr, "database", "admin")["database_collections"])
-	for _, entity := range [][2]string{
-		{"database", "config"},
-		{"database", "local"},
-		{"repl_set_member", testPrimary},
-		{"repl_set_member", testSecondary},
-	} {
-		series := seriesOf(collr, entity[0], entity[1])
-		require.NotEmpty(t, series, entity)
-		for name, value := range series {
-			assert.True(t, math.IsNaN(value), "%v: %s", entity, name)
-		}
+	assertSeriesContain(t, map[string]float64{
+		"latency_reads_ops":      math.NaN(),
+		"network_slow_dns_value": math.NaN(),
+	}, seriesOf(collr, "", ""))
+}
+
+// A command that fails after serverStatus leaves gaps in its own charts and in those of the commands after it.
+func TestCollector_CollectPartialFailure(t *testing.T) {
+	tests := map[string]struct {
+		conn     *mockConn
+		failing  string
+		wantGaps [][2]string // by label and value
+	}{
+		"one database of a replica set member": {
+			conn:    newMockReplicaSet(),
+			failing: "dbStats config",
+			wantGaps: [][2]string{
+				{"database", "config"},
+				{"database", "local"},
+				{"repl_set_member", testPrimary},
+				{"repl_set_member", testSecondary},
+			},
+		},
+		"shard nodes of a mongos": {
+			conn:    newMockMongos(),
+			failing: "shardNodes",
+			wantGaps: [][2]string{
+				{"shard_id", "shard0"},
+				{"shard_id", "shard1"},
+			},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			collr := newTestCollector(t, test.conn)
+			require.NoError(t, collr.Check(t.Context()))
+
+			test.conn.failing[test.failing] = true
+			require.NoError(t, collectCycle(t.Context(), collr))
+
+			server := seriesOf(collr, "", "")
+			assert.False(t, math.IsNaN(server["operations_query"]))
+			for name, value := range server {
+				if strings.HasPrefix(name, "shard_") {
+					assert.True(t, math.IsNaN(value), name)
+				}
+			}
+			if test.conn.mongos {
+				assert.Contains(t, server, "shard_nodes_aware")
+				assert.Contains(t, server, "shard_databases_partitioned")
+				assert.Contains(t, server, "shard_collections_partitioned")
+			}
+			assert.Equal(t, float64(3), seriesOf(collr, "database", "admin")["database_collections"])
+			for _, entity := range test.wantGaps {
+				series := seriesOf(collr, entity[0], entity[1])
+				require.NotEmpty(t, series, entity)
+				for name, value := range series {
+					assert.True(t, math.IsNaN(value), "%v: %s", entity, name)
+				}
+			}
+		})
 	}
 }
 
