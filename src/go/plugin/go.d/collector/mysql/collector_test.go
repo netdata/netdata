@@ -569,13 +569,7 @@ func TestCollector_Collect(t *testing.T) {
 
 					copyProcessListQueryDuration(mx, expected)
 					assertExpectedMetrics(t, mx, expected)
-					collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{
-						ExcludeContextPatterns: []string{
-							"mysql.userstats_*",
-							"mysql.slave_*",
-							"mysql.galera_*",
-						},
-					})
+					collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
 				},
 			},
 		},
@@ -942,11 +936,7 @@ func TestCollector_Collect(t *testing.T) {
 
 					copyProcessListQueryDuration(mx, expected)
 					assertExpectedMetrics(t, mx, expected)
-					collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{
-						ExcludeContextPatterns: []string{
-							"mysql.galera_*",
-						},
-					})
+					collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
 				},
 			},
 		},
@@ -1512,15 +1502,8 @@ func TestCollector_Collect(t *testing.T) {
 
 					copyProcessListQueryDuration(mx, expected)
 					assertExpectedMetrics(t, mx, expected)
-					collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{
-						ExcludeContextPatterns: []string{
-							"mysql.slave_*",
-						},
-						RequiredContexts: map[string][]string{
-							"mysql.galera_cluster_status": {"disconnected", "non_primary", "primary"},
-							"mysql.galera_cluster_state":  {"donor", "error", "joined", "joining", "synced", "undefined"},
-						},
-					})
+					collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
+					assertGaleraStates(t, collr, "primary", "synced")
 				},
 			},
 		},
@@ -1870,6 +1853,33 @@ func TestCollector_Collect(t *testing.T) {
 func assertExpectedMetrics(t *testing.T, actual map[string]metrix.SampleValue, expected map[string]metrix.SampleValue) {
 	t.Helper()
 	require.Equal(t, expected, actual)
+}
+
+// assertGaleraStates checks the Galera state sets, which the scalar series map does not include.
+func assertGaleraStates(t *testing.T, collr *Collector, clusterStatus, localState string) {
+	t.Helper()
+	reader := collr.MetricStore().Read()
+	got := make(map[string]map[string]bool)
+	for _, name := range []string{"wsrep_cluster_status", "wsrep_local_state"} {
+		point, ok := reader.StateSet(name, nil)
+		require.True(t, ok, name)
+		got[name] = point.States
+	}
+	assert.Equal(t, map[string]map[string]bool{
+		"wsrep_cluster_status": {
+			"primary":      clusterStatus == "primary",
+			"non_primary":  clusterStatus == "non_primary",
+			"disconnected": clusterStatus == "disconnected",
+		},
+		"wsrep_local_state": {
+			"undefined": localState == "undefined",
+			"joining":   localState == "joining",
+			"donor":     localState == "donor",
+			"joined":    localState == "joined",
+			"synced":    localState == "synced",
+			"error":     localState == "error",
+		},
+	}, got)
 }
 
 func copyProcessListQueryDuration(actual map[string]metrix.SampleValue, expected map[string]metrix.SampleValue) {
