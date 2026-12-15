@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -422,7 +424,8 @@ func TestFunctions_DeviceSelector(t *testing.T) {
 	assert.Equal(t, "smartctl:attributes", resp.RowLinks[0].Function)
 }
 
-// Both tables, in the envelope jobmgr/functions sends, match the Function UI schema.
+// Both tables, in the envelope jobmgr/functions sends, match the Function UI
+// schema, also when NVMe devices leave the attribute table empty.
 func TestFunctions_MatchUISchema(t *testing.T) {
 	raw, err := os.ReadFile("../../../../../plugins.d/FUNCTION_UI_SCHEMA.json")
 	require.NoError(t, err)
@@ -433,56 +436,108 @@ func TestFunctions_MatchUISchema(t *testing.T) {
 	schema, err := compiler.Compile("function.json")
 	require.NoError(t, err)
 
-	collr := New()
-	setManualClock(collr)
-	collr.exec = prepareMockOkTypeSata()
-	newTestJob(t, collr).collect(t)
-
 	jobParam := funcapi.ParamConfig{
 		ID:        funcapi.JobParamID,
 		Name:      "Instance",
 		Selection: funcapi.ParamSelect,
 		Options:   []funcapi.ParamOption{{ID: "local", Name: "local", Default: true}},
 	}
-	for _, method := range smartctlMethods() {
-		t.Run(method.ID, func(t *testing.T) {
-			params, err := collr.funcRouter.MethodParams(t.Context(), method.ID)
-			require.NoError(t, err)
-			resp := collr.funcRouter.Handle(t.Context(), method.ID, funcapi.ResolveParams(params, nil))
-			require.Equal(t, 200, resp.Status)
-			params = append(funcapi.MergeParamConfigs(params, resp.RequiredParams), jobParam)
-			require.NoError(t, funcapi.ValidateParamDependencies(params))
-			require.NoError(t, funcapi.ValidateRowLinks(resp.RowLinks, resp.Columns, params))
+	for name, mock := range map[string]func() *mockSmartctlCliExec{
+		"ATA":  prepareMockOkTypeSata,
+		"NVMe": prepareMockOkTypeNvme,
+	} {
+		collr := New()
+		setManualClock(collr)
+		collr.exec = mock()
+		newTestJob(t, collr).collect(t)
+		for _, method := range smartctlMethods() {
+			t.Run(name+"/"+method.ID, func(t *testing.T) {
+				params, err := collr.funcRouter.MethodParams(t.Context(), method.ID)
+				require.NoError(t, err)
+				resp := collr.funcRouter.Handle(t.Context(), method.ID, funcapi.ResolveParams(params, nil))
+				require.Equal(t, 200, resp.Status)
+				params = append(funcapi.MergeParamConfigs(params, resp.RequiredParams), jobParam)
+				require.NoError(t, funcapi.ValidateParamDependencies(params))
+				require.NoError(t, funcapi.ValidateRowLinks(resp.RowLinks, resp.Columns, params))
 
-			required := make([]map[string]any, 0, len(params))
-			accepted := make([]string, 0, len(params))
-			for _, param := range params {
-				required = append(required, param.RequiredParam())
-				accepted = append(accepted, param.ID)
-			}
-			payload := map[string]any{
-				"v":                   3,
-				"update_every":        method.UpdateEvery,
-				"status":              resp.Status,
-				"type":                method.ResponseType,
-				"has_history":         false,
-				"help":                resp.Help,
-				"accepted_params":     accepted,
-				"required_params":     required,
-				"columns":             resp.Columns,
-				"data":                resp.Data,
-				"default_sort_column": resp.DefaultSortColumn,
-			}
-			if len(resp.RowLinks) != 0 {
-				payload["row_links"] = resp.RowLinks
-			}
-			wire, err := json.Marshal(payload)
-			require.NoError(t, err)
-			var document any
-			require.NoError(t, json.Unmarshal(wire, &document))
-			assert.NoError(t, schema.Validate(document))
-		})
+				required := make([]map[string]any, 0, len(params))
+				accepted := make([]string, 0, len(params))
+				for _, param := range params {
+					required = append(required, param.RequiredParam())
+					accepted = append(accepted, param.ID)
+				}
+				payload := map[string]any{
+					"v":                   3,
+					"update_every":        method.UpdateEvery,
+					"status":              resp.Status,
+					"type":                method.ResponseType,
+					"has_history":         false,
+					"help":                resp.Help,
+					"accepted_params":     accepted,
+					"required_params":     required,
+					"columns":             resp.Columns,
+					"data":                resp.Data,
+					"default_sort_column": resp.DefaultSortColumn,
+				}
+				if len(resp.RowLinks) != 0 {
+					payload["row_links"] = resp.RowLinks
+				}
+				wire, err := json.Marshal(payload)
+				require.NoError(t, err)
+				var document any
+				require.NoError(t, json.Unmarshal(wire, &document))
+				assert.NoError(t, schema.Validate(document))
+			})
+		}
 	}
+}
+
+// Under concurrent polls, each disk's times are when its own read finished,
+// not when the batch was processed.
+func TestFunctions_ConcurrentPollTimes(t *testing.T) {
+	base := time.Unix(1700000000, 0)
+	var elapsed atomic.Int64 // seconds of simulated smartctl run time
+	sdaStamped := make(chan struct{})
+	var stampOnce sync.Once
+
+	collr := New()
+	collr.ConcurrentScans = 2
+	collr.now = func() time.Time {
+		seconds := elapsed.Load()
+		if seconds == 1 {
+			stampOnce.Do(func() { close(sdaStamped) })
+		}
+		return base.Add(time.Duration(seconds) * time.Second)
+	}
+	mock := prepareMockOkTypeSata()
+	readDevice := mock.deviceDataFunc
+	mock.deviceDataFunc = func(deviceName, deviceType, powerMode string) ([]byte, error) {
+		switch deviceName {
+		case "/dev/sda":
+			elapsed.Store(1)
+		case "/dev/sdc":
+			// sdc finishes after sda's time is taken. The timeout makes the
+			// test fail instead of hang when no time is taken per read.
+			select {
+			case <-sdaStamped:
+			case <-time.After(time.Second):
+			}
+			elapsed.Store(2)
+		}
+		return readDevice(deviceName, deviceType, powerMode)
+	}
+	collr.exec = mock
+	newTestJob(t, collr).collect(t)
+
+	readAt := make(map[any]any)
+	for _, row := range functionRows(t, collr, smartctlfunc.MethodDisks, nil) {
+		assert.Equal(t, row["Read at"], row["Checked at"])
+		readAt[row["Device"]] = row["Read at"]
+	}
+	assert.Equal(t, map[any]any{
+		"/dev/sda": base.Add(time.Second).UnixMilli(),
+		"/dev/sdc": base.Add(2 * time.Second).UnixMilli(),
+	}, readAt)
 }
 
 const testClockMillis = int64(1700000000000)

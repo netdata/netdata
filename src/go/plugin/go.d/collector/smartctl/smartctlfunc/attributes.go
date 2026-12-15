@@ -16,7 +16,8 @@ func attributesResponse(s *disks.Snapshot, device string) *funcapi.FunctionRespo
 	tableColumns := funcapi.Columns(columns, func(c funcapi.ColumnMeta) funcapi.ColumnMeta { return c }).BuildColumns()
 	tableColumns["rowOptions"] = rowOptionsColumn(len(columns))
 
-	var rows [][]any
+	// Not nil: the table schema requires an array, also for NVMe and SCSI devices.
+	rows := make([][]any, 0)
 	for _, d := range s.Disks {
 		if d.Reading == nil || (device != allDevices && d.Key != device) {
 			continue

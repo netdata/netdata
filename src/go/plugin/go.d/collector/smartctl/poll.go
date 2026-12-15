@@ -16,6 +16,9 @@ type deviceInfoResult struct {
 	scanDevice *scanDevice
 	response   *gjson.Result
 	err        error
+	// checkedAt is when smartctl returned, taken on the polling goroutine so
+	// that concurrent results keep their own time.
+	checkedAt time.Time
 }
 
 // pollDevices replaces the readings of every attached device with a new poll.
@@ -55,7 +58,12 @@ func (c *Collector) pollDevicesConcurrently() {
 
 func (c *Collector) readDeviceInfo(dev *scanDevice) deviceInfoResult {
 	resp, err := c.exec.deviceInfo(dev.name, dev.typ, c.NoCheckPowerMode)
-	return deviceInfoResult{scanDevice: dev, response: resp, err: err}
+	return deviceInfoResult{
+		scanDevice: dev,
+		response:   resp,
+		err:        err,
+		checkedAt:  c.now(),
+	}
 }
 
 func (c *Collector) processDeviceResult(result deviceInfoResult) {
@@ -65,7 +73,7 @@ func (c *Collector) processDeviceResult(result deviceInfoResult) {
 		report = &deviceReport{}
 		c.reports[key] = report
 	}
-	report.checkedAt = c.now()
+	report.checkedAt = result.checkedAt
 	report.message = ""
 	if err := c.updateDevice(result, report); err != nil {
 		report.state, report.message = disks.StateFailed, err.Error()
