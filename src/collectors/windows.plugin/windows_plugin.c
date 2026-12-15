@@ -135,6 +135,7 @@ static struct proc_module {
 
     // system metrics
     WIN_MODULE("GetSystemUptime", CONFIG_BOOLEAN_YES, UPDATE_EVERY_MIN, do_GetSystemUptime, NULL),
+    WIN_MODULE("GetRebootRequired", CONFIG_BOOLEAN_YES, UPDATE_EVERY_MIN, do_GetRebootRequired, NULL),
     WIN_MODULE("GetSystemRAM", CONFIG_BOOLEAN_YES, UPDATE_EVERY_MIN, do_GetSystemRAM, NULL),
     WIN_MODULE("GetPowerSupply", CONFIG_BOOLEAN_YES, UPDATE_EVERY_MIN, do_GetPowerSupply, do_GetPowerSupply_cleanup),
     WIN_MODULE("GetSensors", CONFIG_BOOLEAN_YES, UPDATE_EVERY_MIN, do_GetSensors, do_Sensors_cleanup),
