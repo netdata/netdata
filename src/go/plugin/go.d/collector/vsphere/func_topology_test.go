@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	topologyv1 "github.com/netdata/netdata/go/plugins/pkg/topology/v1"
@@ -433,7 +434,7 @@ func templateDimensionOf(t *testing.T, collr *Collector, metric string) (string,
 	var found [][2]string
 	for chartContext, chart := range charts {
 		for _, dim := range chart.Dimensions {
-			if dim.Selector == metric {
+			if slices.Contains(selectorMetricNames(t, dim.Selector), metric) {
 				found = append(found, [2]string{chartContext, dim.Name})
 			}
 		}

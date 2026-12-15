@@ -778,8 +778,8 @@ func buildV2PlanForTest(t *testing.T, collr *Collector) chartengine.Plan {
 	return plan
 }
 
-// requireChartSelectorsMatchSeries requires every dimension of each template chart that charts a metric
-// named with one of metricPrefixes to match a stored series.
+// requireChartSelectorsMatchSeries requires, for each of metricPrefixes, at least one template chart that charts a
+// metric named with it, and every dimension of such a chart to match a stored series.
 func requireChartSelectorsMatchSeries(t *testing.T, collr *Collector, metricPrefixes ...string) {
 	t.Helper()
 
@@ -787,29 +787,31 @@ func requireChartSelectorsMatchSeries(t *testing.T, collr *Collector, metricPref
 	require.NoError(t, err)
 
 	reader := collr.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten())
-	matchedCharts := 0
-	for chartContext, chart := range charts {
-		if !slices.ContainsFunc(chart.Dimensions, func(dim charttpl.Dimension) bool {
-			return selectsMetricWithPrefix(t, dim.Selector, metricPrefixes)
-		}) {
-			continue
+	for _, prefix := range metricPrefixes {
+		matchedCharts := 0
+		for chartContext, chart := range charts {
+			if !slices.ContainsFunc(chart.Dimensions, func(dim charttpl.Dimension) bool {
+				return slices.ContainsFunc(selectorMetricNames(t, dim.Selector), func(name string) bool {
+					return strings.HasPrefix(name, prefix)
+				})
+			}) {
+				continue
+			}
+			matchedCharts++
+			for _, dim := range chart.Dimensions {
+				requireSelectorMatchesSeries(t, reader, chartContext, dim.Selector)
+			}
 		}
-		matchedCharts++
-		for _, dim := range chart.Dimensions {
-			requireSelectorMatchesSeries(t, reader, chartContext, dim.Selector)
-		}
+		require.NotZerof(t, matchedCharts, "no template chart charts a metric named %s*", prefix)
 	}
-	require.NotZero(t, matchedCharts)
 }
 
-func selectsMetricWithPrefix(t *testing.T, selector string, prefixes []string) bool {
+func selectorMetricNames(t *testing.T, selector string) []string {
 	t.Helper()
 
 	compiled, err := metrixselector.ParseCompiled(selector)
 	require.NoErrorf(t, err, "selector %q", selector)
-	return slices.ContainsFunc(compiled.Meta().MetricNames, func(name string) bool {
-		return slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
-	})
+	return compiled.Meta().MetricNames
 }
 
 func requireSelectorMatchesSeries(t *testing.T, reader metrix.Reader, contextName, selector string) {

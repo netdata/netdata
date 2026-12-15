@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	metrixselector "github.com/netdata/netdata/go/plugins/pkg/metrix/selector"
 	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartemit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
@@ -186,13 +187,22 @@ func contextOf(t *testing.T, c *Collector, metric string) string {
 	charts, err := collecttest.ChartTemplateCharts(c.ChartTemplateYAML())
 	require.NoError(t, err)
 	var found []string
-	for context, chart := range charts {
-		if slices.ContainsFunc(chart.Dimensions, func(dim charttpl.Dimension) bool { return dim.Selector == metric }) {
-			found = append(found, context)
+	for chartContext, chart := range charts {
+		if slices.ContainsFunc(chart.Dimensions, func(dim charttpl.Dimension) bool {
+			return selectsMetric(t, dim.Selector, metric)
+		}) {
+			found = append(found, chartContext)
 		}
 	}
 	require.Len(t, found, 1, "charts selecting %s", metric)
 	return found[0]
+}
+
+func selectsMetric(t *testing.T, selector, metric string) bool {
+	t.Helper()
+	compiled, err := metrixselector.ParseCompiled(selector)
+	require.NoErrorf(t, err, "selector %q", selector)
+	return slices.Contains(compiled.Meta().MetricNames, metric)
 }
 
 func newEngine(t *testing.T, c *Collector) *chartengine.Engine {

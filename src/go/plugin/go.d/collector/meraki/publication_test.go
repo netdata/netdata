@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	metrixselector "github.com/netdata/netdata/go/plugins/pkg/metrix/selector"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
@@ -238,10 +239,19 @@ func contextOf(t *testing.T, metric string) string {
 	require.NoError(t, err)
 	var found []string
 	for chartContext, chart := range charts {
-		if slices.ContainsFunc(chart.Dimensions, func(dim charttpl.Dimension) bool { return dim.Selector == metric }) {
+		if slices.ContainsFunc(chart.Dimensions, func(dim charttpl.Dimension) bool {
+			return selectsMetric(t, dim.Selector, metric)
+		}) {
 			found = append(found, chartContext)
 		}
 	}
 	require.Len(t, found, 1, "charts selecting %s", metric)
 	return found[0]
+}
+
+func selectsMetric(t *testing.T, selector, metric string) bool {
+	t.Helper()
+	compiled, err := metrixselector.ParseCompiled(selector)
+	require.NoErrorf(t, err, "selector %q", selector)
+	return slices.Contains(compiled.Meta().MetricNames, metric)
 }
