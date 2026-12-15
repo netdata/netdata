@@ -15,9 +15,16 @@ type nvmeList struct {
 	Devices []nvmeListDevice
 }
 
+// nvmeListDevice is one namespace device with the identity of its controller.
+// Transport and Address are listed from nvme-cli 2.11 on.
 type nvmeListDevice struct {
-	DevicePath  string `json:"DevicePath"`
-	ModelNumber string `json:"ModelNumber"`
+	DevicePath   string
+	ModelNumber  string
+	SerialNumber string
+	Firmware     string
+	Transport    string
+	Address      string
+	PhysicalSize nvmeNumber // namespace size in bytes
 }
 
 // UnmarshalJSON accepts both list formats. Before 2.11, nvme-cli lists one entry per
@@ -26,13 +33,21 @@ type nvmeListDevice struct {
 func (l *nvmeList) UnmarshalJSON(b []byte) error {
 	var v struct {
 		Devices []struct {
-			DevicePath  string `json:"DevicePath"`
-			ModelNumber string `json:"ModelNumber"`
-			Subsystems  []struct {
+			DevicePath   string     `json:"DevicePath"`
+			ModelNumber  string     `json:"ModelNumber"`
+			SerialNumber string     `json:"SerialNumber"`
+			Firmware     string     `json:"Firmware"`
+			PhysicalSize nvmeNumber `json:"PhysicalSize"`
+			Subsystems   []struct {
 				Controllers []struct {
-					ModelNumber string `json:"ModelNumber"`
-					Namespaces  []struct {
-						NameSpace string `json:"NameSpace"`
+					ModelNumber  string `json:"ModelNumber"`
+					SerialNumber string `json:"SerialNumber"`
+					Firmware     string `json:"Firmware"`
+					Transport    string `json:"Transport"`
+					Address      string `json:"Address"`
+					Namespaces   []struct {
+						NameSpace    string     `json:"NameSpace"`
+						PhysicalSize nvmeNumber `json:"PhysicalSize"`
 					} `json:"Namespaces"`
 				} `json:"Controllers"`
 			} `json:"Subsystems"`
@@ -46,8 +61,11 @@ func (l *nvmeList) UnmarshalJSON(b []byte) error {
 	for _, dev := range v.Devices {
 		if dev.DevicePath != "" {
 			l.Devices = append(l.Devices, nvmeListDevice{
-				DevicePath:  dev.DevicePath,
-				ModelNumber: dev.ModelNumber,
+				DevicePath:   dev.DevicePath,
+				ModelNumber:  dev.ModelNumber,
+				SerialNumber: dev.SerialNumber,
+				Firmware:     dev.Firmware,
+				PhysicalSize: dev.PhysicalSize,
 			})
 			continue
 		}
@@ -59,8 +77,13 @@ func (l *nvmeList) UnmarshalJSON(b []byte) error {
 						path = "/dev/" + path
 					}
 					l.Devices = append(l.Devices, nvmeListDevice{
-						DevicePath:  path,
-						ModelNumber: controller.ModelNumber,
+						DevicePath:   path,
+						ModelNumber:  controller.ModelNumber,
+						SerialNumber: controller.SerialNumber,
+						Firmware:     controller.Firmware,
+						Transport:    controller.Transport,
+						Address:      controller.Address,
+						PhysicalSize: ns.PhysicalSize,
 					})
 				}
 			}
@@ -76,6 +99,7 @@ type nvmeSmartLog struct {
 	CriticalWarning    criticalWarning `json:"critical_warning"`
 	Temperature        nvmeNumber      `json:"temperature"`
 	AvailSpare         nvmeNumber      `json:"avail_spare"`
+	SpareThresh        nvmeNumber      `json:"spare_thresh"`
 	PercentUsed        nvmeNumber      `json:"percent_used"`
 	DataUnitsRead      nvmeNumber      `json:"data_units_read"`
 	DataUnitsWritten   nvmeNumber      `json:"data_units_written"`

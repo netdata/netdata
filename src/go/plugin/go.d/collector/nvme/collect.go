@@ -6,14 +6,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/nvme/nvmefunc"
 )
 
 const listControllersEvery = 10 * time.Minute
+
+// controller is a listed NVMe controller: the labels of its charts and its row
+// in the NVMe Devices Function.
+type controller struct {
+	labels metrix.LabelSet
+	row    nvmefunc.Controller
+}
 
 // poll reads the SMART log of every known controller, listing the controllers
 // first when the list is due. A check only reads; a collection also writes.
@@ -23,6 +32,11 @@ func (c *Collector) poll(ctx context.Context, checkOnly bool) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if !checkOnly {
+		for _, ctrl := range c.controllers {
+			ctrl.setHealth(nvmefunc.HealthLogNotRead, nil)
+		}
 	}
 
 	var removed bool
@@ -40,22 +54,29 @@ func (c *Collector) poll(ctx context.Context, checkOnly bool) error {
 
 	var firstErr error
 	failed := 0
-	for path, labels := range c.controllers {
+	for path, ctrl := range c.controllers {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		log, err := c.cli.smartLog(path)
-		if err != nil {
+		var values *smartValues
+		if log, err := c.cli.smartLog(path); err != nil {
 			// The controller may be gone: list again on the next poll.
 			c.nextList = time.Time{}
-			log = nil
 			failed++
 			if firstErr == nil {
 				firstErr = fmt.Errorf("exec nvme smart-log for %q: %w", path, err)
 			}
+		} else {
+			v := newSmartValues(log)
+			values = &v
 		}
 		if !checkOnly {
-			c.metrics.writeLog(labels, log)
+			c.metrics.writeLog(ctrl.labels, values)
+			if values == nil {
+				ctrl.setHealth(nvmefunc.HealthLogUnreadable, nil)
+			} else {
+				ctrl.setHealth(nvmefunc.HealthLogRead, values)
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -81,21 +102,19 @@ func (c *Collector) listControllers() (removed bool, err error) {
 		return false, fmt.Errorf("exec nvme list: %w", err)
 	}
 
-	controllers := make(map[string]metrix.LabelSet)
+	controllers := make(map[string]*controller)
 	for _, dev := range list.Devices {
 		path := controllerPath(dev.DevicePath)
 		if path == "" {
 			continue
 		}
-		if _, ok := controllers[path]; ok {
-			continue
-		}
-		// Keep the first model reported for a controller until it leaves the list.
-		labels, ok := c.controllers[path]
+		ctrl, ok := controllers[path]
 		if !ok {
-			labels = c.metrics.controllerLabels(path, dev.ModelNumber)
+			ctrl = c.newController(path, dev)
+			controllers[path] = ctrl
 		}
-		controllers[path] = labels
+		ctrl.row.Namespaces++
+		ctrl.row.NamespaceCapacity += dev.PhysicalSize.integer()
 	}
 	for path := range c.controllers {
 		if _, ok := controllers[path]; !ok {
@@ -104,8 +123,43 @@ func (c *Collector) listControllers() (removed bool, err error) {
 		}
 	}
 	c.controllers = controllers
+	c.listedAt = time.Now()
 	c.Debugf("found %d NVMe controllers", len(controllers))
 	return removed, nil
+}
+
+// newController returns a controller with the identity of its first listed
+// namespace device. The model stays the first one reported until the controller
+// leaves the list, as the model_number chart label does.
+func (c *Collector) newController(path string, dev nvmeListDevice) *controller {
+	ctrl := &controller{
+		row: nvmefunc.Controller{
+			Device:    filepath.Base(path),
+			Model:     dev.ModelNumber,
+			Serial:    dev.SerialNumber,
+			Firmware:  dev.Firmware,
+			Transport: dev.Transport,
+			Address:   dev.Address,
+			HealthLog: nvmefunc.HealthLogNotRead,
+		},
+	}
+	if known, ok := c.controllers[path]; ok {
+		ctrl.labels = known.labels
+		ctrl.row.Model = known.row.Model
+	} else {
+		ctrl.labels = c.metrics.controllerLabels(path, dev.ModelNumber)
+	}
+	return ctrl
+}
+
+// setHealth records the outcome of reading the controller's SMART log; values
+// is nil unless the log was read.
+func (ctrl *controller) setHealth(status nvmefunc.HealthLog, values *smartValues) {
+	ctrl.row.HealthLog = status
+	ctrl.row.Health = nvmefunc.Health{}
+	if values != nil {
+		ctrl.row.Health = values.health()
+	}
 }
 
 // controllerPath returns the controller device of an NVMe namespace device,

@@ -28,6 +28,16 @@ func TestArtifacts(t *testing.T) {
 		collecttest.ConfigSchemaCheck{
 			Defaults: true,
 		})
+
+	c, _ := fixtureCollector(t, "v2.11", "nvme-smart-log.json")
+	require.NoError(t, collectCycle(t.Context(), c))
+	collecttest.AssertMetadataDocumentsFunctions(t, metadata, collecttest.MetadataFunctionsCheck{
+		Context:       t.Context(),
+		Module:        "nvme",
+		Methods:       nvmeMethods(),
+		Handler:       c.funcRouter,
+		JobSelectable: true,
+	})
 }
 
 func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
