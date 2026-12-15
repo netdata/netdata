@@ -861,10 +861,13 @@ static int ctx_labels_on_demand_unittest(void) {
         if(!(cond)) { errors++; netdata_log_error("CONTEXT LABELS TEST: FAILED: " __VA_ARGS__); }                      \
     } while(0)
 
+    // the view calls an application-defined function, which SQLite builds with trusted_schema off reject; this is
+    // the private in-memory connection of ctx_unittest()
     char *err = NULL;
     if(sqlite3_create_function(db_context_meta, "ctx_test_label_hook", 1, SQLITE_UTF8, NULL,
                                ctx_test_label_hook, NULL, NULL) != SQLITE_OK ||
        sqlite3_exec(db_context_meta,
+                    "PRAGMA trusted_schema = ON;"
                     "CREATE TABLE meta.chart_label_rows (chart_id BLOB, source_type INT, label_key TEXT, label_value TEXT);"
                     "CREATE VIEW meta.chart_label AS SELECT chart_id, source_type, label_key, "
                     "ctx_test_label_hook(label_value) AS label_value FROM meta.chart_label_rows;",
@@ -1002,6 +1005,9 @@ static int ctx_labels_on_demand_unittest(void) {
                 threads[t] = nd_thread_create("CTXLBLTEST", NETDATA_THREAD_OPTION_DONT_LOG | NETDATA_THREAD_OPTION_MANUAL_JOIN, ctx_labels_test_worker, &workers[t]);
                 if(threads[t])
                     started++;
+            }
+            if(started < CTX_LABELS_TEST_THREADS) {
+                CTX_LABELS_CHECK(false, "concurrent: only %d of %d threads started", started, CTX_LABELS_TEST_THREADS);
             }
             while(__atomic_load_n(&ready, __ATOMIC_ACQUIRE) < started)
                 tinysleep();

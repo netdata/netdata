@@ -34,8 +34,8 @@ STRING *rrdinstance_acquired_units_dup(RRDINSTANCE_ACQUIRED *ria) {
 // An instance's labels are its chart's while it is linked to one, and its own once archived.
 // The chart's labels are destroyed with the chart, so they are handed out with a reference on it.
 // The instance's own set lives as long as the instance, which the caller holds: it is created with the
-// instance and destroyed with it, never freed while the instance lives, only refilled as a whole
-// (rrdlabels_replace(), rrdlabels_migrate_to_these()).
+// instance and destroyed with it, never freed while the instance lives, only emptied (rrdlabels_flush(), when a
+// chart takes the instance over) or refilled as a whole (rrdlabels_replace(), rrdlabels_migrate_to_these()).
 // Returns no labels (NULL) when there are none to give: the chart is going away, or reading them failed.
 RRDINSTANCE_LABELS_REF rrdinstance_acquired_labels_acquire(RRDINSTANCE_ACQUIRED *ria) {
     RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
