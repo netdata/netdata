@@ -519,28 +519,36 @@ int stream_receiver_accept_connection(struct web_client *w, char *decoded_query_
         return stream_receiver_response_permission_denied(w);
     }
 
-    {
-        char buf[GUID_LEN + 1];
+    if (!rrdhost_machine_guid_is_valid(rpt->machine_guid)) {
+        stream_receiver_log_status(
+            rpt,
+            "rejecting streaming connection; machine UUID is not a valid UUID",
+            STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
 
-        if (regenerate_guid(rpt->key, buf) == -1) {
-            stream_receiver_log_status(
-                rpt,
-                "rejecting streaming connection; API key is not a valid UUID (use the command uuidgen to generate one)",
-                STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
+        stream_receiver_free(rpt);
+        return stream_receiver_response_permission_denied(w);
+    }
 
-            stream_receiver_free(rpt);
-            return stream_receiver_response_permission_denied(w);
-        }
+    // the API key names a stream.conf section; keys that are not UUIDs are accepted when configured
+    // (stream_conf_load() warns about them)
+    if(stream_conf_api_key_is_reserved(rpt->key)) {
+        stream_receiver_log_status(
+            rpt,
+            "rejecting streaming connection; API key names the [stream] section of stream.conf, which is not an API key",
+            STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
 
-        if (!rrdhost_machine_guid_is_valid(rpt->machine_guid)) {
-            stream_receiver_log_status(
-                rpt,
-                "rejecting streaming connection; machine UUID is not a valid UUID",
-                STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
+        stream_receiver_free(rpt);
+        return stream_receiver_response_permission_denied(w);
+    }
 
-            stream_receiver_free(rpt);
-            return stream_receiver_response_permission_denied(w);
-        }
+    if(!stream_conf_api_key_is_configured(rpt->key)) {
+        stream_receiver_log_status(
+            rpt,
+            "rejecting streaming connection; API key is not enabled in stream.conf",
+            STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
+
+        stream_receiver_free(rpt);
+        return stream_receiver_response_permission_denied(w);
     }
 
     if(!stream_conf_is_key_type(rpt->key, "api")) {
