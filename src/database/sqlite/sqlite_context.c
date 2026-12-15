@@ -724,20 +724,29 @@ static int ctx_sql_queue_unittest(nd_uuid_t *host_uuid)
 // on-demand labels of archived instances
 //
 // meta.chart_label is a view over a test table that passes label_value through ctx_test_label_hook(). The hook runs
-// while ctx_get_label_list() steps through the rows, so it can acquire the same instance's labels in the middle of a
-// load (a deterministic stand-in for a concurrent query) or fail the read at a given row.
+// while ctx_get_label_list() steps through the rows, so it can act in the middle of a load: acquire the same
+// instance's labels (a deterministic stand-in for a concurrent query), give the instance a new uuid, or fail the read.
+// It is armed only by the single-threaded cases; the concurrent case runs it unarmed.
+
+static RRDINSTANCE_ACQUIRED *ctx_labels_test_instance(RRDCONTEXT *rc, const char *id, nd_uuid_t *uuid);
 
 static struct {
-    RRDINSTANCE_ACQUIRED *ria;  // the instance a nested acquire reads, NULL = no nested acquire
-    int nested_on_row;          // the outer read's row that triggers the nested acquire
-    int fail_on_row;            // the outer read's row that fails, 0 = never
+    bool armed;
     int row;                    // rows the outer read has stepped through
-    bool in_nested;
-    int64_t nested_count;       // labels the nested acquire saw, -1 = NULL
+    bool in_action;
+
+    int fail_on_row;            // the outer read's row that fails, 0 = never
+
+    int action_on_row;          // the outer read's row that runs the action below, once
+    RRDINSTANCE_ACQUIRED *ria;  // action: acquire this instance's labels...
+    int64_t nested_count;       // ...and count them, -1 = NULL
+    RRDCONTEXT *swap_rc;        // action: re-insert swap_id with swap_uuid (the conflict callback changes its uuid)
+    const char *swap_id;
+    nd_uuid_t swap_uuid;
 } ctx_labels_hook;
 
 static void ctx_test_label_hook(sqlite3_context *context, int argc __maybe_unused, sqlite3_value **argv) {
-    if(!ctx_labels_hook.in_nested) {
+    if(ctx_labels_hook.armed && !ctx_labels_hook.in_action) {
         ctx_labels_hook.row++;
 
         if(ctx_labels_hook.fail_on_row && ctx_labels_hook.row == ctx_labels_hook.fail_on_row) {
@@ -745,12 +754,20 @@ static void ctx_test_label_hook(sqlite3_context *context, int argc __maybe_unuse
             return;
         }
 
-        if(ctx_labels_hook.ria && ctx_labels_hook.row == ctx_labels_hook.nested_on_row) {
-            ctx_labels_hook.in_nested = true;
-            RRDINSTANCE_LABELS_REF ref = rrdinstance_acquired_labels_acquire(ctx_labels_hook.ria);
-            ctx_labels_hook.nested_count = ref.labels ? (int64_t)rrdlabels_entries(ref.labels) : -1;
-            rrdinstance_labels_release(&ref);
-            ctx_labels_hook.in_nested = false;
+        if(ctx_labels_hook.row == ctx_labels_hook.action_on_row) {
+            ctx_labels_hook.in_action = true;
+            if(ctx_labels_hook.ria) {
+                RRDINSTANCE_LABELS_REF ref = rrdinstance_acquired_labels_acquire(ctx_labels_hook.ria);
+                ctx_labels_hook.nested_count = ref.labels ? (int64_t)rrdlabels_entries(ref.labels) : -1;
+                rrdinstance_labels_release(&ref);
+            }
+            if(ctx_labels_hook.swap_rc) {
+                RRDINSTANCE_ACQUIRED *ria = ctx_labels_test_instance(
+                    ctx_labels_hook.swap_rc, ctx_labels_hook.swap_id, &ctx_labels_hook.swap_uuid);
+                if(ria)
+                    rrdinstance_release(ria);
+            }
+            ctx_labels_hook.in_action = false;
         }
     }
 
@@ -882,8 +899,9 @@ static int ctx_labels_on_demand_unittest(void) {
         RRDINSTANCE_ACQUIRED *ria = ctx_labels_test_instance(rc, "nested", &uuid);
 
         ctx_labels_hook_reset();
+        ctx_labels_hook.armed = true;
         ctx_labels_hook.ria = ria;
-        ctx_labels_hook.nested_on_row = 2;
+        ctx_labels_hook.action_on_row = 2;
         int outer = ctx_labels_test_entries(ria);
         CTX_LABELS_CHECK(ctx_labels_hook.nested_count == 3,
                          "nested: an acquire during the load saw %"PRId64" labels, expected 3", ctx_labels_hook.nested_count);
@@ -901,6 +919,7 @@ static int ctx_labels_on_demand_unittest(void) {
         RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
 
         ctx_labels_hook_reset();
+        ctx_labels_hook.armed = true;
         ctx_labels_hook.fail_on_row = 2;
         int failed = ctx_labels_test_entries(ria);
         ctx_labels_hook_reset();
@@ -936,7 +955,31 @@ static int ctx_labels_on_demand_unittest(void) {
         rrdinstance_release(ria);
     }
 
-    // 4. concurrent acquirers of a cold archived instance all get the complete set
+    // 4. a read of the old uuid's labels that ends after the instance got a new uuid is not published
+    {
+        nd_uuid_t uuid_a;
+        uuid_generate(uuid_a);
+        ctx_labels_hook_reset();
+        uuid_generate(ctx_labels_hook.swap_uuid);
+        CTX_LABELS_CHECK(ctx_labels_test_add_rows(&uuid_a, "ga", 3), "generation: rows of A not stored");
+        CTX_LABELS_CHECK(ctx_labels_test_add_rows(&ctx_labels_hook.swap_uuid, "gb", 2), "generation: rows of B not stored");
+
+        RRDINSTANCE_ACQUIRED *ria = ctx_labels_test_instance(rc, "generation", &uuid_a);
+
+        ctx_labels_hook.armed = true;
+        ctx_labels_hook.swap_rc = rc;
+        ctx_labels_hook.swap_id = "generation";
+        ctx_labels_hook.action_on_row = 2;
+        int entries = ctx_labels_test_entries(ria);
+        ctx_labels_hook_reset();
+
+        CTX_LABELS_CHECK(entries == 2, "generation: after a uuid change during the read there are %d labels, expected 2", entries);
+        CTX_LABELS_CHECK(ctx_labels_test_has(ria, "gb_key_0"), "generation: label of the new uuid missing");
+        CTX_LABELS_CHECK(!ctx_labels_test_has(ria, "ga_key_0"), "generation: label of the old uuid published");
+        rrdinstance_release(ria);
+    }
+
+    // 5. concurrent acquirers of a cold archived instance all get the complete set
     {
         int bad = 0;
         for(int round = 0; round < CTX_LABELS_TEST_ROUNDS; round++) {
@@ -951,18 +994,22 @@ static int ctx_labels_on_demand_unittest(void) {
             snprintfz(id, sizeof(id), "concurrent_%d", round);
             RRDINSTANCE_ACQUIRED *ria = ctx_labels_test_instance(rc, id, &uuid);
 
-            int ready = 0, go = 0;
+            int ready = 0, go = 0, started = 0;
             struct ctx_labels_test_worker workers[CTX_LABELS_TEST_THREADS];
             ND_THREAD *threads[CTX_LABELS_TEST_THREADS];
             for(int t = 0; t < CTX_LABELS_TEST_THREADS; t++) {
                 workers[t] = (struct ctx_labels_test_worker){ .ria = ria, .ready = &ready, .go = &go, .bad = 0 };
                 threads[t] = nd_thread_create("CTXLBLTEST", NETDATA_THREAD_OPTION_DONT_LOG | NETDATA_THREAD_OPTION_MANUAL_JOIN, ctx_labels_test_worker, &workers[t]);
+                if(threads[t])
+                    started++;
             }
-            while(__atomic_load_n(&ready, __ATOMIC_ACQUIRE) < CTX_LABELS_TEST_THREADS)
+            while(__atomic_load_n(&ready, __ATOMIC_ACQUIRE) < started)
                 tinysleep();
             __atomic_store_n(&go, 1, __ATOMIC_RELEASE);
 
             for(int t = 0; t < CTX_LABELS_TEST_THREADS; t++) {
+                if(!threads[t])
+                    continue;
                 nd_thread_join(threads[t]);
                 bad += workers[t].bad;
             }
