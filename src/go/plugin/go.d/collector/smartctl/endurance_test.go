@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 // Reduced smartctl JSON shapes from smartmontools/smartmontools#468 (ATA)
@@ -34,11 +34,8 @@ const (
 	}`
 )
 
-func TestCollector_SSDEndurance(t *testing.T) {
-	c := New()
-	c.NoCheckPowerMode = "never"
-	c.ConcurrentScans = 2
-	c.exec = &mockSmartctlCliExec{
+func prepareMockSSD() *mockSmartctlCliExec {
+	return &mockSmartctlCliExec{
 		scanData: []byte(`{"devices":[{"name":"/dev/sda","type":"sat"},{"name":"/dev/sdb","type":"scsi"}]}`),
 		deviceDataFunc: func(name, _, _ string) ([]byte, error) {
 			if name == "/dev/sda" {
@@ -46,26 +43,6 @@ func TestCollector_SSDEndurance(t *testing.T) {
 			}
 			return []byte(sasSSD), nil
 		},
-	}
-
-	mx := c.Collect(t.Context())
-	assert.Equal(t, map[string]int64{
-		"device_sda_type_sat_temperature":                32,
-		"device_sda_type_sat_percentage_used_endurance":  0,
-		"device_sdb_type_scsi_percentage_used_endurance": 20,
-	}, mx)
-	require.Len(t, *c.Charts(), 3)
-	collecttest.TestMetricsHasAllChartsDims(t, c.Charts(), mx)
-	for name, typ := range map[string]string{"sda": "sat", "sdb": "scsi"} {
-		id := "device_" + name + "_type_" + typ + "_percentage_used_endurance"
-		chart := c.Charts().Get(id)
-		require.NotNil(t, chart)
-		assert.Equal(t, "smartctl.device_percentage_used_endurance", chart.Ctx)
-		assert.Equal(t, "percentage", chart.Units)
-		assert.Equal(t, name, chartLabelValue(chart, "device_name"))
-		require.Len(t, chart.Dims, 1)
-		assert.Equal(t, "used", chart.Dims[0].Name)
-		assert.Equal(t, id, chart.Dims[0].ID)
 	}
 }
 
@@ -92,8 +69,9 @@ func TestCollector_SSDMissingReading(t *testing.T) {
 						`"},"temperature":{"current":32},` + test.fields + `}`), nil
 				},
 			}
-			assert.Equal(t, map[string]int64{"device_sda_type_auto_temperature": 32}, c.Collect(t.Context()))
-			assert.Len(t, *c.Charts(), 1)
+			out := newTestJob(t, c).collect(t)
+			assert.Equal(t, map[string]int64{"device_sda_type_auto_temperature/temperature": 32}, out.values)
+			assert.Len(t, out.created, 1)
 		})
 	}
 }
@@ -111,33 +89,40 @@ func TestCollector_SSDEnduranceLifecycle(t *testing.T) {
 	}
 	c.exec = mock
 
-	poll := func() map[string]int64 {
+	job := newTestJob(t, c)
+	poll := func() publication {
 		clock.advance(c.PollDevicesEvery.Duration() + time.Second)
-		return c.Collect(t.Context())
+		return job.collect(t)
 	}
 	missing := []byte(`{"smartctl":{"exit_status":4},"device":{"name":"/dev/sda","type":"sat"},"temperature":{"current":32}}`)
 	data = missing
-	assert.Equal(t, map[string]int64{"device_sda_type_sat_temperature": 32}, poll())
-	assert.False(t, c.Charts().Has(id))
+	first := poll()
+	assert.Equal(t, map[string]int64{"device_sda_type_sat_temperature/temperature": 32}, first.values)
+	assert.NotContains(t, first.created, id)
 
 	data = replaceFixtureValue(t, []byte(ataSSD), `"value":0`, `"value":3`)
-	assert.Equal(t, int64(3), poll()[id])
-	chart := c.Charts().Get(id)
-	require.NotNil(t, chart)
+	late := poll()
+	assert.Equal(t, int64(3), late.values[id+"/used"])
+	assert.Contains(t, late.created, id)
+	assert.Len(t, late.created, 1)
 
 	data = missing
-	assert.NotContains(t, poll(), id)
-	assert.False(t, chart.Obsolete)
-
+	for range 24 {
+		out := poll()
+		assert.NotContains(t, out.values, id+"/used")
+		assert.Empty(t, out.removed)
+		assert.Empty(t, out.created)
+	}
 	data = replaceFixtureValue(t, []byte(ataSSD), `"value":0`, `"value":105`)
-	assert.Equal(t, int64(105), poll()[id])
-	assert.Len(t, *c.Charts(), 2)
-	assert.Same(t, chart, c.Charts().Get(id))
+	recovered := poll()
+	assert.Equal(t, int64(105), recovered.values[id+"/used"])
+	assert.Empty(t, recovered.created)
 
 	mock.scanData = []byte(`{"devices":[]}`)
 	clock.advance(c.ScanEvery.Duration())
-	assert.Empty(t, poll())
-	assert.True(t, chart.Obsolete)
+	empty := poll()
+	assert.Empty(t, empty.values)
+	assert.ElementsMatch(t, []string{id, "device_sda_type_sat_temperature"}, empty.removed)
 }
 
 // Measure steady device polls including JSON handling, excluding external command latency.
@@ -160,14 +145,45 @@ func BenchmarkDevicePoll(b *testing.B) {
 				scanData:       []byte(`{"devices":[{"name":"/dev/sda","type":"auto"}]}`),
 				deviceDataFunc: func(_, _, _ string) ([]byte, error) { return data, nil },
 			}
-			ctx := b.Context()
-			if len(c.Collect(ctx)) == 0 {
-				b.Fatal("empty initial poll")
-			}
+			require.NoError(b, c.collect())
+			require.NotEmpty(b, c.ChartTemplateSet().Entries())
 			b.ReportAllocs()
 			for b.Loop() {
 				c.forceDevicePoll = true
-				c.Collect(ctx)
+				if err := c.collect(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// Include the V2 store commit on both the common cached path and full device polls.
+func BenchmarkCollectionCycle(b *testing.B) {
+	for _, mode := range []string{"cached", "poll"} {
+		b.Run(mode, func(b *testing.B) {
+			c := New()
+			c.exec = prepareMockOkTypeSata()
+			ctx := b.Context()
+			managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
+			require.True(b, ok)
+			cycle := managed.CycleController()
+			collect := func() {
+				cycle.BeginCycle()
+				if err := c.Collect(ctx); err != nil {
+					cycle.AbortCycle()
+					b.Fatal(err)
+				}
+				if err := cycle.CommitCycleSuccess(); err != nil {
+					b.Fatal(err)
+				}
+			}
+			collect()
+			require.Len(b, c.ChartTemplateSet().Entries(), 2)
+			b.ReportAllocs()
+			for b.Loop() {
+				c.forceDevicePoll = mode == "poll"
+				collect()
 			}
 		})
 	}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -14,25 +13,22 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
+func (c *Collector) collect() error {
 	now := c.now()
 
 	if c.forceScan || c.isTimeToScan(now) {
 		devices, err := c.scanDevices()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		devicesChanged := !maps.EqualFunc(c.scannedDevices, devices, func(left, right *scanDevice) bool {
 			return *left == *right
 		})
 
-		for k := range c.scannedDevices {
-			if _, ok := devices[k]; !ok {
-				delete(c.scannedDevices, k)
-				if attached, ok := c.attachedDevices[k]; ok {
-					delete(c.attachedDevices, k)
-					removeDeviceCharts(attached.charts)
-				}
+		for key := range c.attachedDevices {
+			if _, ok := devices[key]; !ok {
+				delete(c.attachedDevices, key)
+				c.templatesChanged = true
 			}
 		}
 
@@ -43,30 +39,30 @@ func (c *Collector) collect() (map[string]int64, error) {
 	}
 
 	if c.forceDevicePoll || c.isTimeToPollDevices(now) {
-		mx := make(map[string]int64)
-
-		c.collectDevices(mx)
-
+		for _, dev := range c.attachedDevices {
+			dev.available = false
+			dev.metrics.reset()
+		}
+		c.collectDevices()
 		c.forceDevicePoll = false
 		c.lastDevicePollTime = now
-		c.mx = mx
 	}
 
-	return c.mx, nil
+	if c.templatesChanged || c.templates == nil {
+		return c.refreshTemplates()
+	}
+	return nil
 }
-func (c *Collector) collectDevices(mx map[string]int64) {
+
+func (c *Collector) collectDevices() {
 	if c.ConcurrentScans > 0 && len(c.scannedDevices) > 1 {
-		if err := c.collectDevicesConcurrently(mx); err != nil {
-			c.Warning(err)
-		}
+		c.collectDevicesConcurrently()
 		return
 	}
 
 	for _, d := range c.scannedDevices {
-		if err := c.collectScannedDevice(mx, d); err != nil {
-			c.Warning(err)
-			continue
-		}
+		resp, err := c.exec.deviceInfo(d.name, d.typ, c.NoCheckPowerMode)
+		c.processDeviceResult(deviceInfoResult{scanDevice: d, response: resp, err: err})
 	}
 }
 
@@ -76,7 +72,7 @@ type deviceInfoResult struct {
 	err        error
 }
 
-func (c *Collector) collectDevicesConcurrently(mx map[string]int64) error {
+func (c *Collector) collectDevicesConcurrently() {
 	p := pool.New().WithMaxGoroutines(c.ConcurrentScans)
 	resultsChan := make(chan deviceInfoResult, len(c.scannedDevices))
 
@@ -95,16 +91,17 @@ func (c *Collector) collectDevicesConcurrently(mx map[string]int64) error {
 	close(resultsChan)
 
 	for r := range resultsChan {
-		if err := c.processDeviceResult(mx, r); err != nil {
-			c.Warning(err)
-			continue
-		}
+		c.processDeviceResult(r)
 	}
-
-	return nil
 }
 
-func (c *Collector) processDeviceResult(mx map[string]int64, result deviceInfoResult) error {
+func (c *Collector) processDeviceResult(result deviceInfoResult) {
+	if err := c.updateDevice(result); err != nil {
+		c.Limit("smartctl:device-info", 1, time.Hour).Warning(err)
+	}
+}
+
+func (c *Collector) updateDevice(result deviceInfoResult) error {
 	scanDev := result.scanDevice
 	resp := result.response
 	err := result.err
@@ -148,120 +145,16 @@ func (c *Collector) processDeviceResult(mx map[string]int64, result deviceInfoRe
 				return fmt.Errorf("device identity collides with already attached device '%s'", otherKey)
 			}
 		}
-		smartAttrs := newSmartAttributeIdentities(dev)
-		charts, err := c.addDeviceCharts(dev, id, smartAttrs)
+		attached, err = c.newAttachedDevice(dev, id)
 		if err != nil {
-			return fmt.Errorf("failed to add charts for device '%s' type '%s': %w", scanDev.name, scanDev.typ, err)
+			return fmt.Errorf("attach device %q type %q: %w", scanDev.name, scanDev.typ, err)
 		}
-		if seen {
-			removeDeviceCharts(attached.charts)
-		}
-		attached = attachedDevice{id: id, charts: charts, smartAttrs: smartAttrs}
 		c.attachedDevices[key] = attached
+		c.templatesChanged = true
 	}
 
-	c.collectSmartDevice(mx, dev, id, attached.smartAttrs)
-
-	// The optional log may first become readable on a later poll.
-	if used, ok := dev.percentageUsedEndurance(); ok {
-		chartID := id.prefix + "percentage_used_endurance"
-		if !attached.charts.Has(chartID) {
-			chart := newEnduranceChart(dev, chartID)
-			if err := c.Charts().Add(chart); err != nil {
-				return fmt.Errorf("failed to add endurance chart for device '%s': %w", scanDev.name, err)
-			}
-			attached.charts = append(attached.charts, chart)
-			c.attachedDevices[key] = attached
-		}
-		mx[chartID] = used
-	}
-
+	attached.available = attached.metrics.read(dev)
 	return nil
-}
-
-func (c *Collector) collectScannedDevice(mx map[string]int64, scanDev *scanDevice) error {
-	resp, err := c.exec.deviceInfo(scanDev.name, scanDev.typ, c.NoCheckPowerMode)
-	return c.processDeviceResult(mx, deviceInfoResult{
-		scanDevice: scanDev,
-		response:   resp,
-		err:        err,
-	})
-}
-
-func (c *Collector) collectSmartDevice(mx map[string]int64, dev *smartDevice, id deviceIdentity, smartAttrs smartAttributeIdentities) {
-	px := id.prefix
-
-	if v, ok := dev.powerOnTime(); ok {
-		mx[px+"power_on_time"] = v
-	}
-	if v, ok := dev.temperature(); ok {
-		mx[px+"temperature"] = v
-	}
-	if v, ok := dev.powerCycleCount(); ok {
-		mx[px+"power_cycle_count"] = v
-	}
-	if v, ok := dev.smartStatusPassed(); ok {
-		mx[px+"smart_status_passed"] = 0
-		mx[px+"smart_status_failed"] = 0
-		if v {
-			mx[px+"smart_status_passed"] = 1
-		} else {
-			mx[px+"smart_status_failed"] = 1
-		}
-	}
-	if v, ok := dev.ataSmartErrorLogCount(); ok {
-		mx[px+"ata_smart_error_log_summary_count"] = v
-	}
-
-	if attrs, ok := dev.ataSmartAttributeTable(); ok {
-		for _, attr := range attrs {
-			if !isSmartAttrChartable(attr) {
-				continue
-			}
-			identity, ok := smartAttrs[attr.id()]
-			if !ok {
-				continue
-			}
-			n := identity.name
-			px := fmt.Sprintf("%sattr_%s_", px, n)
-
-			if v, err := strconv.ParseInt(attr.value(), 10, 64); err == nil {
-				mx[px+"normalized"] = v
-			}
-
-			rs := strings.TrimSpace(attr.rawString())
-			if i := strings.IndexByte(rs, ' '); i != -1 {
-				rs = rs[:i]
-			}
-			if v, err := strconv.ParseInt(rs, 10, 64); err == nil {
-				mx[px+"decoded"] = v
-			}
-		}
-	}
-
-	if dev.deviceType() == "scsi" {
-		sel := dev.data.Get("scsi_error_counter_log")
-		if !sel.Exists() {
-			return
-		}
-
-		for _, v := range []string{"read", "write", "verify"} {
-			for _, n := range []string{
-				//"errors_corrected_by_eccdelayed",
-				//"errors_corrected_by_eccfast",
-				//"errors_corrected_by_rereads_rewrites",
-				"total_errors_corrected",
-				"total_uncorrected_errors",
-			} {
-				key := fmt.Sprintf("%sscsi_error_log_%s_%s", px, v, n)
-				metric := fmt.Sprintf("%s.%s", v, n)
-
-				if m := sel.Get(metric); m.Exists() {
-					mx[key] = m.Int()
-				}
-			}
-		}
-	}
 }
 
 func (c *Collector) isTimeToScan(now time.Time) bool {
@@ -270,7 +163,6 @@ func (c *Collector) isTimeToScan(now time.Time) bool {
 
 func (c *Collector) isTimeToPollDevices(now time.Time) bool {
 	return now.After(c.lastDevicePollTime.Add(c.PollDevicesEvery.Duration()))
-
 }
 
 func isSmartDeviceValid(d *smartDevice) bool {

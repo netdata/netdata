@@ -11,18 +11,13 @@ type smartAttributeIdentity struct {
 
 type smartAttributeIdentities map[string]smartAttributeIdentity
 
-func newSmartAttributeIdentities(dev *smartDevice) smartAttributeIdentities {
-	attrs, ok := dev.ataSmartAttributeTable()
-	if !ok {
-		return nil
-	}
-
+func newSmartAttributeIdentities(attrs []*smartAttribute) smartAttributeIdentities {
 	groups := make(map[string]int)
 	for _, attr := range attrs {
 		if !isSmartAttrChartable(attr) {
 			continue
 		}
-		baseName := cleanAttributeName(attributeNameMap(attr.name()))
+		baseName := cleanAttributeName(attr.name())
 		groups[baseName]++
 	}
 
@@ -31,7 +26,7 @@ func newSmartAttributeIdentities(dev *smartDevice) smartAttributeIdentities {
 		if !isSmartAttrChartable(attr) {
 			continue
 		}
-		baseName := cleanAttributeName(attributeNameMap(attr.name()))
+		baseName := cleanAttributeName(attr.name())
 		name := baseName
 		if groups[baseName] > 1 {
 			name = disambiguateSmartAttributeName(baseName, attr.id())
@@ -40,6 +35,7 @@ func newSmartAttributeIdentities(dev *smartDevice) smartAttributeIdentities {
 	}
 	return identities
 }
+
 func disambiguateSmartAttributeName(baseName, id string) string {
 	return baseName + "_id_" + cleanAttributeName(id)
 }

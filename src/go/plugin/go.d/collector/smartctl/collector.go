@@ -11,6 +11,9 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -23,8 +26,8 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 10,
 		},
-		Create: func() collectorapi.CollectorV1 { return New() },
-		Config: func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
@@ -38,11 +41,11 @@ func New() *Collector {
 			DeviceSelector:   "*",
 			ConcurrentScans:  0, // Default to sequential
 		},
-		charts:          &collectorapi.Charts{},
+		store:           metrix.NewCollectorStore(),
 		now:             time.Now,
 		forceScan:       true,
 		deviceSr:        matcher.TRUE(),
-		attachedDevices: make(map[string]attachedDevice),
+		attachedDevices: make(map[string]*attachedDevice),
 	}
 }
 
@@ -67,7 +70,8 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" data:""`
 
-	charts *collectorapi.Charts
+	store     metrix.CollectorStore
+	templates *chartengine.TemplateSet
 
 	exec smartctlCli
 
@@ -81,14 +85,15 @@ type Collector struct {
 	lastDevicePollTime time.Time
 	forceDevicePoll    bool
 
-	attachedDevices map[string]attachedDevice
-	mx              map[string]int64
+	attachedDevices  map[string]*attachedDevice
+	templatesChanged bool
 }
 
 type attachedDevice struct {
-	id         deviceIdentity
-	charts     collectorapi.Charts
-	smartAttrs smartAttributeIdentities
+	id        deviceIdentity
+	group     charttpl.Group
+	metrics   deviceMetrics
+	available bool
 }
 
 func (c *Collector) Configuration() any {
@@ -116,33 +121,38 @@ func (c *Collector) Init(context.Context) error {
 }
 
 func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
-	if err != nil {
+	// Detection needs a readable device. Keep the poll for the first scheduled cycle.
+	if err := c.collect(); err != nil {
 		return err
 	}
+	for _, dev := range c.attachedDevices {
+		if dev.available {
+			return nil
+		}
+	}
+	return errors.New("no metrics collected")
+}
 
-	if len(mx) == 0 {
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
+
+func (c *Collector) Collect(context.Context) error {
+	previous := c.templates
+	if err := c.collect(); err != nil {
+		return err
+	}
+	var collected bool
+	for _, dev := range c.attachedDevices {
+		dev.metrics.write()
+		collected = collected || dev.available
+	}
+	// A changed inventory must reach the planner to retire old charts, even
+	// when no remaining disk answered. Otherwise a failed poll backs off.
+	if !collected && len(c.scannedDevices) > 0 && (previous == nil || previous == c.templates) {
 		return errors.New("no metrics collected")
 	}
-
 	return nil
-}
-
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-
-	return mx
 }
 
 func (c *Collector) Cleanup(context.Context) {}

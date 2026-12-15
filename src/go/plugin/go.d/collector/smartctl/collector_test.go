@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +21,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -169,7 +171,7 @@ func TestCollector_Cleanup(t *testing.T) {
 			prepare: func() *Collector {
 				collr := New()
 				collr.exec = prepareMockOkTypeSata()
-				_ = collr.Collect(context.Background())
+				newTestJob(t, collr).collect(t)
 				return collr
 			},
 		},
@@ -226,195 +228,6 @@ func TestCollector_Check(t *testing.T) {
 	}
 }
 
-func wantMetricsTypeSata() map[string]int64 {
-	return map[string]int64{
-		"device_sda_type_sat_ata_smart_error_log_summary_count":       0,
-		"device_sda_type_sat_attr_current_pending_sector_decoded":     0,
-		"device_sda_type_sat_attr_current_pending_sector_normalized":  100,
-		"device_sda_type_sat_attr_load_cycle_count_decoded":           360,
-		"device_sda_type_sat_attr_load_cycle_count_normalized":        100,
-		"device_sda_type_sat_attr_offline_uncorrectable_decoded":      0,
-		"device_sda_type_sat_attr_offline_uncorrectable_normalized":   100,
-		"device_sda_type_sat_attr_power-off_retract_count_decoded":    360,
-		"device_sda_type_sat_attr_power-off_retract_count_normalized": 100,
-		"device_sda_type_sat_attr_power_cycle_count_decoded":          12,
-		"device_sda_type_sat_attr_power_cycle_count_normalized":       100,
-		"device_sda_type_sat_attr_power_on_hours_decoded":             8244,
-		"device_sda_type_sat_attr_power_on_hours_normalized":          99,
-		"device_sda_type_sat_attr_raw_read_error_rate_decoded":        0,
-		"device_sda_type_sat_attr_raw_read_error_rate_normalized":     100,
-		"device_sda_type_sat_attr_reallocated_event_count_decoded":    0,
-		"device_sda_type_sat_attr_reallocated_event_count_normalized": 100,
-		"device_sda_type_sat_attr_reallocated_sector_ct_decoded":      0,
-		"device_sda_type_sat_attr_reallocated_sector_ct_normalized":   100,
-		"device_sda_type_sat_attr_seek_error_rate_decoded":            0,
-		"device_sda_type_sat_attr_seek_error_rate_normalized":         100,
-		"device_sda_type_sat_attr_seek_time_performance_decoded":      15,
-		"device_sda_type_sat_attr_seek_time_performance_normalized":   140,
-		"device_sda_type_sat_attr_spin_retry_count_decoded":           0,
-		"device_sda_type_sat_attr_spin_retry_count_normalized":        100,
-		"device_sda_type_sat_attr_spin_up_time_decoded":               281,
-		"device_sda_type_sat_attr_spin_up_time_normalized":            86,
-		"device_sda_type_sat_attr_start_stop_count_decoded":           12,
-		"device_sda_type_sat_attr_start_stop_count_normalized":        100,
-		"device_sda_type_sat_attr_temperature_celsius_decoded":        49,
-		"device_sda_type_sat_attr_temperature_celsius_normalized":     43,
-		"device_sda_type_sat_attr_throughput_performance_decoded":     48,
-		"device_sda_type_sat_attr_throughput_performance_normalized":  148,
-		"device_sda_type_sat_attr_udma_crc_error_count_decoded":       0,
-		"device_sda_type_sat_attr_udma_crc_error_count_normalized":    100,
-		"device_sda_type_sat_power_cycle_count":                       12,
-		"device_sda_type_sat_power_on_time":                           29678400,
-		"device_sda_type_sat_smart_status_failed":                     0,
-		"device_sda_type_sat_smart_status_passed":                     1,
-		"device_sda_type_sat_temperature":                             49,
-		"device_sdc_type_sat_ata_smart_error_log_summary_count":       0,
-		"device_sdc_type_sat_attr_available_reservd_space_decoded":    100,
-		"device_sdc_type_sat_attr_available_reservd_space_normalized": 100,
-		"device_sdc_type_sat_attr_command_timeout_decoded":            0,
-		"device_sdc_type_sat_attr_command_timeout_normalized":         100,
-		"device_sdc_type_sat_attr_end-to-end_error_decoded":           0,
-		"device_sdc_type_sat_attr_end-to-end_error_normalized":        100,
-		"device_sdc_type_sat_attr_media_wearout_indicator_decoded":    65406,
-		"device_sdc_type_sat_attr_media_wearout_indicator_normalized": 100,
-		"device_sdc_type_sat_attr_power_cycle_count_decoded":          13,
-		"device_sdc_type_sat_attr_power_cycle_count_normalized":       100,
-		"device_sdc_type_sat_attr_power_on_hours_decoded":             8244,
-		"device_sdc_type_sat_attr_power_on_hours_normalized":          100,
-		"device_sdc_type_sat_attr_reallocated_sector_ct_decoded":      0,
-		"device_sdc_type_sat_attr_reallocated_sector_ct_normalized":   100,
-		"device_sdc_type_sat_attr_reported_uncorrect_decoded":         0,
-		"device_sdc_type_sat_attr_reported_uncorrect_normalized":      100,
-		"device_sdc_type_sat_attr_temperature_celsius_decoded":        27,
-		"device_sdc_type_sat_attr_temperature_celsius_normalized":     73,
-		"device_sdc_type_sat_attr_total_lbas_read_decoded":            76778,
-		"device_sdc_type_sat_attr_total_lbas_read_normalized":         253,
-		"device_sdc_type_sat_attr_total_lbas_written_decoded":         173833,
-		"device_sdc_type_sat_attr_total_lbas_written_normalized":      253,
-		"device_sdc_type_sat_attr_udma_crc_error_count_decoded":       0,
-		"device_sdc_type_sat_attr_udma_crc_error_count_normalized":    100,
-		"device_sdc_type_sat_power_cycle_count":                       13,
-		"device_sdc_type_sat_power_on_time":                           29678400,
-		"device_sdc_type_sat_smart_status_failed":                     0,
-		"device_sdc_type_sat_smart_status_passed":                     1,
-		"device_sdc_type_sat_temperature":                             27,
-	}
-}
-
-func TestCollector_Collect(t *testing.T) {
-	tests := map[string]struct {
-		prepareMock   func() *mockSmartctlCliExec
-		prepareConfig func() Config
-		wantMetrics   map[string]int64
-		wantCharts    int
-	}{
-		"success type sata devices": {
-			prepareMock: prepareMockOkTypeSata,
-			wantCharts:  68,
-			wantMetrics: wantMetricsTypeSata(),
-		},
-		"success type sata devices concurrent": {
-			prepareMock: prepareMockOkTypeSata,
-			prepareConfig: func() Config {
-				cfg := New().Config
-				cfg.ConcurrentScans = 2
-				return cfg
-			},
-			wantCharts:  68,
-			wantMetrics: wantMetricsTypeSata(),
-		},
-		"success type nvme devices": {
-			prepareMock: prepareMockOkTypeNvme,
-			wantCharts:  4,
-			wantMetrics: map[string]int64{
-				"device_nvme0_type_nvme_power_cycle_count":   2,
-				"device_nvme0_type_nvme_power_on_time":       11206800,
-				"device_nvme0_type_nvme_smart_status_failed": 0,
-				"device_nvme0_type_nvme_smart_status_passed": 1,
-				"device_nvme0_type_nvme_temperature":         39,
-			},
-		},
-		"success type nvme devices with extra": {
-			prepareMock: prepareMockOkTypeNvme,
-			prepareConfig: func() Config {
-				cfg := New().Config
-				cfg.ExtraDevices = []ConfigExtraDevice{
-					{Name: "/dev/nvme1", Type: "nvme"},
-				}
-				return cfg
-			},
-			wantCharts: 8,
-			wantMetrics: map[string]int64{
-				"device_nvme0_type_nvme_power_cycle_count":   2,
-				"device_nvme0_type_nvme_power_on_time":       11206800,
-				"device_nvme0_type_nvme_smart_status_failed": 0,
-				"device_nvme0_type_nvme_smart_status_passed": 1,
-				"device_nvme0_type_nvme_temperature":         39,
-				"device_nvme1_type_nvme_power_cycle_count":   5,
-				"device_nvme1_type_nvme_power_on_time":       17038800,
-				"device_nvme1_type_nvme_smart_status_failed": 0,
-				"device_nvme1_type_nvme_smart_status_passed": 1,
-				"device_nvme1_type_nvme_temperature":         36,
-			},
-		},
-		"success type scsi devices": {
-			prepareMock: prepareMockOkTypeScsi,
-			wantCharts:  7,
-			wantMetrics: map[string]int64{
-				"device_sda_type_scsi_power_cycle_count":                              4,
-				"device_sda_type_scsi_power_on_time":                                  5908920,
-				"device_sda_type_scsi_scsi_error_log_read_total_errors_corrected":     647736,
-				"device_sda_type_scsi_scsi_error_log_read_total_uncorrected_errors":   0,
-				"device_sda_type_scsi_scsi_error_log_verify_total_errors_corrected":   0,
-				"device_sda_type_scsi_scsi_error_log_verify_total_uncorrected_errors": 0,
-				"device_sda_type_scsi_scsi_error_log_write_total_errors_corrected":    0,
-				"device_sda_type_scsi_scsi_error_log_write_total_uncorrected_errors":  0,
-				"device_sda_type_scsi_smart_status_failed":                            0,
-				"device_sda_type_scsi_smart_status_passed":                            1,
-				"device_sda_type_scsi_temperature":                                    34,
-			},
-		},
-		"success type sata devices non-fatal exit status": {
-			prepareMock: prepareMockOkTypeSataNonFatalExitStatus,
-			wantCharts:  68,
-			wantMetrics: wantMetricsTypeSata(),
-		},
-		"error on scan": {
-			prepareMock: prepareMockErrOnScan,
-		},
-		"unexpected response on scan": {
-			prepareMock: prepareMockUnexpectedResponse,
-		},
-		"empty response on scan": {
-			prepareMock: prepareMockEmptyResponse,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			if test.prepareConfig != nil {
-				collr.Config = test.prepareConfig()
-			}
-			mock := test.prepareMock()
-			collr.exec = mock
-			collr.ScanEvery = confopt.Duration(time.Microsecond * 1)
-			collr.PollDevicesEvery = confopt.Duration(time.Microsecond * 1)
-
-			var mx map[string]int64
-			for range 10 {
-				mx = collr.Collect(context.Background())
-			}
-
-			assert.Equal(t, test.wantMetrics, mx)
-
-			assert.Len(t, *collr.Charts(), test.wantCharts, "wantCharts")
-
-			collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-		})
-	}
-}
-
 func TestCollector_CollectDeviceNameWithWhitespace(t *testing.T) {
 	const deviceName = "IOService:/Example Controller(Example)@0/Namespace@1"
 
@@ -428,19 +241,12 @@ func TestCollector_CollectDeviceNameWithWhitespace(t *testing.T) {
 		},
 	}
 
-	mx := collr.Collect(context.Background())
-
-	require.Len(t, *collr.Charts(), 4)
-	require.Len(t, mx, 5)
-	collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-
-	for _, chart := range *collr.Charts() {
-		assert.Equal(t, -1, strings.IndexFunc(chart.ID, unicode.IsSpace), chart.ID)
-		assert.Equal(t, deviceName, chartLabelValue(chart, "device_name"), chart.ID)
-		for _, dim := range chart.Dims {
-			assert.Equal(t, -1, strings.IndexFunc(dim.ID, unicode.IsSpace), dim.ID)
-			assert.Contains(t, mx, dim.ID)
-		}
+	out := newTestJob(t, collr).collect(t)
+	require.Len(t, out.created, 4)
+	require.Len(t, out.values, 5)
+	for _, chart := range out.created {
+		assert.Equal(t, -1, strings.IndexFunc(chart.ChartID, unicode.IsSpace), chart.ChartID)
+		assert.Equal(t, deviceName, chart.Labels["device_name"])
 	}
 }
 
@@ -461,15 +267,13 @@ func TestCollector_NormalizedDeviceIdentityDoesNotAlias(t *testing.T) {
 			},
 		}
 
-		mx := collr.Collect(context.Background())
-		require.Len(t, *collr.Charts(), 8)
-		require.Len(t, mx, 10)
-		collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-
+		out := newTestJob(t, collr).collect(t)
+		require.Len(t, out.created, 8)
+		require.Len(t, out.values, 10)
 		ids := make(map[string]string)
-		for _, chart := range *collr.Charts() {
-			if chart.Ctx == devicePowerOnTimeChartTmpl.Ctx {
-				ids[chartLabelValue(chart, "device_name")] = chart.ID
+		for _, chart := range out.created {
+			if chart.Meta.Context == "smartctl.device_power_on_time" {
+				ids[chart.Labels["device_name"]] = chart.ChartID
 			}
 		}
 		require.Len(t, ids, 2)
@@ -504,11 +308,14 @@ func TestCollector_UnchangedRescanDoesNotForceDevicePoll(t *testing.T) {
 		},
 	}
 
-	first := collr.Collect(context.Background())
-	require.NotEmpty(t, first)
+	job := newTestJob(t, collr)
+	first := job.collect(t)
+	require.NotEmpty(t, first.values)
 	clock.advance(2 * time.Minute)
-	second := collr.Collect(context.Background())
-	require.Equal(t, first, second)
+	second := job.collect(t)
+	require.Equal(t, first.values, second.values)
+	assert.Empty(t, second.created)
+	assert.Empty(t, second.removed)
 	assert.Equal(t, 2, scans)
 	assert.Equal(t, 1, devicePolls)
 }
@@ -544,11 +351,12 @@ func TestCollector_AddedDeviceForcesDevicePoll(t *testing.T) {
 		},
 	}
 
-	first := collr.Collect(context.Background())
-	require.Len(t, first, 5)
+	job := newTestJob(t, collr)
+	first := job.collect(t)
+	require.Len(t, first.values, 5)
 	clock.advance(2 * time.Minute)
-	second := collr.Collect(context.Background())
-	require.Len(t, second, 10)
+	second := job.collect(t)
+	require.Len(t, second.values, 10)
 	assert.Equal(t, map[string]int{"/dev/nvme0": 2, "/dev/nvme1": 1}, devicePolls)
 }
 
@@ -580,46 +388,32 @@ func TestCollector_RemovesChartsUsingAttachedResponseIdentity(t *testing.T) {
 		},
 	}
 
-	first := collr.Collect(context.Background())
-	require.Len(t, *collr.Charts(), 4)
-	require.Len(t, first, 5)
+	job := newTestJob(t, collr)
+	first := job.collect(t)
+	require.Len(t, first.created, 4)
+	require.Len(t, first.values, 5)
 
 	clock.advance(2 * time.Minute)
-	second := collr.Collect(context.Background())
-	require.Empty(t, second)
-	for _, chart := range *collr.Charts() {
-		assert.True(t, chart.Obsolete, chart.ID)
-		assert.True(t, chart.IsRemoved(), chart.ID)
-	}
+	second := job.collect(t)
+	require.Empty(t, second.values)
+	assert.ElementsMatch(t, slices.Collect(maps.Keys(first.created)), second.removed)
+	assert.Empty(t, collr.ChartTemplateSet().Entries())
 }
 
 func TestCollector_EmitsOnlyChartBackedAttributeMetrics(t *testing.T) {
-	collr := New()
-	collr.exec = &mockSmartctlCliExec{
-		scanData: deviceScanData(t, "sat", "ATA", "/dev/sda"),
-		deviceDataFunc: func(name, deviceType, _ string) ([]byte, error) {
-			require.Equal(t, "/dev/sda", name)
-			require.Equal(t, "sat", deviceType)
-			return dataTypeSataDeviceHDDSda, nil
-		},
+	c := New()
+	c.exec = &mockSmartctlCliExec{
+		scanData:       deviceScanData(t, "sat", "ATA", "/dev/sda"),
+		deviceDataFunc: func(_, _, _ string) ([]byte, error) { return dataTypeSataDeviceHDDSda, nil },
 	}
-
-	mx := collr.Collect(context.Background())
-	require.NotEmpty(t, mx)
-	collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-	assert.NotContains(t, mx, "device_sda_type_sat_attr_unknown_attribute_normalized")
-	assert.NotContains(t, mx, "device_sda_type_sat_attr_power_on_hours_raw")
-
-	chartDims := make(map[string]bool)
-	for _, chart := range *collr.Charts() {
-		for _, dim := range chart.Dims {
-			chartDims[dim.ID] = true
-		}
-	}
-	for metric := range mx {
-		if strings.Contains(metric, "_attr_") {
-			assert.True(t, chartDims[metric], "attribute metric has no chart dimension: %s", metric)
-		}
+	out := newTestJob(t, c).collect(t)
+	require.Len(t, out.created, 39)
+	scalars := 0
+	c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()).ForEachSeries(func(_ string, _ metrix.LabelView, _ float64) { scalars++ })
+	assert.Len(t, out.values, scalars)
+	for _, chart := range out.created {
+		assert.NotContains(t, chart.Meta.Context, "unknown_attribute")
+		assert.False(t, strings.HasSuffix(chart.Meta.Context, "_raw"))
 	}
 }
 
@@ -651,18 +445,20 @@ func TestCollector_RetriesUnresolvedScsiTypeThroughForcedScan(t *testing.T) {
 		},
 	}
 
-	assert.Empty(t, collr.Collect(context.Background()))
+	job := newTestJob(t, collr)
+	_, err := job.cycle(t)
+	require.ErrorContains(t, err, "no metrics collected")
 	assert.True(t, collr.forceScan)
 	require.Contains(t, collr.scannedDevices, deviceName+"|scsi")
 	assert.True(t, collr.scannedDevices[deviceName+"|scsi"].typeUnresolved)
 
-	mx := collr.Collect(context.Background())
-	require.NotEmpty(t, mx)
+	out := job.collect(t)
+	require.NotEmpty(t, out.values)
 	assert.Equal(t, 3, satCalls)
 	assert.Equal(t, 1, scsiCalls)
 	assert.Contains(t, collr.scannedDevices, deviceName+"|sat")
 	assert.NotContains(t, collr.scannedDevices, deviceName+"|scsi")
-	collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+	collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
 }
 
 func TestCollector_RetriesUnresolvedScsiTypeWithScanEveryDisabled(t *testing.T) {
@@ -754,29 +550,26 @@ func TestCollector_RemovesOnlyChartsOwnedByDisappearedDevice(t *testing.T) {
 		},
 	}
 
-	first := collr.Collect(context.Background())
-	require.Len(t, *collr.Charts(), 8)
-	require.Len(t, first, 10)
+	job := newTestJob(t, collr)
+	first := job.collect(t)
+	require.Len(t, first.created, 8)
+	require.Len(t, first.values, 10)
 
 	clock.advance(2 * time.Minute)
-	second := collr.Collect(context.Background())
-	require.Len(t, second, 5)
+	second := job.collect(t)
+	require.Len(t, second.values, 5)
 
-	var removed, active int
-	for _, chart := range *collr.Charts() {
-		switch chartLabelValue(chart, "device_name") {
-		case firstName:
-			assert.True(t, chart.IsRemoved(), chart.ID)
-			removed++
-		case secondName:
-			assert.False(t, chart.IsRemoved(), chart.ID)
-			active++
-		default:
-			t.Errorf("unexpected device label on chart %q", chart.ID)
+	var removed []string
+	for id, chart := range first.created {
+		if chart.Labels["device_name"] == firstName {
+			removed = append(removed, id)
+		} else {
+			assert.Equal(t, secondName, chart.Labels["device_name"])
 		}
 	}
-	assert.Equal(t, 4, removed)
-	assert.Equal(t, 4, active)
+	require.Len(t, removed, 4)
+	assert.ElementsMatch(t, removed, second.removed)
+	assert.Empty(t, second.created)
 }
 
 func TestCollector_ReplacesChangedResponseIdentity(t *testing.T) {
@@ -802,33 +595,22 @@ func TestCollector_ReplacesChangedResponseIdentity(t *testing.T) {
 		},
 	}
 
-	first := collr.Collect(context.Background())
-	require.Len(t, first, 5)
-	require.Len(t, *collr.Charts(), 4)
+	job := newTestJob(t, collr)
+	first := job.collect(t)
+	require.Len(t, first.values, 5)
+	require.Len(t, first.created, 4)
 
 	clock.advance(2 * time.Minute)
-	second := collr.Collect(context.Background())
-	require.Len(t, second, 5)
-	require.Len(t, *collr.Charts(), 8)
-
-	var removed, active int
-	for _, chart := range *collr.Charts() {
-		switch chartLabelValue(chart, "device_name") {
-		case firstName:
-			assert.True(t, chart.Obsolete, chart.ID)
-			assert.True(t, chart.IsRemoved(), chart.ID)
-			removed++
-		case secondName:
-			assert.False(t, chart.Obsolete, chart.ID)
-			assert.False(t, chart.IsRemoved(), chart.ID)
-			active++
-		default:
-			t.Errorf("unexpected device label on chart %q", chart.ID)
-		}
+	second := job.collect(t)
+	require.Len(t, second.values, 5)
+	require.Len(t, second.created, 4)
+	for _, chart := range first.created {
+		assert.Equal(t, firstName, chart.Labels["device_name"])
 	}
-	assert.Equal(t, 4, removed)
-	assert.Equal(t, 4, active)
-	assert.Equal(t, newDeviceIdentity(secondName, "nvme"), collr.attachedDevices[scanName+"|nvme"].id)
+	for _, chart := range second.created {
+		assert.Equal(t, secondName, chart.Labels["device_name"])
+	}
+	assert.ElementsMatch(t, slices.Collect(maps.Keys(first.created)), second.removed)
 }
 
 func TestCollector_AttachmentCollisionDoesNotRecordOrphanState(t *testing.T) {
@@ -844,11 +626,11 @@ func TestCollector_AttachmentCollisionDoesNotRecordOrphanState(t *testing.T) {
 				},
 			}
 
-			mx := collr.Collect(context.Background())
-			require.Len(t, *collr.Charts(), 4)
-			require.Len(t, mx, 5)
-			assert.Len(t, collr.attachedDevices, 1)
-			collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+			out := newTestJob(t, collr).collect(t)
+			require.Len(t, out.created, 4)
+			require.Len(t, out.values, 5)
+			assert.Len(t, collr.ChartTemplateSet().Entries(), 1)
+			collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
@@ -872,32 +654,20 @@ func TestCollector_DisambiguatesConflictingAttributeNames(t *testing.T) {
 				},
 			}
 
-			mx := collr.Collect(context.Background())
-			require.NotEmpty(t, mx)
-			require.Len(t, *collr.Charts(), 39)
-			require.Len(t, collr.attachedDevices, 1)
-			collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-
+			out := newTestJob(t, collr).collect(t)
+			require.Len(t, out.created, 39)
+			collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
 			for key, want := range map[string]int64{
-				"device_sda_type_sat_attr_duplicate_name_id_1_normalized": 100,
-				"device_sda_type_sat_attr_duplicate_name_id_1_decoded":    0,
-				"device_sda_type_sat_attr_duplicate_name_id_2_normalized": 148,
-				"device_sda_type_sat_attr_duplicate_name_id_2_decoded":    48,
+				"device_sda_type_sat_smart_attr_duplicate_name_id_1_normalized/duplicate_name_id_1": 100,
+				"device_sda_type_sat_smart_attr_duplicate_name_id_1/duplicate_name_id_1":            0,
+				"device_sda_type_sat_smart_attr_duplicate_name_id_2_normalized/duplicate_name_id_2": 148,
+				"device_sda_type_sat_smart_attr_duplicate_name_id_2/duplicate_name_id_2":            48,
 			} {
-				if assert.Contains(t, mx, key) {
-					assert.Equal(t, want, mx[key])
-				}
+				require.Contains(t, out.values, key)
+				assert.Equal(t, want, out.values[key])
 			}
-			assert.NotContains(t, mx, "device_sda_type_sat_attr_duplicate_name_normalized")
-			for _, chartID := range []string{
-				"device_sda_type_sat_smart_attr_duplicate_name_id_1",
-				"device_sda_type_sat_smart_attr_duplicate_name_id_1_normalized",
-				"device_sda_type_sat_smart_attr_duplicate_name_id_2",
-				"device_sda_type_sat_smart_attr_duplicate_name_id_2_normalized",
-				"device_sda_type_sat_smart_attr_spin_up_time",
-			} {
-				assert.NotNil(t, collr.Charts().Get(chartID), chartID)
-			}
+			assert.NotContains(t, out.created, "device_sda_type_sat_smart_attr_duplicate_name_normalized")
+			assert.Contains(t, out.created, "device_sda_type_sat_smart_attr_spin_up_time")
 		})
 	}
 }
@@ -923,54 +693,58 @@ func TestCollector_KeepsConflictingAttributeIdentityAcrossPolls(t *testing.T) {
 		},
 	}
 
-	first := collr.Collect(context.Background())
-	require.NotEmpty(t, first)
+	job := newTestJob(t, collr)
+	first := job.collect(t)
+	require.NotEmpty(t, first.values)
 	clock.advance(2 * time.Minute)
-	second := collr.Collect(context.Background())
-	require.NotEmpty(t, second)
+	second := job.collect(t)
 	require.Equal(t, 2, responseIndex)
-	collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), second)
-	assert.Contains(t, second, "device_sda_type_sat_attr_duplicate_name_id_1_normalized")
-	assert.Contains(t, second, "device_sda_type_sat_attr_duplicate_name_id_2_normalized")
-	assert.NotContains(t, second, "device_sda_type_sat_attr_duplicate_name_normalized")
-	assert.NotContains(t, second, "device_sda_type_sat_attr_throughput_performance_normalized")
+	assert.Equal(t, first.values, second.values)
+	assert.Empty(t, second.created)
+	assert.Empty(t, second.removed)
+	assert.Contains(t, second.values, "device_sda_type_sat_smart_attr_duplicate_name_id_1_normalized/duplicate_name_id_1")
+	assert.Contains(t, second.values, "device_sda_type_sat_smart_attr_duplicate_name_id_2_normalized/duplicate_name_id_2")
 }
 
-func TestCollector_AddDeviceChartsIsAtomic(t *testing.T) {
-	result := gjson.ParseBytes(dataTypeNvmeDeviceNvme0)
-	dev := newSmartDevice(&result)
-	id := newDeviceIdentity(dev.deviceName(), dev.deviceType())
-	collr := New()
-	smartAttrs := newSmartAttributeIdentities(dev)
-
-	charts := collr.newDeviceCharts(dev, id)
-	existing := charts.Get(id.prefix + "smart_status")
-	require.NotNil(t, existing)
-	require.NoError(t, collr.Charts().Add(existing))
-
-	_, err := collr.addDeviceCharts(dev, id, smartAttrs)
-	require.Error(t, err)
-	require.Len(t, *collr.Charts(), 1)
-	assert.Equal(t, existing, (*collr.Charts())[0])
+func TestCollector_AttachmentIsAtomic(t *testing.T) {
+	// A decoded name that collides with another normalized chart invalidates
+	// this attachment only. The next valid poll can attach the device.
+	bad := replaceFixtureValue(t, dataTypeSataDeviceHDDSda, "Throughput_Performance", "Raw_Read_Error_Rate_normalized")
+	c := New()
+	clock := setManualClock(c)
+	mock := prepareMockOkTypeSata()
+	read := mock.deviceDataFunc
+	mock.deviceDataFunc = func(name, typ, mode string) ([]byte, error) {
+		if name == "/dev/sda" {
+			return bad, nil
+		}
+		return read(name, typ, mode)
+	}
+	c.exec = mock
+	job := newTestJob(t, c)
+	first := job.collect(t)
+	require.NotEmpty(t, first.created)
+	for _, chart := range first.created {
+		assert.Equal(t, "sdc", chart.Labels["device_name"])
+	}
+	require.Len(t, c.ChartTemplateSet().Entries(), 1)
+	mock.deviceDataFunc = read
+	clock.advance(c.PollDevicesEvery.Duration() + time.Second)
+	next := job.collect(t)
+	assert.Len(t, next.created, 39)
+	assert.Empty(t, next.removed)
+	assert.Len(t, c.ChartTemplateSet().Entries(), 2)
 }
 
 func TestCollector_AttributeMetricIdentityMatchesChart(t *testing.T) {
 	data := replaceFixtureValue(t, dataTypeSataDeviceHDDSda, "Power_On_Hours", "Power/On_Hours")
-	result := gjson.ParseBytes(data)
-	dev := newSmartDevice(&result)
-	collr := New()
-
-	id := newDeviceIdentity(dev.deviceName(), dev.deviceType())
-	smartAttrs := newSmartAttributeIdentities(dev)
-	charts, err := collr.newDeviceSmartAttrCharts(dev, id, smartAttrs)
-	require.NoError(t, err)
-	mx := make(map[string]int64)
-	collr.collectSmartDevice(mx, dev, id, smartAttrs)
-
-	chart := charts.Get("device_sda_type_sat_smart_attr_power_on_hours")
-	require.NotNil(t, chart)
-	require.Len(t, chart.Dims, 1)
-	assert.Contains(t, mx, chart.Dims[0].ID)
+	c := New()
+	c.exec = &mockSmartctlCliExec{
+		scanData:       deviceScanData(t, "sat", "ATA", "/dev/sda"),
+		deviceDataFunc: func(_, _, _ string) ([]byte, error) { return data, nil },
+	}
+	out := newTestJob(t, c).collect(t)
+	assert.Contains(t, out.values, "device_sda_type_sat_smart_attr_power_on_hours/power_on_hours")
 }
 
 func nvmeScanData(t *testing.T, deviceNames ...string) []byte {
@@ -1011,15 +785,6 @@ func reverseSmartAttributes(t *testing.T, data []byte) []byte {
 	result, err := json.Marshal(payload)
 	require.NoError(t, err)
 	return result
-}
-
-func chartLabelValue(chart *collectorapi.Chart, key string) string {
-	for _, label := range chart.Labels {
-		if label.Key == key {
-			return label.Value
-		}
-	}
-	return ""
 }
 
 func prepareMockOkTypeSata() *mockSmartctlCliExec {

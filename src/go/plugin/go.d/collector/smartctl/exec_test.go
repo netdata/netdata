@@ -83,8 +83,9 @@ func TestCollector_SATDiscoverySurvivesOptionalLogFailure(t *testing.T) {
 	c := New()
 	c.exec = newNdsudoSmartctlCli(30*time.Second, c.Logger)
 
-	assert.Equal(t, map[string]int64{"device_sda_type_sat_temperature": 32}, c.Collect(t.Context()))
-	assert.Len(t, *c.Charts(), 1)
+	out := newTestJob(t, c).collect(t)
+	assert.Equal(t, map[string]int64{"device_sda_type_sat_temperature/temperature": 32}, out.values)
+	assert.Len(t, out.created, 1)
 }
 
 func TestDirectSmartctlCli(t *testing.T) {
