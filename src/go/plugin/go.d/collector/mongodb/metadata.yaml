@@ -342,7 +342,7 @@ modules:
               default: execution_time
               options: []
           returns:
-            description: One row per recorded operation. A column appears only when the MongoDB version and the recorded operations provide it.
+            description: One row per recorded operation. A column appears when at least one of the returned operations has it, which depends on the type of operation and the MongoDB version.
             columns:
               - name: Timestamp
                 type: timestamp

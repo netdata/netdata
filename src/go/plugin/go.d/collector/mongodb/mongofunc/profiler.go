@@ -17,8 +17,6 @@ var errProfilingDisabled = errors.New("profiling is disabled")
 
 // profiler reads the operations that the MongoDB profiler recorded in a database.
 type profiler interface {
-	// lastOperationFields returns the field names of the most recent operation.
-	lastOperationFields(ctx context.Context, database string) ([]string, error)
 	// topOperations returns the operations with the highest values of sortField, or errProfilingDisabled.
 	topOperations(ctx context.Context, database, sortField string, limit int) ([]profiledOperation, error)
 }
@@ -58,30 +56,31 @@ type profiledOperation struct {
 	CPUNanos           *int64 `bson:"cpuNanos"`           // 6.3+, Linux only
 	QueryFramework     string `bson:"queryFramework"`     // 7.0+
 	QueryShapeHash     string `bson:"queryShapeHash"`     // 8.0+
+
+	fields map[string]bool // names of the fields in the document
+}
+
+// UnmarshalBSON also records which fields the document has, because the struct does not tell a missing field from zero.
+func (o *profiledOperation) UnmarshalBSON(data []byte) error {
+	type document profiledOperation
+	if err := bson.Unmarshal(data, (*document)(o)); err != nil {
+		return err
+	}
+
+	elements, err := bson.Raw(data).Elements()
+	if err != nil {
+		return err
+	}
+	o.fields = make(map[string]bool, len(elements))
+	for _, element := range elements {
+		o.fields[element.Key()] = true
+	}
+	return nil
 }
 
 // systemProfile reads the system.profile collection through the client of the job.
 type systemProfile struct {
 	deps Deps
-}
-
-func (p systemProfile) lastOperationFields(ctx context.Context, database string) ([]string, error) {
-	db, err := p.database(database)
-	if err != nil {
-		return nil, err
-	}
-
-	var operation bson.D
-	newestFirst := options.FindOne().SetSort(bson.D{{Key: "$natural", Value: -1}})
-	if err := db.Collection("system.profile").FindOne(ctx, bson.D{}, newestFirst).Decode(&operation); err != nil {
-		return nil, err
-	}
-
-	names := make([]string, 0, len(operation))
-	for _, field := range operation {
-		names = append(names, field.Key)
-	}
-	return names, nil
 }
 
 func (p systemProfile) topOperations(

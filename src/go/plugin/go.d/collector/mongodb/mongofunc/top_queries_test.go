@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -65,7 +66,6 @@ func TestRouter_UnknownMethod(t *testing.T) {
 func TestTopQueries_Handle(t *testing.T) {
 	// Each sort option below puts the operations of both databases in another order.
 	app := testDatabase{
-		fields: []string{"docsExamined", "planSummary"},
 		operations: []profiledOperation{
 			{Op: "a", Millis: 30, DocsExamined: 1, Timestamp: time.UnixMilli(2)},
 			{Op: "b", Millis: 10, DocsExamined: 3, Timestamp: time.UnixMilli(3)},
@@ -260,115 +260,123 @@ func TestTopQueries_Handle(t *testing.T) {
 	}
 }
 
-func TestTopQueries_DetectsColumnsAgainAfterTimeout(t *testing.T) {
-	handler := newTestRouter(testDeps{
-		databases: []string{"app"},
-	}, testProfiler{
-		"app": {
-			fields: []string{"docsExamined"},
-		},
-	}, FunctionsConfig{})
-
-	expired, cancel := context.WithTimeout(t.Context(), 0)
-	defer cancel()
-	assert.Equal(t, 504, handler.Handle(expired, topQueriesMethodID, nil).Status)
-
-	resp := handler.Handle(t.Context(), topQueriesMethodID, nil)
-	require.Equal(t, 200, resp.Status, resp.Message)
-	assert.Contains(t, resp.Columns, "docs_examined")
-}
-
-func TestTopQueries_MethodParams(t *testing.T) {
-	profiler := testProfiler{
-		"app": {
-			fields: []string{"docsExamined", "planSummary"},
-		},
-		"orders": {
-			fieldsErr: mongo.ErrNoDocuments,
-		},
+// An operation records only the fields that apply to it, and each request shows the columns of what it returns.
+func TestTopQueries_Columns(t *testing.T) {
+	always := []string{"timestamp", "namespace", "operation", "query", "execution_time"}
+	now := time.Now()
+	find := bson.D{
+		{Key: "op", Value: "query"}, {Key: "ns", Value: "app.users"}, {Key: "command", Value: bson.D{}},
+		{Key: "ts", Value: now}, {Key: "millis", Value: 5},
+		{Key: "docsExamined", Value: 0}, {Key: "planSummary", Value: "COLLSCAN"}, {Key: "usedDisk", Value: true},
+	}
+	insert := bson.D{
+		{Key: "op", Value: "insert"}, {Key: "ns", Value: "app.users"}, {Key: "command", Value: bson.D{}},
+		{Key: "ts", Value: now.Add(time.Second)}, {Key: "millis", Value: 1},
+		{Key: "ninserted", Value: 3},
 	}
 	tests := map[string]struct {
-		deps        testDeps
-		cfg         TopQueriesConfig
-		wantOptions []string
-		wantErr     string
+		documents []bson.D
+		limit     int
+		want      []string
 	}{
-		"sort options of the columns the server fills": {
-			deps: testDeps{
-				databases: []string{"app", "orders"},
-			},
-			wantOptions: []string{"ts", "millis", "docsExamined"},
+		"nothing recorded": {
+			want: always,
 		},
-		"databases cannot be listed": {
-			deps: testDeps{
-				err: errors.New("not authorized"),
-			},
-			wantErr: "not authorized",
+		"one type of operation": {
+			documents: []bson.D{insert},
+			want:      slices.Concat(always, []string{"docs_inserted"}),
 		},
-		"Function disabled": {
-			cfg: TopQueriesConfig{
-				Disabled: true,
-			},
-			wantErr: "disabled in configuration",
+		"the last operation is of another type": {
+			documents: []bson.D{find, insert},
+			want:      slices.Concat(always, []string{"docs_examined", "plan_summary", "docs_inserted", "uses_disk"}),
+		},
+		"operations beyond the limit": {
+			documents: []bson.D{find, insert},
+			limit:     1,
+			want:      slices.Concat(always, []string{"docs_examined", "plan_summary", "uses_disk"}),
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			handler := newTestRouter(test.deps, profiler, FunctionsConfig{
-				TopQueries: test.cfg,
+			handler := newTestRouter(testDeps{
+				databases: []string{"app"},
+			}, testProfiler{
+				"app": {
+					operations: decodeOperations(t, test.documents),
+				},
+			}, FunctionsConfig{
+				TopQueries: TopQueriesConfig{
+					Limit: test.limit,
+				},
 			})
 
-			params, err := handler.MethodParams(t.Context(), topQueriesMethodID)
+			resp := handler.Handle(t.Context(), topQueriesMethodID, nil)
 
-			if test.wantErr != "" {
-				require.ErrorContains(t, err, test.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			require.Len(t, params, 1)
-			var options []string
-			for _, option := range params[0].Options {
-				options = append(options, option.Column)
-			}
-			assert.Equal(t, test.wantOptions, options)
+			require.Equal(t, 200, resp.Status, resp.Message)
+			assert.ElementsMatch(t, test.want, slices.Collect(maps.Keys(resp.Columns)))
 		})
 	}
 }
 
-func TestTopQueries_Values(t *testing.T) {
-	usedDisk, cpuNanos := true, int64(2_500_000)
-	operation := profiledOperation{
-		Timestamp: time.Date(2026, 1, 2, 3, 4, 5, 6_000_000, time.UTC),
-		Command: bson.M{
-			"find": strings.Repeat("x", topQueriesMaxTextLength),
-		},
-		Millis:   1500,
-		UsedDisk: &usedDisk,
-		CPUNanos: &cpuNanos,
-	}
-	profiler := testProfiler{
-		"app": {
-			fields:     []string{"usedDisk", "replanned", "cpuNanos", "planningTimeMicros"},
-			operations: []profiledOperation{operation},
-		},
-	}
+// The sort options do not depend on what was recorded, so that operations below the limit can be found by sorting.
+func TestTopQueries_MethodParams(t *testing.T) {
 	handler := newTestRouter(testDeps{
 		databases: []string{"app"},
-	}, profiler, FunctionsConfig{})
+	}, testProfiler{}, FunctionsConfig{})
+
+	params, err := handler.MethodParams(t.Context(), topQueriesMethodID)
+
+	require.NoError(t, err)
+	assert.Equal(t, topQueriesFunctionConfig().RequiredParams, params)
+	assert.Equal(t, params, handler.Handle(t.Context(), topQueriesMethodID, nil).RequiredParams)
+
+	disabled := newTestRouter(testDeps{}, testProfiler{}, FunctionsConfig{
+		TopQueries: TopQueriesConfig{
+			Disabled: true,
+		},
+	})
+	_, err = disabled.MethodParams(t.Context(), topQueriesMethodID)
+	require.ErrorContains(t, err, "disabled in configuration")
+}
+
+func TestTopQueries_Values(t *testing.T) {
+	operations := decodeOperations(t, []bson.D{
+		{
+			{Key: "ts", Value: time.Date(2026, 1, 2, 3, 4, 5, 6_000_000, time.UTC)},
+			{Key: "command", Value: bson.D{{Key: "find", Value: strings.Repeat("x", topQueriesMaxTextLength)}}},
+			{Key: "millis", Value: 1500},
+			{Key: "usedDisk", Value: true},
+			{Key: "cpuNanos", Value: int64(2_500_000)},
+		},
+		{
+			{Key: "ts", Value: time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC)},
+			{Key: "command", Value: bson.D{}},
+			{Key: "millis", Value: 1},
+			{Key: "replanned", Value: false},
+			{Key: "planningTimeMicros", Value: int64(7000)},
+		},
+	})
+	handler := newTestRouter(testDeps{
+		databases: []string{"app"},
+	}, testProfiler{
+		"app": {
+			operations: operations,
+		},
+	}, FunctionsConfig{})
 
 	resp := handler.Handle(t.Context(), topQueriesMethodID, nil)
 
 	require.Equal(t, 200, resp.Status, resp.Message)
-	for column, want := range map[string]any{
-		"timestamp":      "2026-01-02T03:04:05.006Z",
-		"execution_time": 1.5,
-		"cpu_time":       0.0025,
-		"planning_time":  nil,
-		"uses_disk":      "Yes",
-		"replanned":      nil,
+	for column, want := range map[string][]any{
+		"timestamp":      {"2026-01-02T03:04:05.006Z", "2026-01-02T03:04:06Z"},
+		"execution_time": {1.5, 0.001},
+		"cpu_time":       {0.0025, nil},
+		"planning_time":  {nil, 0.007},
+		"uses_disk":      {"Yes", nil},
+		"replanned":      {nil, "No"},
 	} {
-		assert.Equal(t, []any{want}, columnValues(t, resp, column), column)
+		assert.Equal(t, want, columnValues(t, resp, column), column)
 	}
 	query := columnValues(t, resp, "query")[0].(string)
 	assert.True(t, strings.HasPrefix(query, `{"find":"xxx`), query[:20])
@@ -418,8 +426,6 @@ func (d testDeps) Debugf(string, ...any)           {}
 type testProfiler map[string]testDatabase
 
 type testDatabase struct {
-	fields     []string
-	fieldsErr  error
 	operations []profiledOperation
 	err        error
 }
@@ -431,13 +437,6 @@ func (p testProfiler) databases() []string {
 	}
 	slices.Sort(names)
 	return names
-}
-
-func (p testProfiler) lastOperationFields(ctx context.Context, database string) ([]string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return p[database].fields, p[database].fieldsErr
 }
 
 func (p testProfiler) topOperations(
@@ -464,6 +463,20 @@ func (p testProfiler) topOperations(
 		return cmp.Compare(key(b), key(a))
 	})
 	return operations[:min(len(operations), limit)], nil
+}
+
+// decodeOperations decodes documents of system.profile.
+func decodeOperations(t *testing.T, documents []bson.D) []profiledOperation {
+	t.Helper()
+	var operations []profiledOperation
+	for _, document := range documents {
+		data, err := bson.Marshal(document)
+		require.NoError(t, err)
+		var operation profiledOperation
+		require.NoError(t, bson.Unmarshal(data, &operation))
+		operations = append(operations, operation)
+	}
+	return operations
 }
 
 // columnValues returns the values of a column, one per row.

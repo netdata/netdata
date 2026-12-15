@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -28,8 +27,14 @@ func topQueriesFunctionConfig() funcapi.FunctionConfig {
 		UpdateEvery:    10,
 		Help:           topQueriesHelp,
 		RequireCloud:   true,
-		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(topQueriesColumns)},
+		RequiredParams: topQueriesParams(),
 	}
+}
+
+// topQueriesParams offers every sort option, because the operations that have a field can all rank below the limit
+// until they are sorted by it.
+func topQueriesParams() []funcapi.ParamConfig {
+	return []funcapi.ParamConfig{funcapi.BuildSortParam(topQueriesColumns)}
 }
 
 // funcTopQueries shows the slowest operations that the profiler recorded in the monitored databases.
@@ -40,9 +45,6 @@ type funcTopQueries struct {
 	disabled bool
 	timeout  time.Duration
 	limit    int
-
-	columnsMu sync.Mutex
-	columns   []topQueriesColumn // nil until detected
 }
 
 // Compile-time interface check.
@@ -60,23 +62,11 @@ func newFuncTopQueries(deps Deps, cfg Config) *funcTopQueries {
 	}
 }
 
-func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.ParamConfig, error) {
+func (f *funcTopQueries) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) {
 	if f.disabled {
 		return nil, errors.New("top-queries function disabled in configuration")
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, f.timeout)
-	defer cancel()
-
-	databases, err := f.userDatabases(ctx)
-	if err != nil {
-		return nil, err
-	}
-	columns, err := f.availableColumns(ctx, databases)
-	if err != nil {
-		return nil, err
-	}
-	return []funcapi.ParamConfig{funcapi.BuildSortParam(columns)}, nil
+	return topQueriesParams(), nil
 }
 
 func (f *funcTopQueries) Handle(
@@ -95,15 +85,11 @@ func (f *funcTopQueries) Handle(
 	if err != nil {
 		return funcapi.InternalErrorResponse("failed to list databases: %v", err)
 	}
-	columns, err := f.availableColumns(ctx, databases)
-	if err != nil {
-		return queryTimeoutResponse()
-	}
 
 	sortColumn := topQueriesSortColumn(params.Column(topQueriesParamSort))
 	result, err := f.readProfiles(ctx, databases, sortColumn.field)
 	if err != nil {
-		return queryTimeoutResponse()
+		return funcapi.ErrorResponse(504, "query timed out")
 	}
 	if resp := result.failure(); resp != nil {
 		return resp
@@ -114,7 +100,7 @@ func (f *funcTopQueries) Handle(
 		return cmp.Compare(sortColumn.sortKey(&b), sortColumn.sortKey(&a)) // descending
 	})
 
-	return topQueriesResponse(columns, operations[:min(len(operations), f.limit)])
+	return topQueriesResponse(operations[:min(len(operations), f.limit)])
 }
 
 func (f *funcTopQueries) Cleanup(context.Context) {}
@@ -128,37 +114,6 @@ func (f *funcTopQueries) userDatabases(ctx context.Context) ([]string, error) {
 	return slices.DeleteFunc(names, func(name string) bool {
 		return name == "admin" || name == "local" || name == "config"
 	}), nil
-}
-
-// availableColumns returns the columns whose fields the server writes, which depends on its version. It detects them
-// once, from the last operation each database recorded. It fails only when the request runs out of time.
-func (f *funcTopQueries) availableColumns(ctx context.Context, databases []string) ([]topQueriesColumn, error) {
-	f.columnsMu.Lock()
-	defer f.columnsMu.Unlock()
-
-	if f.columns != nil {
-		return f.columns, nil
-	}
-
-	// The profiler writes these for every operation.
-	fields := map[string]bool{"ts": true, "op": true, "ns": true, "command": true, "millis": true}
-	for _, database := range databases {
-		names, err := f.profiler.lastOperationFields(ctx, database)
-		if err != nil {
-			continue // the profiler never ran there, or the job may not read it
-		}
-		for _, name := range names {
-			fields[name] = true
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	f.columns = slices.DeleteFunc(slices.Clone(topQueriesColumns), func(c topQueriesColumn) bool {
-		return !fields[c.field]
-	})
-	return f.columns, nil
 }
 
 // profileResult is what a request read from the profiler of every database.
@@ -213,11 +168,9 @@ func (r profileResult) failure() *funcapi.FunctionResponse {
 	}
 }
 
-func queryTimeoutResponse() *funcapi.FunctionResponse {
-	return funcapi.ErrorResponse(504, "query timed out")
-}
+func topQueriesResponse(operations []profiledOperation) *funcapi.FunctionResponse {
+	columns := topQueriesColumnsOf(operations)
 
-func topQueriesResponse(columns []topQueriesColumn, operations []profiledOperation) *funcapi.FunctionResponse {
 	data := make([][]any, 0, len(operations))
 	for i := range operations {
 		row := make([]any, 0, len(columns))
@@ -234,7 +187,7 @@ func topQueriesResponse(columns []topQueriesColumn, operations []profiledOperati
 		Columns:           columnSet.BuildColumns(),
 		Data:              data,
 		DefaultSortColumn: topQueriesDefaultSort,
-		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(columns)},
+		RequiredParams:    topQueriesParams(),
 		ChartingConfig:    columnSet.BuildCharting(),
 	}
 	if len(operations) == 0 {

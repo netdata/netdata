@@ -4,6 +4,8 @@ package mongofunc
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -34,6 +36,19 @@ func (c topQueriesColumn) SortColumn() string  { return c.field }
 
 func topQueriesColumnSet(columns []topQueriesColumn) funcapi.ColumnSet[topQueriesColumn] {
 	return funcapi.Columns(columns, func(c topQueriesColumn) funcapi.ColumnMeta { return c.ColumnMeta })
+}
+
+// topQueriesColumnsOf returns the columns that at least one of the operations fills. Which fields an operation has
+// depends on its type and on the server version.
+func topQueriesColumnsOf(operations []profiledOperation) []topQueriesColumn {
+	// The profiler writes these for every operation. They remain when there are no operations.
+	fields := map[string]bool{"ts": true, "op": true, "ns": true, "command": true, "millis": true}
+	for _, operation := range operations {
+		maps.Copy(fields, operation.fields)
+	}
+	return slices.DeleteFunc(slices.Clone(topQueriesColumns), func(c topQueriesColumn) bool {
+		return !fields[c.field]
+	})
 }
 
 // topQueriesSortColumn returns the sort option of a system.profile field, or the default one.
