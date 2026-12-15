@@ -248,6 +248,68 @@ Metrics:
 
 
 
+## Live Data
+
+The collector offers a table of its NVMe controllers in the Live tab and through the Functions API. Opening it runs no `nvme` command: it shows the latest collection.
+
+
+### NVMe Devices
+
+One row per NVMe controller with its identity and SMART health: model, serial, firmware, temperature, wear, spare, data written, power-on time and error counters. Use it to compare drives at a glance, find the one that needs replacing, or get a serial number for a support case without opening each chart. Rows are red when the drive reports a critical warning and yellow when its health log was not read.
+
+
+| Aspect | Description |
+|:-------|:------------|
+| Name | `Nvme-devices` |
+| Require Cloud | no |
+| Performance | Reads the latest collection; runs no command. Response size grows with the number of controllers. |
+| Security | Read-only. Needs no permission beyond access to the Agent, like the `block-devices` Function, which also shows drive models and serials. |
+| Availability | Published while the collection job is running. Before the first collection it returns HTTP 503. |
+
+#### Prerequisites
+
+No additional configuration is required.
+
+#### Parameters
+
+| Parameter | Type | Description | Required | Default | Options |
+|:---------|:-----|:------------|:--------:|:--------|:--------|
+| Instance | select | Select the NVMe collection job. | no | First available job |  |
+
+#### Returns
+
+One row per controller the collector monitors. Values come from the latest collection; a controller whose health log was not read has empty health values.
+
+| Column | Type | Unit | Visibility | Description |
+|:-------|:-----|:-----|:-----------|:------------|
+| Device | string |  |  | Controller device name, such as `nvme0`. |
+| Health | string |  |  | `OK`, or the critical warnings the controller reports: available spare, temperature threshold, NVM subsystem reliability, read-only, volatile memory backup failed, persistent memory read-only. |
+| Model | string |  |  | Model number, as in the `model_number` chart label. |
+| Serial | string |  |  | Serial number. |
+| Firmware | string |  |  | Firmware revision. |
+| Namespace capacity | integer | bytes |  | Total size of the controller's namespaces. Space not allocated to a namespace is not counted, so this can be less than the drive's capacity. |
+| Namespaces | integer | namespaces | hidden | Number of namespaces listed for the controller. |
+| Transport | string |  | hidden | Controller transport, such as `pcie`. Listed by nvme-cli 2.11 and later. |
+| Address | string |  | hidden | Controller address, such as its PCI address. Listed by nvme-cli 2.11 and later. |
+| Temperature | integer | Celsius |  | Composite temperature. |
+| Used | integer | % |  | Estimated share of the rated endurance used. It can exceed 100. |
+| Available spare | integer | % |  | Remaining spare capacity. |
+| Spare threshold | integer | % | hidden | Available spare below which the controller reports the available spare warning. |
+| Data read | integer | bytes | hidden | Data read over the controller's lifetime. |
+| Data written | integer | bytes |  | Data written over the controller's lifetime. |
+| Power-on time | duration | seconds |  | Time powered on over the controller's lifetime. |
+| Power cycles | integer | cycles | hidden | Power cycles over the controller's lifetime. |
+| Unsafe shutdowns | integer | shutdowns |  | Power losses without a shutdown notification. |
+| Media errors | integer | errors |  | Unrecovered data integrity errors. |
+| Error log entries | integer | entries |  | Entries added to the controller's error log over its lifetime. Many healthy drives report a non-zero count. |
+| Warning temp time | duration | seconds | hidden | Time above the warning composite temperature threshold. |
+| Critical temp time | duration | seconds | hidden | Time above the critical composite temperature threshold. |
+| Health log | string |  | hidden | `read`, `unreadable` when `nvme smart-log` failed, or `not read` when `nvme list` failed in that collection. |
+| Updated | timestamp |  | hidden | When the collection that read the row ended. |
+| rowOptions | none |  | hidden | Row presentation: critical when the controller reports a critical warning, warning when its health log was not read. |
+
+
+
 ## Troubleshooting
 
 ### Diagnostics
