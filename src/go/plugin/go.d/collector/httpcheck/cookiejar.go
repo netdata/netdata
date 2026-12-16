@@ -127,5 +127,5 @@ func addCookie(jar http.CookieJar, cookie *http.Cookie) {
 	if cookie.Secure {
 		cookieURL.Scheme = "https"
 	}
-	jar.SetCookies(cookieURL, append(jar.Cookies(cookieURL), cookie))
+	jar.SetCookies(cookieURL, []*http.Cookie{cookie})
 }
