@@ -83,7 +83,7 @@ func newHTTPRequest(ctx context.Context, cfg RequestConfig, readFile readCredent
 
 	req, err := http.NewRequestWithContext(ctx, method, cfg.URL, body)
 	if err != nil {
-		return nil, err
+		return nil, withoutURLCredentials(err, cfg.URL)
 	}
 
 	req.Header.Set("User-Agent", userAgent)
@@ -160,11 +160,25 @@ func newHTTPRequestWithPath(
 	// Join the paths properly
 	v, err := url.JoinPath(cfg.URL, urlPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to join URL path: %w", err)
+		return nil, fmt.Errorf("failed to join URL path: %w", withoutURLCredentials(err, cfg.URL))
 	}
 	cfg.URL = v
 
 	return newHTTPRequest(ctx, cfg, readFile)
+}
+
+// errUnparseableURL stands for the parse error of a URL that can contain credentials. The parse error repeats the URL,
+// and its cause can quote a part of the user name or password.
+var errUnparseableURL = errors.New(
+	"the URL cannot be parsed; if it contains a user name or password, percent-encode their special characters",
+)
+
+// withoutURLCredentials replaces a parse error of rawURL unless the URL has no user name and password.
+func withoutURLCredentials(err error, rawURL string) error {
+	if _, ok := errors.AsType[*url.Error](err); ok && strings.Contains(rawURL, "@") {
+		return errUnparseableURL
+	}
+	return err
 }
 
 // URLQuery creates a URL-encoded query string from a single key-value pair.

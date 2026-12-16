@@ -170,7 +170,7 @@ func proxyFunc(cfg ClientConfig) (func(*http.Request) (*url.URL, error), error) 
 	if cfg.ProxyURL != "" {
 		proxyURL, err := url.Parse(cfg.ProxyURL)
 		if err != nil {
-			return nil, fmt.Errorf("error on parsing proxy URL '%s': %w", cfg.ProxyURL, err)
+			return nil, fmt.Errorf("invalid 'proxy_url': %w", errUnparseableURL)
 		}
 		proxy = http.ProxyURL(proxyURL)
 	}

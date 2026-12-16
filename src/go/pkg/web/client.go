@@ -46,7 +46,7 @@ func (c *Client) RequestXML(req *http.Request, in any, opts ...func(dec *xml.Dec
 func (c *Client) Request(req *http.Request, parse func(body io.Reader) error) error {
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("error on HTTP request to '%s': %w", req.URL, err)
+		return fmt.Errorf("error on HTTP request to '%s': %w", req.URL.Redacted(), err)
 	}
 
 	defer CloseBody(resp)
@@ -59,7 +59,7 @@ func (c *Client) Request(req *http.Request, parse func(body io.Reader) error) er
 
 	if parse != nil {
 		if err := parse(resp.Body); err != nil {
-			return fmt.Errorf("error on parsing response from '%s': %w", req.URL, err)
+			return fmt.Errorf("error on parsing response from '%s': %w", req.URL.Redacted(), err)
 		}
 	}
 
@@ -70,13 +70,14 @@ func (c *Client) handleNokCode(req *http.Request, resp *http.Response) error {
 	if c.onNokCode != nil {
 		handled, err := c.onNokCode(resp)
 		if err != nil {
-			return fmt.Errorf("%s '%s' returned HTTP status code: %d (%w)", req.Method, req.URL, resp.StatusCode, err)
+			return fmt.Errorf("%s '%s' returned HTTP status code: %d (%w)",
+				req.Method, req.URL.Redacted(), resp.StatusCode, err)
 		}
 		if handled {
 			return nil
 		}
 	}
-	return fmt.Errorf("%s '%s' returned HTTP status code: %d", req.Method, req.URL, resp.StatusCode)
+	return fmt.Errorf("%s '%s' returned HTTP status code: %d", req.Method, req.URL.Redacted(), resp.StatusCode)
 }
 
 func CloseBody(resp *http.Response) {
