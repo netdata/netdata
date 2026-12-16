@@ -8,6 +8,8 @@ import (
 	_ "embed"
 	"errors"
 	"math"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -201,45 +203,167 @@ func TestCollector_Collect(t *testing.T) {
 
 func TestCollector_AdapterState(t *testing.T) {
 	for name, tc := range map[string]struct {
-		line string
-		want []string // dimensions with a value other than zero
+		states []string // of the virtual drives
+		want   []string // dimensions with a value other than zero
 	}{
 		"optimal": {
-			line: "State               : Optimal",
-			want: []string{"optimal"},
+			states: []string{"Optimal"},
+			want:   []string{"optimal"},
 		},
 		"degraded": {
-			line: "State               : Degraded",
-			want: []string{"degraded"},
+			states: []string{"Degraded"},
+			want:   []string{"degraded"},
 		},
 		"partially degraded": {
-			line: "State               : Partially Degraded",
-			want: []string{"partially_degraded"},
+			states: []string{"Partially Degraded"},
+			want:   []string{"partially_degraded"},
 		},
 		"failed": {
-			line: "State               : Failed",
-			want: []string{"failed"},
+			states: []string{"Failed"},
+			want:   []string{"failed"},
+		},
+		"offline": {
+			states: []string{"Offline"},
+			want:   []string{"failed"},
 		},
 		"unknown state": {
-			line: "State               : Offline",
+			states: []string{"Something New"},
 		},
 		"no state": {},
+		"all optimal": {
+			states: []string{"Optimal", "Optimal"},
+			want:   []string{"optimal"},
+		},
+		"optimal and unknown": {
+			states: []string{"Optimal", "Something New"},
+		},
+		"optimal and partially degraded": {
+			states: []string{"Optimal", "Partially Degraded"},
+			want:   []string{"partially_degraded"},
+		},
+		"unknown and partially degraded": {
+			states: []string{"Something New", "Partially Degraded"},
+			want:   []string{"partially_degraded"},
+		},
+		"partially degraded and degraded": {
+			states: []string{"Partially Degraded", "Degraded"},
+			want:   []string{"degraded"},
+		},
+		"degraded and offline": {
+			states: []string{"Degraded", "Offline"},
+			want:   []string{"failed"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newTestCollector(&fakeMegaCLI{
-				adapters: []byte("Adapter #1\n" + tc.line + "\nPD: 0 Information\nWWN: disk1\n"),
-			})
-			states := chartValues(collectPlan(t, c, newTestEngine(t, c)))["megacli.adapter_health_state"]
-			require.NotEmpty(t, states)
-			var active []string
-			for state, value := range states {
-				if value != 0 {
-					active = append(active, state)
+			for range 2 {
+				var report strings.Builder
+				report.WriteString("Adapter #1\n")
+				for _, state := range tc.states {
+					report.WriteString("State               : " + state + "\n")
 				}
+				report.WriteString("PD: 0 Information\nWWN: disk1\n")
+
+				c := newTestCollector(&fakeMegaCLI{
+					adapters: []byte(report.String()),
+				})
+				states := chartValues(collectPlan(t, c, newTestEngine(t, c)))["megacli.adapter_health_state"]
+				require.NotEmpty(t, states)
+				var active []string
+				for state, value := range states {
+					if value != 0 {
+						active = append(active, state)
+					}
+				}
+				assert.Equal(t, tc.want, active, "virtual drives: %v", tc.states)
+
+				// The order of the virtual drives must not matter.
+				slices.Reverse(tc.states)
 			}
-			assert.Equal(t, tc.want, active)
 		})
 	}
+}
+
+// MegaCLI restarts the PD numbers for every span and virtual drive, and lists a physical drive once
+// for each virtual drive of its disk group.
+func TestCollector_SeveralVirtualDrives(t *testing.T) {
+	c := newTestCollector(&fakeMegaCLI{
+		adapters: []byte(`Adapter #0
+
+Number of Virtual Disks: 3
+Virtual Drive: 0 (Target Id: 0)
+State               : Degraded
+Number of Spans: 2
+Span: 0 - Number of PDs: 2
+
+PD: 0 Information
+WWN: disk1
+Media Error Count: 1
+
+PD: 1 Information
+WWN: disk2
+Media Error Count: 2
+
+Span: 1 - Number of PDs: 2
+
+PD: 0 Information
+WWN: disk3
+Media Error Count: 3
+
+PD: 1 Information
+WWN: disk4
+Media Error Count: 4
+
+Virtual Drive: 1 (Target Id: 1)
+State               : Partially Degraded
+Number of Spans: 1
+Span: 0 - Number of PDs: 2
+
+PD: 0 Information
+WWN: disk5
+Media Error Count: 5
+
+PD: 1 Information
+WWN: disk6
+Media Error Count: 6
+
+Virtual Drive: 2 (Target Id: 2)
+State               : Optimal
+Number of Spans: 1
+Span: 0 - Number of PDs: 2
+
+PD: 0 Information
+WWN: disk5
+Media Error Count: 5
+
+PD: 1 Information
+WWN: disk6
+Media Error Count: 6
+
+Exit Code: 0x00
+`),
+	})
+	plan := collectPlan(t, c, newTestEngine(t, c))
+
+	mediaErrors := make(map[string]float64) // by WWN
+	for id, readings := range deviceReadings(c) {
+		if value, ok := readings["phys_drive_media_errors"]; ok {
+			mediaErrors[id] = value
+		}
+	}
+	assert.Equal(t, map[string]float64{
+		"disk1": 1,
+		"disk2": 2,
+		"disk3": 3,
+		"disk4": 4,
+		"disk5": 5,
+		"disk6": 6,
+	}, mediaErrors)
+	assert.Equal(t, map[string]float64{
+		"optimal":            0,
+		"degraded":           1,
+		"partially_degraded": 0,
+		"failed":             0,
+	}, chartValues(plan)["megacli.adapter_health_state"])
 }
 
 func TestCollector_MissingReadings(t *testing.T) {

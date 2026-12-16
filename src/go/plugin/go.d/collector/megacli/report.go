@@ -12,7 +12,7 @@ import (
 // contain gives the zero value, which has no readings.
 type raidReport struct {
 	adapters map[string]*adapterInfo // by adapter number, only adapters with physical drives
-	drives   map[string]driveInfo    // by WWN
+	drives   map[string]driveInfo    // by WWN, once even if several virtual drives share the drive
 	bbus     map[string]bbuInfo      // by adapter number
 }
 

@@ -6,8 +6,35 @@ import "strings"
 
 // adapterInfo is one adapter in the output of megacli-disk-info (-LDPDInfo).
 type adapterInfo struct {
-	state  string
-	drives map[string]*driveInfo // by PD number
+	state  virtualDriveState // the worst state among its virtual drives
+	drives []*driveInfo      // a drive repeats for each virtual drive it belongs to
+}
+
+// virtualDriveState goes from best to worst, so the greatest one is the state of an adapter with
+// several virtual drives. The zero value is no state.
+type virtualDriveState int
+
+const (
+	stateOptimal virtualDriveState = iota + 1
+	stateUnknown                   // worse than optimal, but never hides a known problem
+	statePartiallyDegraded
+	stateDegraded
+	stateFailed
+)
+
+func parseVirtualDriveState(value string) virtualDriveState {
+	switch strings.ToLower(value) {
+	case "optimal":
+		return stateOptimal
+	case "partially degraded":
+		return statePartiallyDegraded
+	case "degraded":
+		return stateDegraded
+	case "failed", "offline":
+		return stateFailed
+	default:
+		return stateUnknown
+	}
 }
 
 type driveInfo struct {
@@ -20,7 +47,8 @@ type driveInfo struct {
 	predictiveFailures string
 }
 
-// parseAdapters returns the adapters by number.
+// parseAdapters returns the adapters by number. MegaCLI prints one state for each virtual drive, and
+// restarts the PD numbers for every span and virtual drive.
 func parseAdapters(output []byte) map[string]*adapterInfo {
 	adapters := make(map[string]*adapterInfo)
 	var adapterNumber string
@@ -31,9 +59,7 @@ func parseAdapters(output []byte) map[string]*adapterInfo {
 		line = strings.TrimSpace(line)
 		if number, ok := strings.CutPrefix(line, "Adapter #"); ok {
 			adapterNumber = number
-			adapter = &adapterInfo{
-				drives: make(map[string]*driveInfo),
-			}
+			adapter = &adapterInfo{}
 			adapters[adapterNumber] = adapter
 			drive = nil
 			continue
@@ -45,13 +71,12 @@ func parseAdapters(output []byte) map[string]*adapterInfo {
 		name, value := cutField(line)
 		switch name {
 		case "State":
-			adapter.state = value
+			adapter.state = max(adapter.state, parseVirtualDriveState(value))
 		case "PD": // PD: 0 Information
-			pdNumber, _, _ := strings.Cut(value, " ")
 			drive = &driveInfo{
 				adapterNumber: adapterNumber,
 			}
-			adapter.drives[pdNumber] = drive
+			adapter.drives = append(adapter.drives, drive)
 		default:
 			if drive != nil {
 				drive.setField(name, value)
@@ -67,7 +92,7 @@ func (d *driveInfo) setField(name, value string) {
 		d.wwn = value
 	case "Slot Number":
 		d.slotNumber = value
-	case "Drive's position":
+	case "Drive's position", "Drive's postion": // old MegaCLI versions have the typo
 		d.position = value
 	case "PD Type":
 		d.driveType = value

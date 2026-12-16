@@ -29,7 +29,7 @@ modules:
         metrics_description: |
           Monitor MegaRAID hardware RAID with MegaCLI: adapter health, physical drive errors, and the condition of the backup battery (BBU).
 
-          - **Adapters**: whether the RAID is optimal, degraded, partially degraded, or failed.
+          - **Adapters**: the worst state among the virtual drives of each adapter: optimal, partially degraded, degraded, or failed.
           - **Physical drives**: the rates of media errors and predicted failures. The charts of each drive are labeled with its World Wide Name, slot, position, and type.
           - **BBUs**: relative charge, temperature, recharge cycles, and the share of the design capacity the battery has lost.
 
@@ -58,7 +58,8 @@ modules:
         limits:
           description: |
             - Only physical drives that belong to a virtual drive are monitored. Hot spares and unconfigured drives are not.
-            - On an adapter with several virtual drives, or with a virtual drive that has several spans (RAID 10, 50, or 60), some physical drives can be missing, and the adapter state is the state of the last virtual drive MegaCLI lists. A degraded virtual drive can go unnoticed: also check such adapters with `megacli -LDInfo -Lall -aAll`.
+            - Drives are told apart by their World Wide Name. If MegaCLI does not report it, as old versions do, only one of those drives is monitored.
+            - The adapter chart and its alert do not show which virtual drive has a problem. To find it, run `megacli -LDInfo -Lall -aAll`.
             - If the BBU query fails once, for example because the adapter has no BBU, the job does not query BBUs again until Netdata restarts. Adapters and drives are still monitored.
             - A BBU has a capacity degradation chart only if it reported both its full charge capacity and its design capacity when Netdata first saw it.
             - An adapter, drive, or BBU that MegaCLI no longer reports keeps its charts, with gaps, until Netdata restarts. A drive also keeps its first slot and position labels until then.
@@ -172,7 +173,7 @@ modules:
       availability: []
       scopes:
         - name: adapter
-          description: One MegaRAID adapter with at least one virtual drive. In a state other than the four below, such as `Offline`, all dimensions of the health chart are zero.
+          description: One MegaRAID adapter with at least one virtual drive. The health chart shows the worst state among its virtual drives, with `Offline` counted as `failed`. If the worst state is not one of the four below, all dimensions are zero.
           labels:
             - name: adapter_number
               description: Number of the adapter, starting at `0`.
@@ -187,7 +188,7 @@ modules:
                 - name: partially_degraded
                 - name: failed
         - name: physical drive
-          description: One physical drive that belongs to a virtual drive.
+          description: One physical drive that belongs to a virtual drive. A drive shared by several virtual drives is shown once.
           labels:
             - name: adapter_number
               description: Number of the adapter the drive is connected to.
