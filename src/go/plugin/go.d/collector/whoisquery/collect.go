@@ -2,22 +2,36 @@
 
 package whoisquery
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+	"math"
+)
 
-func (c *Collector) collect() (map[string]int64, error) {
-	remainingTime, err := c.prov.remainingTime()
+func (c *Collector) collect(ctx context.Context) error {
+	remaining, err := c.remainingTime(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%v (source: %s)", err, c.Source)
+		return err
 	}
 
-	mx := make(map[string]int64)
-	c.collectExpiration(mx, remainingTime)
-
-	return mx, nil
+	c.metrics.expiry.Observe(math.Trunc(remaining))
+	c.metrics.daysUntilWarn.Observe(float64(c.DaysUntilWarn))
+	c.metrics.daysUntilCrit.Observe(float64(c.DaysUntilCrit))
+	return nil
 }
 
-func (c *Collector) collectExpiration(mx map[string]int64, remainingTime float64) {
-	mx["expiry"] = int64(remainingTime)
-	mx["days_until_expiration_warning"] = c.DaysUntilWarn
-	mx["days_until_expiration_critical"] = c.DaysUntilCrit
+func (c *Collector) remainingTime(ctx context.Context) (float64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	// The WHOIS client supports a timeout but does not accept a context.
+	remaining, err := c.prov.remainingTime()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return 0, ctxErr
+	}
+	if err != nil {
+		return 0, fmt.Errorf("%w (source: %s)", err, c.Source)
+	}
+	return remaining, nil
 }

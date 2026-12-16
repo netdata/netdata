@@ -5,7 +5,7 @@ package whoisquery
 import (
 	"errors"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 func (c *Collector) validateConfig() error {
@@ -15,18 +15,17 @@ func (c *Collector) validateConfig() error {
 	return nil
 }
 
-func (c *Collector) initProvider() (provider, error) {
-	return newProvider(c.Config)
+type collectorMetrics struct {
+	expiry        metrix.SnapshotGauge
+	daysUntilWarn metrix.SnapshotGauge
+	daysUntilCrit metrix.SnapshotGauge
 }
 
-func (c *Collector) initCharts() *collectorapi.Charts {
-	charts := baseCharts.Copy()
-
-	for _, chart := range *charts {
-		chart.Labels = []collectorapi.Label{
-			{Key: "domain", Value: c.Source},
-		}
+func newCollectorMetrics(store metrix.CollectorStore, domain string) collectorMetrics {
+	meter := store.Write().SnapshotMeter("").WithLabels(metrix.Label{Key: "domain", Value: domain})
+	return collectorMetrics{
+		expiry:        meter.Gauge("expiry"),
+		daysUntilWarn: meter.Gauge("days_until_expiration_warning"),
+		daysUntilCrit: meter.Gauge("days_until_expiration_critical"),
 	}
-
-	return charts
 }

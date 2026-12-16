@@ -8,130 +8,177 @@ import (
 	"os"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-)
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	configJSON, err := os.ReadFile("testdata/config.json")
+	require.NoError(t, err)
+	configYAML, err := os.ReadFile("testdata/config.yaml")
+	require.NoError(t, err)
+	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
 }
 
-func TestCollector_Cleanup(t *testing.T) {
-	New().Cleanup(context.Background())
-}
+func TestCollector_ChartTemplate(t *testing.T) {
+	template := New().ChartTemplateYAML()
+	collecttest.AssertChartTemplateSchema(t, template)
+	spec, err := charttpl.DecodeYAML([]byte(template))
+	require.NoError(t, err)
+	_, err = chartengine.Compile(spec, 1)
+	require.NoError(t, err)
 
-func TestCollector_Charts(t *testing.T) {
-	collr := New()
-	collr.Source = "example.com"
-	require.NoError(t, collr.Init(context.Background()))
-
-	assert.NotNil(t, collr.Charts())
+	metadata, err := os.ReadFile("metadata.yaml")
+	require.NoError(t, err)
+	health, err := os.ReadFile("../../../../../health/health.d/whoisquery.conf")
+	require.NoError(t, err)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
+	// The alert converts seconds to days, so its display unit differs from the chart's.
+	// The integrations tests check its expressions against the documented dimension and template variables.
 }
 
 func TestCollector_Init(t *testing.T) {
-	const net = iota
+	c := New()
+	require.ErrorContains(t, c.Init(t.Context()), "source is not set")
+	c.Cleanup(t.Context())
+
+	c.Source = "example.org"
+	require.NoError(t, c.Init(t.Context()))
+	assert.IsType(t, &whoisClient{}, c.prov)
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
+}
+
+func TestCollector_Check(t *testing.T) {
+	c := New()
+	c.Source = "example.org"
+	require.NoError(t, c.Init(t.Context()))
+
+	probeErr := errors.New("WHOIS failed")
+	c.prov = mockProvider{err: probeErr}
+	require.ErrorIs(t, c.Check(t.Context()), probeErr)
+
+	c.prov = mockProvider{seconds: 12345.678}
+	require.NoError(t, c.Check(t.Context()))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+}
+
+func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		config       Config
-		providerType int
-		err          bool
+		seconds float64
+		want    float64
 	}{
-		"ok from net": {
-			config:       Config{Source: "example.org"},
-			providerType: net,
-		},
-		"empty source": {
-			config: Config{Source: ""},
-			err:    true,
-		},
+		"registered": {seconds: 12345.678, want: 12345},
+		"at expiry":  {seconds: 0, want: 0},
+		"expired":    {seconds: -42.75, want: -42},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+			c := New()
+			c.Source = "Example.ORG."
+			require.NoError(t, c.Init(t.Context()))
+			c.prov = mockProvider{seconds: test.seconds}
 
-			if test.err {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				require.NoError(t, collr.Init(context.Background()))
-
-				var typeOK bool
-				if test.providerType == net {
-					_, typeOK = collr.prov.(*whoisClient)
-				}
-
-				assert.True(t, typeOK)
-			}
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]float64{
+				`expiry{domain="Example.ORG."}`:                         test.want,
+				`days_until_expiration_warning{domain="Example.ORG."}`:  30,
+				`days_until_expiration_critical{domain="Example.ORG."}`: 15,
+			}, got)
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func TestCollector_Check(t *testing.T) {
-	collr := New()
-	collr.prov = &mockProvider{remTime: 12345.678}
+func TestCollector_AlertInputs(t *testing.T) {
+	creator := collectorapi.DefaultRegistry["whoisquery"]
+	require.NotNil(t, creator.CreateV2)
+	assert.True(t, creator.StoreFirst)
+	assert.Equal(t, 60, creator.UpdateEvery)
+	c := creator.CreateV2().(*Collector)
+	c.Source = "example.org"
+	c.DaysUntilWarn, c.DaysUntilCrit = 45, 7
+	require.NoError(t, c.Init(t.Context()))
+	c.prov = mockProvider{seconds: 12345}
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
 
-	assert.NoError(t, collr.Check(context.Background()))
-}
-
-func TestCollector_Check_ReturnsFalseOnProviderError(t *testing.T) {
-	collr := New()
-	collr.prov = &mockProvider{err: true}
-
-	assert.Error(t, collr.Check(context.Background()))
-}
-
-func TestCollector_Collect(t *testing.T) {
-	collr := New()
-	collr.Source = "example.com"
-	require.NoError(t, collr.Init(context.Background()))
-	collr.prov = &mockProvider{remTime: 12345}
-
-	mx := collr.Collect(context.Background())
-
-	expected := map[string]int64{
-		"expiry":                         12345,
-		"days_until_expiration_warning":  30,
-		"days_until_expiration_critical": 15,
+	engine, err := chartengine.New()
+	require.NoError(t, err)
+	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadFlatten()))
+	require.NoError(t, err)
+	variables := make(map[string]float64)
+	for _, action := range attempt.Plan().Actions {
+		switch a := action.(type) {
+		case chartengine.CreateChartAction:
+			assert.Equal(t, map[string]string{"domain": c.Source}, a.Labels)
+		case chartengine.UpdateChartAction:
+			for _, v := range a.Variables {
+				variables[v.Name] = v.Value
+			}
+		}
 	}
-
-	assert.NotZero(t, mx)
-	assert.Equal(t, expected, mx)
-	collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+	require.NoError(t, attempt.Commit())
+	assert.Equal(t, map[string]float64{
+		"days_until_expiration_warning":  float64(c.DaysUntilWarn),
+		"days_until_expiration_critical": float64(c.DaysUntilCrit),
+	}, variables)
 }
 
-func TestCollector_Collect_ReturnsNilOnProviderError(t *testing.T) {
-	collr := New()
-	collr.Source = "example.com"
-	require.NoError(t, collr.Init(context.Background()))
-	collr.prov = &mockProvider{err: true}
+func TestCollector_CollectFailureAndRecovery(t *testing.T) {
+	c := New()
+	c.Source = "example.org"
+	require.NoError(t, c.Init(t.Context()))
+	store, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cc := store.CycleController()
+	c.prov = mockProvider{seconds: 123}
+	cc.BeginCycle()
+	require.NoError(t, c.Collect(t.Context()))
+	require.NoError(t, cc.CommitCycleSuccess())
 
-	assert.Nil(t, collr.Collect(context.Background()))
+	queryErr := errors.New("WHOIS failed")
+	c.prov = mockProvider{err: queryErr}
+	cc.BeginCycle()
+	err := c.Collect(t.Context())
+	require.ErrorIs(t, err, queryErr)
+	assert.ErrorContains(t, err, c.Source)
+	cc.AbortCycle()
+
+	labels := metrix.Labels{"domain": c.Source}
+	_, fresh := store.Read().Value("expiry", labels)
+	assert.False(t, fresh)
+	value, ok := store.Read(metrix.ReadRaw()).Value("expiry", labels)
+	require.True(t, ok)
+	assert.Equal(t, 123.0, value)
+
+	c.prov = mockProvider{seconds: 60}
+	cc.BeginCycle()
+	require.NoError(t, c.Collect(t.Context()))
+	require.NoError(t, cc.CommitCycleSuccess())
+	value, ok = store.Read().Value("expiry", labels)
+	require.True(t, ok)
+	assert.Equal(t, 60.0, value)
 }
 
 type mockProvider struct {
-	remTime float64
-	err     bool
+	seconds float64
+	err     error
 }
 
 func (m mockProvider) remainingTime() (float64, error) {
-	if m.err {
-		return 0, errors.New("mock remaining time error")
-	}
-	return m.remTime, nil
+	return m.seconds, m.err
 }
