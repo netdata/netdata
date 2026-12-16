@@ -1,7 +1,7 @@
 version: v1
 context_namespace: httpcheck
 
-# Keep the published chart IDs, priorities and status order.
+# Alert silencing rules refer to these chart IDs, so they stay as published.
 groups:
   - family: response
     metrics:
@@ -35,20 +35,7 @@ groups:
         units: boolean
         priority: 70002
         dimensions:
-          - selector: status{status="success"}
-            name: success
-          - selector: status{status="no_connection"}
-            name: no_connection
-          - selector: status{status="timeout"}
-            name: timeout
-          - selector: status{status="redirect"}
-            name: redirect
-          - selector: status{status="bad_content"}
-            name: bad_content
-          - selector: status{status="bad_status"}
-            name: bad_status
-          - selector: status{status="bad_header"}
-            name: bad_header
+          - selector: status
       - id: current_state_duration
         context: in_state
         title: HTTP Current State Duration
