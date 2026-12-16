@@ -1,54 +1,199 @@
 {
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "HTTPCheck collector configuration.",
+    "title": "HTTP Endpoints collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 5
-      },
       "url": {
         "title": "URL",
-        "description": "The URL of the HTTP endpoint.",
+        "description": "URL of the HTTP endpoint to check.",
         "type": "string",
         "format": "uri"
       },
       "timeout": {
         "title": "Timeout",
-        "description": "The timeout in seconds for the HTTP request.",
+        "description": "HTTP request timeout, in seconds.",
         "type": "number",
         "minimum": 0.5,
         "default": 1
       },
-      "not_follow_redirects": {
-        "title": "Not follow redirects",
-        "description": "If set, the client will not follow HTTP redirects automatically.",
-        "type": "boolean"
-      },
       "method": {
         "title": "Method",
-        "description": "The [HTTP method](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods) to use for the request. An empty string means `GET`.",
+        "description": "HTTP method of the request, such as `GET`, `HEAD`, or `POST`.",
         "type": "string",
         "default": "GET",
         "examples": [
           "GET",
+          "HEAD",
           "POST",
           "PUT",
           "PATCH"
         ]
       },
+      "headers": {
+        "title": "Headers",
+        "description": "HTTP headers to add to the request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
       "body": {
         "title": "Body",
-        "description": "The body content to send along with the HTTP request (if applicable).",
+        "description": "Body of the request, for methods such as `POST` and `PUT`.",
         "type": "string"
       },
+      "not_follow_redirects": {
+        "title": "Reject redirects",
+        "description": "Check the redirect response itself instead of following it. The status is `redirect`, unless you accept its status code.",
+        "type": "boolean",
+        "default": false
+      },
+      "force_http2": {
+        "title": "Force HTTP/2",
+        "description": "Use HTTP/2 for every request, over plain TCP (h2c) when the URL starts with `http://`. The endpoint must support it.",
+        "type": "boolean",
+        "default": false
+      },
+      "status_accepted": {
+        "title": "Accepted status codes",
+        "description": "HTTP status codes of a healthy endpoint. Any other code is reported as `bad_status`.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "title": "Code",
+          "type": "integer",
+          "minimum": 100,
+          "default": 200
+        },
+        "minItems": 1,
+        "uniqueItems": true,
+        "default": [
+          200
+        ]
+      },
+      "response_match": {
+        "title": "Response body pattern",
+        "description": "[Regular expression](https://github.com/google/re2/wiki/Syntax) that must match the response body. Leave empty to accept any body.",
+        "type": "string"
+      },
+      "header_match": {
+        "title": "Response header rules",
+        "description": "Rules that the response headers must all satisfy. Leave empty to skip this check.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "title": "Rule",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "key": {
+              "title": "Header name",
+              "description": "Name of the response header to check.",
+              "type": "string"
+            },
+            "value": {
+              "title": "Value pattern",
+              "description": "[Pattern](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#supported-format) that must match the header value. Leave empty to check only that the header is present.",
+              "type": "string"
+            },
+            "exclude": {
+              "title": "Invert the rule",
+              "description": "Require that the header is absent or, with a value pattern, that its value does not match.",
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": [
+            "key"
+          ]
+        }
+      },
+      "username": {
+        "title": "Username",
+        "description": "Username for HTTP basic authentication.",
+        "type": "string"
+      },
+      "password": {
+        "title": "Password",
+        "description": "Password for HTTP basic authentication.",
+        "type": "string"
+      },
+      "bearer_token_file": {
+        "title": "Bearer token file",
+        "description": "Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.",
+        "type": "string"
+      },
+      "cookie_file": {
+        "title": "Cookie file",
+        "description": "Path to a file with the cookies to send, in the [Netscape format](https://everything.curl.dev/http/cookies/fileformat.html).",
+        "type": "string"
+      },
+      "tls_skip_verify": {
+        "title": "Skip TLS verification",
+        "description": "Skip verification of the server certificate chain and hostname.",
+        "type": "boolean",
+        "default": false
+      },
+      "tls_ca": {
+        "title": "TLS CA",
+        "description": "Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_cert": {
+        "title": "TLS client certificate",
+        "description": "Path to a client certificate file for mutual TLS. Requires a client key.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_key": {
+        "title": "TLS client key",
+        "description": "Path to the client key file for mutual TLS. Requires a client certificate.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "proxy_url": {
+        "title": "Proxy URL",
+        "description": "HTTP proxy URL. Leave empty to use the proxy environment variables.",
+        "type": "string"
+      },
+      "proxy_username": {
+        "title": "Proxy username",
+        "description": "Username for proxy authentication.",
+        "type": "string"
+      },
+      "proxy_password": {
+        "title": "Proxy password",
+        "description": "Password for proxy authentication.",
+        "type": "string"
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 5
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       },
       "ha": {
@@ -91,139 +236,6 @@
             }
           }
         ]
-      },
-      "status_accepted": {
-        "title": "Status code check",
-        "description": "Specifies the list of **HTTP response status codes** that are considered **acceptable**. Responses with status codes not included in this list will be categorized as 'bad status' in the status chart.",
-        "type": [
-          "array",
-          "null"
-        ],
-        "items": {
-          "title": "Code",
-          "type": "integer",
-          "minimum": 100,
-          "default": 200
-        },
-        "minItems": 1,
-        "uniqueItems": true,
-        "default": [
-          200
-        ]
-      },
-      "response_match": {
-        "title": "Content check",
-        "description": "Specifies a [regular expression](https://regex101.com/) pattern to match against the content (body) of the HTTP response. This check is performed only if the response's status code is accepted.",
-        "type": "string"
-      },
-      "header_match": {
-        "title": "Header check",
-        "description": "Specifies a set of rules to check for specific key-value pairs in the HTTP headers of the response.",
-        "type": [
-          "array",
-          "null"
-        ],
-        "items": {
-          "type": [
-            "object",
-            "null"
-          ],
-          "properties": {
-            "exclude": {
-              "title": "Exclude",
-              "description": "Determines whether the rule checks for the presence or absence of the specified key-value pair in the HTTP headers.",
-              "type": "boolean"
-            },
-            "key": {
-              "title": "Header key",
-              "description": "Specifies the exact name of the HTTP header to check for.",
-              "type": "string"
-            },
-            "value": {
-              "title": "Header value pattern",
-              "description": "Specifies the [matcher pattern](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/pkg/matcher#readme) to match against the value of the specified header.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "key",
-            "value"
-          ]
-        }
-      },
-      "username": {
-        "title": "Username",
-        "description": "The username for basic authentication.",
-        "type": "string"
-      },
-      "password": {
-        "title": "Password",
-        "description": "The password for basic authentication.",
-        "type": "string"
-      },
-      "cookie_file": {
-        "title": "Cookie file",
-        "description": "Specifies the path to the file containing cookies. For more information about the cookie file format, see [cookie file format](https://everything.curl.dev/http/cookies/fileformat.html).",
-        "type": "string"
-      },
-      "bearer_token_file": {
-        "title": "Bearer Token File",
-        "description": "Path to a file containing a bearer token for HTTP authentication.",
-        "type": "string"
-      },
-      "force_http2": {
-        "title": "Force HTTP2",
-        "description": "If set, forces the use of HTTP/2 protocol for all requests, even over plain TCP (h2c).",
-        "type": "boolean"
-      },
-      "proxy_url": {
-        "title": "Proxy URL",
-        "description": "The URL of the proxy server.",
-        "type": "string"
-      },
-      "proxy_username": {
-        "title": "Proxy username",
-        "description": "The username for proxy authentication.",
-        "type": "string"
-      },
-      "proxy_password": {
-        "title": "Proxy password",
-        "description": "The password for proxy authentication.",
-        "type": "string"
-      },
-      "headers": {
-        "title": "Headers",
-        "description": "Additional HTTP headers to include in the request.",
-        "type": [
-          "object",
-          "null"
-        ],
-        "additionalProperties": {
-          "type": "string"
-        }
-      },
-      "tls_skip_verify": {
-        "title": "Skip TLS verification",
-        "description": "If set, TLS certificate verification will be skipped.",
-        "type": "boolean"
-      },
-      "tls_ca": {
-        "title": "TLS CA",
-        "description": "The path to the CA certificate file for TLS verification.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "tls_cert": {
-        "title": "TLS certificate",
-        "description": "The path to the client certificate file for TLS authentication.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "tls_key": {
-        "title": "TLS key",
-        "description": "The path to the client key file for TLS authentication.",
-        "type": "string",
-        "pattern": "^$|^/"
       }
     },
     "required": [
@@ -258,16 +270,20 @@
     "ui:options": {
       "tabs": [
         {
-          "title": "Base",
+          "title": "Target",
           "fields": [
-            "update_every",
             "url",
-            "timeout",
-            "not_follow_redirects",
+            "timeout"
+          ]
+        },
+        {
+          "title": "Request",
+          "fields": [
             "method",
+            "headers",
             "body",
-            "vnode",
-            "ha"
+            "not_follow_redirects",
+            "force_http2"
           ]
         },
         {
@@ -283,6 +299,7 @@
           "fields": [
             "username",
             "password",
+            "bearer_token_file",
             "cookie_file"
           ]
         },
@@ -304,22 +321,72 @@
           ]
         },
         {
-          "title": "Headers",
+          "title": "Collection",
           "fields": [
-            "headers"
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
           ]
         }
       ]
     },
-    "bearer_token_file": {
-      "ui:help": "The token is sent in the Authorization header as `Bearer <token>`. **Takes priority over basic authentication**.",
-      "ui:widget": "hidden"
+    "url": {
+      "ui:placeholder": "http://127.0.0.1:8080/health",
+      "ui:help": "The URL appears in the `url` label of every chart and in alert notifications, so do not put secrets in it."
+    },
+    "timeout": {
+      "ui:help": "Accepts decimals, for example `1.5`."
+    },
+    "body": {
+      "ui:widget": "textarea",
+      "ui:help": "Set the `Content-Type` header on this tab if the endpoint needs it. Netdata does not add one."
     },
     "force_http2": {
-      "ui:widget": "hidden"
+      "ui:help": "These requests go directly to the endpoint. The Proxy tab and the proxy environment variables do not apply to them."
+    },
+    "response_match": {
+      "ui:placeholder": "\"status\":\\s*\"ok\"",
+      "ui:help": "The pattern can match any part of the body. Use `^` and `$` to match the whole body, and `(?i)` at the start to ignore case."
+    },
+    "header_match": {
+      "ui:listFlavour": "list",
+      "items": {
+        "key": {
+          "ui:placeholder": "Content-Type"
+        },
+        "value": {
+          "ui:placeholder": "* application/json*",
+          "ui:help": "The first character selects the format:\n\n- `= nosniff`: equal to the text\n- `* application/json*`: wildcards\n- `~ ^max-age=[0-9]+$`: regular expression"
+        }
+      }
+    },
+    "password": {
+      "ui:widget": "password"
+    },
+    "bearer_token_file": {
+      "ui:placeholder": "/run/secrets/health-token"
+    },
+    "cookie_file": {
+      "ui:placeholder": "/etc/netdata/cookies.txt"
+    },
+    "proxy_url": {
+      "ui:placeholder": "http://proxy.example.com:3128"
+    },
+    "proxy_username": {
+      "ui:help": "The user name and password reach the proxy only when the endpoint URL starts with `http://`. For an `https://` endpoint, put them in the proxy URL instead."
+    },
+    "proxy_password": {
+      "ui:widget": "password"
     },
     "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+      "ui:placeholder": "website",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
     "ha": {
       "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
@@ -331,21 +398,6 @@
       "group": {
         "ui:placeholder": "dc1"
       }
-    },
-    "url": {
-      "ui:placeholder": "http://127.0.0.1"
-    },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
-    },
-    "body": {
-      "ui:widget": "textarea"
-    },
-    "password": {
-      "ui:widget": "password"
-    },
-    "proxy_password": {
-      "ui:widget": "password"
     }
   }
 }

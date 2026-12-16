@@ -32,6 +32,9 @@ type (
 func defaultConfig() Config {
 	return Config{
 		HTTPConfig: web.HTTPConfig{
+			RequestConfig: web.RequestConfig{
+				Method: http.MethodGet,
+			},
 			ClientConfig: web.ClientConfig{
 				Timeout: confopt.Duration(time.Second),
 			},
