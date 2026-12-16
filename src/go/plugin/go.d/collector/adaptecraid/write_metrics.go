@@ -8,40 +8,51 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-// Write every known device, leaving gaps for missing devices and readings.
-func (c *Collector) writeMetrics(devices deviceSnapshot) {
-	for number, labels := range c.logical {
-		ok, critical := math.NaN(), math.NaN()
-		if ld := devices.logical[number]; ld != nil {
-			ok, critical = healthValues(isOkLDStatus(ld))
-		}
-		c.metrics.logical.ObserveFields(map[string]metrix.SampleValue{
-			"ok":       ok,
-			"critical": critical,
-		}, labels)
+// writeMetrics writes every tracked device, so a device that the report does not list keeps its charts.
+func (c *Collector) writeMetrics(report *deviceReport) {
+	for number, labels := range c.logicalDevices {
+		c.mx.writeLogicalDevice(labels, report.logical[number])
 	}
-
-	for number, charts := range c.physical {
-		ok, critical := math.NaN(), math.NaN()
-		warnings, temperature := math.NaN(), math.NaN()
-		if pd := devices.physical[number]; pd != nil {
-			ok, critical = healthValues(isOkPDState(pd))
-			warnings, temperature = pd.smartWarnings, pd.temperature
-		}
-		c.metrics.physical.ObserveFields(map[string]metrix.SampleValue{
-			"ok":             ok,
-			"critical":       critical,
-			"smart_warnings": warnings,
-		}, charts.labels)
-		if charts.temperature {
-			c.metrics.temperature.ObserveFields(map[string]metrix.SampleValue{
-				"celsius": temperature,
-			}, charts.labels)
-		}
+	for number, tracked := range c.physicalDevices {
+		c.mx.writePhysicalDevice(tracked, report.physical[number])
 	}
 }
 
-func healthValues(healthy bool) (ok, critical float64) {
+// writeLogicalDevice writes gaps when device is nil.
+func (m *deviceMetrics) writeLogicalDevice(labels metrix.LabelSet, device *logicalDevice) {
+	ok, critical := math.NaN(), math.NaN()
+	if device != nil {
+		ok, critical = healthValues(device.healthy())
+	}
+
+	m.logicalDevice.ObserveFields(map[string]metrix.SampleValue{
+		"ok":       ok,
+		"critical": critical,
+	}, labels)
+}
+
+// writePhysicalDevice writes gaps when device is nil.
+func (m *deviceMetrics) writePhysicalDevice(tracked trackedPhysicalDevice, device *physicalDevice) {
+	ok, critical := math.NaN(), math.NaN()
+	smartWarnings, temperature := math.NaN(), math.NaN()
+	if device != nil {
+		ok, critical = healthValues(device.healthy())
+		smartWarnings, temperature = device.smartWarnings, device.temperature
+	}
+
+	m.physicalDevice.ObserveFields(map[string]metrix.SampleValue{
+		"ok":             ok,
+		"critical":       critical,
+		"smart_warnings": smartWarnings,
+	}, tracked.labels)
+	if tracked.hasTemperature {
+		m.physicalTemperature.ObserveFields(map[string]metrix.SampleValue{
+			"celsius": temperature,
+		}, tracked.labels)
+	}
+}
+
+func healthValues(healthy bool) (ok, critical metrix.SampleValue) {
 	if healthy {
 		return 1, 0
 	}

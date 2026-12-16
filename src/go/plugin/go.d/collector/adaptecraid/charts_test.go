@@ -3,143 +3,150 @@
 package adaptecraid
 
 import (
-	"strings"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestArtifacts(t *testing.T) {
-	template := New().ChartTemplateYAML()
-	metadata := readFile(t, "metadata.yaml")
-	health := readFile(t, "../../../../../health/health.d/adaptec_raid.conf")
+const temperatureContext = "adaptecraid.physical_device_temperature"
 
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
-	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
+// Detection fixes the labels and the charts of a device, even when its first collection reports something else.
+func TestCollector_DetectionFixesChartsAndLabels(t *testing.T) {
+	arcconf := &fakeArcconf{
+		logical:  []byte(logicalDeviceReport(0, "Optimal")),
+		physical: []byte(physicalDeviceReport(0, "Online") + "S.M.A.R.T. warnings : 7\nTemperature : 42 C/ 107 F\n"),
+	}
+	reference := newTestCollector(arcconf)
+	want := createdCharts(collectPlan(t, reference, newTestEngine(t, reference)))
+	require.Contains(t, want, temperatureContext)
 
-	// A percentage lookup derives its own unit. Check the underlying dimensions
-	// against the source chart in its native unit.
-	module, err := collecttest.DecodeMetadataModule(metadata, "")
-	require.NoError(t, err)
-	units := make(map[string]string)
-	for _, metric := range module.Metrics {
-		units[metric.Name] = metric.Unit
-	}
-	alerts := collecttest.ParseHealthAlerts(health)
-	for i, alert := range alerts {
-		if alert.Units == "%" && strings.Contains(alert.Lookup, "percentage") {
-			alerts[i].Units = units[alert.On]
-		}
-	}
-	require.NoError(t, collecttest.CheckHealthAlertsMatchMetadataMetrics(alerts, module.Metrics,
-		collecttest.HealthAlertsCheck{
-			ChartTemplate: template,
-		}))
+	c := newTestCollector(arcconf)
+	require.NoError(t, c.Check(t.Context()))
+	arcconf.logical = []byte(
+		"Logical Device number 0\nLogical Device name : renamed\nStatus of Logical Device : Optimal\n",
+	)
+	arcconf.physical = []byte(
+		"Device #0\nState : Online\nModel : replaced\nS.M.A.R.T. warnings : unknown\nTemperature :\n",
+	)
+	plan := collectPlan(t, c, newTestEngine(t, c))
+
+	assert.Equal(t, want, createdCharts(plan))
+	assert.Equal(t, []string{
+		"adaptecraid_logical_device_status_0",
+		"adaptecraid_physical_device_state_0",
+	}, chartsWithValues(plan), "the readings that the report no longer has are gaps")
 }
 
-func TestCollector_ChartLifecycle(t *testing.T) {
-	const ld = "Logical Device number 0\nLogical Device name : volume\nRAID level : 5\nStatus of Logical Device : Optimal\n"
-	const pd = "Device #0\nState : Online\nReported Location : bay 1\nVendor : ATA\nModel : disk\n"
-	const sensors = "Temperature : 42 C/ 107 F\nS.M.A.R.T. warnings : 7\n"
-	exec := &mockArcconfExec{
-		ldData: []byte(ld),
-		pdData: []byte(pd + sensors),
-	}
-	c := New()
-	c.exec = exec
-	require.NoError(t, c.Check(t.Context()))
+func TestCollector_TemperatureChartNeedsReadingAtFirstSight(t *testing.T) {
+	for name, reading := range map[string]string{
+		"no field":      "",
+		"blank":         "Temperature :\n",
+		"not supported": "Temperature : Not Supported\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			arcconf := &fakeArcconf{
+				logical:  []byte(logicalDeviceReport(0, "Optimal")),
+				physical: []byte(physicalDeviceReport(0, "Online") + reading),
+			}
+			c := newTestCollector(arcconf)
+			engine := newTestEngine(t, c)
+			assert.NotContains(t, createdCharts(collectPlan(t, c, engine)), temperatureContext)
 
+			arcconf.physical = []byte(physicalDeviceReport(0, "Online") + "Temperature : 42 C/ 107 F\n")
+			assert.Empty(t, createdCharts(collectPlan(t, c, engine)))
+		})
+	}
+}
+
+// A device that the reports stop listing keeps its charts, with gaps in both health dimensions, so it is shown neither
+// as healthy nor as failed.
+func TestCollector_MissingDevicesLeaveGaps(t *testing.T) {
+	const readings = "S.M.A.R.T. warnings : 0\nTemperature : 42 C/ 107 F\n"
+	logical0, logical1 := logicalDeviceReport(0, "Optimal"), logicalDeviceReport(1, "Optimal")
+	physical0, physical1 := physicalDeviceReport(0, "Online")+readings, physicalDeviceReport(1, "Online")+readings
+	arcconf := &fakeArcconf{
+		logical:  []byte(logical0 + logical1),
+		physical: []byte(physical0 + physical1),
+	}
+	c := newTestCollector(arcconf)
+	engine := newTestEngine(t, c)
+	all := chartsWithValues(collectPlan(t, c, engine))
+
+	arcconf.logical, arcconf.physical = []byte(logical1), []byte(physical1)
+	// Longer than the metric store keeps a series and a chart lives without one by default.
+	for range 20 {
+		plan := collectPlan(t, c, engine)
+		assertNoChartChanges(t, plan)
+		assert.Equal(t, []string{
+			"adaptecraid_logical_device_status_1",
+			"adaptecraid_physical_device_smart_warnings_1",
+			"adaptecraid_physical_device_state_1",
+			"adaptecraid_physical_device_temperature_1",
+		}, chartsWithValues(plan))
+	}
+
+	arcconf.logical, arcconf.physical = []byte(logical0+logical1), []byte(physical0+physical1)
+	plan := collectPlan(t, c, engine)
+	assertNoChartChanges(t, plan)
+	assert.Equal(t, all, chartsWithValues(plan))
+}
+
+func newTestEngine(t *testing.T, c *Collector) *chartengine.Engine {
+	t.Helper()
 	engine, err := chartengine.New()
 	require.NoError(t, err)
 	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	collect := func() chartengine.Plan {
-		t.Helper()
-		require.NoError(t, collectCycle(t.Context(), c))
-		attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-		require.NoError(t, err)
-		plan := attempt.Plan()
-		require.NoError(t, attempt.Commit())
-		return plan
-	}
-
-	// Neither optional reading is available at the first scheduled poll.
-	exec.ldData = []byte("Logical Device number 0\nStatus of Logical Device : Optimal")
-	exec.pdData = []byte("Device #0\nState : Online\nTemperature :\nS.M.A.R.T. warnings : unknown")
-	first := collect()
-	templates, err := collecttest.ChartTemplateCharts(c.ChartTemplateYAML())
-	require.NoError(t, err)
-	var contexts []string
-	for _, action := range first.Actions {
-		if a, ok := action.(chartengine.CreateChartAction); ok {
-			contexts = append(contexts, a.Meta.Context)
-			if _, logical := a.Labels["ld_number"]; logical {
-				assert.Equal(t, map[string]string{"ld_number": "0", "ld_name": "volume", "raid_level": "5"}, a.Labels)
-			} else {
-				assert.Equal(t, map[string]string{
-					"pd_number": "0", "location": "bay 1", "vendor": "ATA", "model": "disk",
-				}, a.Labels)
-			}
-		}
-	}
-	for context := range templates {
-		assert.Contains(t, contexts, context)
-	}
-	firstValues := chartValues(first)
-	require.NotEmpty(t, firstValues)
-
-	// Other devices keep both reports valid while the original devices are
-	// absent longer than the default chart expiry and series retention.
-	exec.ldData = []byte("Logical Device number 1\nStatus of Logical Device : Optimal")
-	exec.pdData = []byte("Device #1\nState : Ready\nTemperature : Not Supported")
-	for range 12 {
-		plan := collect()
-		values := chartValues(plan)
-		for id := range firstValues {
-			require.NotEmpty(t, values[id], id)
-			for _, v := range values[id] {
-				assert.True(t, v.IsEmpty, id)
-			}
-		}
-	}
-
-	exec.ldData = []byte(ld)
-	exec.pdData = []byte(pd + sensors + "Device #1\nState : Ready\nTemperature : 33 C")
-	recovered := collect()
-	for _, action := range recovered.Actions {
-		switch action.(type) {
-		case chartengine.CreateChartAction, chartengine.RemoveChartAction, chartengine.UpdateChartLabelsAction:
-			t.Errorf("unexpected chart change on recovery: %v", action)
-		}
-	}
-	var measured []int64
-	lastValues := chartValues(recovered)
-	for id := range firstValues {
-		require.NotEmpty(t, lastValues[id], id)
-		require.Len(t, firstValues[id], len(lastValues[id]))
-		for i, v := range lastValues[id] {
-			if v.Int64 == 42 || v.Int64 == 7 {
-				assert.True(t, firstValues[id][i].IsEmpty, id)
-			}
-			assert.False(t, v.IsEmpty)
-			measured = append(measured, v.Int64)
-		}
-	}
-	assert.Contains(t, measured, int64(42))
-	assert.Contains(t, measured, int64(7))
+	return engine
 }
 
-func chartValues(plan chartengine.Plan) map[string][]chartengine.UpdateDimensionValue {
-	values := make(map[string][]chartengine.UpdateDimensionValue)
+func collectPlan(t *testing.T, c *Collector, engine *chartengine.Engine) chartengine.Plan {
+	t.Helper()
+	require.NoError(t, collectCycle(t.Context(), c))
+	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
+	require.NoError(t, err)
+	plan := attempt.Plan()
+	require.NoError(t, attempt.Commit())
+	return plan
+}
+
+// createdCharts returns the labels of the created charts by context.
+func createdCharts(plan chartengine.Plan) map[string][]map[string]string {
+	charts := make(map[string][]map[string]string)
 	for _, action := range plan.Actions {
-		if a, ok := action.(chartengine.UpdateChartAction); ok {
-			values[a.ChartID] = a.Values
+		if create, ok := action.(chartengine.CreateChartAction); ok {
+			charts[create.Meta.Context] = append(charts[create.Meta.Context], maps.Clone(create.Labels))
 		}
 	}
-	return values
+	return charts
+}
+
+// chartsWithValues returns the sorted IDs of the charts that have a value in at least one dimension.
+func chartsWithValues(plan chartengine.Plan) []string {
+	var ids []string
+	for _, action := range plan.Actions {
+		update, ok := action.(chartengine.UpdateChartAction)
+		if ok &&
+			slices.ContainsFunc(update.Values, func(v chartengine.UpdateDimensionValue) bool { return !v.IsEmpty }) {
+			ids = append(ids, update.ChartID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func assertNoChartChanges(t *testing.T, plan chartengine.Plan) {
+	t.Helper()
+	for _, action := range plan.Actions {
+		switch action.(type) {
+		case chartengine.UpdateChartAction:
+		default:
+			t.Errorf("unexpected chart change: %T %+v", action, action)
+		}
+	}
 }

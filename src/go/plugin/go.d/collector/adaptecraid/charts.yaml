@@ -1,5 +1,6 @@
 version: v1
 context_namespace: adaptecraid
+# Every group lists its promoted labels to keep the field label of the measure sets (measure_field) off the charts.
 groups:
   - family: ld health
     chart_defaults:
