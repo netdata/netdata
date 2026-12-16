@@ -75,17 +75,36 @@ func TestCollector_Init(t *testing.T) {
 	}
 }
 
-func TestCollector_InitFailsOnUnparseableURL(t *testing.T) {
-	collr := New()
-	collr.URL = "https://jdoe:x9%k4@127.0.0.1"
-	collr.Username = "admin"
-	collr.Password = "password"
+func TestCollector_InitFailsOnInvalidURL(t *testing.T) {
+	tests := map[string]struct {
+		url     string
+		wantErr string
+	}{
+		"cannot be parsed": {
+			url:     "https://jdoe:x9%k4@127.0.0.1",
+			wantErr: "parse 'url': the URL cannot be parsed",
+		},
+		// Joining an API path removes the double slash that shows the mistake, so it must be found before that.
+		"repeated scheme without a colon": {
+			url:     "http://https//jdoe:x9k4@127.0.0.1",
+			wantErr: "parse 'url': the URL must start with 'http://' or 'https://', written once",
+		},
+	}
 
-	err := collr.Init(t.Context())
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			collr := New()
+			collr.URL = test.url
+			collr.Username = "admin"
+			collr.Password = "password"
 
-	require.ErrorContains(t, err, "parse 'url': the URL cannot be parsed")
-	for _, part := range []string{"x9", "k4"} {
-		assert.NotContains(t, err.Error(), part)
+			err := collr.Init(t.Context())
+
+			require.ErrorContains(t, err, test.wantErr)
+			for _, part := range []string{"jdoe", "x9", "k4"} {
+				assert.NotContains(t, err.Error(), part)
+			}
+		})
 	}
 }
 
