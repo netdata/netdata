@@ -13,8 +13,8 @@ func (c *Collector) writeMetrics(report *raidReport) {
 	for number, labels := range c.hardware.adapters {
 		c.metrics.writeAdapter(labels, report.adapters[number])
 	}
-	for wwn, labels := range c.hardware.drives {
-		c.metrics.writeDrive(labels, report.drives[wwn])
+	for id, labels := range c.hardware.drives {
+		c.metrics.writeDrive(labels, report.drives[id])
 	}
 	for adapterNumber, tracked := range c.hardware.bbus {
 		bbu := report.bbus[adapterNumber]

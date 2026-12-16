@@ -39,8 +39,9 @@ func parseVirtualDriveState(value string) virtualDriveState {
 
 type driveInfo struct {
 	adapterNumber      string
-	wwn                string
+	enclosureNumber    string // "N/A" without an enclosure
 	slotNumber         string
+	wwn                string // empty in the output of old MegaCLI versions
 	position           string
 	driveType          string
 	mediaErrors        string
@@ -88,10 +89,12 @@ func parseAdapters(output []byte) map[string]*adapterInfo {
 
 func (d *driveInfo) setField(name, value string) {
 	switch name {
-	case "WWN":
-		d.wwn = value
+	case "Enclosure Device ID":
+		d.enclosureNumber = value
 	case "Slot Number":
 		d.slotNumber = value
+	case "WWN":
+		d.wwn = value
 	case "Drive's position", "Drive's postion": // old MegaCLI versions have the typo
 		d.position = value
 	case "PD Type":
@@ -101,4 +104,27 @@ func (d *driveInfo) setField(name, value string) {
 	case "Predictive Failure Count":
 		d.predictiveFailures = value
 	}
+}
+
+// driveID tells drives apart: by WWN, or by place if MegaCLI does not report the WWN.
+type driveID struct {
+	wwn string
+
+	adapterNumber   string
+	enclosureNumber string
+	slotNumber      string
+}
+
+// id returns false for a drive with neither a WWN nor a slot.
+func (d *driveInfo) id() (driveID, bool) {
+	if d.wwn != "" {
+		return driveID{
+			wwn: d.wwn,
+		}, true
+	}
+	return driveID{
+		adapterNumber:   d.adapterNumber,
+		enclosureNumber: d.enclosureNumber,
+		slotNumber:      d.slotNumber,
+	}, d.slotNumber != ""
 }

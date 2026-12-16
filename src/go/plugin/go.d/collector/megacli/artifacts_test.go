@@ -82,13 +82,15 @@ func TestMetadataDocumentsChartLabels(t *testing.T) {
 	}
 
 	c := newTestCollector(&fakeMegaCLI{
-		adapters: dataAdapters,
-		bbus:     dataBBURecent,
+		adapters: append(adapterReport(1), withoutWWN(adapterReport(2))...),
+		bbus:     bbuReport(1),
 	})
 	created := make(map[string][]string)
 	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
 		if a, ok := action.(chartengine.CreateChartAction); ok {
-			created[a.Meta.Context] = slices.Sorted(maps.Keys(a.Labels))
+			labels := slices.AppendSeq(created[a.Meta.Context], maps.Keys(a.Labels))
+			slices.Sort(labels)
+			created[a.Meta.Context] = slices.Compact(labels)
 		}
 	}
 	assert.Equal(t, documented, created)
