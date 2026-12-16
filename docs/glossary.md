@@ -21,7 +21,7 @@ Missing a term? Let us know or submit a request to expand our glossary. Together
 
 - [**Alarm Entity Type**](/src/health/REFERENCE.md#entity-types-overview): Entity types that are attached to specific charts and use the `alarm` label.
 
-- [**Anomaly Advisor**](/docs/dashboards-and-charts/anomaly-advisor-tab.md): A Netdata feature that lets you focus on potentially anomalous metrics and charts related to a particular highlight window of interest.
+- [**Anomaly Advisor**](/docs/ml-ai/anomaly-advisor.md): A Netdata feature that lets you focus on potentially anomalous metrics and charts related to a particular highlight window of interest.
 
 ## C
 

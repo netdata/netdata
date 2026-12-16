@@ -219,6 +219,7 @@ Netdata configurations are infrastructure-as-code friendly, and provisioning sys
 |---|---|
 | Why Netdata is built this way | [Netdata Design](/docs/netdata-design.md) |
 | Everything Netdata does | [Complete Product Description](/docs/netdata-complete-product-description.md) |
+| How Netdata finds the root cause of an incident | [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md) and the [AI SRE](/docs/netdata-ai/ai-sre.md) |
 | How to size Agents and Parents | [Scalability](/docs/scalability.md) and [Sizing Netdata Agents](/docs/netdata-agent/sizing-netdata-agents/README.md) |
 | How high availability works | [Clustering and high availability of Parents](/docs/observability-centralization-points/metrics-centralization-points/clustering-and-high-availability-of-netdata-parents.md) |
 | How Netdata handles security and privacy | [Security and privacy design](/docs/security-and-privacy-design/README.md) |
