@@ -30,8 +30,24 @@ bool apps_os_read_pid_cgroup_linux(struct pid_stat *p, void *ptr __maybe_unused)
     cgroup_reads++;
     string_freez(p->cgroup_path);
     p->cgroup_path = os_cgroup ? string_strdupz(os_cgroup) : NULL;
+    if(!os_cgroup) errno = ENOENT;
     return os_cgroup != NULL;
 }
+
+// Collection-level stubs: the cgroup refresh runs after successful stat and status reads.
+static bool os_stat_ok = true, os_status_ok = true;
+bool apps_ebpf_sync_pid_stat(struct pid_stat *p __maybe_unused) { return false; }
+bool apps_os_read_pid_stat_linux(struct pid_stat *p __maybe_unused, void *ptr __maybe_unused) {
+    if(!os_stat_ok) errno = ENOENT;
+    return os_stat_ok;
+}
+bool apps_os_read_pid_io_linux(struct pid_stat *p __maybe_unused, void *ptr __maybe_unused) { return true; }
+bool apps_os_read_pid_status_linux(struct pid_stat *p __maybe_unused, void *ptr __maybe_unused) {
+    if(!os_status_ok) errno = ENOENT;
+    return os_status_ok;
+}
+bool apps_os_read_pid_limits_linux(struct pid_stat *p __maybe_unused, void *ptr __maybe_unused) { return true; }
+int read_pid_file_descriptors(struct pid_stat *p __maybe_unused, void *ptr __maybe_unused) { return 1; }
 
 #define CHECK(condition) do { if(!(condition)) { \
     fprintf(stderr, "%s:%d: %s\n", __func__, __LINE__, #condition); return false; \
@@ -381,9 +397,46 @@ static bool test_cgroup_refresh_spread(void) {
     return true;
 }
 
+static bool collect_at(struct pid_stat *p, size_t iteration) {
+    global_iterations_counter = iteration;
+    p->read = false;
+    return incrementally_collect_data_for_pid_stat(p, NULL) == 1;
+}
+
+static bool test_cgroup_refresh_collection(void) {
+    struct pid_stat p = {.pid = 65};
+    int saved_file_charts = enable_file_charts;
+    enable_file_charts = CONFIG_BOOLEAN_NO;
+    update_every = 1;
+    cgroup_reads = 0;
+    os_cgroup = "/system.slice/c.service";
+
+    CHECK(collect_at(&p, 100) && cgroup_reads == 1);
+    for(size_t i = 101; i <= 124; i++)
+        CHECK(collect_at(&p, i));
+    CHECK(cgroup_reads == 1);
+
+    // A failed status read returns before the due cgroup read; the next collected iteration catches up.
+    os_status_ok = false;
+    CHECK(!collect_at(&p, 125) && cgroup_reads == 1);
+    os_status_ok = true;
+    CHECK(collect_at(&p, 126) && cgroup_reads == 2 && p.cgroup_next_read_iteration == 155);
+
+    // The same for a failed stat read.
+    os_stat_ok = false;
+    CHECK(!collect_at(&p, 155) && cgroup_reads == 2);
+    os_stat_ok = true;
+    CHECK(collect_at(&p, 156) && cgroup_reads == 3);
+
+    string_freez(p.cgroup_path);
+    enable_file_charts = saved_file_charts;
+    os_cgroup = NULL;
+    return true;
+}
+
 int main(void) {
     apps_managers_and_aggregators_init();
-    if(!test_cgroup_refresh_schedule() || !test_cgroup_refresh_spread())
+    if(!test_cgroup_refresh_schedule() || !test_cgroup_refresh_spread() || !test_cgroup_refresh_collection())
         return 1;
 
     if(!test_refresh_schedule() || !test_staggering_and_initial_failure() ||
