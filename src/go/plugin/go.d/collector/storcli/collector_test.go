@@ -180,17 +180,9 @@ func TestCollector_Collect(t *testing.T) {
 				drives:      dataMegaRAIDDrives,
 			},
 			want: map[string]map[string]float64{
-				"controller 0": {
-					"controller_health_healthy":            1,
-					"controller_health_unhealthy":          0,
-					"controller_status_optimal":            1,
-					"controller_status_degraded":           0,
-					"controller_status_partially_degraded": 0,
-					"controller_status_failed":             0,
-					"controller_bbu_status_healthy":        1,
-					"controller_bbu_status_unhealthy":      0,
-					"controller_bbu_status_na":             0,
-				},
+				"controller 0": megaRAIDReadings(
+					"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+				),
 				"controller 0 BBU 0":  {"bbu_temperature": 34},
 				"controller 0 slot 0": healthyDrive(28),
 				"controller 0 slot 1": healthyDrive(27),
@@ -198,6 +190,26 @@ func TestCollector_Collect(t *testing.T) {
 				"controller 0 slot 4": healthyDrive(28),
 				"controller 0 slot 5": healthyDrive(28),
 				"controller 0 slot 7": healthyDrive(28),
+			},
+		},
+		"drive with errors": {
+			cli: fakeStorCLI{
+				controllers: output(megaRAIDReply(0)),
+				drives:      output(drivesReply(0, "drive1")),
+			},
+			want: map[string]map[string]float64{
+				"controller 0": megaRAIDReadings(
+					"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+				),
+				"controller 0 BBU 0": {"bbu_temperature": 34},
+				"controller 0 slot 0": {
+					"phys_drive_errors_media":               3,
+					"phys_drive_errors_other":               5,
+					"phys_drive_errors_predictive_failures": 7,
+					"phys_drive_smart_alert_active":         1,
+					"phys_drive_smart_alert_inactive":       0,
+					"phys_drive_temperature":                28,
+				},
 			},
 		},
 		"SAS HBA": {
@@ -224,100 +236,155 @@ func TestCollector_Collect(t *testing.T) {
 
 func TestCollector_ControllerStatus(t *testing.T) {
 	for name, tc := range map[string]struct {
-		driver     string
-		status     string // the JSON fields of the status section
-		wantHealth []string
-		wantStatus []string
-		wantBBU    []string
+		driver    string
+		status    string
+		bbuStatus int
+		want      map[string]float64
 	}{
 		"optimal": {
-			driver:     driverMegaRAID,
-			status:     `"Controller Status":"Optimal"`,
-			wantHealth: []string{"healthy"},
-			wantStatus: []string{"optimal"},
+			driver: driverMegaRAID,
+			status: "Optimal",
+			want: megaRAIDReadings(
+				"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+			),
 		},
 		"degraded": {
-			driver:     driverMegaRAID,
-			status:     `"Controller Status":"Degraded"`,
-			wantHealth: []string{"unhealthy"},
-			wantStatus: []string{"degraded"},
+			driver: driverMegaRAID,
+			status: "Degraded",
+			want: megaRAIDReadings(
+				"controller_health_unhealthy", "controller_status_degraded", "controller_bbu_status_healthy",
+			),
 		},
 		"partially degraded in upper case": {
-			driver:     driverMegaRAID,
-			status:     `"Controller Status":"PARTIALLY_DEGRADED"`,
-			wantHealth: []string{"unhealthy"},
-			wantStatus: []string{"partially_degraded"},
+			driver: driverMegaRAID,
+			status: "PARTIALLY_DEGRADED",
+			want: megaRAIDReadings(
+				"controller_health_unhealthy", "controller_status_partially_degraded", "controller_bbu_status_healthy",
+			),
 		},
 		"failed": {
-			driver:     driverMegaRAID,
-			status:     `"Controller Status":"Failed"`,
-			wantHealth: []string{"unhealthy"},
-			wantStatus: []string{"failed"},
+			driver: driverMegaRAID,
+			status: "Failed",
+			want: megaRAIDReadings(
+				"controller_health_unhealthy", "controller_status_failed", "controller_bbu_status_healthy",
+			),
 		},
-		"status without a dimension": {
-			driver:     driverMegaRAID,
-			status:     `"Controller Status":"Needs Attention"`,
-			wantHealth: []string{"unhealthy"},
-		},
-		"charged BBU": {
-			driver:     driverMegaRAID,
-			status:     `"Controller Status":"Optimal","BBU Status":0`,
-			wantHealth: []string{"healthy"},
-			wantStatus: []string{"optimal"},
-			wantBBU:    []string{"healthy"},
+		"status without a state of its own": {
+			driver: driverMegaRAID,
+			status: "Needs Attention",
+			want:   megaRAIDReadings("controller_health_unhealthy", "controller_bbu_status_healthy"),
 		},
 		"charging BBU": {
-			driver:     driverMegaRAID,
-			status:     `"Controller Status":"Optimal","BBU Status":8`,
-			wantHealth: []string{"healthy"},
-			wantStatus: []string{"optimal"},
-			wantBBU:    []string{"healthy"},
+			driver:    driverMegaRAID,
+			status:    "Optimal",
+			bbuStatus: 8,
+			want: megaRAIDReadings(
+				"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+			),
 		},
 		"BBU status 4096": {
-			driver:     driverMegaRAID,
-			status:     `"Controller Status":"Optimal","BBU Status":4096`,
-			wantHealth: []string{"healthy"},
-			wantStatus: []string{"optimal"},
-			wantBBU:    []string{"healthy"},
+			driver:    driverMegaRAID,
+			status:    "Optimal",
+			bbuStatus: 4096,
+			want: megaRAIDReadings(
+				"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+			),
 		},
 		"BBU that needs attention": {
-			driver:     driverMegaRAID,
-			status:     `"Controller Status":"Optimal","BBU Status":32`,
-			wantHealth: []string{"healthy"},
-			wantStatus: []string{"optimal"},
-			wantBBU:    []string{"unhealthy"},
+			driver:    driverMegaRAID,
+			status:    "Optimal",
+			bbuStatus: 32,
+			want: megaRAIDReadings(
+				"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_unhealthy",
+			),
 		},
 		"SAS HBA": {
-			driver:     driverSAS,
-			status:     `"Controller Status":"OK"`,
-			wantHealth: []string{"healthy"},
+			driver: driverSAS,
+			status: "OK",
+			want: map[string]float64{
+				"controller_health_healthy":   1,
+				"controller_health_unhealthy": 0,
+			},
 		},
 		"failed SAS HBA": {
-			driver:     driverSAS,
-			status:     `"Controller Status":"Failed"`,
-			wantHealth: []string{"unhealthy"},
+			driver: driverSAS,
+			status: "Failed",
+			want: map[string]float64{
+				"controller_health_healthy":   0,
+				"controller_health_unhealthy": 1,
+			},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCollector(&fakeStorCLI{
-				controllers: output(fmt.Sprintf(
-					`{"Command Status":{"Status":"Success"},"Response Data":{"Version":{"Driver Name":%q},"Status":{%s}}}`,
-					tc.driver,
-					tc.status,
-				)),
-			})
-			charts := chartValues(collectPlan(t, c, newTestEngine(t, c)))
-			activeStates := func(chartContext string) (active []string) {
-				for state, value := range charts[chartContext] {
-					if value != 0 && value != gap {
-						active = append(active, state)
+				controllers: output(fmt.Sprintf(`{
+					"Command Status":{"Status":"Success"},
+					"Response Data":{
+						"Version":{"Driver Name":%q},
+						"Status":{"Controller Status":%q,"BBU Status":%d}
 					}
-				}
-				return active
-			}
-			assert.Equal(t, tc.wantHealth, activeStates("storcli.controller_health_status"))
-			assert.Equal(t, tc.wantStatus, activeStates("storcli.controller_status"))
-			assert.Equal(t, tc.wantBBU, activeStates("storcli.controller_bbu_status"))
+				}`, tc.driver, tc.status, tc.bbuStatus)),
+			})
+			require.NoError(t, collectCycle(t.Context(), t, c))
+			assert.Equal(t, map[string]map[string]float64{
+				"controller 0": tc.want,
+			}, deviceReadings(c))
+		})
+	}
+}
+
+// The first controller decides how all of them are read.
+func TestCollector_MixedControllers(t *testing.T) {
+	sasReplyWithBBU := func(controllerNumber int) string {
+		return strings.Replace(sasReply(controllerNumber), `"HwCfg"`, `"BBU_Info":[{"Temp":"34C"}],"HwCfg"`, 1)
+	}
+	unreadMegaRAID := megaRAIDReadings("controller_health_unhealthy")
+	for metric := range unreadMegaRAID {
+		if !strings.HasPrefix(metric, "controller_health_") {
+			unreadMegaRAID[metric] = gap
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		cli  fakeStorCLI
+		want map[string]map[string]float64
+	}{
+		"MegaRAID controller first": {
+			cli: fakeStorCLI{
+				controllers: output(megaRAIDReply(0), sasReplyWithBBU(1)),
+				drives:      output(drivesReply(0)),
+			},
+			want: map[string]map[string]float64{
+				"controller 0": megaRAIDReadings(
+					"controller_health_healthy", "controller_status_optimal", "controller_bbu_status_healthy",
+				),
+				"controller 0 BBU 0": {"bbu_temperature": 34},
+				"controller 1": {
+					"controller_health_healthy":   0,
+					"controller_health_unhealthy": 1,
+					"controller_roc_temperature":  gap,
+				},
+			},
+		},
+		"SAS HBA first": {
+			cli: fakeStorCLI{
+				controllers: output(sasReply(0), megaRAIDReply(1)),
+				drives:      output(drivesReply(1, "drive1")),
+			},
+			want: map[string]map[string]float64{
+				"controller 0": {
+					"controller_health_healthy":   1,
+					"controller_health_unhealthy": 0,
+					"controller_roc_temperature":  44,
+				},
+				"controller 1": unreadMegaRAID,
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(&tc.cli)
+			require.NoError(t, collectCycle(t.Context(), t, c))
+			assert.Equal(t, tc.want, deviceReadings(c))
 		})
 	}
 }
@@ -420,33 +487,36 @@ func TestCollector_TemperatureUnknownAtDetection(t *testing.T) {
 func TestCollector_FailedControllerReply(t *testing.T) {
 	failed := `{"Command Status":{"Controller":1,"Status":"Failure"}}`
 	for name, tc := range map[string]struct {
-		cli         fakeStorCLI
-		wantReading string
-		want        float64
+		cli  fakeStorCLI
+		want map[string]map[string]float64
 	}{
 		"MegaRAID controller": {
 			cli: fakeStorCLI{
 				controllers: output(megaRAIDReply(0), failed),
-				drives:      output(drivesReply(0, "drive1")),
+				drives:      output(drivesReply(0)),
 			},
-			wantReading: "controller_bbu_status_healthy",
-			want:        1,
+			want: map[string]map[string]float64{
+				"controller 0":       megaRAIDReadings("controller_health_unhealthy", "controller_bbu_status_healthy"),
+				"controller 0 BBU 0": {"bbu_temperature": 34},
+			},
 		},
 		"SAS HBA": {
 			cli: fakeStorCLI{
 				controllers: output(sasReply(0), failed),
 			},
-			wantReading: "controller_roc_temperature",
-			want:        44,
+			want: map[string]map[string]float64{
+				"controller 0": {
+					"controller_health_healthy":   0,
+					"controller_health_unhealthy": 1,
+					"controller_roc_temperature":  44,
+				},
+			},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCollector(&tc.cli)
 			require.NoError(t, collectCycle(t.Context(), t, c))
-			devices := deviceReadings(c)
-			assert.NotContains(t, devices, "controller 1")
-			assert.Equal(t, 1.0, devices["controller 0"]["controller_health_unhealthy"])
-			assert.Equal(t, tc.want, devices["controller 0"][tc.wantReading])
+			assert.Equal(t, tc.want, deviceReadings(c))
 		})
 	}
 }
@@ -495,8 +565,17 @@ func TestCollector_FailedDrivesQuery(t *testing.T) {
 	assert.Empty(t, deviceReadings(c))
 
 	cli.controllers, cli.drivesErr = output(megaRAIDReply(0)), nil
-	labels := chartLabels(collectPlan(t, c, newTestEngine(t, c)))
-	assert.Equal(t, "MegaRAID 9361-8i", labels["storcli.controller_status"]["model"])
+	require.NoError(t, collectCycle(t.Context(), t, c))
+	models := make(map[string]bool)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(_ string, labels metrix.LabelView, _ float64) {
+		if _, ok := labels.Get("driver_name"); ok {
+			model, _ := labels.Get("model")
+			models[model] = true
+		}
+	})
+	assert.Equal(t, map[string]bool{
+		"MegaRAID 9361-8i": true,
+	}, models)
 }
 
 func TestCollector_Cancellation(t *testing.T) {
@@ -595,6 +674,25 @@ func deviceReadings(c *Collector) map[string]map[string]float64 {
 			devices[device][name] = value
 		})
 	return devices
+}
+
+// megaRAIDReadings returns the readings of a MegaRAID controller with 1 for the active states and 0 for the others.
+func megaRAIDReadings(active ...string) map[string]float64 {
+	readings := map[string]float64{
+		"controller_health_healthy":            0,
+		"controller_health_unhealthy":          0,
+		"controller_status_optimal":            0,
+		"controller_status_degraded":           0,
+		"controller_status_partially_degraded": 0,
+		"controller_status_failed":             0,
+		"controller_bbu_status_healthy":        0,
+		"controller_bbu_status_unhealthy":      0,
+		"controller_bbu_status_na":             0,
+	}
+	for _, metric := range active {
+		readings[metric] = 1
+	}
+	return readings
 }
 
 type fakeStorCLI struct {

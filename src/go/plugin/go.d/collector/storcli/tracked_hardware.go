@@ -65,7 +65,7 @@ func (c *Collector) trackController(controller *controllerInfo, reportDriver str
 		}
 		c.hardware.controllers[number] = tracked
 	}
-	if tracked.driver == driverMegaRAID && reportDriver == driverMegaRAID {
+	if reportDriver == driverMegaRAID {
 		for bbuNumber := len(tracked.bbus); bbuNumber < len(controller.BBUs); bbuNumber++ {
 			labels := c.metrics.bbuLabels(number, bbuNumber, controller.BBUs[bbuNumber])
 			tracked.bbus = append(tracked.bbus, labels)
