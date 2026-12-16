@@ -4,6 +4,7 @@ package storcli
 
 import (
 	"bytes"
+	"encoding/json"
 	"maps"
 	"math"
 	"slices"
@@ -165,6 +166,40 @@ func TestCollector_DrivesWithoutSlot(t *testing.T) {
 		}
 	}
 	assert.Len(t, drives, 5)
+}
+
+func TestCollector_DriveControllerBinding(t *testing.T) {
+	cli := megaRAID(t)
+	original := cli.drives
+	moved := bytes.ReplaceAll(original, []byte(`"Controller": 0`), []byte(`"Controller": 1`))
+	moved = bytes.ReplaceAll(moved, []byte("/c0/"), []byte("/c1/"))
+	var second struct{ Controllers []json.RawMessage }
+	require.NoError(t, json.Unmarshal(moved, &second))
+	cli.drives = appendController(t, original, second.Controllers[0])
+
+	c := New()
+	c.exec = cli
+	require.NoError(t, c.Check(t.Context()))
+	engine := newEngine(t, c)
+	ids := map[string]bool{}
+	for _, action := range collectPlan(t, c, engine).Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok && a.Labels["wwn"] != "" {
+			require.Equal(t, "0", a.Labels["controller_number"])
+			ids[a.ChartID] = true
+		}
+	}
+	require.NotEmpty(t, ids)
+
+	// A second controller reporting the same WWN must not create another
+	// alert instance or feed its readings to the original controller.
+	cli.drives = moved
+	plan := collectPlan(t, c, engine)
+	for _, action := range plan.Actions {
+		assert.NotEqual(t, chartengine.ActionCreateChart, action.Kind())
+	}
+	assertDriveUpdates(t, plan, ids, true)
+	cli.drives = original
+	assertDriveUpdates(t, collectPlan(t, c, engine), ids, false)
 }
 
 func TestCollector_ChartLifecycle(t *testing.T) {

@@ -41,17 +41,13 @@ type storNumber string // some int values can be 'N/A'
 
 func (n *storNumber) UnmarshalJSON(b []byte) error { *n = storNumber(b); return nil }
 
-type driveID struct {
-	controller int
-	wwn        string
-}
-
 type physicalDrive struct {
-	info  *driveInfo
-	state *driveState
+	controller int
+	info       *driveInfo
+	state      *driveState
 }
 
-func (c *Collector) queryDrivesInfo() (map[driveID]physicalDrive, error) {
+func (c *Collector) queryDrivesInfo() (map[string]physicalDrive, error) {
 	bs, err := c.exec.drivesInfo()
 	if err != nil {
 		return nil, err
@@ -73,7 +69,7 @@ func (c *Collector) queryDrivesInfo() (map[driveID]physicalDrive, error) {
 		return nil, fmt.Errorf("command status error: %s", st)
 	}
 
-	drives := make(map[driveID]physicalDrive)
+	drives := make(map[string]physicalDrive)
 	for _, cntrl := range resp.Controllers {
 		for key := range cntrl.ResponseData {
 			if !strings.HasSuffix(key, "Detailed Information") {
@@ -101,16 +97,23 @@ func (c *Collector) queryDrivesInfo() (map[driveID]physicalDrive, error) {
 			if err != nil {
 				return nil, err
 			}
-			if attrs.WWN == "" {
+			// Each WWN belongs to the first controller that reported it for
+			// this job. Other paths must neither duplicate nor feed its charts.
+			wwn := attrs.WWN
+			controller := cntrl.CommandStatus.Controller
+			if wwn == "" {
 				continue
 			}
-			drive := driveID{
-				controller: cntrl.CommandStatus.Controller,
-				wwn:        attrs.WWN,
+			if charts := c.drives[wwn]; charts != nil && charts.controller != controller {
+				continue
 			}
-			drives[drive] = physicalDrive{
-				info:  info,
-				state: state,
+			if _, seen := drives[wwn]; seen {
+				continue
+			}
+			drives[wwn] = physicalDrive{
+				controller: controller,
+				info:       info,
+				state:      state,
 			}
 		}
 	}

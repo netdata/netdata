@@ -15,7 +15,7 @@ const (
 type sample struct {
 	driver      string
 	controllers map[int]*controllerInfo
-	drives      map[driveID]physicalDrive
+	drives      map[string]physicalDrive
 }
 
 // Check and Collect validate the same commands. Only a successful poll can
@@ -55,7 +55,15 @@ func (c *Collector) poll(ctx context.Context) (*sample, error) {
 	}
 	for i := range resp.Controllers {
 		info := &resp.Controllers[i].ResponseData
-		s.controllers[info.Basics.Controller] = info
+		id := info.Basics.Controller
+		if prev := s.controllers[id]; prev != nil && info.Version.DriverName == "" {
+			// A later failed entry without Response Data also decodes as
+			// controller zero. Preserve the earlier sensors and identity,
+			// but still report the last controller status as unhealthy.
+			prev.Status.ControllerStatus = info.Status.ControllerStatus
+			continue
+		}
+		s.controllers[id] = info
 	}
 	c.updateCharts(s)
 	return s, nil

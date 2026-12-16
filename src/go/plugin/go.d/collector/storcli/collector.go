@@ -39,7 +39,7 @@ func New() *Collector {
 		store:       store,
 		metrics:     newMetrics(store),
 		controllers: make(map[int]*controllerCharts),
-		drives:      make(map[driveID]*driveCharts),
+		drives:      make(map[string]*driveCharts),
 	}
 }
 
@@ -57,7 +57,7 @@ type Collector struct {
 	metrics collectorMetrics
 
 	controllers map[int]*controllerCharts
-	drives      map[driveID]*driveCharts
+	drives      map[string]*driveCharts
 }
 
 func (c *Collector) Configuration() any {

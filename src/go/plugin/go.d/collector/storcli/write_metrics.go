@@ -13,8 +13,8 @@ func (c *Collector) writeMetrics(s *sample) {
 	for id, charts := range c.controllers {
 		c.metrics.writeController(charts, s.driver, s.controllers[id])
 	}
-	for id, charts := range c.drives {
-		c.metrics.writeDrive(charts, s.drives[id].state)
+	for wwn, charts := range c.drives {
+		c.metrics.writeDrive(charts, s.drives[wwn].state)
 	}
 }
 

@@ -19,6 +19,7 @@ type controllerCharts struct {
 }
 
 type driveCharts struct {
+	controller  int
 	labels      metrix.LabelSet
 	temperature bool
 }
@@ -72,8 +73,8 @@ func (c *Collector) updateCharts(s *sample) {
 		}
 	}
 
-	for id, drive := range s.drives {
-		if c.drives[id] != nil {
+	for wwn, drive := range s.drives {
+		if c.drives[wwn] != nil {
 			continue
 		}
 		var enclosure, slot string
@@ -81,15 +82,16 @@ func (c *Collector) updateCharts(s *sample) {
 			enclosure, slot = parts[0], parts[1]
 		}
 		_, hasTemperature := parseInt(getTemperature(drive.state.DriveTemperature))
-		c.drives[id] = &driveCharts{
+		c.drives[wwn] = &driveCharts{
+			controller: drive.controller,
 			labels: meter.LabelSet(
 				metrix.Label{
 					Key:   "controller_number",
-					Value: strconv.Itoa(id.controller),
+					Value: strconv.Itoa(drive.controller),
 				},
 				metrix.Label{
 					Key:   "wwn",
-					Value: id.wwn,
+					Value: wwn,
 				},
 				metrix.Label{
 					Key:   "enclosure_number",

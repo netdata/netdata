@@ -127,7 +127,9 @@ modules:
               dimensions:
                 - name: temperature
         - name: physical drive
-          description: Each physical drive with a World Wide Name (WWN) is monitored separately on its controller.
+          description: |
+            Each physical drive is identified by its World Wide Name (WWN) and stays associated with the first controller
+            that reported it until the job restarts.
           labels:
             - name: controller_number
               description: Controller number (index)

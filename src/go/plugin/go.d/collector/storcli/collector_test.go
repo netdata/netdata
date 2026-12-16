@@ -5,6 +5,7 @@ package storcli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -185,6 +186,55 @@ func TestCollector_AbortAndRetry(t *testing.T) {
 			assert.Equal(t, before, readings(t, c))
 		})
 	}
+}
+
+func TestCollector_PartialControllerResponse(t *testing.T) {
+	// A failed second entry without Response Data decodes to controller 0.
+	// Its status must not discard the first entry's chart labels or readings.
+	for name, test := range map[string]struct {
+		cli  *mockCLI
+		want map[string]float64
+	}{
+		"MegaRAID": {
+			cli: megaRAID(t),
+			want: map[string]float64{
+				"controller_health_healthy": 0, "controller_health_unhealthy": 1,
+				"controller_optimal": 0, "controller_degraded": 0, "controller_partially_degraded": 0, "controller_failed": 0,
+				"controller_bbu_healthy": 1, "controller_bbu_unhealthy": 0, "controller_bbu_na": 0,
+			},
+		},
+		"mpt3sas": {
+			cli: &mockCLI{
+				controllers: readFile(t, "testdata/mpt3sas-controllers-info.json"),
+			},
+			want: map[string]float64{
+				"controller_health_healthy": 0, "controller_health_unhealthy": 1, "controller_roc_temperature": 44,
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			test.cli.controllers = appendController(
+				t,
+				test.cli.controllers,
+				[]byte(`{"Command Status":{"Controller":1,"Status":"Failure"}}`),
+			)
+			c := New()
+			c.exec = test.cli
+			require.NoError(t, c.Check(t.Context()))
+			require.NoError(t, collectCycle(t.Context(), c))
+			assert.Equal(t, test.want, readings(t, c)["controller 0"])
+		})
+	}
+}
+
+func appendController(t *testing.T, data, entry []byte) []byte {
+	t.Helper()
+	var response struct{ Controllers []json.RawMessage }
+	require.NoError(t, json.Unmarshal(data, &response))
+	response.Controllers = append(response.Controllers, entry)
+	data, err := json.Marshal(response)
+	require.NoError(t, err)
+	return data
 }
 
 func TestCollector_Cancellation(t *testing.T) {
