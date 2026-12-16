@@ -26,7 +26,7 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitor the health of an Adaptec RAID controller: the status of its logical devices, and the state, SMART warnings, and temperature of its drives.
+          Monitor the logical devices and drives of an Adaptec RAID controller: logical device status, and drive state, SMART warnings, and temperature.
 
           Each logical device and each drive gets its own charts. The status and state charts show whether the device is `ok` or `critical`.
         method_description: |
@@ -54,10 +54,10 @@ modules:
           description: |
             - Only the controller with ID `1` is monitored. `arcconf LIST` shows the controllers of the host.
             - A controller without logical devices is not monitored, and neither are its drives.
-            - Enclosures are not monitored.
-            - A drive gets a temperature chart only if it reports a temperature when Netdata first sees it.
+            - The controller itself, its battery or cache module, and enclosures are not monitored.
+            - A drive gets a temperature chart only if its report has a `Temperature` reading when Netdata first sees it. The `Current Temperature` field that newer SmartRAID and SmartHBA controllers report instead is not read.
             - After you replace a drive or recreate a logical device, restart Netdata. Until then, a new device that reuses the number of an old one keeps the old labels, such as the drive model.
-            - A removed device keeps its charts, with gaps, until Netdata restarts.
+            - A device that the controller no longer reports keeps its charts, with gaps, until Netdata restarts. Its alert clears, even if the device had failed.
         performance_impact:
           description: |
             Each collection runs `arcconf` twice, every 10 seconds by default. Raise `update_every` to run it less often.
@@ -77,7 +77,7 @@ modules:
 
               ```bash
               sudo chmod +x /opt/arcconf/arcconf
-              sudo ln -s /opt/arcconf/arcconf /usr/local/sbin/arcconf
+              sudo ln -s /opt/arcconf/arcconf /usr/sbin/arcconf
               ```
 
               Then check that `sudo arcconf GETCONFIG 1 LD` (without `sudo` on Windows) shows your logical devices.
@@ -131,20 +131,30 @@ modules:
             cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
             fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
           - error: "read logical devices: RunNDSudo: `ndsudo` arcconf-ld-info: exit status 6 (stderr: )"
+            when: Linux and BSD.
             cause: "`arcconf` found no controller with ID `1`: the host has no supported controller, or its driver is not loaded."
             fix: Run `sudo arcconf LIST` to see the controllers `arcconf` finds. If the list is empty, check the driver of the controller and that the `arcconf` version supports it.
+          - error: "read logical devices: '`path` GETCONFIG 1 LD' execution failed: RunDirect: `path` GETCONFIG 1 LD: exit status 6 (stderr: )"
+            when: Windows.
+            cause: "`arcconf` found no controller with ID `1`: the host has no supported controller, or its driver is not loaded."
+            fix: Run `arcconf LIST` to see the controllers `arcconf` finds. If the list is empty, check the driver of the controller and that the `arcconf` version supports it.
           - error: "read logical devices: no logical devices found"
             cause: The controller has no logical devices. The collector needs at least one.
-            fix: Run `sudo arcconf GETCONFIG 1 LD` to see what the controller reports. The collector cannot monitor a controller that only passes drives through to the operating system.
+            fix: Run `arcconf GETCONFIG 1 LD` (with `sudo` on Linux and BSD) to see what the controller reports. The collector cannot monitor a controller that only passes drives through to the operating system.
           - error: "read physical devices: no physical devices found"
             cause: The controller reports no hard drives or SSDs.
-            fix: Run `sudo arcconf GETCONFIG 1 PD` and check that it lists the drives, each with the line `Device is a Hard drive`.
+            fix: Run `arcconf GETCONFIG 1 PD` (with `sudo` on Linux and BSD) and check that it lists the drives, each with the line `Device is a Hard drive`.
           - error: "read logical devices: RunNDSudo: `ndsudo` arcconf-ld-info: context deadline exceeded (stderr: `message`)"
+            when: Linux and BSD.
             cause: "`arcconf` did not finish within `timeout`. The same message for `read physical devices` and `arcconf-pd-info` means the drive report timed out."
             fix: Run `time sudo arcconf GETCONFIG 1 LD` and set `timeout` above the time it takes.
+          - error: "read logical devices: '`path` GETCONFIG 1 LD' execution failed: RunDirect: `path` GETCONFIG 1 LD: context deadline exceeded (stderr: `message`)"
+            when: Windows.
+            cause: "`arcconf` did not finish within `timeout`. The same message for `read physical devices` and `GETCONFIG 1 PD` means the drive report timed out."
+            fix: Run `Measure-Command { arcconf GETCONFIG 1 LD }` in PowerShell and set `timeout` above the time it takes.
           - error: "read logical devices: RunNDSudo: `ndsudo` arcconf-ld-info: a previous run that timed out has not exited (stderr: )"
             when: Linux and BSD.
-            cause: An earlier `arcconf` command timed out and still runs. It runs as root, so Netdata cannot stop it, and it does not start another one until it exits. The charts show gaps until then.
+            cause: An earlier `arcconf` command timed out and still runs. It runs as root, so Netdata cannot stop it, and it does not start the same command again until it exits. The charts show gaps until then. The same message for `read physical devices` and `arcconf-pd-info` means the drive report hangs.
             fix: Check the kernel log (`dmesg`) for errors of the controller. To stop the hung command, find it with `pgrep -a arcconf` and run `sudo kill` with its process ID.
     metrics:
       folding:
