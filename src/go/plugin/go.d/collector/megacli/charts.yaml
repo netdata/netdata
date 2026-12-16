@@ -13,7 +13,6 @@ groups:
         units: state
         instances:
           by_labels: [adapter_number]
-        label_promotion: []
         dimensions:
           - selector: adapter_health_optimal
             name: optimal
@@ -24,10 +23,12 @@ groups:
           - selector: adapter_health_failed
             name: failed
 
+  # MegaCLI reports the total number of errors of a drive: the charts show its rate.
   - family: phys drive errors
     chart_defaults:
       instances:
         by_labels: [wwn]
+      # Keep the MeasureSet field label (measure_field) off the charts.
       label_promotion: [adapter_number, slot_number, drive_position, drive_type]
     metrics:
       - phys_drive_media_errors
@@ -53,6 +54,7 @@ groups:
   - chart_defaults:
       instances:
         by_labels: [adapter_number]
+      # Keep the MeasureSet field label (measure_field) off the charts.
       label_promotion: [battery_type]
     groups:
       - family: bbu charge

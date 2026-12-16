@@ -2,76 +2,104 @@
 
 package megacli
 
-import (
-	"math"
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-)
-
-// Only snapshot MeasureSet gauges can publish a gap for a reading lost
-// between Check and the first Collect. The drive charts apply incremental
-// to the raw totals in charts.yaml.
-type metrics struct {
-	meter       metrix.SnapshotMeter
-	health      metrix.SnapshotMeasureSetGauge
-	errors      metrix.SnapshotMeasureSetGauge
-	battery     metrix.SnapshotMeasureSetGauge
-	degradation metrix.SnapshotMeasureSetGauge
-
-	adapters map[string]*deviceCharts
-	drives   map[string]*deviceCharts
-	bbus     map[string]*deviceCharts
-	capacity map[string]*deviceCharts
+// raidMetrics writes snapshot MeasureSet gauges, the instrument that can record an unavailable
+// reading. The drive counts are totals: charts.yaml turns them into rates.
+type raidMetrics struct {
+	meter         metrix.SnapshotMeter
+	adapterHealth metrix.SnapshotMeasureSetGauge
+	driveErrors   metrix.SnapshotMeasureSetGauge
+	bbu           metrix.SnapshotMeasureSetGauge
+	bbuCapacity   metrix.SnapshotMeasureSetGauge
 }
 
-var adapterStates = [...]string{"optimal", "degraded", "partially_degraded", "failed"}
-
-func newMetrics(store metrix.CollectorStore) metrics {
+func newRAIDMetrics(store metrix.CollectorStore) raidMetrics {
 	meter := store.Write().SnapshotMeter("")
-	states := make([]metrix.MeasureFieldSpec, len(adapterStates))
-	for i, state := range adapterStates {
-		states[i].Name = state
-	}
-	return metrics{
-		meter:  meter,
-		health: meter.MeasureSetGauge("adapter_health", metrix.WithMeasureSetFields(states...)),
-		errors: meter.MeasureSetGauge("phys_drive", metrix.WithMeasureSetFields(
-			metrix.MeasureFieldSpec{Name: "media_errors"},
-			metrix.MeasureFieldSpec{Name: "predictive_failures"},
+	return raidMetrics{
+		meter: meter,
+		adapterHealth: meter.MeasureSetGauge("adapter_health", metrix.WithMeasureSetFields(
+			metrix.MeasureFieldSpec{
+				Name: "optimal",
+			},
+			metrix.MeasureFieldSpec{
+				Name: "degraded",
+			},
+			metrix.MeasureFieldSpec{
+				Name: "partially_degraded",
+			},
+			metrix.MeasureFieldSpec{
+				Name: "failed",
+			},
 		)),
-		battery: meter.MeasureSetGauge("bbu", metrix.WithMeasureSetFields(
-			metrix.MeasureFieldSpec{Name: "charge"},
-			metrix.MeasureFieldSpec{Name: "recharge_cycles"},
-			metrix.MeasureFieldSpec{Name: "temperature"},
+		driveErrors: meter.MeasureSetGauge("phys_drive", metrix.WithMeasureSetFields(
+			metrix.MeasureFieldSpec{
+				Name: "media_errors",
+			},
+			metrix.MeasureFieldSpec{
+				Name: "predictive_failures",
+			},
 		)),
-		degradation: meter.MeasureSetGauge("bbu_capacity", metrix.WithMeasureSetFields(
-			metrix.MeasureFieldSpec{Name: "degradation"},
+		bbu: meter.MeasureSetGauge("bbu", metrix.WithMeasureSetFields(
+			metrix.MeasureFieldSpec{
+				Name: "charge",
+			},
+			metrix.MeasureFieldSpec{
+				Name: "recharge_cycles",
+			},
+			metrix.MeasureFieldSpec{
+				Name: "temperature",
+			},
 		)),
-		adapters: make(map[string]*deviceCharts),
-		drives:   make(map[string]*deviceCharts),
-		bbus:     make(map[string]*deviceCharts),
-		capacity: make(map[string]*deviceCharts),
+		bbuCapacity: meter.MeasureSetGauge("bbu_capacity", metrix.WithMeasureSetFields(
+			metrix.MeasureFieldSpec{
+				Name: "degradation",
+			},
+		)),
 	}
 }
 
-func (m *metrics) reset() {
-	for _, devices := range []map[string]*deviceCharts{m.adapters, m.drives, m.bbus, m.capacity} {
-		for _, ch := range devices {
-			for i := range ch.values {
-				ch.values[i] = math.NaN()
-			}
-		}
-	}
+func (m *raidMetrics) adapterLabels(number string) metrix.LabelSet {
+	return m.meter.LabelSet(metrix.Label{
+		Key:   "adapter_number",
+		Value: number,
+	})
 }
 
-func (m *metrics) write() {
-	write := func(gauge metrix.SnapshotMeasureSetGauge, devices map[string]*deviceCharts) {
-		for _, ch := range devices {
-			gauge.ObservePoint(metrix.MeasureSetPoint{Values: ch.values}, ch.labels)
-		}
-	}
-	write(m.health, m.adapters)
-	write(m.errors, m.drives)
-	write(m.battery, m.bbus)
-	write(m.degradation, m.capacity)
+func (m *raidMetrics) driveLabels(drive driveInfo) metrix.LabelSet {
+	return m.meter.LabelSet(
+		metrix.Label{
+			Key:   "wwn",
+			Value: drive.wwn,
+		},
+		metrix.Label{
+			Key:   "adapter_number",
+			Value: drive.adapterNumber,
+		},
+		metrix.Label{
+			Key:   "slot_number",
+			Value: drive.slotNumber,
+		},
+		metrix.Label{
+			Key:   "drive_position",
+			Value: drive.position,
+		},
+		metrix.Label{
+			Key:   "drive_type",
+			Value: drive.driveType,
+		},
+	)
+}
+
+func (m *raidMetrics) bbuLabels(adapterNumber string, bbu bbuInfo) metrix.LabelSet {
+	return m.meter.LabelSet(
+		metrix.Label{
+			Key:   "adapter_number",
+			Value: adapterNumber,
+		},
+		metrix.Label{
+			Key:   "battery_type",
+			Value: bbu.batteryType,
+		},
+	)
 }

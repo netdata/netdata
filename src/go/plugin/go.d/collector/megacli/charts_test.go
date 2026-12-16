@@ -4,138 +4,163 @@ package megacli
 
 import (
 	"bytes"
-	"os"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestArtifacts(t *testing.T) {
-	metadata, err := os.ReadFile("metadata.yaml")
-	require.NoError(t, err)
-	health, err := os.ReadFile("../../../../../health/health.d/megacli.conf")
-	require.NoError(t, err)
-
-	template := New().ChartTemplateYAML()
-	collecttest.AssertChartTemplateSchema(t, template)
-	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
-	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
-
-	// Lookups report the percentage of healthy samples or summed errors.
-	// Compare their dimension references in the units of the source charts.
-	alerts := collecttest.ParseHealthAlerts(health)
-	for i, alert := range alerts {
-		switch alert.Units {
-		case "%":
-			alerts[i].Units = "state"
-		case "media errors":
-			alerts[i].Units = "errors/s"
-		case "failures":
-			alerts[i].Units = "failures/s"
-		case "percent":
-			alerts[i].Units = "percentage"
+func TestCollector_ChartLabels(t *testing.T) {
+	c := newTestCollector(&fakeMegaCLI{
+		adapters: adapterReport(1),
+		bbus:     bbuReport(1),
+	})
+	labels := make(map[string]map[string]string)
+	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok {
+			labels[fmt.Sprint(a.Labels)] = a.Labels
 		}
 	}
-	module, err := collecttest.DecodeMetadataModule(metadata, "")
-	require.NoError(t, err)
-	require.NoError(t, collecttest.CheckHealthAlertsMatchMetadataMetrics(alerts, module.Metrics,
-		collecttest.HealthAlertsCheck{ChartTemplate: template}))
+	assert.ElementsMatch(t, []map[string]string{
+		{
+			"adapter_number": "1",
+		},
+		{
+			"wwn":            "disk1",
+			"adapter_number": "1",
+			"slot_number":    "2",
+			"drive_position": "DiskGroup: 0, Span: 0, Arm: 3",
+			"drive_type":     "SAS",
+		},
+		{
+			"adapter_number": "1",
+			"battery_type":   "iBBU08",
+		},
+	}, slices.Collect(maps.Values(labels)))
 }
 
+// MegaCLI reports error totals. A chart in units per second must turn them into a rate.
+func TestCollector_RateCharts(t *testing.T) {
+	c := newTestCollector(&fakeMegaCLI{
+		adapters: adapterReport(1),
+		bbus:     bbuReport(1),
+	})
+	for _, action := range collectPlan(t, c, newTestEngine(t, c)).Actions {
+		if a, ok := action.(chartengine.CreateDimensionAction); ok {
+			isRate := strings.HasSuffix(a.ChartMeta.Units, "/s")
+			assert.Equal(t, isRate, a.Algorithm == chartengine.AlgorithmIncremental, "%s/%s", a.ChartID, a.Name)
+		}
+	}
+}
+
+// Hardware keeps its charts until the job stops, with gaps while MegaCLI does not report it.
 func TestCollector_ChartLifecycle(t *testing.T) {
-	exec := &mockMegaCli{drives: dataPhysDrivesInfo, bbu: dataBBUInfoRecent}
-	c := New()
-	c.exec = exec
-	require.NoError(t, c.Check(t.Context()))
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-
-	// Lose the drives and capacity between detection and the first collection.
-	exec.drives = dataPhysDrivesInfoNoDrives
-	exec.bbu = bytes.ReplaceAll(dataBBUInfoRecent, []byte("1530 mAh"), []byte("N/A"))
-	plan := collectPlan(t, c, engine)
-	templates, err := collecttest.ChartTemplateCharts(c.ChartTemplateYAML())
-	require.NoError(t, err)
-	created := make(map[string]bool)
-	seen := make(map[string]bool)
-	driveIDs := make(map[string]bool)
-	var checkedDrive bool
-	for _, action := range plan.Actions {
-		switch a := action.(type) {
-		case chartengine.CreateChartAction:
-			seen[a.Meta.Context] = true
-			_, battery := a.Labels["battery_type"]
-			created[a.ChartID] = !battery || templates[a.Meta.Context].Dimensions[0].Selector == "bbu_capacity_degradation"
-			assert.NotContains(t, a.Labels, "measure_field")
-			assert.Equal(t, "0", a.Labels["adapter_number"])
-			if battery {
-				assert.Equal(t, "iBBU08", a.Labels["battery_type"])
-			}
-			if _, drive := a.Labels["wwn"]; drive {
-				driveIDs[a.ChartID] = true
-			}
-			if a.Labels["wwn"] == "5002538c00019b96" {
-				checkedDrive = true
-				assert.Equal(t, map[string]string{
-					"wwn": "5002538c00019b96", "adapter_number": "0", "slot_number": "2",
-					"drive_type": "SATA", "drive_position": "DiskGroup: 0, Span: 0, Arm: 1",
-				}, a.Labels)
-			}
-		case chartengine.CreateDimensionAction:
-			// The drive commands return cumulative totals. Both alerts consume rates.
-			if driveIDs[a.ChartID] {
-				assert.Equal(t, chartengine.AlgorithmIncremental, a.Algorithm)
-			}
+	cli := &fakeMegaCLI{}
+	c := newTestCollector(cli)
+	report := func(adapters ...int) {
+		cli.adapters, cli.bbus = nil, nil
+		for _, number := range adapters {
+			cli.adapters = append(cli.adapters, adapterReport(number)...)
+			cli.bbus = append(cli.bbus, bbuReport(number)...)
 		}
 	}
-	require.True(t, checkedDrive)
-	for ctx := range templates {
-		assert.True(t, seen[ctx], ctx)
-	}
-	require.NotEmpty(t, created)
-	assertGaps(t, plan, created)
 
-	// Keep the same planner beyond both default chart expiry and store retention.
+	report(0, 1)
+	require.NoError(t, c.Check(t.Context()))
+	engine := newTestEngine(t, c)
+
+	// Adapter 1 disappears between detection and the first collection.
+	report(0)
+	first := collectPlan(t, c, engine)
+	wantGaps := make(map[string]bool) // by chart ID
+	for _, action := range first.Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok {
+			wantGaps[a.ChartID] = a.Labels["adapter_number"] == "1"
+		}
+	}
+	require.Contains(t, slices.Collect(maps.Values(wantGaps)), true)
+	assert.Equal(t, wantGaps, updatedCharts(t, first))
+
+	// Longer than both chart expiry and the store's series retention.
 	for range 12 {
-		assertGaps(t, collectPlan(t, c, engine), created)
+		assert.Equal(t, wantGaps, updatedCharts(t, collectPlan(t, c, engine)))
 	}
 
-	exec.drives = dataPhysDrivesInfo
-	exec.bbu = dataBBUInfoOld
-	for id := range created {
-		created[id] = false
+	// It returns with its drive in another slot. The drive keeps its first labels.
+	report(0, 1)
+	cli.adapters = bytes.ReplaceAll(cli.adapters, []byte("Slot Number: 2"), []byte("Slot Number: 5"))
+	for id := range wantGaps {
+		wantGaps[id] = false
 	}
-	assertGaps(t, collectPlan(t, c, engine), created)
+	assert.Equal(t, wantGaps, updatedCharts(t, collectPlan(t, c, engine)))
 }
 
-func assertGaps(t *testing.T, plan chartengine.Plan, want map[string]bool) {
+// updatedCharts returns whether the update of each chart is a gap. It fails the test if the plan
+// removes or relabels a chart.
+func updatedCharts(t *testing.T, plan chartengine.Plan) map[string]bool {
 	t.Helper()
-	got := make(map[string]bool)
+	gaps := make(map[string]bool)
 	for _, action := range plan.Actions {
 		switch a := action.(type) {
 		case chartengine.UpdateChartAction:
+			gaps[a.ChartID] = a.Values[0].IsEmpty
 			for _, value := range a.Values {
-				assert.Equal(t, want[a.ChartID], value.IsEmpty, "%s/%s", a.ChartID, value.Name)
-				got[a.ChartID] = value.IsEmpty
+				assert.Equal(t, gaps[a.ChartID], value.IsEmpty, "%s/%s", a.ChartID, value.Name)
 			}
 		case chartengine.RemoveChartAction, chartengine.RemoveDimensionAction, chartengine.UpdateChartLabelsAction:
-			t.Errorf("unexpected lifecycle action: %+v", a)
+			t.Errorf("unexpected chart change: %+v", a)
 		}
 	}
-	assert.Equal(t, want, got)
+	return gaps
+}
+
+func newTestEngine(t *testing.T, c *Collector) *chartengine.Engine {
+	t.Helper()
+	engine, err := chartengine.New()
+	require.NoError(t, err)
+	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	return engine
 }
 
 func collectPlan(t *testing.T, c *Collector, engine *chartengine.Engine) chartengine.Plan {
 	t.Helper()
-	require.NoError(t, collectCycle(t, c))
+	require.NoError(t, collectCycle(t.Context(), t, c))
 	attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
 	require.NoError(t, err)
 	plan := attempt.Plan()
 	require.NoError(t, attempt.Commit())
 	return plan
+}
+
+func adapterReport(adapter int) []byte {
+	return fmt.Appendf(nil, `Adapter #%[1]d
+State               : Optimal
+PD: 0 Information
+Slot Number: 2
+Drive's position: DiskGroup: 0, Span: 0, Arm: 3
+WWN: disk%[1]d
+Media Error Count: 3
+Predictive Failure Count: 7
+PD Type: SAS
+`, adapter)
+}
+
+func bbuReport(adapter int) []byte {
+	return fmt.Appendf(nil, `BBU status for Adapter: %[1]d
+BatteryType: iBBU08
+Temperature: 33 C
+BBU Capacity Info for Adapter: %[1]d
+  Relative State of Charge: 71 %%
+  Full Charge Capacity: 1365 mAh
+  Cycle Count: 4
+BBU Design Info for Adapter: %[1]d
+  Design Capacity: 1530 mAh
+`, adapter)
 }

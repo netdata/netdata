@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package megacli
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestParseAdapters(t *testing.T) {
+	output := `Adapter #0
+
+Number of Virtual Disks: 0
+Adapter #1
+
+Virtual Drive: 0 (Target Id: 0)
+State               : Degraded
+Number of Spans: 1
+Span: 0 - Number of PDs: 2
+
+PD: 0 Information
+Slot Number: 4
+Drive's position: DiskGroup: 0, Span: 0, Arm: 0
+WWN: disk1
+Media Error Count: 12
+Other Error Count: 99
+Predictive Failure Count: 1
+Last Predictive Failure Event Seq Number: 99
+PD Type: SATA
+Firmware state: Online, Spun Up
+Foreign State: None
+
+PD: 1 Information
+Slot Number: 5
+WWN: disk2
+
+Exit Code: 0x00
+`
+	want := map[string]*adapterInfo{
+		"0": {
+			drives: map[string]*driveInfo{},
+		},
+		"1": {
+			state: "Degraded",
+			drives: map[string]*driveInfo{
+				"0": {
+					adapterNumber:      "1",
+					wwn:                "disk1",
+					slotNumber:         "4",
+					position:           "DiskGroup: 0, Span: 0, Arm: 0",
+					driveType:          "SATA",
+					mediaErrors:        "12",
+					predictiveFailures: "1",
+				},
+				"1": {
+					adapterNumber: "1",
+					wwn:           "disk2",
+					slotNumber:    "5",
+				},
+			},
+		},
+	}
+	assert.Equal(t, want, parseAdapters([]byte(output)))
+	assert.Equal(t, want, parseAdapters([]byte(strings.ReplaceAll(output, "\n", "\r\n"))), "Windows line endings")
+}
