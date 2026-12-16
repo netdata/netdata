@@ -3,7 +3,6 @@
 package portcheck
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -14,8 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A UDP port keeps its charts, with gaps, for as long as its checks have no result.
-func TestCollector_UDPChartsHaveGaps(t *testing.T) {
+// Charts stay, with gaps, for as long as a check has nothing to show: UDP charts without a result, and TCP connection
+// latency without a connection.
+func TestCollector_ChartsHaveGaps(t *testing.T) {
 	network := &fakeNetwork{}
 	c := newTestCollector(network, []int{80}, []int{53})
 	require.NoError(t, c.Init(t.Context()))
@@ -25,21 +25,23 @@ func TestCollector_UDPChartsHaveGaps(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
 
-	// The port answers during detection only, so even its first collection has no result.
-	network.udpErr = errors.New("unavailable")
+	// The ports answer during detection only, so even the first collection has gaps.
+	network.tcpErr, network.udpErr = errRefused, errUnavailable
 	plan := collectPlan(t, c, engine)
-	udpCharts := createdCharts(plan, "53")
-	require.NotEmpty(t, udpCharts)
-	assert.Equal(t, udpCharts, gapCharts(plan))
+	want := createdCharts(plan, func(chart chartengine.CreateChartAction) bool {
+		return chart.Labels["port"] == "53" || chart.Meta.Context == "portcheck.latency"
+	})
+	require.Len(t, want, 3)
+	assert.Equal(t, want, gapCharts(plan))
 
 	// Longer than the metric store keeps a series and a chart lives without one by default.
 	for range 20 {
 		plan = collectPlan(t, c, engine)
 		assertNoChartChanges(t, plan)
-		assert.Equal(t, udpCharts, gapCharts(plan))
+		assert.Equal(t, want, gapCharts(plan))
 	}
 
-	network.udpErr = nil
+	network.tcpErr, network.udpErr = nil, nil
 	plan = collectPlan(t, c, engine)
 	assertNoChartChanges(t, plan)
 	assert.Empty(t, gapCharts(plan))
@@ -57,10 +59,10 @@ func collectPlan(t *testing.T, c *Collector, engine *chartengine.Engine) charten
 	return plan
 }
 
-func createdCharts(plan chartengine.Plan, port string) map[string]bool {
+func createdCharts(plan chartengine.Plan, match func(chartengine.CreateChartAction) bool) map[string]bool {
 	charts := make(map[string]bool)
 	for _, action := range plan.Actions {
-		if create, ok := action.(chartengine.CreateChartAction); ok && create.Labels["port"] == port {
+		if create, ok := action.(chartengine.CreateChartAction); ok && match(create) {
 			charts[create.ChartID] = true
 		}
 	}

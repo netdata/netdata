@@ -227,8 +227,10 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        - When a UDP check cannot run, for example because the host name does not resolve, the charts of the port have gaps, not zeros.
-        - TCP connection latency keeps the value of the last successful connection while the port is failing. It is 0 until the first one succeeds.
+        Charts have gaps, not zeros, when there is nothing to measure:
+
+        - TCP connection latency, while connections to the port fail.
+        - All charts of a UDP port, when its check cannot run, for example because the host name does not resolve.
       availability: []
       scopes:
         - name: TCP endpoint

@@ -157,32 +157,32 @@ func TestCollector_Collect(t *testing.T) {
 		steps := []struct {
 			name    string
 			network func()
-			want    map[string]any
+			want    map[string]float64
 		}{
 			{
 				name:    "open ports",
 				network: func() {},
-				want:    merge(tcpSeries(80, "success", 5, 12), udpSeries(53, 1, 0, 5)),
+				want:    merge(tcpSeries(80, "success", 5, 12.9), udpSeries(53, 1, 0, 5)),
 			},
 			{
 				name:    "failed and closed",
 				network: func() { network.tcpErr, network.udpClosed = errRefused, true },
-				want:    merge(tcpSeries(80, "failed", 0, 12), udpSeries(53, 0, 1, 0)),
+				want:    merge(tcpSeries(80, "failed", 0, gap), udpSeries(53, 0, 1, 0)),
 			},
 			{
 				name:    "still failed, no UDP result",
 				network: func() { network.udpErr = errUnavailable },
-				want:    merge(tcpSeries(80, "failed", 5, 12), udpSeries(53, gap, gap, gap)),
+				want:    merge(tcpSeries(80, "failed", 5, gap), udpSeries(53, gap, gap, gap)),
 			},
 			{
 				name:    "timeout, UDP result is back",
 				network: func() { network.tcpErr, network.udpErr = os.ErrDeadlineExceeded, nil },
-				want:    merge(tcpSeries(80, "timeout", 0, 12), udpSeries(53, 0, 1, 10)),
+				want:    merge(tcpSeries(80, "timeout", 0, gap), udpSeries(53, 0, 1, 10)),
 			},
 			{
 				name:    "open ports again",
-				network: func() { network.tcpErr, network.udpClosed, network.tcpDelay = nil, false, 0 },
-				want:    merge(tcpSeries(80, "success", 0, 0), udpSeries(53, 1, 0, 0)),
+				network: func() { network.tcpErr, network.udpClosed, network.tcpDelay = nil, false, 104*time.Microsecond },
+				want:    merge(tcpSeries(80, "success", 0, 0.104), udpSeries(53, 1, 0, 0)),
 			},
 		}
 
@@ -197,28 +197,32 @@ func TestCollector_Collect(t *testing.T) {
 }
 
 func TestCollector_UDPPortWithoutAnyResult(t *testing.T) {
-	network := &fakeNetwork{
-		udpErr: errUnavailable,
-	}
-	c := newTestCollector(network, []int{80}, []int{53})
-	require.NoError(t, c.Init(t.Context()))
+	synctest.Test(t, func(t *testing.T) {
+		network := &fakeNetwork{
+			udpErr: errUnavailable,
+		}
+		c := newTestCollector(network, []int{80}, []int{53})
+		require.NoError(t, c.Init(t.Context()))
 
-	assert.Equal(t, tcpSeries(80, "success", 0, 0), collectSeries(t, c))
+		assert.Equal(t, tcpSeries(80, "success", 0, 0), collectSeries(t, c))
+	})
 }
 
 func TestCollector_UDPNotPermitted(t *testing.T) {
-	network := &fakeNetwork{}
-	c := newTestCollector(network, []int{80}, []int{53, 123})
-	require.NoError(t, c.Init(t.Context()))
-	require.NoError(t, c.Check(t.Context()))
+	synctest.Test(t, func(t *testing.T) {
+		network := &fakeNetwork{}
+		c := newTestCollector(network, []int{80}, []int{53, 123})
+		require.NoError(t, c.Init(t.Context()))
+		require.NoError(t, c.Check(t.Context()))
 
-	network.udpErr = errICMPNotPermitted
-	want := merge(tcpSeries(80, "success", 0, 0), udpSeries(53, gap, gap, gap), udpSeries(123, gap, gap, gap))
-	assert.Equal(t, want, collectSeries(t, c))
+		network.udpErr = errICMPNotPermitted
+		want := merge(tcpSeries(80, "success", 0, 0), udpSeries(53, gap, gap, gap), udpSeries(123, gap, gap, gap))
+		assert.Equal(t, want, collectSeries(t, c))
 
-	scans := network.udpScans.Load()
-	assert.Equal(t, want, collectSeries(t, c))
-	assert.Equal(t, scans, network.udpScans.Load(), "UDP ports checked again")
+		scans := network.udpScans.Load()
+		assert.Equal(t, want, collectSeries(t, c))
+		assert.Equal(t, scans, network.udpScans.Load(), "UDP ports checked again")
+	})
 }
 
 func TestCollector_CollectFailure(t *testing.T) {
@@ -260,14 +264,16 @@ func TestCollector_CollectFailure(t *testing.T) {
 }
 
 func TestCollector_RepeatedPorts(t *testing.T) {
-	network := &fakeNetwork{}
-	c := newTestCollector(network, []int{80, 443, 80}, []int{53, 53})
-	require.NoError(t, c.Init(t.Context()))
+	synctest.Test(t, func(t *testing.T) {
+		network := &fakeNetwork{}
+		c := newTestCollector(network, []int{80, 443, 80}, []int{53, 53})
+		require.NoError(t, c.Init(t.Context()))
 
-	want := merge(tcpSeries(80, "success", 0, 0), tcpSeries(443, "success", 0, 0), udpSeries(53, 1, 0, 0))
-	assert.Equal(t, want, collectSeries(t, c))
-	assert.EqualValues(t, 2, network.opened.Load())
-	assert.EqualValues(t, 1, network.udpScans.Load())
+		want := merge(tcpSeries(80, "success", 0, 0), tcpSeries(443, "success", 0, 0), udpSeries(53, 1, 0, 0))
+		assert.Equal(t, want, collectSeries(t, c))
+		assert.EqualValues(t, 2, network.opened.Load())
+		assert.EqualValues(t, 1, network.udpScans.Load())
+	})
 }
 
 func TestCollector_PortAddress(t *testing.T) {
@@ -394,33 +400,33 @@ func newTestCollector(network *fakeNetwork, tcpPorts, udpPorts []int) *Collector
 	return c
 }
 
-// gap is the expected value of a series that has no value.
-const gap = "gap"
+// gap stands for a series without a value. No series can be negative.
+const gap = -1
 
-func collectSeries(t *testing.T, c *Collector) map[string]any {
+func collectSeries(t *testing.T, c *Collector) map[string]float64 {
 	t.Helper()
 	values, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
 	require.NoError(t, err)
 
-	series := make(map[string]any, len(values))
+	series := make(map[string]float64, len(values))
 	for name, value := range values {
 		if math.IsNaN(value) {
-			series[name] = gap
-		} else {
-			series[name] = int(value)
+			value = gap
 		}
+		series[name] = value
 	}
 	return series
 }
 
-func tcpSeries(port int, status string, duration, latency int) map[string]any {
+func tcpSeries(port int, status string, duration, latency float64) map[string]float64 {
 	labels := fmt.Sprintf(`host="%s",port="%d"`, testHost, port)
-	series := map[string]any{
+	latencyName := fmt.Sprintf(`tcp_latency{host="%s",measure_field="latency",port="%d"}`, testHost, port)
+	series := map[string]float64{
 		"tcp_status_duration{" + labels + "}": duration,
-		"tcp_latency{" + labels + "}":         latency,
+		latencyName:                           latency,
 	}
 	for _, name := range []string{"success", "failed", "timeout"} {
-		active := 0
+		active := 0.0
 		if name == status {
 			active = 1
 		}
@@ -429,19 +435,19 @@ func tcpSeries(port int, status string, duration, latency int) map[string]any {
 	return series
 }
 
-func udpSeries(port int, openFiltered, closed, duration any) map[string]any {
+func udpSeries(port int, openFiltered, closed, duration float64) map[string]float64 {
 	key := func(field string) string {
 		return fmt.Sprintf(`udp_port_%s{host="%s",measure_field="%s",port="%d"}`, field, testHost, field, port)
 	}
-	return map[string]any{
+	return map[string]float64{
 		key("open_filtered"):   openFiltered,
 		key("closed"):          closed,
 		key("status_duration"): duration,
 	}
 }
 
-func merge(series ...map[string]any) map[string]any {
-	merged := make(map[string]any)
+func merge(series ...map[string]float64) map[string]float64 {
+	merged := make(map[string]float64)
 	for _, s := range series {
 		maps.Copy(merged, s)
 	}

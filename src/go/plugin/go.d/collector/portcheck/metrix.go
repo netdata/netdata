@@ -7,7 +7,7 @@ import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 type tcpMetrics struct {
 	status         metrix.StateSetInstrument
 	statusDuration metrix.SnapshotGauge
-	latency        metrix.SnapshotGauge
+	connection     metrix.SnapshotMeasureSetGauge // a MeasureSet because its latency can have gaps, unlike a gauge
 }
 
 func newTCPMetrics(meter metrix.SnapshotMeter) tcpMetrics {
@@ -18,8 +18,19 @@ func newTCPMetrics(meter metrix.SnapshotMeter) tcpMetrics {
 			metrix.WithStateSetStates(tcpStatusSuccess, tcpStatusFailed, tcpStatusTimeout),
 		),
 		statusDuration: meter.Gauge("tcp_status_duration"),
-		latency:        meter.Gauge("tcp_latency"),
+		connection: meter.MeasureSetGauge("tcp", metrix.WithMeasureSetFields(
+			metrix.MeasureFieldSpec{
+				Name:  "latency",
+				Float: true,
+			},
+		)),
 	}
+}
+
+func (m tcpMetrics) observeLatency(milliseconds float64) {
+	m.connection.ObservePoint(metrix.MeasureSetPoint{
+		Values: []metrix.SampleValue{milliseconds},
+	})
 }
 
 // udpMetrics is one MeasureSet because a check can have no result: its fields can have gaps, unlike a StateSet.

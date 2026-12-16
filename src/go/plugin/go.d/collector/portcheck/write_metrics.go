@@ -19,7 +19,12 @@ func (c *Collector) writeMetrics(now time.Time) {
 func (p *tcpPort) writeMetrics(now time.Time) {
 	p.metrics.status.Enable(p.status.name)
 	p.metrics.statusDuration.Observe(p.status.wholeSeconds(now))
-	p.metrics.latency.Observe(float64(p.latency.Milliseconds()))
+
+	if p.status.name == tcpStatusSuccess {
+		p.metrics.observeLatency(float64(p.latency.Microseconds()) / 1000)
+	} else {
+		p.metrics.observeLatency(math.NaN())
+	}
 }
 
 func (p *udpPort) writeMetrics(now time.Time) {
