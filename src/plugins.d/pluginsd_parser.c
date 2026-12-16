@@ -1440,38 +1440,8 @@ static ALWAYS_INLINE PARSER_RC pluginsd_end_v2(char **words __maybe_unused, size
     // ------------------------------------------------------------------------
     // cleanup RRDSET / RRDDIM
 
-    // Get the array - we're protected by collector_tid being set, so it won't be freed
-    PRD_ARRAY *prd_arr = prd_array_get_unsafe(&st->pluginsd.prd_array);
-
-    if(likely(st->pluginsd.dims_with_slots && prd_arr && prd_arr->size)) {
-        for(size_t i = 0; i < prd_arr->size ;i++) {
-            RRDDIM *rd = prd_arr->entries[i].rd;
-
-            if(!rd)
-                continue;
-
-            rd->collector.calculated_value = 0;
-            if(rrddim_is_float(rd)) {
-                rrddim_set_collected_float(rd, 0.0);
-            }
-            else
-                rrddim_set_collected_int(rd, 0);
-            rrddim_clear_updated(rd);
-        }
-    }
-    else {
-        RRDDIM *rd;
-        rrddim_foreach_read(rd, st){
-            rd->collector.calculated_value = 0;
-            if(rrddim_is_float(rd)) {
-                rrddim_set_collected_float(rd, 0.0);
-            }
-            else
-                rrddim_set_collected_int(rd, 0);
-            rrddim_clear_updated(rd);
-        }
-        rrddim_foreach_done(rd);
-    }
+    // we're protected by collector_tid being set, so the slot array won't be freed
+    pluginsd_reset_collected_dimensions(st, true);
 
     // ------------------------------------------------------------------------
     // reset state
