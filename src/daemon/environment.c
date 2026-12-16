@@ -73,7 +73,13 @@ void set_environment_for_plugins_and_scripts(void) {
     nd_setenv("NETDATA_HOST_PREFIX", netdata_configured_host_prefix, 1);
 #ifdef OS_LINUX
     // Older apps.plugin versions reject unknown command options during a rolling upgrade.
-    nd_setenv("NETDATA_APPS_JVM", inicfg_get_boolean(&netdata_config, "plugin:apps", "jvm", CONFIG_BOOLEAN_NO) ?
+    // Only the x86-64 host profile has completed automatic collection trials.
+#if defined(__x86_64__) && !defined(__ILP32__)
+    int jvm_default = (netdata_configured_host_prefix && *netdata_configured_host_prefix) ? CONFIG_BOOLEAN_NO : CONFIG_BOOLEAN_YES;
+#else
+    int jvm_default = CONFIG_BOOLEAN_NO;
+#endif
+    nd_setenv("NETDATA_APPS_JVM", inicfg_get_boolean(&netdata_config, "plugin:apps", "jvm", jvm_default) ?
               "yes" : "no", 1);
 #endif
 

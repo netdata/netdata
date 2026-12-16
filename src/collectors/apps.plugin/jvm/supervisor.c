@@ -388,9 +388,9 @@ static void *supervise(void *arg) {
     return NULL;
 }
 
-JVM_SUPERVISOR *jvm_supervisor_start(bool enabled, uint64_t interval_us) {
+JVM_SUPERVISOR *jvm_supervisor_start(uint64_t interval_us) {
     struct sigaction action;
-    if (!enabled || !getuid() || !getgid() || sigaction(SIGCHLD, NULL, &action) ||
+    if (!getuid() || !getgid() || sigaction(SIGCHLD, NULL, &action) ||
         action.sa_handler != SIG_DFL || (action.sa_flags & SA_NOCLDWAIT))
         return NULL;
     JVM_SUPERVISOR *s = calloc(1, sizeof(*s));

@@ -1,5 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "../../apps_plugin.h"
+#include <sys/syscall.h>
+
+static long unavailable;
+static unsigned probes;
+static long __maybe_unused probe(long number, ...) {
+    probes++;
+    return number == unavailable ? -1 : 0;
+}
+
+#define syscall(...) probe(__VA_ARGS__)
 #include "../../jvm/discovery.c"
+#undef syscall
 #include "../../apps-cgroups-enrichment.h"
 
 #define CHECK(test) do { if (!(test)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #test); abort(); } } while (0)
@@ -28,10 +40,8 @@ struct pid_stat *find_pid_entry(pid_t pid __maybe_unused) {
     return NULL;
 }
 
-JVM_SUPERVISOR *jvm_supervisor_start(bool enabled, uint64_t interval) {
+JVM_SUPERVISOR *jvm_supervisor_start(uint64_t interval) {
     static JVM_SUPERVISOR fixture;
-    if (!enabled)
-        return NULL;
     CHECK(!fixture.cache);
     fixture.cache = jvm_cache_create(1, JVM_CACHE_MAX, interval);
     CHECK(fixture.cache);
@@ -162,6 +172,27 @@ static void exited_candidates(void) {
     string_freez(p.comm_orig);
 }
 
+static void activation(void) {
+    CHECK(!apps_jvm_should_start(NULL));
+    CHECK(!apps_jvm_should_start("no"));
+    CHECK(!apps_jvm_should_start("invalid"));
+    netdata_configured_host_prefix = "/host";
+    CHECK(!apps_jvm_should_start("yes"));
+    netdata_configured_host_prefix = "";
+    CHECK(!probes);
+
+#ifdef JVM_PLATFORM_SUPPORTED
+    unavailable = SYS_close_range;
+    CHECK(!apps_jvm_should_start("yes"));
+    unavailable = SYS_seccomp;
+    CHECK(!apps_jvm_should_start("yes"));
+    unavailable = -1;
+    CHECK(apps_jvm_should_start("yes"));
+#else
+    CHECK(!apps_jvm_should_start("yes"));
+#endif
+}
+
 static void presence(void) {
     struct pid_stat root = {.pid = 8, .comm_orig = string_strdupz("java"), .comm_collected = true,
                             .starttime = 10, .updated = true};
@@ -172,14 +203,7 @@ static void presence(void) {
     apps_jvm_scan_pid(&root);
     apps_jvm_submit();
     CHECK(staged.excluded == 1 && !supervisor);
-    netdata_configured_host_prefix = "/host";
     root.uid = 1001;
-    apps_jvm_scan_begin();
-    apps_jvm_scan_pid(&root);
-    apps_jvm_submit();
-    CHECK(!apps_jvm_enabled && !supervisor && !staged.scan.count && !staged.scan.revision);
-    netdata_configured_host_prefix = "";
-    apps_jvm_enabled = true;
     apps_jvm_scan_begin();
     apps_jvm_scan_pid(&root);
     apps_jvm_submit();
@@ -219,6 +243,7 @@ static void presence(void) {
 
 int main(void) {
     netdata_configured_host_prefix = "";
+    activation();
     apps_jvm_enabled = true;
     presence();
     exited_candidates();

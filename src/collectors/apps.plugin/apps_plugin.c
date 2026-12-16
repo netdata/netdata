@@ -887,8 +887,7 @@ int main(int argc, char **argv) {
     OS_FUNCTION(apps_os_init)();
     apps_cgroups_lookup_init();
 #ifdef NETDATA_APPS_JVM
-    const char *jvm_setting = getenv("NETDATA_APPS_JVM");
-    apps_jvm_enabled = jvm_setting && !strcmp(jvm_setting, "yes");
+    apps_jvm_enabled = apps_jvm_should_start(getenv("NETDATA_APPS_JVM"));
 #endif
     int exit_status = 0;
 

@@ -19,7 +19,7 @@ typedef struct {
 } JVM_DISCOVERY;
 
 // Single inventory producer. Stop after the last view user exits. No calls under apps locks.
-JVM_SUPERVISOR *jvm_supervisor_start(bool enabled, uint64_t interval_us);
+JVM_SUPERVISOR *jvm_supervisor_start(uint64_t interval_us);
 bool jvm_supervisor_submit(JVM_SUPERVISOR *supervisor, const JVM_INVENTORY *inventory);
 bool jvm_supervisor_view(JVM_SUPERVISOR *supervisor, JVM_DISCOVERY *out);
 int jvm_supervisor_events(JVM_SUPERVISOR *supervisor);

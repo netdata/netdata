@@ -5,11 +5,35 @@
 #include "identity.h"
 #include "publisher.h"
 
+#include <limits.h>
+#include <linux/seccomp.h>
+#include <sys/syscall.h>
+
+#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(__ILP32__) && defined(SYS_close_range) && \
+    defined(SYS_execveat) && defined(SYS_seccomp) && defined(SECCOMP_GET_ACTION_AVAIL) && defined(SECCOMP_RET_KILL_PROCESS)
+#define JVM_PLATFORM_SUPPORTED
+#endif
+
 #ifdef NETDATA_JVM_TEST_OBSERVER
 void apps_jvm_test_observe(JVM_SUPERVISOR *);
 #endif
 
 bool apps_jvm_enabled;
+
+// Check permanent platform requirements once. A missing or mismatched helper can recover after repair.
+bool apps_jvm_should_start(const char *setting) {
+    if (!setting || strcmp(setting, "yes") || (netdata_configured_host_prefix && *netdata_configured_host_prefix))
+        return false;
+
+#ifdef JVM_PLATFORM_SUPPORTED
+    // UINT_MAX is outside the descriptor range. Neither probe changes the calling process.
+    uint32_t action = SECCOMP_RET_KILL_PROCESS;
+    return syscall(SYS_close_range, UINT_MAX, UINT_MAX, 0) == 0 &&
+           syscall(SYS_seccomp, SECCOMP_GET_ACTION_AVAIL, 0, &action) == 0;
+#else
+    return false;
+#endif
+}
 
 // The process collector is the only writer. Nothing here retains a pointer across a scan.
 static JVM_SUPERVISOR *supervisor;
@@ -168,13 +192,10 @@ void apps_jvm_submit(void) {
     if (!supervisor) {
         if (!staged.scan.count)
             return;
-        // A host prefix cannot establish agreement between procfs and the PID namespace.
-        bool host = !netdata_configured_host_prefix || !*netdata_configured_host_prefix;
-        supervisor = jvm_supervisor_start(host, (uint64_t)update_every * USEC_PER_SEC);
+        supervisor = jvm_supervisor_start((uint64_t)update_every * USEC_PER_SEC);
         if (!supervisor || !jvm_publisher_start(supervisor)) {
-            if (host)
-                netdata_log_error("Cannot start the JVM %s. JVM collection is disabled until apps.plugin restarts.",
-                                  supervisor ? "publisher" : "supervisor");
+            netdata_log_error("Cannot start the JVM %s. JVM collection is disabled until apps.plugin restarts.",
+                              supervisor ? "publisher" : "supervisor");
             jvm_supervisor_stop(supervisor);
             supervisor = NULL;
             staged = (JVM_INVENTORY){0};

@@ -910,7 +910,9 @@ modules:
       default_behavior:
         auto_detection:
           description: |
-            This preview is off by default. Once enabled, it discovers non-root JVMs automatically.
+            On supported Linux x86-64 hosts, `apps.plugin` automatically discovers non-root JVMs.
+            This also applies after an upgrade if you have no explicit JVM setting. To opt out, set
+            `jvm = no` in `[plugin:apps]` before upgrading or restart the Agent after changing the setting.
             The JVM charts and the JVM entry in Live stay hidden until the first eligible process appears.
             If the collector cannot read its performance data, use the coverage charts and Live to see why.
 
@@ -924,8 +926,12 @@ modules:
         limits:
           description: |
             Use a Linux host Agent running as a non-root service account with local procfs. Host prefixes
-            and root-owned JVMs are excluded. Renamed launchers can be missed. The preview has been tested
-            on Linux x86-64 with HotSpot on Temurin 8, 11, 17, 21 and 25. Heap and collection measurements
+            and root-owned JVMs are excluded. Renamed launchers can be missed. The reader needs
+            `close_range`, `execveat` and seccomp filter support. Automatic collection has been tested
+            on Linux x86-64. On Linux AArch64, collection is experimental and requires `jvm = yes`.
+            Other architectures are unsupported.
+
+            Tested JVMs include HotSpot on Temurin 8, 11, 17, 21 and 25. Heap and collection measurements
             require recognized Serial, Parallel or G1 layouts. Other collectors can still provide thread and class counts.
 
             Up to 64 candidates can be read per scan, with 64 active chart histories and up to 128 distinct
@@ -947,8 +953,9 @@ modules:
         list:
           - title: Check the host Agent installation
             description: |
-              Install matching Agent and apps plugin versions with the preview. Check that `apps.plugin`
-              is enabled and that the Processes view works. You do not need to restart your Java applications.
+              Install matching versions of the Agent, `apps.plugin` and `apps-jvm-reader`. Check that
+              `apps.plugin` is enabled and that the Processes view works. Changing the JVM setting does
+              not enable a disabled plugin. You do not need to restart your Java applications.
       configuration:
         file:
           name: netdata.conf
@@ -961,26 +968,28 @@ modules:
             enabled: false
           list:
             - name: jvm
-              description: Enable passive monitoring for eligible JVMs on this host. Set to `no` to stop JVM collection while keeping process charts.
-              default_value: "no"
+              description: Monitor eligible JVMs on this host. Set to `no` to stop JVM collection while keeping process charts.
+              default_value: "yes on Linux x86-64 hosts without a host prefix, no elsewhere"
               required: false
         examples:
           folding:
             enabled: false
             title: ""
           list:
-            - name: Enable the JVM preview
-              description: Use this setting to monitor existing and newly started JVMs on the host.
+            - name: Disable JVM monitoring
+              description: Use this setting to opt out while keeping ordinary process monitoring enabled.
               config: |
                 [plugin:apps]
-                    jvm = yes
+                    jvm = no
     troubleshooting:
       errors:
         list:
           - error: No JVM charts appear
-            cause: The preview is disabled, discovery is incomplete or there are no eligible processes.
+            cause: Collection is disabled, the host is unsupported or discovery has found no eligible processes.
             fix: |
-              Check the effective `[plugin:apps]` setting and restart the Agent after changes.
+              Check the effective `[plugin:apps]` setting, architecture, host prefix and kernel support.
+              Restart the Agent after changing the setting or correcting a platform restriction.
+              An older Agent that does not supply the JVM setting leaves collection off.
               In Processes, look for a non-root process named `java`. Without one, the Agent can hide both
               the JVM charts and the JVM entry in Live. If the coverage charts appear, check discovery and
               open the JVM table in Live to inspect the last read for each candidate.
@@ -1019,7 +1028,7 @@ modules:
             cause: The reader is missing, could not start or uses a different protocol version.
             fix: |
               Reinstall the matching apps package and verify the owner and permissions of the plugin directory and reader.
-              Check support for `close_range`, `execveat` and seccomp filters. A restricted runtime can block startup.
+              The plugin retries after a repair without restarting the Agent. A restricted runtime can block startup.
           - error: A JVM has thread data but no heap chart
             cause: The heap layout is incomplete or unsupported.
             fix: Open the JVM row and check Heap status. Use available thread and class charts independently.

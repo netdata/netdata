@@ -84,7 +84,7 @@ ssize_t __wrap_recv(int fd, void *buf, size_t size, int flags) {
 }
 
 static void test_late_failure(void) {
-    JVM_SUPERVISOR *s = jvm_supervisor_start(true, 1000000);
+    JVM_SUPERVISOR *s = jvm_supervisor_start(1000000);
     JVM_TIME now;
     CHECK(s && jvm_time_now(&now));
     JVM_INVENTORY in = {
@@ -107,7 +107,7 @@ static void test_late_failure(void) {
 }
 
 static void test_overlapping_scan(JVM_OWNER owner) {
-    JVM_SUPERVISOR *s = jvm_supervisor_start(true, 1000000);
+    JVM_SUPERVISOR *s = jvm_supervisor_start(1000000);
     JVM_TIME now;
     CHECK(s && jvm_time_now(&now));
     JVM_INVENTORY in = {
@@ -139,9 +139,8 @@ static void test_supervision(JVM_OWNER owner) {
     CHECK(jvm_cache_reader(cache, 2, JVM_READER_ONLINE));
     CHECK(!jvm_cache_reader(cache, 3, JVM_READER_LOST));
     jvm_cache_destroy(cache);
-    CHECK(!jvm_supervisor_start(false, 1000000));
     CHECK(!jvm_supervisor_view(NULL, &out));
-    JVM_SUPERVISOR *s = jvm_supervisor_start(true, 1000000);
+    JVM_SUPERVISOR *s = jvm_supervisor_start(1000000);
     CHECK(s);
     JVM_TIME now;
     CHECK(jvm_time_now(&now));
@@ -276,7 +275,7 @@ static void test_failure(JVM_OWNER owner, JVM_ATTEMPT fault, JVM_READER_FAILURES
     control = mmap(NULL, sizeof(*control), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     CHECK(control != MAP_FAILED);
     control->fault = fault;
-    JVM_SUPERVISOR *s = jvm_supervisor_start(true, 1000000);
+    JVM_SUPERVISOR *s = jvm_supervisor_start(1000000);
     CHECK(s);
     JVM_INVENTORY in = {.scan = {.state = JVM_SCAN_COMPLETE, .count = 1}, .owners = {owner}};
     for (unsigned scan = 1; scan <= 2; scan++) {
@@ -311,7 +310,7 @@ static void test_delayed_reap(JVM_OWNER owner) {
     CHECK(control != MAP_FAILED);
     control->fault = JVM_EXPIRED;
     hold = true;
-    JVM_SUPERVISOR *s = jvm_supervisor_start(true, 1000000);
+    JVM_SUPERVISOR *s = jvm_supervisor_start(1000000);
     JVM_DISCOVERY out;
     CHECK(s);
     // The second owner is deliberately absent. Its completed lookup proves the other worker ran.

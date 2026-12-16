@@ -2,9 +2,22 @@
 
 [perfdata.c](perfdata.c) decodes **one private, immutable copy** of a HotSpot PerfData
 buffer. This component has no file access, privileges, PID discovery, IPC, logging or
-chart output. The installed Linux plugin uses this decoder in a separate process when
-the operator sets `jvm = yes` in `[plugin:apps]` and restarts the Agent. The preview
-defaults to off. This setting does not enable a disabled apps plugin.
+chart output. The installed plugin runs this decoder in a separate process. On supported
+Linux x86-64 hosts, `apps.plugin` discovers eligible JVMs automatically, including after
+an upgrade with no explicit setting. No JVM restart, Java agent or management port is needed.
+
+To keep ordinary process monitoring and disable JVM collection, set this in `netdata.conf`
+before upgrading or restart the Agent after changing it.
+
+```ini
+[plugin:apps]
+    jvm = no
+```
+
+An explicit setting survives upgrades. On Linux AArch64 the preview is experimental and
+requires `jvm = yes`. This setting cannot enable a disabled apps plugin or an unsupported host.
+Review the application names exposed to chart readers before enabling collection. JAR, class
+and module names can include business identifiers and may be retained and streamed with chart labels.
 
 ## Source layout
 
@@ -173,9 +186,15 @@ decoder's input to the cache. Neither endpoint can establish that a plausible nu
 ## Linux activation and acquisition
 
 The Agent exports the effective boolean as `NETDATA_APPS_JVM` before starting its plugin
-spawn server. An older apps.plugin ignores this environment setting. Passing an unknown
-command option would terminate older versions during a downgrade. With the preview off
-there is no publisher, Function registration, JVM lookup or worker startup.
+spawn server. An older plugin without JVM support ignores this environment setting.
+A new plugin launched without the setting stays off. Upgrade the Agent and apps package
+together. Passing an unknown command option would terminate older versions during a downgrade.
+
+At startup the plugin checks the setting, host prefix, build architecture and syscall
+definitions. It probes `close_range` and seccomp action availability once. If a check fails,
+there is no publisher, Function registration, JVM lookup or worker startup. Restart the
+Agent to repeat these checks after a platform change. A missing or incompatible reader
+is recoverable and follows the worker retry policy below.
 
 With the preview enabled, the existing process scan waits for the first non-root Java
 candidate before starting the supervisor and publisher. The local Function handler is
@@ -255,8 +274,8 @@ Execute the verified descriptor directly. Recheck on each launch so repairing th
 allows the next attempt to recover.
 
 The preview requires local procfs, nonzero real UID and GID, ordinary child reaping,
-Linux close_range and the supported syscall filter architecture. The filter has x86-64 and
-AArch64 guards. Only Linux amd64 was exercised. A configured host prefix disables acquisition.
+Linux `close_range`, `execveat` and seccomp filters. Only Linux x86-64 has completed
+default-on trials. A configured host prefix disables acquisition even with `jvm = yes`.
 Containerized Agent deployments need separate qualification.
 
 Allow one second to start and 350 ms per job. On error or timeout, retire the pair, reap both
