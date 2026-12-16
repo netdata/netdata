@@ -15,6 +15,11 @@
       "limit": 500,
       "time_window_days": 7
     },
+    "query_history": {
+      "disabled": true,
+      "timeout": 20,
+      "limit": 1000
+    },
     "deadlock_info": {
       "disabled": false,
       "timeout": 0,

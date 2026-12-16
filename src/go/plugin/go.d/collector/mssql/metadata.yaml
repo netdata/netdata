@@ -53,9 +53,10 @@ modules:
           | Replication: publication status, warnings, latency, subscriptions | When the instance is a distributor and the login can read the `distribution` database |
           | Always On Availability Groups: group, replica, database replica, WSFC cluster health, automatic page repair | When Always On is enabled on the instance; the group, replica and database replica charts need `VIEW ANY DEFINITION` |
 
-          Three Functions add on-demand troubleshooting from the dashboard: `top-queries` lists the most expensive query
-          patterns from Query Store or the plan cache, `deadlock-info` shows the most recent deadlock graph, and
-          `error-info` lists recent SQL errors from an Extended Events session. See Live Data below.
+          Four Functions add on-demand troubleshooting from the dashboard: `top-queries` lists the most expensive query
+          patterns from Query Store or the plan cache, `query-history` lists the queries that ran in the timeframe you
+          select, `deadlock-info` shows the most recent deadlock graph, and `error-info` lists recent SQL errors from an
+          Extended Events session. See Live Data below.
         method_description: |
           The collector connects to the instance over TCP with the Tabular Data Stream (TDS) protocol, using the `dsn`
           connection string. It authenticates with a SQL Server login, with Windows integrated authentication when the
@@ -94,6 +95,8 @@ modules:
             - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
               `functions.top_queries.time_window_days` days (7), with query text cut at 4096 characters. `error-info`
               returns at most the same number of rows. `deadlock-info` returns only the most recent deadlock.
+            - `query-history` shows totals per query, not single executions, and only what Query Store recorded and still
+              keeps (30 days by default). It returns at most `functions.query_history.limit` queries (500).
         performance_impact:
           description: |
             Negligible on the Agent host. On the monitored instance, each collection runs about 20 to 30 lightweight
@@ -102,10 +105,11 @@ modules:
             `update_every` to lower the query rate.
 
             Functions are heavier and run only when requested: `top-queries` aggregates Query Store runtime statistics
-            or scans the plan cache, and `error-info` and `deadlock-info` read Extended Events files, which for the
-            built-in `system_health` session can hold about 1 GB. They use a separate connection but compete with your
-            workload for SQL Server CPU and I/O. Lower `functions.top_queries.time_window_days`, or set
-            `functions.<name>.disabled: yes` for Functions you do not need.
+            or scans the plan cache, `query-history` aggregates Query Store over the selected timeframe, and `error-info`
+            and `deadlock-info` read Extended Events files, which for the built-in `system_health` session can hold about
+            1 GB. They use a separate connection but compete with your workload for SQL Server CPU and I/O. Lower
+            `functions.top_queries.time_window_days`, or set `functions.<name>.disabled: yes` for Functions you do not
+            need.
       additional_permissions:
         description: |
           The monitoring login needs these grants. `VIEW SERVER STATE` is the only mandatory one; without an optional
@@ -118,7 +122,7 @@ modules:
           | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
           | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
           | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |
-          | A database user for the login in each user database with Query Store on | Query Store history in `top-queries`; without any the Function reads the plan cache |
+          | A database user for the login in each user database with Query Store on | Query Store history: required by `query-history`; without any, `top-queries` reads the plan cache |
 
           The login only reads. No `ALTER`, `EXECUTE`, or write permission is needed.
       supported_platforms:
@@ -336,6 +340,24 @@ modules:
                 Query Store adds up the statistics recorded in the window. The plan cache keeps no history, so there the
                 window selects the plans that last ran within it. A shorter window makes the query cheaper on a busy
                 server.
+            - name: functions.query_history.disabled
+              description: Turns off the `query-history` Function.
+              default_value: false
+              required: false
+              group: Functions
+            - name: functions.query_history.timeout
+              description: Query timeout for `query-history` requests, in seconds, separate from the metrics `timeout`. Zero uses the built-in 30 seconds.
+              default_value: 30
+              required: false
+              group: Functions
+            - name: functions.query_history.limit
+              description: Maximum number of queries `query-history` returns. Zero uses the built-in 500.
+              default_value: 500
+              required: false
+              group: Functions
+              detailed_description: |
+                When more queries ran in the selected timeframe, the Function returns those that rank highest by the
+                selected sort column.
             - name: functions.deadlock_info.disabled
               description: Turns off the `deadlock-info` Function.
               default_value: false
@@ -451,6 +473,8 @@ modules:
                     dsn: "sqlserver://netdata_user:password@localhost:1433"
                     functions:
                       top_queries:
+                        disabled: yes
+                      query_history:
                         disabled: yes
                       deadlock_info:
                         disabled: yes
@@ -585,6 +609,63 @@ modules:
               USE [YourDatabaseName];
               CREATE USER [netdata_user] FOR LOGIN [netdata_user];
               ```
+          - error: "`query-history requires VIEW SERVER STATE, and a database user for the monitoring login in every user database with Query Store on`"
+            when: |
+              Opening `query-history` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message
+              names `VIEW SERVER PERFORMANCE STATE`.
+            cause: |
+              The login has no user in at least one database with Query Store on. Netdata reads Query Store from all of them
+              in a single query, and SQL Server rejects the whole query.
+            fix: |
+              Create the missing users. The [Top Queries prerequisites](#give-access-to-query-store-history) list the
+              databases that need one:
+
+              ```sql
+              USE [YourDatabaseName];
+              CREATE USER [netdata_user] FOR LOGIN [netdata_user];
+              ```
+          - error: "`Query Store is not enabled on any user database that the monitoring login can read. Turn it on with: ALTER DATABASE [YourDatabaseName] SET QUERY_STORE = ON;`"
+            when: |
+              Opening `query-history` in the dashboard; the response is HTTP 503.
+            cause: |
+              One of these:
+
+              - Query Store is off in every user database. That is the default for databases created before SQL Server
+                2022.
+              - The instance is an Always On secondary, and the replica does not accept reads or the login has no user in
+                its databases.
+            fix: |
+              Run the statement from the message in each database whose queries you want to see. History starts at that
+              moment; earlier queries cannot be recovered.
+
+              For an availability group, open the Function on the primary, or make the secondary readable and check that
+              the login has a user there.
+          - error: "A query that ran is missing from Query History"
+            cause: |
+              One of these:
+
+              - The query had not finished at the end of the timeframe. A query counts when it finishes, so one that ran
+                through the timeframe is listed under a later one.
+              - With the `AUTO` capture mode, the default on SQL Server 2019 and later, Query Store skips queries that run
+                rarely and cost little.
+              - Query Store deletes statistics older than its retention period, 30 days by default, and near its size
+                limit the oldest and cheapest queries. If it still reaches the limit, it turns read-only and stops
+                recording.
+              - The query ranks below `functions.query_history.limit`.
+              - The database is offline, held in single-user mode, or on an Always On secondary that the login cannot
+                read.
+            fix: |
+              Select a timeframe that ends later. If the query is still missing, check the Query Store settings and state of
+              the database:
+
+              ```sql
+              USE [YourDatabaseName];
+              SELECT actual_state_desc, query_capture_mode_desc, interval_length_minutes,
+                     stale_query_threshold_days, current_storage_size_mb, max_storage_size_mb
+              FROM sys.database_query_store_options;
+              ```
+
+              Adjust them as described in [Record more detail](#record-more-detail).
           - error: "`deadlock-info requires VIEW SERVER STATE permission. Grant with: GRANT VIEW SERVER STATE TO [netdata_user];`"
             when: |
               Opening `deadlock-info` in the dashboard; the response is HTTP 403. On SQL Server 2022 and later the message
@@ -621,9 +702,10 @@ modules:
               The diagnostic query did not finish within `functions.<name>.timeout`: a large Query Store history, a big
               plan cache, or gigabytes of `system_health` event files to scan.
             fix: |
-              Raise `functions.<name>.timeout`, and for `top-queries` lower `functions.top_queries.time_window_days` or
-              `functions.top_queries.limit`. For `error-info`, create the dedicated session from the prerequisites so
-              the read stays within its small rollover files instead of the `system_health` history.
+              Raise `functions.<name>.timeout`. For `top-queries`, lower `functions.top_queries.time_window_days` or
+              `functions.top_queries.limit`. For `query-history`, select a shorter timeframe. For `error-info`, create
+              the dedicated session from the prerequisites so the read stays within its small rollover files instead of
+              the `system_health` history.
           - error: "`Deadline exceeded.`"
             when: |
               Any Function; the response is HTTP 504.
@@ -632,13 +714,15 @@ modules:
               sets, or after 60 seconds when the caller sets none, even when `functions.<name>.timeout` is longer.
             fix: |
               Make the query cheaper: for `top-queries` lower `functions.top_queries.time_window_days` or
-              `functions.top_queries.limit`; for `error-info`, create the dedicated session from the prerequisites.
-              Raising `functions.<name>.timeout` past the request's timeout does not help.
+              `functions.top_queries.limit`; for `query-history` select a shorter timeframe; for `error-info`, create the
+              dedicated session from the prerequisites. Raising `functions.<name>.timeout` past the request's timeout
+              does not help.
     functions:
       description: |
-        Three Functions run diagnostic queries when you open them in the dashboard: [Top Queries](#top-queries) lists the
-        most expensive queries, [Deadlock Info](#deadlock-info) explains the latest deadlock, and
-        [Error Info](#error-info) lists recent SQL errors.
+        Four Functions run diagnostic queries when you open them in the dashboard: [Top Queries](#top-queries) lists the
+        most expensive queries, [Query History](#query-history) lists the queries that ran in a selected timeframe,
+        [Deadlock Info](#deadlock-info) explains the latest deadlock, and [Error Info](#error-info) lists recent SQL
+        errors.
       list:
         - id: top-queries
           name: Top Queries
@@ -654,7 +738,8 @@ modules:
 
             The plan cache has no standard deviation, memory, log or tempdb columns, and leaves the join and sort columns
             empty. Columns also follow the SQL Server version. System databases are left out, and query text is cut at 4096
-            characters.
+            characters. Query Store is not read from databases that are offline, held in single-user mode, or on an Always
+            On secondary that the login cannot read.
           parameters:
             - id: __sort
               name: Filter By
@@ -748,7 +833,7 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
-                description: "Standard deviation of the execution time: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the execution time. Query Store only."
               - name: Avg CPU
                 type: duration
                 unit: "milliseconds"
@@ -772,7 +857,7 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
-                description: "Standard deviation of the CPU time: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the CPU time. Query Store only."
               - name: Avg Logical Reads
                 type: float
                 unit: ""
@@ -796,7 +881,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the pages (8 KB) read from the buffer pool: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the pages (8 KB) read from the buffer pool. Query Store only."
               - name: Avg Logical Writes
                 type: float
                 unit: ""
@@ -820,7 +905,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the pages (8 KB) written in the buffer pool: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the pages (8 KB) written in the buffer pool. Query Store only."
               - name: Avg Physical Reads
                 type: float
                 unit: ""
@@ -844,7 +929,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the pages (8 KB) read from disk: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the pages (8 KB) read from disk. Query Store only."
               - name: Avg CLR Time
                 type: duration
                 unit: "milliseconds"
@@ -868,7 +953,7 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
-                description: "Standard deviation of the time spent in .NET (CLR) code: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the time spent in .NET (CLR) code. Query Store only."
               - name: Avg DOP
                 type: float
                 unit: ""
@@ -892,7 +977,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the degree of parallelism: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the degree of parallelism. Query Store only."
               - name: Avg Memory (8KB pages)
                 type: float
                 unit: ""
@@ -916,7 +1001,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the memory grant used: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the memory grant used. Query Store only."
               - name: Avg Rows
                 type: float
                 unit: ""
@@ -940,7 +1025,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the rows returned or affected: the highest recorded in one Query Store interval. Query Store only."
+                description: "Standard deviation of the rows returned or affected. Query Store only."
               - name: Avg Log Bytes
                 type: float
                 unit: ""
@@ -964,7 +1049,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the transaction log bytes written: the highest recorded in one Query Store interval. SQL Server 2017 and later."
+                description: "Standard deviation of the transaction log bytes written. SQL Server 2017 and later."
               - name: Avg TempDB (8KB pages)
                 type: float
                 unit: ""
@@ -988,7 +1073,7 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Standard deviation of the tempdb space used: the highest recorded in one Query Store interval. SQL Server 2017 and later."
+                description: "Standard deviation of the tempdb space used. SQL Server 2017 and later."
           performance: |
             One query per request over all user databases with Query Store on, or over the plan cache, plus reads of the error events and, with Query Store, of the stored plans. The server aggregates everything in the time window before it returns the top rows, so a shorter `functions.top_queries.time_window_days` costs less. Error events read from `system_health` can mean scanning about 1 GB of files; the [dedicated session](#create-an-extended-events-session-for-error-capture) avoids that. Limited by `functions.top_queries.timeout`.
           security: |
@@ -1027,6 +1112,376 @@ modules:
                   To verify, open Top Queries: the `Source` column is hidden when Query Store answers.
           availability: |
             Needs SQL Server 2008 or later, or Azure SQL Managed Instance. Returns HTTP 403 when a grant is missing, HTTP 503 when the Function is turned off, and HTTP 504 when the query exceeds `functions.top_queries.timeout`.
+          require_cloud: true
+        - id: query-history
+          name: Query History
+          description: |
+            Lists the queries that finished in the timeframe selected in the dashboard, with when each one first and last
+            finished, its calls, time, CPU, I/O, parallelism, memory and rows. Use it to see what the server was doing
+            during an incident. The rows come from
+            [Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store)
+            in every user database that has it on, except databases that are offline, held in single-user mode, or on an
+            Always On secondary that the login cannot read.
+
+            A query counts when it finishes. To catch slow queries that ran during an incident, end the timeframe after they
+            finished.
+
+            Query Store adds up the executions of a query in fixed intervals, 1 hour by default:
+
+            - The numbers can cover whole intervals. With 1-hour intervals, 10:20 to 10:30 can show the calls and time of
+              the hour from 10:00 to 11:00.
+            - Queries that only finished before or after the timeframe are left out, even in the same interval. A query that
+              finished both before and after it is listed, because Query Store does not tell whether it also did in between.
+            - Single executions, their parameter values and the user who ran them are not recorded.
+
+            System databases are left out, and query text is cut at 4096 characters. Columns follow the SQL Server version.
+          parameters:
+            - id: __sort
+              name: Filter By
+              description: The column that ranks the queries; the highest are returned, up to `functions.query_history.limit`. The choices follow the SQL Server version.
+              type: select
+              required: true
+              default: totalTime
+              options: []
+            - id: after
+              name: After
+              description: Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe.
+              type: integer
+              required: false
+              default: 1 hour before the end
+              options: []
+            - id: before
+              name: Before
+              description: End of the timeframe in Unix seconds. Zero or a negative value is relative to now.
+              type: integer
+              required: false
+              default: Now
+              options: []
+          returns:
+            description: One row per query and database.
+            columns:
+              - name: Query Hash
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Hash of the query pattern. Queries that differ only in literal values share it."
+              - name: Query
+                type: string
+                unit: ""
+                description: "Text of the query, cut at 4096 characters. It can contain literal values."
+              - name: Database
+                type: string
+                unit: ""
+                description: "Database the query ran in."
+              - name: First Execution
+                type: timestamp
+                unit: ""
+                description: "When the query first finished in the intervals that the timeframe touches. It can be earlier than the timeframe."
+              - name: Last Execution
+                type: timestamp
+                unit: ""
+                description: "When the query last finished in the intervals that the timeframe touches. It can be later than the timeframe."
+              - name: Calls
+                type: integer
+                unit: ""
+                description: "Number of executions."
+              - name: Total Time
+                type: duration
+                unit: "milliseconds"
+                description: "Time spent in all executions together. The default sort column."
+              - name: Avg Time
+                type: duration
+                unit: "milliseconds"
+                description: "Execution time, average per execution."
+              - name: Last Time
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Execution time, in the most recent execution."
+              - name: Min Time
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Execution time, lowest of any execution."
+              - name: Max Time
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Execution time, highest of any execution."
+              - name: StdDev Time
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Standard deviation of the execution time."
+              - name: Avg CPU
+                type: duration
+                unit: "milliseconds"
+                description: "CPU time, average per execution."
+              - name: Last CPU
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "CPU time, in the most recent execution."
+              - name: Min CPU
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "CPU time, lowest of any execution."
+              - name: Max CPU
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "CPU time, highest of any execution."
+              - name: StdDev CPU
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Standard deviation of the CPU time."
+              - name: Avg Logical Reads
+                type: float
+                unit: ""
+                description: "Pages (8 KB) read from the buffer pool, average per execution."
+              - name: Last Logical Reads
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Pages (8 KB) read from the buffer pool, in the most recent execution."
+              - name: Min Logical Reads
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Pages (8 KB) read from the buffer pool, lowest of any execution."
+              - name: Max Logical Reads
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Pages (8 KB) read from the buffer pool, highest of any execution."
+              - name: StdDev Logical Reads
+                type: float
+                unit: ""
+                visibility: hidden
+                description: "Standard deviation of the pages (8 KB) read from the buffer pool."
+              - name: Avg Logical Writes
+                type: float
+                unit: ""
+                description: "Pages (8 KB) written in the buffer pool, average per execution."
+              - name: Last Logical Writes
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Pages (8 KB) written in the buffer pool, in the most recent execution."
+              - name: Min Logical Writes
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Pages (8 KB) written in the buffer pool, lowest of any execution."
+              - name: Max Logical Writes
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Pages (8 KB) written in the buffer pool, highest of any execution."
+              - name: StdDev Logical Writes
+                type: float
+                unit: ""
+                visibility: hidden
+                description: "Standard deviation of the pages (8 KB) written in the buffer pool."
+              - name: Avg Physical Reads
+                type: float
+                unit: ""
+                description: "Pages (8 KB) read from disk, average per execution."
+              - name: Last Physical Reads
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Pages (8 KB) read from disk, in the most recent execution."
+              - name: Min Physical Reads
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Pages (8 KB) read from disk, lowest of any execution."
+              - name: Max Physical Reads
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Pages (8 KB) read from disk, highest of any execution."
+              - name: StdDev Physical Reads
+                type: float
+                unit: ""
+                visibility: hidden
+                description: "Standard deviation of the pages (8 KB) read from disk."
+              - name: Avg CLR Time
+                type: duration
+                unit: "milliseconds"
+                description: "Time spent in .NET (CLR) code, average per execution."
+              - name: Last CLR Time
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Time spent in .NET (CLR) code, in the most recent execution."
+              - name: Min CLR Time
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Time spent in .NET (CLR) code, lowest of any execution."
+              - name: Max CLR Time
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Time spent in .NET (CLR) code, highest of any execution."
+              - name: StdDev CLR Time
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Standard deviation of the time spent in .NET (CLR) code."
+              - name: Avg DOP
+                type: float
+                unit: ""
+                description: "Degree of parallelism, average per execution."
+              - name: Last DOP
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Degree of parallelism, in the most recent execution."
+              - name: Min DOP
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Degree of parallelism, lowest of any execution."
+              - name: Max DOP
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Degree of parallelism, highest of any execution."
+              - name: StdDev DOP
+                type: float
+                unit: ""
+                visibility: hidden
+                description: "Standard deviation of the degree of parallelism."
+              - name: Avg Memory (8KB pages)
+                type: float
+                unit: ""
+                description: "Memory grant used, in 8 KB pages, average per execution."
+              - name: Last Memory (8KB pages)
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Memory grant used, in 8 KB pages, in the most recent execution."
+              - name: Min Memory (8KB pages)
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Memory grant used, in 8 KB pages, lowest of any execution."
+              - name: Max Memory (8KB pages)
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Memory grant used, in 8 KB pages, highest of any execution."
+              - name: StdDev Memory
+                type: float
+                unit: ""
+                visibility: hidden
+                description: "Standard deviation of the memory grant used."
+              - name: Avg Rows
+                type: float
+                unit: ""
+                description: "Rows returned or affected, average per execution."
+              - name: Last Rows
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Rows returned or affected, in the most recent execution."
+              - name: Min Rows
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Rows returned or affected, lowest of any execution."
+              - name: Max Rows
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Rows returned or affected, highest of any execution."
+              - name: StdDev Rows
+                type: float
+                unit: ""
+                visibility: hidden
+                description: "Standard deviation of the rows returned or affected."
+              - name: Avg Log Bytes
+                type: float
+                unit: ""
+                description: "Transaction log bytes written, average per execution. SQL Server 2017 and later."
+              - name: Last Log Bytes
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Transaction log bytes written, in the most recent execution. SQL Server 2017 and later."
+              - name: Min Log Bytes
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Transaction log bytes written, lowest of any execution. SQL Server 2017 and later."
+              - name: Max Log Bytes
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Transaction log bytes written, highest of any execution. SQL Server 2017 and later."
+              - name: StdDev Log Bytes
+                type: float
+                unit: ""
+                visibility: hidden
+                description: "Standard deviation of the transaction log bytes written. SQL Server 2017 and later."
+              - name: Avg TempDB (8KB pages)
+                type: float
+                unit: ""
+                description: "Tempdb space used, in 8 KB pages, average per execution. SQL Server 2017 and later."
+              - name: Last TempDB (8KB pages)
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Tempdb space used, in 8 KB pages, in the most recent execution. SQL Server 2017 and later."
+              - name: Min TempDB (8KB pages)
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Tempdb space used, in 8 KB pages, lowest of any execution. SQL Server 2017 and later."
+              - name: Max TempDB (8KB pages)
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Tempdb space used, in 8 KB pages, highest of any execution. SQL Server 2017 and later."
+              - name: StdDev TempDB
+                type: float
+                unit: ""
+                visibility: hidden
+                description: "Standard deviation of the tempdb space used. SQL Server 2017 and later."
+          performance: |
+            One query per request over all user databases with Query Store on. The server aggregates the intervals that the timeframe touches before it returns the top rows, so a shorter timeframe costs less. Limited by `functions.query_history.timeout`.
+          security: |
+            Query text can hold literal values, such as personal data in conditions or inserted values. Restrict access to authorized people, or turn the Function off with `functions.query_history.disabled`.
+          prerequisites:
+            list:
+              - title: Turn on Query Store
+                description: |
+                  Follow [Give access to Query Store history](#give-access-to-query-store-history). Here the steps are
+                  required: Query History reads nothing but Query Store. History starts when Query Store is turned on.
+              - title: Record more detail
+                description: |
+                  Optional. Change these Query Store settings when rows are too coarse or queries are missing:
+
+                  - `INTERVAL_LENGTH_MINUTES` is the length of an interval: 1, 5, 10, 15, 30, 60 (the default) or 1440.
+                    Shorter intervals make the numbers fit a short timeframe better. They apply to new data only.
+                  - `QUERY_CAPTURE_MODE = ALL` also records queries that run rarely and cost little.
+
+                  ```sql
+                  ALTER DATABASE [YourDatabaseName] SET QUERY_STORE (
+                    INTERVAL_LENGTH_MINUTES = 15,
+                    QUERY_CAPTURE_MODE = ALL
+                  );
+                  ```
+
+                  Both make Query Store grow faster, so on servers with many different queries it reaches its size limit
+                  sooner and keeps less history. Raise `MAX_STORAGE_SIZE_MB` if you need more.
+          availability: |
+            Needs SQL Server 2016 or later, or Azure SQL Managed Instance, with Query Store on in at least one user database. Returns HTTP 403 when a grant or database user is missing, HTTP 503 when the Function or Query Store is turned off, and HTTP 504 when the query exceeds `functions.query_history.timeout`.
           require_cloud: true
         - id: deadlock-info
           name: Deadlock Info
